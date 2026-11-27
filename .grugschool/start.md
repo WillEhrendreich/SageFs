@@ -10,7 +10,7 @@ SageFs routes Elm model changes through one message type. That message unifies t
 
 A route that mutates a session must name which session. Reading the active pointer and guessing caused a bug (SageFs/DashboardTypes.fs:38#caused). grug calls that a strong opinion from a weak signal.
 
-The old result list grew without bound when completion never drained it (SageFs/SageFsApp.fs:67#whenever). The summary now keeps counts instead of retaining every result (SageFs/SageFsApp.fs:63#retaining). Both habits cost memory.
+The old result list grew without bound when completion never drained it (SageFs/SageFsApp.fs:67#whenever). The summary now keeps counts instead of retaining every result (SageFs/SageFsApp.fs:63#retaining). The old result list could grow to about 16 GB, while `PendingRunSummary` keeps constant-size counts.
 
 ## where it fits
 

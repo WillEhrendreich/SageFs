@@ -8,7 +8,7 @@ covers: scripts/lemmings/LemRun/Oracles.fs, scripts/lemmings/fixtures/demoenv/De
 
 ## why
 
-A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).
+A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account remains a report and the oracle owns the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).
 
 Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/` before it runs the suite (`scripts/lemmings/LemRun/Oracles.fs:87#StartsWith`). `sagefsSmallFix` requires exactly one changed file and builds the candidate's file beside the repository tests (`scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot`). `sagefsReplEval` checks four runtime values and refuses source edits. The smoke task needs a completed `get_daemon_status` event in the stream (`scripts/lemmings/LemRun/Oracles.fs:184#tool_completed`).
 

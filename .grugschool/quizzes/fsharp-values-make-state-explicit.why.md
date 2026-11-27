@@ -1,6 +1,6 @@
 ## q-record-fields
 
-named fields make the shape visible at each use. a rename or missing field becomes a compiler error instead of a quiet positional mix-up.
+named fields make the shape visible at each use. a rename or missing field becomes a compiler error, so callers cannot mix up positions in silence.
 
 ## q-closed-union-states
 

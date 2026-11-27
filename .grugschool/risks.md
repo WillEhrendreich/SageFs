@@ -2,7 +2,7 @@
 
 classes: universal
 
-This ledger covers SageFs as it stands in this tree. Each verdict follows the code in this working tree. A citation gives a repo-relative file, a line and a token that occurs on that line once in the file. Proof blocks give commands run from the repo root. Every citation was checked against the working tree by opening the file, reading the cited line and counting the token. Proof output was re-run and matches.
+This ledger covers SageFs as it stands in this tree. Each verdict follows the code in this working tree. A citation gives a repo-relative file, a line and a token that appears on that line and occurs once in the file. Proof blocks give commands run from the repo root. Every citation was checked against the working tree by opening the file, reading the cited line and counting the token. Proof output was re-run and matches.
 
 **standing: dirty tree.** This is not a claim of a clean release. `git rev-parse HEAD` prints `ef6f6a57a38ffae1d4b5efd349d8b8e95266fa95`. `git status --porcelain` includes uncommitted edits: `M AGENTS.md`, `M SageFs.Demos/packages.lock.json`, `M SageFs/LiveBindingsDock.fs`, `M SageFs/dashboard.css`, staged `A docs/_librarian/docs-freshness-findings.md`, `M docs/ecosystem-compatibility.md`, `M docs/progress.md`, `M docs/vs-dotnet-watch.md`, `M docs/workflow-modes.md`, untracked `.grugschool/`, `owner-decisions.html`, `screenshots/`, `video/`. Cited lines were verified against the working tree, not against HEAD. **what this ledger does not claim:** the tree is committed; it is pushed; it is gated; CI passed on this state; coverage exists for unshipped work outside cited lines; runtime behaviour under load; a live daemon; a real `git`, `dotnet`, NuGet or browser. Not-applicable rows name why the failure mode cannot reach this app. Partial rows name what is left.
 
@@ -10,7 +10,7 @@ This ledger covers SageFs as it stands in this tree. Each verdict follows the co
 
 verdict: handled
 
-Dashboard shows a hard banner for a dead daemon and a soft banner for a late stream. The stdio bridge names unreachable, rejected, stale-session and timed-out answers separately. A late heartbeat is a suspicion. It is never a verdict. A direct probe to the daemon is independent proof of life. Boundary: hard banner means nothing answered. Soft banner means the daemon answers but the live stream is late. A refused connection is down at once. A timed-out probe needs `probeFailuresBeforeDown` (= 2) in a row. `SessionInvalid` (stale id after daemon restart) is recovered by re-handshake, distinct from rejected. This says what the person is told. It does not claim no network error can occur.
+Dashboard shows a hard banner for a dead daemon and a soft banner for a late stream. The stdio bridge names unreachable, rejected, stale-session and timed-out answers separately. A late heartbeat is a suspicion. It is never a verdict. A direct probe to the daemon is independent proof of life. Boundary: hard banner means nothing answered. Soft banner means the daemon answers but the live stream is late. A refused probe marks the daemon as down at once. A timed-out probe needs `probeFailuresBeforeDown` (= 2) in a row. `SessionInvalid` (stale id after daemon restart) is recovered by re-handshake, distinct from rejected. This says what the person is told. It does not claim no network error can occur.
 
 SageFs/DashboardConnection.fs:177#hardBanner
 SageFs/DashboardConnection.fs:188#softBanner
