@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> junior grug (level 1 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/Program.fs:446#DaemonMode.run</code></li>
-            <li><code>SageFs/Program.fs:1199#integrations</code></li>
-            <li><code>SageFs.Core/SessionManager.fs:11#ROLE</code></li>
-            <li><code>SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker</code></li>
-            <li><code>SageFs.Core/SessionManager.fs:30#endpoint</code></li>
-            <li><code>SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy</code></li>
+            <li><a href="SageFs/Program.fs.html#L446"><code>SageFs/Program.fs:446#DaemonMode.run</code></a></li>
+            <li><a href="SageFs/Program.fs.html#L1199"><code>SageFs/Program.fs:1199#integrations</code></a></li>
+            <li><a href="SageFs.Core/SessionManager.fs.html#L11"><code>SageFs.Core/SessionManager.fs:11#ROLE</code></a></li>
+            <li><a href="SageFs.Core/SessionManager.fs.html#L24"><code>SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker</code></a></li>
+            <li><a href="SageFs.Core/SessionManager.fs.html#L30"><code>SageFs.Core/SessionManager.fs:30#endpoint</code></a></li>
+            <li><a href="SageFs.Core/SessionManager.fs.html#L309"><code>SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -39,10 +39,11 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/SessionManager.fs</code>:</p><ul><li>reflection in 3 place(s) (line 5, 205, 206): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>SageFs starts one long-running daemon by default. <code>runDaemon</code> resolves the connection settings and hands the process to <code>DaemonMode.run</code> (SageFs/Program.fs:446#DaemonMode.run). The dashboard, MCP agents and editor integrations are clients of that daemon (SageFs/Program.fs:1199#integrations).</p>
-<p>Each session gets a worker subprocess. <code>SessionManager</code> supervises those workers through one mailbox, and each managed session carries a spawned worker, a process, a proxy and a worker URL (SageFs.Core/SessionManager.fs:11#ROLE, SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker, SageFs.Core/SessionManager.fs:30#endpoint). When the worker reports its port, the manager installs an HTTP proxy for that session (SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy).</p>
-<p>Clients read through HTTP and SSE without waiting behind every worker mutation. The manager publishes a query snapshot after each command so dashboard and SSE reads stay off the slow write path (SageFs.Core/SessionManager.fs:16#SSE). A slow build belongs to one session worker.</p>
-<p>The FSI host is a separate process again. <code>SageFs.Host.Program</code> calls itself the minimal FSI host, and the daemon's supervisor spawns it with a session id and HTTP port (SageFs.Host/Program.fs:3#minimal, SageFs.Host/Program.fs:5#Spawned). Its entry point waits for <code>WorkerMain.run</code> (SageFs.Host/Program.fs:63#SageFs.Server.WorkerMain.run). User code and interactive state stay isolated from the daemon and from other sessions.</p>
+<p>SageFs starts one long-running daemon by default. <code>runDaemon</code> resolves the connection settings and hands the process to <code>DaemonMode.run</code> (<a href="SageFs/Program.fs.html#L446"><code>SageFs/Program.fs:446#DaemonMode.run</code></a>). The dashboard, MCP agents and editor integrations are clients of that daemon (<a href="SageFs/Program.fs.html#L1199"><code>SageFs/Program.fs:1199#integrations</code></a>).</p>
+<p>Each session gets a worker subprocess. <code>SessionManager</code> supervises those workers through one mailbox, and each managed session carries a spawned worker, a process, a proxy and a worker URL (<a href="SageFs.Core/SessionManager.fs.html#L11"><code>SageFs.Core/SessionManager.fs:11#ROLE</code></a>, <a href="SageFs.Core/SessionManager.fs.html#L24"><code>SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker</code></a>, <a href="SageFs.Core/SessionManager.fs.html#L30"><code>SageFs.Core/SessionManager.fs:30#endpoint</code></a>). When the worker reports its port, the manager installs an HTTP proxy for that session (<a href="SageFs.Core/SessionManager.fs.html#L309"><code>SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy</code></a>).</p>
+<p>Clients read through HTTP and SSE without waiting behind every worker mutation. The manager publishes a query snapshot after each command so dashboard and SSE reads stay off the slow write path (<a href="SageFs.Core/SessionManager.fs.html#L16"><code>SageFs.Core/SessionManager.fs:16#SSE</code></a>). A slow build belongs to one session worker.</p>
+<p>The FSI host is a separate process again. <code>SageFs.Host.Program</code> calls itself the minimal FSI host, and the daemon's supervisor spawns it with a session id and HTTP port (<a href="SageFs.Host/Program.fs.html#L3"><code>SageFs.Host/Program.fs:3#minimal</code></a>, <a href="SageFs.Host/Program.fs.html#L5"><code>SageFs.Host/Program.fs:5#Spawned</code></a>). Its entry point waits for <code>WorkerMain.run</code> (<a href="SageFs.Host/Program.fs.html#L63"><code>SageFs.Host/Program.fs:63#SageFs.Server.WorkerMain.run</code></a>). User code and interactive state stay isolated from the daemon and from other sessions.</p>
+<p>Inside the worker, <code>IsolatedFsiSession</code> builds the host start options and starts the host, then attaches the session agent to it (<a href="SageFs.Core/IsolatedFsiSession.fs.html#L820"><code>SageFs.Core/IsolatedFsiSession.fs:820#ProcessId</code></a>, <a href="SageFs.Core/IsolatedFsiSession.fs.html#L821"><code>SageFs.Core/IsolatedFsiSession.fs:821#attach</code></a>). The start it calls is <code>FsiHostClient.start</code>, and that start launches the host DLL as a child process of the worker, with the muxer options for the project's libraries in front of it (<a href="SageFs.Core/FsiHostClient.fs.html#L624"><code>SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo</code></a>). The worker supervises and relays; the isolated host is the process that runs FSI. The literal trace is <code>daemon</code> → <code>SageFs.Host</code> worker → isolated <code>FsiHost</code>.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Running every FSI session inside the daemon couples unrelated projects. One broken eval or slow build can disturb the process that serves every client.</p>
 <p>Putting session reads inside the supervisor mailbox makes a dashboard wait behind a build. The snapshot exists so reads keep moving while writes serialize.</p>
@@ -51,7 +52,7 @@
 <p>Read this process model before the oracle lesson and before <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a>. <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a> explains the read stream that sits on the daemon side of this boundary. <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> explains which Core assembly a new worker receives.</p>
 <h2 id="try-it">try it</h2>
 <p>Trace one project session from the command line. <code>sagefs</code> enters <code>runDaemon</code>. The daemon creates a managed session. <code>SessionManager</code> starts a worker and waits for its port. <code>SageFs.Host.Program</code> parses the session id and HTTP port, then enters <code>WorkerMain.run</code>.</p>
-<p>The decisive line is SageFs.Host/Program.fs:5#Spawned.</p>
+<p>The decisive line is <a href="SageFs.Host/Program.fs.html#L5"><code>SageFs.Host/Program.fs:5#Spawned.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;5,11p&#39; SageFs.Host/Program.fs</code></p>
 <p>It prints:</p><pre><code>/// Spawned by the daemon&#39;s supervisor. Args: &lt;sessionId&gt; &lt;httpPort&gt; [&lt;settings snapshot&gt;]
 /// (`SageFs.WorkerCommandLine`). The snapshot is the daemon&#39;s resolved settings (saved values and the machine
@@ -62,17 +63,45 @@
 [&lt;EntryPoint&gt;]</code></pre>
 <p>The cited file <code>SageFs.Host/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Host/Program.fs">open SageFs.Host/Program.fs</a>.</p>
 </div>
-<p>The build widens the entry point to its argument contract. The first argument names the session. The second names the worker's HTTP port. The FSI host runs in that worker process.</p>
+<p>The build widens the entry point to its argument contract. The first argument names the session. The second names the worker's HTTP port. The worker supervises a separate isolated FSI host; user code and interactive state run in that host, one process further out than the worker.</p>
+<p>The decisive line for the spawn is <a href="SageFs.Core/FsiHostClient.fs.html#L624"><code>SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;624,635p&#39; SageFs.Core/FsiHostClient.fs</code></p>
+<p>It prints:</p><pre><code>    let psi = ProcessStartInfo(options.Dotnet)
+    // Muxer options (the project&#39;s libraries to probe) go before the host dll.
+    for option in HostAdaptation.muxerOptions overrides do
+      psi.ArgumentList.Add option
+    psi.ArgumentList.Add options.HostDll
+    // The settings this worker runs on go to the host as one more argument, so a wait the host scales and a switch
+    // it reads (dev-reload, the editor) are the daemon&#39;s. An empty snapshot adds nothing.
+    for argument in FsiHostCommandLine.render argsFile (SettingsInForce.current ()) do
+      psi.ArgumentList.Add argument
+    psi.WorkingDirectory &lt;- options.WorkingDir
+    psi.RedirectStandardOutput &lt;- true
+    psi.RedirectStandardError &lt;- true</code></pre>
+<p>The cited file <code>SageFs.Core/FsiHostClient.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiHostClient.fs">open SageFs.Core/FsiHostClient.fs</a>.</p>
+</div>
+<p>The build widens that line to the launch: the host client runs <code>dotnet</code> with the host DLL as its last argument, after the muxer options for the project's libraries. The host is a child process of the worker, and the worker never evaluates user code itself.</p>
+<p>The decisive line for the attach is <a href="SageFs.Core/IsolatedFsiSession.fs.html#L820"><code>SageFs.Core/IsolatedFsiSession.fs:820#ProcessId.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;820,825p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>            logger.LogInfo(sprintf &quot;  Isolated FSI host started: %s, FSharp.Core %s (pid %d)&quot; host.Runtime host.FSharpCoreVersion host.ProcessId)
+            match! attach host agent with
+            | Result.Ok session -&gt; return Ok(session :&gt; IFsiSession)
+            | Result.Error reason -&gt; return Error(AgentAttachFailed reason)
+          | Error reason -&gt; return Error(HostStartFailed reason)
+  }</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+<p>The build widens that line to the hand-off: the isolated host reports its pid and FSharp.Core version, and <code>IsolatedFsiSession</code> attaches the session agent to it. Trace one session end to end: the daemon spawns the <code>SageFs.Host</code> worker, the worker launches the isolated host, and the host answers for that one session until it is replaced.</p>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a>, <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a>, <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></p><p>1 more onward page(s) are in the full path.</p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a>, <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a>, <a href="http-api-version-gate.html">a package version is not a wire contract</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></p><p>2 more onward page(s) are in the full path.</p><pre class="mermaid">
 flowchart LR
   H["you are here: the daemon owns sessions and workers do the work"]
   B0["name the fields, name the states, carry the failure"]
   B1["a late SSE client needs a snapshot and a named gap list"]
-  B2["one mailbox owns every live-test file watch"]
-  B3["buffer text and disk freshness answer different questions"]
+  B2["a package version is not a wire contract"]
+  B3["one mailbox owns every live-test file watch"]
   H --> B0
   H --> B1
   H --> B2
@@ -85,13 +114,13 @@ flowchart LR
 <h2 id="grill">grill: say it out loud, then tap</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
-<section class="round" data-topic="daemon-worker-process-model" data-total="4"><p class="grill-score"></p>
-          <div class="q" id="q-daemon-owner" data-q="daemon-worker-process-model/q-daemon-owner" data-level="1" data-kind="choice" data-answer="1" data-transfer="false">
+<section class="round" data-topic="daemon-worker-process-model" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-daemon-owner" data-q="daemon-worker-process-model/q-daemon-owner" data-level="1" data-kind="choice" data-answer="4" data-transfer="false">
             <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q1 · </b>What does the daemon own in the SageFs process model?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Every project's FSI definitions and mutable values.</button></li><li><button type="button" class="opt" data-i="2">The debugger attached to each test host.</button></li><li><button type="button" class="opt" data-i="3">The source files that each session compiles.</button></li><li><button type="button" class="opt" data-i="4">The session registry and the client endpoints.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. Every project's FSI definitions and mutable values.</p><div class="why-answer"><b>why</b><p>The daemon keeps the registry and serves clients, while project definitions and mutable values belong to the isolated session worker.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. The session registry and the client endpoints.</p><div class="why-answer"><b>why</b><p>The daemon keeps the registry and serves clients, while project definitions and mutable values belong to the isolated session worker.</p>
 </div></div></details>
           </div>
           <div class="q" id="q-worker-session" data-q="daemon-worker-process-model/q-worker-session" data-level="1" data-kind="choice" data-answer="4" data-transfer="false">
@@ -111,16 +140,24 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-fsi-host" data-q="daemon-worker-process-model/q-fsi-host" data-level="1" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q4 · </b>Why does SageFs.Host run as a separate process?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">Each session can share one global interactive state.</button></li><li><button type="button" class="opt" data-i="2">The daemon no longer needs to supervise worker exits.</button></li><li><button type="button" class="opt" data-i="3">User code and FSI state stay isolated from the daemon and other sessions.</button></li><li><button type="button" class="opt" data-i="4">The host can bind the daemon's MCP port without a proxy.</button></li></ol>
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q4 · </b>Why does the isolated FSI host run outside both the daemon and the session worker?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">One session's user code and definitions cannot disturb the daemon, another session, or the worker that supervises it.</button></li><li><button type="button" class="opt" data-i="2">The daemon no longer needs to supervise worker exits.</button></li><li><button type="button" class="opt" data-i="3">Interactive state survives a daemon restart.</button></li><li><button type="button" class="opt" data-i="4">The host binds the daemon's MCP port without a proxy.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. Each session can share one global interactive state.</p><div class="why-answer"><b>why</b><p>User assemblies and interactive definitions need a process boundary so one session can reset without replacing the daemon or another session.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. One session's user code and definitions cannot disturb the daemon, another session, or the worker that supervises it.</p><div class="why-answer"><b>why</b><p>The worker already keeps the session out of the daemon. The isolated host adds the second boundary, so one session's user code and interactive definitions stay out of the worker that supervises it and out of every other session.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-fsihost-spawn" data-q="daemon-worker-process-model/q-fsihost-spawn" data-level="1" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q5 · </b>What does `FsiHostClient.start` do with the host options `IsolatedFsiSession` built?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">`FsiHostClient` attaches the agent first, and the host process appears only when the agent fails.</button></li><li><button type="button" class="opt" data-i="2">`FsiHostClient` loads the host DLL inside the worker process and evaluates the first submission there.</button></li><li><button type="button" class="opt" data-i="3">`FsiHostClient` launches the host DLL as a child process of the worker, then `IsolatedFsiSession` attaches the session agent to it.</button></li><li><button type="button" class="opt" data-i="4">`FsiHostClient` sends the options to the daemon, which starts the host and answers for it.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. `FsiHostClient` launches the host DLL as a child process of the worker, then `IsolatedFsiSession` attaches the session agent to it.</p><div class="why-answer"><b>why</b><p><code>IsolatedFsiSession</code> builds the options and calls start; <code>FsiHostClient</code> answers by launching the host DLL with dotnet as a child process of the worker and handing the running host back to be attached. Nothing in the chain loads the host into the worker's own process.</p>
 </div></div></details>
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="daemon-worker-process-model"><span class="path-position">step 1 of 36</span> <span class="foot-next">next in the cave: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></span></div>
+        <div class="next" id="next-mount" data-page="daemon-worker-process-model"><span class="path-position">step 1 of 44</span> <span class="foot-next">next in the cave: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

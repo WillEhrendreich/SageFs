@@ -11,7 +11,7 @@ covers: scripts/lemmings/LemScore/Classify.fs, scripts/lemmings/LemScore/Types.f
 
 The classifier turns measured facts into one closed outcome. It reads no files and opens no network connection, so a test can supply the whole situation and check the decision (`scripts/lemmings/LemScore/Classify.fs:2#Pure`). `RunFacts` carries the parsed stream, process exit, oracle output, cleanup state and leftover sessions (`scripts/lemmings/LemScore/Classify.fs:16#kept`). The outcome vocabulary stays closed (`scripts/lemmings/LemScore/Types.fs:1#closed`).
 
-`outcomeOf` gives the oracle authority while keeping other failures visible. A provider error becomes `ProviderQuota` only while the oracle has not passed (`scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`). `OraclePassed` becomes `PassWithRecovery` when the run needed recovery and `Pass` when it did not (`scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery`). `OracleNotRun` becomes `HarnessError`. A failed oracle after a clean finish becomes `Fail`.
+`outcomeOf` gives the oracle authority while keeping other failures visible. A provider error becomes `ProviderQuota` only when the oracle has not passed (`scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`). A provider error wins only when the oracle has not passed. `OraclePassed` becomes `PassWithRecovery` when the run needed recovery and `Pass` when it did not (`scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery`). `OracleNotRun` becomes `HarnessError`. A failed oracle after a clean finish becomes `Fail`.
 
 A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
 
@@ -25,15 +25,34 @@ Read `scripts/lemmings/LemScore/Types.fs` for the closed vocabulary, then `scrip
 
 ## try it
 
-Start with the outcome decision. The first proof shows the provider, authentication and oracle branches that run before the detailed failure classification.
+Run the same provider terminal error twice. In the first run the oracle has already passed. In the second run the oracle failed. Say both outcomes out loud before you open the window, then check yourself against the guard.
 
-the decisive line is `scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`.
+the decisive line is `scripts/lemmings/LemScore/Classify.fs:326#oraclePassed`.
 
 ```proof
-grep -n 'let private timedOut' scripts/lemmings/LemScore/Classify.fs
+sed -n '322,339p' scripts/lemmings/LemScore/Classify.fs
 ---
-296:let private timedOut (facts: RunFacts) : bool =
+let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
+  let provider = providerKind facts
+  let oraclePassed = (facts.Oracle = OraclePassed)
+  match provider with
+  | Some kind when not oraclePassed ->
+    ProviderQuota, sprintf "provider terminal error (%s), exit %d; not a SageFs result" (ProviderKind.toString kind) facts.CmdcExit, Some kind
+  | _ ->
+    match facts.CmdcExit with
+    | e when e = CmdcExit.authError ->
+      HarnessError, "Command Code could not authenticate inside the sandbox (exit 3): the credentials bind is wrong", None
+    | _ when streamIsEmpty facts.Stream && not (timedOut facts) ->
+      HarnessError, sprintf "cmdc produced no event stream (exit %d)" facts.CmdcExit, None
+    | _ ->
+      match facts.Oracle with
+      | OraclePassed ->
+        match needsRecovery facts with
+        | true -> PassWithRecovery, "the oracle passed after at least one recovery", None
+        | false -> Pass, "the oracle passed with no SageFs error and nothing left behind", None
 ```
+
+The guard at `| Some kind when not oraclePassed` holds the provider error back while the oracle stands. With `OraclePassed` the run falls through the `| _ ->` arm and scores `Pass` or `PassWithRecovery`. With `OracleFailed` it also falls through, and the oracle's own branch scores the run. The provider error becomes `ProviderQuota` only while the oracle has not passed.
 
 The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.
 

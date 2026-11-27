@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-present-seats	5	present-seats	choice	the last cohort member leaves while an old claim remains. which count belongs in the header?	zero present members|one member, because MemberIds keeps the departed id|one member for each claim still held in the ledger|the total number of members ever seen, including the conductor	1
+q-holder-lookup	5	holder-lookup	choice	an old claim names a member who has since departed. which bound resolves the holder?	the present-seat count, because the panel draws the claim|the full MemberIds history, because the claim outlives the seat|the claim id, hashed into the member table|no bound: the claim is dropped when the member departs	2

@@ -21,10 +21,10 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Host/HostBoundState.fs:36#nothing</code></li>
-            <li><code>SageFs.Host/HostBoundState.fs:37#_.Forget</code></li>
-            <li><code>SageFs.Host/HostBoundState.fs:20#_.RunTest</code></li>
-            <li><code>SageFs.Host/HostBoundState.fs:22#Some</code></li>
+            <li><a href="SageFs.Host/HostBoundState.fs.html#L36"><code>SageFs.Host/HostBoundState.fs:36#nothing</code></a></li>
+            <li><a href="SageFs.Host/HostBoundState.fs.html#L37"><code>SageFs.Host/HostBoundState.fs:37#_.Forget</code></a></li>
+            <li><a href="SageFs.Host/HostBoundState.fs.html#L20"><code>SageFs.Host/HostBoundState.fs:20#_.RunTest</code></a></li>
+            <li><a href="SageFs.Host/HostBoundState.fs.html#L22"><code>SageFs.Host/HostBoundState.fs:22#Some</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -36,8 +36,8 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A reset disposes the FSI host and builds a new one. <code>HostBound.Forget</code> clears the run-test closure, discovered tests and both compilation states because those values describe the disposed host (SageFs.Host/HostBoundState.fs:36#nothing, SageFs.Host/HostBoundState.fs:37#_.Forget). A new host needs an empty starting point.</p>
-<p>The slots also cross threads. The eval path writes them while HTTP handlers and test discovery read them, so <code>HostBound</code> publishes each slot through <code>Volatile.Read</code> and <code>Volatile.Write</code> (SageFs.Host/HostBoundState.fs:20#_.RunTest, SageFs.Host/HostBoundState.fs:22#Some). Grug wants a reader to observe a published value, not a stale copy from another core.</p>
+<p>A reset disposes the FSI host and builds a new one. <code>HostBound.Forget</code> clears the run-test closure, discovered tests and both compilation states because those values describe the disposed host (<a href="SageFs.Host/HostBoundState.fs.html#L36"><code>SageFs.Host/HostBoundState.fs:36#nothing</code></a>, <a href="SageFs.Host/HostBoundState.fs.html#L37"><code>SageFs.Host/HostBoundState.fs:37#_.Forget</code></a>). A new host needs an empty starting point.</p>
+<p>The slots also cross threads. The eval path writes them while HTTP handlers and test discovery read them, so <code>HostBound</code> publishes each slot through <code>Volatile.Read</code> and <code>Volatile.Write</code> (<a href="SageFs.Host/HostBoundState.fs.html#L20"><code>SageFs.Host/HostBoundState.fs:20#_.RunTest</code></a>, <a href="SageFs.Host/HostBoundState.fs.html#L22"><code>SageFs.Host/HostBoundState.fs:22#Some</code></a>). Grug wants a reader to observe a published value, not a stale copy from another core.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A reset that keeps the old run-test closure hands work to a disposed host. Keeping the old discovery list reports tests that the new host never loaded.</p>
 <p>Keeping an old compilation cache can skip code the new host never evaluated. The next file transform then wraps or opens the wrong modules.</p>
@@ -46,7 +46,7 @@
 <p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first for the separate FSI host. Then read SageFs.Host/HostBoundState.fs beside <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a>, which owns the app's delta chain. <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> explains why a held host must survive long enough for its ticket to finish.</p>
 <h2 id="try-it">try it</h2>
 <p>Evaluate a test from an editor buffer, then reset the FSI host. <code>Forget</code> empties the run-test function, discovery, buffer compilation state and watcher compilation state. Ask for discovery before another eval. The worker starts from the compiled baseline instead of the disposed host's dynamic tests.</p>
-<p>The decisive line is SageFs.Host/HostBoundState.fs:37#_.Forget.</p>
+<p>The decisive line is <a href="SageFs.Host/HostBoundState.fs.html#L37"><code>SageFs.Host/HostBoundState.fs:37#_.Forget.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;37,41p&#39; SageFs.Host/HostBoundState.fs</code></p>
 <p>It prints:</p><pre><code>  member _.Forget () : unit =
     Volatile.Write(&amp;runTest, None)
@@ -99,7 +99,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="host-bound-reset"><span class="path-position">step 33 of 36</span> <span class="foot-before">before this: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span> <span class="foot-next">next in the cave: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span></div>
+        <div class="next" id="next-mount" data-page="host-bound-reset"><span class="path-position">step 36 of 44</span> <span class="foot-before">before this: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span> <span class="foot-next">next in the cave: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

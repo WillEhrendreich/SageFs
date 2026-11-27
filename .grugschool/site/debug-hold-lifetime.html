@@ -21,11 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>docs/LIVE_TESTING_GUIDE.md:333#throwaway</code></li>
-            <li><code>SageFs.Core/DebugTestRequest.fs:89#host_not_answering</code></li>
-            <li><code>SageFs.Core/Timeouts.fs:745#debugContinuePark</code></li>
-            <li><code>SageFs.Core/DebugTestRequest.fs:429#bounds</code></li>
-            <li><code>SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor</code></li>
+            <li><a href="docs/LIVE_TESTING_GUIDE.md.html#L333"><code>docs/LIVE_TESTING_GUIDE.md:333#throwaway</code></a></li>
+            <li><a href="SageFs.Core/DebugTestRequest.fs.html#L89"><code>SageFs.Core/DebugTestRequest.fs:89#host_not_answering</code></a></li>
+            <li><a href="SageFs.Core/Timeouts.fs.html#L745"><code>SageFs.Core/Timeouts.fs:745#debugContinuePark</code></a></li>
+            <li><a href="SageFs.Core/DebugTestRequest.fs.html#L429"><code>SageFs.Core/DebugTestRequest.fs:429#bounds</code></a></li>
+            <li><a href="SageFs.Core/DebugTestRequest.fs.html#L432"><code>SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor</code></a></li>
+            <li><a href="SageFs.Core/Timeouts.fs.html#L728"><code>SageFs.Core/Timeouts.fs:728#debugHold</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -37,8 +38,41 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A debug hold has a physical lifetime. The host holds one test and returns a pid and ticket. A confirming build uses a throwaway worker when a hold exists, so the session keeps the host and ticket (docs/LIVE_TESTING_GUIDE.md:333#throwaway). Swapping the session worker would destroy the process the debugger attached to.</p>
-<p>A silent host is still alive and still holds the test. <code>continue</code> ends with <code>host_not_answering</code> after a bounded park, and the ticket remains valid (SageFs.Core/DebugTestRequest.fs:89#host_not_answering, SageFs.Core/Timeouts.fs:745#debugContinuePark). The daemon bounds its own wait on the worker with one more grace (SageFs.Core/DebugTestRequest.fs:429#bounds, SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor).</p>
+<p>A debug hold has a physical lifetime. The host holds one test and returns a pid and ticket. A confirming build uses a throwaway worker when a hold exists, so the session keeps the host and ticket (<a href="docs/LIVE_TESTING_GUIDE.md.html#L333"><code>docs/LIVE_TESTING_GUIDE.md:333#throwaway</code></a>). Swapping the session worker would destroy the process the debugger attached to.</p>
+<p>A silent host is still alive and still holds the test. <code>continue</code> ends with <code>host_not_answering</code> after a bounded park, and the ticket remains valid (<a href="SageFs.Core/DebugTestRequest.fs.html#L89"><code>SageFs.Core/DebugTestRequest.fs:89#host_not_answering</code></a>, <a href="SageFs.Core/Timeouts.fs.html#L745"><code>SageFs.Core/Timeouts.fs:745#debugContinuePark</code></a>). The daemon bounds its own wait on the worker with one more grace (<a href="SageFs.Core/DebugTestRequest.fs.html#L429"><code>SageFs.Core/DebugTestRequest.fs:429#bounds</code></a>, <a href="SageFs.Core/DebugTestRequest.fs.html#L432"><code>SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor</code></a>).</p>
+<p>These are the numbers that govern the hold, and they are the ones a stuck test needs:</p>
+<table>
+<thead>
+<tr>
+<th>number</th>
+<th>value</th>
+<th>where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>hold lifetime</td>
+<td>2 minutes, scaled by machine tier</td>
+<td><a href="SageFs.Core/Timeouts.fs.html#L728"><code>SageFs.Core/Timeouts.fs:728#debugHold</code></a></td>
+</tr>
+<tr>
+<td>continue park</td>
+<td>20 seconds per request</td>
+<td><a href="SageFs.Core/Timeouts.fs.html#L745"><code>SageFs.Core/Timeouts.fs:745#debugContinuePark</code></a></td>
+</tr>
+<tr>
+<td>relay grace</td>
+<td>5 seconds on a fast machine, scaled by machine tier</td>
+<td><a href="SageFs.Core/Timeouts.fs.html#L751"><code>SageFs.Core/Timeouts.fs:751#debugHostAnswerGrace</code></a></td>
+</tr>
+<tr>
+<td>silent-host answer</td>
+<td><code>host_not_answering</code> with HTTP 504, and the ticket stays valid</td>
+<td><a href="docs/LIVE_TESTING_GUIDE.md.html#L342"><code>docs/LIVE_TESTING_GUIDE.md:342#valid</code></a></td>
+</tr>
+</tbody>
+</table>
+<p>Two different clocks live in this table. The hold row is how long the test stays parked for a debugger to arrive; the park and grace rows are how long one <code>continue</code> waits before it gives a verdict. A frozen host answers a <code>continue</code> after the 20-second park plus the fast-tier grace, about 25 seconds, and the same ticket answers again once the host thaws. The 2-minute hold is the clock that drops the test, and a stuck client runs it out; the 504 is the clock that keeps the person informed, and it costs the ticket nothing.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Swapping the worker during a debug hold destroys the process the debugger attached to. The ticket then answers <code>no_such_hold</code>.</p>
 <p>An unbounded <code>continue</code> waits forever when a breakpoint or inspector freezes the runtime. The bounded answer tells the person to release the host and ask again.</p>
@@ -47,7 +81,7 @@
 <p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first, then <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> for the state that a host replacement clears. This page sits beside <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> because both mechanisms must preserve the process that owns live runtime state.</p>
 <h2 id="try-it">try it</h2>
 <p>Hold one test for a debugger and confirm an edit. The session worker keeps its pid while a throwaway worker runs the confirmation. Release the ticket and the original host answers. Freeze that host at a breakpoint and call <code>continue</code> again. The daemon returns <code>host_not_answering</code> after the park and grace.</p>
-<p>The decisive line is SageFs.Core/DebugTestRequest.fs:429#bounds.</p>
+<p>The decisive line is <a href="SageFs.Core/DebugTestRequest.fs.html#L429"><code>SageFs.Core/DebugTestRequest.fs:429#bounds.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;429,433p&#39; SageFs.Core/DebugTestRequest.fs</code></p>
 <p>It prints:</p><pre><code>/// Release the held test (the editor&#39;s debugger is attached) and wait for it to finish, up to `park`. The worker bounds its own
 /// wait on the host (`park` and a grace), and the daemon&#39;s wait on the worker ends one grace after that.
@@ -73,7 +107,7 @@ flowchart LR
 <h2 id="grill">grill: say it out loud, then tap</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
-<section class="round" data-topic="debug-hold-lifetime" data-total="5"><p class="grill-score"></p>
+<section class="round" data-topic="debug-hold-lifetime" data-total="6"><p class="grill-score"></p>
           <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
             <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The session worker cannot build while a ticket is open.</button></li><li><button type="button" class="opt" data-i="2">Swapping the session worker would destroy the host and ticket.</button></li><li><button type="button" class="opt" data-i="3">The held test needs a second host to finish its assertion.</button></li><li><button type="button" class="opt" data-i="4">The debugger attaches to every worker in the cohort.</button></li></ol>
@@ -114,9 +148,17 @@ flowchart LR
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The session worker and the host process named by the ticket.</p><div class="why-answer"><b>why</b><p>The debugger and the held test live in the same process, so a confirmation must avoid replacing that process.</p>
 </div></div></details>
           </div>
+          <div class="q" id="q-frozen-answer-time" data-q="debug-hold-lifetime/q-frozen-answer-time" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q6 · </b>A debugger froze the test host on the fast machine tier, and an editor calls `continue`. How long until the editor gets an answer, and what is it?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">About 20 seconds, answered `still_running`; ask again after the park.</button></li><li><button type="button" class="opt" data-i="2">About 25 seconds, answered `host_not_answering` with HTTP 504; the 20-second park plus the 5-second fast-tier grace, and the ticket stays valid.</button></li><li><button type="button" class="opt" data-i="3">About 2 minutes, answered when the hold expires and the test never runs.</button></li><li><button type="button" class="opt" data-i="4">No bound; the request waits until the debugger releases the runtime.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. About 25 seconds, answered `host_not_answering` with HTTP 504; the 20-second park plus the 5-second fast-tier grace, and the ticket stays valid.</p><div class="why-answer"><b>why</b><p>The park and the grace are the clocks that bound one request: 20 seconds of park plus the 5-second fast-machine grace, answered <code>host_not_answering</code> with HTTP 504 while the ticket stays valid. The 2-minute hold is a different clock, the one that drops the test when the client never releases it, and a frozen host on a fast machine answers well before that.</p>
+</div></div></details>
+          </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="debug-hold-lifetime"><span class="path-position">step 31 of 36</span> <span class="foot-before">before this: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></span> <span class="foot-next">next in the cave: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span></div>
+        <div class="next" id="next-mount" data-page="debug-hold-lifetime"><span class="path-position">step 34 of 44</span> <span class="foot-before">before this: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></span> <span class="foot-next">next in the cave: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

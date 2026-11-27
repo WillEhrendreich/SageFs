@@ -1,0 +1,65 @@
+---
+tier: 4
+requires: connection-retarget
+concepts: keyboard-navigation, post-payload
+covers: SageFs/DashboardTypes.fs, SageFs/Dashboard.fs
+---
+
+# the keyboard leaves typing alone, and the workflow rides the signal payload
+
+## why
+
+The keyboard handler leaves text entry and native controls alone (`SageFs/Dashboard.fs:284#adjustment`). A shortcut that fires while a person types into the code box would steal a keystroke the person meant for the session, so the handler checks what the focus is before it acts.
+
+The workflow picker sets `$workflowTarget` before its post, because Datastar's second `@post` argument holds request options and an arbitrary key there is silently dropped (`SageFs/DashboardTypes.fs:340#WorkflowTarget`). Setting the signal puts the value into `@post`'s default payload, the current filtered signal set, and the server reads it back by name (`SageFs/Dashboard.fs:2345#Signals.WorkflowTarget`). The same `$sig = value` idiom the cursor-position tracker already uses carries the pick.
+
+## what breaks
+
+A shortcut handler with no focus check turns a jump key into a letter in the code box. Text entry and native controls keep their own keys.
+
+A workflow value written as an arbitrary key in `@post` options never reaches the server. Set the signal first and let the default payload carry it.
+
+A server that guesses the target from the active pointer retargets another tab's session. The posted payload names the session and the pick together.
+
+## where it fits
+
+Read `sagefs-session-target` for the signal that names the session, and `sagefs-dashboard-shell` for the shell the handler and signals live in. `sagefs-theme-vars` is the other picker that carries its choice the same way.
+
+## try it
+
+The server reads the posted payload by signal name, and a pick that never reached the payload arrives as an empty target.
+
+the decisive line is SageFs/DashboardTypes.fs:340#WorkflowTarget.
+
+```proof
+sed -n '334,341p' SageFs/DashboardTypes.fs
+---
+  /// (`payload`/`headers`/`contentType`/...) out of that second argument, so
+  /// an arbitrary `{workflowTarget: w}` there is silently dropped and never
+  /// reaches the server. Setting the signal puts the value into `@post`'s
+  /// default payload (the current filtered signal set) instead — the same
+  /// `$sig = value` idiom the cursor-position tracker already uses
+  /// (`Signals.CursorPos`, the completions onEvent script).
+  let [<Literal>] WorkflowTarget = "workflowTarget"
+  let [<Literal>] CursorPos = "cursorPos"
+```
+
+The workflow-switch handler reads both the session and the pick from the posted signals.
+
+the decisive line is SageFs/Dashboard.fs:2345#Signals.WorkflowTarget.
+
+```proof
+sed -n '2340,2350p' SageFs/Dashboard.fs
+---
+          let sidResult =
+            match doc.RootElement.TryGetProperty(Signals.ViewingSessionId) with
+            | true, prop -> WorkerProtocol.SessionId.validate (prop.GetString())
+            | _ -> Error "Missing viewingSessionId"
+          let target =
+            match doc.RootElement.TryGetProperty(Signals.WorkflowTarget) with
+            | true, prop when prop.ValueKind = Text.Json.JsonValueKind.String -> prop.GetString()
+            | _ -> ""
+          return sidResult, target
+        with ex ->
+          Log.warn "[Dashboard] workflow-switch request parse failed: %s" ex.Message
+```

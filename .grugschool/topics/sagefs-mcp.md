@@ -33,7 +33,7 @@ A blocking send to every subscriber lets one stalled reader stop the rest. A fix
 
 ## where it fits
 
-Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-dashboard` reads the same sessions through its own per-tab connection.
+Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-session-target` shows the dashboard's own per-connection naming of the same sessions.
 
 ## try it
 

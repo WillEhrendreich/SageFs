@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>lists keep the true total and draw a bounded ten</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-cohort-rows">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> lists keep the true total and draw a bounded ten</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs.Core/Features/CohortBoundedView.fs.html#L19"><code>SageFs.Core/Features/CohortBoundedView.fs:19#rowCap</code></a></li>
+            <li><a href="SageFs.Tests/CohortPanelTests.fs.html#L129"><code>SageFs.Tests/CohortPanelTests.fs:129#BOUNDED</code></a></li>
+            <li><a href="SageFs.Tests/CohortPanelTests.fs.html#L142"><code>SageFs.Tests/CohortPanelTests.fs:142#TRUE</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="lists-keep-the-true-total-and-draw-a-bounded-ten">lists keep the true total and draw a bounded ten</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: bounded-rows, overflow-line</span><span class="tag">needs: present-seats</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>Lists keep true totals and bounded rows. <code>rowCap</code> is 10, rows are ordered most-actionable-first, and every hidden class appears in an overflow line (<a href="SageFs.Core/Features/CohortBoundedView.fs.html#L19"><code>SageFs.Core/Features/CohortBoundedView.fs:19#rowCap</code></a>, <a href="SageFs.Tests/CohortPanelTests.fs.html#L129"><code>SageFs.Tests/CohortPanelTests.fs:129#BOUNDED</code></a>). A burst of orphaned claims can fill the ledger without filling the page.</p>
+<p>The bound is a rendering bound, not a data bound. The ledger still holds all 43 claims, the header still says 43, and the overflow line says what the page hid and why. A reader who needs the full list knows a number to ask for.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A silent truncation hides live work behind stale rows. Keep the total in the header, order by actionability and say how many rows each class hid.</p>
+<p>A cap without an overflow line looks like a short ledger. The page must name the gap between what it drew and what it holds.</p>
+<p>A cap that also bounds the claim index changes claim resolution. <code>rowCap</code> bounds rows on the page, and the holder index stays full.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> for the header this bound sits under. <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> keeps the events coming that fill these lists. <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> holds the same habit for test rectangles: bound the drawing, never the data.</p>
+<h2 id="try-it">try it</h2>
+<p>The shared row cap is a named value. Declaration order gives held claims priority over orphaned and released claims.</p>
+<p>the decisive line is <a href="SageFs.Core/Features/CohortBoundedView.fs.html#L19"><code>SageFs.Core/Features/CohortBoundedView.fs:19#rowCap.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;19,30p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></p>
+<p>It prints:</p><pre><code>  let rowCap = 10
+  /// Declaration order = display priority. Do not reorder casually.
+  [&lt;RequireQualifiedAccess&gt;]
+  type ClaimClass =
+    | HeldClaim
+    | OrphanedClaim
+    | ReleasedClaim
+  [&lt;RequireQualifiedAccess&gt;]
+  type MemberClass =
+    | PresentMember</code></pre>
+<p>The cited file <code>SageFs.Core/Features/CohortBoundedView.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/CohortBoundedView.fs">open SageFs.Core/Features/CohortBoundedView.fs</a>.</p>
+</div>
+<p>Forty-three orphaned claims render one true total, ten rows and an overflow line that names what was hidden.</p>
+<p>the decisive line is <a href="SageFs.Tests/CohortPanelTests.fs.html#L142"><code>SageFs.Tests/CohortPanelTests.fs:142#TRUE.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;142,153p&#39; SageFs.Tests/CohortPanelTests.fs</code></p>
+<p>It prints:</p><pre><code>      html |&gt; Expect.stringContains &quot;the heading still reports the TRUE total&quot; &quot;Claims (43)&quot;
+      let cap = Features.CohortBoundedView.rowCap
+      (html.Split(&quot;fence &quot;).Length - 1)
+      |&gt; Expect.equal &quot;only `rowCap` claim rows are drawn&quot; cap
+      html |&gt; Expect.stringContains &quot;the overflow line says how many were hidden and why&quot; (sprintf &quot;+%d more claims (%d orphaned)&quot; (43 - cap) (43 - cap))
+      html |&gt; Expect.stringContains &quot;members are bounded the same way&quot; (sprintf &quot;+%d more members (%d departed)&quot; (44 - cap) (44 - cap))
+    testCase &quot;WHY — get_cohort_status text is bounded the same way, with the true totals and a &#39;+N more&#39; line&quot; &lt;| fun _ -&gt;
+      let members = [ for i in 1 .. 43 -&gt; MemberId.Minted (sprintf &quot;agent-%d&quot; i) ]
+      let frame =
+        frameAfter
+          // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.</code></pre>
+<p>The cited file <code>SageFs.Tests/CohortPanelTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/CohortPanelTests.fs">open SageFs.Tests/CohortPanelTests.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
+flowchart LR
+  A0["the panel counts present seats, and the ledger keeps history"]
+  H["you are here: lists keep the true total and draw a bounded ten"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-cohort-rows" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">all 43 rows, because a bounded view may hide work that needs attention</button></li><li><button type="button" class="opt" data-i="2">the true total, ten actionable rows and an overflow count by class</button></li><li><button type="button" class="opt" data-i="3">ten rows with no total, because the cap is the only number the panel can prove</button></li><li><button type="button" class="opt" data-i="4">the ten newest claims and a note that older claims may still exist</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the true total, ten actionable rows and an overflow count by class</p><div class="why-answer"><b>why</b><p>A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-overflow-line" data-q="sagefs-cohort-rows/q-overflow-line" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>the panel drew ten of 43 claims. what must the page say about the rest?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">nothing, because the cap is the whole story</button></li><li><button type="button" class="opt" data-i="2">a second page with the remaining claims</button></li><li><button type="button" class="opt" data-i="3">a hover tooltip that lists every hidden claim</button></li><li><button type="button" class="opt" data-i="4">an overflow line that names how many were hidden and why</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. an overflow line that names how many were hidden and why</p><div class="why-answer"><b>why</b><p>A cap without a label looks like a short ledger. The overflow line keeps the gap between drawn and held visible.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-cohort-rows"><span class="path-position">step 42 of 44</span> <span class="foot-before">before this: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the stream proves life, and the snapshot cache keeps its guard</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-dashboard-stream">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the stream proves life, and the snapshot cache keeps its guard</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs/DashboardConnection.fs.html#L3"><code>SageFs/DashboardConnection.fs:3#SUSPICION</code></a></li>
+            <li><a href="SageFs/DashboardConnection.fs.html#L4"><code>SageFs/DashboardConnection.fs:4#OWN</code></a></li>
+            <li><a href="SageFs/DashboardConnection.fs.html#L106"><code>SageFs/DashboardConnection.fs:106#daemon-info</code></a></li>
+            <li><a href="SageFs/DashboardConnection.fs.html#L105"><code>SageFs/DashboardConnection.fs:105#whatever</code></a></li>
+            <li><a href="SageFs/DashboardConnection.fs.html#L108"><code>SageFs/DashboardConnection.fs:108#busy-looking</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L1657"><code>SageFs/Dashboard.fs:1657#dashboardWorkerDataTtl</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-stream-proves-life-and-the-snapshot-cache-keeps-its-guard">the stream proves life, and the snapshot cache keeps its guard</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: heartbeat-proof, snapshot-cache-guard</span><span class="tag">needs: one-morph, browser-state-shell, connection-retarget</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>A late heartbeat is a suspicion, never a verdict (<a href="SageFs/DashboardConnection.fs.html#L3"><code>SageFs/DashboardConnection.fs:3#SUSPICION</code></a>). A late one starts a probe: the browser timestamps arrival with its own clock (<a href="SageFs/DashboardConnection.fs.html#L4"><code>SageFs/DashboardConnection.fs:4#OWN</code></a>), then asks <code>/api/daemon-info</code> when the stream is late (<a href="SageFs/DashboardConnection.fs.html#L106"><code>SageFs/DashboardConnection.fs:106#daemon-info</code></a>). Any answer proves life, because the dashboard is served by the daemon (<a href="SageFs/DashboardConnection.fs.html#L105"><code>SageFs/DashboardConnection.fs:105#whatever</code></a>). A refusal means nothing is listening. A timeout needs two consecutive failures before the hard banner appears (<a href="SageFs/DashboardConnection.fs.html#L108"><code>SageFs/DashboardConnection.fs:108#busy-looking</code></a>). A paused page gets a fresh window because its own timer may have been throttled.</p>
+<p>Worker answers have a two-second cache (<a href="SageFs/Dashboard.fs.html#L1657"><code>SageFs/Dashboard.fs:1657#dashboardWorkerDataTtl</code></a>). That cache stays safe because each connection compares the whole snapshot before it renders, then compares the serialized <code>#main</code> again before it sends (<a href="SageFs/Dashboard.fs.html#L821"><code>SageFs/Dashboard.fs:821#monotonic</code></a>). The first tick always renders. An identical snapshot skips the renderer, and a real change still reaches the wire (<a href="SageFs.Tests/SnapshotRenderGuardTests.fs.html#L34"><code>SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical</code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A late heartbeat can mean a busy daemon, a dropped stream or a throttled page. Calling the daemon down at once turns a suspicion into a false verdict. Comparing the server token with the browser clock also breaks under clock skew.</p>
+<p>A TTL cache without the snapshot guard can resend stale HTML. The byte compare alone comes after the expensive render. The snapshot guard skips that work, and the byte compare catches a second unchanged result before send.</p>
+<p>A cache keyed per session is safe across retargets; a cache shared across sessions shows one session's answer under another's header.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-session-target.html">one connection names the session it is watching</a> for the connection that owns this stream and its cache, and <code>sagefs-dashboard-shell</code> for the region the stream morphs. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> is one of the panels the stream keeps fresh. <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> rides the same morph without losing its drill level.</p>
+<h2 id="try-it">try it</h2>
+<p>The probe names its route and its patience. A refusal needs no repeat; a timeout needs two.</p>
+<p>the decisive line is <a href="SageFs/DashboardConnection.fs.html#L108"><code>SageFs/DashboardConnection.fs:108#busy-looking.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;102,110p&#39; SageFs/DashboardConnection.fs</code></p>
+<p>It prints:</p><pre><code>    ReloadedForKey DaemonVersionSignal
+/// The route the page asks &quot;are you there?&quot;. The dashboard is served by the daemon, so any HTTP answer is
+/// proof of life, whatever its status.
+let probeRoute = &quot;/api/daemon-info&quot;
+/// Timeouts in a row before a busy-looking daemon is called down. A refused connection needs no repeat.
+let probeFailuresBeforeDown = 2</code></pre>
+<p>The cited file <code>SageFs/DashboardConnection.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardConnection.fs">open SageFs/DashboardConnection.fs</a>.</p>
+</div>
+<p>The first tick has nothing to compare against, so it renders; an identical snapshot is skipped.</p>
+<p>the decisive line is <a href="SageFs.Tests/SnapshotRenderGuardTests.fs.html#L34"><code>SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;34,45p&#39; SageFs.Tests/SnapshotRenderGuardTests.fs</code></p>
+<p>It prints:</p><pre><code>  test &quot;WHY — an identical snapshot on the next tick is Skip, so renderMainContent/renderNode never run for it&quot; {
+    let firstDecision = SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;
+    match firstDecision with
+    | SnapshotRenderGuard.Decision.Render memoryAfterFirst -&gt;
+      SnapshotRenderGuard.decide memoryAfterFirst &quot;content-a&quot;
+      |&gt; Expect.equal &quot;unchanged content is Skip&quot; SnapshotRenderGuard.Decision.Skip
+    | SnapshotRenderGuard.Decision.Skip -&gt;
+      failtest &quot;the first tick must always render&quot;
+  }
+  test &quot;WHY — a genuinely different snapshot renders and bumps the version by exactly one&quot; {
+    let firstDecision = SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;</code></pre>
+<p>The cited file <code>SageFs.Tests/SnapshotRenderGuardTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/SnapshotRenderGuardTests.fs">open SageFs.Tests/SnapshotRenderGuardTests.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
+flowchart LR
+  A0["one connection names the session it is watching"]
+  H["you are here: the stream proves life, and the snapshot cache keeps its guard"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-dashboard-stream" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-heartbeat-proof" data-q="sagefs-dashboard-stream/q-heartbeat-proof" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>the heartbeat is late and a direct daemon probe times out once. what does the page conclude?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the browser clock is wrong, because the server token and client clock disagree and every late stream must be a clock problem</button></li><li><button type="button" class="opt" data-i="2">the daemon is still suspected alive, because a timeout needs a second failure</button></li><li><button type="button" class="opt" data-i="3">the daemon is down, because one timeout proves that nothing is listening</button></li><li><button type="button" class="opt" data-i="4">the stream is healthy, because a timeout means the page is only backgrounded</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the daemon is still suspected alive, because a timeout needs a second failure</p><div class="why-answer"><b>why</b><p>A timeout can come from load or a paused page. The probe reserves the hard verdict for a refusal or repeated timeouts.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-snapshot-cache-guard" data-q="sagefs-dashboard-stream/q-snapshot-cache-guard" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>worker answers are reused from the two-second cache. what makes the reuse safe?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the browser compares the server heartbeat with its own clock before it accepts a morph</button></li><li><button type="button" class="opt" data-i="2">every stream sends a full page load when the cache age reaches two seconds</button></li><li><button type="button" class="opt" data-i="3">each connection skips equal snapshots and still renders a real change</button></li><li><button type="button" class="opt" data-i="4">the cache stores rendered HTML, so a reused answer can skip the snapshot comparison</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. each connection skips equal snapshots and still renders a real change</p><div class="why-answer"><b>why</b><p>The TTL only reduces worker reads. Structural snapshot equality decides whether rendering is needed, and the final byte compare protects the wire.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-dashboard-stream"><span class="path-position">step 40 of 44</span> <span class="foot-before">before this: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

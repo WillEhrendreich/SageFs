@@ -6,6 +6,10 @@
   const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Generated pages live at different depths (docs/, tools/, skills/). The generator writes the climb back to the
+  // site root on <body>; search uses it for the index and for every result, so a reader finds the same thing from
+  // a subdirectory page as from the front door.
+  const ROOT = document.body.dataset.root || '';
   // A committed answer or an opened reveal ends the try that earned a "pick an option first" hint. One clear for
   // every path keeps the hint from sitting beside the feedback that already answered the question.
   const clearHints = host => {
@@ -305,7 +309,7 @@
     return text;
   };
   const buildToc = (heads, toc) => {
-    if (!toc || !heads.length) { $('.toc')?.remove(); return; }
+    if (!toc || !heads.length) { $('.toc')?.remove(); $('.frame')?.classList.add('no-toc'); return; }
     heads.forEach(h => {
       const li = document.createElement('li'); li.className = h.tagName.toLowerCase();
       const a = document.createElement('a'); a.href = '#' + h.id;
@@ -694,8 +698,12 @@
     const go = i => {
       at = Math.max(0, Math.min(steps.length - 1, i)); seen.add(at);
       steps.forEach((s, k) => s.classList.toggle('here', k === at));
-      [...dots.children].forEach((d, k) => { d.classList.toggle('here', k === at); d.classList.toggle('seen', seen.has(k) && k !== at); });
+      [...dots.children].forEach((d, k) => {
+        d.classList.toggle('here', k === at); d.classList.toggle('seen', seen.has(k) && k !== at);
+        if (k === at) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current');
+      });
       $('b', bar).textContent = w.dataset.title || 'walk through it, say your guess before you open';
+      $('.meter', foot).setAttribute('aria-live', 'polite');
       $('.meter', foot).textContent = `step ${at + 1} of ${steps.length}`;
       $('.prev', foot).disabled = at === 0; $('.next-step', foot).disabled = at === steps.length - 1;
       saveWalk();
@@ -801,19 +809,30 @@
   const searchTierName = t => ({ 0: 'exact heading', 1: 'phrase in text', 2: 'all words', 3: 'any word' })[t] || 'none';
   const box = $('#q'), out = $('#results');
   if (box && out) {
-    let at = -1, loading = null, kind = 'all';
+    let at = -1, loading = null, kind = 'all', indexFailed = false;
     const closeSearch = () => { out.hidden = true; box.setAttribute('aria-expanded', 'false'); box.removeAttribute('aria-activedescendant'); };
     const openSearch = () => box.setAttribute('aria-expanded', 'true');
     // The index ranks teaching pages ahead of generated chapters; this keeps that rule when the word score ties.
     const rank = k => ({ topic: 0, doc: 1, page: 2, chapter: 3 })[k] ?? 2;
     const load = () => loading ??= new Promise(ok => {
       if (window.GRUG_INDEX) return ok();
-      const s = document.createElement('script'); s.src = 'search-index.js'; s.onload = ok; s.onerror = ok; document.head.append(s);
+      const s = document.createElement('script'); s.src = ROOT + 'search-index.js'; s.onload = ok;
+      s.onerror = () => { indexFailed = true; ok(); }; document.head.append(s);
     });
     const run = () => {
       const terms = searchTerms(box.value);
       out.replaceChildren(); at = -1; box.removeAttribute('aria-activedescendant');
-      if (!terms.length || !window.GRUG_INDEX) { closeSearch(); return; }
+      if (!terms.length) { closeSearch(); return; }
+      if (!window.GRUG_INDEX) {
+        // A failed index gets a sentence and a way out. Closing the panel silently taught readers that search is dead.
+        if (indexFailed) {
+          out.replaceChildren();
+          const li = document.createElement('li'), back = document.createElement('a');
+          li.className = 'hit-error'; back.href = ROOT + 'index.html'; back.textContent = 'the school entrance';
+          li.append('grug cannot load search here. Try ', back, '.'); out.append(li); out.hidden = false; openSearch();
+        } else closeSearch();
+        return;
+      }
       const hits = [], seen = new Set();
       for (const e of window.GRUG_INDEX) for (const sec of e.sec) {
         if (kind !== 'all' && e.k !== kind) continue;
@@ -832,7 +851,7 @@
       for (const [index, { e, sec, tier }] of shown.entries()) {
         const li = document.createElement('li'), a = document.createElement('a');
         a.id = 'search-option-' + index; a.setAttribute('role', 'option'); a.setAttribute('aria-selected', 'false');
-        a.href = (e.u || e.s + '.html') + (sec.i ? '#' + sec.i : '');
+        a.href = ROOT + (e.u || e.s + '.html') + (sec.i ? '#' + sec.i : '');
         const i = sec.x.toLowerCase().indexOf(terms[0]), snip = sec.x.slice(Math.max(0, i - 50), Math.max(0, i) + 110);
         const mark = new RegExp('(' + terms.map(reEsc).join('|') + ')', 'ig');
         a.innerHTML = `<span class="hit-tier">${esc(searchTierName(tier))}</span>`
@@ -863,7 +882,7 @@
     box.addEventListener('input', () => {
       // The index is a large static file loaded on the first search. Say so in the results panel instead of leaving
       // the first keystroke looking dead while the browser fetches it.
-      if (!window.GRUG_INDEX) {
+      if (!window.GRUG_INDEX && !indexFailed) {
         out.replaceChildren();
         const note = document.createElement('li');
         note.className = 'hit-loading';

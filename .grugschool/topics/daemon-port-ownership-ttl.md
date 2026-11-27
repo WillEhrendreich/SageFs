@@ -16,6 +16,18 @@ An owner pid can be recycled. `OwnerFence.StartedAtTicks` pins the owner to one 
 
 Idle TTL asks whether anything usable remains. `shouldSelfTerminate` requires no live sessions and no clients for the full TTL (SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate). Client freshness uses a small fixed window rather than the TTL itself (SageFs.Core/DaemonOwnership.fs:316#ttlClientActivityWindow). A faulted tombstone does not count as a usable session (SageFs.Core/DaemonOwnership.fs:329#isUsableSessionStatus). A daemon inside another checkout gets the nested-checkout default when no owner or TTL was supplied (SageFs.Core/DaemonOwnership.fs:278#Timeouts.nestedCheckoutDaemonTtl).
 
+These are the numbers that govern the mechanism, and they are the ones a prediction needs:
+
+| number | value | where |
+| --- | --- | --- |
+| port precedence | `--mcp-port` → `SAGEFS_MCP_PORT` → saved setting → default | SageFs.Core/DaemonPort.fs:3#SAGEFS_MCP_PORT |
+| default ports | 37749 for MCP, 37750 for the dashboard | SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort, SageFs.Core/SageFsConfig.fs:57#DefaultDashboardPort |
+| nested-checkout TTL default | 30 minutes | SageFs.Core/Timeouts.fs:957#nestedCheckoutDaemonTtl |
+| client freshness window | `min` of the TTL and 2 minutes | SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh, SageFs.Core/Timeouts.fs:531#agentActivityFresh |
+| idle-TTL check cadence | 4 checks per TTL, interval clamped to 1 to 30 seconds | SageFs.Core/Timeouts.fs:818#ttlChecksPerTtl |
+
+The freshness row is the one to reason from. The window is capped at `Timeouts.agentActivityFresh`, the same 2 minutes the cohort reaper uses, and capped at the TTL itself so a short custom TTL never sits under a longer window (SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh). The check cadence row is why a TTL-governed daemon exits close to its deadline: with 4 checks per TTL, the longest a healthy idle daemon overshoots is about a quarter of the TTL.
+
 ## what breaks
 
 A copied port order sends the bridge to one daemon while the watchdog watches another. The person sees a live client and a dead supervisor.

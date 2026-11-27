@@ -8,7 +8,7 @@ covers: SageFs/SageFsApp.fs, SageFs/SageFsEffectHandler.fs, SageFs.Tests/Session
 
 ## why
 
-SageFs runs editors, file watchers, test cycles and workers in one daemon. Every state change enters as a `SageFsMsg`, and `SageFsUpdate` routes that value through the model. User actions and system events share the same path, so a test can replay an ordering without a worker or a socket (`SageFs/SageFsApp.fs:155#unified`, `SageFs/SageFsApp.fs:512#routes`).
+SageFs runs editors, file watchers, test cycles and workers in one daemon. Every daemon-model state change enters as a `SageFsMsg`, and `SageFsUpdate` routes that value through the model. Browser signals such as `viewingSessionId`, output pinning and the coverage drill change without that message, because the web dashboard is not the Elm view. User actions and system events share the same path, so a test can replay an ordering without a worker or a socket (`SageFs/SageFsApp.fs:155#unified`, `SageFs/SageFsApp.fs:512#routes`).
 
 Effects stay as data until the impure edge interprets them. `EffectDeps` carries the worker, session and watcher calls that `update` must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (`SageFs/SageFsEffectHandler.fs:95#seam`). That seam lets a test replace a worker with a plain function.
 
@@ -32,7 +32,7 @@ Hashing the file records text the session may never have evaluated. Hash the exa
 
 ## where it fits
 
-Read `sagefs-boot` first for the process and settings that exist before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, followed by `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard` reads the resulting model through per-session queries. `sagefs-mcp` dispatches tool work into the same message path.
+Read `sagefs-boot` first for the process and settings that exist before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, followed by `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. `sagefs-mcp` dispatches tool work into the same message path.
 
 ## try it
 

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/LiveBindingsTweakView.fs:2#ONE</code></li>
-            <li><code>SageFs/LiveBindingsTweakView.fs:80#twSteps</code></li>
-            <li><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text</code></li>
-            <li><code>SageFs/DashboardPanelContext.fs:148#Nothing</code></li>
-            <li><code>SageFs/DashboardTypes.fs:1847#apply</code></li>
-            <li><code>SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified</code></li>
+            <li><a href="SageFs/LiveBindingsTweakView.fs.html#L2"><code>SageFs/LiveBindingsTweakView.fs:2#ONE</code></a></li>
+            <li><a href="SageFs/LiveBindingsTweakView.fs.html#L80"><code>SageFs/LiveBindingsTweakView.fs:80#twSteps</code></a></li>
+            <li><a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text</code></a></li>
+            <li><a href="SageFs/DashboardPanelContext.fs.html#L148"><code>SageFs/DashboardPanelContext.fs:148#Nothing</code></a></li>
+            <li><a href="SageFs/DashboardTypes.fs.html#L1847"><code>SageFs/DashboardTypes.fs:1847#apply</code></a></li>
+            <li><a href="SageFs.Tests/DashboardTestStatusGridTests.fs.html#L2"><code>SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,11 +38,11 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A live binding row shows what it knows and offers the control that fits that state. One exhaustive function gives every <code>PersistenceState</code> a label, a tone and a sentence. A new state stops the build until its words exist (<a href="SageFs/LiveBindingsTweakView.fs.html#L2"><code><code>SageFs/LiveBindingsTweakView.fs:2#ONE</code></code></a>). A row with no safe control says why instead of drawing a dead button.</p>
-<p>The value a person drags lives in a client signal. Each row derives its own signal names from a hex encoding of the row key, so two rows cannot collide (<a href="SageFs/LiveBindingsTweakView.fs.html#L80"><code><code>SageFs/LiveBindingsTweakView.fs:80#twSteps</code></code></a>). The daemon still owns the file, and the morph after a write shows the file's current truth.</p>
-<p>A write checks the address it was drawn from. The row carries the text it showed, and a changed file becomes <code>StaleAddress</code>. The sentence names both versions and says that nothing was written (<a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text</code></code></a>).</p>
-<p>Panel presence has three answers. <code>Shown</code> draws the panel. <code>Hidden</code> keeps a reason and a next step in its place. <code>Quiet</code> keeps an empty node with a stable id when something else may look it up (<a href="SageFs/DashboardPanelContext.fs.html#L148"><code><code>SageFs/DashboardPanelContext.fs:148#Nothing</code></code></a>). The renderer applies that pure decision to seven panels in one snapshot (<a href="SageFs/DashboardTypes.fs.html#L1847"><code><code>SageFs/DashboardTypes.fs:1847#apply</code></code></a>). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.</p>
-<p>Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (<a href="SageFs.Tests/DashboardTestStatusGridTests.fs.html#L2"><code><code>SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified</code></code></a>). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (<a href="SageFs/DashboardFragments.fs.html#L1566"><code><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout</code></code></a>). Status also has a word in the filter and accessible label, so colour carries no lone verdict.</p>
+<p>A live binding row shows what it knows and offers the control that fits that state. One exhaustive function gives every <code>PersistenceState</code> a label, a tone and a sentence. A new state stops the build until its words exist (<a href="SageFs/LiveBindingsTweakView.fs.html#L2"><code>SageFs/LiveBindingsTweakView.fs:2#ONE</code></a>). A row with no safe control says why instead of drawing a dead button.</p>
+<p>The value a person drags lives in a client signal. Each row derives its own signal names from a hex encoding of the row key, so two rows cannot collide (<a href="SageFs/LiveBindingsTweakView.fs.html#L80"><code>SageFs/LiveBindingsTweakView.fs:80#twSteps</code></a>). The daemon still owns the file, and the morph after a write shows the file's current truth.</p>
+<p>A write checks the address it was drawn from. The row carries the text it showed, and a changed file becomes <code>StaleAddress</code>. The sentence names both versions and says that nothing was written (<a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text</code></a>).</p>
+<p>Panel presence has three answers. <code>Shown</code> draws the panel. <code>Hidden</code> keeps a reason and a next step in its place. <code>Quiet</code> keeps an empty node with a stable id when something else may look it up (<a href="SageFs/DashboardPanelContext.fs.html#L148"><code>SageFs/DashboardPanelContext.fs:148#Nothing</code></a>). The renderer applies that pure decision to seven panels in one snapshot (<a href="SageFs/DashboardTypes.fs.html#L1847"><code>SageFs/DashboardTypes.fs:1847#apply</code></a>). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.</p>
+<p>Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (<a href="SageFs.Tests/DashboardTestStatusGridTests.fs.html#L2"><code>SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified</code></a>). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (<a href="SageFs/DashboardFragments.fs.html#L1566"><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout</code></a>). Status also has a word in the filter and accessible label, so colour carries no lone verdict.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A fallback that prints a new state's case name hides the missing decision. The exhaustive match is the reminder that a person must write the label and the next action.</p>
 <p>A drag value kept only on the server is overwritten by the next morph. The knob jumps back while the pointer is still down. Keep the in-flight count in the row's signal.</p>
@@ -50,10 +50,10 @@
 <p>An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.</p>
 <p>Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a> applies the same presence rules to cohort history.</p>
+<p>Read <code>sagefs-dashboard-shell</code> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> applies the same presence rules to cohort history, and <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> contrasts the packed coverage renderer with the uniform test grid.</p>
 <h2 id="try-it">try it</h2>
 <p>The stale branch covers edited text, a moved expression and a missing expression. Every branch returns the same refusal shape.</p>
-<p>the decisive line is SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text.</p>
+<p>the decisive line is <a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;241,252p&#39; SageFs/LiveBindingsTweakView.fs</code></p>
 <p>It prints:</p><pre><code>      Detail = sprintf &quot;The file changed after this row was drawn. The row showed %s, and %s. Nothing was written.&quot; stale.Seen.Text nowText }
   | PersistenceState.Refused(refusal, _) -&gt;
@@ -70,7 +70,7 @@
 <p>The cited file <code>SageFs/LiveBindingsTweakView.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsTweakView.fs">open SageFs/LiveBindingsTweakView.fs</a>.</p>
 </div>
 <p>The renderer asks the pure context for each decision. It does not invent a second visibility rule in markup.</p>
-<p>the decisive line is SageFs/DashboardTypes.fs:1847#apply.</p>
+<p>the decisive line is <a href="SageFs/DashboardTypes.fs.html#L1847"><code>SageFs/DashboardTypes.fs:1847#apply.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1847,1857p&#39; SageFs/DashboardTypes.fs</code></p>
 <p>It prints:</p><pre><code>  let apply (facts: PanelFacts) (snap: DashboardSnapshot) : DashboardSnapshot =
     { snap with
@@ -84,7 +84,7 @@
 <p>The cited file <code>SageFs/DashboardTypes.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardTypes.fs">open SageFs/DashboardTypes.fs</a>.</p>
 </div>
 <p>The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.</p>
-<p>the decisive line is SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout.</p>
+<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L1566"><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1566,1577p&#39; SageFs/DashboardFragments.fs</code></p>
 <p>It prints:</p><pre><code>  match Features.LiveTesting.TestStatusGrid.layout testStatusGridWidthPx entries with
   | None -&gt; Elem.div [] []
@@ -103,11 +103,13 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a>, <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
 flowchart LR
-  A0["each tab owns its view, and the server renders the truth"]
   H["you are here: panels say what they know, and live controls keep their state"]
-  A0 --> H
+  B0["coverage packs a hierarchy, and one per-session signal picks the drill level"]
+  B1["the panel counts present seats, and the ledger keeps history"]
+  H --> B0
+  H --> B1
 </pre>
 </div>
         </details>
@@ -159,7 +161,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-live-tweaks"><span class="path-position">step 35 of 36</span> <span class="foot-before">before this: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span> <span class="foot-next">next in the cave: <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-live-tweaks"><span class="path-position">step 38 of 44</span> <span class="foot-before">before this: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span> <span class="foot-next">next in the cave: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

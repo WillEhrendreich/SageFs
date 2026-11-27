@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></li>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></li>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></li>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></li>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></li>
-            <li><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L32"><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L118"><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L145"><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L257"><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L271"><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -39,10 +39,10 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/HostCoreAdoption.fs</code>:</p><ul><li>reflection in 1 place(s) (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug moves adoption before process spawn because the native host binder wins before managed load hooks can. <code>SageFs.Host</code> carries <code>SageFs.Core</code> as a trusted platform assembly, so preloading the project's copy inside the spawned process still resolves the host's own copy (SageFs.Core/HostCoreAdoption.fs:32#launched). The fix gives the new process a private host directory whose Core file is already the candidate.</p>
-<p>The decision reads three facts. Version checks the API contract, SHA-256 checks the bytes, and write time orders two different builds (SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData, SageFs.Core/HostCoreAdoption.fs:145#CLOCK). Equal bytes are adopted whatever the clock says. Different newer bytes are adopted as the rebuild the person just made. Different older bytes are refused because the worker would die on a method the daemon calls. A different version is refused with remediation.</p>
-<p>The dangerous case has the same version. <code>isStaleCopy</code> names equal version, different bytes and an older write time (SageFs.Core/HostCoreAdoption.fs:189#STALE). The daemon removes that copy before session creation so the project rebuild writes back the daemon's Core (SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor). The refusal remains for a copy the rebuild cannot replace.</p>
-<p><code>materialize</code> copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.</p>
+<p>Grug moves adoption before process spawn because the native host binder wins before managed load hooks can. <code>SageFs.Host</code> carries <code>SageFs.Core</code> as a trusted platform assembly, so preloading the project's copy inside the spawned process still resolves the host's own copy (<a href="SageFs.Core/HostCoreAdoption.fs.html#L32"><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></a>). The fix gives the new process a private host directory whose Core file is already the candidate.</p>
+<p>The decision reads three facts. Version checks the API contract, SHA-256 checks the bytes, and write time orders two different builds (<a href="SageFs.Core/HostCoreAdoption.fs.html#L118"><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></a>, <a href="SageFs.Core/HostCoreAdoption.fs.html#L145"><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></a>). Equal bytes are adopted whatever the clock says. Different newer bytes are adopted as the rebuild the person just made. Different older bytes are refused because the worker would die on a method the daemon calls. A different version is refused with remediation.</p>
+<p>The dangerous case has the same version. <code>isStaleCopy</code> names equal version, different bytes and an older write time (<a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></a>). The daemon removes that copy before session creation so the project rebuild writes back the daemon's Core (<a href="SageFs.Core/HostCoreAdoption.fs.html#L257"><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></a>). The refusal remains for a copy the rebuild cannot replace.</p>
+<p><code>materialize</code> copies the shared host and substitutes the candidate Core in a fresh per-session root (<a href="SageFs.Core/HostCoreAdoption.fs.html#L271"><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></a>). Grug leaves the shared directory alone because other workers spawn from it and keep files open.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A version-only gate waves an older same-version Core into the worker. The failure then appears as a <code>MissingMethodException</code> inside the product, with the useful trace in a worker log.</p>
 <p>A bytes-only gate refuses a newer same-version rebuild whose bytes differ from the daemon's. A clock-only gate refuses a plain project reference that copied the daemon's own Core when its timestamp differs.</p>
@@ -52,7 +52,7 @@
 <p>Read SageFs.Core/HostCoreAdoption.fs from the binder comment through <code>decide</code>, <code>isStaleCopy</code> and <code>materialize</code>. Grug reads <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first for the process boundary. <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a>, <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> and <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> explain what stays valid inside the worker after that spawn succeeds.</p>
 <h2 id="try-it">try it</h2>
 <p>Give the host and candidate the same version. First use equal bytes with an older candidate timestamp. The candidate is adopted. Then change the bytes and keep the older timestamp. The candidate is stale. Make the different bytes newer, and the candidate is adopted.</p>
-<p>The decisive line is SageFs.Core/HostCoreAdoption.fs:189#STALE.</p>
+<p>The decisive line is <a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;189,200p&#39; SageFs.Core/HostCoreAdoption.fs</code></p>
 <p>It prints:</p><pre><code>  /// Whether a project&#39;s copy of the Core is a STALE one: the same version as the daemon&#39;s, different bytes, written before the
   /// daemon&#39;s build. It is the case `decide` refuses as an &quot;OLDER build&quot; (a property test holds the two together), named here so the
@@ -125,7 +125,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="core-adoption-version-gate"><span class="path-position">step 30 of 36</span> <span class="foot-before">before this: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a></span> <span class="foot-next">next in the cave: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a></span></div>
+        <div class="next" id="next-mount" data-page="core-adoption-version-gate"><span class="path-position">step 33 of 44</span> <span class="foot-before">before this: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a></span> <span class="foot-next">next in the cave: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/SageFsApp.fs:155#unified</code></li>
-            <li><code>SageFs/SageFsApp.fs:512#routes</code></li>
-            <li><code>SageFs/SageFsEffectHandler.fs:95#seam</code></li>
-            <li><code>SageFs/SageFsApp.fs:345#WRITE-path</code></li>
-            <li><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></li>
-            <li><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></li>
+            <li><a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a></li>
+            <li><a href="SageFs/SageFsApp.fs.html#L512"><code>SageFs/SageFsApp.fs:512#routes</code></a></li>
+            <li><a href="SageFs/SageFsEffectHandler.fs.html#L95"><code>SageFs/SageFsEffectHandler.fs:95#seam</code></a></li>
+            <li><a href="SageFs/SageFsApp.fs.html#L345"><code>SageFs/SageFsApp.fs:345#WRITE-path</code></a></li>
+            <li><a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></a></li>
+            <li><a href="SageFs/SageFsApp.fs.html#L317"><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,11 +38,11 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>SageFs runs editors, file watchers, test cycles and workers in one daemon. Every state change enters as a <code>SageFsMsg</code>, and <code>SageFsUpdate</code> routes that value through the model. User actions and system events share the same path, so a test can replay an ordering without a worker or a socket (<a href="SageFs/SageFsApp.fs.html#L155"><code><code>SageFs/SageFsApp.fs:155#unified</code></code></a>, <a href="SageFs/SageFsApp.fs.html#L512"><code><code>SageFs/SageFsApp.fs:512#routes</code></code></a>).</p>
-<p>Effects stay as data until the impure edge interprets them. <code>EffectDeps</code> carries the worker, session and watcher calls that <code>update</code> must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (<a href="SageFs/SageFsEffectHandler.fs.html#L95"><code><code>SageFs/SageFsEffectHandler.fs:95#seam</code></code></a>). That seam lets a test replace a worker with a plain function.</p>
-<p>Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (<code>SageFs/SageFsApp.fs:345#WRITE-path</code>). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (<a href="SageFs/SageFsApp.fs.html#L374"><code><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></code></a>). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (<a href="SageFs/SageFsApp.fs.html#L317"><code><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></code></a>).</p>
-<p>Streamed results need two bounds. <code>PendingRunSummary</code> keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (<a href="SageFs/SageFsApp.fs.html#L68"><code><code>SageFs/SageFsApp.fs:68#GB</code></code></a>, <a href="SageFs/SageFsApp.fs.html#L87"><code><code>SageFs/SageFsApp.fs:87#retained</code></code></a>). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (<a href="SageFs/SageFsApp.fs.html#L404"><code><code>SageFs/SageFsApp.fs:404#400</code></code></a>).</p>
-<p>A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (<a href="SageFs/SageFsEffectHandler.fs.html#L54"><code><code>SageFs/SageFsEffectHandler.fs:54#computed</code></code></a>, <a href="SageFs/SageFsEffectHandler.fs.html#L62"><code><code>SageFs/SageFsEffectHandler.fs:62#chars</code></code></a>). Every source-binding path announces that same fact through <code>SourceBound</code>.</p>
+<p>SageFs runs editors, file watchers, test cycles and workers in one daemon. Every daemon-model state change enters as a <code>SageFsMsg</code>, and <code>SageFsUpdate</code> routes that value through the model. Browser signals such as <code>viewingSessionId</code>, output pinning and the coverage drill change without that message, because the web dashboard is not the Elm view. User actions and system events share the same path, so a test can replay an ordering without a worker or a socket (<a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a>, <a href="SageFs/SageFsApp.fs.html#L512"><code>SageFs/SageFsApp.fs:512#routes</code></a>).</p>
+<p>Effects stay as data until the impure edge interprets them. <code>EffectDeps</code> carries the worker, session and watcher calls that <code>update</code> must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (<a href="SageFs/SageFsEffectHandler.fs.html#L95"><code>SageFs/SageFsEffectHandler.fs:95#seam</code></a>). That seam lets a test replace a worker with a plain function.</p>
+<p>Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (<a href="SageFs/SageFsApp.fs.html#L345"><code>SageFs/SageFsApp.fs:345#WRITE-path</code></a>). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (<a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></a>). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (<a href="SageFs/SageFsApp.fs.html#L317"><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></a>).</p>
+<p>Streamed results need two bounds. <code>PendingRunSummary</code> keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (<a href="SageFs/SageFsApp.fs.html#L68"><code>SageFs/SageFsApp.fs:68#GB</code></a>, <a href="SageFs/SageFsApp.fs.html#L87"><code>SageFs/SageFsApp.fs:87#retained</code></a>). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (<a href="SageFs/SageFsApp.fs.html#L404"><code>SageFs/SageFsApp.fs:404#400</code></a>).</p>
+<p>A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (<a href="SageFs/SageFsEffectHandler.fs.html#L54"><code>SageFs/SageFsEffectHandler.fs:54#computed</code></a>, <a href="SageFs/SageFsEffectHandler.fs.html#L62"><code>SageFs/SageFsEffectHandler.fs:62#chars</code></a>). Every source-binding path announces that same fact through <code>SourceBound</code>.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A view that writes model fields splits event ordering across two places. Two messages can land in a different order on another run, and replay stops producing the same state.</p>
 <p>A worker callback that mutates the model runs beside the update loop. Its write can interleave with a user action. Effects and reply messages keep that work outside the pure step.</p>
@@ -50,10 +50,10 @@
 <p>Retaining every result ties memory to run length. A missing completion event leaves no drain. Keep counts, cap distinct reasons and bound the raw queue.</p>
 <p>Hashing the file records text the session may never have evaluated. Hash the exact buffer text that crossed the worker boundary.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> reads the resulting model through per-session queries. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
+<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <code>sagefs-dashboard-shell</code> reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.</p>
-<p>the decisive line is SageFs/SageFsApp.fs:374#cycleOwnedBySession.</p>
+<p>the decisive line is <a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;374,385p&#39; SageFs/SageFsApp.fs</code></p>
 <p>It prints:</p><pre><code>  let cycleOwnedBySession (sessionId: string) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
     match model.LiveTesting.TestState.SessionDiscovery |&gt; Map.containsKey sessionId with
@@ -69,7 +69,7 @@
 <p>The cited file <code>SageFs/SageFsApp.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/SageFsApp.fs">open SageFs/SageFsApp.fs</a>.</p>
 </div>
 <p>The second proof folds one result into counts. The length check stops new distinct reasons at the cap while <code>NeverReportedCount</code> keeps the true total.</p>
-<p>the decisive line is SageFs/SageFsApp.fs:106#List.length.</p>
+<p>the decisive line is <a href="SageFs/SageFsApp.fs.html#L106"><code>SageFs/SageFsApp.fs:106#List.length.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;106,117p&#39; SageFs/SageFsApp.fs</code></p>
 <p>It prints:</p><pre><code>              || List.length agg.NeverReportedReasons &gt;= maxReasons with
         | true -&gt; agg.NeverReportedReasons
@@ -86,11 +86,13 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
 flowchart LR
   H["you are here: one message changes state, and effects cross one edge"]
   B0["tool calls route to workers with typed refusals"]
+  B1["the owner seeded before the hook gets its subscription by hand"]
   H --> B0
+  H --> B1
 </pre>
 </div>
         </details>
@@ -157,7 +159,7 @@ flowchart LR
 <li><a href="https://guide.elm-lang.org/architecture">The Elm Architecture &#183; An Introduction to Elm</a> <span class="resource-kind">docs</span><p>The guide names the Model View Update split and the Cmd and Sub boundary that a reader can carry to other Elm programs beyond SageFs&#39;s own loop.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="sagefs-loop"><span class="path-position">step 23 of 36</span> <span class="foot-before">before this: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span> <span class="foot-next">next in the cave: <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-loop"><span class="path-position">step 24 of 44</span> <span class="foot-before">before this: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span> <span class="foot-next">next in the cave: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

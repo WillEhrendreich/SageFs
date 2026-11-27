@@ -33,7 +33,7 @@ Area-scaled cells shrink as the test count grows. Thousands of tiny specks encod
 
 ## where it fits
 
-Read `sagefs-dashboard` first for the shell, `#main` morph and per-tab signals. This page covers the controls and panels inside that shell. Read `SageFs/LiveBindingsTweakView.fs` for row state and stale writes, then `SageFs/DashboardPanelContext.fs` for presence and `SageFs/DashboardFragments.fs` for the rectangle renderers. `sagefs-cohorts` applies the same presence rules to cohort history.
+Read `sagefs-dashboard-shell` first for the shell, `#main` morph and per-tab signals. This page covers the controls and panels inside that shell. Read `SageFs/LiveBindingsTweakView.fs` for row state and stale writes, then `SageFs/DashboardPanelContext.fs` for presence and `SageFs/DashboardFragments.fs` for the rectangle renderers. `sagefs-cohort-seats` applies the same presence rules to cohort history, and `coverage-drill-state` contrasts the packed coverage renderer with the uniform test grid.
 
 ## try it
 

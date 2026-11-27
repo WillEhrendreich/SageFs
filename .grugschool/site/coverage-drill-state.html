@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>coverage packs a hierarchy, and one per-session signal picks the drill level</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="coverage-drill-state">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> coverage packs a hierarchy, and one per-session signal picks the drill level</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs/DashboardFragments.fs.html#L1558"><code>SageFs/DashboardFragments.fs:1558#320x180</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L1533"><code>SageFs/DashboardFragments.fs:1533#420.0</code></a></li>
+            <li><a href="SageFs.Core/Features/Treemap.fs.html#L250"><code>SageFs.Core/Features/Treemap.fs:250#c.Weight</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L1693"><code>SageFs/DashboardFragments.fs:1693#26.0</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L1641"><code>SageFs/DashboardFragments.fs:1641#zero-round-trip</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L1700"><code>SageFs/DashboardFragments.fs:1700#child.Id</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="coverage-packs-a-hierarchy-and-one-per-session-signal-picks-the-drill-level">coverage packs a hierarchy, and one per-session signal picks the drill level</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: drill-signal, coverage-rectangles</span><span class="tag">needs: readable-rectangles, panel-presence</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>Coverage is not the test grid. The test grid draws one uniform chip per test inside a fixed box and a scroll bound (<a href="SageFs/DashboardFragments.fs.html#L1558"><code>SageFs/DashboardFragments.fs:1558#320x180</code></a>, <a href="SageFs/DashboardFragments.fs.html#L1533"><code>SageFs/DashboardFragments.fs:1533#420.0</code></a>). Coverage draws a solution, project, file and symbol hierarchy as packed rectangles at the current level, laid out by weight, with label floors that keep names readable (<a href="SageFs.Core/Features/Treemap.fs.html#L250"><code>SageFs.Core/Features/Treemap.fs:250#c.Weight</code></a>, <a href="SageFs/DashboardFragments.fs.html#L1693"><code>SageFs/DashboardFragments.fs:1693#26.0</code></a>). The two data shapes get two renderers, and generalizing &ldquo;use uniform cells&rdquo; to coverage loses the hierarchy the rectangles exist to show.</p>
+<p>The drill is one mechanism. Every drill level is rendered into the DOM, gated by the per-session drill signal: the root shows by default, every other level shows only on an exact id match, and a click sets the signal, so switching levels is a client-side update with no round trip (<a href="SageFs/DashboardFragments.fs.html#L1641"><code>SageFs/DashboardFragments.fs:1641#zero-round-trip</code></a>, <a href="SageFs/DashboardFragments.fs.html#L1700"><code>SageFs/DashboardFragments.fs:1700#child.Id</code></a>). A server morph does not reset the level, because the show expression is re-evaluated from the client signal store on every render (<a href="SageFs/DashboardFragments.fs.html#L1645"><code>SageFs/DashboardFragments.fs:1645#morph-survive</code></a>, <a href="SageFs/DashboardFragments.fs.html#L1646"><code>SageFs/DashboardFragments.fs:1646#re-evaluated</code></a>).</p>
+<p>The signal is scoped by session id, so several open session cards never fight over one drill position (<a href="SageFs/DashboardFragments.fs.html#L1714"><code>SageFs/DashboardFragments.fs:1714#scopes</code></a>, <a href="SageFs/DashboardFragments.fs.html#L1721"><code>SageFs/DashboardFragments.fs:1721#coverageDrill_</code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>One shared drill signal makes two open cards steal each other's level. The signal name carries the session id, so each card drills alone.</p>
+<p>Uniform cells on the hierarchy throw away the area the treemap spends on weight. Packed rectangles on 14,360 tests collapse to specks that label nothing. The renderer follows the data shape.</p>
+<p>A drill position stored in the server's snapshot resets on every morph and needs a round trip per click. The signal keeps the position client-side, and the morph leaves it alone.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for the uniform test grid this renderer is contrasted against, and <code>sagefs-dashboard-shell</code> for the region both render into. <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> carries the morphs this signal survives.</p>
+<h2 id="try-it">try it</h2>
+<p>Every drill level is built once, shown by the signal, and re-evaluated after a morph without a round trip.</p>
+<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L1646"><code>SageFs/DashboardFragments.fs:1646#re-evaluated.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1636,1650p&#39; SageFs/DashboardFragments.fs</code></p>
+<p>It prints:</p><pre><code>  ]
+/// Render one drill level (root, a project, a file, or a symbol) plus every
+/// descendant level, as sibling `&lt;div&gt;`s gated by the per-session drill
+/// signal — clicking a packed region sets the signal to that region&#39;s `Id`,
+/// so switching the visible level is a zero-round-trip client update (the
+/// same &quot;signal-driven, zero-JS filtering&quot; pattern as `renderTestFilterBar`
+/// above). The root level shows by default (`!$signal`) since no drill has
+/// happened yet; every other level shows only on an exact id match — this
+/// is what lets the signal morph-survive with no `Ds.attr&#39;` rebind needed:
+/// `Ds.show` is re-evaluated live from the client-side signal store on every
+/// render, so a server morph can never reset &quot;where am I&quot; client state.
+let rec private renderCoverageLevels
+  (drillSignal: string)
+  (width: float)</code></pre>
+<p>The cited file <code>SageFs/DashboardFragments.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardFragments.fs">open SageFs/DashboardFragments.fs</a>.</p>
+</div>
+<p>The panel scopes the drill signal by session id and renders the levels at one size.</p>
+<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L1721"><code>SageFs/DashboardFragments.fs:1721#coverageDrill_.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1721,1732p&#39; SageFs/DashboardFragments.fs</code></p>
+<p>It prints:</p><pre><code>    let drillSignal = signalIdent (sprintf &quot;coverageDrill_%s&quot; sid)
+    let legend =
+      Elem.div
+        [ Attr.style &quot;display:flex;gap:6px;align-items:center;font-size:0.857rem;color:var(--fg-dim);margin-bottom:4px;flex-wrap:wrap;&quot; ]
+        [ Elem.span [] [ Text.raw &quot;Legend:&quot; ]
+          coverageLegendSwatch &quot;pass&quot; (coverageStatusColor Features.Treemap.CoverageStatus.Covered)
+          coverageLegendSwatch &quot;fail&quot; (coverageStatusColor Features.Treemap.CoverageStatus.Failed)
+          coverageLegendSwatch &quot;running&quot; (coverageStatusColor Features.Treemap.CoverageStatus.Running)
+          coverageLegendSwatch &quot;none&quot; (coverageStatusColor Features.Treemap.CoverageStatus.Uncovered) ]
+    Elem.div [ Attr.style &quot;overflow-x:auto;&quot; ] [
+      legend
+      Elem.div [] (renderCoverageLevels drillSignal 300.0 160.0 None root)</code></pre>
+<p>The cited file <code>SageFs/DashboardFragments.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardFragments.fs">open SageFs/DashboardFragments.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><pre class="mermaid">
+flowchart LR
+  A0["panels say what they know, and live controls keep their state"]
+  H["you are here: coverage packs a hierarchy, and one per-session signal picks the drill level"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="coverage-drill-state" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-drill-signal" data-q="coverage-drill-state/q-drill-signal" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>two session cards drill their coverage treemaps to different levels, and a server morph arrives. what does each card show?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">both cards reset to the root level, because a morph replaces the region the levels live in</button></li><li><button type="button" class="opt" data-i="2">the last card clicked wins, because one drill signal serves every open panel</button></li><li><button type="button" class="opt" data-i="3">each card keeps its own level, because the drill signal is named per session id and the morph never rewrites it</button></li><li><button type="button" class="opt" data-i="4">the server stores each card's level in the session model and re-sends it with the next morph</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. each card keeps its own level, because the drill signal is named per session id and the morph never rewrites it</p><div class="why-answer"><b>why</b><p>The signal name carries the session id, so two open cards hold two drill positions. A morph re-evaluates each level's show expression from the client signal store, so a server render cannot reset where a reader drilled.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-coverage-rectangles" data-q="coverage-drill-state/q-coverage-rectangles" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>one panel must show 14,360 test results, and another must show a solution, project, file and symbol hierarchy. which renderer fits which?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a duration-scaled treemap for both, because area is the honest encoding at either size</button></li><li><button type="button" class="opt" data-i="2">packed hierarchy rectangles for the 14,360 tests, and one uniform chip per cell for the hierarchy</button></li><li><button type="button" class="opt" data-i="3">uniform chips with a scroll bound for the 14,360 tests, and packed hierarchy rectangles at a 300x160 level with 26x14 label floors for the hierarchy</button></li><li><button type="button" class="opt" data-i="4">one aggregate row per status for both, because both shapes are too large to draw</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. uniform chips with a scroll bound for the 14,360 tests, and packed hierarchy rectangles at a 300x160 level with 26x14 label floors for the hierarchy</p><div class="why-answer"><b>why</b><p>One chip per test keeps a visible slot for every result at any count. A hierarchy needs area for weight, so coverage packs rectangles at one level with floors that keep labels readable.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="coverage-drill-state"><span class="path-position">step 39 of 44</span> <span class="foot-before">before this: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></span> <span class="foot-next">next in the cave: <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

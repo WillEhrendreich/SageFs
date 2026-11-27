@@ -1,0 +1,69 @@
+---
+tier: 4
+requires: connection-retarget
+concepts: name-the-session, eval-refusal
+covers: SageFs/DashboardTypes.fs, SageFs/DashboardRequests.fs
+---
+
+# a mutating route names its session, or it refuses with the candidates
+
+## why
+
+A mutating route takes an explicit session id. One live session and no id still works. Several sessions and no id returns `AmbiguousSessions` with the candidates, because the ambient pointer can move between a second client's clicks (`SageFs/DashboardTypes.fs:101#unambiguous`). No sessions at all is its own refusal, and an unknown id says so by name.
+
+The Evaluate click makes the same choice before it runs code, and each refusal keeps the code in the box (`SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace`). A blank code, a missing session and an invalid id are three separate reasons, so the reader can fix the one that fired without guessing.
+
+## what breaks
+
+A mutating route that reads the active pointer can change another tab's session. The refusal names the candidates so the caller can send an id.
+
+One shared refusal for "no session" leaves the caller guessing between an empty registry, an ambiguous choice and a typo. The three answers are distinct values, and the caller acts on each differently.
+
+An Evaluate that drops the typed code on a refusal makes the person retype it. Every refusal path leaves the code where the person wrote it.
+
+## where it fits
+
+Read `sagefs-session-target` for the per-connection signal that names a session when the caller does. `sagefs-encoding-sinks` renders the refusal text safely once it crosses to the page. `sagefs-mcp` applies the same typed-refusal habit to tool calls.
+
+## try it
+
+The route resolves an id, a single session, an empty registry and an ambiguous crowd. The crowd case is the refusal that keeps the ambient pointer out of the decision.
+
+the decisive line is SageFs/DashboardTypes.fs:101#unambiguous.
+
+```proof
+sed -n '94,105p' SageFs/DashboardTypes.fs
+---
+        | Ok id ->
+          match sessions |> List.exists (fun s -> s.Id = id) with
+          | true -> Ok raw
+          | false -> Error (SageFsError.SessionNotFound raw)
+        | Error _ -> Error (SageFsError.SessionNotFound raw)
+    | None ->
+      match sessions with
+      // Single client, single session: unambiguous, so this must keep working.
+      | [ single ] -> Ok(SageFs.WorkerProtocol.SessionId.value single.Id)
+      // Several sessions: refuse rather than read the ambient pointer.
+      | _ when List.isEmpty sessions -> Error SageFsError.NoActiveSessions
+      | many -> Error (SageFsError.AmbiguousSessions (describe many))
+```
+
+The Evaluate decision returns one of four refusals before any code runs, and the refusal message names the retarget the reader should do.
+
+the decisive line is SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace.
+
+```proof
+sed -n '41,51p' SageFs/DashboardRequests.fs
+---
+module EvalRequest =
+  /// Decide what an Evaluate click asks for: the typed session id and the code with its `;;` terminator, or the one
+  /// reason it cannot run.
+  let decide (signals: EvalSignals) : Result<WorkerProtocol.SessionId * string, EvalRefusal> =
+    match String.IsNullOrWhiteSpace signals.Code with
+    | true -> Result.Error EvalRefusal.BlankCode
+    | false ->
+      match String.IsNullOrEmpty signals.ViewingSessionId with
+      | true -> Result.Error EvalRefusal.NoSessionInView
+      | false ->
+        match WorkerProtocol.SessionId.validate signals.ViewingSessionId with
+```

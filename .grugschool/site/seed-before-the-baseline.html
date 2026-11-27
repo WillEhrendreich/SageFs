@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> senior grug (level 3 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></li>
-            <li><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></li>
-            <li><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></li>
-            <li><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></li>
-            <li><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></li>
-            <li><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></li>
+            <li><a href="scripts/lemmings/LemRun/Workspace.fs.html#L80"><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Workspace.fs.html#L90"><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Env.fs.html#L84"><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Workspace.fs.html#L145"><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Workspace.fs.html#L101"><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,16 +38,16 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A task needs a known starting state and a diff that belongs to the lemming. <code>setupFor</code> runs before the baseline commit, so the seeded bug becomes part of the starting state (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L80"><code><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></code></a>). The small-fix task changes one comparison in <code>RingBuffer.tryGet</code> on the disposable copy. <code>replaceExact</code> refuses a missing or ambiguous match (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L90"><code><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></code></a>).</p>
-<p>The repository then records that state as <code>lem-baseline</code> (<a href="scripts/lemmings/LemRun/Env.fs.html#L84"><code><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></code></a>). <code>cmdBaseline</code> excludes <code>bin/</code>, <code>obj/</code> and <code>.SageFs/</code> so build output does not become the lemming's work (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></code></a>). <code>changedFiles</code> combines the tracked diff from the tag with untracked files that git does not ignore (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L145"><code><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></code></a>).</p>
-<p>Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L101"><code><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></code></a>).</p>
+<p>A task needs a known starting state and a diff that belongs to the lemming. <code>setupFor</code> runs before the baseline commit, so the seeded bug becomes part of the starting state (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L80"><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></a>). The small-fix task changes one comparison in <code>RingBuffer.tryGet</code> on the disposable copy. <code>replaceExact</code> refuses a missing or ambiguous match (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L90"><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></a>).</p>
+<p>The repository then records that state as <code>lem-baseline</code> (<a href="scripts/lemmings/LemRun/Env.fs.html#L84"><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></a>). <code>cmdBaseline</code> excludes <code>bin/</code>, <code>obj/</code> and <code>.SageFs/</code> so build output does not become the lemming's work (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></a>). <code>changedFiles</code> combines the tracked diff from the tag with untracked files that git does not ignore (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L145"><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></a>).</p>
+<p>Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L101"><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Seeding after the baseline puts the setup change in the lemming's diff. The exact-file oracle then refuses a correct fix. A broad replacement can silently alter several comparisons or miss the intended one. Build output in the diff creates stray changes and can hide the one source edit that matters. Unpinned git config lets the fixture influence how the harness reads its own repository.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>scripts/lemmings/LemRun/Workspace.fs</code> from <code>setupFor</code> through <code>changedFiles</code>. Then read <code>scripts/lemmings/LemRun/Env.fs</code> for the named baseline tag. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> consumes the resulting diff. <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> consumes the suite result. <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> applies the same fixture discipline to a prebuilt integration worktree.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof opens task setup. The one-character seed happens before the repository baseline exists.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L82"><code><code>scripts/lemmings/LemRun/Workspace.fs:82#setupFor</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L82"><code>scripts/lemmings/LemRun/Workspace.fs:82#setupFor</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;82,93p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
 <p>It prints:</p><pre><code>let setupFor (task: string) : (string -&gt; unit) option =
   match task with
@@ -64,7 +64,7 @@
 <p>The cited file <code>scripts/lemmings/LemRun/Workspace.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Workspace.fs">open scripts/lemmings/LemRun/Workspace.fs</a>.</p>
 </div>
 <p>The second proof opens the baseline record. Its excludes and tag define what the later diff means.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;140,144p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
 <p>It prints:</p><pre><code>let cmdBaseline : Baseline =
   { UserName = &quot;lemming&quot;; Message = &quot;lemming baseline&quot;; Excludes = [ &quot;bin/&quot;; &quot;obj/&quot;; &quot;.SageFs/&quot; ]; GitignoreIfAbsent = []; Tag = true }
@@ -123,7 +123,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="seed-before-the-baseline"><span class="path-position">step 7 of 36</span> <span class="foot-before">before this: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span> <span class="foot-next">next in the cave: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span></div>
+        <div class="next" id="next-mount" data-page="seed-before-the-baseline"><span class="path-position">step 7 of 44</span> <span class="foot-before">before this: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span> <span class="foot-next">next in the cave: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

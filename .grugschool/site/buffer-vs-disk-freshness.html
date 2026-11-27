@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></li>
-            <li><code>SageFs.Core/WorkerProtocol.fs:396#identity</code></li>
-            <li><code>SageFs/SourceStateProbe.fs:63#runs</code></li>
-            <li><code>SageFs.Core/Features/SourceState.fs:149#decide</code></li>
-            <li><code>SageFs.Host/WorkerMain.fs:376#FAIL</code></li>
-            <li><code>SageFs.Host/WorkerMain.fs:427#slots</code></li>
+            <li><a href="SageFs.Core/WorkerProtocol.fs.html#L391"><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></a></li>
+            <li><a href="SageFs.Core/WorkerProtocol.fs.html#L396"><code>SageFs.Core/WorkerProtocol.fs:396#identity</code></a></li>
+            <li><a href="SageFs/SourceStateProbe.fs.html#L63"><code>SageFs/SourceStateProbe.fs:63#runs</code></a></li>
+            <li><a href="SageFs.Core/Features/SourceState.fs.html#L149"><code>SageFs.Core/Features/SourceState.fs:149#decide</code></a></li>
+            <li><a href="SageFs.Host/WorkerMain.fs.html#L376"><code>SageFs.Host/WorkerMain.fs:376#FAIL</code></a></li>
+            <li><a href="SageFs.Host/WorkerMain.fs.html#L427"><code>SageFs.Host/WorkerMain.fs:427#slots</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,9 +38,9 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Editor text and disk state answer separate questions. <code>EvalLiveTestFile</code> carries the editor's content through the same file transform as an on-disk reload (SageFs.Core/WorkerProtocol.fs:391#EvalMode.File). It keeps the path for identity and leaves the disk untouched (SageFs.Core/WorkerProtocol.fs:396#identity). The worker can test code that the person has not saved yet.</p>
-<p><code>SourceStateProbe.probe</code> reads source and output write times to judge whether the disk is ahead of the loaded build (SageFs/SourceStateProbe.fs:63#runs). <code>SourceState.decide</code> turns that evidence into <code>InSync</code>, <code>Stale</code>, <code>Rebuilding</code> or <code>Unknown</code> (SageFs.Core/Features/SourceState.fs:149#decide). A run can use fresh buffer text while its source verdict says the build is stale.</p>
-<p>A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:376#FAIL, SageFs.Host/WorkerMain.fs:427#slots). A broken intermediate keystroke cannot erase a useful test result.</p>
+<p>Editor text and disk state answer separate questions. <code>EvalLiveTestFile</code> carries the editor's content through the same file transform as an on-disk reload (<a href="SageFs.Core/WorkerProtocol.fs.html#L391"><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></a>). It keeps the path for identity and leaves the disk untouched (<a href="SageFs.Core/WorkerProtocol.fs.html#L396"><code>SageFs.Core/WorkerProtocol.fs:396#identity</code></a>). The worker can test code that the person has not saved yet.</p>
+<p><code>SourceStateProbe.probe</code> reads source and output write times to judge whether the disk is ahead of the loaded build (<a href="SageFs/SourceStateProbe.fs.html#L63"><code>SageFs/SourceStateProbe.fs:63#runs</code></a>). <code>SourceState.decide</code> turns that evidence into <code>InSync</code>, <code>Stale</code>, <code>Rebuilding</code> or <code>Unknown</code> (<a href="SageFs.Core/Features/SourceState.fs.html#L149"><code>SageFs.Core/Features/SourceState.fs:149#decide</code></a>). A run can use fresh buffer text while its source verdict says the build is stale.</p>
+<p>A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (<a href="SageFs.Host/WorkerMain.fs.html#L376"><code>SageFs.Host/WorkerMain.fs:376#FAIL</code></a>, <a href="SageFs.Host/WorkerMain.fs.html#L427"><code>SageFs.Host/WorkerMain.fs:427#slots</code></a>). A broken intermediate keystroke cannot erase a useful test result.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Reading the disk inside <code>EvalLiveTestFile</code> throws away unsaved text. The worker then tests the saved file instead of the buffer the editor sent.</p>
 <p>Treating buffer success as disk freshness calls a stale build green. The test result and the source verdict can disagree because they measure different inputs.</p>
@@ -49,7 +49,7 @@
 <p>Read SageFs.Core/WorkerProtocol.fs first, then the worker handler in SageFs.Host/WorkerMain.fs and the disk probe in SageFs/SourceStateProbe.fs. Grug reads <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a> for the event path that supplies on-disk content. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> shows how <code>run_tests</code> carries the separate source verdict in its receipt.</p>
 <h2 id="try-it">try it</h2>
 <p>Open a test file and change one assertion without saving. Send the buffer to <code>EvalLiveTestFile</code>. The worker evaluates the supplied text and keeps the file on disk unchanged. Ask for the session source state next. The probe reads disk timestamps and can still report that the build is behind the saved files.</p>
-<p>The decisive line is SageFs.Host/WorkerMain.fs:408#cacheState.FileCache.</p>
+<p>The decisive line is <a href="SageFs.Host/WorkerMain.fs.html#L408"><code>SageFs.Host/WorkerMain.fs:408#cacheState.FileCache.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;408,419p&#39; SageFs.Host/WorkerMain.fs</code></p>
 <p>It prints:</p><pre><code>          Middleware.CompilationContext.parseFileStructureCached filePath content cacheState.FileCache
           |&gt; Async.AwaitTask
@@ -111,7 +111,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="buffer-vs-disk-freshness"><span class="path-position">step 16 of 36</span> <span class="foot-before">before this: <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></span> <span class="foot-next">next in the cave: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span></div>
+        <div class="next" id="next-mount" data-page="buffer-vs-disk-freshness"><span class="path-position">step 17 of 44</span> <span class="foot-before">before this: <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></span> <span class="foot-next">next in the cave: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> senior grug (level 3 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>docs/architecture-decisions.md:32#periodically</code></li>
-            <li><code>docs/architecture-decisions.md:33#request</code></li>
-            <li><code>SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged</code></li>
-            <li><code>SageFs/Dashboard.fs:3417#Coalesces</code></li>
-            <li><code>SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState</code></li>
-            <li><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY</code></li>
+            <li><a href="docs/architecture-decisions.md.html#L32"><code>docs/architecture-decisions.md:32#periodically</code></a></li>
+            <li><a href="docs/architecture-decisions.md.html#L33"><code>docs/architecture-decisions.md:33#request</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L3413"><code>SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L3417"><code>SageFs/Dashboard.fs:3417#Coalesces</code></a></li>
+            <li><a href="SageFs.Tests/SseParityTests.fs.html#L70"><code>SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState</code></a></li>
+            <li><a href="SageFs.Tests/SseParityTests.fs.html#L106"><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -39,10 +39,10 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/SseParityTests.fs</code>:</p><ul><li>reflection in 3 place(s) (line 68, 90, 104): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>ADR-1 sends client reads through SSE and gives late joiners a way to catch up. The <code>state</code> event carries a full snapshot periodically, and a client requests <code>/api/state</code> on its first connection (docs/architecture-decisions.md:32#periodically, docs/architecture-decisions.md:33#request). A client that missed an earlier event starts from current state instead of an empty guess.</p>
-<p>The current dashboard stream writes its first snapshot before it waits, then posts another snapshot after state changes (SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged, SageFs/Dashboard.fs:3417#Coalesces). The push agent coalesces a burst so one logical change does not produce a flood of identical snapshots.</p>
-<p>Parity comes from the real client source. <code>SseParityTests</code> derives the VS Code handled set by parsing <code>processEvent</code>, then walks the daemon's own event list (SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState, SageFs.Tests/SseParityTests.fs:106#ACTUALLY). A hand-copied list cannot catch its own drift.</p>
-<p>A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.</p>
+<p>ADR-1 sends client reads through SSE and gives late joiners a way to catch up. The <code>state</code> event carries a full snapshot periodically, and a client requests <code>/api/state</code> on its first connection (<a href="docs/architecture-decisions.md.html#L32"><code>docs/architecture-decisions.md:32#periodically</code></a>, <a href="docs/architecture-decisions.md.html#L33"><code>docs/architecture-decisions.md:33#request</code></a>). A client that missed an earlier event starts from current state instead of an empty guess.</p>
+<p>The current dashboard stream writes its first snapshot before it waits, then posts another snapshot after state changes (<a href="SageFs/Dashboard.fs.html#L3413"><code>SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged</code></a>, <a href="SageFs/Dashboard.fs.html#L3417"><code>SageFs/Dashboard.fs:3417#Coalesces</code></a>). The push agent coalesces a burst so one logical change does not produce a flood of identical snapshots.</p>
+<p>Parity comes from the real client source. <code>SseParityTests</code> derives the VS Code handled set by parsing <code>processEvent</code>, then walks the daemon's own event list (<a href="SageFs.Tests/SseParityTests.fs.html#L70"><code>SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState</code></a>, <a href="SageFs.Tests/SseParityTests.fs.html#L106"><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY</code></a>). A hand-copied list cannot catch its own drift.</p>
+<p>A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (<a href="SageFs.Tests/SseParityTests.fs.html#L115"><code>SageFs.Tests/SseParityTests.fs:115#This</code></a>, <a href="SageFs.Tests/SseParityTests.fs.html#L228"><code>SageFs.Tests/SseParityTests.fs:228#decoration</code></a>). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A late client without an initial snapshot misses every event that happened before it connected. Its first render shows a partial world.</p>
 <p>A hand-kept parity list can claim handlers that no client source contains. It can also keep retired event names that no daemon emitter produces.</p>
@@ -51,7 +51,7 @@
 <p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first for the daemon and worker boundary. Then read ADR-1, the <code>/api/state</code> stream in SageFs/Dashboard.fs and the derived sets in SageFs.Tests/SseParityTests.fs. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> explains the separate stdio-to-MCP connection.</p>
 <h2 id="try-it">try it</h2>
 <p>Connect a client after several session events have already fired. The initial <code>/api/state</code> snapshot gives it the current session list and state. Later state changes arrive through the stream. Add a new daemon event without a client handler, and the derived parity test fails unless the client handles it or a named gap records the reason.</p>
-<p>The decisive line is SageFs.Tests/SseParityTests.fs:106#ACTUALLY.</p>
+<p>The decisive line is <a href="SageFs.Tests/SseParityTests.fs.html#L106"><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;106,110p&#39; SageFs.Tests/SseParityTests.fs</code></p>
 <p>It prints:</p><pre><code>/// What `processEvent` ACTUALLY handles today, read straight from source.
 let vscodeHandledEventsDerived : Set&lt;string&gt; =
@@ -112,7 +112,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sse-snapshot-contract"><span class="path-position">step 6 of 36</span> <span class="foot-before">before this: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span> <span class="foot-next">next in the cave: <a href="seed-before-the-baseline.html">seed the task before the baseline</a></span></div>
+        <div class="next" id="next-mount" data-page="sse-snapshot-contract"><span class="path-position">step 6 of 44</span> <span class="foot-before">before this: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span> <span class="foot-next">next in the cave: <a href="seed-before-the-baseline.html">seed the task before the baseline</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

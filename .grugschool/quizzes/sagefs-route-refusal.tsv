@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-name-the-session	4	name-the-session	choice	two sessions are live and a mutating request names none. what does the route do?	it acts on the session the daemon marked active most recently|it refuses and lists the sessions the caller could name|it applies the change to both sessions and reports each result|it creates a new session and applies the change there	2
+q-eval-refusal	4	eval-refusal	choice	the code box holds code, the page names no session, and Evaluate is pressed. what happens?	the code is refused with NoSessionInView and stays in the box|the code runs against the last session the daemon served|the code is cleared and the reader retypes it|the code runs against every live session in turn	1

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/LiveTestWatcherCore.fs:89#happens</code></li>
-            <li><code>SageFs/DaemonMode.fs:1410#Impure</code></li>
-            <li><code>SageFs.Core/LiveTestWatcherCore.fs:118#owning</code></li>
-            <li><code>SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath</code></li>
-            <li><code>SageFs.Core/LiveTestWatcherCore.fs:119#wins</code></li>
-            <li><code>SageFs.Core/Timeouts.fs:360#liveTestWatcherDebounce</code></li>
+            <li><a href="SageFs.Core/LiveTestWatcherCore.fs.html#L89"><code>SageFs.Core/LiveTestWatcherCore.fs:89#happens</code></a></li>
+            <li><a href="SageFs/DaemonMode.fs.html#L1410"><code>SageFs/DaemonMode.fs:1410#Impure</code></a></li>
+            <li><a href="SageFs.Core/LiveTestWatcherCore.fs.html#L118"><code>SageFs.Core/LiveTestWatcherCore.fs:118#owning</code></a></li>
+            <li><a href="SageFs/DaemonMode.fs.html#L1507"><code>SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath</code></a></li>
+            <li><a href="SageFs.Core/LiveTestWatcherCore.fs.html#L119"><code>SageFs.Core/LiveTestWatcherCore.fs:119#wins</code></a></li>
+            <li><a href="SageFs.Core/Timeouts.fs.html#L360"><code>SageFs.Core/Timeouts.fs:360#liveTestWatcherDebounce</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,9 +38,9 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads. <code>LiveTestWatcherCore.apply</code> makes the state decision without IO (SageFs.Core/LiveTestWatcherCore.fs:89#happens). The daemon's <code>MailboxProcessor</code> owns the watcher handles, pending paths and debounce timer, while callbacks only post messages (SageFs/DaemonMode.fs:1410#Impure). FIFO ordering puts a queued save behind the message that removed its directory claim.</p>
-<p>A watched directory can have several session claimants. <code>sessionsForPath</code> resolves the deepest claimed directory, and the daemon attributes a reload to every session that claims it (SageFs.Core/LiveTestWatcherCore.fs:118#owning, SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath). The fallback directory claims no session. It can dispatch <code>FileContentChanged</code>, but it cannot invent a <code>FileReloaded</code> owner (SageFs.Core/LiveTestWatcherCore.fs:119#wins).</p>
-<p>The watcher boundary decides whether a save can be seen. A burst settles after the 75 ms debounce (SageFs.Core/Timeouts.fs:360#liveTestWatcherDebounce). The watcher includes <code>FileName</code> events because editors such as <code>sed -i</code> save by renaming a temporary file over the source (SageFs/DaemonMode.fs:1449#safely). It passes an overflow callback and the configured buffer size, so a full buffer produces a warning that events may have been lost (SageFs/DaemonMode.fs:1459#DevReload.DevReloadConfig.defaults.FileWatcherBufferSizeBytes). A source at or above 1 MiB is dropped before the daemon reads it (SageFs/DaemonMode.fs:1503#SageFs.FileWatcher.WatchDrop.FileTooLarge).</p>
+<p>Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads. <code>LiveTestWatcherCore.apply</code> makes the state decision without IO (<a href="SageFs.Core/LiveTestWatcherCore.fs.html#L89"><code>SageFs.Core/LiveTestWatcherCore.fs:89#happens</code></a>). The daemon's <code>MailboxProcessor</code> owns the watcher handles, pending paths and debounce timer, while callbacks only post messages (<a href="SageFs/DaemonMode.fs.html#L1410"><code>SageFs/DaemonMode.fs:1410#Impure</code></a>). FIFO ordering puts a queued save behind the message that removed its directory claim.</p>
+<p>A watched directory can have several session claimants. <code>sessionsForPath</code> resolves the deepest claimed directory, and the daemon attributes a reload to every session that claims it (<a href="SageFs.Core/LiveTestWatcherCore.fs.html#L118"><code>SageFs.Core/LiveTestWatcherCore.fs:118#owning</code></a>, <a href="SageFs/DaemonMode.fs.html#L1507"><code>SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath</code></a>). The fallback directory claims no session. It can dispatch <code>FileContentChanged</code>, but it cannot invent a <code>FileReloaded</code> owner (<a href="SageFs.Core/LiveTestWatcherCore.fs.html#L119"><code>SageFs.Core/LiveTestWatcherCore.fs:119#wins</code></a>).</p>
+<p>The watcher boundary decides whether a save can be seen. A burst settles after the 75 ms debounce (<a href="SageFs.Core/Timeouts.fs.html#L360"><code>SageFs.Core/Timeouts.fs:360#liveTestWatcherDebounce</code></a>). The watcher includes <code>FileName</code> events because editors such as <code>sed -i</code> save by renaming a temporary file over the source (<a href="SageFs/DaemonMode.fs.html#L1449"><code>SageFs/DaemonMode.fs:1449#safely</code></a>). It passes an overflow callback and the configured buffer size, so a full buffer produces a warning that events may have been lost (<a href="SageFs/DaemonMode.fs.html#L1459"><code>SageFs/DaemonMode.fs:1459#DevReload.DevReloadConfig.defaults.FileWatcherBufferSizeBytes</code></a>). A source at or above 1 MiB is dropped before the daemon reads it (<a href="SageFs/DaemonMode.fs.html#L1503"><code>SageFs/DaemonMode.fs:1503#SageFs.FileWatcher.WatchDrop.FileTooLarge</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A callback that mutates watcher state races the debounce drain. A save from a removed session can reach a new claimant or keep a dead watch alive.</p>
 <p>Attributing a path to one guessed session breaks isolation when two sessions share a directory. Attributing a fallback save to a fabricated session gives an unrelated worker credit for the edit.</p>
@@ -49,7 +49,7 @@
 <p>Read SageFs.Core/LiveTestWatcherCore.fs first, then the actor shell in SageFs/DaemonMode.fs. Grug reads <a href="worktree-session-roots.html">a worktree is a session boundary</a> for the checkout rule that prunes foreign file events. <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> explains what the worker does with text after the watcher accepts a path.</p>
 <h2 id="try-it">try it</h2>
 <p>Save a small source file with <code>sed -i</code>. The operating system reports a rename, so the watcher needs its <code>FileName</code> subscription. Fill the watcher buffer and the overflow callback warns that some saves may be lost. Save a 2 MiB source file and the drain drops it as <code>FileTooLarge</code> before <code>ReadAllText</code>.</p>
-<p>The decisive line is SageFs/DaemonMode.fs:1449#safely.</p>
+<p>The decisive line is <a href="SageFs/DaemonMode.fs.html#L1449"><code>SageFs/DaemonMode.fs:1449#safely.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1449,1460p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>          // FileName too: editors that save safely (vim, JetBrains, sed -i)
           // write a temp file and rename it over the source, which is a
@@ -66,7 +66,7 @@
 <p>The cited file <code>SageFs/DaemonMode.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DaemonMode.fs">open SageFs/DaemonMode.fs</a>.</p>
 </div>
 <p>The build widens the watcher setup to the rename comment, overflow callback and buffer configuration.</p>
-<p>The decisive line is SageFs/DaemonMode.fs:1498#LiveTestBuildInput.WatchedFile.Source.</p>
+<p>The decisive line is <a href="SageFs/DaemonMode.fs.html#L1498"><code>SageFs/DaemonMode.fs:1498#LiveTestBuildInput.WatchedFile.Source.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1498,1509p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>        | true, LiveTestBuildInput.WatchedFile.Source -&gt;
           try
@@ -128,7 +128,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="watcher-mailbox"><span class="path-position">step 15 of 36</span> <span class="foot-before">before this: <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></span> <span class="foot-next">next in the cave: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></span></div>
+        <div class="next" id="next-mount" data-page="watcher-mailbox"><span class="path-position">step 16 of 44</span> <span class="foot-before">before this: <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></span> <span class="foot-next">next in the cave: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

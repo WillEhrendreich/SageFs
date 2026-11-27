@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>one theme becomes root variables, and an unknown name is refused</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-theme-vars">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> one theme becomes root variables, and an unknown name is refused</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs/Theme.fs.html#L157"><code>SageFs/Theme.fs:157#toCssVariables</code></a></li>
+            <li><a href="SageFs/ThemePresets.fs.html#L122"><code>SageFs/ThemePresets.fs:122#spelling</code></a></li>
+            <li><a href="SageFs/ThemePresets.fs.html#L123"><code>SageFs/ThemePresets.fs:123#directory</code></a></li>
+            <li><a href="SageFs/ThemePresets.fs.html#L126"><code>SageFs/ThemePresets.fs:126#preset.Equals</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="one-theme-becomes-root-variables-and-an-unknown-name-is-refused">one theme becomes root variables, and an unknown name is refused</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: theme-vars, preset-refusal</span><span class="tag">needs: browser-state-shell</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>One <code>ThemeConfig</code> becomes CSS custom properties, and the page repaints because every colour reads a root variable (<a href="SageFs/Theme.fs.html#L157"><code>SageFs/Theme.fs:157#toCssVariables</code></a>). The style element rewrites the properties and the browser follows them, so one theme change is one style write and no per-element colour touches.</p>
+<p>An unknown preset is refused before a saved name reaches later tabs (<a href="SageFs/ThemePresets.fs.html#L122"><code>SageFs/ThemePresets.fs:122#spelling</code></a>, <a href="SageFs/ThemePresets.fs.html#L123"><code>SageFs/ThemePresets.fs:123#directory</code></a>). The dashboard writes a saved name into the page of every later tab for that directory, so a name that is not a preset is never saved and never drawn. The refusal names the theme and the themes there are.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A hard-coded colour survives a theme change, because the style write reaches only the properties. Every surface reads the same root variables or the next theme leaves it behind.</p>
+<p>A saved unknown theme reaches every later tab, so one bad name turns into a page that cannot render its own colours. The preset table refuses the name before it is saved.</p>
+<p>A per-element repaint turns one theme change into one write per element. The properties are the single place the colour decision lands.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>sagefs-dashboard-shell</code> for the shell the style element sits in, and <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a> for why theme values are code the school wrote rather than text a session named. <code>sagefs-workflow-payload</code> shows how the theme pick travels to the server.</p>
+<h2 id="try-it">try it</h2>
+<p>The theme becomes one property per colour, in one string the style element can swap wholesale.</p>
+<p>the decisive line is <a href="SageFs/Theme.fs.html#L157"><code>SageFs/Theme.fs:157#toCssVariables.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;157,168p&#39; SageFs/Theme.fs</code></p>
+<p>It prints:</p><pre><code>  let toCssVariables (theme: ThemeConfig) : string =
+    [| sprintf &quot;--fg-default: %s;&quot; theme.FgDefault
+       sprintf &quot;--fg-dim: %s;&quot; theme.FgDim
+       sprintf &quot;--fg-green: %s;&quot; theme.FgGreen
+       sprintf &quot;--fg-red: %s;&quot; theme.FgRed
+       sprintf &quot;--fg-yellow: %s;&quot; theme.FgYellow
+       sprintf &quot;--fg-cyan: %s;&quot; theme.FgCyan
+       sprintf &quot;--fg-blue: %s;&quot; theme.FgBlue
+       sprintf &quot;--fg-magenta: %s;&quot; theme.FgMagenta
+       sprintf &quot;--bg-default: %s;&quot; theme.BgDefault
+       sprintf &quot;--bg-panel: %s;&quot; theme.BgPanel
+       sprintf &quot;--bg-editor: %s;&quot; theme.BgEditor</code></pre>
+<p>The cited file <code>SageFs/Theme.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Theme.fs">open SageFs/Theme.fs</a>.</p>
+</div>
+<p>A name that matches no preset is refused with the names that exist, before anything is saved.</p>
+<p>the decisive line is <a href="SageFs/ThemePresets.fs.html#L126"><code>SageFs/ThemePresets.fs:126#preset.Equals.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;126,136p&#39; SageFs/ThemePresets.fs</code></p>
+<p>It prints:</p><pre><code>    match all |&gt; List.tryFind (fun (preset, _) -&gt; preset.Equals(name, System.StringComparison.OrdinalIgnoreCase)) with
+    | Some(preset, _) -&gt; Ok preset
+    | None -&gt; Error(UnknownTheme(match isNull name with | true -&gt; &quot;&quot; | false -&gt; name))
+  /// Get the next theme after the given one (cycles through all presets).
+  let cycleNext (current: ThemeConfig) : string * ThemeConfig =
+    let idx =
+      all |&gt; List.tryFindIndex (fun (_, t) -&gt; t = current)
+      |&gt; Option.defaultValue -1
+    let next = (idx + 1) % all.Length
+    all.[next]</code></pre>
+<p>The cited file <code>SageFs/ThemePresets.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/ThemePresets.fs">open SageFs/ThemePresets.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: one theme becomes root variables, and an unknown name is refused"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-theme-vars" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-theme-vars" data-q="sagefs-theme-vars/q-theme-vars" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a theme change arrives over SSE. how does the page repaint?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the theme picker stores the choice and the next page load applies it</button></li><li><button type="button" class="opt" data-i="2">a style element rewrites the root variables and CSS follows them</button></li><li><button type="button" class="opt" data-i="3">every element carries its own colour and the server re-sends each one</button></li><li><button type="button" class="opt" data-i="4">the client reloads the stylesheet with a new query string</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a style element rewrites the root variables and CSS follows them</p><div class="why-answer"><b>why</b><p>Colours live in root variables, so one style element repaints every surface that reads them.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-preset-refusal" data-q="sagefs-theme-vars/q-preset-refusal" data-level="4" data-kind="choice" data-answer="3" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a saved themes file for this directory names a theme no preset ships. what happens?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the page falls back to the case name of the unknown preset</button></li><li><button type="button" class="opt" data-i="2">every later tab renders with missing colours</button></li><li><button type="button" class="opt" data-i="3">the name is refused with the preset list, and nothing is saved or drawn</button></li><li><button type="button" class="opt" data-i="4">the renderer invents a colour table from the name</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the name is refused with the preset list, and nothing is saved or drawn</p><div class="why-answer"><b>why</b><p>A saved unknown name would reach every later tab, so the preset table refuses it before it is saved. The refusal says the names there are.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-theme-vars"><span class="path-position">step 29 of 44</span> <span class="foot-before">before this: <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a></span> <span class="foot-next">next in the cave: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

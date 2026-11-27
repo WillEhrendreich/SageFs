@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable</code></li>
-            <li><code>SageFs.Core/RepoPaths.fs:166#operator</code></li>
-            <li><code>SageFs.Core/RepoPaths.fs:51#SageFs.slnx</code></li>
-            <li><code>SageFs.Core/RepoPaths.fs:57#unbounded</code></li>
-            <li><code>SageFs.Core/RepoPaths.fs:74#Directory.Exists</code></li>
-            <li><code>SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly</code></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L174"><code>SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable</code></a></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L166"><code>SageFs.Core/RepoPaths.fs:166#operator</code></a></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L51"><code>SageFs.Core/RepoPaths.fs:51#SageFs.slnx</code></a></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L57"><code>SageFs.Core/RepoPaths.fs:57#unbounded</code></a></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L74"><code>SageFs.Core/RepoPaths.fs:74#Directory.Exists</code></a></li>
+            <li><a href="SageFs.Core/RepoPaths.fs.html#L139"><code>SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,8 +38,8 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>compiled code remembers where the compiler saw it. a moved test assembly can then read a fixture from a tree that no longer exists. RepoPaths resolves the checkout during the run. an explicit SAGEFS_REPO_ROOT wins, then the executing assembly location leads, and the working directory is the last fallback (SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable, SageFs.Core/RepoPaths.fs:166#operator). the walk looks for SageFs.slnx and stops after 24 levels (SageFs.Core/RepoPaths.fs:51#SageFs.slnx, SageFs.Core/RepoPaths.fs:57#unbounded). it accepts .git as a file or a directory, so a worktree passes the same probe as a normal checkout (SageFs.Core/RepoPaths.fs:74#Directory.Exists).</p>
-<p>the decisive line is SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly.</p>
+<p>compiled code remembers where the compiler saw it. a moved test assembly can then read a fixture from a tree that no longer exists. RepoPaths resolves the checkout during the run. an explicit SAGEFS_REPO_ROOT wins, then the executing assembly location leads, and the working directory is the last fallback (<a href="SageFs.Core/RepoPaths.fs.html#L174"><code>SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable</code></a>, <a href="SageFs.Core/RepoPaths.fs.html#L166"><code>SageFs.Core/RepoPaths.fs:166#operator</code></a>). the walk looks for SageFs.slnx and stops after 24 levels (<a href="SageFs.Core/RepoPaths.fs.html#L51"><code>SageFs.Core/RepoPaths.fs:51#SageFs.slnx</code></a>, <a href="SageFs.Core/RepoPaths.fs.html#L57"><code>SageFs.Core/RepoPaths.fs:57#unbounded</code></a>). it accepts .git as a file or a directory, so a worktree passes the same probe as a normal checkout (<a href="SageFs.Core/RepoPaths.fs.html#L74"><code>SageFs.Core/RepoPaths.fs:74#Directory.Exists</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/RepoPaths.fs.html#L139"><code>SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;139,150p&#39; SageFs.Core/RepoPaths.fs</code></p>
 <p>It prints:</p><pre><code>            let loc = Reflection.Assembly.GetExecutingAssembly().Location
             if String.IsNullOrWhiteSpace loc then None else Some loc
@@ -54,12 +54,12 @@
         match Path.GetDirectoryName loc with</code></pre>
 <p>The cited file <code>SageFs.Core/RepoPaths.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RepoPaths.fs">open SageFs.Core/RepoPaths.fs</a>.</p>
 </div>
-<p>a worktree carries a .git file instead of a .git directory. that file points into the main checkout's admin directory. mainCheckoutRoot reads the gitdir: pointer, resolves a relative pointer against the worktree, and walks up to the .git directory whose parent is the main checkout (SageFs.Core/RepoPaths.fs:204#gitdir, SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase). siblingCheckoutDir then looks beside the main checkout (SageFs.Core/RepoPaths.fs:240#NEXT).</p>
+<p>a worktree carries a .git file instead of a .git directory. that file points into the main checkout's admin directory. mainCheckoutRoot reads the gitdir: pointer, resolves a relative pointer against the worktree, and walks up to the .git directory whose parent is the main checkout (<a href="SageFs.Core/RepoPaths.fs.html#L204"><code>SageFs.Core/RepoPaths.fs:204#gitdir</code></a>, <a href="SageFs.Core/RepoPaths.fs.html#L222"><code>SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase</code></a>). siblingCheckoutDir then looks beside the main checkout (<a href="SageFs.Core/RepoPaths.fs.html#L240"><code>SageFs.Core/RepoPaths.fs:240#NEXT</code></a>).</p>
 <p>these windows prove the runtime signals and the worktree route. they do not invent a root when the marker or pointer cannot be read.</p>
 <h2 id="what-breaks">what breaks</h2>
-<p>a hardcoded build path sends a moved fixture to the wrong checkout. AppContext.BaseDirectory names the current host, so under dotnet fsi it can name the compiler install instead of the calling assembly (SageFs.Core/RepoPaths.fs:118#HOST). a caller that treats a missing root as success then reads from a plausible wrong tree.</p>
-<p>using the worktree root's parent finds the worktree admin directory, which holds no sibling repositories (SageFs.Core/RepoPaths.fs:241#holds). sagefs.nvim then looks missing even when it sits beside the main checkout.</p>
-<p>guessing another main checkout makes an unreadable pointer worse. mainCheckoutRoot answers the supplied root when the file cannot be read (SageFs.Core/RepoPaths.fs:212#unreadable).</p>
+<p>a hardcoded build path sends a moved fixture to the wrong checkout. AppContext.BaseDirectory names the current host, so under dotnet fsi it can name the compiler install instead of the calling assembly (<a href="SageFs.Core/RepoPaths.fs.html#L118"><code>SageFs.Core/RepoPaths.fs:118#HOST</code></a>). a caller that treats a missing root as success then reads from a plausible wrong tree.</p>
+<p>using the worktree root's parent finds the worktree admin directory, which holds no sibling repositories (<a href="SageFs.Core/RepoPaths.fs.html#L241"><code>SageFs.Core/RepoPaths.fs:241#holds</code></a>). sagefs.nvim then looks missing even when it sits beside the main checkout.</p>
+<p>guessing another main checkout makes an unreadable pointer worse. mainCheckoutRoot answers the supplied root when the file cannot be read (<a href="SageFs.Core/RepoPaths.fs.html#L212"><code>SageFs.Core/RepoPaths.fs:212#unreadable</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>read this page before fixture code or workspace cleanup. <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> uses the resolved working directory to choose the project's SDK. <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> consumes paths that can name either a main checkout or a worktree. <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> starts after the host location is settled.</p>
 <h2 id="try-it">try it</h2>
@@ -68,7 +68,7 @@
 <li>call siblingCheckoutDir for a repository that sits beside the main checkout.</li>
 <li>compare that answer with a lookup made from the worktree root's parent. the first finds the sibling, and the second lands in the admin directory.</li>
 </ol>
-<p>the decisive line is SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase.</p>
+<p>the decisive line is <a href="SageFs.Core/RepoPaths.fs.html#L222"><code>SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;222,233p&#39; SageFs.Core/RepoPaths.fs</code></p>
 <p>It prints:</p><pre><code>                match contents.StartsWith(GitFilePointerPrefix, StringComparison.OrdinalIgnoreCase) with
                 | true -&gt; contents.Substring(GitFilePointerPrefix.Length).Trim()
@@ -84,7 +84,7 @@
                     match Path.GetFileName(Path.TrimEndingDirectorySeparator dir) = GitDirName with</code></pre>
 <p>The cited file <code>SageFs.Core/RepoPaths.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RepoPaths.fs">open SageFs.Core/RepoPaths.fs</a>.</p>
 </div>
-<p>the decisive line is SageFs.Core/RepoPaths.fs:240#NEXT.</p>
+<p>the decisive line is <a href="SageFs.Core/RepoPaths.fs.html#L240"><code>SageFs.Core/RepoPaths.fs:240#NEXT.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;240,244p&#39; SageFs.Core/RepoPaths.fs</code></p>
 <p>It prints:</p><pre><code>/// Where a repository that lives NEXT TO this one (`sagefs.nvim`) is checked out: a child of the main checkout&#39;s
 /// parent. From a worktree the repo root&#39;s own parent is `&lt;main&gt;/.claude/worktrees`, which holds no siblings,
@@ -152,7 +152,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="repo-root-resolution"><span class="path-position">step 17 of 36</span> <span class="foot-before">before this: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></span> <span class="foot-next">next in the cave: <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a></span></div>
+        <div class="next" id="next-mount" data-page="repo-root-resolution"><span class="path-position">step 18 of 44</span> <span class="foot-before">before this: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></span> <span class="foot-next">next in the cave: <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

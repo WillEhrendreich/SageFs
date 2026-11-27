@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> mid grug (level 2 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:2#verdict</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:12#HarnessError</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:184#tool_completed</code></li>
-            <li><code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed</code></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L2"><code>scripts/lemmings/LemRun/Oracles.fs:2#verdict</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L12"><code>scripts/lemmings/LemRun/Oracles.fs:12#HarnessError</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L116"><code>scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L184"><code>scripts/lemmings/LemRun/Oracles.fs:184#tool_completed</code></a></li>
+            <li><a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html#L38"><code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,16 +38,16 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L2"><code><code>scripts/lemmings/LemRun/Oracles.fs:2#verdict</code></code></a>). A task without an oracle has no verdict and is scored as a harness error (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L12"><code><code>scripts/lemmings/LemRun/Oracles.fs:12#HarnessError</code></code></a>).</p>
-<p>Each task names its own proof. <code>parseSeed</code> refuses changes under <code>DemoEnv.Tests/</code> before it runs the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></code></a>). <code>sagefsSmallFix</code> requires exactly one changed file and builds the candidate's file beside the repository tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L116"><code><code>scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot</code></code></a>). <code>sagefsReplEval</code> checks four runtime values and refuses source edits. The smoke task needs a completed <code>get_daemon_status</code> event in the stream (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L184"><code><code>scripts/lemmings/LemRun/Oracles.fs:184#tool_completed</code></code></a>).</p>
-<p>The sample keeps the first lesson small. <code>DemoEnv.parseSeed</code> takes an already-read string and returns an integer option (<a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html#L38"><code><code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed</code></code></a>). The oracle judges the fix through the project's tests while protecting those tests from the lemming.</p>
+<p>A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L2"><code>scripts/lemmings/LemRun/Oracles.fs:2#verdict</code></a>). A task without an oracle has no verdict and is scored as a harness error (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L12"><code>scripts/lemmings/LemRun/Oracles.fs:12#HarnessError</code></a>).</p>
+<p>Each task names its own proof. <code>parseSeed</code> refuses changes under <code>DemoEnv.Tests/</code> before it runs the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a>). <code>sagefsSmallFix</code> requires exactly one changed file and builds the candidate's file beside the repository tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L116"><code>scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot</code></a>). <code>sagefsReplEval</code> checks four runtime values and refuses source edits. The smoke task needs a completed <code>get_daemon_status</code> event in the stream (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L184"><code>scripts/lemmings/LemRun/Oracles.fs:184#tool_completed</code></a>).</p>
+<p>The sample keeps the first lesson small. <code>DemoEnv.parseSeed</code> takes an already-read string and returns an integer option (<a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html#L38"><code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed</code></a>). The oracle judges the fix through the project's tests while protecting those tests from the lemming.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Scoring the final answer lets a lemming talk its way past a failed diff or a missing tool call. A queued call also proves little because the smoke oracle waits for <code>tool_completed</code>. Changing the tests can make a weak fix look green, so <code>parseSeed</code> checks the protected directory first. Adding a task without adding its oracle mapping leaves the run without a verdict.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>scripts/lemmings/LemRun/Oracles.fs</code> first. It holds the task-to-evidence contract. Then read <code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs</code> for the pure parser that the first task exercises. <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a> teaches how the oracle verdict becomes a run outcome. <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> covers the suite evidence that several oracles require.</p>
 <h2 id="try-it">try it</h2>
 <p>Follow the task mapping. It returns an optional oracle, and the dispatch at the end of the module selects that check. The model's final text has no branch here.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L33"><code><code>scripts/lemmings/LemRun/Oracles.fs:33#option</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L33"><code>scripts/lemmings/LemRun/Oracles.fs:33#option</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;33,43p&#39; scripts/lemmings/LemRun/Oracles.fs</code></p>
 <p>It prints:</p><pre><code>let forTask (task: string) : Oracle option =
   match task with
@@ -110,7 +110,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="oracle-owns-the-verdict"><span class="path-position">step 3 of 36</span> <span class="foot-before">before this: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></span> <span class="foot-next">next in the cave: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span></div>
+        <div class="next" id="next-mount" data-page="oracle-owns-the-verdict"><span class="path-position">step 3 of 44</span> <span class="foot-before">before this: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></span> <span class="foot-next">next in the cave: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

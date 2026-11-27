@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/Checkout.fs:13#disk</code></li>
-            <li><code>SageFs.Core/Checkout.fs:38#FIRST</code></li>
-            <li><code>SageFs/McpSessionRouting.fs:59#between</code></li>
-            <li><code>SageFs/McpSessionRouting.fs:263#classifySessionAvailability</code></li>
-            <li><code>SageFs/McpSessionRouting.fs:288#compete</code></li>
-            <li><code>SageFs/McpSessionRouting.fs:280#create_solution_session</code></li>
+            <li><a href="SageFs.Core/Checkout.fs.html#L13"><code>SageFs.Core/Checkout.fs:13#disk</code></a></li>
+            <li><a href="SageFs.Core/Checkout.fs.html#L38"><code>SageFs.Core/Checkout.fs:38#FIRST</code></a></li>
+            <li><a href="SageFs/McpSessionRouting.fs.html#L59"><code>SageFs/McpSessionRouting.fs:59#between</code></a></li>
+            <li><a href="SageFs/McpSessionRouting.fs.html#L263"><code>SageFs/McpSessionRouting.fs:263#classifySessionAvailability</code></a></li>
+            <li><a href="SageFs/McpSessionRouting.fs.html#L288"><code>SageFs/McpSessionRouting.fs:288#compete</code></a></li>
+            <li><a href="SageFs/McpSessionRouting.fs.html#L280"><code>SageFs/McpSessionRouting.fs:280#create_solution_session</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,9 +38,9 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug classifies a checkout from the filesystem because routing must work without a <code>git</code> subprocess. <code>hasCheckoutMarker</code> accepts a <code>.git</code> directory and a <code>.git</code> file (SageFs.Core/Checkout.fs:13#disk). <code>classify</code> stops at the first marker of either shape and reads a worktree's branch from that worktree's own admin HEAD (SageFs.Core/Checkout.fs:38#FIRST). The file is the boundary that the old directory-only walk crossed.</p>
-<p>A request may name a subdirectory of a session root. Deep matching allows that path ancestry, but <code>crossesCheckoutBoundaryWith</code> refuses the match when a nested checkout marker sits between the root and the target (SageFs/McpSessionRouting.fs:59#between). A worktree under the main checkout keeps its own session.</p>
-<p>The routing result also keeps absence separate from condition. <code>classifySessionAvailability</code> returns <code>Gone</code> only when the registry has no record (SageFs/McpSessionRouting.fs:263#classifySessionAvailability). A starting or restarting worker is <code>WarmingUp</code>, and its guidance says not to create another session (SageFs/McpSessionRouting.fs:288#compete). Grug gets the registry state and the matching next step.</p>
+<p>Grug classifies a checkout from the filesystem because routing must work without a <code>git</code> subprocess. <code>hasCheckoutMarker</code> accepts a <code>.git</code> directory and a <code>.git</code> file (<a href="SageFs.Core/Checkout.fs.html#L13"><code>SageFs.Core/Checkout.fs:13#disk</code></a>). <code>classify</code> stops at the first marker of either shape and reads a worktree's branch from that worktree's own admin HEAD (<a href="SageFs.Core/Checkout.fs.html#L38"><code>SageFs.Core/Checkout.fs:38#FIRST</code></a>). The file is the boundary that the old directory-only walk crossed.</p>
+<p>A request may name a subdirectory of a session root. Deep matching allows that path ancestry, but <code>crossesCheckoutBoundaryWith</code> refuses the match when a nested checkout marker sits between the root and the target (<a href="SageFs/McpSessionRouting.fs.html#L59"><code>SageFs/McpSessionRouting.fs:59#between</code></a>). A worktree under the main checkout keeps its own session.</p>
+<p>The routing result also keeps absence separate from condition. <code>classifySessionAvailability</code> returns <code>Gone</code> only when the registry has no record (<a href="SageFs/McpSessionRouting.fs.html#L263"><code>SageFs/McpSessionRouting.fs:263#classifySessionAvailability</code></a>). A starting or restarting worker is <code>WarmingUp</code>, and its guidance says not to create another session (<a href="SageFs/McpSessionRouting.fs.html#L288"><code>SageFs/McpSessionRouting.fs:288#compete</code></a>). Grug gets the registry state and the matching next step.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A directory-only marker check walks past the worktree's <code>.git</code> file and finds the main checkout above it. The call then runs code from the wrong root.</p>
 <p>A plain path-prefix match treats <code>.claude/worktrees/agent-x</code> as part of the main session. Two agents edit different branches through one worker.</p>
@@ -49,7 +49,7 @@
 <p>Read SageFs.Core/Checkout.fs before SageFs/McpSessionRouting.fs. Grug reads <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a> first when the question is which daemon owns the connection. <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a> explains how the watcher applies the same nested-checkout boundary to file events.</p>
 <h2 id="try-it">try it</h2>
 <p>Start with a main checkout that contains a worktree directory. Classify a source path inside the worktree, then ask deep routing to match it against a session rooted at the main checkout. The boundary helper rejects the fallback. With no worktree session in the registry, the caller gets a missing-session answer. With a worktree session still starting, the caller gets <code>WarmingUp</code>.</p>
-<p>The decisive line is SageFs/McpSessionRouting.fs:280#create_solution_session.</p>
+<p>The decisive line is <a href="SageFs/McpSessionRouting.fs.html#L280"><code>SageFs/McpSessionRouting.fs:280#create_solution_session.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;280,291p&#39; SageFs/McpSessionRouting.fs</code></p>
 <p>It prints:</p><pre><code>      Gone &quot;Session is no longer running. Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session to start a new one.&quot;
   /// Pure guidance: the agent-facing message for a resolution.
@@ -68,7 +68,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p><p>goes on to: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a>, <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a>, <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a>, <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></p><p>5 more onward page(s) are in the full path.</p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p><p>goes on to: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a>, <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a>, <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a>, <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></p><p>7 more onward page(s) are in the full path.</p><pre class="mermaid">
 flowchart LR
   A0["boot fixes settings and ownership before work starts"]
   H["you are here: a worktree is a session boundary"]
@@ -131,7 +131,7 @@ flowchart LR
 <li><a href="https://git-scm.com/docs/git-worktree">Git - git-worktree Documentation</a> <span class="resource-kind">docs</span><p>The reference spells out the plumbing of linked working trees and their branch and commit rules, which the school shows only as one session&#39;s scratch checkout.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="worktree-session-roots"><span class="path-position">step 10 of 36</span> <span class="foot-before">before this: <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a></span> <span class="foot-next">next in the cave: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a></span></div>
+        <div class="next" id="next-mount" data-page="worktree-session-roots"><span class="path-position">step 10 of 44</span> <span class="foot-before">before this: <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a></span> <span class="foot-next">next in the cave: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/FsiHostBuild.fs:18#written</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:118#either</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:331#selection.Version</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:128#previews</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:130#rollForward</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:308#Record</code></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L18"><code>SageFs.Core/FsiHostBuild.fs:18#written</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L118"><code>SageFs.Core/FsiHostBuild.fs:118#either</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L331"><code>SageFs.Core/FsiHostBuild.fs:331#selection.Version</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L128"><code>SageFs.Core/FsiHostBuild.fs:128#previews</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L130"><code>SageFs.Core/FsiHostBuild.fs:130#rollForward</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L308"><code>SageFs.Core/FsiHostBuild.fs:308#Record</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -39,8 +39,8 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiHostBuild.fs</code>:</p><ul><li>reflection in 1 place(s) (line 12): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>the isolated host needs the project's compiler, so its build carries the project's SDK identity and the exact embedded source bytes. one source list drives the resources, the cache copy and the host project (SageFs.Core/FsiHostBuild.fs:18#written). the cache key hashes the SDK version and those sources, and ensureBuiltWith adds the renamed Harmony bytes before it chooses the directory (SageFs.Core/FsiHostBuild.fs:118#either, SageFs.Core/FsiHostBuild.fs:331#selection.Version). the generated global.json disables roll-forward, so a nearby SDK cannot silently replace the selected one (SageFs.Core/FsiHostBuild.fs:128#previews).</p>
-<p>the decisive line is SageFs.Core/FsiHostBuild.fs:130#rollForward.</p>
+<p>the isolated host needs the project's compiler, so its build carries the project's SDK identity and the exact embedded source bytes. one source list drives the resources, the cache copy and the host project (<a href="SageFs.Core/FsiHostBuild.fs.html#L18"><code>SageFs.Core/FsiHostBuild.fs:18#written</code></a>). the cache key hashes the SDK version and those sources, and ensureBuiltWith adds the renamed Harmony bytes before it chooses the directory (<a href="SageFs.Core/FsiHostBuild.fs.html#L118"><code>SageFs.Core/FsiHostBuild.fs:118#either</code></a>, <a href="SageFs.Core/FsiHostBuild.fs.html#L331"><code>SageFs.Core/FsiHostBuild.fs:331#selection.Version</code></a>). the generated global.json disables roll-forward, so a nearby SDK cannot silently replace the selected one (<a href="SageFs.Core/FsiHostBuild.fs.html#L128"><code>SageFs.Core/FsiHostBuild.fs:128#previews</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L130"><code>SageFs.Core/FsiHostBuild.fs:130#rollForward.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;130,134p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>  sprintf &quot;&quot;&quot;{&quot;sdk&quot;:{&quot;version&quot;:&quot;%s&quot;,&quot;rollForward&quot;:&quot;disable&quot;,&quot;allowPrerelease&quot;:true}}&quot;&quot;&quot; sdkVersion
 /// Runtime tiering knobs for the build&#39;s own processes (MSBuild and fsc), on top of what they inherit. Tiered PGO instruments first-tier
@@ -48,12 +48,12 @@
 /// 19% less wall time. These change how fast the compiler runs and never what it emits, so they are not part of the cache key.</code></pre>
 <p>The cited file <code>SageFs.Core/FsiHostBuild.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiHostBuild.fs">open SageFs.Core/FsiHostBuild.fs</a>.</p>
 </div>
-<p>a cached host also needs evidence of recent use. markUsed writes .last-used when a session is about to run that host, so workspace hygiene can separate a live cache entry from one nobody has used for a month (SageFs.Core/FsiHostBuild.fs:308#Record). the write is best effort. if it fails, hygiene falls back to the directory's own time, which is the safe direction for a host that was just built (SageFs.Core/FsiHostBuild.fs:315#DateTime.UtcNow.ToString).</p>
+<p>a cached host also needs evidence of recent use. markUsed writes .last-used when a session is about to run that host, so workspace hygiene can separate a live cache entry from one nobody has used for a month (<a href="SageFs.Core/FsiHostBuild.fs.html#L308"><code>SageFs.Core/FsiHostBuild.fs:308#Record</code></a>). the write is best effort. if it fails, hygiene falls back to the directory's own time, which is the safe direction for a host that was just built (<a href="SageFs.Core/FsiHostBuild.fs.html#L315"><code>SageFs.Core/FsiHostBuild.fs:315#DateTime.UtcNow.ToString</code></a>).</p>
 <p>these windows prove the cache identity and the recency marker. they do not measure a live host build or claim that every installed SDK passed.</p>
 <h2 id="what-breaks">what breaks</h2>
-<p>a host source added in one place and missed in another fails inside a materialized cache folder. the ratchet compares the fsproj compile and resource list with hostSourceNames (SageFs.Tests/FsiHostBuildTests.fs:85#System.Xml.Linq.XDocument.Load). a second ratchet checks that the embedded protocol bytes equal the source file the tests compiled (SageFs.Tests/FsiHostBuildTests.fs:95#protocol).</p>
-<p>a cache key that ignores source bytes reuses a stale host after a protocol or compiler fix. a key that ignores the SDK can reuse a host built against a different FSharp.Compiler.Service API (SageFs.Core/FsiHostBuild.fs:118#either).</p>
-<p>without .last-used, hygiene loses the session-level recency signal and judges the directory time instead (SageFs.Core/FsiHostBuild.fs:308#Record). the marker must be written on reuse as well as after a build.</p>
+<p>a host source added in one place and missed in another fails inside a materialized cache folder. the ratchet compares the fsproj compile and resource list with hostSourceNames (<a href="SageFs.Tests/FsiHostBuildTests.fs.html#L85"><code>SageFs.Tests/FsiHostBuildTests.fs:85#System.Xml.Linq.XDocument.Load</code></a>). a second ratchet checks that the embedded protocol bytes equal the source file the tests compiled (<a href="SageFs.Tests/FsiHostBuildTests.fs.html#L95"><code>SageFs.Tests/FsiHostBuildTests.fs:95#protocol</code></a>).</p>
+<p>a cache key that ignores source bytes reuses a stale host after a protocol or compiler fix. a key that ignores the SDK can reuse a host built against a different FSharp.Compiler.Service API (<a href="SageFs.Core/FsiHostBuild.fs.html#L118"><code>SageFs.Core/FsiHostBuild.fs:118#either</code></a>).</p>
+<p>without .last-used, hygiene loses the session-level recency signal and judges the directory time instead (<a href="SageFs.Core/FsiHostBuild.fs.html#L308"><code>SageFs.Core/FsiHostBuild.fs:308#Record</code></a>). the marker must be written on reuse as well as after a build.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>read <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a> first so the build starts from the right checkout. then read FsiHostBuild.fs from hostSourceNames through ensureBuiltWith and markUsed. <a href="fsharp-core-variant.html">give a newer project core its own host folder</a> handles the one library that needs a different app-local copy. <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> reads the marker when it judges an old host cache.</p>
 <h2 id="try-it">try it</h2>
@@ -62,7 +62,7 @@
 <li>run the same host twice and find markUsed on both the built and reused paths.</li>
 <li>run the window below and identify the timestamp hygiene can read. a failed write leaves the directory time as the fallback.</li>
 </ol>
-<p>the decisive line is SageFs.Core/FsiHostBuild.fs:315#DateTime.UtcNow.ToString.</p>
+<p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L315"><code>SageFs.Core/FsiHostBuild.fs:315#DateTime.UtcNow.ToString.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;315,321p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>  try File.WriteAllText(Path.Combine(directory, HostLastUsedMarker), DateTime.UtcNow.ToString &quot;o&quot;)
   with _ -&gt; ()
@@ -131,7 +131,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="host-build-cache"><span class="path-position">step 14 of 36</span> <span class="foot-before">before this: <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a></span> <span class="foot-next">next in the cave: <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></span></div>
+        <div class="next" id="next-mount" data-page="host-build-cache"><span class="path-position">step 15 of 44</span> <span class="foot-before">before this: <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a></span> <span class="foot-next">next in the cave: <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -1,0 +1,84 @@
+---
+tier: 4
+requires: one-message, effect-edge
+concepts: one-morph, browser-state-shell
+covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs
+---
+
+# the server renders one main region, and the shell keeps the browser's state
+
+## why
+
+`SageFsModel` and `SageFsUpdate` drive the daemon and the retained TUI (`SageFs/SageFsApp.fs:155#unified`). The web dashboard is a separate server-rendered reader: `DashboardQueries` selects per-session facts, the server renders `#main`, and the browser runs Datastar signals and expressions (`SageFs/DashboardTypes.fs:1469#GetActiveSessionId`, `SageFs/Dashboard.fs:400#DomIds.Main`). No Elm runtime and no component tree runs in the browser, so a change to the loop's model reaches the page only when a snapshot changes.
+
+The server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it, declared once out there so no morph can reset them (`SageFs/Dashboard.fs:398#declared`). One render per push keeps the browser's diffing job small, and the signal store, not the markup, decides what a morph may touch.
+
+Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:299#NATIVE`, `SageFs/DashboardFragments.fs:306#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
+
+## what breaks
+
+A per-element patch asks the server to track one more target. A missed target leaves part of the page on an old snapshot. One `#main` render keeps the browser's diffing job small and predictable.
+
+Browser state placed inside `#main` disappears on a morph. A pinned output panel starts following again and an elapsed clock restarts. Keep that state in the shell, declared beside the region the stream replaces.
+
+Open-state handled as a bound signal fights a real summary click: the reactive bind reverts the just-opened panel when the toggle writeback loses the race. Let the native `<details>` own the click and only ask the morph to preserve the `open` attribute. A panel that must start open renders `open` server-side, because its first GET has no morph to preserve.
+
+## where it fits
+
+Read `sagefs-loop` first for the model and effect edge that feed the snapshots. This page is the shape every dashboard lesson renders into. `sagefs-session-target` names the session a connection watches, `sagefs-route-refusal` refuses an unnamed mutation, `sagefs-encoding-sinks` moves outside text across the render, `sagefs-theme-vars` repaints, and `sagefs-workflow-payload` sends a pick.
+
+## try it
+
+The shell declares the browser's own state outside the one node the stream morphs.
+
+the decisive line is SageFs/Dashboard.fs:400#DomIds.Main.
+
+```proof
+sed -n '385,401p' SageFs/Dashboard.fs
+---
+                // Chat-style output following (see `OutputFollow`). The browser's
+                // own state lives here, outside #main, so no morph resets it;
+                // the server's feed signals are seeded here too and then
+                // re-rendered onto #output-panel by every push.
+                Ds.signal (Signals.OutputPinned, true); Ds.signal (Signals.OutputSeenEvals, 0); Ds.signal (Signals.OutputFollowSession, ""); Ds.signal (Signals.OutputScrollTop, 0); Ds.signal (Signals.OutputScrollHeight, 0);
+                Ds.signal (Signals.OutputFeedSession, ""); Ds.signal (Signals.OutputFeedEvals, 0); Ds.signal (Signals.OutputFeedRev, 0) ] []
+      // What the page believes about the daemon, and the two banners that say it. See `DashboardConnection`.
+      Elem.div (DashboardConnection.monitorAttributes version) []
+      // The browser's own clock, which every "up 5m" / "last: 3m ago" label counts against. Out here
+      // so no morph of #main can reset it; the server renders only the moments (see `ElapsedClock`).
+      Elem.div ElapsedClock.attributes []
+      DashboardConnection.hardBanner ()
+      DashboardConnection.softBanner ()
+      // The dock's own signals (filter, pins, the pane pin), declared once out here so no morph can reset them.
+      Elem.div LiveBindingsDock.DockSignals.initial []
+      Elem.div [ Attr.id DomIds.Main ] [ initialContent ]
+      // A notice for the first paint (`renderLanding` says why it fell back). Out here beside #main, so the stream's morph of
+```
+
+Open state is owned by the native element, and the morph keeps the attribute instead of a signal.
+
+the decisive line is SageFs/DashboardFragments.fs:309#defaultOpenSignals.Contains.
+
+```proof
+sed -n '297,315p' SageFs/DashboardFragments.fs
+---
+  let hasId = attrs |> List.exists (function KeyValueAttr("id", _) -> true | _ -> false)
+  let idAttr = if hasId then [] else [ Attr.id signalName ]
+  // Open state is owned by the NATIVE <details> element and preserved across the
+  // ~1s SSE-fallback morph by `data-preserve-attr="open"`. The previous
+  // `data-attr:open="$sig"` + `data-on:toggle` pair fought a real summary click:
+  // the reactive open<-signal bind reverted the just-opened panel (the signal
+  // stayed false because the toggle-writeback lost the race), so with panels
+  // collapsed-by-default a click could not open them at all. Letting native
+  // <details> own the click and only asking morph to keep the `open` attribute
+  // makes the panels reliably clickable AND morph-safe. Panels that must start
+  // open render `open` server-side (their first GET has no morph to preserve).
+  let openAttr =
+    match defaultOpenSignals.Contains signalName with
+    | true -> [ Attr.create "open" "" ]
+    | false -> []
+  Elem.details
+    (idAttr @ attrs @ openAttr
+     @ [ Attr.create "data-preserve-attr" "open" ])
+    children
+```

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:4#pure</code></li>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs</code></li>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:8#WHY</code></li>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:262#tell</code></li>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses</code></li>
-            <li><code>SageFs.Core/WorkspaceHygiene.fs:213#allows</code></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L4"><code>SageFs.Core/WorkspaceHygiene.fs:4#pure</code></a></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L5"><code>SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs</code></a></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L8"><code>SageFs.Core/WorkspaceHygiene.fs:8#WHY</code></a></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L262"><code>SageFs.Core/WorkspaceHygiene.fs:262#tell</code></a></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L674"><code>SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses</code></a></li>
+            <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L213"><code>SageFs.Core/WorkspaceHygiene.fs:213#allows</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,8 +38,8 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (SageFs.Core/WorkspaceHygiene.fs:4#pure, SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (SageFs.Core/WorkspaceHygiene.fs:8#WHY). Risk turns that standing into an execution rule (SageFs.Core/WorkspaceHygiene.fs:262#tell).</p>
-<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses.</p>
+<p>deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L4"><code>SageFs.Core/WorkspaceHygiene.fs:4#pure</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L5"><code>SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs</code></a>). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L8"><code>SageFs.Core/WorkspaceHygiene.fs:8#WHY</code></a>). Risk turns that standing into an execution rule (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L262"><code>SageFs.Core/WorkspaceHygiene.fs:262#tell</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/WorkspaceHygiene.fs.html#L674"><code>SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;674,683p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
 <p>It prints:</p><pre><code>  match subject.Uses with
   | first :: more -&gt; Standing.InUse(first, more)
@@ -52,9 +52,9 @@
 /// Classify gathered facts into a leftover of the subject&#39;s kind.</code></pre>
 <p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
 </div>
-<p>reclaimability keeps three answers. merged, generated, orphaned, expired and superseded things can be reclaimed. unmerged commits and real uncommitted work need review. in-use, retained, newest and unknown things stay untouchable. the type's contract allows one confirm for reclaimable work, presents review work with its rescue command, and leaves untouchable work alone (SageFs.Core/WorkspaceHygiene.fs:213#allows, SageFs.Core/WorkspaceHygiene.fs:214#presented).</p>
-<p>a plan describes work. it touches no disk, and a confirmation belongs to the plan id the caller saw (SageFs.Core/WorkspaceHygiene.fs:10#description). safeOnly compares the current id with the shown id before it creates ConfirmedSafe (SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly). Planner.execution sends every risk except Safe to PresentedOnly (SageFs.Core/WorkspaceHygiene.fs:267#allowed).</p>
-<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly.</p>
+<p>reclaimability keeps three answers. merged, generated, orphaned, expired and superseded things can be reclaimed. unmerged commits and real uncommitted work need review. in-use, retained, newest and unknown things stay untouchable. the type's contract allows one confirm for reclaimable work, presents review work with its rescue command, and leaves untouchable work alone (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L213"><code>SageFs.Core/WorkspaceHygiene.fs:213#allows</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L214"><code>SageFs.Core/WorkspaceHygiene.fs:214#presented</code></a>).</p>
+<p>a plan describes work. it touches no disk, and a confirmation belongs to the plan id the caller saw (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L10"><code>SageFs.Core/WorkspaceHygiene.fs:10#description</code></a>). safeOnly compares the current id with the shown id before it creates ConfirmedSafe (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L1025"><code>SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly</code></a>). Planner.execution sends every risk except Safe to PresentedOnly (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L267"><code>SageFs.Core/WorkspaceHygiene.fs:267#allowed</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/WorkspaceHygiene.fs.html#L1025"><code>SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1025,1031p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
 <p>It prints:</p><pre><code>  let safeOnly (current: Plan) (shown: PlanId) : Result&lt;Confirmation, ConfirmError&gt; =
     match current.Id = shown with
@@ -63,8 +63,8 @@
 // ─── Running ───────────────────────────────────────────────────────────</code></pre>
 <p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
 </div>
-<p>the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged, SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (SageFs.Core/WorkspaceHygiene.fs:777#following, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).</p>
-<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes.</p>
+<p>the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L1120"><code>SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L1123"><code>SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability</code></a>). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L777"><code>SageFs.Core/WorkspaceHygiene.fs:777#following</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L801"><code>SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/WorkspaceHygiene.fs.html#L801"><code>SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;801,807p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
 <p>It prints:</p><pre><code>          | false -&gt; Result.Error(Refusal.SymlinkEscapes(normalized, real))
   let path (accepted: Accepted) : string = accepted.AcceptedPath
@@ -74,11 +74,11 @@
 </div>
 <p>these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.</p>
 <h2 id="what-breaks">what breaks</h2>
-<p>age alone cannot judge a worktree. holdsWork protects unmerged commits and real dirty files, and withinGrace adds time only to a merged worktree (SageFs.Core/WorkspaceHygiene.fs:548#holdsWork, SageFs.Core/WorkspaceHygiene.fs:643#Standing.isMerged). a fresh unmerged branch still needs review.</p>
-<p>treating Unknown as reclaimable deletes something whose git or owner facts could not be read. fail closed sends unreadable git, escaping symlinks and undecidable liveness to Unknown (SageFs.Core/WorkspaceHygiene.fs:14#liveness). the contract leaves untouchable work alone (SageFs.Core/WorkspaceHygiene.fs:214#presented).</p>
-<p>a confirmation for an old plan can name a path that now holds another branch. afterLook compares Leftover.identity before it builds operations, so the step skips with IdentityChanged (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged).</p>
-<p>a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).</p>
-<p>a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).</p>
+<p>age alone cannot judge a worktree. holdsWork protects unmerged commits and real dirty files, and withinGrace adds time only to a merged worktree (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L548"><code>SageFs.Core/WorkspaceHygiene.fs:548#holdsWork</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L643"><code>SageFs.Core/WorkspaceHygiene.fs:643#Standing.isMerged</code></a>). a fresh unmerged branch still needs review.</p>
+<p>treating Unknown as reclaimable deletes something whose git or owner facts could not be read. fail closed sends unreadable git, escaping symlinks and undecidable liveness to Unknown (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L14"><code>SageFs.Core/WorkspaceHygiene.fs:14#liveness</code></a>). the contract leaves untouchable work alone (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L214"><code>SageFs.Core/WorkspaceHygiene.fs:214#presented</code></a>).</p>
+<p>a confirmation for an old plan can name a path that now holds another branch. afterLook compares Leftover.identity before it builds operations, so the step skips with IdentityChanged (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L1120"><code>SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged</code></a>).</p>
+<p>a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L789"><code>SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot</code></a>, <a href="SageFs.Core/WorkspaceHygiene.fs.html#L801"><code>SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes</code></a>).</p>
+<p>a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (<a href="SageFs.Core/WorkspaceHygiene.fs.html#L1094"><code>SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate</code></a>). the test pins the start time in the emitted operation (<a href="SageFs.Tests/WorkspaceHygieneTests.fs.html#L490"><code>SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>read <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> first for the host cache and its .last-used marker. then read WorkspaceHygiene.fs from Subject through Standing, reclaimability, Planner, Confirmation, Guard and Executor. <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> shows the matching split on the client side: the server decides facts, and the browser owns interaction state.</p>
 <h2 id="try-it">try it</h2>
@@ -87,7 +87,7 @@
 <li>make the worktree busy before the run.</li>
 <li>follow afterLook into StandingChanged. the fresh standing stops the step before operationsFor builds an effect.</li>
 </ol>
-<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged.</p>
+<p>the decisive line is <a href="SageFs.Core/WorkspaceHygiene.fs.html#L1120"><code>SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1120,1131p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
 <p>It prints:</p><pre><code>      | false -&gt; AfterLook.Settled(StepResult.Skipped SkipReason.IdentityChanged)
       | true -&gt;
@@ -153,7 +153,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="hygiene-decisions"><span class="path-position">step 18 of 36</span> <span class="foot-before">before this: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span> <span class="foot-next">next in the cave: <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a></span></div>
+        <div class="next" id="next-mount" data-page="hygiene-decisions"><span class="path-position">step 19 of 44</span> <span class="foot-before">before this: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span> <span class="foot-next">next in the cave: <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

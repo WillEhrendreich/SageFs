@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim</code></li>
-            <li><code>SageFs.Host/RunAppDelta.fs:136#DeltaApply.check</code></li>
-            <li><code>SageFs.Host/RunAppDelta.fs:51#names</code></li>
-            <li><code>SageFs.Host/RunAppDelta.fs:199#retires</code></li>
-            <li><code>SageFs.Simulation/DeltaRouteSim.fs:31#Twins</code></li>
-            <li><code>SageFs.Simulation/DeltaRouteInvariants.fs:33#anything</code></li>
+            <li><a href="SageFs.Host/RunAppDelta.fs.html#L88"><code>SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim</code></a></li>
+            <li><a href="SageFs.Host/RunAppDelta.fs.html#L136"><code>SageFs.Host/RunAppDelta.fs:136#DeltaApply.check</code></a></li>
+            <li><a href="SageFs.Host/RunAppDelta.fs.html#L51"><code>SageFs.Host/RunAppDelta.fs:51#names</code></a></li>
+            <li><a href="SageFs.Host/RunAppDelta.fs.html#L199"><code>SageFs.Host/RunAppDelta.fs:199#retires</code></a></li>
+            <li><a href="SageFs.Simulation/DeltaRouteSim.fs.html#L31"><code>SageFs.Simulation/DeltaRouteSim.fs:31#Twins</code></a></li>
+            <li><a href="SageFs.Simulation/DeltaRouteInvariants.fs.html#L33"><code>SageFs.Simulation/DeltaRouteInvariants.fs:33#anything</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -39,9 +39,9 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Host/RunAppDelta.fs</code>:</p><ul><li>reflection in 1 place(s) (line 16): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug serializes a <code>run_app</code> save because each metadata delta continues the chain before it. <code>RunAppDelta.Session</code> holds a semaphore around build, prepare and apply (SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim). It asks the decision again at apply time against the current standing (SageFs.Host/RunAppDelta.fs:136#DeltaApply.check). Two saves in flight would otherwise prepare from the same generation.</p>
-<p>Every save owes an answer. <code>answerFaults</code> turns an escaping exception into a restart that names it (SageFs.Host/RunAppDelta.fs:51#names). Once the runtime has received the delta, a later exception retires the route (SageFs.Host/RunAppDelta.fs:199#retires). Grug refuses to keep serving from a chain whose process state is unknown.</p>
-<p><code>DeltaRouteSim</code> folds the real decisions through reordered operations, and <code>DeltaRouteInvariants</code> names what a trace must preserve (SageFs.Simulation/DeltaRouteSim.fs:31#Twins, SageFs.Simulation/DeltaRouteInvariants.fs:33#anything). The twins put back the bad rules so a vacuous invariant has somewhere to fail.</p>
+<p>Grug serializes a <code>run_app</code> save because each metadata delta continues the chain before it. <code>RunAppDelta.Session</code> holds a semaphore around build, prepare and apply (<a href="SageFs.Host/RunAppDelta.fs.html#L88"><code>SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim</code></a>). It asks the decision again at apply time against the current standing (<a href="SageFs.Host/RunAppDelta.fs.html#L136"><code>SageFs.Host/RunAppDelta.fs:136#DeltaApply.check</code></a>). Two saves in flight would otherwise prepare from the same generation.</p>
+<p>Every save owes an answer. <code>answerFaults</code> turns an escaping exception into a restart that names it (<a href="SageFs.Host/RunAppDelta.fs.html#L51"><code>SageFs.Host/RunAppDelta.fs:51#names</code></a>). Once the runtime has received the delta, a later exception retires the route (<a href="SageFs.Host/RunAppDelta.fs.html#L199"><code>SageFs.Host/RunAppDelta.fs:199#retires</code></a>). Grug refuses to keep serving from a chain whose process state is unknown.</p>
+<p><code>DeltaRouteSim</code> folds the real decisions through reordered operations, and <code>DeltaRouteInvariants</code> names what a trace must preserve (<a href="SageFs.Simulation/DeltaRouteSim.fs.html#L31"><code>SageFs.Simulation/DeltaRouteSim.fs:31#Twins</code></a>, <a href="SageFs.Simulation/DeltaRouteInvariants.fs.html#L33"><code>SageFs.Simulation/DeltaRouteInvariants.fs:33#anything</code></a>). The twins put back the bad rules so a vacuous invariant has somewhere to fail.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Concurrent saves can prepare against one generation and apply against another. The process then runs a mix of builds.</p>
 <p>A watcher that records an internal fault while the old body keeps serving gives the person a false state. A restart answer names the failure and starts recovery.</p>
@@ -50,7 +50,7 @@
 <p>Read <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> first because the worker must receive the right Core before this route starts. Then read SageFs.Host/RunAppDelta.fs and the two delta simulation files. <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> explains what a worker reset clears beside this app route.</p>
 <h2 id="try-it">try it</h2>
 <p>Start a running app and send two saves close together. The semaphore makes the second save wait. Each delta prepares from the chain generation that the previous save committed. Throw after the runtime receives a delta, and the save returns a restart while the route retires.</p>
-<p>The decisive line is SageFs.Host/RunAppDelta.fs:51#names.</p>
+<p>The decisive line is <a href="SageFs.Host/RunAppDelta.fs.html#L51"><code>SageFs.Host/RunAppDelta.fs:51#names.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;51,55p&#39; SageFs.Host/RunAppDelta.fs</code></p>
 <p>It prints:</p><pre><code>/// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.
 let answerFaults (onFault: exn -&gt; unit) (save: unit -&gt; Async&lt;SaveResult&gt;) : Async&lt;SaveResult&gt; =
@@ -103,7 +103,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="run-app-delta-serialization"><span class="path-position">step 34 of 36</span> <span class="foot-before">before this: <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a></span> <span class="foot-next">next in the cave: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></span></div>
+        <div class="next" id="next-mount" data-page="run-app-delta-serialization"><span class="path-position">step 37 of 44</span> <span class="foot-before">before this: <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a></span> <span class="foot-next">next in the cave: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
