@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A cohort across machines</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-cohort-across-machines">A cohort across machines</h1>
+<p>Roadmap item: <code>a-cohort-across-machines</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a duplicated <code>AcquireClaim</code> envelope returns the first outcome. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit; the sections under this one are the original plan, corrected where it had gone stale.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent on a second machine presents a member token to a second, typed listener on the host, joins the cohort, claims files and lands pushed commits, with the same refusals and the same ledger a local member gets. A reply lost on the wire never leaves it unsure whether its claim exists: a retry with the same command id returns the first answer. The listener has no eval route. Today the daemon binds loopback only (<code>LoopbackHost</code>, <code>SageFs.Core/SageFsConfig.fs:154</code>), <code>HttpOriginGuard.decide</code> rejects a foreign <code>Host</code> (<code>SageFs.Core/HttpOriginGuard.fs:232</code>), and nothing carries cohort traffic off the machine.</p>
+<p>Outcome gate, two parts. Simulation: <code>CohortRemoteSim</code> ends in a state a fault-free run could have produced, and every client knows every command's outcome. Real: <code>CohortRemoteOutcomeTests</code> (<code>--integration-host</code>), two OS processes on loopback, the listener on a second port, the matrix in &ldquo;What done looks like&rdquo;. Linux only. Across two real machines over SSH or a tailnet: unproven, and step 0 is that experiment, by hand.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Pure core: <code>Cohort.decide</code> (<code>SageFs.Core/Cohort.fs:2119</code>). <code>CohortOwner.handle</code> stamps <code>clock ()</code> and <code>entropy ()</code> once (<code>SageFs.Core/Features/CohortOwner.fs:359-360</code>) and appends at <code>:369</code>; <code>OwnerState = { Cohort; NextSeq }</code> (<code>:155</code>, internal). <code>Handle.Commit</code> <code>:425</code>, <code>Post</code> <code>:436</code>, <code>ReadFrame</code> <code>:440</code>, <code>ReadCohortState</code> <code>:448</code>, <code>Events</code> <code>:459</code>, <code>Flush</code> <code>:463</code>.</li>
+<li>No command carries an id. <code>RequestLanding</code> (<code>CohortCommand</code>, <code>Cohort.fs:644</code>) mints a <code>LandingId</code> from entropy on every arrival; a repeated <code>AcquireClaim</code> answers <code>ClaimConflict(scope, holder = self)</code> (<code>CohortError</code>, <code>:853</code>). There is no dedupe anywhere.</li>
+<li>Identity: <code>MemberId</code> (<code>SageFs.Core/MemberTable.fs:13</code>); <code>ConnectionIdentity.resolve capability clientKey transportHandle agentName</code> (<code>:161</code>) picks token, then client key, then session id, then name. Transport names <code>Capability.fs:1004-1018</code>; <code>admitTool</code> <code>:889</code>, <code>admitClaim</code> <code>:898</code>, <code>visibleTools</code> <code>:907</code>, <code>IdentityPolicy</code> <code>:913</code>.</li>
+<li>Scope from the host's disk: <code>Scope.repositoryRootOf</code> (<code>SageFs.Core/CohortScope.fs:95</code>), <code>ofWorkingDirectory</code> (<code>:141</code>); a path that does not exist on the host becomes <code>Named</code>.</li>
+<li>Git: <code>rebaseCommitsOntoSettling</code> runs <code>checkout --force --detach &lt;memberTip&gt;</code> in the host repo (<code>SageFs/CohortGit.fs:407-412</code>); <code>rebaseCommitsOnto</code> <code>:483</code>. <code>McpCohortTools.requestLanding</code> splits <code>commits</code> on <code>,</code> and commits <code>RequestLanding</code> with no existence check (<code>SageFs/McpCohortTools.fs:341-352</code>).</li>
+<li>Matrix: <code>frameOf</code> reads <code>getSessionTestOutcomes sid</code> per member with a session (<code>CohortOwner.fs:187-197</code>).</li>
+<li>Integration binding is one ref: <code>cohortIntegrationRef</code> (<code>SageFs/McpCohortIntegration.fs:41</code>).</li>
+<li>Event delivery: <code>Handle.Events</code> is in-process (<code>CohortOwner.fs:459</code>). SSE: <code>SseReplay.CatchUp = Replay | Resync</code> (<code>SageFs.Core/SseReplay.fs:95</code>).</li>
+<li>Durations: <code>cohortLeaseWindow</code> 30 minutes (<code>SageFs.Core/Timeouts.fs:500</code>), <code>cohortSettledRetention</code> <code>:505</code>, <code>ownerReply</code> <code>:452</code>.</li>
+<li>Wire: <code>EndpointContracts.apiVersion = 4</code> (<code>SageFs.Core/EndpointContracts.fs:38</code>). The bridge posts to <code>http://localhost:&lt;port&gt;/</code> (<code>SageFs/McpStdioBridge.fs:502,544</code>) and sends <code>SAGEFS_MEMBER_TOKEN</code> as the header (<code>Capability.fs:1010</code>).</li>
+<li>Simulation scaffolding: <code>FaultInjection.reorderWithin</code>, <code>drop</code>, <code>duplicate</code>, <code>withClockSkew</code> (<code>SageFs.Simulation/FaultInjection.fs:39,61,71,93</code>); <code>CohortLandingGenerators.fromSeed</code> (<code>SageFs.Simulation/CohortLandingGenerators.fs:20</code>); the <code>Intent</code> generators in <code>SageFs.Tests/CohortPropertyTests.fs:95-131</code>.</li>
+<li>Nothing named <code>CohortRemote</code>, <code>Envelope</code> or <code>CommandId</code> exists.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li><strong>Measure, no code.</strong> &ldquo;Measure first&rdquo; 1 and 3, by hand, and write what broke into &ldquo;Surprises&rdquo;. Then run step 3's simulation with no dedupe and read which command classes break under retry (&ldquo;Measure first&rdquo; 2).</li>
+<li><strong>Pure.</strong> <code>SageFs.Core/Features/CohortRemote.fs</code> after <code>CohortOwner.fs</code> (<code>SageFs.Core/SageFs.Core.fsproj:350</code>): <code>CommandId</code>, <code>Envelope&lt;'m&gt;</code>, <code>Outcome&lt;'m&gt;</code>, <code>Dedupe</code> as a pure map with <code>remember</code>, <code>recall</code>, <code>trimOlderThan</code>, and <code>applyEnvelope decide dedupe state envelope</code>. RED in <code>SageFs.Tests/CohortRemoteTests.fs</code> (after <code>CohortClearClaimTests.fs</code>, <code>SageFs.Tests/SageFs.Tests.fsproj:1172</code>): a duplicated <code>AcquireClaim</code> envelope returns the first outcome, claim id and fence included, and the folded ledger has one <code>ClaimAcquired</code>; a duplicated <code>RequestLanding</code> queues one landing.</li>
+<li><strong>Edge, <code>CohortOwner.fs</code>.</strong> <code>OwnerState</code> gains <code>Dedupe</code>; a second mailbox case <code>ApplyIdempotent(id, cmd, reply)</code> beside <code>Apply</code>, so no existing caller changes; <code>handle</code> consults the map before <code>decide</code>. Not ledgered. RED: through a real <code>Handle</code>, two commits with one id give one ledger row.</li>
+<li><strong>Simulation.</strong> <code>SageFs.Simulation/CohortRemoteSim.fs</code> plus one reply-drop combinator in <code>FaultInjection.fs</code>; <code>SageFs.Tests/CohortRemoteSimTests.fs</code>. Invariants as in &ldquo;Tests&rdquo; below. Twin: an owner with no dedupe, caught by one-landing-per-id.</li>
+<li><strong>Edge, owner.</strong> A resume cursor, <code>Handle.LedgerFrom seq</code>, over the ledger port. RED: after N commits, <code>LedgerFrom k</code> returns rows k to N.</li>
+<li><strong>Edge, listener.</strong> <code>SageFs/CohortRemoteListener.fs</code> before <code>McpServer.fs</code> (<code>SageFs/SageFs.fsproj:247</code>): a second Kestrel binding on a configured interface address (<code>RemoteBindHost</code>, a typed value that cannot be <code>0.0.0.0</code>), routes <code>POST /cohort/command</code>, <code>GET /cohort/frame</code>, <code>GET /cohort/events?fromSeq=</code>, token required, scope from the token's <code>Route</code>, no eval route. RED tests 3 to 5 of &ldquo;Tests&rdquo;: the route table holds no eval route; an envelope whose <code>Member</code> is not the token's member is refused before <code>decide</code>; a sha the host lacks is refused with that sha. Wire commit: the routes in <code>EndpointContracts.fs</code>.</li>
+<li><strong>Edge, landing.</strong> <code>git cat-file -e &lt;sha&gt;</code> per commit before <code>RequestLanding</code> is committed (<code>McpCohortTools.fs:352</code>), as a <code>CohortGit</code> function with a typed refusal.</li>
+<li><strong>Outcome gate.</strong> <code>CohortRemoteOutcomeTests.fs</code> with <code>Integration.hostList</code> (<code>SageFs.Tests/TestInfrastructure.fs:482</code>), the second process via <code>Process.Start</code> with <code>SpawnEnvironment.apply</code>, every wait on a returned seq through <code>LedgerFrom</code>. Then docs and a security note beside <code>HttpOriginGuard.fs</code>.</li>
+</ol>
+<p><code>DECISION:</code> dedupe in <code>OwnerState</code> only (forgotten on restart) or ledgered. Recommendation: <code>OwnerState</code>; see trap 1. <code>DECISION:</code> cohort verbs on the second listener as MCP (tool list filtered by <code>Capability.visibleTools</code>) or a small HTTP surface. Recommendation: MCP, one vocabulary. <code>DECISION:</code> run step 0 first. Recommendation: yes; an afternoon, and it says whether anyone wants the rest.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Core</code>; the envelope fold of step 1 is pure and evals in seconds. After <code>CohortOwner.fs</code> edits, <code>hard_reset_fsi_session rebuild=true</code>.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>--filter-test-list &quot;CohortRemote&quot;</code>.</li>
+<li>Acceptance: the unfiltered <code>--summary</code> run (steps 1 to 4); the unfiltered <code>--integration-host</code> tier (steps 5 to 7).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>No new <code>CohortCommand</code> case is planned. If <code>CommandId</code> becomes a ledgered field instead, every fixture under <code>SageFs.Tests/cohorts/</code> changes shape and <code>fromJsonl</code> must still read the old rows; that is the price of the second option in DECISION 1.</li>
+<li>SAGE-005: <code>applyEnvelope</code> takes one <code>CommandId</code> and one <code>'m</code>; <code>LedgerFrom (seq: int64&lt;ledgerSeq&gt;)</code> takes one measured integer. Do not write <code>(host: string) (port: string)</code>; parse <code>RemoteBindHost</code> first.</li>
+<li>Timing: the simulation is seeded; the outcome gate waits on seq, never a stopwatch.</li>
+<li>Wire: <code>EndpointContracts.fs</code> and <code>McpCohortTools.fs</code> are on the <code>Plugin:</code> trailer list in <code>AGENTS.md</code>. The plugin lands first if anything it reads changes; otherwise <code>Plugin: n/a</code> with the reason.</li>
+<li>The second listener widens the surface of a process that evaluates code. A review by someone other than the author before it ships.</li>
+<li>Child processes: <code>SpawnEnvironment.apply</code>. Project files whole, from a clean tree.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="12">
+<li>Step 0 an afternoon; 1 to 4 a week; 5 to 7 another week plus the review. Order: 1, then 2, then 4 (one file); 3 beside 2; 5 after 1; 6 any time. First commit: <code>test(cohort): RED a duplicated AcquireClaim envelope returns the first outcome (a-cohort-across-machines step 1)</code>.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Conductor verbs (<code>mint_member</code>, <code>set_integration_ref</code>) over the network.</li>
+<li>Token persistence (<code>tokens-survive-a-restart</code>).</li>
+<li>The phone viewer (<code>watch-your-agents-from-your-phone</code>) should share <code>RemoteBindHost</code>; build the type here, the viewer there.</li>
+<li>A remote test matrix and trunk follow on a remote machine.</li>
+<li>A per-scope integration binding for two hosted cohorts.</li>
+</ul>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>An agent on a second machine joins a cohort hosted on the first, claims files, and lands commits, with the same refusals and the same ledger a local member gets. It reaches the host over an authenticated connection that can call cohort verbs and cannot evaluate F#. The host never trusts the remote machine's clock, paths or process ids. A reply lost on the wire never leaves the remote agent unsure whether its claim exists.</p>
+<p>Two outcome gates. The first is a simulation gate: a cohort with N members whose commands travel through a seeded lossy channel (drop, duplicate, reorder, delay, lost replies) ends in a state a fault-free run could also have produced, and every client eventually knows what happened to every command it sent. The second is a real gate: two OS processes, one acting as the remote, over a typed second listener on loopback, run join, conflicting claims, a refused role, a real landing from a pushed ref, and a reconnect after a dropped connection. Matrix: {local member, remote member} x {Implementer, Verifier, Observer token} x {clean network, dropped reply, duplicated command, dropped connection mid-landing, host restart}.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>What already crosses a network cleanly:</p>
+<ul>
+<li>The cohort core is pure. <code>Cohort.decide clock entropy state command</code> takes time and randomness as parameters (<code>SageFs.Core/Cohort.fs</code>). <code>CohortOwner.handle</code> stamps the clock and entropy once, in the owner (<code>SageFs.Core/Features/CohortOwner.fs</code>, injected <code>clock</code> and <code>entropy</code>), so a remote machine's clock never enters the ledger.</li>
+<li>Commands, events and ledger entries serialise whole: <code>CohortLedgerExport.toJsonl</code> writes them with entropy, and <code>sagefs cohort-export</code>/<code>play</code> round-trip them.</li>
+<li>The owner is a single mailbox: <code>Handle.Commit</code> returns a <code>Task</code> of the result, <code>Handle.Post</code> takes a callback, <code>ReadFrame</code> is wait-free.</li>
+<li>A member token is a handle that does not depend on the socket it arrives on. <code>MemberId.Capability &lt;fingerprint&gt;</code> is independent of the connection (<code>SageFs.Core/MemberTable.fs</code>), tokens travel in <code>X-SageFs-Member-Token</code> or <code>_meta[&quot;sagefs/memberToken&quot;]</code> (<code>Capability.CapabilityTransport</code>), and a grant carries role, scope prefix, route and expiry.</li>
+<li>The frame is versioned by ledger sequence number, and the SSE side numbers every broadcast frame by epoch and seq and replays what a reconnecting client missed (<code>SageFs.Core/SseReplay.fs</code>, <code>SseReplay.CatchUp.Replay | Resync</code>).</li>
+</ul>
+<p>What does not, with the file that shows it:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Not yet transparent</th>
+<th style="text-align: left;">Where</th>
+<th style="text-align: left;">What a remote member needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">The daemon only binds loopback. <code>LoopbackHost</code> has no other case, because eval is remote code execution. <code>HttpOriginGuard.decide</code> rejects a non-loopback <code>Host</code>.</td>
+<td style="text-align: left;"><code>SageFs.Core/SageFsConfig.fs:154</code>, <code>HttpOriginGuard.fs:232</code> (2026-11-11; the plan first said 139 and 231)</td>
+<td style="text-align: left;">A second listener, typed, serving only cohort verbs and refusing eval at the type level. Roadmap item <code>watch-your-agents-from-your-phone</code> plans the Tailscale-bound read-only version of this.</td>
+</tr>
+<tr>
+<td style="text-align: left;">A command carries no id. <code>RequestLanding</code> mints a new <code>LandingId</code> from fresh entropy on every arrival, <code>AcquireClaim</code> that already succeeded answers <code>ClaimConflict(scope, holder = self)</code> with no claim id or fence, <code>ReleaseClaim</code> twice answers <code>NotClaimHolder</code>.</td>
+<td style="text-align: left;"><code>Cohort.fs</code> <code>decide</code> arms</td>
+<td style="text-align: left;">An idempotency key per command and a recorded outcome, so a retry returns the first answer.</td>
+</tr>
+<tr>
+<td style="text-align: left;">The cohort scope is an absolute path on the host: <code>Repository of rootPath</code>, derived by walking the host's disk (<code>Scope.repositoryRootOf</code>). A remote path that does not exist there becomes a different <code>Named</code> cohort.</td>
+<td style="text-align: left;"><code>SageFs.Core/CohortScope.fs</code></td>
+<td style="text-align: left;">Scope chosen by the token's route, never by a caller-supplied directory. The docs already say a token call must pass <code>working_directory</code> inside its route; a remote cannot know that path.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Commits are read from a shared object store: <code>rebaseCommitsOnto</code> runs <code>git checkout --force --detach &lt;memberTip&gt;</code> in the host repo.</td>
+<td style="text-align: left;"><code>SageFs/CohortGit.fs</code> near line 384</td>
+<td style="text-align: left;">The remote pushes to a ref on the host before <code>request_landing</code>, and the daemon checks the commits exist before it queues.</td>
+</tr>
+<tr>
+<td style="text-align: left;">The test matrix reads local state: <code>frameOf</code> calls <code>getSessionTestOutcomes sid</code> for each member with <code>Session = Some sid</code>.</td>
+<td style="text-align: left;"><code>CohortOwner.frameOf</code></td>
+<td style="text-align: left;">Nothing for a first version. A member with <code>Session = None</code> is a full member absent from the matrix (documented on <code>MemberRecord.Session</code>). Later, the remote daemon posts snapshots.</td>
+</tr>
+<tr>
+<td style="text-align: left;">The integration worktree, the trunk checkout and its follower are host-local, and the binding is one process-wide ref.</td>
+<td style="text-align: left;"><code>SageFs/McpCohortIntegration.fs</code> (<code>cohortIntegrationRef</code>, <code>trunkFollowRef</code>)</td>
+<td style="text-align: left;">A remote member fetches the integration branch. Trunk follow does not reach a remote machine's running app, and the docs should say so.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Event delivery is in-process: <code>Handle.Events : IEvent&lt;CohortEvent list&gt;</code>; <code>Notify</code> is never constructed by <code>decide</code>.</td>
+<td style="text-align: left;"><code>CohortOwner.Handle</code></td>
+<td style="text-align: left;">A resume cursor (<code>fromSeq</code>) over the ledger, which the dense <code>Seq</code> already provides.</td>
+</tr>
+<tr>
+<td style="text-align: left;">The token table lives in daemon memory and is lost on restart, which also drops every remote member.</td>
+<td style="text-align: left;"><code>Capability.fs</code>, roadmap <code>tokens-survive-a-restart</code></td>
+<td style="text-align: left;">Either that item, or remote clients re-mint through the conductor.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Save observation: <code>ObserveSave</code> is posted from the host's file watcher (<code>DaemonMode.fs</code> near line 3852).</td>
+<td style="text-align: left;"><code>DaemonMode.fs</code></td>
+<td style="text-align: left;">The remote client posts its own saves. Advisory only, so a missed one costs a warning.</td>
+</tr>
+</tbody>
+</table>
+<p>Transport over TLS or a tailnet is not in the tree. Nothing in the repository today carries cohort traffic off the machine.</p>
+<h2 id="design">Design</h2>
+<p>Keep the core as it is and put the network at an edge that speaks one message type.</p>
+<pre><code class="language-fsharp">type CommandId = CommandId of string            // client-minted, unique per member
+
+type Envelope&lt;'m&gt; = { Id: CommandId; Member: 'm; Command: CohortCommand&lt;'m&gt; }
+
+type Outcome&lt;'m&gt; =
+  | Applied of CohortEvent&lt;'m&gt; list * seq: int64&lt;ledgerSeq&gt;
+  | Refused of CohortError&lt;'m&gt; * seq: int64&lt;ledgerSeq&gt;
+
+type Dedupe = Map&lt;CommandId, Outcome&lt;MemberId&gt;&gt;          // owner-side, bounded
+</code></pre>
+<p>The owner records the outcome of each <code>CommandId</code> it has seen, bounded by the cohort's retention window, and answers a repeat with the recorded outcome and applies nothing. Two ways to keep this out of <code>Cohort.decide</code>: hold <code>Dedupe</code> in <code>OwnerState</code> beside <code>NextSeq</code> (not in the ledger, so a restart forgets it and a retry after a restart sees the ordinary refusal), or add a ledgered <code>CommandId</code> field. The first costs nothing in the ledger and covers lost replies; recommend it, and let the second wait for a measured need.</p>
+<p>Edge pieces, each a vertical slice:</p>
+<ul>
+<li><code>SageFs/CohortRemoteListener.fs</code>: a second Kestrel binding on one configured interface address (never <code>0.0.0.0</code>), serving <code>POST /cohort/command</code>, <code>GET /cohort/frame</code>, <code>GET /cohort/events?fromSeq=N</code>. It authenticates by token only, resolves scope from the token's route, and has no eval or session route. <code>Capability.admitTool</code> and <code>admitClaim</code> already do the role and prefix checks.</li>
+<li><code>SageFs.Core/Features/CohortRemote.fs</code>: the pure half, <code>Envelope</code>, <code>Outcome</code>, dedupe, and the mapping from a request to <code>CohortCommand</code>. Testable without a socket.</li>
+<li>A client library for the remote side is the existing stdio bridge or the SDK's <code>McpClient</code> pointed at the listener. Whether to expose cohort verbs as MCP on the second listener or as the small HTTP surface above is a decision for Will; MCP keeps one tool vocabulary.</li>
+<li>Git transport stays git: the remote pushes to <code>refs/sagefs/incoming/&lt;member&gt;/&lt;n&gt;</code> on the host over SSH, then <code>request_landing</code> names the shas. The daemon checks <code>git cat-file -e</code> for each before it queues, and refuses with the missing sha otherwise.</li>
+</ul>
+<p>Wire and client impact: new routes and a new listener setting, so <code>EndpointContracts</code> changes and <code>apiVersion</code> moves for any breaking field; <code>sagefs-vscode</code> and <code>sagefs.nvim</code> are unaffected until they gain a remote mode. New config is an <code>envOrDefault</code> in <code>Timeouts.fs</code> only for tunable durations (none expected). No change to ledger rows or to the SQLite schema for the recommended dedupe. Token cost: no new MCP tool on the loopback server.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, <code>SageFs.Tests/CohortRemoteTests.fs</code>:</p>
+<ol>
+<li>A duplicated <code>AcquireClaim</code> envelope returns the first outcome, including the claim id and fence, and the ledger has one <code>ClaimAcquired</code>.</li>
+<li>A duplicated <code>RequestLanding</code> envelope queues one landing.</li>
+<li>Envelope with a <code>Member</code> different from the token's member is refused before <code>decide</code> sees it.</li>
+<li>A request with the right token but a non-cohort route (eval) is refused by type: the listener has no such route, so the test checks the route table.</li>
+<li><code>request_landing</code> naming a sha the host does not have is refused with that sha.</li>
+</ol>
+<p>Simulation, <code>SageFs.Simulation/CohortRemoteSim.fs</code>, composed from <code>Scenario.fs</code>, <code>FaultInjection.fs</code> and the cohort generators: N members (some local, some behind the channel), a seeded schedule of commands, and faults from <code>FaultInjection</code> (drop, duplicate, reorder, clock skew) plus a new reply-drop combinator. Clients retry with the same <code>CommandId</code> until they see an outcome. Invariants: the final state equals the fold of the ledger; each <code>CommandId</code> appears in the ledger at most once; no client holds a view that a later <code>ReadFrame</code> contradicts at the same sequence number; every sent command has a known outcome after the schedule drains. Twin: an owner without dedupe. The duplicate-landing invariant must catch it, which also confirms the retry hazards in the table.</p>
+<p>Outcome gate: <code>SageFs.Tests/CohortRemoteOutcomeTests.fs</code>, <code>--integration-host</code> tier, the matrix above against a real daemon with a second process as the remote and a throwaway git repo for the push. Waits are on state: the remote waits for the sequence number its command returned, and reconnect waits for the <code>fromSeq</code> replay to catch up. No fixed sleeps.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Test 1 and 2 plus <code>CohortRemote.fs</code> (pure) and the dedupe in <code>OwnerState</code>. Owns <code>CohortOwner.fs</code> and the new file.</li>
+<li>Simulation and the reply-drop fault combinator (new files; <code>FaultInjection.fs</code> gets one addition).</li>
+<li>Resume cursor: <code>ledger from seq</code> read on the owner handle. Owns <code>CohortOwner.fs</code> (after step 1).</li>
+<li>Test 3 to 5 and <code>CohortRemoteListener.fs</code> with the route table. Owns the listener file, <code>DaemonMode.fs</code> wiring.</li>
+<li>Commit existence check in the landing request path. Owns <code>McpCohortTools.fs</code>, <code>CohortGit.fs</code>.</li>
+<li>Outcome gate. Then docs, and a security note beside <code>HttpOriginGuard</code> explaining why this listener exists and what it refuses.</li>
+</ol>
+<p>Steps 2 and 4 can run in parallel; steps 1, 3 and 5 share <code>CohortOwner.fs</code> or the landing path and run in order.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>The zero-code experiment: <code>ssh -L 37749:localhost:37749 &lt;host&gt;</code> from a second machine, run <code>claude mcp add sagefs -- sagefs mcp</code> there against the forwarded port (the bridge talks to <code>http://localhost:&lt;port&gt;/</code>, <code>McpStdioBridge.fs</code>), with <code>SAGEFS_IDENTITY_POLICY=TokenRequired</code> on the host and a minted token in <code>SAGEFS_MEMBER_TOKEN</code>. <code>HttpOriginGuard</code> accepts the forwarded <code>Host: localhost</code>, so this should connect today. Record what breaks: the scope the remote lands in, the refusal text, a landing from an unpushed commit, a dropped tunnel mid-landing. This settles which rows of the table matter in practice before any listener is written. Caveat: the tunnel gives the remote a path to every route on the daemon, eval included, so run it only with narrow tokens on a machine you own.</li>
+<li>The simulation alone, with no dedupe, shows which command classes break under retry. If only <code>RequestLanding</code> and <code>AcquireClaim</code> do, dedupe can be narrower than a general table.</li>
+<li>Latency against the lease: <code>cohortLeaseWindow</code> is 30 minutes (<code>Timeouts.fs</code>), so network latency does not threaten a seat. Check that a laptop that sleeps for an hour loses its seat and its claims are orphaned as designed, and that the remote client says so on wake.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A second listener widens the attack surface of a process that evaluates code. The mitigation is in the type: the listener has no eval route, tokens are narrow, and the bind address is one configured interface. A review by someone other than the author belongs before it ships.</li>
+<li>Conductor-only verbs over the network (<code>mint_member</code>, <code>set_integration_ref</code>) should stay local at first. The remote surface is member verbs.</li>
+<li>Depends on <code>tokens-survive-a-restart</code> for restart behaviour, on <code>watch-your-agents-from-your-phone</code> for the typed Tailscale listener (share the listener type), and on the per-scope integration binding if two cohorts are hosted. <code>drive-real-agents-as-members</code> benefits from the same idempotency keys.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="12">
+<li>The pure core is ready, but the dedupe, the listener, the git transport and a security review are four pieces of work, and the simulation is the part that earns trust.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Run the zero-code SSH experiment first? Recommendation: yes, it costs an afternoon and tells you whether anyone wants the rest.</li>
+<li>Dedupe in <code>OwnerState</code> only (forgotten on restart) or ledgered? Recommendation: <code>OwnerState</code> only.</li>
+<li>Cohort verbs on the second listener as MCP or as a small HTTP surface? Recommendation: MCP, to keep one vocabulary, with the tool list filtered to cohort classes by <code>Capability.visibleTools</code>.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

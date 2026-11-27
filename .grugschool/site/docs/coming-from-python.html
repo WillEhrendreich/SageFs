@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>🐍 Coming from Python?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-python">🐍 Coming from Python?</h1>
+<p>If you live in a Python REPL, F# will feel familiar. Same evaluate-as-you-go rhythm. What you get on top: a compiler that checks types before you run anything, pipelines instead of list comprehensions, and <code>Option&lt;'T&gt;</code> so <code>None</code> gets handled at compile time instead of blowing up three functions downstream.</p>
+<p>No more <code>AttributeError: 'NoneType' object has no attribute 'foo'</code>, no more &ldquo;just run it and see.&rdquo;</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li><code>|&gt;</code> pipelines read like Python method chains, and they're type-checked</li>
+<li>Pattern matching replaces <code>if/elif/elif/elif/else</code> chains</li>
+<li><code>Option&lt;'T&gt;</code> forces you to handle <code>None</code> at compile time, so it can't crash you at runtime</li>
+<li>SageFs runs like a notebook inside your editor, with live testing and hot reload built in</li>
+</ul>
+<p><strong>→ <a href="../samples/from-python/hello.fsx">Start here: <code>samples/from-python/hello.fsx</code></a></strong></p>
+<pre><code class="language-fsharp">// From this (Python):
+// result = sum(x**2 for x in range(1, 11) if x % 2 == 0)
+
+// To this (F#):
+let result =
+  [1..10]
+  |&gt; List.filter (fun x -&gt; x % 2 = 0)
+  |&gt; List.map    (fun x -&gt; x * x)
+  |&gt; List.sum
+// Alt+Enter → 220. No running the file. No print(). Just results.
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

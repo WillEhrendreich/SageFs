@@ -1,0 +1,962 @@
+GRUG SCHOOL BRIEF: tools/agent-hooks
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (tools/agent-hooks) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 4
+lines of code: 661
+project file: SageFs.AgentHooks.fsproj
+entry files (a program starts here):
+  tools/agent-hooks/Hook.fs
+references these projects of the repository: none
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  .: 4 files, 661 lines
+files with a demon-watch sign (a place where behaviour hides): none
+
+files in compile order (a file uses only what came before it):
+  tools/agent-hooks/ReplGuard.fs (368 lines of code)
+  tools/agent-hooks/Verdict.fs (110 lines of code)
+  tools/agent-hooks/Hook.fs (95 lines of code)
+  tools/agent-hooks/publish.fsx (88 lines of code)
+
+SOURCE: 4 of 4 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== tools/agent-hooks/ReplGuard.fs (573 lines, cut after 250 lines)
+   1| /// The decision behind the sagefs-repl-guard Claude Code hook.   [cite: tools/agent-hooks/ReplGuard.fs:1#behind]
+   2| ///
+   3| /// Pure: a Bash command string plus what the hook found out about the world   [cite: tools/agent-hooks/ReplGuard.fs:3#world]
+   4| /// goes in, Allow or Deny comes out. No IO in here, so SageFs.Tests compiles   [cite: tools/agent-hooks/ReplGuard.fs:4#compiles]
+   5| /// this same file and tests it, and Hook.fs (the compiled sagefs-repl-guard program) runs it.   [cite: tools/agent-hooks/ReplGuard.fs:5#compiled]
+   6| /// No dependencies past FSharp.Core, because the hook has to start fast.   [cite: tools/agent-hooks/ReplGuard.fs:6#dependencies]
+   7| module SageFs.AgentHooks.ReplGuard   [cite: tools/agent-hooks/ReplGuard.fs:7#AgentHooks]
+   8| 
+   9| /// Whether the hook's working directory has an .fsproj, .slnx or .sln at or above it.   [cite: tools/agent-hooks/ReplGuard.fs:9#slnx]
+  10| type ProjectScope =
+  11|   | FSharpWorkspace
+  12|   | NotFSharpWorkspace
+  13| 
+  14| /// Whether a SageFs daemon answered /health on localhost.   [cite: tools/agent-hooks/ReplGuard.fs:14#localhost]
+  15| type DaemonProbe =
+  16|   | DaemonAnswering
+  17|   | DaemonNotAnswering
+  18| 
+  19| /// What asking the daemon for an expensive-work lease got back, for a   [cite: tools/agent-hooks/ReplGuard.fs:19#expensive]
+  20| /// FINAL-GATE-declared command. Only asked when the command IS final-gate
+  21| /// declared — a plain (undeclared) slow verb is denied on the "use the   [cite: tools/agent-hooks/ReplGuard.fs:21#undeclared]
+  22| /// REPL" grounds alone and never needs a lease check. Kept as plain   [cite: tools/agent-hooks/ReplGuard.fs:22#alone]
+  23| /// primitives (no dependency on SageFs.ExpensiveWorkLease's real DU)   [cite: tools/agent-hooks/ReplGuard.fs:23#ExpensiveWorkLease]
+  24| /// because this file has to stay dependency-free past FSharp.Core so the
+  25| /// hook script loads fast.   [cite: tools/agent-hooks/ReplGuard.fs:25#loads]
+  26| type LeaseProbe =
+  27|   | LeaseGranted
+  28|   | LeaseRefused of reason: string
+  29|   | LeaseMustWait of retryAfterSeconds: float * reason: string   [cite: tools/agent-hooks/ReplGuard.fs:29#float]
+  30| 
+  31| /// What the daemon's sessions say about the command's cwd. A session covers cwd
+  32| /// when its working directory is cwd or an ancestor of it.
+  33| ///   - `ReadySessionCoversCwd`: a Ready session covers it, so there is a REPL to go back to.
+  34| ///   - `FaultedSessionCoversCwd`: none is Ready and one is Faulted. `reason` is that
+  35| ///     session's own `faultReason` from `/health`, the daemon's account of what broke and
+  36| ///     (for a framework with no build) the exact command that fixes it.
+  37| ///   - `NoReadySessionCoversCwd`: no session at all for this directory, or the one there
+  38| ///     isn't Ready yet (still starting). Either way there is no REPL here right now.   [cite: tools/agent-hooks/ReplGuard.fs:38#starting]
+  39| type SessionProbe =
+  40|   | ReadySessionCoversCwd
+  41|   | FaultedSessionCoversCwd of reason: string
+  42|   | NoReadySessionCoversCwd
+  43| 
+  44| /// `Lease` is `None` whenever it was never asked for (the command isn't a   [cite: tools/agent-hooks/ReplGuard.fs:44#whenever]
+  45| /// declared final gate, or the daemon didn't answer) — `Context` cannot
+  46| /// represent "asked and got nothing back," only "didn't ask." `Session`   [cite: tools/agent-hooks/ReplGuard.fs:46#represent]
+  47| /// follows the same shape: `None` means "never probed" (not an F# workspace,   [cite: tools/agent-hooks/ReplGuard.fs:47#follows]
+  48| /// or the daemon didn't answer), not "probed and found nothing."
+  49| type Context = { Project: ProjectScope; Daemon: DaemonProbe; Session: SessionProbe option; Lease: LeaseProbe option }
+  50| 
+  51| /// The minimum a session summary the script fetches from `GET /health`'s   [cite: tools/agent-hooks/ReplGuard.fs:51#minimum]
+  52| /// `sessionStates` needs to answer "is there a Ready REPL for this cwd" —   [cite: tools/agent-hooks/ReplGuard.fs:52#sessionStates]
+  53| /// kept as plain primitives (not SageFs.Core's own session/status types) for   [cite: tools/agent-hooks/ReplGuard.fs:53#status]
+  54| /// the same dependency-free reason as `LeaseProbe` above. `FaultReason` is the
+  55| /// session's own `faultReason` as the wire carries it, "" when it carries none.
+  56| type SessionSummary = { WorkingDirectory: string; Status: string; FaultReason: string }
+  57| 
+  58| [<Literal>]
+  59| let private readyStatusLabel = "Ready"
+  60| 
+  61| /// Normalizes a path for comparison: forward slashes, no trailing   [cite: tools/agent-hooks/ReplGuard.fs:61#Normalizes]
+  62| /// separator — so `/repo/`, `/repo` and `C:\repo\` all compare the same way.   [cite: tools/agent-hooks/ReplGuard.fs:62#compare]
+  63| let private normalizePath (path: string) =
+  64|   let p = (path: string).Replace('\\', '/').TrimEnd('/')   [cite: tools/agent-hooks/ReplGuard.fs:64#Replace]
+  65|   if p = "" then "/" else p
+  66| 
+  67| /// Whether `ancestorOrSelf` is `target` itself, or a real path ancestor of
+  68| /// it — never just a shared string prefix (`/repo` must not "contain"   [cite: tools/agent-hooks/ReplGuard.fs:68#shared]
+  69| /// `/repo-other`). This is what turns "a session exists somewhere" into "a   [cite: tools/agent-hooks/ReplGuard.fs:69#somewhere]
+  70| /// session exists for a directory I could actually be standing in."   [cite: tools/agent-hooks/ReplGuard.fs:70#actually]
+  71| let directoryContains (ancestorOrSelf: string) (target: string) : bool =
+  72|   let a = normalizePath ancestorOrSelf
+  73|   let t = normalizePath target
+  74|   a = t || t.StartsWith(a + "/")
+  75| 
+  76| [<Literal>]
+  77| let faultedStatusLabel = "Faulted"
+  78| 
+  79| /// What the fault note says when the daemon's session carries no reason of its own, so a Faulted session is
+  80| /// never reported with an empty string.
+  81| [<Literal>]
+  82| let NoFaultReasonRecorded = "SageFs recorded no reason for this fault. The daemon log has the details."   [cite: tools/agent-hooks/ReplGuard.fs:82#details]
+  83| 
+  84| let hasStatus (label: string) (s: SessionSummary) =
+  85|   System.String.Equals(s.Status, label, System.StringComparison.OrdinalIgnoreCase)
+  86| 
+  87| /// The whole "is there a REPL for this cwd" question. A Ready session whose working directory covers `cwd` is a   [cite: tools/agent-hooks/ReplGuard.fs:87#question]
+  88| /// REPL, whatever else is there. Failing that, a Faulted session that covers it is reported with its own   [cite: tools/agent-hooks/ReplGuard.fs:88#whatever]
+  89| /// reason (the one with the deepest working directory, the one the agent is standing in). Anything else is   [cite: tools/agent-hooks/ReplGuard.fs:89#deepest]
+  90| /// `NoReadySessionCoversCwd`. Status comparison is case-insensitive — the wire label's exact casing isn't   [cite: tools/agent-hooks/ReplGuard.fs:90#insensitive]
+  91| /// this file's contract to police.   [cite: tools/agent-hooks/ReplGuard.fs:91#contract]
+  92| let sessionProbe (cwd: string) (sessions: SessionSummary list) : SessionProbe =   [cite: tools/agent-hooks/ReplGuard.fs:92#sessionProbe]
+  93|   let covering = sessions |> List.filter (fun s -> directoryContains s.WorkingDirectory cwd)
+  94|   match covering |> List.exists (hasStatus readyStatusLabel) with
+  95|   | true -> ReadySessionCoversCwd
+  96|   | false ->
+  97|     match covering |> List.filter (hasStatus faultedStatusLabel) |> List.sortByDescending (fun s -> (normalizePath s.WorkingDirectory).Length) with   [cite: tools/agent-hooks/ReplGuard.fs:97#sortByDescending]
+  98|     | nearest :: _ ->
+  99|       match System.String.IsNullOrWhiteSpace nearest.FaultReason with
+ 100|       | true -> FaultedSessionCoversCwd NoFaultReasonRecorded
+ 101|       | false -> FaultedSessionCoversCwd nearest.FaultReason
+ 102|     | [] -> NoReadySessionCoversCwd
+ 103| 
+ 104| /// The dotnet verbs that belong in the final gate, not the inner loop.   [cite: tools/agent-hooks/ReplGuard.fs:104#verbs]
+ 105| type SlowVerb =
+ 106|   | Build
+ 107|   | Test
+ 108|   | Run
+ 109|   | Fsi
+ 110| 
+ 111| module SlowVerb =
+ 112|   let toToken =
+ 113|     function
+ 114|     | Build -> "build"
+ 115|     | Test -> "test"
+ 116|     | Run -> "run"
+ 117|     | Fsi -> "fsi"
+ 118| 
+ 119|   let all = [ Build; Test; Run; Fsi ]
+ 120| 
+ 121|   let tryParse (token: string) =
+ 122|     all |> List.tryFind (fun v -> toToken v = token)
+ 123| 
+ 124| /// What a command asks dotnet to do, as far as the guard cares.
+ 125| type CommandClass =
+ 126|   /// No slow-loop dotnet verb anywhere in it: pack, tool, --version, git, ls...   [cite: tools/agent-hooks/ReplGuard.fs:126#anywhere]
+ 127|   | NoSlowLoop
+ 128|   /// A slow-loop verb that said SAGEFS_FINAL_GATE=1 up front.
+ 129|   | DeclaredFinalGate of SlowVerb
+ 130|   /// A slow-loop verb with no final-gate declaration.
+ 131|   | SlowLoop of SlowVerb
+ 132| 
+ 133| type Decision =
+ 134|   | Allow
+ 135|   /// Let it run, and put the REPL reminder in front of the agent as `additionalContext`.   [cite: tools/agent-hooks/ReplGuard.fs:135#additionalContext]
+ 136|   /// Only `SAGEFS_REPL_GUARD=advise` produces this.   [cite: tools/agent-hooks/ReplGuard.fs:136#produces]
+ 137|   | AllowWithAdvice of reminder: string
+ 138|   | Deny of reason: string
+ 139| 
+ 140| [<Literal>]
+ 141| let FinalGateVariable = "SAGEFS_FINAL_GATE"
+ 142| 
+ 143| let private finalGateAssignment = FinalGateVariable + "=1"
+ 144| 
+ 145| /// How the guard treats a command it would deny on "use the REPL" grounds.   [cite: tools/agent-hooks/ReplGuard.fs:145#treats]
+ 146| type GuardMode =
+ 147|   /// Deny it. The default.
+ 148|   | Enforcing
+ 149|   /// Let it run and remind the agent. For a repository where the REPL is a recommendation.   [cite: tools/agent-hooks/ReplGuard.fs:149#recommendation]
+ 150|   | Advising
+ 151| 
+ 152| module GuardMode =
+ 153|   /// The environment variable that picks the mode.   [cite: tools/agent-hooks/ReplGuard.fs:153#variable]
+ 154|   [<Literal>]
+ 155|   let Variable = "SAGEFS_REPL_GUARD"
+ 156| 
+ 157|   let toToken =
+ 158|     function
+ 159|     | Enforcing -> "enforce"   [cite: tools/agent-hooks/ReplGuard.fs:159#enforce]
+ 160|     | Advising -> "advise"
+ 161| 
+ 162|   let all = [ Enforcing; Advising ]
+ 163| 
+ 164|   let tryParse (token: string) =
+ 165|     all |> List.tryFind (fun m -> System.String.Equals(toToken m, token.Trim(), System.StringComparison.OrdinalIgnoreCase))
+ 166| 
+ 167| /// Command patterns a repository says always pass. A pattern is the words of a
+ 168| /// dotnet command; it matches a command whose words START with them, whole words only.   [cite: tools/agent-hooks/ReplGuard.fs:168#START]
+ 169| /// Each pattern is stored as its words.   [cite: tools/agent-hooks/ReplGuard.fs:169#stored]
+ 170| type Allowlist = { Patterns: string list list }
+ 171| 
+ 172| module Allowlist =
+ 173|   let none = { Patterns = [] }
+ 174| 
+ 175| /// What the guard found at `<git root>/.SageFs/repl-guard.json`.
+ 176| type RepoConfig =
+ 177|   | NoRepoConfig
+ 178|   | RepoConfigLoaded of Allowlist
+ 179|   /// The file is there and the guard could not use it. `Problem` says what is wrong with it.
+ 180|   | RepoConfigMalformed of path: string * problem: string
+ 181| 
+ 182| /// Where the repository's config lives, relative to its git root.   [cite: tools/agent-hooks/ReplGuard.fs:182#relative]
+ 183| [<Literal>]
+ 184| let ConfigDirectory = ".SageFs"   [cite: tools/agent-hooks/ReplGuard.fs:184#ConfigDirectory]
+ 185| 
+ 186| [<Literal>]
+ 187| let ConfigFileName = "repl-guard.json"   [cite: tools/agent-hooks/ReplGuard.fs:187#ConfigFileName]
+ 188| 
+ 189| /// Everything the guard was told about how strict to be, in one place.   [cite: tools/agent-hooks/ReplGuard.fs:189#Everything]
+ 190| /// `Problems` are things wrong with that configuration; the guard keeps going on the   [cite: tools/agent-hooks/ReplGuard.fs:190#keeps]
+ 191| /// stricter reading and puts these in the message it prints.   [cite: tools/agent-hooks/ReplGuard.fs:191#prints]
+ 192| type Policy = { Mode: GuardMode; Allow: Allowlist; Problems: string list }
+ 193| 
+ 194| module Policy =
+ 195|   let strict = { Mode = Enforcing; Allow = Allowlist.none; Problems = [] }
+ 196| 
+ 197|   /// The policy for the mode the environment asked for (`rawMode`, "" when unset) and what the repository's   [cite: tools/agent-hooks/ReplGuard.fs:197#unset]
+ 198|   /// config file turned out to be. Anything it cannot use falls back to the stricter reading and is   [cite: tools/agent-hooks/ReplGuard.fs:198#turned]
+ 199|   /// recorded in `Problems`, so the message can say what is wrong.
+ 200|   let build (rawMode: string) (config: RepoConfig) : Policy =
+ 201|     let mode, modeProblems =
+ 202|       match System.String.IsNullOrWhiteSpace rawMode with
+ 203|       | true -> Enforcing, []
+ 204|       | false ->
+ 205|         match GuardMode.tryParse rawMode with
+ 206|         | Some m -> m, []
+ 207|         | None ->
+ 208|           let known = GuardMode.all |> List.map GuardMode.toToken |> String.concat ", "
+ 209|           Enforcing, [ sprintf "%s=%s is not a mode (%s), so the guard is enforcing." GuardMode.Variable rawMode known ]
+ 210|     let allow, configProblems =
+ 211|       match config with
+ 212|       | NoRepoConfig -> Allowlist.none, []
+ 213|       | RepoConfigLoaded allow -> allow, []
+ 214|       | RepoConfigMalformed(path, problem) ->
+ 215|         Allowlist.none, [ sprintf "%s could not be used, so its allowlist is ignored and the strict rules apply: %s" path problem ]   [cite: tools/agent-hooks/ReplGuard.fs:215#ignored]
+ 216|     { Mode = mode; Allow = allow; Problems = modeProblems @ configProblems }
+ 217| 
+ 218| /// Split a command into pipeline segments of words. Quotes group words and are   [cite: tools/agent-hooks/ReplGuard.fs:218#pipeline]
+ 219| /// stripped, and separators inside quotes don't split. This is a small shell   [cite: tools/agent-hooks/ReplGuard.fs:219#separators]
+ 220| /// lexer, good enough to find a command word, not a full POSIX parser.   [cite: tools/agent-hooks/ReplGuard.fs:220#enough]
+ 221| let segments (command: string) : string list list =
+ 222|   let segs = ResizeArray<string list>()
+ 223|   let words = ResizeArray<string>()
+ 224|   let word = System.Text.StringBuilder()   [cite: tools/agent-hooks/ReplGuard.fs:224#StringBuilder]
+ 225|   let mutable inWord = false
+ 226|   let endWord () =
+ 227|     if inWord then
+ 228|       words.Add(word.ToString())   [cite: tools/agent-hooks/ReplGuard.fs:228#ToString]
+ 229|       word.Clear() |> ignore
+ 230|       inWord <- false
+ 231|   let endSegment () =
+ 232|     endWord ()
+ 233|     if words.Count > 0 then
+ 234|       segs.Add(List.ofSeq words)
+ 235|       words.Clear()
+ 236|   let mutable quote : char option = None   [cite: tools/agent-hooks/ReplGuard.fs:236#char]
+ 237|   let n = command.Length
+ 238|   let mutable i = 0
+ 239|   while i < n do   [cite: tools/agent-hooks/ReplGuard.fs:239#while]
+ 240|     let c = command[i]
+ 241|     match quote with
+ 242|     | Some q when c = q ->
+ 243|       quote <- None
+ 244|       i <- i + 1
+ 245|     | Some '"' when c = '\\' && i + 1 < n ->
+ 246|       word.Append(command[i + 1]) |> ignore
+ 247|       i <- i + 2
+ 248|     | Some _ ->
+ 249|       word.Append c |> ignore
+ 250|       i <- i + 1
+
+=== tools/agent-hooks/Verdict.fs (147 lines)
+   1| /// The hook's whole run, minus the parts that touch the machine.   [cite: tools/agent-hooks/Verdict.fs:1#minus]
+   2| ///
+   3| /// stdin text goes in, the JSON to print (or nothing) comes out. Everything the run needs to look up, the   [cite: tools/agent-hooks/Verdict.fs:3#goes]
+   4| /// environment, the repository config, the project scan, the daemon, the lease, comes in as a `World`, so   [cite: tools/agent-hooks/Verdict.fs:4#project]
+   5| /// SageFs.Tests runs the real code path with a fake daemon. Hook.fs is the compiled program: it builds the real   [cite: tools/agent-hooks/Verdict.fs:5#compiled]
+   6| /// `World` and owns `main`. Nothing in here may be slower than it has to be, it runs before every Bash call   [cite: tools/agent-hooks/Verdict.fs:6#Nothing]
+   7| /// that mentions dotnet: no process spawn, and the disk is only touched once a command is a slow-loop verb.   [cite: tools/agent-hooks/Verdict.fs:7#mentions]
+   8| module SageFs.AgentHooks.Verdict   [cite: tools/agent-hooks/Verdict.fs:8#Verdict]
+   9| 
+  10| open System
+  11| open System.IO
+  12| open System.Text.Json
+  13| open SageFs.AgentHooks.ReplGuard   [cite: tools/agent-hooks/Verdict.fs:13#ReplGuard]
+  14| 
+  15| /// Everything the hook has to ask the machine.
+  16| type World =
+  17|   { /// An environment variable's value, "" when it is not set.   [cite: tools/agent-hooks/Verdict.fs:17#variable]
+  18|     GetEnv: string -> string
+  19|     /// The repository config for a hook working directory.
+  20|     ReadRepoConfig: string -> RepoConfig
+  21|     ProjectScope: string -> ProjectScope
+  22|     /// Whether the daemon answered /health, and what it said about its sessions.   [cite: tools/agent-hooks/Verdict.fs:22#Whether]
+  23|     Health: unit -> DaemonProbe * SessionSummary list   [cite: tools/agent-hooks/Verdict.fs:23#DaemonProbe]
+  24|     /// Ask for a lease for a declared final gate; `None` when it could not be asked.   [cite: tools/agent-hooks/Verdict.fs:24#declared]
+  25|     Lease: SlowVerb -> LeaseProbe option   [cite: tools/agent-hooks/Verdict.fs:25#LeaseProbe]
+  26|     /// Tell the daemon one use of the escape hatch happened. Best-effort: it can fail and nothing depends on it.   [cite: tools/agent-hooks/Verdict.fs:26#happened]
+  27|     ReportHatch: SageFs.HatchUse -> unit }   [cite: tools/agent-hooks/Verdict.fs:27#HatchUse]
+  28| 
+  29| let str (el: JsonElement) (name: string) =   [cite: tools/agent-hooks/Verdict.fs:29#JsonElement]
+  30|   match el.TryGetProperty name with
+  31|   | true, v when v.ValueKind = JsonValueKind.String -> v.GetString()   [cite: tools/agent-hooks/Verdict.fs:31#GetString]
+  32|   | _ -> ""
+  33| 
+  34| /// `GET /health`'s own `sessionStates` array already carries every session's `workingDirectory`, lifecycle   [cite: tools/agent-hooks/Verdict.fs:34#lifecycle]
+  35| /// `status` and, when it is faulted, `faultReason`; this parses those into `SessionSummary`s for `sessionProbe`,   [cite: tools/agent-hooks/Verdict.fs:35#faulted]
+  36| /// best-effort: a shape it does not recognise yields `[]`, never an exception, so a daemon that answered health at   [cite: tools/agent-hooks/Verdict.fs:36#recognise]
+  37| /// all is never mistaken for a parse failure.   [cite: tools/agent-hooks/Verdict.fs:37#mistaken]
+  38| let parseSessionSummaries (healthBody: string) : SessionSummary list =   [cite: tools/agent-hooks/Verdict.fs:38#parseSessionSummaries]
+  39|   try
+  40|     use doc = JsonDocument.Parse healthBody
+  41|     match doc.RootElement.TryGetProperty "sessionStates" with
+  42|     | true, states when states.ValueKind = JsonValueKind.Array ->
+  43|       states.EnumerateArray()   [cite: tools/agent-hooks/Verdict.fs:43#EnumerateArray]
+  44|       |> Seq.map (fun s ->
+  45|         { WorkingDirectory = str s "workingDirectory"   [cite: tools/agent-hooks/Verdict.fs:45#WorkingDirectory]
+  46|           Status = str s "status"   [cite: tools/agent-hooks/Verdict.fs:46#Status]
+  47|           FaultReason = str s "faultReason" })   [cite: tools/agent-hooks/Verdict.fs:47#FaultReason]
+  48|       |> List.ofSeq   [cite: tools/agent-hooks/Verdict.fs:48#ofSeq]
+  49|     | _ -> []
+  50|   with _ -> []
+  51| 
+  52| /// The command and cwd out of the hook's stdin JSON; empty strings when it is not the shape we know.   [cite: tools/agent-hooks/Verdict.fs:52#strings]
+  53| let parseInput (input: string) : string * string =
+  54|   try
+  55|     use doc = JsonDocument.Parse input
+  56|     let root = doc.RootElement
+  57|     let cmd =
+  58|       match root.TryGetProperty "tool_input" with   [cite: tools/agent-hooks/Verdict.fs:58#tool_input]
+  59|       | true, ti when ti.ValueKind = JsonValueKind.Object -> str ti "command"   [cite: tools/agent-hooks/Verdict.fs:59#Object]
+  60|       | _ -> ""
+  61|     cmd, str root "cwd"
+  62|   with _ -> "", ""
+  63| 
+  64| /// Where a hook's working directory sits in a git checkout.   [cite: tools/agent-hooks/Verdict.fs:64#Where]
+  65| type GitRoot =
+  66|   | GitRoot of path: string
+  67|   | NoGitRoot
+  68| 
+  69| /// The nearest directory at or above `cwd` that has a `.git` entry. A worktree has a `.git` FILE, a plain   [cite: tools/agent-hooks/Verdict.fs:69#worktree]
+  70| /// checkout a directory, and both count. This looks at the hook's cwd from the payload, never the process's own.   [cite: tools/agent-hooks/Verdict.fs:70#payload]
+  71| let findGitRoot (cwd: string) : GitRoot =
+  72|   let rec up (dir: DirectoryInfo) =
+  73|     match dir with
+  74|     | null -> NoGitRoot   [cite: tools/agent-hooks/Verdict.fs:74#null]
+  75|     | d ->
+  76|       let dotGit = Path.Combine(d.FullName, ".git")
+  77|       match Directory.Exists dotGit || File.Exists dotGit with
+  78|       | true -> GitRoot d.FullName
+  79|       | false -> up d.Parent   [cite: tools/agent-hooks/Verdict.fs:79#Parent]
+  80|   let start = if String.IsNullOrWhiteSpace cwd then Environment.CurrentDirectory else cwd   [cite: tools/agent-hooks/Verdict.fs:80#IsNullOrWhiteSpace]
+  81|   match Directory.Exists start with
+  82|   | true -> up (DirectoryInfo start)
+  83|   | false -> NoGitRoot
+  84| 
+  85| /// Reads `<git root>/.SageFs/repl-guard.json`. A missing file is `NoRepoConfig`; a file that is there but   [cite: tools/agent-hooks/Verdict.fs:85#missing]
+  86| /// cannot be read or parsed is `RepoConfigMalformed`, never an exception.   [cite: tools/agent-hooks/Verdict.fs:86#cannot]
+  87| let readRepoConfig (cwd: string) : RepoConfig =   [cite: tools/agent-hooks/Verdict.fs:87#readRepoConfig]
+  88|   match findGitRoot cwd with
+  89|   | NoGitRoot -> NoRepoConfig
+  90|   | GitRoot root ->
+  91|     let path = Path.Combine(root, ConfigDirectory, ConfigFileName)   [cite: tools/agent-hooks/Verdict.fs:91#ConfigDirectory]
+  92|     match File.Exists path with
+  93|     | false -> NoRepoConfig
+  94|     | true ->
+  95|       try
+  96|         match parseConfig (File.ReadAllText path) with   [cite: tools/agent-hooks/Verdict.fs:96#parseConfig]
+  97|         | Ok allow -> RepoConfigLoaded allow   [cite: tools/agent-hooks/Verdict.fs:97#RepoConfigLoaded]
+  98|         | Error problem -> RepoConfigMalformed(path, problem)   [cite: tools/agent-hooks/Verdict.fs:98#problem]
+  99|       with e -> RepoConfigMalformed(path, sprintf "it could not be read: %s" e.Message)   [cite: tools/agent-hooks/Verdict.fs:99#sprintf]
+ 100| 
+ 101| let denyJson (reason: string) =
+ 102|   JsonSerializer.Serialize
+ 103|     {| hookSpecificOutput =
+ 104|          {| hookEventName = "PreToolUse"
+ 105|             permissionDecision = "deny"
+ 106|             permissionDecisionReason = reason |} |}   [cite: tools/agent-hooks/Verdict.fs:106#permissionDecisionReason]
+ 107| 
+ 108| /// No `permissionDecision` on purpose: saying "allow" would skip the user's own permission prompts. This only   [cite: tools/agent-hooks/Verdict.fs:108#purpose]
+ 109| /// adds context and leaves the normal flow alone.   [cite: tools/agent-hooks/Verdict.fs:109#context]
+ 110| let adviceJson (reminder: string) =
+ 111|   JsonSerializer.Serialize
+ 112|     {| hookSpecificOutput =
+ 113|          {| hookEventName = "PreToolUse"
+ 114|             additionalContext = reminder |} |}   [cite: tools/agent-hooks/Verdict.fs:114#additionalContext]
+ 115| 
+ 116| /// The hook's whole run, given the stdin text; the JSON to print when it denies or advises, nothing when it allows.   [cite: tools/agent-hooks/Verdict.fs:116#advises]
+ 117| let verdict (world: World) (input: string) : string option =   [cite: tools/agent-hooks/Verdict.fs:117#verdict]
+ 118|   let command, cwd = parseInput input
+ 119|   match classify command with
+ 120|   | NoSlowLoop -> None
+ 121|   | SlowLoop _
+ 122|   | DeclaredFinalGate _ ->
+ 123|     let policy = Policy.build (world.GetEnv GuardMode.Variable) (world.ReadRepoConfig cwd)   [cite: tools/agent-hooks/Verdict.fs:123#GuardMode]
+ 124|     match needsContextWith policy.Allow command with   [cite: tools/agent-hooks/Verdict.fs:124#needsContextWith]
+ 125|     | false -> None
+ 126|     | true ->
+ 127|       match world.ProjectScope cwd with
+ 128|       | NotFSharpWorkspace -> None   [cite: tools/agent-hooks/Verdict.fs:128#NotFSharpWorkspace]
+ 129|       | FSharpWorkspace ->
+ 130|         match world.Health() with
+ 131|         | DaemonNotAnswering, _ -> None   [cite: tools/agent-hooks/Verdict.fs:131#DaemonNotAnswering]
+ 132|         | DaemonAnswering, sessions ->
+ 133|           let session = Some(sessionProbe cwd sessions)
+ 134|           let lease =
+ 135|             match classifyWith policy.Allow command with   [cite: tools/agent-hooks/Verdict.fs:135#classifyWith]
+ 136|             | DeclaredFinalGate verb -> world.Lease verb
+ 137|             | SlowLoop _
+ 138|             | NoSlowLoop -> None
+ 139|           let ctx = { Project = FSharpWorkspace; Daemon = DaemonAnswering; Session = session; Lease = lease }
+ 140|           match hatchReportWith policy command ctx with   [cite: tools/agent-hooks/Verdict.fs:140#hatchReportWith]
+ 141|           | Counted hatch -> world.ReportHatch hatch
+ 142|           | NotCounted -> ()   [cite: tools/agent-hooks/Verdict.fs:142#NotCounted]
+ 143|           match decideWith policy command ctx with   [cite: tools/agent-hooks/Verdict.fs:143#decideWith]
+ 144|           | Allow -> None
+ 145|           | AllowWithAdvice reminder -> Some(adviceJson reminder)   [cite: tools/agent-hooks/Verdict.fs:145#AllowWithAdvice]
+ 146|           | Deny reason -> Some(denyJson reason)   [cite: tools/agent-hooks/Verdict.fs:146#Deny]
+ 147| 
+
+=== tools/agent-hooks/Hook.fs (130 lines)
+   1| /// The IO around ReplGuard.decide: stdin, the project scan, the /health probe, the lease ask, stdout.   [cite: tools/agent-hooks/Hook.fs:1#stdout]
+   2| /// The decision itself is ReplGuard.fs and the run around it is Verdict.fs, the files SageFs.Tests compiles and tests.   [cite: tools/agent-hooks/Hook.fs:2#compiles]
+   3| ///
+   4| /// This is a compiled program, not an .fsx, because a Claude Code PreToolUse hook runs before EVERY Bash call   [cite: tools/agent-hooks/Hook.fs:4#PreToolUse]
+   5| /// and `dotnet fsi` costs over a second of startup each time. Commands that never mention dotnet leave right   [cite: tools/agent-hooks/Hook.fs:5#Commands]
+   6| /// after reading stdin, before any of the work below.   [cite: tools/agent-hooks/Hook.fs:6#reading]
+   7| module SageFs.AgentHooks.Hook   [cite: tools/agent-hooks/Hook.fs:7#module]
+   8| 
+   9| open System
+  10| open System.IO
+  11| open System.Net.Http
+  12| open System.Text.Json
+  13| open SageFs.AgentHooks.ReplGuard
+  14| 
+  15| /// The daemon's MCP port unless SAGEFS_MCP_PORT says otherwise.   [cite: tools/agent-hooks/Hook.fs:15#otherwise]
+  16| [<Literal>]   [cite: tools/agent-hooks/Hook.fs:16#Literal]
+  17| let private defaultMcpPort = 37749
+  18| 
+  19| /// How long the hook waits on the daemon. A hook that cannot reach the daemon must not block the agent, so   [cite: tools/agent-hooks/Hook.fs:19#cannot]
+  20| /// both are short and every failure reads as "not answering".   [cite: tools/agent-hooks/Hook.fs:20#answering]
+  21| let private healthTimeout = TimeSpan.FromMilliseconds 800.0
+  22| let private leaseTimeout = TimeSpan.FromMilliseconds 1500.0
+  23| let private hatchTimeout = TimeSpan.FromMilliseconds 800.0
+  24| 
+  25| let rec private hasProjectAtOrAbove (dir: DirectoryInfo) =
+  26|   match dir with
+  27|   | null -> false   [cite: tools/agent-hooks/Hook.fs:27#null]
+  28|   | d ->
+  29|     let found =
+  30|       try
+  31|         [ "*.fsproj"; "*.slnx"; "*.sln" ]   [cite: tools/agent-hooks/Hook.fs:31#fsproj]
+  32|         |> List.exists (fun pattern -> d.EnumerateFiles(pattern).GetEnumerator().MoveNext())   [cite: tools/agent-hooks/Hook.fs:32#EnumerateFiles]
+  33|       with _ -> false
+  34|     found || hasProjectAtOrAbove d.Parent   [cite: tools/agent-hooks/Hook.fs:34#Parent]
+  35| 
+  36| let private projectScope (cwd: string) =
+  37|   let dir = if String.IsNullOrWhiteSpace cwd then Environment.CurrentDirectory else cwd   [cite: tools/agent-hooks/Hook.fs:37#IsNullOrWhiteSpace]
+  38|   match Directory.Exists dir && hasProjectAtOrAbove (DirectoryInfo dir) with   [cite: tools/agent-hooks/Hook.fs:38#Exists]
+  39|   | true -> FSharpWorkspace
+  40|   | false -> NotFSharpWorkspace   [cite: tools/agent-hooks/Hook.fs:40#NotFSharpWorkspace]
+  41| 
+  42| let private mcpPort () =
+  43|   match Int32.TryParse(Environment.GetEnvironmentVariable "SAGEFS_MCP_PORT") with   [cite: tools/agent-hooks/Hook.fs:43#TryParse]
+  44|   | true, p -> p
+  45|   | _ -> defaultMcpPort
+  46| 
+  47| /// Probes `/health` once and reports both whether the daemon answered and what it said about its sessions:   [cite: tools/agent-hooks/Hook.fs:47#answered]
+  48| /// one HTTP call feeds both `DaemonProbe` and `SessionProbe`, instead of a second round trip to `/api/sessions`.   [cite: tools/agent-hooks/Hook.fs:48#SessionProbe]
+  49| let private healthProbe () : DaemonProbe * SessionSummary list =   [cite: tools/agent-hooks/Hook.fs:49#SessionSummary]
+  50|   try
+  51|     use http = new HttpClient(Timeout = healthTimeout)
+  52|     use resp = http.GetAsync(sprintf "http://localhost:%d/health" (mcpPort ())).GetAwaiter().GetResult()   [cite: tools/agent-hooks/Hook.fs:52#GetAsync]
+  53|     match resp.IsSuccessStatusCode with
+  54|     | false -> DaemonNotAnswering, []
+  55|     | true ->
+  56|       let body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  57|       DaemonAnswering, Verdict.parseSessionSummaries body   [cite: tools/agent-hooks/Hook.fs:57#parseSessionSummaries]
+  58|   with _ -> DaemonNotAnswering, []
+  59| 
+  60| /// Ask the daemon for an expensive-work lease for THIS command's own final gate. Best-effort and fail-open:   [cite: tools/agent-hooks/Hook.fs:60#expensive]
+  61| /// any transport or parse failure here reads as "could not ask" (`None`), never as a refusal.   [cite: tools/agent-hooks/Hook.fs:61#transport]
+  62| let private leaseProbe (verb: SlowVerb) : LeaseProbe option =   [cite: tools/agent-hooks/Hook.fs:62#LeaseProbe]
+  63|   try
+  64|     let kind =
+  65|       match verb with
+  66|       | Build -> "full_build"   [cite: tools/agent-hooks/Hook.fs:66#Build]
+  67|       | Test -> "test_suite_run"   [cite: tools/agent-hooks/Hook.fs:67#test_suite_run]
+  68|       | Run -> "run_app"   [cite: tools/agent-hooks/Hook.fs:68#run_app]
+  69|       | Fsi -> "full_build"
+  70|     // Identifies THIS caller across the Wait -> retry sequence a real agent performs: the same holder for the   [cite: tools/agent-hooks/Hook.fs:70#Identifies]
+  71|     // same shell session, so a retry is recognised as the same ask.   [cite: tools/agent-hooks/Hook.fs:71#recognised]
+  72|     let holder =
+  73|       sprintf "dotnet-cli:%s:%d" (Environment.GetEnvironmentVariable "USER" |> Option.ofObj |> Option.defaultValue "unknown") Environment.ProcessId   [cite: tools/agent-hooks/Hook.fs:73#ProcessId]
+  74|     use http = new HttpClient(Timeout = leaseTimeout)
+  75|     let body = JsonSerializer.Serialize {| holder = holder; kind = kind |}
+  76|     use content = new StringContent(body, Text.Encoding.UTF8, "application/json")
+  77|     use resp = http.PostAsync(sprintf "http://localhost:%d/api/lease/request" (mcpPort ()), content).GetAwaiter().GetResult()   [cite: tools/agent-hooks/Hook.fs:77#request]
+  78|     match resp.IsSuccessStatusCode with
+  79|     | false -> None
+  80|     | true ->
+  81|       let text = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  82|       use doc = JsonDocument.Parse text   [cite: tools/agent-hooks/Hook.fs:82#JsonDocument]
+  83|       let root = doc.RootElement   [cite: tools/agent-hooks/Hook.fs:83#RootElement]
+  84|       match root.GetProperty("decision").GetString() with
+  85|       | "granted" -> Some LeaseGranted   [cite: tools/agent-hooks/Hook.fs:85#LeaseGranted]
+  86|       | "wait" ->
+  87|         let retryAfter = root.GetProperty("retryAfterSeconds").GetDouble()   [cite: tools/agent-hooks/Hook.fs:87#retryAfterSeconds]
+  88|         let reason = root.GetProperty("reason").GetString()
+  89|         Some(LeaseMustWait(retryAfter, reason))   [cite: tools/agent-hooks/Hook.fs:89#LeaseMustWait]
+  90|       | "refused" -> Some(LeaseRefused(root.GetProperty("reason").GetString()))   [cite: tools/agent-hooks/Hook.fs:90#LeaseRefused]
+  91|       | _ -> None
+  92|   with _ -> None
+  93| 
+  94| /// Tell the daemon the escape hatch was used, so the use is counted (`get_daemon_status`, `hatch`). Best-effort:   [cite: tools/agent-hooks/Hook.fs:94#get_daemon_status]
+  95| /// the command has already been decided, so a daemon that is gone, slow or too old to have the route changes nothing.   [cite: tools/agent-hooks/Hook.fs:95#already]
+  96| let private reportHatch (hatch: SageFs.HatchUse) : unit =   [cite: tools/agent-hooks/Hook.fs:96#unit]
+  97|   try
+  98|     let declaration, repl = SageFs.HatchUse.toTokens hatch   [cite: tools/agent-hooks/Hook.fs:98#toTokens]
+  99|     use http = new HttpClient(Timeout = hatchTimeout)
+ 100|     let body = JsonSerializer.Serialize {| declaration = declaration; repl = repl |}
+ 101|     use content = new StringContent(body, Text.Encoding.UTF8, "application/json")
+ 102|     use resp = http.PostAsync(sprintf "http://localhost:%d/api/hatch/record" (mcpPort ()), content).GetAwaiter().GetResult()   [cite: tools/agent-hooks/Hook.fs:102#record]
+ 103|     ()
+ 104|   with _ -> ()
+ 105| 
+ 106| /// The real machine, for `Verdict.verdict`.   [cite: tools/agent-hooks/Hook.fs:106#machine]
+ 107| let private world : Verdict.World =   [cite: tools/agent-hooks/Hook.fs:107#World]
+ 108|   { GetEnv = fun name -> Environment.GetEnvironmentVariable name |> Option.ofObj |> Option.defaultValue ""   [cite: tools/agent-hooks/Hook.fs:108#name]
+ 109|     ReadRepoConfig = Verdict.readRepoConfig   [cite: tools/agent-hooks/Hook.fs:109#ReadRepoConfig]
+ 110|     ProjectScope = projectScope   [cite: tools/agent-hooks/Hook.fs:110#ProjectScope]
+ 111|     Health = healthProbe   [cite: tools/agent-hooks/Hook.fs:111#Health]
+ 112|     Lease = leaseProbe
+ 113|     ReportHatch = reportHatch }   [cite: tools/agent-hooks/Hook.fs:113#ReportHatch]
+ 114| 
+ 115| /// stdin as text, read straight off the stream: the Console reader sets up encodings first, which is startup   [cite: tools/agent-hooks/Hook.fs:115#encodings]
+ 116| /// this hook pays on every Bash call.   [cite: tools/agent-hooks/Hook.fs:116#this]
+ 117| let private readStdin () : string =
+ 118|   use reader = new StreamReader(Console.OpenStandardInput(), Text.UTF8Encoding(false))   [cite: tools/agent-hooks/Hook.fs:118#OpenStandardInput]
+ 119|   reader.ReadToEnd()   [cite: tools/agent-hooks/Hook.fs:119#ReadToEnd]
+ 120| 
+ 121| [<EntryPoint>]   [cite: tools/agent-hooks/Hook.fs:121#EntryPoint]
+ 122| let main _ =   [cite: tools/agent-hooks/Hook.fs:122#main]
+ 123|   // A failure inside the hook never blocks the agent: it is a non-blocking hook error and the command runs.   [cite: tools/agent-hooks/Hook.fs:123#blocking]
+ 124|   let input = readStdin ()
+ 125|   // Every command that never mentions dotnet is allowed here, before any JSON is parsed.   [cite: tools/agent-hooks/Hook.fs:125#mentions]
+ 126|   match input.Contains("dotnet", StringComparison.Ordinal) with   [cite: tools/agent-hooks/Hook.fs:126#StringComparison]
+ 127|   | false -> ()
+ 128|   | true -> Verdict.verdict world input |> Option.iter (fun json -> Console.Out.Write json)   [cite: tools/agent-hooks/Hook.fs:128#Write]
+ 129|   0
+ 130| 
+
+=== tools/agent-hooks/publish.fsx (117 lines)
+   1| // tools/agent-hooks/publish.fsx   build the Claude Code hook programs where settings.json can point at them   [cite: tools/agent-hooks/publish.fsx:1#programs]
+   2| // Run with: dotnet fsi tools/agent-hooks/publish.fsx
+   3| //
+   4| // A PreToolUse hook runs before every Bash call, so the hook is a compiled program, not an .fsx: `dotnet fsi`   [cite: tools/agent-hooks/publish.fsx:4#PreToolUse]
+   5| // costs about 1.3 seconds of startup per call, this costs about 15 ms (see README.md for the measurements).   [cite: tools/agent-hooks/publish.fsx:5#measurements]
+   6| // The program is published self-contained as a single ReadyToRun file straight into this folder as   [cite: tools/agent-hooks/publish.fsx:6#straight]
+   7| // `sagefs-repl-guard` (`.exe` on Windows), the path settings.json names. Self-contained so the hook does not   [cite: tools/agent-hooks/publish.fsx:7#names]
+   8| // depend on DOTNET_ROOT being set in whatever environment Claude Code spawns it from.   [cite: tools/agent-hooks/publish.fsx:8#DOTNET_ROOT]
+   9| //
+  10| // Every step is fatal on failure, with one exit code per kind.   [cite: tools/agent-hooks/publish.fsx:10#failure]
+  11| open System
+  12| open System.Diagnostics   [cite: tools/agent-hooks/publish.fsx:12#Diagnostics]
+  13| open System.IO
+  14| open System.Runtime.InteropServices   [cite: tools/agent-hooks/publish.fsx:14#InteropServices]
+  15| 
+  16| // ── named values ─────────────────────────────────────────────────────────────   [cite: tools/agent-hooks/publish.fsx:16#values]
+  17| 
+  18| // Locate the repo at RUNTIME, walking up from this script's own location until we   [cite: tools/agent-hooks/publish.fsx:18#location]
+  19| // find the solution file. A build-time constant would bake in the directory the   [cite: tools/agent-hooks/publish.fsx:19#solution]
+  20| // script was COMPILED, which is not where it RUNS. This is the agent-hooks PROJECT directory   [cite: tools/agent-hooks/publish.fsx:20#COMPILED]
+  21| // (it holds the .fsproj), so it is named under the located tools/ tree.   [cite: tools/agent-hooks/publish.fsx:21#located]
+  22| let repoRoot =
+  23|   let rec walk (dir: string) (depth: int) : string =
+  24|     if depth > 24 then "" else
+  25|     let full =
+  26|       try
+  27|         let f = Path.GetFullPath dir   [cite: tools/agent-hooks/publish.fsx:27#GetFullPath]
+  28|         let r = Path.GetPathRoot f   [cite: tools/agent-hooks/publish.fsx:28#GetPathRoot]
+  29|         if f = r then f else Path.TrimEndingDirectorySeparator f   [cite: tools/agent-hooks/publish.fsx:29#TrimEndingDirectorySeparator]
+  30|       with _ -> dir
+  31|     if File.Exists(Path.Combine(full, "SageFs.slnx")) then full
+  32|     else
+  33|       let parent = Path.GetDirectoryName full
+  34|       if String.IsNullOrEmpty parent || parent = full then ""   [cite: tools/agent-hooks/publish.fsx:34#IsNullOrEmpty]
+  35|       else walk parent (depth + 1)
+  36|   let start =
+  37|     try Path.GetDirectoryName __SOURCE_DIRECTORY__ with _ -> "."   [cite: tools/agent-hooks/publish.fsx:37#__SOURCE_DIRECTORY__]
+  38|   walk start 0
+  39| let hooksDir =
+  40|   if repoRoot = "" then
+  41|     failwith "Could not locate the SageFs repository (no SageFs.slnx found walking up from this script)."   [cite: tools/agent-hooks/publish.fsx:41#repository]
+  42|   else Path.Combine(repoRoot, "tools", "agent-hooks")
+  43| let projectFile = Path.Combine(hooksDir, "SageFs.AgentHooks.fsproj")   [cite: tools/agent-hooks/publish.fsx:43#AgentHooks]
+  44| let publishTimeout = TimeSpan.FromMinutes 10.   [cite: tools/agent-hooks/publish.fsx:44#FromMinutes]
+  45| 
+  46| /// Why the script stopped. One exit code per kind, so a caller can tell them apart.   [cite: tools/agent-hooks/publish.fsx:46#stopped]
+  47| type Failure =   [cite: tools/agent-hooks/publish.fsx:47#type]
+  48|   | UnsupportedPlatform of os: string * arch: string
+  49|   | PublishFailed of output: string
+  50|   | NoExecutable of expected: string   [cite: tools/agent-hooks/publish.fsx:50#expected]
+  51| 
+  52| let exitCodeOf = function
+  53|   | UnsupportedPlatform _ -> 2
+  54|   | PublishFailed _ -> 4
+  55|   | NoExecutable _ -> 5
+  56| 
+  57| let describe = function
+  58|   | UnsupportedPlatform (os, arch) -> sprintf "no runtime identifier for %s on %s" os arch
+  59|   | PublishFailed output -> "dotnet publish failed:\n" + output   [cite: tools/agent-hooks/publish.fsx:59#failed]
+  60|   | NoExecutable path -> sprintf "dotnet publish succeeded but %s is not there" path   [cite: tools/agent-hooks/publish.fsx:60#succeeded]
+  61| 
+  62| exception Stop of Failure   [cite: tools/agent-hooks/publish.fsx:62#exception]
+  63| let fail f = raise (Stop f)   [cite: tools/agent-hooks/publish.fsx:63#raise]
+  64| let say (s: string) = printfn "agent-hooks: %s" s
+  65| 
+  66| /// The .NET runtime identifier for this machine. RuntimeInformation.RuntimeIdentifier is the distro's own   [cite: tools/agent-hooks/publish.fsx:66#RuntimeIdentifier]
+  67| /// (Omarchy says `omarchy.4.0.4-x64`), which no runtime pack is published for, so it is built from the parts.   [cite: tools/agent-hooks/publish.fsx:67#Omarchy]
+  68| let runtimeIdentifier () : string * string =
+  69|   let arch =
+  70|     match RuntimeInformation.OSArchitecture with   [cite: tools/agent-hooks/publish.fsx:70#OSArchitecture]
+  71|     | Architecture.X64 -> "x64"
+  72|     | Architecture.Arm64 -> "arm64"   [cite: tools/agent-hooks/publish.fsx:72#Arm64]
+  73|     | other -> fail (UnsupportedPlatform (string RuntimeInformation.OSDescription, string other))   [cite: tools/agent-hooks/publish.fsx:73#other]
+  74|   match OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), OperatingSystem.IsLinux() with   [cite: tools/agent-hooks/publish.fsx:74#OperatingSystem]
+  75|   | true, _, _ -> "win-" + arch, "sagefs-repl-guard.exe"
+  76|   | _, true, _ -> "osx-" + arch, "sagefs-repl-guard"
+  77|   | _, _, true -> "linux-" + arch, "sagefs-repl-guard"   [cite: tools/agent-hooks/publish.fsx:77#linux]
+  78|   | _ -> fail (UnsupportedPlatform (RuntimeInformation.OSDescription, arch))
+  79| 
+  80| let run (file: string) (args: string list) : int * string =   [cite: tools/agent-hooks/publish.fsx:80#list]
+  81|   let psi = ProcessStartInfo(file)   [cite: tools/agent-hooks/publish.fsx:81#ProcessStartInfo]
+  82|   psi.WorkingDirectory <- hooksDir   [cite: tools/agent-hooks/publish.fsx:82#WorkingDirectory]
+  83|   psi.UseShellExecute <- false   [cite: tools/agent-hooks/publish.fsx:83#UseShellExecute]
+  84|   psi.RedirectStandardOutput <- true   [cite: tools/agent-hooks/publish.fsx:84#RedirectStandardOutput]
+  85|   psi.RedirectStandardError <- true   [cite: tools/agent-hooks/publish.fsx:85#RedirectStandardError]
+  86|   args |> List.iter psi.ArgumentList.Add   [cite: tools/agent-hooks/publish.fsx:86#ArgumentList]
+  87|   use p = Process.Start psi
+  88|   let out = p.StandardOutput.ReadToEndAsync()
+  89|   let err = p.StandardError.ReadToEndAsync()
+  90|   match p.WaitForExit publishTimeout with   [cite: tools/agent-hooks/publish.fsx:90#WaitForExit]
+  91|   | true -> p.ExitCode, out.Result + err.Result   [cite: tools/agent-hooks/publish.fsx:91#ExitCode]
+  92|   | false ->
+  93|     (try p.Kill true with _ -> ())   [cite: tools/agent-hooks/publish.fsx:93#Kill]
+  94|     124, "timed out\n" + out.Result + err.Result   [cite: tools/agent-hooks/publish.fsx:94#timed]
+  95| 
+  96| let code =
+  97|   try
+  98|     let rid, exeName = runtimeIdentifier ()
+  99|     say (sprintf "publishing %s for %s" exeName rid)   [cite: tools/agent-hooks/publish.fsx:99#publishing]
+ 100|     let args =
+ 101|       [ "publish"; projectFile; "-c"; "Release"; "-r"; rid   [cite: tools/agent-hooks/publish.fsx:101#Release]
+ 102|         "--self-contained"; "true"
+ 103|         "-p:PublishSingleFile=true"; "-p:PublishReadyToRun=true"; "-p:DebugType=none"   [cite: tools/agent-hooks/publish.fsx:103#PublishSingleFile]
+ 104|         "--nologo"; "-v"; "q"; "-o"; hooksDir ]   [cite: tools/agent-hooks/publish.fsx:104#nologo]
+ 105|     match run "dotnet" args with
+ 106|     | 0, _ -> ()
+ 107|     | _, output -> fail (PublishFailed output)
+ 108|     let exe = Path.Combine(hooksDir, exeName)
+ 109|     if not (File.Exists exe) then fail (NoExecutable exe)
+ 110|     say (sprintf "wrote %s (%d MB)" exe (FileInfo(exe).Length / 1048576L))   [cite: tools/agent-hooks/publish.fsx:110#FileInfo]
+ 111|     0
+ 112|   with Stop f ->
+ 113|     eprintfn "agent-hooks: %s" (describe f)   [cite: tools/agent-hooks/publish.fsx:113#eprintfn]
+ 114|     exitCodeOf f
+ 115| 
+ 116| exit code
+ 117| 

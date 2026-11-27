@@ -574,7 +574,7 @@ reported the same way, with a hint to raise `fs.inotify.max_user_instances`.
 
 ## Nudging a value
 
-You can change one value in a source file the session owns without opening the file. The `nudge_value` tool finds the expression, replaces just that range, and the save reaches the running app the way any other save does. It is the first door onto the live-tweak engine in [`SageFs.Core/Features/Tweak/`](../SageFs.Core/Features/Tweak), which could find, edit and undo an expression before anything called it.
+You can change one value in a source file the session owns without opening the file. The `nudge_value` tool finds the expression, replaces just that range, and the save reaches the running app the way any other save does. It is the first door onto the live-tweak engine in [`SageFs.Core/Features/Tweak/`](https://github.com/WillEhrendreich/SageFs/tree/master/SageFs.Core/Features/Tweak), which could find, edit and undo an expression before anything called it.
 
 The tool has four actions:
 

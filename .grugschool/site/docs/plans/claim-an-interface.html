@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Claim an interface, not just a file</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="claim-an-interface-not-just-a-file">Claim an interface, not just a file</h1>
+<p>Roadmap item: <code>claim-an-interface</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read at that commit; the &ldquo;What exists today&rdquo; section keeps its older &ldquo;near line&rdquo; numbers, corrected inline where they moved.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>A member calls <code>acquire_claim scope=contract:SageFs.Core/Cohort.fsi</code>. While it holds that claim nobody else can claim the <code>.fsi</code>, a save to it by anyone else raises the claim-violation advisory, and a landing that changes it is blocked with <code>ContractChangedWithoutDecision</code> unless the holder presented the claim and recorded a decision. A <code>.fs</code> that no longer satisfies the signature fails with the compiler's own error at landing. Gate: <code>SageFs.Tests/CohortContractOutcomeTests.fs</code> in <code>--integration-host</code>, real landings through git on a throwaway repo over two MCP connections, the matrix in &ldquo;What done looks like&rdquo;, every cell a named case. The no-contract column must be byte-identical to today, because the repo has no <code>.fsi</code> and a lone user never sees any of this. Linux only; git behaviour elsewhere is not claimed.</p>
+<p>Before any of it: &ldquo;Measure first&rdquo; 3 asks whether anyone needs this. Running it today: <code>git log --since='30 days ago' --format='%h %s' | grep -iE 'merge|conflict|resolve'</code> returns merge commits and generated-page conflicts (<code>9b729e27</code>, <code>e7914d22</code>), none of them a shape conflict between two members over one signature. <code>ClaimMissedCollision</code> is still not in the tree. DECISION 0: start the item at all now, or leave it Exploring until a cohort run produces a shape conflict. Recommend leaving it until <code>drive-real-agents-as-members</code> produces one, and doing step 1 only (the type and the overlap rule) if a dependent item (<code>plan-a-cohort-as-code</code>) wants the case.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>ClaimScope = File | Project</code> at <code>SageFs.Core/Cohort.fs:97-99</code>; the header comment at 89-90 says <code>Module</code>/<code>Symbol</code>/<code>Contract</code> are deferred. <code>ClaimPath.tryCanonical</code> 121, <code>canonicalOrRaw</code> 144, <code>ClaimScope.tryCanonical</code> 155, <code>overlaps</code> 175.</li>
+<li>Every exhaustive match the new case will break: <code>Capability.ScopePrefix.covers</code> <code>SageFs.Core/Capability.fs:92-93</code>; <code>SageFs.Core/Features/CohortLanes.fs:80-81</code>; <code>SageFs.Core/Features/CohortTerritory.fs:48-49</code>; <code>SageFs.Core/SseWriter.fs:566-569</code> (<code>claimScopeToWire</code>, <code>Kind = &quot;file&quot; | &quot;project&quot;</code>); <code>SageFs/McpCohortTools.fs:48-60</code> (<code>parseClaimScope</code>); <code>SageFs/CohortErrorMapping.fs:28-29</code> and 318-319; <code>SageFs/CohortInspector.fs:118-119</code>; <code>SageFs/CohortPlay.fs:72-73</code>; <code>SageFs/DashboardFragments.fs:3277-3278</code>.</li>
+<li><code>LandingBlocker</code> at <code>Cohort.fs:390-400</code> (<code>RebaseConflict</code>, <code>FailingTests</code>, <code>StaleClaimFence</code>, <code>HeadMoved</code>, <code>VetoedBy</code>, <code>VerificationInconclusive</code>); the comment at 383-388 says <code>ContractChangedWithoutDecision</code> waits for a diff file list. <code>CohortCommand</code> 644, <code>AcquireClaim</code> 681, <code>ObserveSave</code> 718, <code>RequestLanding</code> 719, <code>VerificationInconclusive</code> 736. <code>ClaimConflict</code> 856, <code>StaleClaimFence</code> error 863. <code>validateLandingClaims</code> 1077 (holder and fence only), called at 1636. <code>blockAndPop</code> 1132.</li>
+<li>The file list exists and is dropped: <code>CohortGit.diffNames</code> <code>SageFs/CohortGit.fs:198</code>, called in the landing performer at <code>SageFs/DaemonMode.fs:2977</code> and 3095. <code>LandingPerformer</code> fields <code>SageFs.Core/Features/CohortOwner.fs:88-100</code>; <code>ComputeAffected</code> dispatched at 265-283.</li>
+<li><code>ObserveSave</code> is posted from <code>DaemonMode.fs:4497</code> (advisory, never refuses).</li>
+<li>No <code>Decision</code> type for the ledger (<code>Cohort.fs:39-41</code> says it is &ldquo;Phase 1 item 10, not built here&rdquo;); the <code>Decision</code> types grep finds belong to other modules. The vision text is <code>~/Work/SageFs/sagefs-multiagent-vision.md</code>, untracked, section 5.2 at line 607.</li>
+<li><code>git ls-files '*.fsi'</code> is empty.</li>
+<li>Compiler check: <code>CallerCheck.compilerAnswerAsync</code> <code>SageFs.Core/Features/CallerCheck.fs:197</code>, <code>ParseAndCheckProject</code> under <code>Timeouts.callerCheck</code> (<code>Timeouts.fs:653</code>). The worker holds <code>CheckOptions</code> (<code>SageFs.Host/WorkerMain.fs:1017</code>, 2418). <code>FSharpCheckFileResults.GenerateSignature: ?pageWidth: int -&gt; ISourceText option</code> exists in the checked-out FCS (<code>~/Work/fsharp-compiler-services/src/Compiler/Service/FSharpCheckerResults.fsi:463</code>).</li>
+<li><code>ReloadPlanning.SignatureChanged</code> <code>SageFs.Core/Features/ReloadPlanning.fs:97</code> is a hot reload change kind, unrelated to <code>.fsi</code> files.</li>
+<li>Wire: <code>EndpointContracts.apiVersion = 4</code> (<code>EndpointContracts.fs:38</code>); <code>sagefs-vscode/src/SageFsClient.fs:340</code> reads it; <code>sagefs.nvim/lua/sagefs/cohort.lua:275</code> parses the status text.</li>
+<li>Tests and fixtures: ledgers in <code>SageFs.Tests/cohorts/*.ledger.jsonl</code> (eight files, read by <code>CohortLedgerExportTests.fs:275</code>, <code>CohortPlayTests.fs:102</code>); sim <code>SageFs.Simulation/CohortVetoSpec.fs</code> (fsproj line 67, tests at <code>SageFs.Tests.fsproj:740</code>); <code>CohortMcpToolsIntegrationTests.fs:195</code> (<code>Integration.hostList</code>); <code>CapabilityHttpIntegrationTests.fs:172</code>. Mutation suites are per-module files (<code>CohortGitMutationTests.fs</code> is the cohort one).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>RED <code>SageFs.Tests/CohortContractTests.fs</code> (&ldquo;Tests&rdquo; 1 and 2), listed in <code>SageFs.Tests/SageFs.Tests.fsproj</code> right after <code>CohortVetoSpecTests.fs</code> (line 740). Add <code>Contract of fsiRelativePath: string</code> at <code>Cohort.fs:99</code>, the overlap rule at 175 (<code>.fsi</code> only; DECISION 1), <code>tryCanonical</code> refusing a path not ending <code>.fsi</code>, and fix every match in the list above in the same commit. Domain, plus the print sites. The ledger fixtures replay unchanged because no row holds the new case.</li>
+<li><code>parseClaimScope</code> (<code>McpCohortTools.fs:48</code>) accepts <code>contract:</code>; <code>acquire_claim</code> description in <code>McpTools.fs</code> (around 2755) gains the form. Wire: SSE <code>Kind = &quot;contract&quot;</code> and <code>contract:&lt;path&gt;</code> in status text. Plugin first: <code>cohort.lua</code>'s <code>parse_claim</code> must read the new prefix (a busted spec in <code>sagefs.nvim/spec/cohort_spec.lua</code>), then the daemon commit with <code>Plugin: done</code>. DECISION 2: <code>apiVersion</code> 4 to 5. Recommend 5, as the plan says.</li>
+<li><code>RecordDecision</code> / <code>DecisionRecorded</code> and <code>ContractDecision</code> state (<code>Cohort.fs</code>), &ldquo;Tests&rdquo; 3 to 5 decision half. Domain. Keep <code>DecisionKind</code> open for later cases.</li>
+<li><code>ChangedFilesObserved</code>, the blocker, <code>LandingPerformer.ChangedFiles</code> (<code>CohortOwner.fs:88</code>), the dispatcher ordering at 265 (file list first, then affected tests, inside one <code>Async.Start</code>), wired to <code>CohortGit.diffNames</code> in <code>DaemonMode.fs:2977</code>. <code>LandingPerformer.stub</code> (line 122) gets a never-completing twin. Edge. After 3.</li>
+<li><code>SageFs.Core/Features/ContractCheck.fs</code> and &ldquo;Tests&rdquo; 6, mirroring <code>CallerCheck.fs:197</code>. New files only; parallel with 3 and 4. Then the landing-gate call in <code>DaemonMode.fs</code> after 4.</li>
+<li>Sim <code>SageFs.Simulation/CohortContractSpec.fs</code> (shape of <code>CohortVetoSpec.fs</code>) and the outcome gate.</li>
+<li>Per-save check in the member session (<code>WorkerMain.fs</code>), only if &ldquo;Measure first&rdquo; 1 says it is cheap. DECISION 3 on <code>contract_decision</code> as a <code>request_landing</code> parameter: recommend yes.</li>
+<li>Docs: <code>docs/mcp-tools.md</code>, <code>docs/agents.md</code>, <code>sagefs.nvim</code> display, <code>sagefs-vscode</code> tolerance.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code>; <code>Cohort.decide</code> is pure, so every command test runs as an eval.</li>
+<li>&ldquo;Measure first&rdquo; 1 by REPL: in a session on <code>SageFs.Core</code>, take the worker's <code>CheckOptions</code>, write <code>Cohort.fsi</code> from <code>GenerateSignature</code>, time <code>ParseAndCheckProject</code> cold and warm. Under about 5 s warm means step 7 is affordable.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>--summary --filter-test-list &quot;CohortContract&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (pure, sim, fixtures), <code>--integration-host --summary</code> for the outcome gate, <code>busted spec/cohort_spec.lua</code> in <code>~/Work/sagefs.nvim</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>CohortCommand corpus fixtures: <code>SageFs.Tests/cohorts/*.ledger.jsonl</code> replay through <code>decide</code>; a new case is additive and must leave them green. A new field on an existing case would not.</li>
+<li>A wire change needs the plugin first and a <code>Plugin:</code> trailer (steps 2 and 4 touch <code>SseWriter.fs</code> and the status text).</li>
+<li>Tool-list weight (<code>RatchetBudgets.toolList</code>, <code>SageFs.Tests/RatchetBudgets.fs:462</code>): no new tool; two description edits only.</li>
+<li>SAGE-005: <code>RecordDecision of by * contract: string * statement: string * scope</code> has two strings side by side; wrap <code>contract</code> in a single-case type or order the parameters so the test catches a swap.</li>
+<li>Budgets only go down: the analyzer counts and <code>TimeoutLiteralsTests</code> must not grow; <code>ContractCheck</code> reuses <code>Timeouts.callerCheck</code> or adds a named constant.</li>
+<li>No timing-sensitive tests; the sim uses the injected clock, landings advance on performer completions.</li>
+<li>Adding the first <code>.fsi</code> to this repo changes how <code>ReloadPlanning</code> and hot reload read a file; run the hot reload parity tests once before the first real contract lands.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>M, two to three weeks for one person: steps 1 and 2 a day or two; 3 to 5 a week; 6 the rest. Step 1 can land alone and is what <code>plan-a-cohort-as-code</code> would need. First commit, if the item starts: <code>feat(cohort): a Contract claim scope over an .fsi, exclusive against the file and its project, no landing rule yet</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Symbol and module claims: the vision gates them on a collision counter that does not exist.</li>
+<li>The full decision log (<code>DesignChoice</code>, <code>Deferral</code>): this item adds one case; the type stays open.</li>
+<li><code>check-the-scope-before-the-write</code>: the same enforcement for writes, shares <code>Capability.admitClaim</code> (<code>Capability.fs:898</code>); keep them apart so neither blocks the other.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: claim overlap is symmetric and total over every scope pair. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A member calls <code>acquire_claim scope=contract:SageFs.Core/Cohort.fsi</code>. While it holds that claim, nobody else can claim the same <code>.fsi</code>, a save to it by anyone else raises the existing claim-violation advisory, and a landing that changes it is blocked with <code>ContractChangedWithoutDecision</code> unless the holder presented the claim and recorded a decision first. A member whose <code>.fs</code> no longer satisfies the signature sees the compiler's own error, in its own session and again at landing time. The blocker text says which decision to record and with which parameter.</p>
+<p>The outcome gate runs real landings through git and two MCP connections. Its matrix is: change to the <code>.fsi</code> {by the holder with a decision, by the holder without one, by a non-holder}, a change to the <code>.fs</code> {satisfies the signature, violates it}, and the cohort {has no contract claim, has one, has one inside another member's <code>Project</code> claim}, each under {Implementer token, Verifier token, no token}. The no-contract column must behave exactly as today, because a lone user never sees any of this.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>ClaimScope</code> has two cases, <code>File</code> and <code>Project</code> (<code>SageFs.Core/Cohort.fs</code>, near line 97). <code>ClaimScope.overlaps</code> is plain path arithmetic over <code>ClaimPath.canonicalOrRaw</code>. The module header says <code>Module</code>, <code>Symbol</code> and <code>Contract</code> are deferred, and that <code>ContractChangedWithoutDecision</code> waits for a diff file list that &ldquo;only exists once the shell's <code>ComputeAffected</code> effect reports it back&rdquo;.</li>
+<li>The scope wire format is <code>file:&lt;path&gt;</code> or <code>project:&lt;path&gt;</code>, parsed in <code>parseClaimScope</code> (<code>SageFs/McpCohortTools.fs</code>, near line 48) and printed back by <code>SageFs/CohortErrorMapping.fs</code> (two sites), <code>SageFs/CohortInspector.fs</code>, <code>SageFs/CohortPlay.fs</code>, <code>SageFs/DashboardFragments.fs</code> (line 3277 at 8975e898) and <code>SageFs.Core/SseWriter.fs</code> (<code>claimScopeToWire</code>, <code>Kind = &quot;file&quot; | &quot;project&quot;</code>). <code>Capability.ScopePrefix.covers</code> and <code>CohortTerritory.labelFor</code> and <code>CohortLanes</code> match on the two cases as well. Adding a case breaks every one of those matches at compile time, which is the intended forcing function.</li>
+<li>A landing's claims are checked for holder and fence only (<code>validateLandingClaims</code> in <code>Cohort.fs</code>). Nothing checks that the landing's diff stays inside the claims. <code>ObserveSave</code> only warns (the daemon posts it from <code>DaemonMode.fs:4497</code> at 8975e898) and the claim doc says a claim cannot stop an edit.</li>
+<li>The performer for <code>ComputeAffected</code> already computes the changed file list: <code>Features.CohortGit.diffNames binding.WorktreePath baseSha headSha</code> (<code>SageFs/DaemonMode.fs:2977</code> and 3095, <code>SageFs/CohortGit.fs:198</code>). The list never reaches <code>decide</code>.</li>
+<li>There is no <code>Decision</code> type and no <code>record_decision</code> tool. I grepped <code>SageFs.Core</code> and <code>SageFs</code> and found none. The vision document (<code>sagefs-multiagent-vision.md</code>, section 5.2, untracked in the main checkout at <code>~/Work/SageFs</code>, so not in a fresh clone) sketches <code>Decision</code> and <code>DecisionKind.ContractChange</code>.</li>
+<li>The repository has no <code>.fsi</code> files (<code>git ls-files '*.fsi'</code> is empty).</li>
+<li>The compiler check exists in a reusable shape. <code>CallerCheck.compilerAnswerAsync</code> (<code>SageFs.Core/Features/CallerCheck.fs</code>) runs <code>ParseAndCheckProject</code> over an <code>FSharpProjectOptions</code> under <code>Timeouts.callerCheck</code> and reads <code>results.Diagnostics</code>. The worker already holds the options (<code>ActorCreation.CheckOptions</code>, <code>SageFs.Host/WorkerMain.fs</code> near line 949 uses them for callers). <code>Diagnostics.fs</code> line 109 uses <code>ParseAndCheckInteraction</code>, which checks one interaction and cannot see a signature file.</li>
+<li>Member tokens already confine claims by prefix (<code>Capability.admitClaim</code>).</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Types, in <code>Cohort.fs</code>:</p>
+<pre><code class="language-fsharp">type ClaimScope =
+  | File of repoRelativePath: string
+  | Project of fsprojRelativePath: string
+  | Contract of fsiRelativePath: string      // canonical, ends in &quot;.fsi&quot;
+
+type DecisionId = DecisionId of string       // minted from entropy like ClaimId
+
+type ContractDecision = { Id: DecisionId; By: 'm; Contract: string; Statement: Statement; Consumed: DecisionUse }
+and DecisionUse = | Open | ConsumedBy of LandingId
+
+// LandingBlocker gains:
+| ContractChangedWithoutDecision of fsiPath: string
+</code></pre>
+<p>Overlap rules, pure and total. <code>Contract c</code> overlaps <code>Contract c'</code> when the canonical paths are equal. It overlaps <code>File f</code> when <code>f</code> is the <code>.fsi</code> itself. It overlaps <code>Project p</code> when the <code>.fsi</code> is under the project directory. It does not overlap the implementation <code>.fs</code>. That is a deliberate narrowing of the vision, which makes the contract holder block the implementer; the point of a signature file is that others edit the implementation freely and the compiler judges it. This is the first decision for Will.</p>
+<p>New commands and events, all additive (a new union case does not break reading old ledger rows, while a new field on an existing case would):</p>
+<ul>
+<li><code>CohortCommand.RecordDecision of by * contract: string * statement: string * scope</code>, event <code>DecisionRecorded</code>. Refused unless <code>by</code> holds a <code>Held</code> <code>Contract</code> claim on that path.</li>
+<li><code>CohortCommand.ChangedFilesObserved of LandingId * files: string list * scope</code>. Valid only for the front landing while <code>Verifying</code>. The arm blocks the landing with <code>ContractChangedWithoutDecision</code> when <code>files</code> contains a <code>.fsi</code> that some <code>Held</code> contract claim covers and the landing does not present that claim (right holder, current fence) together with an <code>Open</code> decision for the path. On success it consumes the decision (<code>DecisionConsumed</code>). It uses <code>blockAndPop</code> like the other blockers, so the queue never jams.</li>
+<li>The rule is inert when the cohort holds no contract claim, so existing ledgers and the four fixtures in <code>SageFs.Tests/cohorts/</code> replay unchanged.</li>
+</ul>
+<p>Edge changes:</p>
+<ul>
+<li><code>LandingPerformer</code> (<code>SageFs.Core/Features/CohortOwner.fs</code>) gets a <code>ChangedFiles: string -&gt; string -&gt; string -&gt; Async&lt;Result&lt;string list, string&gt;&gt;</code> field. In <code>dispatchLandingEffects</code> the <code>ComputeAffected</code> arm awaits <code>ChangedFiles</code> first, posts <code>ChangedFilesObserved</code>, and only then asks for the affected tests, all inside the one <code>Async.Start</code>, so the order is fixed by code and not by a race. An <code>Error</code> maps to <code>VerificationInconclusive</code>, the same fail-closed route as today. <code>DaemonMode.fs</code> wires it to <code>CohortGit.diffNames</code>; <code>LandingPerformer.stub</code> gets a never-completing twin.</li>
+<li><code>SageFs.Core/Features/ContractCheck.fs</code> (new, vertical slice): <code>ContractCheck.withSignature : FSharpProjectOptions -&gt; fsiPath -&gt; Result&lt;FSharpProjectOptions, ContractRefusal&gt;</code> puts the <code>.fsi</code> before its <code>.fs</code> in <code>SourceFiles</code> when the project does not list it, and <code>checkAsync</code> mirrors <code>CallerCheck.compilerAnswerAsync</code>, returning <code>Satisfied | Violated of diagnostics | Unavailable of reason</code>. A signature file also needs a <code>&lt;Compile Include=&quot;X.fsi&quot; /&gt;</code> line before the <code>.fs</code> in the fsproj, so the claim-introducing landing carries an fsproj edit; say so in the tool text.</li>
+<li>The landing gate calls <code>checkAsync</code> in the integration worktree after the rebase. <code>Violated</code> becomes <code>FailingTests</code>-style blocking with a new <code>LandingBlocker.SignatureViolated of fsiPath * firstDiagnostic</code>; <code>Unavailable</code> is <code>Inconclusive</code>. Per-save checking in each member session is step 6 and waits for the measurement below.</li>
+</ul>
+<p>Tool surface and wire:</p>
+<ul>
+<li>No new tool. <code>acquire_claim</code> accepts <code>contract:&lt;path&gt;</code> (its <code>scope</code> parameter description grows by about 25 tokens). <code>request_landing</code> gets one optional <code>contract_decision</code> string; when present the boundary issues <code>RecordDecision</code> and then <code>RequestLanding</code>. That is about 40 tokens, against about 250 for a new <code>record_decision</code> tool, and the catalog is already near 28,000 tokens.</li>
+<li>SSE <code>claim_changed</code> payloads gain <code>Kind = &quot;contract&quot;</code>, and the landing wire gains the two blocker names. Both are additions, but sagefs-vscode requires an exact <code>apiVersion</code> and the status text that <code>sagefs.nvim/lua/sagefs/cohort.lua</code> parses will print <code>contract:&lt;path&gt;</code>. Recommendation: move <code>EndpointContracts.apiVersion</code> from 4 to 5, land the Lua and VS Code tolerance first, and carry a <code>Plugin:</code> trailer on each wire commit.</li>
+<li>Persistence: ledger rows gain new cases only. <code>SageFs.Json</code> already carries the F# union converter, so no profile change.</li>
+</ul>
+<h2 id="tests">Tests</h2>
+<p>RED tests first, in <code>SageFs.Tests/CohortContractTests.fs</code> (default suite, Expecto.Flip, message first):</p>
+<ol>
+<li><code>overlaps</code> is symmetric and total over every pair of <code>ClaimScope</code> cases (FsCheck over generated canonical paths), and a <code>Contract</code> over <code>X.fsi</code> overlaps <code>File X.fsi</code> and does not overlap <code>File X.fs</code>. This fails to compile until the case exists, which counts as red.</li>
+<li><code>AcquireClaim</code> of <code>Contract p</code> while another member holds <code>File p</code> is <code>ClaimConflict</code>, and while another holds <code>Project</code> above <code>p</code>.</li>
+<li><code>ChangedFilesObserved</code> with a covered <code>.fsi</code> and no decision blocks the landing with <code>ContractChangedWithoutDecision</code> and pops the queue.</li>
+<li>With a decision and the claim presented, the landing proceeds and the decision reads <code>ConsumedBy</code>. Presenting a stale fence is still <code>StaleClaimFence</code>.</li>
+<li>Property: a cohort with no <code>Contract</code> claim gives byte-identical <code>decide</code> results with and without the new commands in the alphabet (the solo-user invariant).</li>
+<li><code>ContractCheck.withSignature</code> on a fixture project that lacks the <code>.fsi</code> inserts it before the <code>.fs</code>; on one that lists it already, returns the options unchanged.</li>
+</ol>
+<p>Simulation, <code>SageFs.Simulation/CohortContractSpec.fs</code>, modelled on <code>CohortVetoSpec.fs</code>: actors {holder, implementer, stranger}, commands {acquire contract, record decision, request landing touching <code>.fsi</code>, touching <code>.fs</code>, depart, tick past the lease window}, seeded schedule, plus fault injection that drops and duplicates <code>ChangedFilesObserved</code>. Invariants: no <code>Landed</code> landing changed a held contract path without a consumed decision; every decision is consumed at most once; a departed holder's contract claim is <code>Orphaned</code> and its open decisions cannot be consumed. Twins: real <code>decide</code> with the contract rule removed (caught by the first invariant), with consumption removed (caught by the second), and a performer that skips <code>ChangedFilesObserved</code> (caught by a fourth invariant: a landing may not reach <code>Landed</code> in a cohort that holds a contract claim without having recorded its file list).</p>
+<p>Outcome gate: <code>SageFs.Tests/CohortContractOutcomeTests.fs</code> in the <code>--integration-host</code> tier, copying the two-connection pattern in <code>CohortMcpToolsIntegrationTests.fs</code> and <code>CapabilityHttpIntegrationTests.fs</code>, with a throwaway git repo holding a small project with an <code>X.fsi</code> and <code>X.fs</code>. It asserts the text a person reads from <code>get_cohort_status</code> and from the <code>request_landing</code> refusal across the matrix above, and that no cell is skipped: each cell is a named case, and a missing Verifier-token cell fails the run.</p>
+<p>Mutation: the new overlap arms and the blocker branch get a mutation suite entry like the other cohort pieces. No test waits on a wall clock; landings advance by the performer's completions, and the sim uses an injected <code>Clock</code>.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Test 1 and 2, then add <code>Contract</code> to <code>ClaimScope</code>, <code>overlaps</code>, <code>tryCanonical</code>, and fix every exhaustive match in the files listed above in the same commit. Owns <code>Cohort.fs</code>, <code>Capability.fs</code>, <code>CohortTerritory.fs</code>, <code>CohortLanes.fs</code>, <code>CohortErrorMapping.fs</code>, <code>CohortInspector.fs</code>, <code>CohortPlay.fs</code>, <code>DashboardFragments.fs</code>, <code>SseWriter.fs</code>.</li>
+<li><code>parseClaimScope</code> accepts <code>contract:</code>, refuses non-<code>.fsi</code> paths with the reason, <code>acquire_claim</code> text updated. Owns <code>McpCohortTools.fs</code>, <code>McpTools.fs</code> (description only). Wire commit, needs the <code>Plugin:</code> trailer.</li>
+<li><code>RecordDecision</code>, <code>DecisionRecorded</code>, state and tests 3 to 5 (decision half). Owns <code>Cohort.fs</code>.</li>
+<li><code>ChangedFilesObserved</code>, the blocker, the <code>LandingPerformer.ChangedFiles</code> field and the dispatcher change, <code>DaemonMode.fs</code> wiring. Owns <code>CohortOwner.fs</code>, <code>DaemonMode.fs</code>. Sequential after step 3.</li>
+<li><code>ContractCheck.fs</code> and test 6, in parallel with steps 3 and 4 (new file, new test file, no shared files). Then wire it into the landing gate in <code>DaemonMode.fs</code> after step 4.</li>
+<li>Simulation and the outcome gate.</li>
+<li>Per-save check in the member session through the worker. Only after the first measurement says it is cheap enough. Owns <code>SageFs.Host/WorkerMain.fs</code> and the worker protocol.</li>
+<li><code>docs/mcp-tools.md</code>, <code>docs/agents.md</code>, roadmap link to this plan, <code>sagefs.nvim</code> display, sagefs-vscode tolerance.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Cost of the signature check. In a SageFs session on <code>SageFs.Core</code>, take the <code>CheckOptions</code>, add a generated <code>Cohort.fsi</code> (<code>FSharpCheckFileResults.GenerateSignature : ?pageWidth: int -&gt; ISourceText option</code>, confirmed in the checked-out FCS source at <code>src/Compiler/Service/FSharpCheckerResults.fsi:463</code>; its output on this version is still untested) and time <code>ParseAndCheckProject</code> cold and warm with <code>projectChecker</code>. Under about 5 seconds warm means a per-save check is affordable; over 20 seconds means the check runs only at landing and step 7 is dropped.</li>
+<li>Whether the diagnostics name the pair. Break one member of the <code>.fs</code> deliberately and confirm the error points at the <code>.fs</code>/<code>.fsi</code> pair, and that a project with no <code>.fsi</code> listed is not made noisy by the inserted file.</li>
+<li>Whether anyone needs it. The vision gates symbol-level claims on a <code>ClaimMissedCollision</code> friction counter; <code>grep -rn ClaimMissedCollision</code> finds nothing in the tree, so the counter was never built. Cheap proxy: <code>git log --since='30 days ago' --format='%h %s' | grep -iE 'merge|conflict|resolve'</code> and read the top 20 for conflicts that file claims did not prevent. If none is a shape conflict, this item stays Exploring.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Adding an <code>.fsi</code> changes how the repo builds and how hot reload reads a file; <code>ReloadPlanning.SignatureChanged</code> compares header text on the untyped AST, so a repo with <code>.fsi</code> files needs one run of the hot reload parity tests before the first real contract lands.</li>
+<li>The decision slice is a down payment on the full decision log. Keep <code>DecisionKind</code> open to the other cases (<code>DesignChoice</code>, <code>Deferral</code>) so the later work adds cases and does not reshape the type.</li>
+<li>Depends on nothing outside this group. <code>plan-a-cohort-as-code</code> can declare <code>Contract</code> claims once step 1 lands. <code>check-the-scope-before-the-write</code> is the same kind of enforcement for writes and shares <code>Capability.admitClaim</code>.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The cohort core change is small and well covered by sim patterns; the landing gate wiring and the integration-tier matrix take most of the time.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Does a <code>Contract</code> claim cover only the <code>.fsi</code> (my recommendation) or the <code>.fs</code> as well (the vision)?</li>
+<li>Move <code>apiVersion</code> to 5 for the new scope kind and blocker names? Recommendation: yes, because the extension requires an exact match and a silent new kind is how a client shows a blank row.</li>
+<li>Is the <code>contract_decision</code> parameter on <code>request_landing</code> acceptable in place of a separate <code>record_decision</code> tool? Recommendation: yes, for the token cost.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

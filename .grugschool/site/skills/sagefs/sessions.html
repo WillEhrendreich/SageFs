@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sessions and the first minute</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sessions-and-the-first-minute">Sessions and the first minute</h1>
+<p>Read this when you are starting on a repo, creating or choosing a session, checking whether the daemon is current, or a session is stuck warming up or Faulted.</p>
+<h2 id="the-first-minute">The first minute</h2>
+<ol>
+<li><p><strong>Is SageFs up?</strong> Call <code>get_daemon_status</code> (or <code>list_sessions</code>). If the
+tools aren't there at all, SageFs isn't connected. Tell the user. Don't work
+around it silently.</p>
+</li>
+<li><p><strong>Is the daemon current?</strong> Do this before you trust a single result. A stale
+daemon serves old code and gives you wrong answers that look right, and it
+is the most expensive failure in this whole document. See &ldquo;a stale daemon&rdquo; in troubleshooting.md
+under &ldquo;Things that will bite you&rdquo; for the disguises it wears.</p>
+<p>Read its version from <code>get_daemon_status</code>, <code>sagefs status</code>, or the dashboard's
+<code>/api/daemon-info</code>, and compare it against the code you're about to work on.
+In the SageFs repo itself that's <code>Directory.Build.props</code>; anywhere else it's
+&ldquo;was this daemon started after the last build of this project?&rdquo; If you can't
+tell, the cheap tell is whether a symbol you just added is visible in the
+session.</p>
+<p>If it's behind, <strong>tell the user and ask them to restart it</strong>. Don't stop,
+restart or reinstall it yourself. It's theirs, and other agents may be on
+it. If they ask you how: <code>sagefs stop</code>, then <code>dotnet tool update -g sagefs</code> (a
+running daemon holds the executable, and on Windows the update fails with &ldquo;The
+file exists&rdquo;), then <code>sagefs</code> to start it again. If
+that reports &ldquo;already installed&rdquo; while a newer version is on NuGet, pass
+<code>--version X.Y.Z</code> explicitly. <code>dotnet tool update</code> resolves through NuGet's
+search index, which lags the package store by a few minutes.</p>
+</li>
+<li><p><strong>Do you have a session for where you're working?</strong> Sessions are tied to a
+working directory, and <strong>a git worktree is its own routing boundary</strong>. A
+session for the main checkout is not yours if you're in
+<code>.claude/worktrees/whatever</code>. Check <code>list_sessions</code> before creating one.</p>
+</li>
+<li><p><strong>Choose the session target explicitly.</strong> Call <code>get_available_projects</code>,
+then use exactly one of these:</p>
+<ul>
+<li><code>create_project_session</code> for one <code>.fsproj</code></li>
+<li><code>create_solution_session</code> for one <code>.sln</code> or <code>.slnx</code></li>
+<li><code>create_bare_session</code> for a project-free REPL</li>
+</ul>
+<p>There is no auto-discovery on these tools. If generated build state is
+missing, SageFs takes a rebuild lease, runs the build itself, rechecks the
+generated files, and only then creates the session. You don't need a shell
+build before session creation, and you shouldn't race one against it.</p>
+</li>
+<li><p><strong>The create tool returns before warmup finishes.</strong> Call
+<code>get_session_status</code> for that exact session with <code>wait_seconds=60</code>: it
+returns once the session is <code>Ready</code>. Don't sleep in a loop. Warming
+responses carry elapsed time, work time, and the worker's last progress
+line, and the <code>wait</code> field says how the wait ended. If it says <code>Faulted</code>,
+act on the reason rather than waiting for it to change. If it says
+<code>TimedOut</code>, the session is still warming (one wait lasts at most 60 seconds
+and a big repo needs several): call again while the progress line keeps
+changing. Never create a second session and never run <code>dotnet build</code> to get
+around the wait. A repo with many projects or an Arcade layout is covered in
+<code>docs/arcade-and-large-repos.md</code>.</p>
+</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

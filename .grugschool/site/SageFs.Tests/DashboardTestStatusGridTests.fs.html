@@ -1,0 +1,172 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/DashboardTestStatusGridTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/DashboardTestStatusGridTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The dashboard&#39;s live-testing panel: at 14k+ tests the old duration-proportional
+<a id="L2"></a>   2  /// squarified treemap packed ~14,360 cells into a fixed 320x180 box, giving every
+<a id="L3"></a>   3  /// test a ~2x2px rectangle — an unreadable micro-grid, and zero cells large enough
+<a id="L4"></a>   4  /// to carry a label. Worse, `TestTreemap.fromStatusEntries` writes Running/Skipped
+<a id="L5"></a>   5  /// as `Timeouts.notRun` (TimeSpan.Zero), so the untimed majority all had identical
+<a id="L6"></a>   6  /// area and encoded no information at all.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// These tests pin the replacement: a uniform status grid that keeps every test
+<a id="L9"></a>   9  /// visible at a legible size and still conveys per-test status.
+<a id="L10"></a>  10  module SageFs.Tests.DashboardTestStatusGridTests
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open Expecto
+<a id="L13"></a>  13  open Expecto.Flip
+<a id="L14"></a>  14  open Falco.Markup
+<a id="L15"></a>  15  open SageFs.Features.LiveTesting
+<a id="L16"></a>  16  open SageFs.Tests
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  /// Mirrors the real screenshot: 76 passed, 14283 skipped, 1 failed, total 238ms
+<a id="L19"></a>  19  /// of real duration carried entirely by the passed tests.
+<a id="L20"></a>  20  let private bigRunEntries =
+<a id="L21"></a>  21    let statuses =
+<a id="L22"></a>  22      Array.append
+<a id="L23"></a>  23        (Array.create 76 TreemapStatus.Passed)
+<a id="L24"></a>  24        (Array.append (Array.create 14283 TreemapStatus.Skipped) [| TreemapStatus.Failed |])
+<a id="L25"></a>  25    statuses
+<a id="L26"></a>  26    |&gt; Array.mapi (fun i st -&gt;
+<a id="L27"></a>  27      { DisplayName = sprintf &quot;test %d&quot; i
+<a id="L28"></a>  28        FullName = sprintf &quot;Ns.test %d&quot; i
+<a id="L29"></a>  29        DurationMs =
+<a id="L30"></a>  30          match st with
+<a id="L31"></a>  31          | TreemapStatus.Passed -&gt; TestMagnitudes.treemapPanelTotalMs / float TestMagnitudes.treemapPanelPassedCount
+<a id="L32"></a>  32          // Timeouts.notRun.TotalMilliseconds — an untimed test is written as zero.
+<a id="L33"></a>  33          | _ -&gt; FixtureDurations.notRunMs
+<a id="L34"></a>  34        Status = st })
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  [&lt;Tests&gt;]
+<a id="L37"></a>  37  let allTests = testList &quot;Dashboard test status grid&quot; [
+<a id="L38"></a>  38  
+<a id="L39"></a>  39    test &quot;the old layout packed 14360 tests into ~2px cells and could label none of them&quot; {
+<a id="L40"></a>  40      // RED: this is the defect, stated as an executable measurement of the old
+<a id="L41"></a>  41      // production call `TestTreemap.layout 320.0 180.0 entries`.
+<a id="L42"></a>  42      let rects = TestTreemap.layout TestMagnitudes.treemapPanelWidthPx TestMagnitudes.treemapPanelHeightPx bigRunEntries
+<a id="L43"></a>  43      let labelable = rects |&gt; Array.filter (fun r -&gt; r.W &gt;= TestMagnitudes.treemapMinLabelWidthPx &amp;&amp; r.H &gt;= TestMagnitudes.treemapMinLabelHeightPx)
+<a id="L44"></a>  44      labelable.Length |&gt; Expect.equal &quot;old treemap could label none of 14360 cells&quot; 0
+<a id="L45"></a>  45      TestMagnitudes.treemapPanelHeightPx |&gt; Expect.equal &quot;old panel was a fixed 180px tall&quot; 180.0
+<a id="L46"></a>  46    }
+<a id="L47"></a>  47  
+<a id="L48"></a>  48    testList &quot;statusGrid&quot; [
+<a id="L49"></a>  49  
+<a id="L50"></a>  50      test &quot;no entries produces no grid&quot; {
+<a id="L51"></a>  51        TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx [||]
+<a id="L52"></a>  52        |&gt; Expect.equal &quot;empty input renders no grid&quot; None
+<a id="L53"></a>  53      }
+<a id="L54"></a>  54  
+<a id="L55"></a>  55      test &quot;one cell per test: none are dropped or duplicated at 14k tests&quot; {
+<a id="L56"></a>  56        let layout = TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries
+<a id="L57"></a>  57        layout |&gt; Expect.isSome &quot;should lay out&quot;
+<a id="L58"></a>  58        let cells = layout.Value.Cells
+<a id="L59"></a>  59        cells.Length |&gt; Expect.equal &quot;every test keeps its own cell&quot; bigRunEntries.Length
+<a id="L60"></a>  60        let slots = cells |&gt; Array.map (fun c -&gt; c.Row, c.Column) |&gt; Set.ofArray
+<a id="L61"></a>  61        slots.Count |&gt; Expect.equal &quot;cells never share a slot (no overlap)&quot; bigRunEntries.Length
+<a id="L62"></a>  62      }
+<a id="L63"></a>  63  
+<a id="L64"></a>  64      test &quot;every cell stays inside the grid bounds&quot; {
+<a id="L65"></a>  65        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L66"></a>  66        let strays =
+<a id="L67"></a>  67          layout.Cells
+<a id="L68"></a>  68          |&gt; Array.filter (fun c -&gt;
+<a id="L69"></a>  69            c.Column &lt; 0 || c.Column &gt;= layout.Columns || c.Row &lt; 0 || c.Row &gt;= layout.Rows)
+<a id="L70"></a>  70        strays.Length |&gt; Expect.equal &quot;no cell is laid out past the grid&quot; 0
+<a id="L71"></a>  71      }
+<a id="L72"></a>  72  
+<a id="L73"></a>  73      test &quot;every cell is at least the legibility floor at 14k tests&quot; {
+<a id="L74"></a>  74        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L75"></a>  75        // The invariant is the floor, not a pixel-perfect match: a grid may leave
+<a id="L76"></a>  76        // slack, but it must never render a cell under it.
+<a id="L77"></a>  77        (layout.CellPx &gt;= TestMagnitudes.treemapMinCellPx)
+<a id="L78"></a>  78        |&gt; Expect.isTrue &quot;cells never shrink below the legibility floor&quot;
+<a id="L79"></a>  79      }
+<a id="L80"></a>  80  
+<a id="L81"></a>  81      test &quot;the grid stays within the panel width it is given&quot; {
+<a id="L82"></a>  82        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L83"></a>  83        layout.Width
+<a id="L84"></a>  84        |&gt; Expect.equal &quot;grid never overflows its panel&quot; TestMagnitudes.treemapPanelWidthPx
+<a id="L85"></a>  85      }
+<a id="L86"></a>  86  
+<a id="L87"></a>  87      test &quot;cells never grow beyond the size cap, so a small run is not one huge block&quot; {
+<a id="L88"></a>  88        let one = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries.[0..0]).Value
+<a id="L89"></a>  89        one.CellPx |&gt; Expect.equal &quot;a single test renders as one capped cell&quot; TestMagnitudes.treemapMaxCellPx
+<a id="L90"></a>  90        let five = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries.[0..4]).Value
+<a id="L91"></a>  91        five.CellPx |&gt; Expect.equal &quot;five tests render as capped cells, not a full-width bar&quot; TestMagnitudes.treemapMaxCellPx
+<a id="L92"></a>  92      }
+<a id="L93"></a>  93  
+<a id="L94"></a>  94      test &quot;failures sort to the front so a red test is never buried under 14k cells&quot; {
+<a id="L95"></a>  95        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L96"></a>  96        let failedIdx =
+<a id="L97"></a>  97          layout.Cells
+<a id="L98"></a>  98          |&gt; Array.tryFindIndex (fun c -&gt; c.Entry.Status = TreemapStatus.Failed)
+<a id="L99"></a>  99          |&gt; Option.defaultValue -1
+<a id="L100"></a> 100        failedIdx |&gt; Expect.equal &quot;the failing test is the very first cell&quot; 0
+<a id="L101"></a> 101      }
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      test &quot;every status is still conveyed per cell even when DurationMs is zero&quot; {
+<a id="L104"></a> 104        // The untimed majority all carry the not-run duration marker; the grid must not use
+<a id="L105"></a> 105        // duration as its layout basis, so they stay individually visible.
+<a id="L106"></a> 106        let untimed = bigRunEntries |&gt; Array.filter (fun e -&gt; e.DurationMs = FixtureDurations.notRunMs)
+<a id="L107"></a> 107        untimed.Length
+<a id="L108"></a> 108        |&gt; Expect.equal &quot;most of the run is untimed&quot; (bigRunEntries.Length - TestMagnitudes.treemapPanelPassedCount)
+<a id="L109"></a> 109        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L110"></a> 110        let timed = layout.Cells |&gt; Array.filter (fun c -&gt; c.Entry.DurationMs = FixtureDurations.notRunMs)
+<a id="L111"></a> 111        timed.Length |&gt; Expect.equal &quot;every untimed test still gets its own cell&quot; untimed.Length
+<a id="L112"></a> 112      }
+<a id="L113"></a> 113  
+<a id="L114"></a> 114      test &quot;rows are enough to hold every cell&quot; {
+<a id="L115"></a> 115        let layout = (TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx bigRunEntries).Value
+<a id="L116"></a> 116        let capacity = layout.Columns * layout.Rows
+<a id="L117"></a> 117        (capacity &gt;= bigRunEntries.Length)
+<a id="L118"></a> 118        |&gt; Expect.isTrue &quot;the grid has room for every cell&quot;
+<a id="L119"></a> 119      }
+<a id="L120"></a> 120  
+<a id="L121"></a> 121      test &quot;the layout is stable across a wide sweep of test counts&quot; {
+<a id="L122"></a> 122        [ 0; 1; 2; 5; 17; 100; 500; 106; 2000; 14360 ] |&gt; List.iter (fun n -&gt;
+<a id="L123"></a> 123          let slice = bigRunEntries.[0 .. max 0 (n - 1)]
+<a id="L124"></a> 124          match TestStatusGrid.layout TestMagnitudes.treemapPanelWidthPx slice with
+<a id="L125"></a> 125          | None -&gt; n |&gt; Expect.equal &quot;only zero entries render no grid&quot; 0
+<a id="L126"></a> 126          | Some l -&gt;
+<a id="L127"></a> 127            // The expectation is the LENGTH OF THE SLICE THAT WAS PASSED IN, not `n`: the slice is
+<a id="L128"></a> 128            // `[0 .. max 0 (n-1)]`, so at n=0 it is one entry, not zero. Deriving the expectation from
+<a id="L129"></a> 129            // `n` instead made this row assert 0 cells for a 1-entry input, which contradicted itself
+<a id="L130"></a> 130            // and failed for a reason that had nothing to do with the layout.
+<a id="L131"></a> 131            l.Cells.Length
+<a id="L132"></a> 132            |&gt; Expect.equal (sprintf &quot;n=%d keeps one cell per test&quot; n) slice.Length
+<a id="L133"></a> 133            l.CellPx
+<a id="L134"></a> 134            |&gt; Expect.equal (sprintf &quot;n=%d keeps cells legible&quot; n) (max TestMagnitudes.treemapMinCellPx (min TestMagnitudes.treemapMaxCellPx l.CellPx)))
+<a id="L135"></a> 135      }
+<a id="L136"></a> 136    ]
+<a id="L137"></a> 137  ]
+<a id="L138"></a> 138  
+<a id="L139"></a> 139  let private quarantinedEntry : TestStatusEntry =
+<a id="L140"></a> 140    { TestId = TestId.TestId &quot;flaky-1&quot;
+<a id="L141"></a> 141      DisplayName = &quot;flaky one&quot;
+<a id="L142"></a> 142      FullName = &quot;Ns.flaky one&quot;
+<a id="L143"></a> 143      Origin = TestOrigin.ReflectionOnly
+<a id="L144"></a> 144      Framework = TestFramework.Expecto
+<a id="L145"></a> 145      Category = TestCategory.Unit
+<a id="L146"></a> 146      CurrentPolicy = RunPolicy.OnEveryChange
+<a id="L147"></a> 147      Status = TestRunStatus.Quarantined &quot;flipped 3 times in 10 runs&quot;
+<a id="L148"></a> 148      PreviousStatus = TestRunStatus.Detected
+<a id="L149"></a> 149      Provenance = ResultProvenance.Compiled }
+<a id="L150"></a> 150  
+<a id="L151"></a> 151  [&lt;Tests&gt;]
+<a id="L152"></a> 152  let quarantineTests = testList &quot;Dashboard test status grid quarantine&quot; [
+<a id="L153"></a> 153    test &quot;WHY — a quarantined test keeps its own status in the grid, because it used to fold into Other with no word for it&quot; {
+<a id="L154"></a> 154      TestTreemap.fromStatusEntries [| quarantinedEntry |]
+<a id="L155"></a> 155      |&gt; Array.map (fun e -&gt; e.Status)
+<a id="L156"></a> 156      |&gt; Expect.equal &quot;its own status&quot; [| TreemapStatus.Quarantined |]
+<a id="L157"></a> 157    }
+<a id="L158"></a> 158  
+<a id="L159"></a> 159    test &quot;WHY — the grid cell and the filter legend say Quarantined in words, so the state does not rest on colour alone&quot; {
+<a id="L160"></a> 160      let entries = TestTreemap.fromStatusEntries [| quarantinedEntry |]
+<a id="L161"></a> 161      let cell = SageFs.Server.DashboardFragments.renderTestTreemap entries |&gt; renderNode
+<a id="L162"></a> 162      cell |&gt; Expect.stringContains &quot;the cell&#39;s label names the state&quot; &quot;quarantined&quot;
+<a id="L163"></a> 163      let legend = SageFs.Server.DashboardFragments.renderTestFilterBar entries |&gt; renderNode
+<a id="L164"></a> 164      legend |&gt; Expect.stringContains &quot;the filter legend names the state&quot; &quot;Quarantined 1&quot;
+<a id="L165"></a> 165    }
+<a id="L166"></a> 166  ]
+<a id="L167"></a> 167  
+</pre></body></html>

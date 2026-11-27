@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Admit heavy work by measured cost</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="admit-heavy-work-by-measured-cost">Admit heavy work by measured cost</h1>
+<p>Roadmap item: <code>admit-heavy-work-by-measured-cost</code> (Later, Platform). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898; line numbers below are from that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent that asks for a lease while the machine cannot take the work hears so before it starts, with numbers: the expected peak for its kind of work, what is available after the leases already out, how long the holder usually takes, and when to ask again. A machine with room grants at once, as today. A kind of work the daemon has never seen is judged by the count cap alone, and the reply says so. Gate: (a) the pure differential property &ldquo;with the machine not measured, <code>requestWith</code> makes exactly the decision <code>request</code> makes&rdquo; in the default suite; (b) <code>LeaseCostSim</code> with its four twins; (c) a host-tier case with a seeded <code>work-costs.json</code> in an isolated data dir asking as two holders and checking the wire reply per cell (kind by history state by contention by reading state). Slice 1 (durations in the wait reply) ships on its own. Linux proves everything; off Linux <code>MachineMemory.current ()</code> answers an approximation (<code>SageFs.Core/Features/MachineMemory.fs:113-135</code>) and the reply must say &ldquo;not measured&rdquo;, which the Windows and macOS legs of <code>hot-reload-on-windows-and-macos</code> would prove.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The pool: <code>SageFs.Core/ExpensiveWorkLease.fs</code> (653 lines; <code>SageFs.Core.fsproj:553</code>). <code>Kind</code> (<code>:61-66</code>, five cases), <code>Kind.all</code> (<code>:68</code>), <code>toToken</code> (<code>:72</code>), <code>tryParse</code> (<code>:80</code>), <code>describe</code> (<code>:82</code>), <code>defaultTtl</code> (<code>:94</code>, from <code>Timeouts.leaseTtl*</code>, <code>Timeouts.fs:553-565</code>). <code>WaitReason = AtCapacity | NotYourTurn</code> (<code>:208-212</code>), <code>Waiting</code> (<code>:216-225</code>, has <code>RetryAfter</code>, no expected-free time), <code>Decision</code> (<code>:242-251</code>), <code>PoolState</code> (<code>:253</code>), <code>maxConcurrentFor</code> (<code>:256-260</code>: Normal 4, Tight 1, Critical 0), <code>maxPerHolder = 1</code> (<code>:270</code>), retry bases (<code>:282-284</code>, <code>Timeouts.leaseRetryAfter*</code>), <code>requestCore</code> ending at <code>:446</code> (grant at <code>:430</code>, queued at <code>:434-446</code>), <code>request = requestCore realPolicy</code> (<code>:457</code>), five twins (<code>:464-489</code>), <code>release</code> (<code>:508</code>), <code>explain</code> (<code>:569-614</code>), <code>snapshot</code> (<code>:622-653</code>). <code>ActiveLease</code> carries <code>GrantedAt</code> and <code>ExpiresAt</code> (<code>:430</code>).</li>
+<li>The shell: <code>SageFs.Core/Features/LeaseWatch.fs</code> (56 lines; <code>fsproj:554</code>). <code>request</code> (<code>:24-29</code>) reads <code>(MemoryPressureWatch.observe MemoryPressureWatch.live).Level</code>. That observation reads <code>MachineMemory.current ()</code> fresh on every ask (<code>MemoryPressureWatch.fs:29-30</code>, <code>:67-72</code>) and takes the worse of the stored level and the footprint floor. So the ask already pays for a fresh machine reading and then uses only its pressure level; the plan's &ldquo;as old as the last sweep&rdquo; is true of the level, false of the reading. <code>release</code> (<code>:39</code>), <code>releaseOwned</code> (<code>:46</code>), <code>snapshot</code> (<code>:53</code>), <code>reset</code> (<code>:56</code>).</li>
+<li>Callers: the daemon's own <code>Rebuild</code> ask in <code>productionBuildRecovery</code> (<code>SageFs/DaemonMode.fs:460-503</code>; <code>request</code> <code>:473</code>, <code>release</code> in <code>finally</code> <code>:493</code>, <code>withdraw</code> <code>:500</code>, holder <code>&quot;daemon&quot;</code> plus <code>&quot;build for create:&lt;projects&gt;&quot;</code> plus the lowercased directory). HTTP: <code>POST /api/lease/request</code> (<code>SageFs/McpServer.fs:4039</code>), <code>/api/lease/release</code> (<code>:4066</code>), contracts <code>EndpointContracts.fs:70-71</code>; the reply is <code>McpLeaseWire.decisionJson</code> (<code>SageFs/McpLeaseWire.fs:61</code>). The MCP tools (<code>acquire_full_build_lease</code>, <code>acquire_test_suite_lease</code>, <code>acquire_run_app_lease</code>, <code>release_work_lease</code>). The hook (<code>tools/agent-hooks/Hook.fs:62-80</code>, holder <code>dotnet-cli:&lt;user&gt;:&lt;pid&gt;</code>, kinds <code>full_build</code>, <code>test_suite_run</code>, <code>run_app</code>). The gate (<code>scripts/local-gate.fsx:66-72</code>, <code>leaseRequestTimeout</code>, <code>leaseAttempts = 12</code>, <code>leaseRetryPause</code>; the pure reply reading is in <code>scripts/ReleaseRules.fs</code>). <code>get_daemon_status</code> reads <code>LeaseWatch.snapshot ()</code> at <code>SageFs/Mcp.fs:1335</code>.</li>
+<li>A second cap: <code>SessionBuild.buildSemaphore</code> (<code>SageFs.Core/SessionBuild.fs:355</code>, <code>availableBuildSlots</code> <code>:431</code>, awaited <code>:490</code>).</li>
+<li>The measurement style to copy: <code>SageFs.Core/MachineProfile.fs</code> (<code>StageEstimate</code> <code>:205-237</code>: <code>SmoothingGain 0.125</code>, <code>DeviationGain 0.25</code>, <code>DeviationMultiplier 4.0</code>, <code>first</code>, <code>observe</code>, <code>timeout</code>; <code>StageHistory = Seen | NeverSeen</code> <code>:240</code>; <code>FileName = &quot;machine-profile.json&quot;</code> <code>:254</code>; <code>MachineProbeReader.writeProfile</code> <code>:537</code>). <code>SageFs.Core/StartLedger.fs</code> (79 lines): <code>Ledger = { History; Record }</code> (<code>:12</code>), <code>closed</code> (<code>:21</code>), <code>openAt</code> (<code>:50</code>), <code>install</code> (<code>:72</code>), <code>shared</code> (<code>:77</code>); installed at <code>DaemonMode.fs:2223</code>. <code>fsproj:85-86</code>.</li>
+<li>The idea already built for tiers: <code>build/TierPlan.fs</code> <code>Candidate.PeakBytes</code> (<code>:391</code>), <code>Limits</code> with <code>MemoryReserveBytes</code>, <code>RampSeconds</code>, <code>PatienceSeconds</code> (<code>:403-412</code>), <code>unknownPeakBytes = 4 GiB</code> (<code>:420</code>), <code>StarvationGuard</code> (<code>:462</code>), <code>unramped</code> (<code>:509-513</code>), <code>decide</code> (<code>:523</code>; <code>needed = reserve + head.PeakBytes + unramped</code> <code>:570</code>; patience at <code>:574</code>). <code>build/TierCost.fs:47</code> reads cgroup <code>memory.peak</code>. Sim <code>SageFs.Simulation/TierSched.fs</code> (<code>Simulation.fsproj:342-343</code>), tests <code>TierPlanTests.fs</code>, <code>TierSchedSimTests.fs</code>.</li>
+<li>Sims and tests: <code>SageFs.Simulation/LeaseSim.fs</code> (events <code>:34-46</code>: <code>Request</code>, <code>Release</code>, <code>Abandon</code>, <code>Withdraw</code>, <code>PressureChange</code>, <code>PassSeconds</code>; <code>PoolBehavior</code> twins <code>:58</code>), <code>LeaseSimInvariants.fs</code> (<code>all</code> <code>:305</code>, <code>violations</code> <code>:316</code>), <code>Simulation.fsproj:332-333</code>; <code>SageFs.Tests/LeaseSimTests.fs</code> (<code>fsproj:895</code>), <code>ExpensiveWorkLeaseTests.fs</code> (<code>:894</code>), <code>LeaseWireTests.fs</code> (<code>:917</code>; the plan's <code>McpLeaseWireTests</code> is this file), <code>StartLedgerTests.fs</code> (<code>:201</code>).</li>
+<li>Clients: <code>rg -w lease</code> finds nothing in <code>sagefs.nvim/lua</code> or <code>sagefs-vscode/src</code> (re-checked 2026-11-11).</li>
+<li><code>[not verified]</code>: how close a 1 s <code>VmRSS</code> process-tree sample comes to cgroup <code>memory.peak</code>; the spread of held times per kind; <code>GC.GetGCMemoryInfo().MemoryLoadBytes</code> off Linux.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>Pure. New <code>SageFs.Core/WorkCost.fs</code> after <code>ExpensiveWorkLease.fs</code> in <code>SageFs.Core.fsproj</code> (insert after line 553; before <code>Features\LeaseWatch.fs</code>): <code>PeakMemory</code>, <code>WorkRecord</code>, <code>CostEstimate</code> (reusing <code>StageEstimate</code>'s arithmetic; lift <code>SmoothingGain</code>/<code>DeviationGain</code>/<code>DeviationMultiplier</code> into one shared module only if both files then read it), <code>Forecast = Seen | NeverSeen</code>, <code>Headroom = AvailableMb | NotMeasured</code>, <code>WorkCost.Ledger = { Forecast; Record }</code> with <code>closed</code> and <code>openAt dataDir</code> writing <code>work-costs.json</code> through a <code>SageFs.Json</code> profile (never a <code>JsonSerializerOptions</code> at the call site; <code>JsonCentralizationTests</code> ratchets it). RED in a new <code>SageFs.Tests/WorkCostTests.fs</code> (register after <code>fsproj:894</code>): &ldquo;WHY - the first sighting is the forecast, and a later one moves it by the smoothing gain&rdquo; (mirror <code>StartLedgerTests.fs:42-66</code>), &ldquo;an unreadable file reads as NeverSeen for every kind&rdquo;, &ldquo;a lease that expired unreleased records nothing&rdquo;. Commit red, then green.</li>
+<li>Pure. <code>Fit.fit reserveMb headroom forecast active</code> in <code>WorkCost.fs</code> and <code>requestWith (view: MachineView)</code> in <code>ExpensiveWorkLease.fs</code>, with <code>request</code> unchanged (so every existing test and <code>LeaseSim</code> run holds). <code>WaitReason</code> gains <code>WouldNotFit of neededMb * availableMb</code>; <code>Waiting</code> gains <code>ExpectedFreeIn: TimeSpan option</code>; <code>explain</code> names both numbers and the holder's usual time. RED in <code>ExpensiveWorkLeaseTests.fs</code>: &ldquo;WHY - a full build expected to peak at 6 GiB is queued with the numbers when 5 GiB is available, though the count cap would have granted it&rdquo;; properties &ldquo;with the machine not measured <code>requestWith</code> equals <code>request</code>&rdquo; (the differential), &ldquo;an ask that waited the patience window with nothing active is granted&rdquo;, &ldquo;reservation for an active lease shrinks as it ramps and is zero after&rdquo;. Every exhaustive match on <code>WaitReason</code> breaks (<code>McpLeaseWire.fs</code>, <code>explain</code>) and decides.</li>
+<li>Pure, DST. <code>SageFs.Simulation/LeaseCostSim.fs</code> and <code>LeaseCostInvariants.fs</code> (register after <code>Simulation.fsproj:333</code>), events extending <code>LeaseSim.SimEvent</code> with <code>NeighbourHolds</code>, <code>ReadingLost</code>, <code>Release of observedPeak</code>; invariants and the four twins under &ldquo;Tests&rdquo; below; <code>SageFs.Tests/LeaseCostSimTests.fs</code> after <code>fsproj:895</code>. Every twin must break its invariant.</li>
+<li>Edge. <code>LeaseWatch.request</code> builds the <code>MachineView</code> from the reading it already has (<code>observe live</code> returns <code>Reading.Machine</code>, use it; no second read), calls <code>requestWith</code>; <code>release</code> records held time; the ledger is installed once at daemon start next to <code>StartLedger.install</code> (<code>DaemonMode.fs:2223</code>). Durations only. This is the shippable slice: waits now say how long the holder usually takes. <code>Timeouts.leaseFitPatience</code> is a new named entry beside <code>leaseAskStaleAfter</code> (<code>Timeouts.fs:583</code>); <code>TimeoutLiteralsTests</code> fails on a bare number.</li>
+<li>Wire. <code>McpLeaseWire.decisionJson</code> adds <code>expectedPeakMb</code>, <code>availableMb</code>, <code>holderUsuallyTakesSeconds</code>; the granted reply unchanged; <code>snapshot</code> rows gain <code>expectedPeakMb</code>. RED in <code>LeaseWireTests.fs</code>. <code>docs/mcp-tools.md</code>, <code>skills/sagefs/leases.md</code>. Additive, <code>apiVersion</code> stays 4, trailer <code>Plugin: n/a (no client reads leases)</code>.</li>
+<li>Host tier. The outcome case (<code>Integration.hostCaseTask</code>, <code>TestInfrastructure.fs:520</code>) with <code>SAGEFS_DATA_DIR</code> on a temp dir holding a seeded <code>work-costs.json</code> whose <code>full_build</code> forecast exceeds total RAM; cells that need no waiting only (the lone-ask patience cell lives in the property and the sim).</li>
+<li>Peaks, Linux: sample the build's process tree <code>VmRSS</code> for the daemon's own <code>Rebuild</code>; optional <code>peakBytes</code> on <code>POST /api/lease/release</code>; <code>Kind.ReleaseGate</code> with <code>Timeouts.leaseTtlReleaseGate</code> and token <code>release_gate</code>, asked for by <code>local-gate.fsx</code>, which sends its cgroup <code>memory.peak</code> on release. <code>Kind.all</code> feeds the 400 text at <code>McpServer.fs:4052</code>, so the new token appears there by itself.</li>
+<li>Optional, last: one dependency-free file for the ramped reservation, compiled into Core and <code>#load</code>ed by <code>build/TierPlan.fs</code>.</li>
+</ol>
+<p>DECISION: add <code>Kind.ReleaseGate</code>. Recommendation: yes; otherwise the gate's 90-minute holds average into agents' builds.
+DECISION: a never-seen kind is judged by the count cap alone. Recommendation: yes; there is no measured prior to seed.
+DECISION: the gate reports <code>peakBytes</code> on release. Recommendation: yes, after step 4.
+DECISION: the shared ramp file (step 8). Recommendation: yes, last.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first (<code>Skill(skill: &quot;sagefs&quot;)</code>): <code>requestCore</code>, <code>fit</code> and the ledger arithmetic are pure; prove the 6 GiB versus 5 GiB case in a session on <code>SageFs.Core</code> before writing it.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code></li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;ExpensiveWorkLease&quot; --summary</code>; <code>--filter-test-list &quot;WorkCost&quot;</code>; <code>--filter-test-list &quot;LeaseCostSim&quot;</code>; <code>--filter-test-list &quot;McpLeaseWire&quot;</code>.</li>
+<li><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (timeout literals, JSON centralization, file sizes).</li>
+<li>Acceptance: the unfiltered default suite for steps 1-3 and 5; <code>--integration-host --summary</code> unfiltered for step 6, the case name in its output.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Durations: every new span is a named <code>Timeouts</code> entry (<code>leaseFitPatience</code>, <code>leaseTtlReleaseGate</code>); <code>TimeoutLiteralsTests</code> is the ratchet. Test-chosen values go in <code>SageFs.Tests/TestTimeouts.fs</code>.</li>
+<li>JSON: <code>work-costs.json</code> goes through a <code>SageFs.Json</code> profile; <code>JsonCentralizationTests</code> counts call sites that do not.</li>
+<li>SAGE-005: <code>fit reserveMb headroom forecast active</code> carries one <code>int64</code>; <code>WouldNotFit of neededMb: int64 * availableMb: int64</code> is two of one primitive, so make <code>Mb</code> a single-case type or carry <code>Headroom</code> and <code>Forecast</code> themselves.</li>
+<li>Budgets only go down: <code>RatchetBudgets.fs:341-342</code> gives <code>DaemonMode.fs</code> 5529 lines and it has 5528; <code>McpServer.fs</code> gets 5056 and it has 5056. The install line fits in <code>DaemonMode.fs</code>; the route change at <code>McpServer.fs:4039-4064</code> must not grow that file, so the reading of <code>peakBytes</code> goes in <code>McpLeaseWire.fs</code>.</li>
+<li>Wire: <code>McpLeaseWire.fs</code> and <code>McpServer.fs</code> are on the trailer list; <code>Plugin: n/a (no client reads leases)</code> on every commit that touches them.</li>
+<li>No wall-clock tests: the pool takes <code>now</code>; the sim injects it; the host case runs only cells that answer at once.</li>
+<li><code>LeaseSim</code> and <code>LeaseSimInvariants.all</code> must still hold over <code>requestWith</code> (the differential property is the proof).</li>
+<li>Linux-only: peaks off Linux are <code>NotAttributed</code>, headroom is <code>NotMeasured</code>, and the reply must say so.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="13">
+<li>Steps 1-3 are a week (1 and 2 in parallel once the types in 1 exist, 3 after 2); step 4 a day and shippable alone; 5 and 6 two days; 7 two to three days on Linux; 8 a day. First commit: the RED <code>WorkCostTests.fs</code> case for the first sighting, red because <code>WorkCost.fs</code> does not exist.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Merging <code>SessionBuild.buildSemaphore</code> with the lease pool: two caps stay; note it in <code>docs/decisions.md</code>.</li>
+<li>Keying history by repository (<code>Checkout.classify</code>): only after the week of logging shows the spread within a kind is too wide.</li>
+<li>Changing the three MCP acquire tools or <code>release_work_lease</code>: the tool catalog's token weight (<code>RatchetBudgets.toolList</code>) stays as is; <code>peakBytes</code> is HTTP-only.</li>
+<li>Off-Linux headroom: needs the platform legs.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a 6 GiB build is queued with numbers when 5 GiB is free. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>An agent that asks for a rebuild, a full build, a test run or an app run while the machine cannot take it hears so before the work starts, with numbers: &ldquo;your full build is expected to peak near 5.1 GiB (seen 14 times); 3.2 GiB is available after reserving for the test run already in progress; that run usually takes 9 minutes and started 4 minutes ago; ask again in about 5 minutes&rdquo;. A machine with room grants at once, as today. A kind of work the daemon has never seen is judged by the old count cap alone, and the reply says so. Nothing waits forever on a wrong guess.</p>
+<p>The outcome gate is a host-tier case that starts a real daemon with an isolated data dir and a pre-seeded cost file, asks for leases as two holders, and checks the wire reply per cell. Matrix: five kinds of work, history in three states (never seen, seen small, seen larger than the machine), contention in two states (alone, one lease active), and the machine reading in two states (measured, not measured). In every cell the expected decision is written down; an unmeasured reading must reproduce today's decision exactly.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>SageFs.Core/ExpensiveWorkLease.fs</code> (653 lines) is the pool. <code>Kind = SessionCreateOrWarmup | Rebuild | FullBuild | TestSuiteRun | RunApp</code> with <code>toToken</code>, <code>tryParse</code>, <code>describe</code>, <code>defaultTtl</code>. <code>maxConcurrentFor</code> caps grants by memory pressure: <code>Normal</code> 4, <code>Tight</code> 1, <code>Critical</code> 0. <code>maxPerHolder</code> is 1. <code>request</code> is <code>requestCore realPolicy</code>, pure, with the injected <code>Policy</code> record (<code>Admit</code>, <code>Reap</code>, <code>Identify</code>, <code>ReAsk</code>) that lets five twins (<code>requestNeverExpiresTwin</code>, <code>requestCollapsedIdentityTwin</code>, <code>requestDuplicatesOnReAskTwin</code>, <code>requestFrontOnlyTwin</code>, <code>requestJumpsTheQueueTwin</code>) share every other line. A queued ask gets <code>Waiting { Position; Ahead; Holding; Cap; Pressure; Why; RetryAfter }</code>, <code>WaitReason = AtCapacity | NotYourTurn</code>. The retry-after is a base by pressure plus 3 s per place in line, jittered from the holder's identity.</li>
+<li>It knows nothing about how much memory or time a kind of work takes. The cap is a count.</li>
+<li><code>SageFs.Core/Features/LeaseWatch.fs</code> is the stateful shell: one <code>PoolState</code> behind a lock; <code>request</code> reads <code>(MemoryPressureWatch.observe MemoryPressureWatch.live).Level</code> (<code>LeaseWatch.fs:26</code> on 2026-11-11). <code>observe live</code> reads <code>/proc/meminfo</code> and the daemon's footprint fresh on every ask (<code>MemoryPressureWatch.fs:29-30</code>, <code>:67-72</code>) and answers the worse of the stored level and the footprint floor. The stored level is what the last <code>MemorySupervisor</code> evaluation set, at session admission (<code>DaemonMode.fs</code> <code>checkMemoryAdmission</code>, line 444) or in the periodic sweep (<code>shedIdleSessionsIfNeeded</code>, line 4573). So the ask already has a fresh machine reading and throws away everything in it but the level; the fix is to use the reading it has, not to add a read.</li>
+<li><code>SageFs/DaemonMode.fs</code> line 473 (477 when written): the daemon's own <code>request</code> for <code>Kind.Rebuild</code> around <code>SessionBuild.runBuildAsync</code> (<code>productionBuildRecovery</code>), holder <code>&quot;daemon&quot;</code> plus <code>&quot;build for create:&lt;projects&gt;&quot;</code> plus the lowercased directory. I found no daemon-side <code>request</code> for the other four kinds; callers ask through <code>POST /api/lease/request</code> (<code>McpServer.fs</code> line 4039), the MCP tools (<code>acquire_full_build_lease</code>, <code>acquire_test_suite_lease</code>, <code>acquire_run_app_lease</code>, <code>release_work_lease</code>), the agent hook (<code>tools/agent-hooks/Hook.fs:62-80</code>, holder <code>dotnet-cli:&lt;user&gt;:&lt;pid&gt;</code>), and <code>scripts/local-gate.fsx</code> (lease constants at lines 66-72, kind <code>full_build</code>, so agents back off while the gate runs).</li>
+<li>A second, unrelated cap exists inside the build itself: <code>SessionBuild.buildSemaphore</code> (cores / 4, at least 1) bounds concurrent daemon <code>dotnet build</code>s. Two caps decide one thing.</li>
+<li><code>SageFs.Core/MachineProfile.fs</code> and <code>StartLedger.fs</code> are the measurement style to follow. <code>StageEstimate</code> keeps a smoothed mean and a smoothed deviation (RFC 6298: gain 0.125, deviation gain 0.25, timeout = mean + 4 deviations), <code>StageHistory = Seen | NeverSeen</code> (absence is a case of the DU), and <code>StartLedger.Ledger = { History; Record }</code> is a record of two functions persisted to <code>machine-profile.json</code> in the data dir, with <code>closed</code> for workers and tests. The comments in <code>MachineProfile.fs</code> hold the only memory figures I found for the daemon's own work: the daemon, worker and FSI host peak near 720 MB together on a start; a hard reset with a rebuild did not return under a 1 GB cap; 1.5 GB available lost nothing (<code>scripts/machine-bench.fsx --memory-cap</code>, 2026-10-01).</li>
+<li><code>build/TierPlan.fs</code> already does what this item asks for tiers. <code>Candidate.PeakBytes</code> is the last recorded peak (<code>TierSchedule.peakBytesOf</code>, from <code>TierCost</code>, which reads cgroup <code>memory.peak</code> for each tier's systemd scope), <code>unramped</code> reserves the part of a running unit's peak it has not reached yet over <code>RampSeconds</code>, <code>decide</code> admits when <code>available &gt;= MemoryReserveBytes + head.PeakBytes + unramped</code>, and <code>StarvationGuard</code> admits a head after <code>PatienceSeconds</code> when nothing of ours runs. <code>SageFs.Simulation/TierSched.fs</code> runs it against a fake machine with neighbours and units that die. This is a second copy of the idea outside the daemon.</li>
+<li><code>Features/MachineMemory.fs</code>: <code>current ()</code> reads <code>/proc/meminfo</code> on Linux; elsewhere it answers total from the GC and available as total minus this process's working set, which its own comment calls approximate. <code>docs/progress.md</code> says the same.</li>
+<li><code>SageFs.Core/WorkspaceHygiene.fs</code> sets the style for gather-then-decide: pure decisions over facts, &ldquo;standing says why&rdquo;, <code>Unknown</code> is never acted on, edge interpreters in <code>HygieneGather.fs</code>.</li>
+<li>Simulations to extend: <code>SageFs.Simulation/LeaseSim.fs</code> and <code>LeaseSimInvariants.fs</code> (events <code>Request</code>, <code>Release</code>, <code>Abandon</code>, <code>Withdraw</code>, <code>PressureChange</code>, <code>PassSeconds</code>; invariants <code>mutualExclusion</code>, <code>everyLeaseExpires</code>, <code>grantNeverJumpsALiveWaiter</code>, <code>noRoomWithheld</code>, ...) and <code>StartLearningSim.fs</code>.</li>
+<li>No client reads leases. <code>rg -w lease</code> finds nothing in <code>sagefs.nvim/lua</code> or <code>sagefs-vscode/src</code>.</li>
+</ul>
+<h2 id="design">Design</h2>
+<h3 id="what-gets-recorded">What gets recorded</h3>
+<p>Per lease: kind, how long it was held, and the peak memory, when known. A lease that expired without a release says nothing about its duration (nobody knows when the work ended), so it is dropped.</p>
+<pre><code class="language-fsharp">type PeakMemory =
+  | Measured of megabytes: int64
+  | NotAttributed of reason: string     // &quot;other leases were active&quot;, &quot;no process tree walk off Linux&quot;
+
+type WorkRecord = { Kind: Kind; Held: TimeSpan; Peak: PeakMemory }
+
+type CostEstimate = { Kind: Kind; HeldMs: Smoothed; PeakMb: Smoothed; Samples: int }   // Smoothed = mean + deviation, as StageEstimate
+
+type Forecast =
+  | Seen of peakMb: int64 * held: TimeSpan * samples: int     // mean + 4 deviations for the peak, mean for the time
+  | NeverSeen
+
+type Headroom =
+  | AvailableMb of int64
+  | NotMeasured of reason: string
+</code></pre>
+<p><code>CostEstimate</code> reuses the <code>StageEstimate</code> arithmetic; if <code>Smoothed</code> is lifted out of <code>MachineProfile.fs</code> into a shared module, both use it (one home). A new file <code>SageFs.Core/WorkCost.fs</code> sits after <code>ExpensiveWorkLease.fs</code> in <code>SageFs.Core.fsproj</code> (that file is at line 553 on 2026-11-11; <code>Kind</code> is defined there). <code>WorkCost.Ledger = { Forecast: Kind -&gt; Forecast; Record: WorkRecord -&gt; unit }</code> follows <code>StartLedger.Ledger</code>, with <code>closed</code>, and is persisted in its own file, <code>work-costs.json</code> in the data dir, through <code>SageFs.Json</code>. A separate file keeps a damaged cost file from taking the machine profile with it; an unreadable one reads as <code>NeverSeen</code> for every kind.</p>
+<h3 id="the-admission-rule">The admission rule</h3>
+<p>A pure function in <code>WorkCost.fs</code>, the same shape as <code>TierPlan.decide</code>:</p>
+<pre><code class="language-fsharp">type Fit =
+  | Fits
+  | WouldNotFit of neededMb: int64 * availableMb: int64
+  | CannotJudge of reason: string       // NeverSeen, or Headroom NotMeasured
+
+val fit : reserveMb:int64 -&gt; Headroom -&gt; Forecast -&gt; active:(Forecast * elapsed:TimeSpan) list -&gt; Fit
+</code></pre>
+<p><code>needed = reserve + asked peak + sum over active leases of (their forecast peak * max(0, 1 - elapsed / ramp))</code>. The ramp for a kind is a fraction of its forecast hold time, with a floor. <code>Fits</code> when <code>available &gt;= needed</code>. <code>CannotJudge</code> falls back to the count cap, which is exactly today's decision. A starvation guard admits an ask that has waited past a patience window when nothing is active, so a forecast can delay a lone ask, never strand it.</p>
+<p><code>ExpensiveWorkLease</code> takes this as an added argument. <code>request</code> keeps its current signature and means &ldquo;no forecast&rdquo;, so every existing test and <code>LeaseSim</code> run is unchanged; a new <code>requestWith</code> takes a <code>MachineView = { Headroom; ForecastOf: Kind -&gt; Forecast; ReserveMb: int64; Patience: TimeSpan }</code> and is the one <code>LeaseWatch.request</code> calls. The count cap stays as an upper bound: a grant needs both. <code>WaitReason</code> gains <code>WouldNotFit of needed * available</code>, <code>Waiting</code> gains <code>ExpectedFreeIn: TimeSpan</code>, computed from the oldest active lease's forecast hold time minus its elapsed time, and <code>RetryAfter</code> uses it when known. <code>explain</code> names the forecast, the available memory, the holder's usual time and what to do.</p>
+<h3 id="where-observations-come-from">Where observations come from</h3>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Held</th>
+<th>Peak</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Rebuild</code> (daemon's own build)</td>
+<td>exact, grant to release</td>
+<td>Linux: highest sum of <code>VmRSS</code> over the build's process tree, sampled; elsewhere <code>NotAttributed &quot;no process tree walk off Linux&quot;</code></td>
+</tr>
+<tr>
+<td><code>FullBuild</code>, <code>TestSuiteRun</code>, <code>RunApp</code> asked by a caller</td>
+<td>exact when released; dropped when expired</td>
+<td><code>NotAttributed</code> unless the releaser reports it, or the lease was alone in the pool and available memory is sampled: then the dip below the level at grant</td>
+</tr>
+<tr>
+<td><code>SessionCreateOrWarmup</code></td>
+<td>same</td>
+<td>same</td>
+</tr>
+</tbody>
+</table>
+<p>The first slice records durations only. That already improves the wait reply (the holder's usual time) and needs no new measurement. Peaks come in slice 2. A caller that can read its own cost reports it: <code>POST /api/lease/release</code> accepts an optional <code>peakBytes</code> (additive; <code>scripts/local-gate.fsx</code> can send the cgroup <code>memory.peak</code> it already collects through <code>build/TierCost.fs</code>). The MCP <code>release_work_lease</code> tool is left alone in this item, so the tool catalog's token cost is unchanged.</p>
+<p><code>LeaseWatch.request</code> reads <code>MachineMemory.current ()</code> itself at ask time (a cheap file read) instead of the stored pressure. <code>LeaseWatch.release</code> looks up the lease's <code>GrantedAt</code> under the same gate lock before releasing, so <code>ExpensiveWorkLease.release</code> and <code>ReleaseOutcome</code> keep their shapes.</p>
+<h3 id="key-by-kind-with-one-proposed-new-kind">Key by kind, with one proposed new kind</h3>
+<p>History is keyed by <code>Kind</code> alone at first. That mixes two things with the same kind that differ by an order of magnitude: the release gate holds a <code>full_build</code> lease while it runs every test tier, and an agent's <code>dotnet build</code> also asks for <code>full_build</code>. Their forecasts would average into nonsense. The fix that needs no heuristic is a sixth case, <code>Kind.ReleaseGate</code> (token <code>release_gate</code>, <code>Timeouts.leaseTtlReleaseGate</code> of about the pipeline's 90-minute ceiling), which <code>local-gate.fsx</code> asks for. <code>Kind.all</code> feeds the HTTP error text that lists valid kinds, so the new token appears there by itself; the three MCP acquire tools keep their three kinds. If, after measuring, one kind still has a wide spread across projects, add a second key, the repository identity from <code>Checkout.classify</code> (<code>MainCheckout root</code> or <code>Worktree (root, branch)</code>; a worktree maps to its main checkout), so ephemeral agent worktrees of one repository share a history.</p>
+<h3 id="what-this-does-for-a-gate-and-a-build-on-one-box">What this does for a gate and a build on one box</h3>
+<p>The gate holds one lease for the whole run and agents back off. With a <code>ReleaseGate</code> forecast (its peak is what the gate reports on release) the pool can say &ldquo;the gate usually peaks near 38 GiB; 12 GiB is available; your build waits&rdquo; before an agent's build starts, and the gate can ask first on a busy box and learn it should wait. Today it asks fail-open and gates anyway (its comment explains why a release must never block on a wedged daemon), and that stays.</p>
+<h3 id="wire-clients-formats">Wire, clients, formats</h3>
+<ul>
+<li><code>McpLeaseWire.fs</code> is on the wire-surface list. The wait reply gains <code>expectedPeakMb</code>, <code>availableMb</code>, <code>holderUsuallyTakesSeconds</code> and <code>reason</code> text with them; the granted reply is unchanged. <code>get_daemon_status</code>'s lease rows (<code>ExpensiveWorkLease.snapshot</code>, read at <code>Mcp.fs</code> line 1357) gain <code>expectedPeakMb</code>. All additive, so <code>apiVersion</code> does not move. Update <code>docs/mcp-tools.md</code> and <code>skills/sagefs/leases.md</code>. Commits carry <code>Plugin: n/a (no client reads leases)</code>.</li>
+<li>No new MCP tool. <code>McpServer.fs</code> line 3513 accepts <code>release_gate</code> through <code>Kind.tryParse</code>.</li>
+<li>New persisted file <code>work-costs.json</code>; no change to <code>.sagefm</code> or <code>machine-profile.json</code>.</li>
+</ul>
+<h2 id="tests">Tests</h2>
+<p>RED first, in <code>ExpensiveWorkLeaseTests.fs</code>, a new <code>WorkCostTests.fs</code>, and <code>LeaseSim</code>:</p>
+<ol>
+<li><code>WorkCostTests</code>: &ldquo;WHY - the first sighting is the forecast, and a later one moves it by the smoothing gain&rdquo;, mirroring the <code>StageEstimate</code> cases in <code>StartLedgerTests.fs</code>. Fails to compile today.</li>
+<li><code>ExpensiveWorkLeaseTests</code>: &ldquo;WHY - a full build expected to peak at 6 GiB is queued with the numbers when 5 GiB is available, though the count cap would have granted it&rdquo;. Asserts <code>Decision.Queued</code> with <code>Why = WouldNotFit(6144, 5120)</code> and that <code>explain</code> contains both figures and the words for what to do.</li>
+<li>Property: &ldquo;WHY - with the machine not measured, <code>requestWith</code> makes exactly the decision <code>request</code> makes&rdquo;, over random pools, kinds and pressures. The differential against today's behavior is the guard that nothing regressed off Linux.</li>
+<li>Property: &ldquo;WHY - an ask that has waited the patience window with nothing active is granted whatever the forecast says&rdquo;.</li>
+<li>Property: &ldquo;WHY - memory reserved for an active lease only shrinks as it ramps, and is zero after the ramp&rdquo;.</li>
+<li>&ldquo;WHY - a lease that expired unreleased records nothing&rdquo;, and &ldquo;a released lease records its held time and, when attributed, its peak&rdquo;.</li>
+<li>Wire: <code>LeaseWireTests.fs</code> (the file that tests <code>McpLeaseWire.decisionJson</code>) for the new fields and the unchanged granted reply.</li>
+</ol>
+<p>Simulation: <code>SageFs.Simulation/LeaseCostSim.fs</code> with <code>LeaseCostInvariants.fs</code> and generators, shaped like <code>TierSched.fs</code> (a fake machine with neighbours holding memory between two moments, a machine reading that is sometimes unreadable, leases that complete or are abandoned, seeded, replayable). Events extend <code>LeaseSim.SimEvent</code> with <code>NeighbourHolds of mb * until</code>, <code>ReadingLost</code>, <code>Release of observedPeak</code>. Invariants: a grant when the forecast is <code>Seen</code> and the reading measured implies <code>available &gt;= needed</code> unless the starvation guard fired; the unmeasured run equals <code>request</code>; an abandoned lease records nothing; every existing <code>LeaseSimInvariants.all</code> still holds over <code>requestWith</code>. Twins, each making one invariant fail: <code>IgnoresForecastTwin</code> (count cap only), <code>NoPatienceTwin</code> (a lone ask waits forever on an over-large forecast), <code>CountsAbandonedTwin</code> (records an expired lease as complete, poisoning the forecast), <code>ReservesNothingForRampTwin</code> (a burst of grants overcommits).</p>
+<p>Outcome gate: the host-tier case above (<code>Integration.hostCaseTask</code>), with <code>SAGEFS_DATA_DIR</code> pointing at a temp dir that holds a seeded <code>work-costs.json</code>. It uses the seeded forecast to make the machine &ldquo;too small&rdquo; (a <code>full_build</code> forecast larger than total RAM) instead of faking memory. The cells that need no waiting are the ones it runs: a second ask beside an active lease whose forecast does not fit is <code>wait</code> with <code>WouldNotFit</code> at once; a small forecast beside an active lease is <code>granted</code>; a never-seen kind is <code>granted</code> by the count cap with a reply that says it could not judge; an unmeasured reading is <code>granted</code> as today. The lone-ask-with-a-huge-forecast cell would sit out the patience window, so it lives in the pure property (test 4) and the simulation, where time is injected, and not in the host tier. The patience value is a new named <code>Timeouts</code> entry (<code>leaseFitPatience</code>), passed to the pool in <code>MachineView</code>.</p>
+<p>No test waits on wall-clock time: the pool takes <code>now</code> as an argument and the sim injects it.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li><code>WorkCost.fs</code> types, <code>Ledger</code> and persistence, test 1, test 6. Owns <code>SageFs.Core/WorkCost.fs</code>, <code>SageFs.Core.fsproj</code>, a new test file. Parallel with 2.</li>
+<li><code>Fit.fit</code> and the <code>requestWith</code> path in <code>ExpensiveWorkLease.fs</code>, tests 2 to 5, then the sim and twins. Owns <code>ExpensiveWorkLease.fs</code>, <code>SageFs.Simulation/LeaseCostSim.fs</code>, <code>LeaseCostInvariants.fs</code>, <code>LeaseSimTests.fs</code> additions. File-disjoint from 1 apart from the shared types, so write the types in step 1 first.</li>
+<li><code>LeaseWatch</code> reads machine memory at ask time, records durations on release, the ledger is installed once at daemon start next to <code>StartLedger.install</code>. Owns <code>Features/LeaseWatch.fs</code> and the install line in <code>DaemonMode.fs</code>. Durations only. This is a shippable slice: waits now say how long the holder usually takes.</li>
+<li>Wire text: <code>McpLeaseWire.fs</code>, <code>docs/mcp-tools.md</code>, <code>skills/sagefs/leases.md</code>, test 7.</li>
+<li>The host-tier outcome gate.</li>
+<li>Peaks: process-tree sampling for the daemon's own build on Linux; optional <code>peakBytes</code> on release; <code>local-gate.fsx</code> sends its scope's <code>memory.peak</code>. Adds <code>Kind.ReleaseGate</code> with its TTL and token.</li>
+<li>Optional: lift the ramped-reservation formula into one dependency-free file compiled into Core and <code>#load</code>ed by <code>build/TierPlan.fs</code>, so tiers and leases share one <code>unramped</code>. Only after 1 to 6 are stable; the gate is mid-release and <code>TierPlan</code> is its scheduler.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>How wide is the spread within a kind? Experiment: step 3 logs <code>Kind</code>, held time and (where attributed) peak for a week of normal use on this machine and on the gate. If the coefficient of variation of <code>Rebuild</code> held time across projects is under about 0.5, key by kind. If not, add the repository key. Without data the plan keeps kind-only.</li>
+<li>Is process-tree <code>VmRSS</code> sampling close enough to the true peak? Experiment: run the same <code>dotnet build</code> inside <code>systemd-run --user --scope</code> (as <code>TierCost.accountedArgv</code> does) and read cgroup <code>memory.peak</code>, then compare with the sampled sum at 1 s. If they differ by more than about 15 percent, sample faster or run the daemon's builds in a scope.</li>
+<li>How stale is the stored pressure level at ask time? Experiment: log <code>MemoryPressureWatch.currentLevel ()</code> and a fresh <code>MachineMemory.current ()</code> at each ask for a few days. If they rarely disagree, the freshness change in step 3 buys little and is still free.</li>
+<li>How often does memory, rather than the count cap, say wait? Run the sim over logged asks before turning the rule on.</li>
+<li>Off Linux: does <code>GC.GetGCMemoryInfo ().MemoryLoadBytes</code> give a machine-wide figure on macOS and Windows? If it does, <code>MachineMemory.current</code> can answer <code>AvailableMb</code> there instead of <code>NotMeasured</code>. Needs the platform legs of <code>hot-reload-on-windows-and-macos</code>.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A forecast that is too high queues work that would have run. The starvation guard and the fallback to the count cap bound the cost to one patience window per ask, and the reply says why.</li>
+<li>The pool is cooperative: a caller that never asks is invisible. The forecast improves honest callers' waits; it does not stop a rogue build.</li>
+<li>Two caps (the lease pool and <code>SessionBuild.buildSemaphore</code>) remain. Merging them is a separate change; note in <code>docs/decisions.md</code>.</li>
+<li>A daemon restart loses the in-memory pool but not the ledger, which is the point.</li>
+<li>Depends on nothing to start. Off-Linux headroom depends on <code>hot-reload-on-windows-and-macos</code>. The release gate's use of the forecast depends on step 6 and on Will agreeing to the <code>ReleaseGate</code> kind.</li>
+<li>What would change my mind: if the week of logging shows held times with no stable mean even within one repository, durations are not forecastable here and the plan reduces to the fresh headroom read plus the wait text.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The pure rule, ledger and sim are about a week; wire text, the host case and Linux peak sampling are another. Slice 3 (durations in the wait reply) can ship alone.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Add <code>Kind.ReleaseGate</code> so the gate's history stays apart from agents' builds? I recommend yes; the alternative is to guess from the holder's name.</li>
+<li>A never-seen kind is judged by the count cap alone (no invented priors)? I recommend yes. The measurements I found are not per-kind peaks, and a made-up prior would be a number with no source.</li>
+<li>Should the gate's release report <code>peakBytes</code>, using the cgroup counters it already collects? I recommend yes, after step 3.</li>
+<li>Do you want the shared ramped-reservation file (step 7) so the tier scheduler and the lease pool cannot drift? I recommend yes, last.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

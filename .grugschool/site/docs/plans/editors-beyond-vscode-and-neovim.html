@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Rider, Zed, Helix and Emacs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="rider-zed-helix-and-emacs">Rider, Zed, Helix and Emacs</h1>
+<p>Roadmap item: <code>editors-beyond-vscode-and-neovim</code> (Exploring, Editors). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898.</p>
+<h2 id="work-order">Work order</h2>
+<p>This work order is written for a contributor who wants to write a SageFs client for an editor we do not ship one for. It names the wire they need, the smallest client that proves it, and the in-repo work that makes the next client cheaper than the last two.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today a Helix, Emacs, Zed or Rider user has no way to evaluate a block in a SageFs session short of reading <code>McpServer.fs</code>. After this item, <code>docs/editor-protocol.md</code> says what to send and what comes back for nine routes and the event stream, a test keeps that list mapped, <code>sagefs eval</code> and <code>sagefs events</code> let any editor with a shell pipe evaluate a block and watch a session, and a conformance suite proves the doc against a real daemon. One first-class client (Rider or Emacs) is a later item, decided by the request count in &ldquo;Measure first&rdquo;.</p>
+<p>Outcome gate: <code>EditorProtocolConformanceTests</code> in the host tier drives a real daemon with the same client code <code>sagefs eval</code> uses over the matrix in &ldquo;What done looks like&rdquo;, asserting structured fields (<code>success</code>, <code>errorDetails.case</code>, the SSE <code>event</code> name and <code>id</code>), never sentences. Linux only; the CLI is .NET and runs where the tool runs, but nothing has been run on Windows or macOS.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>Verified by reading on 2026-11-11.</p>
+<p>The contract a client needs:</p>
+<ul>
+<li>Discovery: <code>GET /health</code> (<code>SageFs/McpServer.fs:3115</code>) on the MCP port (37749 by default, <code>SAGEFS_MCP_PORT</code>) carries <code>apiVersion</code> and <code>version</code>; the VS Code client reads <code>apiVersion</code> from it (<code>sagefs-vscode/src/SageFsClient.fs:340</code>) and requires an exact match with <code>expectedApiVersion = 4</code> (<code>:619</code>). <code>GET /api/daemon-info</code> on the dashboard port replaced <code>daemon.json</code> (<code>SageFs/Dashboard.fs:4231-4232</code>). The two in-repo discovery modules are <code>sagefs-vscode/src/DaemonDiscovery.fs</code> and <code>sagefs.nvim/lua/sagefs/daemon_discovery.lua</code>.</li>
+<li>Compatibility: <code>EndpointContracts.apiVersion = 4</code> (<code>SageFs.Core/EndpointContracts.fs:38</code>; the comment above it says what each bump changed). Neovim declares a range, <code>M.api_range = { min = 3, max = 4 }</code> with a <code>min_reason</code> and <code>max_reason</code> per bound (<code>sagefs.nvim/lua/sagefs/compat.lua:21-26</code>), and a <code>reads</code> list of optional wire fields each with a degradation spec that <code>spec/compat_spec.lua</code> walks. A new client should copy the range pattern, not the exact match: <code>scripts/sync-nvim-version.fsx -- --compat</code> refuses a release when the daemon's <code>apiVersion</code> is outside the plugin's range.</li>
+<li>Routes: <code>EndpointContracts.all</code> (<code>:144</code>) is every route; <code>neovimContract</code> (<code>:158</code>, 19 entries) and <code>vscodeContract</code> (<code>:181</code>, 17 entries) are the two client contracts, and <code>EndpointContractTests.fs:162-235</code> checks each entry exists and is really mapped (<code>RouteScan</code>, <code>:104</code>). Request shapes live only in handlers: <code>POST /exec</code> (<code>McpServer.fs:2756</code>) reads <code>code</code>, optional <code>working_directory</code>, <code>file_path</code>, <code>eval_mode</code>, <code>block_start_line</code>, answers 200 with <code>success=false</code> for an eval that failed and a real error status when it never ran; <code>POST /api/sessions/create</code> (<code>:4089</code>) reads <code>workingDirectory</code> or <code>working_directory</code>, <code>projects</code>, <code>workflow</code>; <code>POST /api/cancel-eval</code> (<code>:2904</code>) reads the session id through <code>sessionIdFromJson</code>; <code>POST /api/completions</code> (<code>:4820</code>). Errors are <code>structuredErrorBody</code> with <code>errorDetails.case</code>.</li>
+<li>Events: <code>GET /events</code> and <code>GET /events?sessionId=</code> (<code>docs/sse-events.md:9-31</code>); 24 <code>SseWriter</code> event types plus <code>session</code> (8 subtypes) and <code>state</code> (8 variants) (<code>:63</code>, <code>:173</code>, <code>:190</code>), 22 cases in <code>SageFs/SseEvent.fs</code>. Resume with <code>Last-Event-ID: &lt;epoch&gt;:&lt;seq&gt;</code> (<code>docs/sse-events.md:32-62</code>, read at <code>McpServer.fs:3438</code>); the daemon replays what it still holds and sends the snapshots either way; a resync is not an error. SSE readers in the tree: <code>sagefs-vscode/src/sse-helpers.js</code> and <code>sagefs.nvim/lua/sagefs/sse.lua</code>.</li>
+<li>Agent panels: the stdio bridge <code>sagefs mcp</code> (<code>SageFs/McpStdioBridge.fs</code>) gives any MCP-speaking editor the tool catalogue (38,286 characters, <code>SageFs.Tests/RatchetBudgets.fs:462</code>). <code>sagefs call &lt;tool&gt; --flag value</code> (<code>SageFs/McpCallCommand.fs</code>, <code>docs/mcp-tools.md:195-250</code>) calls one tool from a shell with the same client code, JSON on stdout, exit 1 on a tool error, 2 on usage. It speaks MCP over HTTP, not <code>/exec</code>, so a shell client can already do <code>sagefs call send_fsharp_code --code &quot;...&quot;</code>.</li>
+<li>The smallest client that proves the contract, no code in this repo: <code>curl -s localhost:37749/health | jq .apiVersion</code> (expect 4); <code>curl -s -X POST localhost:37749/exec -H 'content-type: application/json' -d '{&quot;code&quot;:&quot;1 + 1;;&quot;}'</code> (expect <code>success: true</code>); <code>curl -N 'localhost:37749/events?sessionId=&lt;id&gt;'</code> and read the <code>id:</code> lines; disconnect, reconnect with <code>-H 'Last-Event-ID: &lt;last id&gt;'</code> and see the gap replayed. A Helix <code>:pipe-to</code> or an Emacs <code>make-process</code> around those three is a working loop.</li>
+</ul>
+<p>What is missing, and what the plan got wrong:</p>
+<ul>
+<li>No request or response shapes are documented outside handlers. <code>docs/editor-protocol.md</code> does not exist.</li>
+<li>The plan's <code>/exec</code> line (<code>McpServer.fs:2484</code>), <code>SageFsClient.fs:314</code> and <code>docs/configuration.md:47</code> are stale; the numbers above are current (<code>SAGEFS_EDITOR</code> is at <code>docs/configuration.md:146</code>).</li>
+<li><code>SageFs/DaemonClient.fs</code> already exists and is something else: the <code>/api/state</code> parser for the retained TUI (<code>parseStateEvent</code>), used by <code>Dashboard.fs</code> and three test files. The new module must take another name; this work order uses <code>EditorClient</code>.</li>
+<li>The CLI has grown since the plan: <code>CliCommand</code> (<code>SageFs/Program.fs:125</code>) now has <code>Member</code>, <code>Cohort</code>, <code>Data</code>, <code>Call</code>, <code>CohortExport</code> beside <code>Stop</code>, <code>Status</code>, <code>Check</code>, <code>Sweep</code>, <code>Hygiene</code>, <code>Play</code>, <code>Mcp</code>, <code>Jupyter</code>. Nothing evaluates code over <code>/exec</code> from a shell or streams <code>/events</code>.</li>
+<li><code>JupyterDaemonBridge</code> (<code>SageFs/JupyterDaemonBridge.fs</code>: <code>PostJson</code> <code>:27</code>, <code>parseExecResponse</code> <code>:69</code>, <code>httpPostJson</code> <code>:117</code>) is the one place that decodes <code>/exec</code> structurally. <code>McpStdioBridge.fs</code> reads SSE inline (<code>:135</code>, <code>:161</code>). <code>McpCallCommand.clientFor</code> (<code>:56</code>) builds the credentialed <code>HttpClient</code>.</li>
+<li>There is no <code>--integration-hosts</code> tier anywhere; the host tier is <code>Integration.hostList</code> run by <code>--integration-host</code> (<code>SageFs.Tests/Program.fs:299</code>).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>Measure (one hour). <code>gh search issues --repo WillEhrendreich/SageFs &quot;Rider&quot;</code>, then <code>Zed</code>, <code>Helix</code>, <code>Emacs</code>; count distinct people and write the four numbers into &ldquo;Measure first&rdquo;. Also time <code>GET /api/live-testing/entries</code> on a <code>SageFs.Tests</code> session (the rehydrate cost a client with no id pays).</li>
+<li>RED. <code>EndpointContractTests.fs</code>: a <code>testList &quot;Thin editor contract&quot;</code> shaped like the Neovim one (<code>:164-213</code>): exists in <code>all</code>, really mapped, expected count 9. Fails to compile until <code>thinEditorContract</code> exists. Commit red.</li>
+<li>GREEN. <code>EndpointContracts.thinEditorContract</code> (<code>GET /health</code>, <code>GET /api/sessions</code>, <code>POST /api/sessions/create</code>, <code>POST /exec</code>, <code>POST /api/cancel-eval</code>, <code>POST /api/completions</code>, <code>GET /events</code>, <code>GET /api/live-testing/file-annotations</code>, <code>GET /api/live-testing/status</code>), and the first draft of <code>docs/editor-protocol.md</code> with the request and reply fields read from the handlers named above, the compat rule and the resume rule. Trailer <code>Plugin: n/a adds a contract list, no endpoint changes</code>.</li>
+<li>RED, pure. <code>SageFs.Tests/SseLineReaderTests.fs</code>: an event split at every byte offset parses the same; comments and <code>retry:</code> are skipped; <code>id:</code> is carried. Then <code>SageFs/SseLineReader.fs</code> (pure reducer over chunks) and <code>McpStdioBridge.fs</code> rewired to it with no behaviour change. Coordinate with <code>jupyter-kernel-that-works</code> so the reader is extracted once.</li>
+<li>RED, pure. <code>SageFs.Tests/EditorClientTests.fs</code>: <code>SessionPick</code> cases (zero, one Ready, one warming, two unnamed gives <code>Several</code>) and <code>DaemonReach</code> from a health payload. Then <code>SageFs/EditorClient.fs</code> with <code>DaemonReach</code>, <code>SessionPick</code>, <code>EventPump</code>, using <code>JupyterDaemonBridge.PostJson</code> and <code>parseExecResponse</code>.</li>
+<li>Edge. <code>Eval of args</code>, <code>Events of args</code>, <code>Sessions of args</code> in <code>CliCommand</code>; <code>sagefs eval</code> reads code from stdin, exit 0 success, 1 eval failed, 2 never ran; <code>sagefs events</code> writes NDJSON and resumes by <code>Last-Event-ID</code>. Test 6 with a fake <code>PostJson</code>. Help text in <code>Program.fs</code>.</li>
+<li>Simulation <code>SageFs.Simulation/EventPumpSim.fs</code> with P1 to P4 and the two twins under Tests; registered in both fsproj files.</li>
+<li><code>SageFs.Tests/EditorProtocolConformanceTests.fs</code> as <code>Integration.hostList</code>, daemon via <code>Harness.startDaemonWithArgs port workDir [ &quot;--no-resume&quot; ]</code> and <code>TestPorts.reservePair ()</code> as <code>JupyterKernelSocketTests.fs:139-144</code> does.</li>
+<li>Docs: the Helix and Emacs recipes in <code>docs/editor-protocol.md</code>, each run once by hand; <code>docs/agents.md</code> gets the agent-panel sentence (<code>sagefs mcp</code>, and the catalogue's size).</li>
+<li>DECISION, then a new plan file for the first client.</li>
+</ol>
+<p>DECISION: is a CLI (<code>sagefs eval</code>, <code>events</code>, <code>sessions</code>) a supported surface? Recommendation: yes; it is the conformance harness as well.
+DECISION: first real client, Rider or Emacs, after step 1's counts. Recommendation: Emacs unless Rider's count is clearly larger and a Kotlin repo is acceptable.
+DECISION: an <code>sagefs lsp</code> server. Recommendation: later, after the CLI shows what it cannot cover.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> the <code>SessionPick</code> and reader cases before writing files.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>... --summary --filter-test-list &quot;Thin editor contract&quot;</code>, <code>&quot;EditorClient&quot;</code>, <code>&quot;SseLineReader&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (TRUST <code>Trusted</code>); <code>--integration-host --summary</code> for the conformance suite; <code>cd ~/Work/sagefs.nvim &amp;&amp; busted</code> stays green because nothing on the wire changed.</li>
+<li>By hand: the three <code>curl</code> lines above against the installed daemon, then <code>echo '1 + 1;;' | sagefs eval</code> once step 6 lands.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>EndpointContracts.fs</code> is on the wire-surface list: every commit touching it carries a <code>Plugin:</code> trailer, and the plugin lands first when a route changes shape. Steps 2 and 3 change no route.</li>
+<li><code>EndpointContractTests</code> has a count test per contract and a &ldquo;no duplicate endpoint&rdquo; test; a new list is fine, a new route is not part of this item.</li>
+<li><code>sagefs call</code> output shapes and the new CLI shapes are governed by <code>apiVersion</code>; a change to them later is a bump.</li>
+<li>Never match the daemon's sentences in the CLI: commit 09717cec fixed that in the Jupyter bridge. Branch on <code>errorDetails.case</code>.</li>
+<li>SAGE-005: <code>sagefs eval --session &lt;id&gt; --file &lt;path&gt;</code> parses into <code>SessionId</code> and a file path type, never two strings in one function signature.</li>
+<li><code>SageFs.Json</code> profiles for every JSON the CLI reads or writes.</li>
+<li>Timing: the conformance suite waits on the ready event and on a named frame, never a sleep; the drop cell closes the client socket and waits for the replayed <code>id:</code>.</li>
+<li><code>JsonCentralizationTests</code>, <code>TimeoutLiteralsTests</code>: no <code>JsonSerializerOptions</code>, no bare <code>TimeSpan</code> at a call site.</li>
+<li>Commit <code>.fsproj</code> files whole. No new NuGet package: the SSE reader and the JSON-RPC-free CLI need none.</li>
+<li>Linux only.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 2 and 3: one day. Steps 4 and 5: two days. Step 6: one day. Steps 7 and 8: two to three days. About a week and a half for one person. Step 1 runs first and in parallel with 2. Step 4 can run in parallel with 2 and 3. First commit: <code>test(editor-protocol): RED the thin editor contract endpoints exist and are mapped</code> touching <code>EndpointContractTests.fs</code> only.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>A plugin repo for Rider, Zed, Helix or Emacs: its own item after the DECISION.</li>
+<li>An LSP server: after the CLI.</li>
+<li>A per-client <code>apiVersion</code> range check in the daemon (the daemon does not know who connects): <code>compat.lua</code> and <code>expectedApiVersion</code> are the client's job and stay so.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S for the contract, M for Emacs, L for Rider</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the thin-editor endpoints exist and are mapped. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Someone using Helix, Emacs, Zed or Rider can evaluate a block in a SageFs session and see the result, see the live test status of the file they are in, and watch the session's events, without waiting for a plugin from us. The route to that is a documented, tested editor protocol plus a command-line client built on it, then one first-class client for the editor people ask for most. The outcome gate is a conformance suite that drives the real daemon with the same reference client the CLI uses, across a matrix: daemon state {not running, running with no session, one Ready session, two sessions with none named, a session still warming} x action {eval ok, eval that fails to type-check, eval refused while warming, cancel a long eval, narrowed event stream, event stream dropped and resumed}. Each cell asserts structured fields (<code>success</code>, <code>errorDetails.case</code>, event <code>type</code>), never message text, and a cell that cannot run is a failing cell.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Two first-class clients, both large. <code>sagefs-vscode/src</code> is 13,165 lines of Fable F# across about forty files; <code>sagefs.nvim/lua/sagefs</code> is 20,741 lines of Lua across 77 top-level files (counted with <code>wc -l</code>, specs and the <code>dashboard</code> subfolder not included). Each re-implements the same things independently:</p>
+<ul>
+<li>daemon discovery (<code>sagefs-vscode/src/DaemonDiscovery.fs</code>, <code>lua/sagefs/daemon_discovery.lua</code>; both try the <code>daemon.json</code> port, then the configured port, then 37749);</li>
+<li>a compatibility gate on <code>apiVersion</code> (VS Code requires an exact match, <code>expectedApiVersion = 4</code> at <code>sagefs-vscode/src/SageFsClient.fs:619</code>, read from <code>/health</code> at <code>:340</code>; Neovim declares <code>api_range</code> in <code>lua/sagefs/compat.lua:21</code>, currently 3 to 4);</li>
+<li>SSE parsing (<code>sse-helpers.js</code>, <code>lua/sagefs/sse.lua</code>);</li>
+<li>the eval-block rule (<code>sagefs-vscode/src/CodeBlocks.fs</code> and <code>lua/sagefs/cells.lua</code>: <code>;;</code> delimiters if the file has any, else blank-line blocks);</li>
+<li>rendering of test status, coverage, bindings, hot reload.</li>
+</ul>
+<p>The contract between daemon and clients is a list of paths and nothing else. <code>SageFs.Core/EndpointContracts.fs</code> defines <code>neovimContract</code> (19 entries) and <code>vscodeContract</code>, plus <code>all</code>, and <code>SageFs.Tests/EndpointContractTests.fs</code> checks that every listed route exists and is really mapped (<code>RouteScan.mapped</code>). Request and response shapes live only in the handlers (<code>/exec</code> is <code>McpServer.fs:2756</code> on 2026-11-11: body <code>code</code>, optional <code>working_directory</code>, <code>file_path</code>, <code>eval_mode</code>, <code>block_start_line</code>; it answers HTTP 200 with <code>success=false</code> for an eval that fails, a real error status when it never ran). The SSE events are documented in <code>docs/sse-events.md</code> (24 <code>SseWriter</code> event types plus <code>session</code> and <code>state</code>; <code>GET /events</code> and <code>GET /events?sessionId=</code> narrow the stream; <code>GET /diagnostics</code> is a separate SSE stream).</p>
+<p>What a thin client can already do with the existing wire, all verified as routes in <code>EndpointContracts.fs</code>: <code>GET /health</code> (status, <code>apiVersion</code>, <code>version</code>, session states), <code>GET /api/sessions</code>, <code>POST /api/sessions/create</code>, <code>POST /exec</code>, <code>POST /api/cancel-eval</code>, <code>POST /api/completions</code>, <code>GET /api/live-testing/status</code>, <code>GET /api/live-testing/file-annotations</code>, <code>POST /api/live-testing/run</code>, and the events <code>eval_started</code>, <code>eval_result</code>, <code>warmup_progress</code>, <code>test_summary</code>, <code>file_annotations</code>, <code>live_bindings</code>, <code>session</code>, <code>state</code>.</p>
+<p>Gaps in that picture.</p>
+<ul>
+<li>No documented request and response shapes, so a third client author reads F# handlers.</li>
+<li>The reconnect story was thinner than the code suggested when this plan was written: the replay buffer had no caller and the <code>/events</code> handler read no <code>Last-Event-ID</code> header, so a client rehydrated after a drop, as <code>sagefs.nvim</code>'s <code>batch_hydration.lua</code> does against <code>/api/live-testing/entries</code>. It is wired now. The daemon numbers every broadcast frame <code>&lt;epoch&gt;:&lt;seq&gt;</code>, replays what a reconnecting client missed, and sends the snapshots either way (<code>docs/sse-events.md</code>, &ldquo;Resuming after a drop&rdquo;). <code>sagefs.nvim</code> and the VS Code extension send the header, and a new client should too.</li>
+<li>There is no command-line client over <code>/exec</code> and <code>/events</code>. <code>Program.fs</code> has <code>stop</code>, <code>status</code>, <code>check</code>, <code>sweep</code>, <code>hygiene</code>, <code>play</code>, <code>mcp</code>, <code>member</code>, <code>cohort</code>, <code>data</code>, <code>call</code>, <code>cohort-export</code>, <code>--jupyter</code> (<code>CliCommand</code>, <code>Program.fs:125</code> on 2026-11-11). <code>sagefs call &lt;tool&gt;</code> (<code>SageFs/McpCallCommand.fs</code>) reaches any MCP tool from a shell, so <code>sagefs call send_fsharp_code --code &quot;...&quot;</code> evaluates code today; nothing streams events.</li>
+<li>No LSP server of ours (<code>grep -i &quot;language server&quot;</code> over the docs and daemon code finds only <code>docs/live-testing-as-you-type.md</code>, which is about live testing).</li>
+<li>The MCP stdio bridge (<code>sagefs mcp</code>, <code>SageFs/McpStdioBridge.fs</code>) already makes the tool catalogue available to any editor with an agent panel that speaks MCP. That is the zero-code path for agent-driven use. It carries the catalogue's roughly 28,000 tokens into that agent's context, which suits an agent and does not suit a human who wants &ldquo;run this block&rdquo;.</li>
+<li><code>SAGEFS_EDITOR</code> already picks Rider or VS Code link schemes for clickable <code>file:line:column</code> (<code>docs/configuration.md:146</code>, <code>SageFs.Core/EditorLink.fs</code>); that is the only Rider-specific thing in the tree.</li>
+</ul>
+<p>I checked nothing about the four editors beyond our own repo. Everything below about their extension systems comes from memory and is marked &ldquo;unverified&rdquo;; step 3 verifies each against current documentation before any decision rests on it.</p>
+<h2 id="design">Design</h2>
+<p>The seam is a small, documented, tested protocol that any editor can speak. Three rungs, each useful alone.</p>
+<p>Rung 0, the contract as a document and a test.</p>
+<ul>
+<li><code>docs/editor-protocol.md</code> (new): for each call in a <code>thinEditorContract</code> list, the request body, the response body, the status codes, and the structured error (<code>errorDetails.case</code> and <code>fields</code>). Derived from the handlers, not from memory. Plus the event list a thin client may subscribe to, the compat rule (<code>apiVersion</code>), and the reconnect rule (resume by <code>Last-Event-ID</code>; the daemon sends the snapshots either way).</li>
+<li><code>EndpointContracts.thinEditorContract</code> beside the other two, and a test list in <code>EndpointContractTests.fs</code> shaped like the existing ones (exist, really mapped). The list: <code>GET /health</code>, <code>GET /api/sessions</code>, <code>POST /api/sessions/create</code>, <code>POST /exec</code>, <code>POST /api/cancel-eval</code>, <code>POST /api/completions</code>, <code>GET /events</code>, <code>GET /api/live-testing/file-annotations</code>, <code>GET /api/live-testing/status</code>. This touches <code>EndpointContracts.fs</code>, which is on the wire-surface list, so the commit carries <code>Plugin: n/a adds a contract list, no endpoint changes</code>.</li>
+<li>Because shapes are only in handlers, the conformance suite below checks the doc against the daemon.</li>
+</ul>
+<p>Rung 1, a reference client and a CLI built on it. Pure core in <code>SageFs/</code> (the daemon project, beside <code>JupyterDaemonBridge.fs</code>). The module is <code>EditorClient</code>, because <code>SageFs/DaemonClient.fs</code> already exists and parses <code>/api/state</code> for the retained TUI (seen 2026-11-11):</p>
+<pre><code class="language-fsharp">type DaemonReach =
+  | NotRunning of port: int
+  | RunningOldApi of found: int * wanted: int
+  | Running of ports: DaemonPorts * apiVersion: int
+
+type SessionPick =
+  | OnlySession of SessionId
+  | Named of SessionId
+  | NoSessionYet of why: NoSessionReason  // no session, still warming, faulted: a stated reason
+  | Several of candidates: SessionId list // never a silent pick
+
+type EventPump =                           // the reconnect state machine, pure
+  | Connected of lastSeq: int64
+  | Rehydrating
+  | Waiting of attempt: int
+</code></pre>
+<p>and the verbs <code>sagefs eval [--session &lt;id&gt;] [--file &lt;path&gt; --line &lt;n&gt;] [--json]</code> (code on stdin; exit 0 on success, 1 when the eval failed, 2 when it never ran, so an editor binding can branch on it), <code>sagefs events [--session &lt;id&gt;] [--type a,b]</code> (NDJSON, one event per line, reconnects with a rehydrate step), <code>sagefs sessions [--json]</code>. The eval verb takes the structured error from the daemon (<code>errorDetails.case</code>) and never matches sentences: commit 09717cec fixed exactly that mistake in the Jupyter bridge, where a copy of the daemon's wording went stale. Do not build a second HTTP and SSE layer: <code>JupyterDaemonBridge</code> (HTTP posts, session routing) and <code>McpStdioBridge</code> (an SSE line reader) already exist in the same project. Extract one <code>DaemonClient</code> module and one <code>SseLineReader</code> and have the CLI, the Jupyter kernel's Phase B (<code>jupyter-kernel-that-works</code>) and the stdio bridge use it. The CLI output shapes are a contract; <code>apiVersion</code> governs them. Helix gets <code>:pipe-to</code>/<code>:sh</code> bindings around <code>sagefs eval</code>; Emacs gets a <code>make-process</code> filter around <code>sagefs events</code>; neither needs a plugin repo to start.</p>
+<p>Rung 2, one real client. The candidates:</p>
+<table>
+<thead>
+<tr>
+<th>Editor</th>
+<th>Extension surface (unverified, from memory)</th>
+<th>What the thin contract can drive</th>
+<th>Stack and test story</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rider</td>
+<td>JetBrains plugin in Kotlin on the platform SDK; Rider's F# support is its own backend; Rider has its own F# Interactive window; plugin LSP support is limited to some editions</td>
+<td>tool window for sessions and results, a run action for the selected block, gutter icons for test status</td>
+<td>JVM, Gradle, an IDE download to run tests; no F# in the loop</td>
+<td>L</td>
+</tr>
+<tr>
+<td>Emacs</td>
+<td>Elisp, any process, any network; <code>eglot</code>/<code>lsp-mode</code> for LSP</td>
+<td>eval region, overlay results, <code>sagefs events</code> filter for status</td>
+<td>Elisp, ERT in <code>emacs --batch</code>, no GUI needed</td>
+<td>M</td>
+</tr>
+<tr>
+<td>Zed</td>
+<td>Rust-to-WASM extensions; slash commands, language servers, MCP context servers; no custom panels</td>
+<td>agent panel via MCP today; language server for diagnostics and lens</td>
+<td>Rust toolchain</td>
+<td>M, narrow surface</td>
+</tr>
+<tr>
+<td>Helix</td>
+<td>No plugin system I can rely on; languages.toml, LSP, shell pipes</td>
+<td>shell pipes around the CLI; LSP for diagnostics</td>
+<td>none</td>
+<td>S with the CLI</td>
+</tr>
+</tbody>
+</table>
+<p>Rider comes up most in what people ask for, so it is the default first client. It is also the heaviest stack and the only one with a competing in-IDE F# Interactive. The plan does not start it until Will says the stack is acceptable and a count of real requests exists (see Measure first). Per the Neovim precedent the client lives in its own repo and tracks <code>apiVersion</code> through a range, with a <code>Plugin:</code> trailer on wire commits.</p>
+<p>The LSP route, costed against four clients. An <code>sagefs lsp</code> stdio server (hand-written JSON-RPC with <code>Content-Length</code> framing; adding an LSP NuGet package needs a discussion under AGENTS.md, so assume none) could publish diagnostics for SageFs-originated problems (eval errors, test failures, hot-reload refusals), code lenses for test status per test from <code>file_annotations</code>, <code>workspace/executeCommand</code> for &ldquo;evaluate block&rdquo;, and <code>$/progress</code> for warmup. It cannot draw a session picker, a value tree or a pane, so it never replaces a client; it replaces the diagnostics-and-lens half of four clients with one server. It must run beside the editor's own F# server (FsAutoComplete) and publish only what that server does not, or users see every compile error twice. Whether Helix, Zed and Emacs <code>eglot</code> run two servers for one language, and how Rider takes a third-party LSP, is unverified. Estimate, with the Neovim and VS Code sizes above as the yardstick: one thin client is a few thousand lines per editor, so four is tens of thousands in four stacks; one LSP server is perhaps two to three thousand lines in F# plus a short config per editor, for a smaller surface. The LSP rung waits until Rungs 0 and 1 show which half the CLI cannot cover.</p>
+<p>Wire and client impact. Rungs 0 and 1 change no endpoint, MCP tool or SSE event, so <code>apiVersion</code> stays 4. <code>sagefs.nvim</code> and <code>sagefs-vscode</code> are untouched. The thin contract and the CLI shapes are new surface to version from now on. Token cost: no MCP tool is added.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>EndpointContractTests.fs</code>: &ldquo;thin editor contract endpoints exist and are really mapped&rdquo; (compile-red until <code>thinEditorContract</code> exists) and &ldquo;has the expected entries&rdquo;.</li>
+<li><code>DaemonClientTests.fs</code> (new): pure cases of <code>SessionPick</code> from a <code>/api/sessions</code> payload: zero sessions gives <code>NoSessionYet NoSession</code>, one Ready gives <code>OnlySession</code>, one warming gives <code>NoSessionYet Warming</code>, two with none named gives <code>Several</code> and never picks. Property: <code>Several</code> is returned for every list of two or more when no id is named.</li>
+<li>Same file: <code>DaemonReach</code> from a health payload: older <code>apiVersion</code> gives <code>RunningOldApi</code>; connection refused gives <code>NotRunning</code> with the port.</li>
+<li><code>SseLineReaderTests.fs</code>: framing properties (an event split across chunk boundaries at every byte offset parses identically; comment lines and <code>retry:</code> are ignored; <code>id:</code> is carried).</li>
+<li><code>EventPump</code> reducer: after a drop the next action is <code>Resume lastId</code> when the client holds an id and <code>Rehydrate</code> when it holds none. The daemon replays what it still has and sends the snapshots either way. Property: a frame is applied at most once.</li>
+<li>CLI: <code>sagefs eval</code> exit codes for a success, a failed type-check (HTTP 200, <code>success=false</code>), and a refusal, using a fake daemon over the same <code>PostJson</code> function type <code>JupyterDaemonBridge</code> uses.</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/EventPumpSim.fs</code>, Generators, Invariants). Real code as subject: the <code>EventPump</code> reducer and <code>SessionPick</code>. Pool: two sessions, event frames with sequence ids. Ops as seeded data: Frame, Drop, Reconnect, DaemonRestart (ids restart), DuplicateFrame, ReorderAcrossSessions, SessionStopped. Invariants: (P1) no frame applied twice; (P2) after Reconnect and Rehydrate the client's view equals the daemon's; (P3) a client narrowed to a session never applies another session's frame; (P4) after DaemonRestart the client does not trust an old <code>lastSeq</code>. Twin: a client that resumes from an old run's <code>lastSeq</code> after a restart must violate P2 (<code>SageFs.Simulation/SseReplaySim.fs</code> has the daemon-side version of that bug as <code>IgnoresEpochTwin</code>), and one that ignores session ids must violate P3.</p>
+<p>Outcome gate: <code>SageFs.Tests/EditorProtocolConformanceTests.fs</code>, a host-tier suite (<code>Integration.hostList</code>) using a real daemon on a reserved port pair with its own data dir (follow <code>HttpApiIntegrationTests</code> and the harness in <code>JupyterKernelSocketTests.fs</code>: <code>startDaemonWithArgs</code>, <code>TestPorts.reservePair</code>, <code>--no-resume</code>). Sessions target the small sample projects, not <code>SageFs.Tests.fsproj</code>. The matrix is in the first paragraph. Waits: session Ready by the ready-wait path, events by awaiting the specific frame; the drop-and-resume cell kills the connection from the client side and waits for the rehydrate to complete, no sleeps.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Measure first (below), items a and b. Output: a count and a verdict on the stack.</li>
+<li>RED test 1, <code>thinEditorContract</code>, and <code>docs/editor-protocol.md</code> first draft with shapes read from <code>McpServer.fs</code>. Owns <code>EndpointContracts.fs</code> (with the <code>Plugin: n/a</code> trailer), the contract test, the doc.</li>
+<li>Verify the unverified editor facts (extension surface, multi-server LSP, MCP support) against each editor's current docs, and write the results into <code>docs/editor-protocol.md</code>'s &ldquo;Other editors&rdquo; section. Docs only; parallel with 2.</li>
+<li>Extract <code>DaemonClient</code> and <code>SseLineReader</code> from <code>JupyterDaemonBridge.fs</code> and <code>McpStdioBridge.fs</code> under their existing tests (no behaviour change, tests 4 first). Coordinate with <code>jupyter-kernel-that-works</code>, which needs the same SSE reader for Phase B; do this once, here or there, not twice. Owns the new module file plus small edits to the two bridges.</li>
+<li>Tests 2, 3, 5 and <code>SessionPick</code> / <code>DaemonReach</code> / <code>EventPump</code>. Same new files; serial after 4.</li>
+<li>CLI verbs (test 6) in <code>Program.fs</code>: <code>CliCommand</code> cases and handlers. Owns <code>Program.fs</code>; serial after 5.</li>
+<li>Sim files. File-disjoint from 6; starts once step 5's types are fixed.</li>
+<li>Conformance suite. Needs 6.</li>
+<li>Docs: <code>docs/agents.md</code> gets a section for editors with MCP agent panels (<code>sagefs mcp</code>), and the Helix and Emacs recipes (<code>sagefs eval</code> bindings) go in the editor doc, each checked by running it.</li>
+<li>Decide the first client (Decisions), then plan it as its own item. Do not start a plugin repo from this plan.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ol type="a">
+<li><p>Demand. Search the repo's issues and discussions for Rider, Zed, Helix and Emacs requests (<code>gh search issues</code> against the repository, a few minutes) and count distinct people. The roadmap says Rider comes up most; there is no count in the repo. If Emacs or Helix has as many asks as Rider, the cheaper stack goes first.</p>
+</li>
+<li><p>The thinnest useful client. After step 6, give yourself two hours per editor to build the smallest working loop with no plugin repo: Helix with <code>:pipe</code>, Emacs with a 40-line elisp using <code>sagefs eval</code> and <code>sagefs events</code>. If the loop is pleasant, the CLI is the product for those editors and no client is written. If it is not, the missing piece names the next rung (probably gutter or inline results, which needs a real client or LSP).</p>
+</li>
+<li><p>Whether a Rider plugin can run its tests in CI on this repo's runners without a 1 GB IDE download per run. If not, its test cost changes the size from L to larger.</p>
+</li>
+<li><p>Time cost of the rehydrate on a big session (<code>GET /api/live-testing/entries</code> for a session with thousands of tests), because a client with no id (a first connection) or one the daemon could not replay for depends on it. A reconnecting client that holds an id no longer does: the daemon replays what it missed.</p>
+</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A CLI contract is one more thing to keep stable. <code>apiVersion</code> is the only version signal; the CLI prints it with <code>--json</code> so scripts can check.</li>
+<li>Editors with agent panels will load the 28,000-token MCP catalogue whether or not their user wanted it. The docs should say the CLI is the cheaper route for a human at a keyboard.</li>
+<li>A Rider client in Kotlin breaks the repo's F#-everywhere habit; the plugin repo is separate, like <code>sagefs.nvim</code>, but it needs an owner.</li>
+<li>Depends on <code>jupyter-kernel-that-works</code> for the shared SSE reader (whichever lands first extracts it). <code>a-notebook-over-a-live-session</code> benefits from the same reader. Nothing else depends on this item.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S for Rungs 0 and 1 together if the extraction in step 4 stays mechanical (about a week with the sim and the conformance suite). A first client is M for Emacs and L for Rider. An LSP server is M. A decision on which comes after the measurements.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Is a CLI (<code>sagefs eval</code>, <code>events</code>, <code>sessions</code>) acceptable as a supported surface? Recommendation: yes. It is the cheapest way to cover Helix and Emacs and it doubles as the conformance harness.</li>
+<li>First real client: Rider or Emacs? Recommendation: Rider only if the request count supports it and you accept a Kotlin repo; otherwise Emacs first, because its test story (ERT in batch mode) is the cheapest to keep honest.</li>
+<li>Settled: the replay is wired into <code>/events</code>. A client resumes by <code>Last-Event-ID</code> and rehydrates when it has no id or the daemon says it cannot replay.</li>
+<li>LSP server: yes or later? Recommendation: later, after the CLI shows which half it cannot cover.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

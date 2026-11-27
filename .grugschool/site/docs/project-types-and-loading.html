@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Project types SageFs can load: and what each one needs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="project-types-sagefs-can-load-and-what-each-one-needs">Project types SageFs can load: and what each one needs</h1>
+<p>What every conceivable .NET/F# project type requires to load and run in a SageFs
+FSI session, grounded in the Microsoft MSBuild docs, with SageFs's current
+handling. Three independent things must line up for a project to load: its
+<strong>shared framework</strong> (managed assemblies FSI must reference), its <strong>native
+runtime packs</strong> (<code>runtimes/&lt;rid&gt;/native/</code>), and its <strong>kind</strong> (which decides how
+hot reload applies).</p>
+<p>Sources: <a href="https://learn.microsoft.com/en-us/dotnet/core/project-sdk/msbuild-props-desktop">Microsoft.NET.Sdk.Desktop MSBuild props</a>,
+<a href="https://learn.microsoft.com/en-us/dotnet/core/project-sdk/overview">.NET project SDK overview</a>,
+<a href="https://learn.microsoft.com/en-us/dotnet/core/project-sdk/msbuild-props">MSBuild props for the .NET SDK</a>.</p>
+<h2 id="axis-1-shared-frameworks-frameworkreference-runtime-pack">Axis 1: shared frameworks (FrameworkReference → runtime pack)</h2>
+<p>FSI needs the managed assemblies of every shared framework the project uses.
+These are NOT in the project's <code>bin/</code>, they come from <code>&lt;dotnet-root&gt;/shared/</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Shared framework</th>
+<th>Enabled by</th>
+<th>SageFs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Microsoft.NETCore.App</code></td>
+<td>every project (base runtime)</td>
+<td>implicit</td>
+</tr>
+<tr>
+<td><code>Microsoft.AspNetCore.App</code></td>
+<td><code>Sdk=&quot;Microsoft.NET.Sdk.Web&quot;</code>, <code>Sdk.Razor</code>, Blazor, or an explicit <code>FrameworkReference</code></td>
+<td>resolved (aspNetShared fallback in <code>ProjectLoading</code>)</td>
+</tr>
+<tr>
+<td><code>Microsoft.WindowsDesktop.App</code> (<code>.WPF</code>, <code>.WindowsForms</code>)</td>
+<td><code>&lt;UseWPF&gt;</code>/<code>&lt;UseWindowsForms&gt;</code> on a <code>-windows</code> TFM</td>
+<td>resolved (WindowsDesktop added to the same fallback: <strong>inert on Linux, needs Windows verification</strong>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="axis-2-native-runtime-packs-runtimesridnative">Axis 2: native runtime packs (<code>runtimes/&lt;rid&gt;/native/</code>)</h2>
+<p>P/Invoke'd native libraries the build deposits under the project output. FSI /
+the worker must resolve them or the P/Invoke throws <code>DllNotFound</code> and (on an
+unguarded thread) FailFasts the worker.</p>
+<table>
+<thead>
+<tr>
+<th>Native dep</th>
+<th>Projects</th>
+<th>SageFs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>libraylib.so</code>, SDL2, etc.</td>
+<td>games</td>
+<td>resolved (<code>NativeResolution.fs</code> probes <code>runtimes/&lt;rid&gt;/native/</code>)</td>
+</tr>
+<tr>
+<td><code>libSkiaSharp.so</code>, <code>libHarfBuzzSharp.so</code></td>
+<td>Avalonia, Uno (Skia), MAUI</td>
+<td>same resolver (Avalonia E2E verification in progress)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="axis-3-projectkind-decides-hot-reload-behavior">Axis 3: ProjectKind (decides hot-reload behavior)</h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Detected by</th>
+<th>Reload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Web</strong></td>
+<td><code>Sdk.Web</code>, <code>FrameworkReference Microsoft.AspNetCore.App</code>, or packages Falco/Giraffe/Saturn</td>
+<td>method-detour + DevReload middleware + browser SSE</td>
+</tr>
+<tr>
+<td><strong>NativeGui</strong></td>
+<td>properties <code>UseWPF</code>/<code>UseWindowsForms</code>/<code>UseMaui</code>/<code>UseWinUI</code>, or packages <code>Microsoft.WindowsAppSDK</code>/<code>Microsoft.Maui.*</code>/<code>Avalonia</code>/<code>Uno.*</code>/<code>Raylib</code>/<code>SDL2</code>/<code>Silk.NET</code>/<code>MonoGame</code>/<code>SFML</code></td>
+<td>frame/render-loop detour; <strong>no</strong> WebApplication patch</td>
+</tr>
+<tr>
+<td><strong>Console</strong></td>
+<td>default</td>
+<td>method-detour only</td>
+</tr>
+</tbody>
+</table>
+<p>Key subtlety: WPF/WinForms have <strong>no package</strong>, they are MSBuild properties.
+<code>classifyProject</code> surfaces the active <code>Use*</code> properties as classification
+markers so they still classify as NativeGui.</p>
+<h2 id="the-per-project-type-table">The per-project-type table</h2>
+<table>
+<thead>
+<tr>
+<th>Project type</th>
+<th>Enabled by</th>
+<th>Shared framework</th>
+<th>Native deps</th>
+<th>ProjectKind</th>
+<th>Runs on Linux?</th>
+<th>SageFs status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Console / library</td>
+<td><code>Sdk</code> default</td>
+<td>NETCore.App</td>
+<td>none</td>
+<td>Console</td>
+<td>yes</td>
+<td>works</td>
+</tr>
+<tr>
+<td>ASP.NET Core / Falco / Giraffe / Saturn</td>
+<td><code>Sdk.Web</code> or AspNetCore FrameworkRef or web package</td>
+<td>+ AspNetCore.App</td>
+<td>none</td>
+<td>Web</td>
+<td>yes</td>
+<td>works (web reload proven)</td>
+</tr>
+<tr>
+<td>Worker service</td>
+<td><code>Sdk.Worker</code></td>
+<td>NETCore.App</td>
+<td>none</td>
+<td>Console</td>
+<td>yes</td>
+<td>works</td>
+</tr>
+<tr>
+<td>Blazor WASM</td>
+<td><code>Sdk.BlazorWebAssembly</code></td>
+<td>AspNetCore.App</td>
+<td>none</td>
+<td>Web</td>
+<td>yes</td>
+<td>loads; reload path not characterized</td>
+</tr>
+<tr>
+<td>Game (Raylib/SDL/Silk.NET/MonoGame)</td>
+<td>game package</td>
+<td>NETCore.App</td>
+<td><code>runtimes/&lt;rid&gt;/native/</code></td>
+<td>NativeGui</td>
+<td>yes</td>
+<td>native load fixed; hosting works</td>
+</tr>
+<tr>
+<td><strong>Avalonia / Uno (Skia)</strong></td>
+<td><code>Avalonia</code>/<code>Uno.*</code> package</td>
+<td>NETCore.App</td>
+<td>SkiaSharp/HarfBuzz native</td>
+<td>NativeGui</td>
+<td><strong>yes</strong></td>
+<td>classify ✓; native load via resolver (E2E verifying)</td>
+</tr>
+<tr>
+<td><strong>WPF</strong></td>
+<td><code>&lt;UseWPF&gt;</code> + <code>-windows</code> TFM</td>
+<td>+ WindowsDesktop.App(.WPF)</td>
+<td>none</td>
+<td>NativeGui</td>
+<td>no (Windows-only)</td>
+<td>classify ✓ (property marker); framework resolve added: <strong>needs Windows verification</strong></td>
+</tr>
+<tr>
+<td><strong>WinForms</strong></td>
+<td><code>&lt;UseWindowsForms&gt;</code> + <code>-windows</code> TFM</td>
+<td>+ WindowsDesktop.App(.WindowsForms)</td>
+<td>none</td>
+<td>NativeGui</td>
+<td>no (Windows-only)</td>
+<td>same as WPF</td>
+</tr>
+<tr>
+<td><strong>WinUI / Windows App SDK</strong></td>
+<td><code>Microsoft.WindowsAppSDK</code> (+ <code>UseWinUI</code>)</td>
+<td>NETCore.App</td>
+<td>WinAppSDK native</td>
+<td>NativeGui</td>
+<td>no (Windows-only)</td>
+<td>classify ✓; Windows-only, unverified</td>
+</tr>
+<tr>
+<td><strong>MAUI</strong></td>
+<td><code>&lt;UseMaui&gt;</code> / <code>Microsoft.Maui.*</code></td>
+<td>platform-specific</td>
+<td>SkiaSharp etc.</td>
+<td>NativeGui</td>
+<td>Win/Mac/mobile, not Linux desktop</td>
+<td>classify ✓; not runnable here</td>
+</tr>
+<tr>
+<td>Test project</td>
+<td>test package or <code>IsTestProject</code></td>
+<td>matches host</td>
+<td>none</td>
+<td>(Test role)</td>
+<td>yes</td>
+<td>works (all 5 frameworks proven)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-still-needs-a-windows-box-to-confirm">What still needs a Windows box to confirm</h2>
+<p>The WPF/WinForms path is correct by construction (property-based classification +
+the <code>Microsoft.WindowsDesktop.App</code> shared-framework resolution mirror the proven
+ASP.NET Core handling, fail-closed on non-Windows). It cannot be exercised on
+Linux. On a Windows checkout, verify: a <code>&lt;UseWPF&gt;</code> project targeting
+<code>net10.0-windows</code> creates a session that reaches Ready (the WindowsDesktop
+assemblies resolve) and its <code>Use*</code> property makes it classify as <code>native-gui</code>.
+<code>EnableWindowsTargeting=true</code> lets such a project <em>build</em> on Linux but it still
+only <em>runs</em> on Windows.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

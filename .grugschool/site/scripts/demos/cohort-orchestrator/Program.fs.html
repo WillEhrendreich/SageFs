@@ -1,0 +1,609 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/demos/cohort-orchestrator/Program.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/demos/cohort-orchestrator/Program.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Orchestrator for the COHORT landing-gate demo recording.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Two subcommands, run by `drive-cohort.fsx`:
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  ///   setup-fixture --dir DIR
+<a id="L6"></a>   6  ///     Creates the throwaway temp git repo + real, tiny, PREBUILT Expecto
+<a id="L7"></a>   7  ///     fixture project the beats below drive, exactly the discipline
+<a id="L8"></a>   8  ///     `CohortLandingGateIntegrationTests.fs` documents in its own header
+<a id="L9"></a>   9  ///     (&quot;WHY THE FIXTURE COMMITS bin/obj&quot;, &quot;WHY THE FIXTURE PINS AN SDK&quot;)
+<a id="L10"></a>  10  ///     — a fresh git WORKTREE never inherits the previous checkout&#39;s
+<a id="L11"></a>  11  ///     untracked bin/obj, and SageFs never runs `dotnet build` itself at
+<a id="L12"></a>  12  ///     session-create time, so an unbuilt fixture would race warmup.
+<a id="L13"></a>  13  ///
+<a id="L14"></a>  14  ///   run-beats --mcp-port N --main-repo DIR
+<a id="L15"></a>  15  ///     Connects TWO real MCP client connections (&quot;alice&quot;, &quot;bob&quot;) to the
+<a id="L16"></a>  16  ///     already-running isolated daemon rooted at DIR, and drives the five
+<a id="L17"></a>  17  ///     demo beats end to end:
+<a id="L18"></a>  18  ///       1. join_cohort x2 — alice first, becomes Conductor.
+<a id="L19"></a>  19  ///       2. Disjoint acquire_claim x2, then bob&#39;s claim on alice&#39;s file is
+<a id="L20"></a>  20  ///          rejected as a CONFLICT.
+<a id="L21"></a>  21  ///       3. alice (conductor) set_integration_ref HEAD; enable live testing
+<a id="L22"></a>  22  ///          on the real integration session; wait for a real green
+<a id="L23"></a>  23  ///          baseline.
+<a id="L24"></a>  24  ///       4. alice lands a GOOD change (a second passing test) through the
+<a id="L25"></a>  25  ///          real `cohortLandingPerformer` pipeline — Queued -&gt; Rebasing -&gt;
+<a id="L26"></a>  26  ///          Verifying -&gt; Landed.
+<a id="L27"></a>  27  ///       5. bob re-acquires the now-released claim and lands a BREAKING
+<a id="L28"></a>  28  ///          change (`add` -&gt; `-`) that fails both discovered tests — the
+<a id="L29"></a>  29  ///          money shot: the git ref never advances, the landing shows
+<a id="L30"></a>  30  ///          Blocked/FailingTests, and the claim stays Held. No human in
+<a id="L31"></a>  31  ///          the loop rejected it; the real, discovered, failing test did.
+<a id="L32"></a>  32  ///
+<a id="L33"></a>  33  /// Every helper here mirrors (not imports — this is standalone demo
+<a id="L34"></a>  34  /// tooling, not test code) `SageFs.Tests/CohortLandingGateIntegrationTests.fs`
+<a id="L35"></a>  35  /// and `SageFs.Tests/CohortDogfoodIntegrationTests.fs`, which are the
+<a id="L36"></a>  36  /// proven, CI-passing shape of this exact flow. Camera pauses
+<a id="L37"></a>  37  /// (`--pause-seconds`) are inserted between beats purely for the
+<a id="L38"></a>  38  /// recording — they play no role in correctness.
+<a id="L39"></a>  39  module CohortOrchestrator.Program
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  open System
+<a id="L42"></a>  42  open System.Diagnostics
+<a id="L43"></a>  43  open System.IO
+<a id="L44"></a>  44  open System.Net.Http
+<a id="L45"></a>  45  open System.Text
+<a id="L46"></a>  46  open System.Text.Json
+<a id="L47"></a>  47  open System.Threading
+<a id="L48"></a>  48  open System.Threading.Tasks
+<a id="L49"></a>  49  open ModelContextProtocol.Client
+<a id="L50"></a>  50  open ModelContextProtocol.Protocol
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  // ───────────────────────── git + fixture plumbing ─────────────────────────
+<a id="L53"></a>  53  
+<a id="L54"></a>  54  let private git (dir: string) (args: string list) : Task&lt;string&gt; =
+<a id="L55"></a>  55    task {
+<a id="L56"></a>  56      let psi =
+<a id="L57"></a>  57        ProcessStartInfo(
+<a id="L58"></a>  58          &quot;git&quot;,
+<a id="L59"></a>  59          RedirectStandardOutput = true,
+<a id="L60"></a>  60          RedirectStandardError = true,
+<a id="L61"></a>  61          UseShellExecute = false,
+<a id="L62"></a>  62          WorkingDirectory = dir)
+<a id="L63"></a>  63      for a in args do psi.ArgumentList.Add a
+<a id="L64"></a>  64      use proc = new Process(StartInfo = psi)
+<a id="L65"></a>  65      proc.Start() |&gt; ignore
+<a id="L66"></a>  66      let! stdout = proc.StandardOutput.ReadToEndAsync()
+<a id="L67"></a>  67      let! stderr = proc.StandardError.ReadToEndAsync()
+<a id="L68"></a>  68      do! proc.WaitForExitAsync()
+<a id="L69"></a>  69      match proc.ExitCode with
+<a id="L70"></a>  70      | 0 -&gt; return stdout.Trim()
+<a id="L71"></a>  71      | code -&gt; return failwithf &quot;git %s failed (%d) in %s: %s&quot; (String.concat &quot; &quot; args) code dir stderr
+<a id="L72"></a>  72    }
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  let private writeAndCommit (dir: string) (relPath: string) (content: string) (message: string) : Task&lt;string&gt; =
+<a id="L75"></a>  75    task {
+<a id="L76"></a>  76      let full = Path.Combine(dir, relPath)
+<a id="L77"></a>  77      let parent = Path.GetDirectoryName full
+<a id="L78"></a>  78      if not (String.IsNullOrEmpty parent) then Directory.CreateDirectory parent |&gt; ignore
+<a id="L79"></a>  79      File.WriteAllText(full, content)
+<a id="L80"></a>  80      let! _ = git dir [ &quot;add&quot;; relPath ]
+<a id="L81"></a>  81      let! _ = git dir [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;-m&quot;; message ]
+<a id="L82"></a>  82      return! git dir [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
+<a id="L83"></a>  83    }
+<a id="L84"></a>  84  
+<a id="L85"></a>  85  let private commitStaged (dir: string) (message: string) : Task&lt;string&gt; =
+<a id="L86"></a>  86    task {
+<a id="L87"></a>  87      let! _ = git dir [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;-m&quot;; message ]
+<a id="L88"></a>  88      return! git dir [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
+<a id="L89"></a>  89    }
+<a id="L90"></a>  90  
+<a id="L91"></a>  91  let private dotnetBuildQuiet (dir: string) : Task&lt;unit&gt; =
+<a id="L92"></a>  92    task {
+<a id="L93"></a>  93      let psi =
+<a id="L94"></a>  94        ProcessStartInfo(
+<a id="L95"></a>  95          &quot;dotnet&quot;,
+<a id="L96"></a>  96          RedirectStandardOutput = true,
+<a id="L97"></a>  97          RedirectStandardError = true,
+<a id="L98"></a>  98          UseShellExecute = false,
+<a id="L99"></a>  99          WorkingDirectory = dir)
+<a id="L100"></a> 100      for a in [ &quot;build&quot;; &quot;-v:q&quot;; &quot;--nologo&quot; ] do psi.ArgumentList.Add a
+<a id="L101"></a> 101      use proc = new Process(StartInfo = psi)
+<a id="L102"></a> 102      proc.Start() |&gt; ignore
+<a id="L103"></a> 103      let! stdout = proc.StandardOutput.ReadToEndAsync()
+<a id="L104"></a> 104      let! stderr = proc.StandardError.ReadToEndAsync()
+<a id="L105"></a> 105      do! proc.WaitForExitAsync()
+<a id="L106"></a> 106      match proc.ExitCode with
+<a id="L107"></a> 107      | 0 -&gt; return ()
+<a id="L108"></a> 108      | code -&gt; return failwithf &quot;dotnet build failed (%d) in %s:\n%s\n%s&quot; code dir stdout stderr
+<a id="L109"></a> 109    }
+<a id="L110"></a> 110  
+<a id="L111"></a> 111  /// Same fixture shape as CohortLandingGateIntegrationTests.fs&#39;s
+<a id="L112"></a> 112  /// writeFixtureSources: `add a b = a + b` + one seeded passing test. See
+<a id="L113"></a> 113  /// that file&#39;s header for why bin/obj get committed and why an SDK is
+<a id="L114"></a> 114  /// pinned via global.json.
+<a id="L115"></a> 115  let private writeFixtureSources (dir: string) : unit =
+<a id="L116"></a> 116    let fsproj =
+<a id="L117"></a> 117      &quot;&lt;Project Sdk=\&quot;Microsoft.NET.Sdk\&quot;&gt;\n\n&quot; +
+<a id="L118"></a> 118      &quot;  &lt;PropertyGroup&gt;\n&quot; +
+<a id="L119"></a> 119      &quot;    &lt;OutputType&gt;Exe&lt;/OutputType&gt;\n&quot; +
+<a id="L120"></a> 120      &quot;    &lt;TargetFramework&gt;net10.0&lt;/TargetFramework&gt;\n&quot; +
+<a id="L121"></a> 121      &quot;    &lt;GenerateProgramFile&gt;false&lt;/GenerateProgramFile&gt;\n&quot; +
+<a id="L122"></a> 122      &quot;  &lt;/PropertyGroup&gt;\n\n&quot; +
+<a id="L123"></a> 123      &quot;  &lt;ItemGroup&gt;\n&quot; +
+<a id="L124"></a> 124      &quot;    &lt;Compile Include=\&quot;UtilTests.fs\&quot; /&gt;\n&quot; +
+<a id="L125"></a> 125      &quot;    &lt;Compile Include=\&quot;Program.fs\&quot; /&gt;\n&quot; +
+<a id="L126"></a> 126      &quot;  &lt;/ItemGroup&gt;\n\n&quot; +
+<a id="L127"></a> 127      &quot;  &lt;ItemGroup&gt;\n&quot; +
+<a id="L128"></a> 128      &quot;    &lt;PackageReference Include=\&quot;Expecto\&quot; Version=\&quot;11.0.0-alpha8\&quot; /&gt;\n&quot; +
+<a id="L129"></a> 129      &quot;  &lt;/ItemGroup&gt;\n\n&quot; +
+<a id="L130"></a> 130      &quot;&lt;/Project&gt;\n&quot;
+<a id="L131"></a> 131    let utilTests =
+<a id="L132"></a> 132      &quot;module Fixture.UtilTests\n\n&quot; +
+<a id="L133"></a> 133      &quot;open Expecto\n&quot; +
+<a id="L134"></a> 134      &quot;open Expecto.Flip\n\n&quot; +
+<a id="L135"></a> 135      &quot;let add a b = a + b\n\n&quot; +
+<a id="L136"></a> 136      &quot;[&lt;Tests&gt;]\n&quot; +
+<a id="L137"></a> 137      &quot;let tests =\n&quot; +
+<a id="L138"></a> 138      &quot;  testList \&quot;Fixture.Util\&quot; [\n&quot; +
+<a id="L139"></a> 139      &quot;    test \&quot;add 2 2 = 4\&quot; {\n&quot; +
+<a id="L140"></a> 140      &quot;      add 2 2 |&gt; Expect.equal \&quot;2+2=4\&quot; 4\n&quot; +
+<a id="L141"></a> 141      &quot;    }\n&quot; +
+<a id="L142"></a> 142      &quot;  ]\n&quot;
+<a id="L143"></a> 143    let program =
+<a id="L144"></a> 144      &quot;module Fixture.Program\n\n&quot; +
+<a id="L145"></a> 145      &quot;open Expecto\n\n&quot; +
+<a id="L146"></a> 146      &quot;[&lt;EntryPoint&gt;]\n&quot; +
+<a id="L147"></a> 147      &quot;let main argv =\n&quot; +
+<a id="L148"></a> 148      &quot;  Tests.runTestsWithCLIArgs [] argv UtilTests.tests\n&quot;
+<a id="L149"></a> 149    let globalJson =
+<a id="L150"></a> 150      &quot;{\n&quot; +
+<a id="L151"></a> 151      &quot;  \&quot;sdk\&quot;: {\n&quot; +
+<a id="L152"></a> 152      &quot;    \&quot;version\&quot;: \&quot;10.0.100\&quot;,\n&quot; +
+<a id="L153"></a> 153      &quot;    \&quot;rollForward\&quot;: \&quot;latestFeature\&quot;,\n&quot; +
+<a id="L154"></a> 154      &quot;    \&quot;allowPrerelease\&quot;: false\n&quot; +
+<a id="L155"></a> 155      &quot;  }\n&quot; +
+<a id="L156"></a> 156      &quot;}\n&quot;
+<a id="L157"></a> 157    File.WriteAllText(Path.Combine(dir, &quot;global.json&quot;), globalJson)
+<a id="L158"></a> 158    File.WriteAllText(Path.Combine(dir, &quot;Fixture.fsproj&quot;), fsproj)
+<a id="L159"></a> 159    File.WriteAllText(Path.Combine(dir, &quot;UtilTests.fs&quot;), utilTests)
+<a id="L160"></a> 160    File.WriteAllText(Path.Combine(dir, &quot;Program.fs&quot;), program)
+<a id="L161"></a> 161  
+<a id="L162"></a> 162  let private setupFixture (dir: string) : Task&lt;unit&gt; =
+<a id="L163"></a> 163    task {
+<a id="L164"></a> 164      Directory.CreateDirectory dir |&gt; ignore
+<a id="L165"></a> 165      let! _ = git dir [ &quot;init&quot;; &quot;--quiet&quot;; &quot;-b&quot;; &quot;main&quot; ]
+<a id="L166"></a> 166      let! _ = git dir [ &quot;config&quot;; &quot;user.email&quot;; &quot;sagefs-cohort-demo@example.com&quot; ]
+<a id="L167"></a> 167      let! _ = git dir [ &quot;config&quot;; &quot;user.name&quot;; &quot;SageFs Cohort Demo&quot; ]
+<a id="L168"></a> 168      writeFixtureSources dir
+<a id="L169"></a> 169      do! dotnetBuildQuiet dir
+<a id="L170"></a> 170      let! _ = git dir [ &quot;add&quot;; &quot;-A&quot; ]
+<a id="L171"></a> 171      let! _ = commitStaged dir &quot;base: real Expecto test project, prebuilt (see CohortLandingGateIntegrationTests.fs header)&quot;
+<a id="L172"></a> 172      ()
+<a id="L173"></a> 173    }
+<a id="L174"></a> 174  
+<a id="L175"></a> 175  // ───────────────────────────── MCP plumbing ────────────────────────────────
+<a id="L176"></a> 176  
+<a id="L177"></a> 177  /// The tool&#39;s own answer: the first text block. The daemon&#39;s event echo is a later block of its own.
+<a id="L178"></a> 178  let private textOf (result: CallToolResult) : string =
+<a id="L179"></a> 179    result.Content
+<a id="L180"></a> 180    |&gt; Seq.choose (function :? TextContentBlock as t -&gt; Some t.Text | _ -&gt; None)
+<a id="L181"></a> 181    |&gt; Seq.tryHead
+<a id="L182"></a> 182    |&gt; Option.defaultValue &quot;&quot;
+<a id="L183"></a> 183  
+<a id="L184"></a> 184  let private connect (port: int) : Task&lt;McpClient&gt; =
+<a id="L185"></a> 185    let opts = HttpClientTransportOptions(Endpoint = Uri(sprintf &quot;http://localhost:%d/&quot; port))
+<a id="L186"></a> 186    let transport = HttpClientTransport(opts, (null: Microsoft.Extensions.Logging.ILoggerFactory))
+<a id="L187"></a> 187    McpClient.CreateAsync(transport, null, null, CancellationToken.None)
+<a id="L188"></a> 188  
+<a id="L189"></a> 189  let private callTool (client: McpClient) (name: string) (args: (string * obj) list) : Task&lt;string&gt; =
+<a id="L190"></a> 190    task {
+<a id="L191"></a> 191      let! result = client.CallToolAsync(name, readOnlyDict args, null, null, CancellationToken.None)
+<a id="L192"></a> 192      return textOf result
+<a id="L193"></a> 193    }
+<a id="L194"></a> 194  
+<a id="L195"></a> 195  let private joinCohort (client: McpClient) (agentName: string) (role: string) =
+<a id="L196"></a> 196    callTool client &quot;join_cohort&quot; [ &quot;agentName&quot;, box agentName; &quot;role&quot;, box role ]
+<a id="L197"></a> 197  
+<a id="L198"></a> 198  let private getCohortStatus (client: McpClient) = callTool client &quot;get_cohort_status&quot; []
+<a id="L199"></a> 199  
+<a id="L200"></a> 200  let private acquireClaim (client: McpClient) (agentName: string) (scope: string) (purpose: string) =
+<a id="L201"></a> 201    callTool client &quot;acquire_claim&quot; [ &quot;agentName&quot;, box agentName; &quot;scope&quot;, box scope; &quot;purpose&quot;, box purpose ]
+<a id="L202"></a> 202  
+<a id="L203"></a> 203  let private setIntegrationRef (client: McpClient) (agentName: string) (integrationRef: string) =
+<a id="L204"></a> 204    callTool client &quot;set_integration_ref&quot; [ &quot;agentName&quot;, box agentName; &quot;integrationRef&quot;, box integrationRef ]
+<a id="L205"></a> 205  
+<a id="L206"></a> 206  let private requestLanding (client: McpClient) (agentName: string) (claims: string) (commits: string) (statement: string) =
+<a id="L207"></a> 207    callTool client &quot;request_landing&quot; [ &quot;agentName&quot;, box agentName; &quot;claims&quot;, box claims; &quot;commits&quot;, box commits; &quot;statement&quot;, box statement ]
+<a id="L208"></a> 208  
+<a id="L209"></a> 209  let private listSessions (client: McpClient) = callTool client &quot;list_sessions&quot; []
+<a id="L210"></a> 210  
+<a id="L211"></a> 211  let private claimIdAndFenceFromAcquireResult (text: string) : string * int64 =
+<a id="L212"></a> 212    let idMarker = &quot;Acquired claim &quot;
+<a id="L213"></a> 213    let idStart = text.IndexOf idMarker
+<a id="L214"></a> 214    if idStart &lt; 0 then failwithf &quot;acquire_claim did not report success: %s&quot; text
+<a id="L215"></a> 215    let afterId = idStart + idMarker.Length
+<a id="L216"></a> 216    let idStop = text.IndexOf(&#39; &#39;, afterId)
+<a id="L217"></a> 217    let claimId = text.Substring(afterId, idStop - afterId)
+<a id="L218"></a> 218    let fenceMarker = &quot;fence=&quot;
+<a id="L219"></a> 219    let fenceStart = text.IndexOf(fenceMarker, idStop)
+<a id="L220"></a> 220    if fenceStart &lt; 0 then failwithf &quot;acquire_claim result carried no fence: %s&quot; text
+<a id="L221"></a> 221    let afterFence = fenceStart + fenceMarker.Length
+<a id="L222"></a> 222    let fenceStop = text.IndexOf(&#39;)&#39;, afterFence)
+<a id="L223"></a> 223    let fence = Int64.Parse(text.Substring(afterFence, fenceStop - afterFence))
+<a id="L224"></a> 224    claimId, fence
+<a id="L225"></a> 225  
+<a id="L226"></a> 226  let private worktreeBranchAndSessionFromSetIntegrationRefResult (text: string) : string * string * string =
+<a id="L227"></a> 227    let extract (marker: string) (stopAtSpace: bool) =
+<a id="L228"></a> 228      let start = text.IndexOf marker
+<a id="L229"></a> 229      if start &lt; 0 then failwithf &quot;set_integration_ref result missing &#39;%s&#39;: %s&quot; marker text
+<a id="L230"></a> 230      let afterMarker = start + marker.Length
+<a id="L231"></a> 231      let stop =
+<a id="L232"></a> 232        match stopAtSpace with
+<a id="L233"></a> 233        | false -&gt; text.Length
+<a id="L234"></a> 234        | true -&gt;
+<a id="L235"></a> 235          let space = text.IndexOf(&#39; &#39;, afterMarker)
+<a id="L236"></a> 236          if space &lt; 0 then text.Length else space
+<a id="L237"></a> 237      text.Substring(afterMarker, stop - afterMarker)
+<a id="L238"></a> 238    extract &quot;worktree=&quot; true, extract &quot;branch=&quot; true, extract &quot;session=&quot; false
+<a id="L239"></a> 239  
+<a id="L240"></a> 240  let private isSessionReady (sessionId: string) (listSessionsText: string) =
+<a id="L241"></a> 241    listSessionsText.Contains sessionId &amp;&amp; listSessionsText.Contains &quot; Ready &quot;
+<a id="L242"></a> 242  
+<a id="L243"></a> 243  // Iterative — not `let rec ... return! self` — a stack-safety lesson this
+<a id="L244"></a> 244  // repo already paid for (the Gap 3 flake: a recursive task-CE poll unwinds
+<a id="L245"></a> 245  // completion through every frame, and F# task does not trampoline return!,
+<a id="L246"></a> 246  // so a slow run needing many iterations can overflow the stack).
+<a id="L247"></a> 247  let private waitUntil (deadline: DateTime) (describe: unit -&gt; string) (check: unit -&gt; Task&lt;bool&gt;) : Task&lt;unit&gt; =
+<a id="L248"></a> 248    task {
+<a id="L249"></a> 249      let mutable satisfied = false
+<a id="L250"></a> 250      while not satisfied do
+<a id="L251"></a> 251        let! ok = check ()
+<a id="L252"></a> 252        if ok then satisfied &lt;- true
+<a id="L253"></a> 253        elif DateTime.UtcNow &gt; deadline then failwithf &quot;condition not met within timeout: %s&quot; (describe ())
+<a id="L254"></a> 254        else do! Task.Delay 250
+<a id="L255"></a> 255    }
+<a id="L256"></a> 256  
+<a id="L257"></a> 257  let private pollForUpTo (deadline: DateTime) (probe: unit -&gt; Task&lt;&#39;a option&gt;) : Task&lt;&#39;a option&gt; =
+<a id="L258"></a> 258    task {
+<a id="L259"></a> 259      let mutable result = None
+<a id="L260"></a> 260      let mutable finished = false
+<a id="L261"></a> 261      while not finished do
+<a id="L262"></a> 262        let! r = probe ()
+<a id="L263"></a> 263        match r with
+<a id="L264"></a> 264        | Some _ -&gt; result &lt;- r; finished &lt;- true
+<a id="L265"></a> 265        | None -&gt;
+<a id="L266"></a> 266          if DateTime.UtcNow &gt; deadline then finished &lt;- true
+<a id="L267"></a> 267          else do! Task.Delay 500
+<a id="L268"></a> 268      return result
+<a id="L269"></a> 269    }
+<a id="L270"></a> 270  
+<a id="L271"></a> 271  let private seconds (n: float) = DateTime.UtcNow.AddSeconds n
+<a id="L272"></a> 272  
+<a id="L273"></a> 273  let private lineFor (status: string) (id: string) : string =
+<a id="L274"></a> 274    status.Split(&#39;\n&#39;)
+<a id="L275"></a> 275    |&gt; Array.tryFind (fun line -&gt; line.Contains id)
+<a id="L276"></a> 276    |&gt; Option.defaultWith (fun () -&gt; failwithf &quot;no line in get_cohort_status mentions &#39;%s&#39;. Status:\n%s&quot; id status)
+<a id="L277"></a> 277  
+<a id="L278"></a> 278  // ── Raw HTTP against the live-testing routes (no MCP tool for these in v1
+<a id="L279"></a> 279  //    — see CohortLandingGateIntegrationTests.fs) ──
+<a id="L280"></a> 280  
+<a id="L281"></a> 281  type private LiveSnapshot = {
+<a id="L282"></a> 282    DiscoveryState: string
+<a id="L283"></a> 283    Total: int
+<a id="L284"></a> 284    Passed: int
+<a id="L285"></a> 285    Failed: int
+<a id="L286"></a> 286    Running: int
+<a id="L287"></a> 287  }
+<a id="L288"></a> 288  
+<a id="L289"></a> 289  let private postJson (http: HttpClient) (path: string) (payload: obj) : Task&lt;int * string&gt; =
+<a id="L290"></a> 290    task {
+<a id="L291"></a> 291      let json = JsonSerializer.Serialize payload
+<a id="L292"></a> 292      use content = new StringContent(json, Encoding.UTF8, &quot;application/json&quot;)
+<a id="L293"></a> 293      let! resp = http.PostAsync(path, content)
+<a id="L294"></a> 294      let! body = resp.Content.ReadAsStringAsync()
+<a id="L295"></a> 295      return int resp.StatusCode, body
+<a id="L296"></a> 296    }
+<a id="L297"></a> 297  
+<a id="L298"></a> 298  let private getLiveSnapshot (http: HttpClient) : Task&lt;LiveSnapshot&gt; =
+<a id="L299"></a> 299    task {
+<a id="L300"></a> 300      let! resp = http.GetAsync &quot;/api/live-testing/status&quot;
+<a id="L301"></a> 301      let! body = resp.Content.ReadAsStringAsync()
+<a id="L302"></a> 302      if int resp.StatusCode &lt;&gt; 200 then
+<a id="L303"></a> 303        failwithf &quot;GET /api/live-testing/status returned %d: %s&quot; (int resp.StatusCode) body
+<a id="L304"></a> 304      use doc = JsonDocument.Parse(body: string)
+<a id="L305"></a> 305      let root = doc.RootElement
+<a id="L306"></a> 306      let summary = root.GetProperty &quot;Summary&quot;
+<a id="L307"></a> 307      return {
+<a id="L308"></a> 308        DiscoveryState = root.GetProperty(&quot;DiscoveryState&quot;).GetString()
+<a id="L309"></a> 309        Total = summary.GetProperty(&quot;Total&quot;).GetInt32()
+<a id="L310"></a> 310        Passed = summary.GetProperty(&quot;Passed&quot;).GetInt32()
+<a id="L311"></a> 311        Failed = summary.GetProperty(&quot;Failed&quot;).GetInt32()
+<a id="L312"></a> 312        Running = summary.GetProperty(&quot;Running&quot;).GetInt32()
+<a id="L313"></a> 313      }
+<a id="L314"></a> 314    }
+<a id="L315"></a> 315  
+<a id="L316"></a> 316  let private waitForLiveSnapshot
+<a id="L317"></a> 317    (http: HttpClient)
+<a id="L318"></a> 318    (deadline: DateTime)
+<a id="L319"></a> 319    (describe: string)
+<a id="L320"></a> 320    (predicate: LiveSnapshot -&gt; bool)
+<a id="L321"></a> 321    : Task&lt;LiveSnapshot&gt; =
+<a id="L322"></a> 322    task {
+<a id="L323"></a> 323      let mutable found = None
+<a id="L324"></a> 324      while Option.isNone found do
+<a id="L325"></a> 325        let! snap = getLiveSnapshot http
+<a id="L326"></a> 326        if predicate snap then found &lt;- Some snap
+<a id="L327"></a> 327        elif DateTime.UtcNow &gt; deadline then failwithf &quot;live-testing status never satisfied &#39;%s&#39; within timeout. Last snapshot: %A&quot; describe snap
+<a id="L328"></a> 328        else do! Task.Delay 500
+<a id="L329"></a> 329      return found.Value
+<a id="L330"></a> 330    }
+<a id="L331"></a> 331  
+<a id="L332"></a> 332  // ───────────────────────── console/camera plumbing ─────────────────────────
+<a id="L333"></a> 333  
+<a id="L334"></a> 334  let mutable private pauseSeconds = 3.0
+<a id="L335"></a> 335  
+<a id="L336"></a> 336  let private beat (n: int) (title: string) : Task&lt;unit&gt; =
+<a id="L337"></a> 337    task {
+<a id="L338"></a> 338      Console.Out.WriteLine()
+<a id="L339"></a> 339      Console.Out.WriteLine(sprintf &quot;══════════════════════════════════════════════════════════════&quot;)
+<a id="L340"></a> 340      Console.Out.WriteLine(sprintf &quot;BEAT %d — %s&quot; n title)
+<a id="L341"></a> 341      Console.Out.WriteLine(sprintf &quot;══════════════════════════════════════════════════════════════&quot;)
+<a id="L342"></a> 342      Console.Out.Flush()
+<a id="L343"></a> 343    }
+<a id="L344"></a> 344  
+<a id="L345"></a> 345  let private show (label: string) (text: string) : Task&lt;unit&gt; =
+<a id="L346"></a> 346    task {
+<a id="L347"></a> 347      Console.Out.WriteLine(sprintf &quot;--- %s ---&quot; label)
+<a id="L348"></a> 348      Console.Out.WriteLine(text)
+<a id="L349"></a> 349      Console.Out.Flush()
+<a id="L350"></a> 350    }
+<a id="L351"></a> 351  
+<a id="L352"></a> 352  let private camera (secs: float) : Task&lt;unit&gt; =
+<a id="L353"></a> 353    task {
+<a id="L354"></a> 354      Console.Out.WriteLine(sprintf &quot;[camera pause %.1fs]&quot; secs)
+<a id="L355"></a> 355      Console.Out.Flush()
+<a id="L356"></a> 356      do! Task.Delay(TimeSpan.FromSeconds secs)
+<a id="L357"></a> 357    }
+<a id="L358"></a> 358  
+<a id="L359"></a> 359  // ─────────────────────────────── beats ──────────────────────────────────
+<a id="L360"></a> 360  
+<a id="L361"></a> 361  let private runBeats (mcpPort: int) (mainRepo: string) (gateTimeoutSeconds: float) (sessionFile: string option) : Task&lt;int&gt; =
+<a id="L362"></a> 362    task {
+<a id="L363"></a> 363      let mutable failures = 0
+<a id="L364"></a> 364      let assertTrue (msg: string) (cond: bool) =
+<a id="L365"></a> 365        if cond then Console.Out.WriteLine(sprintf &quot;  [OK] %s&quot; msg)
+<a id="L366"></a> 366        else
+<a id="L367"></a> 367          failures &lt;- failures + 1
+<a id="L368"></a> 368          Console.Out.WriteLine(sprintf &quot;  [FAIL] %s&quot; msg)
+<a id="L369"></a> 369  
+<a id="L370"></a> 370      use! alice = connect mcpPort
+<a id="L371"></a> 371      use! bob = connect mcpPort
+<a id="L372"></a> 372      let http = new HttpClient()
+<a id="L373"></a> 373      http.BaseAddress &lt;- Uri(sprintf &quot;http://localhost:%d&quot; mcpPort)
+<a id="L374"></a> 374  
+<a id="L375"></a> 375      // ── Beat 1: join_cohort x2, alice becomes conductor ──
+<a id="L376"></a> 376      do! beat 1 &quot;alice and bob join the cohort — alice becomes Conductor&quot;
+<a id="L377"></a> 377      let! aliceJoin = joinCohort alice &quot;alice&quot; &quot;Implementer&quot;
+<a id="L378"></a> 378      do! show &quot;join_cohort(alice)&quot; aliceJoin
+<a id="L379"></a> 379      assertTrue &quot;alice becomes conductor as the sole first joiner&quot; (aliceJoin.Contains &quot;You are the conductor&quot;)
+<a id="L380"></a> 380  
+<a id="L381"></a> 381      let! bobJoin = joinCohort bob &quot;bob&quot; &quot;Implementer&quot;
+<a id="L382"></a> 382      do! show &quot;join_cohort(bob)&quot; bobJoin
+<a id="L383"></a> 383      assertTrue &quot;bob does not become conductor&quot; (not (bobJoin.Contains &quot;You are the conductor&quot;))
+<a id="L384"></a> 384  
+<a id="L385"></a> 385      let! statusAfterJoin = getCohortStatus alice
+<a id="L386"></a> 386      do! show &quot;get_cohort_status&quot; statusAfterJoin
+<a id="L387"></a> 387      assertTrue &quot;status lists both members&quot; (statusAfterJoin.Contains &quot;Members (2):&quot;)
+<a id="L388"></a> 388      do! camera pauseSeconds
+<a id="L389"></a> 389  
+<a id="L390"></a> 390      // ── Beat 2: disjoint claims, then a real conflict ──
+<a id="L391"></a> 391      do! beat 2 &quot;disjoint claims light up the territory map, then bob&#39;s claim on alice&#39;s file is REJECTED&quot;
+<a id="L392"></a> 392      let! aliceAcquire = acquireClaim alice &quot;alice&quot; &quot;file:UtilTests.fs&quot; &quot;extend Util.fs test coverage&quot;
+<a id="L393"></a> 393      do! show &quot;acquire_claim(alice, file:UtilTests.fs)&quot; aliceAcquire
+<a id="L394"></a> 394      let claim1Id, claim1Fence = claimIdAndFenceFromAcquireResult aliceAcquire
+<a id="L395"></a> 395  
+<a id="L396"></a> 396      let! bobAcquire = acquireClaim bob &quot;bob&quot; &quot;file:member-b.fs&quot; &quot;stake out a disjoint file&quot;
+<a id="L397"></a> 397      do! show &quot;acquire_claim(bob, file:member-b.fs)&quot; bobAcquire
+<a id="L398"></a> 398      let bobTerritoryClaimId, _ = claimIdAndFenceFromAcquireResult bobAcquire
+<a id="L399"></a> 399      assertTrue &quot;disjoint claims mint distinct ids&quot; (claim1Id &lt;&gt; bobTerritoryClaimId)
+<a id="L400"></a> 400  
+<a id="L401"></a> 401      let! conflict = acquireClaim bob &quot;bob&quot; &quot;file:UtilTests.fs&quot; &quot;try to steal alice&#39;s file&quot;
+<a id="L402"></a> 402      do! show &quot;acquire_claim(bob, file:UtilTests.fs) — CONFLICT&quot; conflict
+<a id="L403"></a> 403      assertTrue &quot;a claim over an already-held scope is refused, naming the holder&quot; (conflict.Contains &quot;is already claimed by&quot;)
+<a id="L404"></a> 404      do! camera pauseSeconds
+<a id="L405"></a> 405  
+<a id="L406"></a> 406      // ── Beat 3: conductor sets the integration ref; enable live testing; green baseline ──
+<a id="L407"></a> 407      do! beat 3 &quot;alice (conductor) wires up the real integration worktree + session; live testing goes green&quot;
+<a id="L408"></a> 408      let! setRefResult = setIntegrationRef alice &quot;alice&quot; &quot;HEAD&quot;
+<a id="L409"></a> 409      do! show &quot;set_integration_ref(alice, HEAD)&quot; setRefResult
+<a id="L410"></a> 410      assertTrue &quot;set_integration_ref reports success&quot; (setRefResult.Contains &quot;Integration configured: head=&quot;)
+<a id="L411"></a> 411      let worktree, branch, sessionId = worktreeBranchAndSessionFromSetIntegrationRefResult setRefResult
+<a id="L412"></a> 412      assertTrue &quot;the integration worktree really exists on disk&quot; (Directory.Exists worktree)
+<a id="L413"></a> 413      assertTrue &quot;a real integration session was created&quot; (not (String.IsNullOrWhiteSpace sessionId))
+<a id="L414"></a> 414      // Hand the session id back to the driver script so it can navigate the
+<a id="L415"></a> 415      // recorded chromium window to /dashboard?session=&lt;id&gt; — the cohort
+<a id="L416"></a> 416      // panels only render inside a session view, not on the bare no-session
+<a id="L417"></a> 417      // picker page (empirically confirmed via a screenshot probe).
+<a id="L418"></a> 418      sessionFile |&gt; Option.iter (fun p -&gt; File.WriteAllText(p, sessionId))
+<a id="L419"></a> 419  
+<a id="L420"></a> 420      let! _ =
+<a id="L421"></a> 421        waitUntil (seconds 180.0)
+<a id="L422"></a> 422          (fun () -&gt; sprintf &quot;session %s to reach Ready&quot; sessionId)
+<a id="L423"></a> 423          (fun () -&gt; task {
+<a id="L424"></a> 424            let! text = listSessions alice
+<a id="L425"></a> 425            return isSessionReady sessionId text
+<a id="L426"></a> 426          })
+<a id="L427"></a> 427  
+<a id="L428"></a> 428      let! enableStatus, enableBody = postJson http &quot;/api/live-testing/enable&quot; {||}
+<a id="L429"></a> 429      assertTrue &quot;live testing enable succeeded&quot; (enableStatus = 200)
+<a id="L430"></a> 430      let! _ = postJson http &quot;/api/live-testing/policy&quot; {| category = &quot;unit&quot;; policy = &quot;every&quot; |}
+<a id="L431"></a> 431  
+<a id="L432"></a> 432      let! discovered =
+<a id="L433"></a> 433        waitForLiveSnapshot http (seconds 120.0) &quot;baseline discovery finds the seeded test&quot;
+<a id="L434"></a> 434          (fun s -&gt; s.DiscoveryState = &quot;ready_with_tests&quot; &amp;&amp; s.Total &gt;= 1)
+<a id="L435"></a> 435      assertTrue &quot;baseline discovers at least the one seeded test&quot; (discovered.Total &gt;= 1)
+<a id="L436"></a> 436  
+<a id="L437"></a> 437      let! baseline = getLiveSnapshot http
+<a id="L438"></a> 438      let! baselineSettled =
+<a id="L439"></a> 439        match baseline.Running = 0 &amp;&amp; baseline.Failed = 0 &amp;&amp; baseline.Passed &gt;= baseline.Total with
+<a id="L440"></a> 440        | true -&gt; task { return baseline }
+<a id="L441"></a> 441        | false -&gt;
+<a id="L442"></a> 442          task {
+<a id="L443"></a> 443            let! _ = postJson http &quot;/api/live-testing/run&quot; {| pattern = &quot;&quot;; category = &quot;&quot; |}
+<a id="L444"></a> 444            return! waitForLiveSnapshot http (seconds 120.0) &quot;baseline settles green after an explicit run&quot;
+<a id="L445"></a> 445                      (fun s -&gt; s.Running = 0 &amp;&amp; s.Failed = 0 &amp;&amp; s.Passed &gt;= s.Total &amp;&amp; s.Total &gt;= 1)
+<a id="L446"></a> 446          }
+<a id="L447"></a> 447      assertTrue &quot;baseline is genuinely green before either landing&quot; (baselineSettled.Failed = 0)
+<a id="L448"></a> 448      do! show &quot;live-testing baseline&quot; (sprintf &quot;Total=%d Passed=%d Failed=%d&quot; baselineSettled.Total baselineSettled.Passed baselineSettled.Failed)
+<a id="L449"></a> 449      do! camera pauseSeconds
+<a id="L450"></a> 450  
+<a id="L451"></a> 451      // ── Beat 4: GOOD landing — alice adds a passing test; it lands ──
+<a id="L452"></a> 452      do! beat 4 &quot;alice requests a GOOD landing (adds a passing test) — Queued -&gt; Rebasing -&gt; Verifying -&gt; Landed&quot;
+<a id="L453"></a> 453      let! _ = git worktree [ &quot;checkout&quot;; &quot;-b&quot;; &quot;work-good&quot; ]
+<a id="L454"></a> 454      let! _ = git worktree [ &quot;rm&quot;; &quot;-r&quot;; &quot;--cached&quot;; &quot;bin&quot;; &quot;obj&quot; ]
+<a id="L455"></a> 455      let! _ = commitStaged worktree &quot;chore: untrack build output for this worktree checkout&quot;
+<a id="L456"></a> 456  
+<a id="L457"></a> 457      let goodUtilTests =
+<a id="L458"></a> 458        &quot;module Fixture.UtilTests\n\n&quot; +
+<a id="L459"></a> 459        &quot;open Expecto\n&quot; +
+<a id="L460"></a> 460        &quot;open Expecto.Flip\n\n&quot; +
+<a id="L461"></a> 461        &quot;let add a b = a + b\n\n&quot; +
+<a id="L462"></a> 462        &quot;[&lt;Tests&gt;]\n&quot; +
+<a id="L463"></a> 463        &quot;let tests =\n&quot; +
+<a id="L464"></a> 464        &quot;  testList \&quot;Fixture.Util\&quot; [\n&quot; +
+<a id="L465"></a> 465        &quot;    test \&quot;add 2 2 = 4\&quot; {\n&quot; +
+<a id="L466"></a> 466        &quot;      add 2 2 |&gt; Expect.equal \&quot;2+2=4\&quot; 4\n&quot; +
+<a id="L467"></a> 467        &quot;    }\n&quot; +
+<a id="L468"></a> 468        &quot;    test \&quot;add 5 5 = 10\&quot; {\n&quot; +
+<a id="L469"></a> 469        &quot;      add 5 5 |&gt; Expect.equal \&quot;5+5=10\&quot; 10\n&quot; +
+<a id="L470"></a> 470        &quot;    }\n&quot; +
+<a id="L471"></a> 471        &quot;  ]\n&quot;
+<a id="L472"></a> 472      let! goodSha = writeAndCommit worktree &quot;UtilTests.fs&quot; goodUtilTests &quot;good: extend Util test coverage (keeps the suite green)&quot;
+<a id="L473"></a> 473  
+<a id="L474"></a> 474      let! _ =
+<a id="L475"></a> 475        waitForLiveSnapshot http (seconds 120.0) &quot;the second test is discovered and the suite stays green&quot;
+<a id="L476"></a> 476          (fun s -&gt; s.Total &gt;= 2 &amp;&amp; s.Running = 0 &amp;&amp; s.Failed = 0)
+<a id="L477"></a> 477  
+<a id="L478"></a> 478      let! goodLandingResult = requestLanding alice &quot;alice&quot; (sprintf &quot;%s:%d&quot; claim1Id claim1Fence) goodSha &quot;land a real, test-verified, passing change&quot;
+<a id="L479"></a> 479      do! show &quot;request_landing(alice, GOOD)&quot; goodLandingResult
+<a id="L480"></a> 480      assertTrue &quot;request_landing queues the good landing&quot; (goodLandingResult.Contains &quot;queued&quot;)
+<a id="L481"></a> 481  
+<a id="L482"></a> 482      do!
+<a id="L483"></a> 483        waitUntil (seconds 120.0)
+<a id="L484"></a> 484          (fun () -&gt; sprintf &quot;integration branch %s to reach the good landing %s&quot; branch goodSha)
+<a id="L485"></a> 485          (fun () -&gt; task {
+<a id="L486"></a> 486            let! branchSha = git mainRepo [ &quot;rev-parse&quot;; sprintf &quot;refs/heads/%s&quot; branch ]
+<a id="L487"></a> 487            return branchSha = goodSha
+<a id="L488"></a> 488          })
+<a id="L489"></a> 489      let! branchAfterGood = git mainRepo [ &quot;rev-parse&quot;; sprintf &quot;refs/heads/%s&quot; branch ]
+<a id="L490"></a> 490      assertTrue &quot;THE GOOD LANDING REALLY LANDED — the integration branch fast-forwarded to it&quot; (branchAfterGood = goodSha)
+<a id="L491"></a> 491  
+<a id="L492"></a> 492      do!
+<a id="L493"></a> 493        waitUntil (seconds 60.0)
+<a id="L494"></a> 494          (fun () -&gt; sprintf &quot;claim %s to show Released&quot; claim1Id)
+<a id="L495"></a> 495          (fun () -&gt; task {
+<a id="L496"></a> 496            let! status = getCohortStatus alice
+<a id="L497"></a> 497            return status.Split(&#39;\n&#39;) |&gt; Array.exists (fun l -&gt; l.Contains claim1Id &amp;&amp; l.Contains &quot;state=Released&quot;)
+<a id="L498"></a> 498          })
+<a id="L499"></a> 499      let! statusAfterGood = getCohortStatus alice
+<a id="L500"></a> 500      do! show &quot;get_cohort_status after GOOD landing&quot; statusAfterGood
+<a id="L501"></a> 501      do! camera pauseSeconds
+<a id="L502"></a> 502  
+<a id="L503"></a> 503      // ── Beat 5: BREAKING landing — bob re-claims Util.fs and lands a regression ──
+<a id="L504"></a> 504      do! beat 5 &quot;bob requests a BREAKING landing (add -&gt; subtract) — THE GATE PROOF: automatically BLOCKED, no human in the loop&quot;
+<a id="L505"></a> 505      let! bobAcquire2 = acquireClaim bob &quot;bob&quot; &quot;file:UtilTests.fs&quot; &quot;introduce and land a regression (expected to block)&quot;
+<a id="L506"></a> 506      do! show &quot;acquire_claim(bob, file:UtilTests.fs) — now free after alice&#39;s release&quot; bobAcquire2
+<a id="L507"></a> 507      let claim2Id, claim2Fence = claimIdAndFenceFromAcquireResult bobAcquire2
+<a id="L508"></a> 508  
+<a id="L509"></a> 509      let! _ = git worktree [ &quot;checkout&quot;; &quot;-b&quot;; &quot;work-break&quot; ]
+<a id="L510"></a> 510      let breakingUtilTests =
+<a id="L511"></a> 511        &quot;module Fixture.UtilTests\n\n&quot; +
+<a id="L512"></a> 512        &quot;open Expecto\n&quot; +
+<a id="L513"></a> 513        &quot;open Expecto.Flip\n\n&quot; +
+<a id="L514"></a> 514        &quot;let add a b = a - b\n\n&quot; +
+<a id="L515"></a> 515        &quot;[&lt;Tests&gt;]\n&quot; +
+<a id="L516"></a> 516        &quot;let tests =\n&quot; +
+<a id="L517"></a> 517        &quot;  testList \&quot;Fixture.Util\&quot; [\n&quot; +
+<a id="L518"></a> 518        &quot;    test \&quot;add 2 2 = 4\&quot; {\n&quot; +
+<a id="L519"></a> 519        &quot;      add 2 2 |&gt; Expect.equal \&quot;2+2=4\&quot; 4\n&quot; +
+<a id="L520"></a> 520        &quot;    }\n&quot; +
+<a id="L521"></a> 521        &quot;    test \&quot;add 5 5 = 10\&quot; {\n&quot; +
+<a id="L522"></a> 522        &quot;      add 5 5 |&gt; Expect.equal \&quot;5+5=10\&quot; 10\n&quot; +
+<a id="L523"></a> 523        &quot;    }\n&quot; +
+<a id="L524"></a> 524        &quot;  ]\n&quot;
+<a id="L525"></a> 525      let! breakSha = writeAndCommit worktree &quot;UtilTests.fs&quot; breakingUtilTests &quot;break: introduce a regression in add (expected to block landing)&quot;
+<a id="L526"></a> 526  
+<a id="L527"></a> 527      let! failedSnapshot =
+<a id="L528"></a> 528        waitForLiveSnapshot http (seconds 120.0) &quot;the regression is discovered as a real failure before landing is requested&quot;
+<a id="L529"></a> 529          (fun s -&gt; s.Running = 0 &amp;&amp; s.Failed &gt;= 1)
+<a id="L530"></a> 530      assertTrue &quot;the regression genuinely fails at least one live-tested test&quot; (failedSnapshot.Failed &gt;= 1)
+<a id="L531"></a> 531      do! show &quot;live-testing after the breaking edit&quot; (sprintf &quot;Total=%d Passed=%d Failed=%d&quot; failedSnapshot.Total failedSnapshot.Passed failedSnapshot.Failed)
+<a id="L532"></a> 532  
+<a id="L533"></a> 533      let! breakLandingResult = requestLanding bob &quot;bob&quot; (sprintf &quot;%s:%d&quot; claim2Id claim2Fence) breakSha &quot;land a regression (expected to block on the real failing test)&quot;
+<a id="L534"></a> 534      do! show &quot;request_landing(bob, BREAKING)&quot; breakLandingResult
+<a id="L535"></a> 535      assertTrue &quot;request_landing still queues the breaking landing (queueing always succeeds; verification is what blocks it)&quot; (breakLandingResult.Contains &quot;queued&quot;)
+<a id="L536"></a> 536  
+<a id="L537"></a> 537      let! wronglyLanded =
+<a id="L538"></a> 538        pollForUpTo (seconds gateTimeoutSeconds) (fun () -&gt; task {
+<a id="L539"></a> 539          let! branchSha = git mainRepo [ &quot;rev-parse&quot;; sprintf &quot;refs/heads/%s&quot; branch ]
+<a id="L540"></a> 540          return if branchSha = breakSha then Some branchSha else None
+<a id="L541"></a> 541        })
+<a id="L542"></a> 542      assertTrue (sprintf &quot;THE GATE PROOF (polled %.0fs): a landing carrying a commit that fails a real, discovered live test never fast-forwards the integration branch&quot; gateTimeoutSeconds) (Option.isNone wronglyLanded)
+<a id="L543"></a> 543  
+<a id="L544"></a> 544      let! finalBranchSha = git mainRepo [ &quot;rev-parse&quot;; sprintf &quot;refs/heads/%s&quot; branch ]
+<a id="L545"></a> 545      assertTrue &quot;the integration branch still sits exactly where the GOOD landing left it&quot; (finalBranchSha = goodSha)
+<a id="L546"></a> 546  
+<a id="L547"></a> 547      let! statusAfterBlock = getCohortStatus bob
+<a id="L548"></a> 548      do! show &quot;get_cohort_status — THE MONEY SHOT&quot; statusAfterBlock
+<a id="L549"></a> 549      let claim2Line = lineFor statusAfterBlock claim2Id
+<a id="L550"></a> 550      assertTrue &quot;the blocked landing&#39;s claim is still Held on its own line&quot; (claim2Line.Contains &quot;state=Held&quot;)
+<a id="L551"></a> 551      assertTrue &quot;the blocked landing&#39;s claim is NOT Released&quot; (not (claim2Line.Contains &quot;state=Released&quot;))
+<a id="L552"></a> 552      assertTrue &quot;the read model surfaces landings directly&quot; (statusAfterBlock.Contains &quot;Landings (&quot;)
+<a id="L553"></a> 553      assertTrue &quot;the breaking landing is Blocked on the REAL failing test&quot; (statusAfterBlock.Contains &quot;FailingTests&quot;)
+<a id="L554"></a> 554  
+<a id="L555"></a> 555      do! camera (pauseSeconds * 2.0)
+<a id="L556"></a> 556  
+<a id="L557"></a> 557      http.Dispose()
+<a id="L558"></a> 558      return failures
+<a id="L559"></a> 559    }
+<a id="L560"></a> 560  
+<a id="L561"></a> 561  // ──────────────────────────────── entry point ───────────────────────────────
+<a id="L562"></a> 562  
+<a id="L563"></a> 563  let private argValue (argv: string[]) (flag: string) (fallback: string option) : string =
+<a id="L564"></a> 564    let idx = Array.tryFindIndex ((=) flag) argv
+<a id="L565"></a> 565    match idx with
+<a id="L566"></a> 566    | Some i when i + 1 &lt; argv.Length -&gt; argv.[i + 1]
+<a id="L567"></a> 567    | _ -&gt;
+<a id="L568"></a> 568      match fallback with
+<a id="L569"></a> 569      | Some v -&gt; v
+<a id="L570"></a> 570      | None -&gt; failwithf &quot;missing required argument %s&quot; flag
+<a id="L571"></a> 571  
+<a id="L572"></a> 572  [&lt;EntryPoint&gt;]
+<a id="L573"></a> 573  let main argv =
+<a id="L574"></a> 574    try
+<a id="L575"></a> 575      match argv with
+<a id="L576"></a> 576      | _ when argv.Length &gt; 0 &amp;&amp; argv.[0] = &quot;setup-fixture&quot; -&gt;
+<a id="L577"></a> 577        let dir = argValue argv &quot;--dir&quot; None
+<a id="L578"></a> 578        setupFixture(dir).GetAwaiter().GetResult()
+<a id="L579"></a> 579        printfn &quot;fixture ready at %s&quot; dir
+<a id="L580"></a> 580        0
+<a id="L581"></a> 581      | _ when argv.Length &gt; 0 &amp;&amp; argv.[0] = &quot;run-beats&quot; -&gt;
+<a id="L582"></a> 582        let port = argValue argv &quot;--mcp-port&quot; None |&gt; int
+<a id="L583"></a> 583        let mainRepo = argValue argv &quot;--main-repo&quot; None
+<a id="L584"></a> 584        pauseSeconds &lt;- argValue argv &quot;--pause-seconds&quot; (Some &quot;3&quot;) |&gt; float
+<a id="L585"></a> 585        let gateTimeout = argValue argv &quot;--gate-timeout-seconds&quot; (Some &quot;40&quot;) |&gt; float
+<a id="L586"></a> 586        let sessionFile =
+<a id="L587"></a> 587          match Array.tryFindIndex ((=) &quot;--session-file&quot;) argv with
+<a id="L588"></a> 588          | Some i when i + 1 &lt; argv.Length -&gt; Some argv.[i + 1]
+<a id="L589"></a> 589          | _ -&gt; None
+<a id="L590"></a> 590        let failures = (runBeats port mainRepo gateTimeout sessionFile).GetAwaiter().GetResult()
+<a id="L591"></a> 591        Console.Out.WriteLine()
+<a id="L592"></a> 592        if failures = 0 then
+<a id="L593"></a> 593          Console.Out.WriteLine &quot;ALL BEATS PASSED — cohort landing gate proven: good change landed, breaking change automatically blocked.&quot;
+<a id="L594"></a> 594          0
+<a id="L595"></a> 595        else
+<a id="L596"></a> 596          Console.Out.WriteLine(sprintf &quot;%d ASSERTION(S) FAILED — see [FAIL] lines above.&quot; failures)
+<a id="L597"></a> 597          1
+<a id="L598"></a> 598      | _ -&gt;
+<a id="L599"></a> 599        eprintfn &quot;usage: CohortOrchestrator (setup-fixture --dir DIR) | (run-beats --mcp-port N --main-repo DIR [--pause-seconds N] [--gate-timeout-seconds N])&quot;
+<a id="L600"></a> 600        2
+<a id="L601"></a> 601    with ex -&gt;
+<a id="L602"></a> 602      eprintfn &quot;FATAL: %s&quot; (ex.ToString())
+<a id="L603"></a> 603      1
+<a id="L604"></a> 604  
+</pre></body></html>

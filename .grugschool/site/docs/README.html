@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Documentation</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-documentation">SageFs Documentation</h1>
+<p>Here's where everything lives. If you're just trying to get running, start at the top and work down.
+Everything else is reference material you can come back to when you need it.</p>
+<h2 id="start-here">Start here</h2>
+<ul>
+<li><strong><a href="progress.md">What SageFs has become</a></strong>: what you had, what you have now, and why it matters, stretch by stretch since February, each change linked to its code. The newest window is 2026-10-01, and a note at the top of the page says which release carries it and what the latest release is</li>
+<li><strong><a href="roadmap.md">Roadmap</a></strong>: what I'm building now, what's next, and the ideas further out. An item moves to Built on its own when its code lands</li>
+<li><strong><a href="../Readme.html#get-started">Get Started</a></strong>: install, check your environment, start the daemon, connect an editor</li>
+<li><strong><a href="live-testing-without-an-agent.md">Live testing without an agent</a></strong>: from an F# project and an editor to red and green in your editor, with no agent involved</li>
+<li><strong><a href="agents.md">Using SageFs with AI agents</a></strong>: install the SageFs skill, so your agent uses the REPL instead of rebuilding, and pull it back when it drifts</li>
+<li><strong><a href="workflow-modes.md">Workflow Modes</a></strong>: REPL, Live Testing, and Hot Reload: when to use which, and how the Live Testing <em>workflow</em> differs from the live-testing <em>toggle</em></li>
+<li><strong><a href="../Readme.html#what-you-get-in-each-editor">What you get in each editor</a></strong>: VS Code, Neovim, the web dashboard, and MCP</li>
+<li><strong><a href="../Readme.html#test-and-coverage-marks">Test and coverage marks</a></strong>: what the colored markers mean and where each editor draws them</li>
+<li><strong><a href="../Readme.html#coming-from-another-language">Coming from another language</a></strong>: Python, Jupyter, C#, Java, JS/TS, Rust, or F# koans</li>
+</ul>
+<h2 id="feature-deep-dives">Feature deep dives</h2>
+<ul>
+<li><strong><a href="how-hot-reload-works.md">How hot reload works</a></strong>: the ideas it borrows (Erlang, Clojure, Smalltalk), what F# and .NET lack by default, and a row-by-row comparison with .NET's hot reload that says where it is level, where it is behind and what the plan is</li>
+<li><strong><a href="how-live-testing-works.md">How live testing works</a></strong>: one keystroke, in the order the data moves, and a row-by-row comparison with Visual Studio Live Unit Testing, including the measured latency and what is still rough</li>
+<li><strong><a href="how-isolation-works.md">How SageFs opens projects plain FSI can't</a></strong>: why FSI fails on name-based assembly resolution, the process and closure design that avoids it, and how a project's pinned versions are adapted to or refused</li>
+<li><strong><a href="vs-dotnet-watch.md">SageFs and <code>dotnet watch</code></a></strong>: re-running tests and updating a running app, side by side, and when <code>dotnet watch</code> is the better pick</li>
+<li><strong><a href="hot-reload.md">Hot Reload</a></strong>: file watch → FSI eval → Harmony patch → browser refresh, and its current limits</li>
+<li><strong><a href="live-testing-as-you-type.md">Live Testing As You Type</a></strong>: the three-speed feedback pipeline</li>
+<li><strong><a href="property-and-mutation-testing.md">Property, Mutation and Simulation Testing</a></strong>: making your own test suite strong enough that a green run means something: property testing, mutation testing and deterministic simulation in whichever framework you already use (with Expecto/FsCheck recipes for F#), and why the SageFs REPL makes them affordable to write</li>
+<li><strong><a href="multi-session.md">Multi-Session</a></strong>: one daemon, many isolated worker processes</li>
+<li><strong><a href="session-isolation.md">Session Isolation</a></strong>: how sessions stay out of each other's way</li>
+<li><strong><a href="why-fsharp.md">Why F#?</a></strong>: language rationale, from the person who had to live with the decision</li>
+</ul>
+<h2 id="reference">Reference</h2>
+<ul>
+<li><strong><a href="ecosystem-compatibility.md">Can I use SageFs with…?</a></strong>: Falco, Giraffe, Saturn, Oxpecker, plain ASP.NET, Fable/SAFE, React/Vue/Angular, Native AOT, .NET Framework</li>
+<li><strong><a href="FEATURE_MATRIX.md">Feature Matrix</a></strong>: capabilities across VS Code, Neovim, the web dashboard, and MCP</li>
+<li><strong><a href="mcp-tools.md">MCP Tools</a></strong>: the affordance-gated tools and per-client config</li>
+<li><strong><a href="sse-events.md">SSE Events</a></strong>: wire format for the events editors consume</li>
+<li><strong><a href="binary-format-spec.md">Binary Format Spec</a></strong>: the <code>.sagefs</code> and <code>.sagetc</code> persistence formats</li>
+<li><strong><a href="binary-format-benchmarks.md">Binary Format Benchmarks</a></strong>: serialization performance data</li>
+<li><strong><a href="repl-loop-benchmarks.md">The REPL Loop, Measured</a></strong>: what a check in a warm session costs against a build plus filtered tests, across three projects</li>
+<li><strong><a href="architecture.md">System Architecture</a></strong>: daemon, workers, dashboard, and the MCP surface</li>
+<li><strong><a href="configuration.md">Configuration</a></strong>: every <code>SAGEFS_*</code> environment variable, with its default and what it is for</li>
+<li><strong><a href="TROUBLESHOOTING.md">Troubleshooting</a></strong>: first-run issues, runtime problems, where the logs are, what Degraded means, platform fixes</li>
+<li><strong><a href="arcade-and-large-repos.md">Arcade repos and repos with many projects</a></strong>: a repo-local SDK in <code>global.json</code>, output under <code>artifacts/</code>, picking one project among dozens, and a warmup longer than one status wait</li>
+</ul>
+<h2 id="for-contributors">For contributors</h2>
+<ul>
+<li><strong><a href="../CONTRIBUTING.md">Contributing Guide</a></strong>: development workflow, testing, PRs</li>
+<li><strong><a href="decisions.md">Decisions</a></strong>: things I looked at and said no to, and the design calls behind hot reload, live testing and live values, each with its evidence and what would reopen it</li>
+<li><strong><a href="architecture-decisions.md">Architecture Decision Records</a></strong>: persistence, typed errors, MCP, module composition, and superseded frontend decisions</li>
+<li><strong><a href="LIVE_TESTING_GUIDE.md">Live Testing Guide</a></strong>: implementation details of the test pipeline</li>
+<li><strong><a href="FEATURES_SURVEY.md">Features Survey</a></strong>: module inventory</li>
+</ul>
+<p>Finding something here that's wrong or out of date? Open an issue, or a PR. I'd rather know.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

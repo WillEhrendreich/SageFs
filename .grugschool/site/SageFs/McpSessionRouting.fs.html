@@ -1,0 +1,338 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/McpSessionRouting.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/McpSessionRouting.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// Pure session working-directory routing/matching helpers, extracted from the
+<a id="L6"></a>   6  /// Mcp.fs accretion hub (roast-8 &#167;2/&#167;14 item 2). No `McpContext`, no IO — these
+<a id="L7"></a>   7  /// operate on a `SessionInfo list` plus path strings, so they are trivially
+<a id="L8"></a>   8  /// testable (see SessionIsolationTests) and shrink the MCP tool file. McpTools
+<a id="L9"></a>   9  /// re-exposes them by `open`ing this module, so its call sites are unchanged.
+<a id="L10"></a>  10  module McpSessionRouting =
+<a id="L11"></a>  11  
+<a id="L12"></a>  12    /// Normalize a path for comparison: trim trailing separators, lowercase on Windows.
+<a id="L13"></a>  13    let normalizePath (p: string) =
+<a id="L14"></a>  14      let trimmed = p.TrimEnd(&#39;/&#39;, &#39;\\&#39;)
+<a id="L15"></a>  15      match Environment.OSVersion.Platform = PlatformID.Win32NT with
+<a id="L16"></a>  16      | true -&gt; trimmed.Replace(&#39;/&#39;, &#39;\\&#39;).ToLowerInvariant()
+<a id="L17"></a>  17      | false -&gt; trimmed
+<a id="L18"></a>  18  
+<a id="L19"></a>  19    /// Where a call that names no session id looks for its session: the caller&#39;s active one, or the one session that works in
+<a id="L20"></a>  20    /// a directory. It replaces a `string option` whose `None` meant &quot;the active session&quot; only by habit, so a reader of a
+<a id="L21"></a>  21    /// signature sees the two ways to route, and a blank directory argument cannot be taken for a directory.
+<a id="L22"></a>  22    [&lt;RequireQualifiedAccess&gt;]
+<a id="L23"></a>  23    type RouteTarget =
+<a id="L24"></a>  24      | ActiveSession
+<a id="L25"></a>  25      | InDirectory of workingDirectory: string
+<a id="L26"></a>  26  
+<a id="L27"></a>  27    module RouteTarget =
+<a id="L28"></a>  28      /// A tool&#39;s `working_directory` argument: blank names no directory.
+<a id="L29"></a>  29      let ofArgument (workingDirectory: string) : RouteTarget =
+<a id="L30"></a>  30        match String.IsNullOrWhiteSpace workingDirectory with
+<a id="L31"></a>  31        | true -&gt; RouteTarget.ActiveSession
+<a id="L32"></a>  32        | false -&gt; RouteTarget.InDirectory workingDirectory
+<a id="L33"></a>  33  
+<a id="L34"></a>  34      /// For the callers that still carry the optional directory (`resolveSessionId` takes one).
+<a id="L35"></a>  35      let ofOption (workingDirectory: string option) : RouteTarget =
+<a id="L36"></a>  36        match workingDirectory with
+<a id="L37"></a>  37        | Some directory -&gt; RouteTarget.InDirectory directory
+<a id="L38"></a>  38        | None -&gt; RouteTarget.ActiveSession
+<a id="L39"></a>  39  
+<a id="L40"></a>  40      let toOption (target: RouteTarget) : string option =
+<a id="L41"></a>  41        match target with
+<a id="L42"></a>  42        | RouteTarget.InDirectory directory -&gt; Some directory
+<a id="L43"></a>  43        | RouteTarget.ActiveSession -&gt; None
+<a id="L44"></a>  44  
+<a id="L45"></a>  45    /// Sessions whose registered WorkingDirectory matches `workingDir` exactly.
+<a id="L46"></a>  46    /// Public because a McpTools caller outside the deep-match helpers uses it.
+<a id="L47"></a>  47    let sessionsMatchingWorkingDir (sessions: WorkerProtocol.SessionInfo list) (workingDir: string) =
+<a id="L48"></a>  48      let target = normalizePath workingDir
+<a id="L49"></a>  49      sessions
+<a id="L50"></a>  50      |&gt; List.filter (fun s -&gt; normalizePath s.WorkingDirectory = target)
+<a id="L51"></a>  51  
+<a id="L52"></a>  52    /// Parent segment of a path, tolerant of either separator style (tests and
+<a id="L53"></a>  53    /// some callers use Windows-style paths regardless of host OS).
+<a id="L54"></a>  54    let private parentSegment (path: string) : string option =
+<a id="L55"></a>  55      match path.LastIndexOfAny([| &#39;\\&#39;; &#39;/&#39; |]) with
+<a id="L56"></a>  56      | i when i &gt; 0 -&gt; Some(path.Substring(0, i))
+<a id="L57"></a>  57      | _ -&gt; None
+<a id="L58"></a>  58  
+<a id="L59"></a>  59    /// Pure: true when some directory between `root` (exclusive) and `target`
+<a id="L60"></a>  60    /// (inclusive) carries its OWN checkout marker — `target` sits inside a
+<a id="L61"></a>  61    /// NESTED checkout (a git worktree under `root`, e.g.
+<a id="L62"></a>  62    /// `.claude/worktrees/agent-x`), so it is a routing boundary, not part of
+<a id="L63"></a>  63    /// `root`&#39;s session even though the path is textually nested under it.
+<a id="L64"></a>  64    /// `hasCheckoutMarker` is injected so this stays pure/testable without disk
+<a id="L65"></a>  65    /// I/O — mirrors SageFs.FileWatcher.isInNestedCheckout&#39;s semantics
+<a id="L66"></a>  66    /// (root&#39;s own marker never counts) but is kept independent since Mcp.fs
+<a id="L67"></a>  67    /// does not depend on FileWatcher.
+<a id="L68"></a>  68    let crossesCheckoutBoundaryWith (hasCheckoutMarker: string -&gt; bool) (DirPath root) (DirPath target) : bool =
+<a id="L69"></a>  69      let rootNorm = normalizePath root
+<a id="L70"></a>  70      let rec walk (dirOpt: string option) =
+<a id="L71"></a>  71        match dirOpt with
+<a id="L72"></a>  72        | None -&gt; false
+<a id="L73"></a>  73        | Some dir -&gt;
+<a id="L74"></a>  74          match String.Equals(normalizePath dir, rootNorm, StringComparison.OrdinalIgnoreCase) with
+<a id="L75"></a>  75          | true -&gt; false
+<a id="L76"></a>  76          | false -&gt;
+<a id="L77"></a>  77            match hasCheckoutMarker dir with
+<a id="L78"></a>  78            | true -&gt; true
+<a id="L79"></a>  79            | false -&gt; walk (parentSegment dir)
+<a id="L80"></a>  80      walk (Some target)
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    /// WHY — agents call tools with the directory they are WORKING IN, which is
+<a id="L83"></a>  83    /// often a subdirectory of the registered session root (e.g. repo\tests while
+<a id="L84"></a>  84    /// the session is rooted at repo). Exact-only matching turned that into
+<a id="L85"></a>  85    /// &quot;No sessions match&quot; while list_sessions showed the session plainly present;
+<a id="L86"></a>  86    /// status and list disagreed and only an explicit switch_session recovered
+<a id="L87"></a>  87    /// (friction report 2026-08). Because — matching falls back to sessions whose
+<a id="L88"></a>  88    /// registered directory is a path-boundary ancestor of the requested one, so a
+<a id="L89"></a>  89    /// request from inside a session&#39;s tree routes to that session instead of vanishing.
+<a id="L90"></a>  90    /// EXCEPT across a checkout boundary (sagefs-multiagent-vision.md &#167;3.2,
+<a id="L91"></a>  91    /// Phase 0 item 3): a request from `.claude/worktrees/x` under a session
+<a id="L92"></a>  92    /// rooted at the main checkout must NOT silently route to that session —
+<a id="L93"></a>  93    /// the worktree is a DIFFERENT checkout even though the path is nested.
+<a id="L94"></a>  94    let sessionsMatchingWorkingDirDeepWith
+<a id="L95"></a>  95      (hasCheckoutMarker: string -&gt; bool)
+<a id="L96"></a>  96      (sessions: WorkerProtocol.SessionInfo list)
+<a id="L97"></a>  97      (workingDir: string) =
+<a id="L98"></a>  98      let target = normalizePath workingDir
+<a id="L99"></a>  99      match sessionsMatchingWorkingDir sessions workingDir with
+<a id="L100"></a> 100      | [] -&gt;
+<a id="L101"></a> 101        let isPathAncestorOf (ancestor: string) (candidate: string) =
+<a id="L102"></a> 102          candidate.StartsWith(ancestor + &quot;\\&quot;, StringComparison.Ordinal)
+<a id="L103"></a> 103          || candidate.StartsWith(ancestor + &quot;/&quot;, StringComparison.Ordinal)
+<a id="L104"></a> 104        sessions
+<a id="L105"></a> 105        |&gt; List.filter (fun s -&gt;
+<a id="L106"></a> 106          let baseDir = normalizePath s.WorkingDirectory
+<a id="L107"></a> 107          not (String.IsNullOrWhiteSpace baseDir)
+<a id="L108"></a> 108          &amp;&amp; isPathAncestorOf baseDir target
+<a id="L109"></a> 109          &amp;&amp; not (crossesCheckoutBoundaryWith hasCheckoutMarker (DirPath baseDir) (DirPath target)))
+<a id="L110"></a> 110      | matched -&gt; matched
+<a id="L111"></a> 111  
+<a id="L112"></a> 112    let sessionsMatchingWorkingDirDeep (sessions: WorkerProtocol.SessionInfo list) (workingDir: string) =
+<a id="L113"></a> 113      sessionsMatchingWorkingDirDeepWith Checkout.hasCheckoutMarker sessions workingDir
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    /// Honest failure: when working-directory routing finds nothing, say what DOES
+<a id="L116"></a> 116    /// exist so the agent can reconcile the disagreement without a second tool call.
+<a id="L117"></a> 117    let formatExistingSessionsHint (sessions: WorkerProtocol.SessionInfo list) =
+<a id="L118"></a> 118      match sessions with
+<a id="L119"></a> 119      | [] -&gt; &quot;(none running)&quot;
+<a id="L120"></a> 120      | _ -&gt;
+<a id="L121"></a> 121        sessions
+<a id="L122"></a> 122        |&gt; List.map (fun s -&gt;
+<a id="L123"></a> 123          sprintf &quot;%s (%s, dir: %s)&quot;
+<a id="L124"></a> 124            (WorkerProtocol.SessionId.value s.Id)
+<a id="L125"></a> 125            (WorkerProtocol.SessionLifecycleStatus.label s.Status)
+<a id="L126"></a> 126            s.WorkingDirectory)
+<a id="L127"></a> 127        |&gt; String.concat &quot;; &quot;
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    /// The OPENING words of the two reasons that mean &quot;no session exists for
+<a id="L130"></a> 130    /// this request&quot; — as opposed to a session that exists but cannot take
+<a id="L131"></a> 131    /// work yet (warming up, faulted, ambiguous).
+<a id="L132"></a> 132    ///
+<a id="L133"></a> 133    /// WHY the openers and not the whole sentence: the tail of these messages
+<a id="L134"></a> 134    /// names the tools that can create a session, and that tail has already
+<a id="L135"></a> 135    /// changed once (2026-10-06: &quot;Use create_session&quot; became &quot;Use
+<a id="L136"></a> 136    /// get_available_projects, then create_project_session, ...&quot;). A client that
+<a id="L137"></a> 137    /// matched the old tail silently stopped recognising &quot;no session&quot; — the
+<a id="L138"></a> 138    /// Jupyter kernel could no longer create one, and every test that fed the
+<a id="L139"></a> 139    /// OLD wording still passed. The opener states the situation; the tail only
+<a id="L140"></a> 140    /// suggests a fix.
+<a id="L141"></a> 141    ///
+<a id="L142"></a> 142    /// The openers live here, next to the messages they belong to, so the
+<a id="L143"></a> 143    /// daemon&#39;s wording and the clients that read it cannot drift apart.
+<a id="L144"></a> 144    let noSessionAnywhereOpener = &quot;No active session.&quot;
+<a id="L145"></a> 145  
+<a id="L146"></a> 146    let noSessionMatchesWorkingDirectoryOpener = &quot;No sessions match workingDirectory&quot;
+<a id="L147"></a> 147  
+<a id="L148"></a> 148    /// Does this reason mean &quot;there is no session to route this to&quot;, so a
+<a id="L149"></a> 149    /// client MAY create one? A reason about a session that EXISTS but is
+<a id="L150"></a> 150    /// warming up, faulted or ambiguous says so with its own explicit &quot;Do NOT
+<a id="L151"></a> 151    /// create&quot; guidance, and that exclusion wins: a warming-up session must
+<a id="L152"></a> 152    /// never be mistaken for &quot;create a new one&quot;.
+<a id="L153"></a> 153    ///
+<a id="L154"></a> 154    /// WHY the opener is MATCHED rather than required at the start: the same
+<a id="L155"></a> 155    /// reason reaches a client in two shapes — the RAW one
+<a id="L156"></a> 156    /// (`errorDetails.fields.reason`, which is the DU&#39;s own field) and the
+<a id="L157"></a> 157    /// DESCRIBED one (the flat `error` field, which `SageFsError.describe`
+<a id="L158"></a> 158    /// has already prefixed with &quot;Session not reachable: &quot;). A client that
+<a id="L159"></a> 159    /// reads only the described shape would see the opener in the middle of
+<a id="L160"></a> 160    /// the string, so the opener is looked for anywhere in it.
+<a id="L161"></a> 161    let reasonMeansNoSessionExists (reason: string) =
+<a id="L162"></a> 162      let saysNoSession =
+<a id="L163"></a> 163        reason.Contains(noSessionAnywhereOpener, StringComparison.Ordinal)
+<a id="L164"></a> 164        || reason.Contains(noSessionMatchesWorkingDirectoryOpener, StringComparison.Ordinal)
+<a id="L165"></a> 165      saysNoSession &amp;&amp; not (reason.Contains(&quot;Do NOT create&quot;))
+<a id="L166"></a> 166  
+<a id="L167"></a> 167    /// Find a session whose WorkingDirectory matches the given path.
+<a id="L168"></a> 168    /// Convenience helper only — authoritative callers must detect ambiguity
+<a id="L169"></a> 169    /// before selecting a single session.
+<a id="L170"></a> 170    let resolveSessionByWorkingDir (sessions: WorkerProtocol.SessionInfo list) (workingDir: string) : WorkerProtocol.SessionInfo option =
+<a id="L171"></a> 171      sessionsMatchingWorkingDir sessions workingDir
+<a id="L172"></a> 172      |&gt; List.tryHead
+<a id="L173"></a> 173  
+<a id="L174"></a> 174    let private formatSessionRoutingChoice (session: WorkerProtocol.SessionInfo) =
+<a id="L175"></a> 175      sprintf &quot;  %s  %s  %s&quot;
+<a id="L176"></a> 176        (WorkerProtocol.SessionId.value session.Id)
+<a id="L177"></a> 177        (WorkerProtocol.SessionLifecycleStatus.label session.Status)
+<a id="L178"></a> 178        session.WorkingDirectory
+<a id="L179"></a> 179  
+<a id="L180"></a> 180    /// Public because McpTools&#39; resolveSessionId formats this ambiguity error.
+<a id="L181"></a> 181    let formatWorkingDirectoryAmbiguity (prefix: string) (DirPath workingDir) (sessions: WorkerProtocol.SessionInfo list) =
+<a id="L182"></a> 182      let matches =
+<a id="L183"></a> 183        sessions
+<a id="L184"></a> 184        |&gt; List.map formatSessionRoutingChoice
+<a id="L185"></a> 185        |&gt; String.concat &quot;\n&quot;
+<a id="L186"></a> 186      sprintf &quot;%s &#39;%s&#39;.\n\nUse switch_session to select one before calling other tools, or pass sessionId explicitly on every call.\n\nMatching sessions:\n%s&quot;
+<a id="L187"></a> 187        prefix workingDir matches
+<a id="L188"></a> 188  
+<a id="L189"></a> 189    /// Why a session can&#39;t take work. Carried on FaultedSession so every tool
+<a id="L190"></a> 190    /// that refuses a faulted session can say WHY. Before this, get_fsi_status
+<a id="L191"></a> 191    /// and every other tool said &quot;Session is faulted. Run reset...&quot; and the real
+<a id="L192"></a> 192    /// reason (&quot;Not all DLLs are found ...&quot;) only showed up in /api/sessions.
+<a id="L193"></a> 193    [&lt;RequireQualifiedAccess&gt;]
+<a id="L194"></a> 194    type FaultCause =
+<a id="L195"></a> 195      /// What the daemon recorded when the session faulted.
+<a id="L196"></a> 196      | Recorded of reason: string
+<a id="L197"></a> 197      /// Faulted, but whatever faulted it didn&#39;t say why.
+<a id="L198"></a> 198      | NoReasonRecorded
+<a id="L199"></a> 199      | Stopped
+<a id="L200"></a> 200  
+<a id="L201"></a> 201    module FaultCause =
+<a id="L202"></a> 202      let ofStatus (status: WorkerProtocol.SessionLifecycleStatus) : FaultCause =
+<a id="L203"></a> 203        match status with
+<a id="L204"></a> 204        | WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Reported reason) when not (System.String.IsNullOrWhiteSpace reason) -&gt;
+<a id="L205"></a> 205          FaultCause.Recorded reason
+<a id="L206"></a> 206        // A start that ran out of patience on every attempt: the whole explanation, not &quot;no reason recorded&quot;.
+<a id="L207"></a> 207        | WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.StartTimedOut failure) -&gt;
+<a id="L208"></a> 208          FaultCause.Recorded (StartEscalation.describe failure)
+<a id="L209"></a> 209        | WorkerProtocol.SessionLifecycleStatus.Stopped -&gt; FaultCause.Stopped
+<a id="L210"></a> 210        // default policy: this is only called for a status that&#39;s already been
+<a id="L211"></a> 211        // classified as faulted-or-stopped; anything else has no reason to give.
+<a id="L212"></a> 212        | _ -&gt; FaultCause.NoReasonRecorded
+<a id="L213"></a> 213  
+<a id="L214"></a> 214      /// The reason, in words an agent can act on.
+<a id="L215"></a> 215      let describe = function
+<a id="L216"></a> 216        | FaultCause.Recorded reason -&gt; reason
+<a id="L217"></a> 217        | FaultCause.NoReasonRecorded -&gt; &quot;No reason was recorded for this fault. The daemon log has the details.&quot;
+<a id="L218"></a> 218        | FaultCause.Stopped -&gt; &quot;The session was stopped.&quot;
+<a id="L219"></a> 219  
+<a id="L220"></a> 220    /// Convert a resolved session ID string to SessionId for SessionOps calls.
+<a id="L221"></a> 221    /// Pre-condition: sid came from resolveSessionId or session lookup (already valid format).
+<a id="L222"></a> 222    /// Moved here from Mcp.fs to keep that file under its line budget.
+<a id="L223"></a> 223    let toSessionId (sid: string) =
+<a id="L224"></a> 224      match WorkerProtocol.SessionId.validate sid with
+<a id="L225"></a> 225      | Ok id -&gt; id
+<a id="L226"></a> 226      | Error e -&gt; failwithf &quot;Invalid resolved session ID &#39;%s&#39;: %s&quot; sid e
+<a id="L227"></a> 227  
+<a id="L228"></a> 228    /// Typed outcome of resolving which session a tool call should target.
+<a id="L229"></a> 229    /// Guidance text is a pure function of this union: a session that exists in
+<a id="L230"></a> 230    /// the registry is never reported as gone. `Gone` is produced only when the
+<a id="L231"></a> 231    /// session is genuinely absent (never created, or explicitly stopped).
+<a id="L232"></a> 232    ///
+<a id="L233"></a> 233    /// Moved here from Mcp.fs, with its two pure companions below, for the reason
+<a id="L234"></a> 234    /// this file&#39;s own header gives: no `McpContext`, no IO, and Mcp.fs sits at
+<a id="L235"></a> 235    /// its line budget where every line it does not carry is headroom for a fix.
+<a id="L236"></a> 236    type SessionResolution =
+<a id="L237"></a> 237      | Routable of sessionId: string
+<a id="L238"></a> 238      | WarmingUp of sessionId: string * status: WorkerProtocol.SessionLifecycleStatus
+<a id="L239"></a> 239      | Unroutable of sessionId: string * status: WorkerProtocol.SessionLifecycleStatus
+<a id="L240"></a> 240      | FaultedSession of sessionId: string * cause: FaultCause
+<a id="L241"></a> 241      /// The caller supplied an explicit `sessionId` that is not one. `given` is
+<a id="L242"></a> 242      /// the argument as it arrived: the shape this refusal exists for is an
+<a id="L243"></a> 243      /// error message copied back into the argument, and quoting it is the only
+<a id="L244"></a> 244      /// way the caller can see what was actually sent. `reason` is
+<a id="L245"></a> 245      /// `SessionId.validate`&#39;s own words.
+<a id="L246"></a> 246      | InvalidSessionId of given: string * reason: string
+<a id="L247"></a> 247      | Gone of message: string
+<a id="L248"></a> 248  
+<a id="L249"></a> 249    /// The session id an explicit `sessionId` argument names, or the refusal to
+<a id="L250"></a> 250    /// send back. `SessionId.validate` is the only judge of the format; this
+<a id="L251"></a> 251    /// keeps its Error from being thrown away at the routing boundary, where an
+<a id="L252"></a> 252    /// argument that was not an id used to reach `toSessionId` and become an
+<a id="L253"></a> 253    /// exception the MCP layer could only render as &quot;tool call threw&quot;.
+<a id="L254"></a> 254    let classifyExplicitSessionId (given: string) : Result&lt;WorkerProtocol.SessionId, SessionResolution&gt; =
+<a id="L255"></a> 255      match WorkerProtocol.SessionId.validate given with
+<a id="L256"></a> 256      | Ok id -&gt; Result.Ok id
+<a id="L257"></a> 257      | Error reason -&gt; Result.Error (InvalidSessionId (given, reason))
+<a id="L258"></a> 258  
+<a id="L259"></a> 259    /// Pure classification: decide the resolution from registry knowledge.
+<a id="L260"></a> 260    /// INVARIANT: `Gone` is produced only when the session is absent from the
+<a id="L261"></a> 261    /// registry; an existing session is always Routable, WarmingUp, Unroutable,
+<a id="L262"></a> 262    /// or FaultedSession — never Gone.
+<a id="L263"></a> 263    let classifySessionAvailability
+<a id="L264"></a> 264      (info: WorkerProtocol.SessionInfo option)
+<a id="L265"></a> 265      (proxyAvailable: bool)
+<a id="L266"></a> 266      : SessionResolution =
+<a id="L267"></a> 267      match info with
+<a id="L268"></a> 268      | Some i when proxyAvailable -&gt; Routable (WorkerProtocol.SessionId.value i.Id)
+<a id="L269"></a> 269      | Some i -&gt;
+<a id="L270"></a> 270        match i.Status with
+<a id="L271"></a> 271        | WorkerProtocol.SessionLifecycleStatus.Starting _
+<a id="L272"></a> 272        | WorkerProtocol.SessionLifecycleStatus.Restarting _ -&gt;
+<a id="L273"></a> 273          WarmingUp (WorkerProtocol.SessionId.value i.Id, i.Status)
+<a id="L274"></a> 274        | WorkerProtocol.SessionLifecycleStatus.Faulted _
+<a id="L275"></a> 275        | WorkerProtocol.SessionLifecycleStatus.Stopped -&gt;
+<a id="L276"></a> 276          FaultedSession (WorkerProtocol.SessionId.value i.Id, FaultCause.ofStatus i.Status)
+<a id="L277"></a> 277        | _ -&gt;
+<a id="L278"></a> 278          Unroutable (WorkerProtocol.SessionId.value i.Id, i.Status)
+<a id="L279"></a> 279      | None -&gt;
+<a id="L280"></a> 280        Gone &quot;Session is no longer running. Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session to start a new one.&quot;
+<a id="L281"></a> 281  
+<a id="L282"></a> 282    /// Pure guidance: the agent-facing message for a resolution.
+<a id="L283"></a> 283    /// INVARIANT: &quot;create_session&quot; and &quot;no longer running&quot; appear only in the
+<a id="L284"></a> 284    /// Gone case — an existing session is never presented as missing.
+<a id="L285"></a> 285    let formatSessionResolution = function
+<a id="L286"></a> 286      | Routable _ -&gt; &quot;&quot;
+<a id="L287"></a> 287      | WarmingUp (sid, status) -&gt;
+<a id="L288"></a> 288        sprintf &quot;Session &#39;%s&#39; is still warming up (%s). Warmup takes seconds on a small project and minutes on a large repo, and get_session_status reports its progress. Call get_session_status with wait_seconds=60 to wait for readiness; do not sleep or poll. Do NOT create a new session — it will compete for resources and make warmup slower.&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)
+<a id="L289"></a> 289      | Unroutable (sid, status) -&gt;
+<a id="L290"></a> 290        sprintf &quot;Session &#39;%s&#39; exists (status: %s) but its worker is not routable yet — it may be mid-restart. Check get_session_status or list_sessions and re-check shortly. Do NOT create a duplicate session.&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)
+<a id="L291"></a> 291      | FaultedSession (sid, cause) -&gt;
+<a id="L292"></a> 292        sprintf &quot;Session &#39;%s&#39; is faulted. Why: %s\nRun reset_fsi_session or hard_reset_fsi_session to recover.&quot; sid (FaultCause.describe cause)
+<a id="L293"></a> 293      | InvalidSessionId (_, reason) -&gt;
+<a id="L294"></a> 294        sprintf &quot;The sessionId argument is not a session ID (%s). A session ID is 8 lowercase hex characters, for example &#39;03b4e1a2&#39;; call list_sessions to get one, or leave sessionId out to use the session bound to this connection.&quot; reason
+<a id="L295"></a> 295      | Gone msg -&gt; msg
+<a id="L296"></a> 296  
+<a id="L297"></a> 297    /// The session a tool call may use, or the typed refusal it answers with. The reason says what the session
+<a id="L298"></a> 298    /// is doing; the next step comes from `SageFsError.suggestedAction`, so it is said once. A warming session is `SessionRestarting` (its next step is to wait), a faulted one is a
+<a id="L299"></a> 299    /// worker the agent has to reset, and a session that is gone keeps the routing text, which already
+<a id="L300"></a> 300    /// names the tools that create one.
+<a id="L301"></a> 301    let routed (resolution: SessionResolution) : Result&lt;string, SageFsError&gt; =
+<a id="L302"></a> 302      match resolution with
+<a id="L303"></a> 303      | Routable sid -&gt; Result.Ok sid
+<a id="L304"></a> 304      | WarmingUp (sid, status) -&gt;
+<a id="L305"></a> 305        Result.Error (SageFsError.SessionRestarting(sid, sprintf &quot;Session &#39;%s&#39; is still warming up (%s).&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)))
+<a id="L306"></a> 306      | Unroutable (sid, status) -&gt;
+<a id="L307"></a> 307        Result.Error (SageFsError.SessionNotRoutable (sprintf &quot;session &#39;%s&#39; exists (status: %s) but its worker is not routable yet, which usually means it is mid-restart.&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)))
+<a id="L308"></a> 308      | FaultedSession (sid, cause) -&gt;
+<a id="L309"></a> 309        Result.Error (SageFsError.WorkerCommunicationFailed(sid, sprintf &quot;the session is faulted. Why: %s&quot; (FaultCause.describe cause)))
+<a id="L310"></a> 310      // A caller-side argument error, not a session state: the resolution&#39;s own
+<a id="L311"></a> 311      // guidance is the whole answer (&quot;not a session ID, here is the shape&quot;).
+<a id="L312"></a> 312      | InvalidSessionId _ -&gt;
+<a id="L313"></a> 313        Result.Error (SageFsError.SessionNotRoutable (formatSessionResolution resolution))
+<a id="L314"></a> 314      | Gone msg -&gt; Result.Error (SageFsError.SessionNotRoutable msg)
+<a id="L315"></a> 315  
+<a id="L316"></a> 316    /// The typed refusal a routing outcome stands for, for callers that record friction
+<a id="L317"></a> 317    /// rather than render guidance. `Gone` answers `None`: only the caller knows how many
+<a id="L318"></a> 318    /// sessions match its working directory, and that lookup is the IO the missing-session
+<a id="L319"></a> 319    /// split needs.
+<a id="L320"></a> 320    let routingErrorOf (resolution: SessionResolution) : SageFsError option =
+<a id="L321"></a> 321      match resolution with
+<a id="L322"></a> 322      | Routable _ -&gt; None
+<a id="L323"></a> 323      | WarmingUp (sid, status) -&gt;
+<a id="L324"></a> 324        Some (SageFsError.SessionNotRoutable (sprintf &quot;session &#39;%s&#39; is warming up (%s)&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)))
+<a id="L325"></a> 325      | Unroutable (sid, status) -&gt;
+<a id="L326"></a> 326        Some (SageFsError.SessionNotRoutable (sprintf &quot;session &#39;%s&#39; is not yet routable (%s)&quot; sid (WorkerProtocol.SessionLifecycleStatus.label status)))
+<a id="L327"></a> 327      | FaultedSession (sid, cause) -&gt;
+<a id="L328"></a> 328        Some (SageFsError.WorkerCommunicationFailed (sid, sprintf &quot;session is faulted: %s&quot; (FaultCause.describe cause)))
+<a id="L329"></a> 329      // The caller&#39;s argument is wrong, not the registry, and the resolution already
+<a id="L330"></a> 330      // carries the whole answer: what was sent, and what an id looks like.
+<a id="L331"></a> 331      | InvalidSessionId _ -&gt; Some (SageFsError.SessionNotRoutable (formatSessionResolution resolution))
+<a id="L332"></a> 332      | Gone _ -&gt; None
+<a id="L333"></a> 333  
+</pre></body></html>

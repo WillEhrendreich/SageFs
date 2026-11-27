@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A Content-Security-Policy for the dashboard</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-content-security-policy-for-the-dashboard">A Content-Security-Policy for the dashboard</h1>
+<p>Written 2026-11-11 with the escaping fix (roast 2, threats finding H3). No policy ships yet: one that the page can live
+with today would stop little, and one that stops what matters breaks the page. This is the finding and the work order.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Write the failing browser case in step 1 of the work order: the page under the policy below, zero <code>securitypolicyviolation</code> events, the Evaluate key, a navigation key and a completion click all working.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">No policy ships until the four inline scripts are gone (2026-11-11), because a policy the page can carry today still needs <code>'unsafe-inline'</code> for script.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">Datastar evaluates every <code>data-*</code> expression with <code>Function(</code>, so no policy the page can live with stops an injected Datastar attribute. The escaping sinks are the wall for that.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-a-policy-would-and-would-not-stop-here">What a policy would and would not stop here</h2>
+<p>The dashboard origin is in <code>OwnOrigins</code> (<code>SageFs/DaemonMode.fs</code>), so script running in the page may POST
+<code>/dashboard/eval</code>. That is why the escaping fix routes every attribute and Datastar expression through
+<code>SageFs/DashboardSinks.fs</code> and why <code>DashboardSinkTests</code> ratchets the raw calls to zero.</p>
+<p>A policy is a second wall behind that one. What it can and cannot do on this page:</p>
+<ul>
+<li>Datastar evaluates every <code>data-on:*</code>, <code>data-show</code>, <code>data-signals:*</code>, <code>data-class:*</code>, <code>data-attr:*</code>, <code>data-effect</code> and
+<code>data-text</code> value with <code>Function(</code>. The page cannot work without <code>script-src 'unsafe-eval'</code>. So an injected Datastar
+attribute runs under any policy the page can carry. A policy does not cover the class of bug the escaping fix closed.</li>
+<li>What a policy would stop: an injected <code>&lt;script&gt;</code> element, an inline event handler (<code>onerror=</code>, <code>onclick=</code>) and a
+<code>javascript:</code> URL. Those need <code>'unsafe-inline'</code> in <code>script-src</code>, which the page has no need for once its own inline
+scripts are gone.</li>
+</ul>
+<h2 id="what-the-page-carries-inline-today">What the page carries inline today</h2>
+<p>Measured from the source on 2026-11-11:</p>
+<ul>
+<li>Four inline <code>&lt;script&gt;</code> elements: <code>Dashboard.completionInsertScript</code>, <code>Dashboard.evaluatePopoverFocusScript</code>,
+<code>Dashboard.keyboardHandlerScript</code> (<code>SageFs/Dashboard.fs</code>, built with <code>sprintf</code> over <code>DomIds</code> constants and
+<code>KeyBindings</code>), and <code>LiveBindingsDock.flashScript</code> (<code>SageFs/LiveBindingsDock.fs</code>). <code>script-src 'self' 'unsafe-eval'</code>
+without a nonce or hash blocks all four: completion insertion, the Evaluate popover's focus, every keyboard shortcut
+and the live-value flash stop working.</li>
+<li>Two inline <code>&lt;style&gt;</code> elements: <code>fontFaceCss</code> in the shell head and the theme variables (<code>renderThemeVars</code>,
+<code>SageFs/DashboardFragments.fs</code>), which the stream re-sends on a theme change.</li>
+<li>About 330 <code>Attr.style</code> uses across the renderers, and Datastar's <code>data-attr:style</code> (the dock height). A <code>style-src</code>
+without <code>'unsafe-inline'</code> blocks style attributes, so style stays <code>'unsafe-inline'</code> until those move to classes.</li>
+</ul>
+<h2 id="work-order">Work order</h2>
+<ol>
+<li>Move the four inline scripts into one served file, <code>/dashboard/shell.js</code>, with the <code>DomIds</code> and key-binding table it
+needs read from <code>data-*</code> attributes on <code>&lt;body&gt;</code> (written through <code>Sink.attr</code>), so the file is constant and can be
+cached and hashed. RED first: a browser case in the style of <code>DashboardNarrowLayoutBrowserTests</code> that loads the page
+with the policy below set by the in-memory route and asserts no <code>securitypolicyviolation</code> event fires, then presses
+the Evaluate key, a session-navigation key and a completion click. It fails today on all four.</li>
+<li>Move <code>fontFaceCss</code> into <code>dashboard.css</code> (the font URLs are constants). The theme variables can stay inline under a
+per-response nonce, since the stream re-sends them: the nonce goes on the <code>&lt;style&gt;</code> the shell writes and on the one
+<code>renderThemeVars</code> patches.</li>
+<li>Then send, from the dashboard listener only (never the MCP port):
+<code>Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'</code>.
+<code>img-src data:</code> is for the cohort panel's SVG data URIs. The header is a constant in one place, and a
+<code>DashboardCspTests</code> case reads the served header against it.</li>
+<li>Later, not in this order: moving the 330 style attributes to classes so <code>style-src</code> can drop <code>'unsafe-inline'</code>. That
+is a design-system change and wants its own plan.</li>
+</ol>
+<p>The gate for step 3 is the browser case from step 1 across the state matrix the dashboard taste rules name (no
+sessions, sessions, explicit session, create from the picker, click into a session), with zero policy violations and
+zero console errors.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

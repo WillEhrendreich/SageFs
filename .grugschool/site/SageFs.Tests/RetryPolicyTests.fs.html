@@ -1,0 +1,136 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/RetryPolicyTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/RetryPolicyTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.RetryPolicyTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open Expecto
+<a id="L5"></a>   5  open Expecto.Flip
+<a id="L6"></a>   6  open FsCheck
+<a id="L7"></a>   7  open SageFs.RetryPolicy
+<a id="L8"></a>   8  open SageFs.Tests.SharedGenerators
+<a id="L9"></a>   9  open SageFs.Measures
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  [&lt;Tests&gt;]
+<a id="L12"></a>  12  let retryPolicyTests =
+<a id="L13"></a>  13    testList &quot;RetryPolicy&quot; [
+<a id="L14"></a>  14      testList &quot;shouldRetry&quot; [
+<a id="L15"></a>  15        test &quot;allows retry when attempt below max&quot; {
+<a id="L16"></a>  16          shouldRetry defaults 0 |&gt; Expect.isTrue &quot;attempt 0 should allow retry&quot;
+<a id="L17"></a>  17        }
+<a id="L18"></a>  18        test &quot;allows retry at max minus one&quot; {
+<a id="L19"></a>  19          shouldRetry defaults 2 |&gt; Expect.isTrue &quot;attempt 2 should allow retry with max 3&quot;
+<a id="L20"></a>  20        }
+<a id="L21"></a>  21        test &quot;disallows retry at max&quot; {
+<a id="L22"></a>  22          shouldRetry defaults 3 |&gt; Expect.isFalse &quot;attempt 3 should not allow retry with max 3&quot;
+<a id="L23"></a>  23        }
+<a id="L24"></a>  24        test &quot;disallows retry above max&quot; {
+<a id="L25"></a>  25          shouldRetry defaults 10 |&gt; Expect.isFalse &quot;attempt 10 should not allow retry&quot;
+<a id="L26"></a>  26        }
+<a id="L27"></a>  27        test &quot;custom config with higher max&quot; {
+<a id="L28"></a>  28          let config = { MaxRetries = 5; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L29"></a>  29          shouldRetry config 4 |&gt; Expect.isTrue &quot;attempt 4 with max 5 should allow&quot;
+<a id="L30"></a>  30        }
+<a id="L31"></a>  31      ]
+<a id="L32"></a>  32      testList &quot;backoffMs&quot; [
+<a id="L33"></a>  33        test &quot;attempt 0 gives base delay range&quot; {
+<a id="L34"></a>  34          let config = { MaxRetries = 3; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L35"></a>  35          let delay = backoffMs config 0
+<a id="L36"></a>  36          (delay, 50&lt;ms&gt;) |&gt; Expect.isGreaterThanOrEqual &quot;should be at least 50&quot;
+<a id="L37"></a>  37          (delay, 150&lt;ms&gt;) |&gt; Expect.isLessThan &quot;should be less than 150&quot;
+<a id="L38"></a>  38        }
+<a id="L39"></a>  39        test &quot;attempt 1 gives higher delay range&quot; {
+<a id="L40"></a>  40          let config = { MaxRetries = 3; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L41"></a>  41          let delay = backoffMs config 1
+<a id="L42"></a>  42          (delay, 100&lt;ms&gt;) |&gt; Expect.isGreaterThanOrEqual &quot;should be at least 100&quot;
+<a id="L43"></a>  43          (delay, 300&lt;ms&gt;) |&gt; Expect.isLessThan &quot;should be less than 300&quot;
+<a id="L44"></a>  44        }
+<a id="L45"></a>  45        test &quot;attempt 2 gives even higher delay range&quot; {
+<a id="L46"></a>  46          let config = { MaxRetries = 3; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L47"></a>  47          let delay = backoffMs config 2
+<a id="L48"></a>  48          (delay, 150&lt;ms&gt;) |&gt; Expect.isGreaterThanOrEqual &quot;should be at least 150&quot;
+<a id="L49"></a>  49          (delay, 450&lt;ms&gt;) |&gt; Expect.isLessThan &quot;should be less than 450&quot;
+<a id="L50"></a>  50        }
+<a id="L51"></a>  51        test &quot;zero jitter range returns base delay&quot; {
+<a id="L52"></a>  52          let config = { MaxRetries = 3; BaseDelayMs = PinnedDurations.retryBaseNoJitterMs }
+<a id="L53"></a>  53          let delay = backoffMs config 0
+<a id="L54"></a>  54          delay |&gt; Expect.equal &quot;should return exact base delay with no jitter&quot; 1&lt;ms&gt;
+<a id="L55"></a>  55        }
+<a id="L56"></a>  56      ]
+<a id="L57"></a>  57      testList &quot;decide&quot; [
+<a id="L58"></a>  58        test &quot;retryable predicate returns RetryAfter when attempts remain&quot; {
+<a id="L59"></a>  59          let ex = exn &quot;transient error&quot;
+<a id="L60"></a>  60          match decide (fun _ -&gt; true) defaults 0 ex with
+<a id="L61"></a>  61          | RetryAfter _ -&gt; ()
+<a id="L62"></a>  62          | other -&gt; failwithf &quot;expected RetryAfter but got %A&quot; other
+<a id="L63"></a>  63        }
+<a id="L64"></a>  64        test &quot;non-retryable predicate always gives up regardless of attempt&quot; {
+<a id="L65"></a>  65          let ex = exn &quot;permanent error&quot;
+<a id="L66"></a>  66          match decide (fun _ -&gt; false) defaults 0 ex with
+<a id="L67"></a>  67          | GiveUp _ -&gt; ()
+<a id="L68"></a>  68          | other -&gt; failwithf &quot;expected GiveUp but got %A&quot; other
+<a id="L69"></a>  69        }
+<a id="L70"></a>  70        test &quot;retryable predicate gives up when attempts exhausted&quot; {
+<a id="L71"></a>  71          let ex = exn &quot;transient error&quot;
+<a id="L72"></a>  72          match decide (fun _ -&gt; true) defaults defaults.MaxRetries ex with
+<a id="L73"></a>  73          | GiveUp _ -&gt; ()
+<a id="L74"></a>  74          | other -&gt; failwithf &quot;expected GiveUp but got %A&quot; other
+<a id="L75"></a>  75        }
+<a id="L76"></a>  76        test &quot;predicate receives the exception&quot; {
+<a id="L77"></a>  77          let target = exn &quot;specific&quot;
+<a id="L78"></a>  78          let mutable seen = None
+<a id="L79"></a>  79          match decide (fun e -&gt; seen &lt;- Some e; false) defaults 0 target with
+<a id="L80"></a>  80          | GiveUp _ -&gt;
+<a id="L81"></a>  81            seen |&gt; Expect.equal &quot;predicate should have seen the exception&quot; (Some target)
+<a id="L82"></a>  82          | other -&gt; failwithf &quot;expected GiveUp but got %A&quot; other
+<a id="L83"></a>  83        }
+<a id="L84"></a>  84      ]
+<a id="L85"></a>  85  
+<a id="L86"></a>  86      testList &quot;properties&quot; [
+<a id="L87"></a>  87        testPropertyWithConfig propConfig &quot;shouldRetry is anti-monotone&quot; &lt;|
+<a id="L88"></a>  88          fun (NonNegativeInt attempt) -&gt;
+<a id="L89"></a>  89            match attempt with
+<a id="L90"></a>  90            | 0 -&gt; ()
+<a id="L91"></a>  91            | a -&gt;
+<a id="L92"></a>  92              match shouldRetry defaults a with
+<a id="L93"></a>  93              | true -&gt; shouldRetry defaults (a - 1) |&gt; Expect.isTrue &quot;anti-monotone&quot;
+<a id="L94"></a>  94              | false -&gt; ()
+<a id="L95"></a>  95  
+<a id="L96"></a>  96        testPropertyWithConfig propConfig &quot;attempt &lt; MaxRetries always allowed&quot; &lt;|
+<a id="L97"></a>  97          fun (NonNegativeInt raw) -&gt;
+<a id="L98"></a>  98            let config = { MaxRetries = 5; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L99"></a>  99            let attempt = raw % config.MaxRetries
+<a id="L100"></a> 100            shouldRetry config attempt |&gt; Expect.isTrue &quot;below max&quot;
+<a id="L101"></a> 101  
+<a id="L102"></a> 102        testPropertyWithConfig propConfig &quot;attempt &gt;= MaxRetries never allowed&quot; &lt;|
+<a id="L103"></a> 103          fun (NonNegativeInt extra) -&gt;
+<a id="L104"></a> 104            let config = { MaxRetries = 3; BaseDelayMs = PinnedDurations.retryBaseMs }
+<a id="L105"></a> 105            shouldRetry config (config.MaxRetries + extra)
+<a id="L106"></a> 106            |&gt; Expect.isFalse &quot;at or above max&quot;
+<a id="L107"></a> 107  
+<a id="L108"></a> 108        testPropertyWithConfig propConfig &quot;backoffMs is always positive&quot; &lt;|
+<a id="L109"></a> 109          fun (NonNegativeInt attempt) -&gt;
+<a id="L110"></a> 110            let delay = backoffMs defaults attempt
+<a id="L111"></a> 111            (delay, 0&lt;ms&gt;) |&gt; Expect.isGreaterThan &quot;positive&quot;
+<a id="L112"></a> 112  
+<a id="L113"></a> 113        testPropertyWithConfig propConfig &quot;non-retryable predicate always gives up&quot; &lt;|
+<a id="L114"></a> 114          fun (NonNegativeInt attempt) -&gt;
+<a id="L115"></a> 115            let ex = exn &quot;not retryable&quot;
+<a id="L116"></a> 116            match decide (fun _ -&gt; false) defaults attempt ex with
+<a id="L117"></a> 117            | GiveUp _ -&gt; ()
+<a id="L118"></a> 118            | other -&gt; failwithf &quot;expected GiveUp but got %A&quot; other
+<a id="L119"></a> 119  
+<a id="L120"></a> 120        testPropertyWithConfig propConfig &quot;retryable predicate retries while attempts remain&quot; &lt;|
+<a id="L121"></a> 121          fun (NonNegativeInt attempt) -&gt;
+<a id="L122"></a> 122            let ex = exn &quot;retryable&quot;
+<a id="L123"></a> 123            match decide (fun _ -&gt; true) defaults attempt ex with
+<a id="L124"></a> 124            | RetryAfter _ -&gt;
+<a id="L125"></a> 125              attempt &lt; defaults.MaxRetries |&gt; Expect.isTrue &quot;should retry when attempts remain&quot;
+<a id="L126"></a> 126            | GiveUp _ -&gt;
+<a id="L127"></a> 127              attempt &lt; defaults.MaxRetries |&gt; Expect.isFalse &quot;should give up when exhausted&quot;
+<a id="L128"></a> 128            | Success -&gt; failwith &quot;unexpected Success outcome&quot;
+<a id="L129"></a> 129      ]
+<a id="L130"></a> 130    ]
+<a id="L131"></a> 131  
+</pre></body></html>

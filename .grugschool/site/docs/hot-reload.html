@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Hot Reload: How It Works</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="hot-reload-how-it-works">Hot Reload: How It Works</h1>
+<p>Save a <code>.fs</code> file and the change lands in the process that's already running your
+app, including apps whose route table was built once at startup, the Falco /
+Giraffe / Saturn pattern (<code>module App.Program</code> + <code>let routes = [...]</code>). No
+restart. And the app's live state stays where it is: the counter you bumped,
+the cache you filled. This is the thing I most wanted from a REPL and couldn't
+get anywhere else, so I built it. The gaps I know about are further down,
+under <a href="#where-it-falls-short-right-now">Where it falls short right now</a>. One
+of them matters before you start: <a href="#how-you-start-the-app-decides-which-of-two-things-happens">how you start the app</a>
+decides whether a save patches it in place or restarts it.</p>
+<blockquote>
+<p><strong>Prerequisite:</strong> Hot reload requires the <strong>Hot Reload workflow</strong>:
+<code>SessionWorkflow.HotReload</code>, which <code>switch_workflow</code> still spells <code>live</code> /
+<code>weblive</code> / <code>web</code> for historical reasons (I renamed the workflow late and
+didn't want to break anyone's muscle memory). It's off in the other two
+workflows, REPL (<code>Interactive</code>, the default) and Live Testing
+(<code>LiveTesting</code>), both of which keep full type redefinition instead. See
+<a href="workflow-modes.md">Workflow Modes</a> for the full set and how to switch.</p>
+</blockquote>
+<h2 id="how-you-start-the-app-decides-which-of-two-things-happens">How you start the app decides which of two things happens</h2>
+<p>Everything above is true for an app that lives in the same process as
+SageFs's reload agent: one you start from FSI, or one an <code>.SageFs/init.fsx</code>
+starts by <code>#load</code>ing your sources. There a save patches the running function
+and your state stays where it is.</p>
+<p>An app you start with <code>run_app</code> is different, and I found out by using it. It
+runs on a thread in the worker, and the reload agent lives in the FSI host
+(<code>HostAgent.fs</code> says so: <a href="https://github.com/WillEhrendreich/SageFs/blob/71f21e2fead3fffd71d06f58c7ffe6d717ccf824/SageFs.Core/HostAgent.fs#L1-L6">the agent runs in the process that loaded the
+assemblies</a>,
+and for an isolated session that's the host). So a patch landed in the host's
+copy of the function and the app never called it. Until 0.6.845, a save to a
+<code>run_app</code> app said <code>Hot reloaded 1 of 1 changed definition(s)</code> and changed
+nothing you could see. I caught it by editing the ticker demo and watching the
+output not change, on a build SageFs had made itself with optimizations off, so
+the usual caveat below didn't explain it. A web route did the same thing.</p>
+<p>From 0.6.845 a save to an app that <code>run_app</code> is running restarted it with your
+change and said why: <code>renderLine changed, and this app runs in the worker, where an in-place patch cannot reach it; restarting the app</code>. On the ticker that took
+about six seconds on my machine. A restart resets the app's state. Carrying a
+live value across a restart is a narrower feature that applies to a type or
+value change on state the app registers with SageFs, and
+<a href="granular-restart-scope.md">granular-restart-scope.md</a> is where it's tracked; I
+haven't tested it against a <code>run_app</code> save, so I'm not claiming it here.</p>
+<p>That restart is still what happens with the metadata-delta route off. With it
+on, a save to a <code>run_app</code> app is patched into the same process by a <strong>metadata
+delta</strong>: SageFs builds your project, takes the difference between that build
+and the assembly the worker loaded, and hands the runtime a delta
+(<code>MetadataUpdater.ApplyUpdate</code>, the call <code>dotnet watch</code> makes for C#). Your
+state stays where it is, and the save says <code>metadata-delta</code> as its
+<code>mechanism</code>. <a href="how-hot-reload-works.html#a-run_app-app-the-same-save-as-a-metadata-delta">How it works</a>
+has the mechanism, the measurements and what it can't take.</p>
+<table>
+<thead>
+<tr>
+<th>You start the app</th>
+<th>It runs in</th>
+<th>A save to a function</th>
+<th>Your app's state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>from FSI, or an <code>.SageFs/init.fsx</code> that <code>#load</code>s your sources</td>
+<td>the reload agent's process</td>
+<td>patched in place by a detour, no restart</td>
+<td>stays where it is</td>
+</tr>
+<tr>
+<td><code>run_app</code>, metadata-delta route on</td>
+<td>the worker</td>
+<td>patched in place by a metadata delta, same process id</td>
+<td>stays where it is</td>
+</tr>
+<tr>
+<td><code>run_app</code>, route off</td>
+<td>the worker</td>
+<td>SageFs restarts it with your change and says why</td>
+<td>reset by the restart</td>
+</tr>
+</tbody>
+</table>
+<p>This route merged on 2026-10-01, after v0.6.875 was tagged, and it is in v0.6.882
+(tagged 2026-10-02) and every release since. In v0.6.875 a <code>run_app</code> save does what
+the bottom row says. The same goes for generics: patching a generic function in every
+instantiation is also in v0.6.882, and in v0.6.875 a save to one restarts the app and
+names <code>GenericFunction</code>.</p>
+<p>The route is on by default. Set <code>SAGEFS_METADATA_DELTA=off</code> in the daemon's
+environment and a <code>run_app</code> save restarts the app as it did before this route
+existed (<a href="configuration.md">configuration</a>). Measured on my machine on the test fixture,
+a save is served in 1.8 to 2.6 s, against 6 to 8.5 s for the restart it replaces.</p>
+<p>What a delta takes and what it doesn't, from the emitter's own refusals
+(<code>RudeCause</code>): a new body for a method, a closure body, a task body, a method added to a
+type the app already runs, all in every instantiation of a generic function.
+Everything else restarts and names the declaration: a type or method removed, a
+field added, a signature changed, a changed startup value, a new lambda that adds a
+closure class, a lambda that starts capturing something. The planner turns away what
+it can see from source (a type's shape, startup code, mutable state) before anything is
+built, and the emitter turns away what only the compiled shapes show.</p>
+<p>The rule that picks the route is <a href="../SageFs.Core/Features/PatchRoute.fs"><code>PatchRoute.choose</code></a>,
+the placement rule it falls back to is <code>AppPlacement.adjust</code>, and the worker applies
+both to every save. The rows that prove it are
+<a href="../SageFs.Tests/RunAppDeltaTests.fs"><code>RunAppDeltaTests.fs</code></a>: one real app per row
+on a real host, on .NET 10 and .NET 11, each ending in the same process serving
+the new code and <code>Patched</code>, or in a restart that names what could not be patched.
+<a href="../SageFs.Tests/RunAppSaveOutcomeTests.fs"><code>RunAppSaveOutcomeTests.fs</code></a> pins the
+restart for the route off. The other &ldquo;real app&rdquo; tests here start their apps inside
+FSI, where the agent is, so that is what they prove.</p>
+<h2 id="the-pipeline">The pipeline</h2>
+<ol>
+<li>The file watcher detects <code>.fs</code>/<code>.fsx</code> changes. A burst of events from one save settles for 200ms (<a href="../SageFs.Core/Timeouts.fs"><code>Timeouts.fileWatchDebounce</code></a>), and a second event for a file within 500ms of its last compile is dropped as the same save (<a href="../SageFs.Core/Timeouts.fs"><code>Timeouts.doubleCompileGuard</code></a>).</li>
+<li>SageFs diffs the file against the source your loaded assembly was actually
+built from and emits only the <strong>functions that changed</strong>, against the
+compiled module's own identity. That keeps their parameter types as the
+compiled types.</li>
+<li><a href="https://github.com/pardeike/Harmony">Harmony</a> re-points those methods at
+their new bodies at runtime. No restart.</li>
+<li>The worker decides what the save did (applied, needs a restart, did not
+compile) and says so on its reload stream. A patch is reported <strong>applied</strong>
+first and <strong>patched</strong> only after the new code has been seen running, see
+<a href="#what-patched-means">What &ldquo;patched&rdquo; means</a>. The daemon keeps the last thing it
+said on the session, so you can read it without a browser tab: it's
+<code>lastReload</code> in <code>get_session_status</code> and <code>/api/sessions</code>, a <code>ReloadReported</code>
+event on the SSE stream, and a line in the MCP push an agent gets. The browser
+overlay still gets it too. Before this, a console app that needed a restart
+said so only in a worker log nobody was reading.
+(<code>SessionReloadTests</code> pins the wire shape against the worker's own events, and
+<code>SessionManagerRebuildOutcomeTests</code> pins that the session records it.)</li>
+</ol>
+<p>Step 2 is the part that makes a startup-captured route table work. The route
+list holds function values created at startup, but each of those still
+dispatches to the handler's method entry point, so re-pointing the method
+changes what the captured route serves. Harmony doesn't care that the
+delegate was created six minutes ago. It cares where the call ends up.</p>
+<h3 id="how-long-a-save-takes">How long a save takes</h3>
+<p>Measured by the <code>--integration-hr</code> tier on a real running app: the clock starts
+just before the first byte of the save is written and stops on a response the
+app sent or a frame the daemon pushed (<code>HotReloadLatency.fs</code>,
+<code>HotReloadLatencyTests.fs</code>). 20 saves per path after 2 warm-up saves, and the
+tier fails if a path's p95 passes its bound in <code>TestTimeouts.fs</code>. The app is the
+small <code>WebAppFixture</code>. The two <code>run_app</code> rows each start a daemon of their own, so since 2026-10-04 they run as the
+tiers <code>--integration-hr-restart</code> and <code>--integration-hr-delta</code>, and <code>--integration-hr</code> keeps the journeys and the patched
+rows; what is measured and how many saves it takes did not change. The table below says nothing about a session older
+than 22 saves. A tier for that, <code>--integration-hr-growth</code>, takes 150 patched saves on one fresh session and fails when
+the median of the last 15 is more than twice the median of the first 15 (<code>growthBoundRatio</code> in <code>LatencyStats.fs</code>).
+It has produced a curve now, twice, and the curve is flat: the last window's median was 0.96x and then 0.85x the
+first window's, for both the save-to-served and the save-to-confirmed clock, so the last saves were FASTER than the
+first ones. Every stage of a save says the same thing (compiling 206 to 204 ms, applied 352 to 334 ms, served 315 to
+301 ms, confirmed 355 to 336 ms, first run; 205 to 203, 344 to 297, 311 to 264 and 349 to 297 on the second). The
+machine was an AMD Ryzen 7 5800XT, 16 threads,
+Linux, .NET 11.0.0-rc.1, and the tier ran 8 times in a row on 2026-10-01 with
+other jobs running on it. Each cell is the range of the 8 runs.</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>p50</th>
+<th>p95</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A patched save, to the first response with the new body</td>
+<td>258 to 306 ms</td>
+<td>298 to 353 ms</td>
+</tr>
+<tr>
+<td>The same save, to the daemon saying <code>Patched</code></td>
+<td>296 to 346 ms</td>
+<td>338 to 392 ms</td>
+</tr>
+<tr>
+<td>A save to an app <code>run_app</code> runs, to the restarted app's first response</td>
+<td>7.1 to 10.0 s</td>
+<td>7.7 to 16.2 s</td>
+</tr>
+<tr>
+<td>The same save with the metadata-delta route on (the default), to the running app's first response</td>
+<td>1.55 to 1.64 s (2 runs)</td>
+<td>2.23 to 2.25 s (2 runs)</td>
+</tr>
+</tbody>
+</table>
+<p>The third row is a restart, and I took those 8 runs before the metadata-delta route
+existed (the route came in later the same day). The tier now has a row for each
+route and starts a daemon of its own for each: the restart row runs with
+<code>SAGEFS_METADATA_DELTA=off</code>, and the delta row clears the variable so it times the
+default. Each row checks that its saves took the route it is named for, and fails if
+they didn't. The fourth row is two runs on the same machine on 2026-10-01 (20 saves each,
+fastest 1.50 s, slowest 2.29 s), and the same runs' restart row gave p50 7.19 and
+7.01 s and p95 7.81 and 11.32 s. Its gate is 10 s.</p>
+<p>About 200 ms of a patched save is the watcher's debounce (the worker says it
+started compiling at 201 to 202 ms every run), so most of the time is a fixed
+timer and not the patch. A restart is a rebuild, a new worker, a new FSI session
+and a warm-up, and its spread follows how busy the machine is: one run on a quiet
+machine had a patch at p50 259 ms and p95 261 ms, and a restart at p50 6.8 s and
+p95 6.9 s. That is one
+machine and one small app. I have no figure for a large app, and Microsoft
+documents none for its hot reload (I re-read its Visual Studio, ASP.NET Core and
+<code>dotnet watch</code> pages on 2026-10-01), so there is nothing to compare these with.
+The stage-by-stage breakdown, the load runs and what I think is too slow are in
+<a href="how-hot-reload-works.html#how-long-a-save-takes">How SageFs hot reloads F#</a>.</p>
+<h2 id="what-reloads-and-what-needs-a-restart">What reloads, and what needs a restart</h2>
+<p>The rule I'm going for: code changes take effect, state stays, and SageFs
+never does either one quietly. Every row below names the test that pins it.
+The &ldquo;real app&rdquo; ones start a real host on .NET 10 and on .NET 11, save a real
+file and read what the same process serves afterwards. The planner ones are
+unit tests on the decision, and I've said which is which.</p>
+<h3 id="code">Code</h3>
+<p>A change reaches the running app when it's a change to a <strong>function body</strong>, to
+the body of a <strong>lambda</strong> the app already holds, or to a <strong>member</strong> of an object
+it already built. The first table is the shape matrix (a named handler captured
+in a route table). The second is the parity matrix: the edits .NET Hot Reload
+takes for C# that the first one never asked about. Every row of the second
+starts a real host on .NET 10 and on .NET 11, saves a real file and reads what
+the same process serves, and it reads what the planner said about the save.</p>
+<table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>What happens</th>
+<th>Pinned by (real app)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>let handler (ctx: HttpContext) = ...</code></td>
+<td>reloads</td>
+<td>shape matrix <code>plain</code></td>
+</tr>
+<tr>
+<td><code>let handler : HttpHandler = fun ctx -&gt; ...</code>, a value bound <strong>directly</strong> to a lambda</td>
+<td>reloads, because F# compiles it to a method just like the line above</td>
+<td>shape matrix <code>lambda</code></td>
+</tr>
+<tr>
+<td>a handler whose parameter type is declared in the same file</td>
+<td>reloads</td>
+<td>shape matrix <code>localType</code></td>
+</tr>
+<tr>
+<td>the <strong>body</strong> of a <code>static member Render x = ...</code> on a type</td>
+<td>reloads</td>
+<td>shape matrix <code>member</code></td>
+</tr>
+<tr>
+<td>a small function with no <code>[&lt;MethodImpl(NoInlining)&gt;]</code></td>
+<td>reloads</td>
+<td>shape matrix <code>tiny</code></td>
+</tr>
+<tr>
+<td>a function in a <code>[&lt;RequireQualifiedAccess&gt;]</code> module whose file has no <code>let mutable</code></td>
+<td>reloads. A patch has to open the compiled module and F# won't open this one, so SageFs re-evaluates the whole file and counts only what reached the running app. A function whose signature uses a type declared in that file can't pair that way, and the save says it needs a restart</td>
+<td>shape matrix <code>qualified</code></td>
+</tr>
+<tr>
+<td>a function in a <code>[&lt;RequireQualifiedAccess&gt;]</code> module whose file has a <code>let mutable</code></td>
+<td>needs a restart, and the save says why. Re-evaluating the whole file would replace the live value with its initializer, so SageFs leaves the app alone</td>
+<td><code>QualifiedAccessPatchTests</code> (planner)</td>
+</tr>
+<tr>
+<td>a function the compiler inlined into its caller (<code>let inline</code>, or <code>AggressiveInlining</code>)</td>
+<td>applied, never confirmed. The detour lands, the caller keeps its own copy of the old body, the page keeps serving the old result, and after the bound the save says the new code never ran</td>
+<td><code>InlinedCalleeOutcomeTests</code> (real F# inlining, real detour, real stub, real wait, in process). Not in the real-app matrix: SageFs builds with <code>Optimize=false</code>, where an <code>inline</code> function is still a call, so a real app built by SageFs does not show it</td>
+</tr>
+<tr>
+<td>a function that reads or writes a <code>let mutable private</code> in its file</td>
+<td>reloads, and it uses the app's OWN field, so reads and writes agree with the rest of the app</td>
+<td>state tests, rule 1 <code>let mutable private</code></td>
+</tr>
+</tbody>
+</table>
+<p>The shape matrix is <code>SageFs.Tests/WebAppHotReloadVerificationTests.fs</code> (it runs
+on .NET 11).</p>
+<table>
+<thead>
+<tr>
+<th>You save</th>
+<th>What happens</th>
+<th>Pinned by (real app, net10 + net11)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a lambda <strong>written inline</strong> in the route list (<code>&quot;/&quot;, fun () -&gt; ...</code>)</td>
+<td>reloads. The lambda is a closure class and the list holds instances of it, so the class's <code>Invoke</code> is re-pointed</td>
+<td>parity <code>inlineLambda</code></td>
+</tr>
+<tr>
+<td>the same lambda <strong>capturing a value</strong> computed at startup, body edited, captures unchanged</td>
+<td>reloads, and the closure keeps the value it captured</td>
+<td>parity <code>inlineCapture</code></td>
+</tr>
+<tr>
+<td>a lambda that holds a <code>task { }</code> or an <code>async { }</code></td>
+<td>reloads</td>
+<td>parity <code>taskLambda</code>, <code>asyncLambda</code></td>
+</tr>
+<tr>
+<td>a function that <strong>hands back a closure</strong> the route table kept, and the lambda inside it changes</td>
+<td>reloads. The function is patched and so is the closure the table holds</td>
+<td>parity <code>heldClosure</code></td>
+</tr>
+<tr>
+<td>a named function whose body is a <code>task { }</code> or an <code>async { }</code></td>
+<td>reloads</td>
+<td>parity <code>taskNamed</code>, <code>asyncNamed</code></td>
+</tr>
+<tr>
+<td>the body of an <strong>instance member</strong> of an object built at startup</td>
+<td>reloads, and the object is the same one, so its fields carry on (<code>A#1</code> before the save, <code>B#2</code> after it)</td>
+<td>parity <code>instance</code>, <code>instanceState</code></td>
+</tr>
+<tr>
+<td>a <strong>new function</strong> the saved code calls, with the call added in the same save</td>
+<td>reloads. The new function is defined in FSI and the caller is patched onto it</td>
+<td>parity <code>addedFunction</code></td>
+</tr>
+<tr>
+<td>a <strong>new type</strong>, or a <strong>new value</strong>, the saved code uses</td>
+<td>reloads, the same way</td>
+<td>parity <code>addedType</code>, <code>addedValue</code></td>
+</tr>
+<tr>
+<td>a function <strong>taken out</strong>, with the code that used it</td>
+<td>reloads. The old one stays in the process for whatever holds it</td>
+<td>parity <code>removed</code></td>
+</tr>
+<tr>
+<td>a function that <strong>gains a parameter</strong>, with its callers saved in the same save</td>
+<td>reloads. It is a new method to the running app, and the callers move onto it</td>
+<td>parity <code>signature</code></td>
+</tr>
+<tr>
+<td>a <strong>generic function</strong>, used with value types, reference types, or both</td>
+<td>reloads in every instantiation: the ones that ran, a float or a struct that is first used (and so first compiled) after the save, and a reference type nobody named. A body that reads <code>typeof&lt;'T&gt;</code> gets each instantiation's own <code>'T</code></td>
+<td>parity <code>generic</code>, <code>genericRef</code>, <code>genericKind</code>, <code>genericLate</code></td>
+</tr>
+<tr>
+<td>a generic function <strong>called from another generic function</strong>, or used as a <strong>first-class value</strong></td>
+<td>reloads</td>
+<td>parity <code>genericNested</code>, <code>genericClosure</code></td>
+</tr>
+<tr>
+<td>a <strong>generic method</strong> of a class, instance or static</td>
+<td>reloads</td>
+<td>parity <code>genericInstanceMethod</code>, <code>genericStaticMethod</code></td>
+</tr>
+<tr>
+<td>a member of a <strong>generic type</strong>: an instance member, a static one, or a generic method of it</td>
+<td>reloads. Each object keeps its own type argument, and the objects built before the save run the new body</td>
+<td>parity <code>genericTypeInstance</code>, <code>genericTypeStatic</code>, <code>genericMethodOnType</code></td>
+</tr>
+</tbody>
+</table>
+<p>The generic rows merged on 2026-10-01 after v0.6.875 was tagged. They are in v0.6.882
+and every release since. In v0.6.875 a save to a generic function restarts the app.</p>
+<p>The planner only takes an edit as &ldquo;just the lambdas&rdquo; when nothing outside a
+lambda changed (it cuts every lambda out of both versions and compares what is
+left). A lambda edit is re-pointed only while the closure has room for it: the
+same captured values and the same lambdas inside it. See
+<a href="decisions.html#a-lambda-in-a-route-list-reloads-by-re-pointing-its-closure-and-only-while-the-closure-has-room-for-the-change">the decision</a>.
+The same goes for an instance member: the type has to keep its fields.</p>
+<p><strong>With a debugger attached.</strong> Microsoft's pages say Hot Reload is not supported
+for F# while you debug it. Mine has no such rule written down, so I tested it: a
+real managed debugger (netcoredbg, pinned and checked by hash) is attached to the
+process the app runs in, the process itself says a debugger is attached, and then
+a lambda edit, an instance member edit, a named task and a signature change are
+saved. Each lands and ends <code>Patched</code>
+(<code>HotReloadDebuggerTests</code>, net10 + net11). What I did not test: stepping, a
+breakpoint inside patched code, or saving an edit to a method the debugger has
+stopped in. Nothing in that test sets a breakpoint.</p>
+<p>A save of added or re-signed code is <strong>applied</strong>, and it is <strong>Patched</strong> once the
+code that calls it has run. A save that only adds something nothing calls yet
+ends as &ldquo;not confirmed: the new code has not run&rdquo;, which is true of it. A caller
+in <strong>another file</strong> keeps calling the old method until you save that file as
+well; the build would not pass until you do. The save says so while that is true
+(next section).</p>
+<h3 id="callers-in-other-files">Callers in other files</h3>
+<p>When a save re-signs a function or takes one out, SageFs reads the project's other
+files and looks for who still calls it. A caller it finds is on the old method until
+its own file is saved, so every reload report carries one of these, in <code>callers</code>:</p>
+<table>
+<thead>
+<tr>
+<th><code>callers.state</code></th>
+<th>What it says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CallersCurrent</code></td>
+<td>nothing is on an old method</td>
+</tr>
+<tr>
+<td><code>CallersPending</code></td>
+<td>these declarations have callers in other files that still run the old method. Each names the declaration, whether it was re-signed or removed, and every caller's file, line and declaring function</td>
+</tr>
+<tr>
+<td><code>CallersNotChecked</code></td>
+<td>the callers could not be listed (no project loaded, a file that would not read, a name no search can find), and it says which. The next action is yours: check them, or restart</td>
+</tr>
+<tr>
+<td><code>CallersNotReported</code></td>
+<td>the worker said nothing about it. This is not the same as current</td>
+</tr>
+</tbody>
+</table>
+<p><code>message</code> and <code>suggestedAction</code> carry the same thing in words, so a client that only
+shows those still shows it. <code>suggestedAction</code> is &ldquo;Save Pages.fs&rdquo; while a patch has
+landed and a caller is waiting, since that is the next thing to do. A refusal or a
+compile failure keeps its own action, and the callers are in the message either way.</p>
+<p>The state clears when a save of the caller's file patches the function that holds the
+call, and it shows <code>CallersCurrent</code> on that save and every one after. Saving the
+caller with no edit does not clear it (nothing moved). A save that fails to compile
+does not clear it. A restart clears it all.</p>
+<p>How it finds callers: the compiler checks the whole project with the options the
+session loaded and says which uses resolve to the function that was re-signed, so a
+function that only shares its name is not a caller. A use the compiler errored on and
+could not place stays a caller, marked &ldquo;matched by name&rdquo;. A removed function has
+nothing to resolve to, so it is matched by name too, and so is any answer when the
+compiler is not available or does not answer within <code>Timeouts.callerCheck</code> (30s, scaled
+for a slow machine). A name match can over-report. It does not under-report.</p>
+<p>A caller saved on its own, after the function it calls was re-signed in another file,
+has to compile against the new signature. The patch is compiled against the compiled
+module, which still has the old one, so that patch carries the re-signed function's
+new definition in the same submission. Without it the save failed to compile in the
+live session even though the build would have passed. Real app, both runtimes, in
+<code>HotReloadStateOutcomeTests</code> (<code>callers in other files</code>).</p>
+<p>What I did not do: patch the callers' on-disk text along with the re-signing save.
+Whether they compile against the new signature is only known by compiling, and a
+combined patch that fails would fail the re-signing save too. So it names them and
+stops, and it costs you one save. A caller whose call needs no edit (the new signature
+still takes the old call) stays pending after you save it, because nothing in its
+declaration changed. Restart to move it.</p>
+<h3 id="what-patched-means">What &ldquo;patched&rdquo; means</h3>
+<p>Re-pointing a function is not the same as the app running its new body. The
+detour can land, and the running app can still hold the old body: a caller that
+had the function inlined carries its own copy and never calls the method that
+was re-pointed. Every other signal (the detour is in place, the app holds the
+compiled copy) reads as success in that case, so none of them is taken as proof.
+The proof is the new body running.</p>
+<p>So a save is reported in two steps:</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Wire <code>type</code></th>
+<th>Outcome</th>
+<th>What it means</th>
+<th>Page</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>pending</code></td>
+<td><code>PatchPending</code></td>
+<td>The detours landed. Nothing has been seen running yet. The message says to exercise the changed code.</td>
+<td>refreshes</td>
+</tr>
+<tr>
+<td>2a</td>
+<td><code>patched</code></td>
+<td><code>Patched</code></td>
+<td>Every changed function the save still answers for has run its new body.</td>
+<td>no second refresh</td>
+</tr>
+<tr>
+<td>2b</td>
+<td><code>neverentered</code></td>
+<td><code>NeverEntered</code></td>
+<td>The bound (10 seconds, <code>SAGEFS_PATCH_CONFIRM_SECONDS</code>) passed and some changed functions have not run. The message names them and counts the ones that have.</td>
+<td>no refresh</td>
+</tr>
+</tbody>
+</table>
+<p>An app with no traffic looks exactly like one that never calls the function, so
+<code>NeverEntered</code> does not say why. It says to exercise that code path, and that a
+restart picks the change up if the new code still does not run.</p>
+<p>The same two steps, with the same wire <code>type</code>s, are what a metadata delta
+reports. The <code>mechanism</code> field says which one it was: <code>detour</code> or
+<code>metadata-delta</code>. A client reads that field and not the words, and it is empty for
+a verdict that is not a patch.</p>
+<p>How it is seen: the detour points at a small stub with the new body's exact
+signature. The stub records an entry and then calls the new body
+(<code>EntryProbes.fs</code>). The host keeps one probe per patched function, and a newer
+save of the same function supersedes the older probe, so the older save does not
+report a function it no longer owns. The decision itself is pure
+(<code>PatchConfirmation.fs</code>). A function whose stub could not be built, and a
+mutable binding's accessors, have no probe, so they are never reported as seen
+running. A metadata delta has no stub to point at, since the body is replaced in
+place, so the probe is the first thing written into the new body: a call that
+records its entry. A method the delta only adds has no probe, because nothing runs
+it until a caller does, and the caller's probe is what shows the patch live. A call
+that was already inside the old body when the delta landed, and finishes
+afterwards, proves nothing, and <code>DeltaRouteSimTests</code> has a twin that takes it as
+proof and is caught.</p>
+<p><code>lastReload</code> in <code>get_session_status</code>, the <code>ReloadReported</code> event and the browser
+overlay all carry these outcomes. <code>SessionReloadTests</code> pins the wire shape, and
+<code>PatchConfirmationSimTests</code> is the deterministic simulation: seeded saves, calls,
+replacements and bounds in every order, checking that <code>Patched</code> is only ever
+produced for functions that ran. Two twins (claim <code>Patched</code> at save time, never
+fire the bound) are caught by it. The state tests are <code>SageFs.Tests/HotReloadStateOutcomeTests.fs</code>
+and run once per runtime.</p>
+<h3 id="state">State</h3>
+<p>Module-level <code>let mutable</code>s are your app's live data, and a save treats them
+that way:</p>
+<table>
+<thead>
+<tr>
+<th>You&hellip;</th>
+<th>What happens</th>
+<th>Pinned by (real app, net10 + net11)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>edit a function, and the file has a <code>let mutable</code> you didn't touch</td>
+<td>its live value stays. Its initializer never runs again</td>
+<td>rule 1, public <code>let mutable</code></td>
+</tr>
+<tr>
+<td>edit a function that uses a <code>let mutable private</code></td>
+<td>same, the value stays. The patch can't name a private member from FSI, so it gets a stand-in with the same name that reads and writes the app's own field. Nothing gets re-declared</td>
+<td>rule 1, <code>let mutable private</code></td>
+</tr>
+<tr>
+<td>edit a <code>let mutable</code>'s <strong>initializer</strong>, same type (<code>= 10</code> to <code>= 25</code>)</td>
+<td>the app keeps its live value, and the save says so: <code>kept 'App.State.tuned' = 13 (your new initializer 25 applies when you reset it)</code>. The page doesn't refresh, because nothing it would fetch changed</td>
+<td>rule 3, keep</td>
+</tr>
+<tr>
+<td>reset it (the <strong>Reset</strong> button in the dashboard's Hot Reload panel, or the <code>reset_hot_reload_state</code> MCP tool)</td>
+<td>ONLY that initializer runs, and its value goes into the app's field. Nothing else in the file runs</td>
+<td>rule 3, reset. The button itself is pinned by a browser journey: an open dashboard shows the kept notice without a reload, Reset is clicked, and the app serves the new value (<code>HotReloadBrowserTests</code>, <code>--integration-hr</code>, .NET 11)</td>
+</tr>
+<tr>
+<td>change a <code>let mutable</code>'s <strong>type</strong> (<code>= 1</code> to <code>= &quot;one&quot;</code>)</td>
+<td>restart needed. The live value has the old type, so there's nothing safe to keep, and the running app is left exactly as it was until you restart</td>
+<td>rule 4, retype</td>
+</tr>
+</tbody>
+</table>
+<p>I check the type against the running app, not just your annotation. The save
+asks the app what it's holding (it defines your new initializer as a function
+and compares types, it never calls it), so <code>= 1</code> to <code>= &quot;one&quot;</code> gets caught
+without a <code>: int</code> anywhere. If that check can't get an answer, it's a restart.
+Nothing gets kept on a guess.</p>
+<h3 id="values">Values</h3>
+<p>A plain <code>let</code> value you redefine (<code>let greeting = &quot;hello&quot;</code> to <code>&quot;howdy&quot;</code>) gets
+its new value, as long as nothing in the running app kept a copy of the old
+one. Re-pointing the value's getter is the easy part. The hard part is knowing
+nobody copied the old value, because if something did, &ldquo;Patched&rdquo; is a lie.</p>
+<p>So the running app tells me. When the session starts, before any of your code
+runs, SageFs reads the IL of every method in your project that reads a module
+value and works out what each read does with it: throws it away (<code>pop</code>, or a
+local nothing reads), or lets it go somewhere (a field, a closure, an argument,
+a return). Every method whose read goes somewhere gets a one-shot probe that
+records the first time it runs and then comes off. While the app starts, every
+getter also records who called it, which catches reads that don't show up in
+anyone's IL (reflection). On a save, a value is patched only if every read that
+has actually happened threw it away. After the patch it asks again, so a read
+that raced the patch still counts.</p>
+<table>
+<thead>
+<tr>
+<th>You redefine a public <code>let</code> value, and&hellip;</th>
+<th>What happens</th>
+<th>Pinned by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>startup only computed it into a local it never used, and the function that returns it hasn't run yet</td>
+<td>patched. The getter now returns the new value, the save says Patched, and the file's live state is left alone</td>
+<td>rule 2, <code>greeting</code> (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>a <code>lazy</code> reads it, and nothing has forced the lazy yet</td>
+<td>patched. The first request forces the lazy, and it reads the new value</td>
+<td>rule 2, unforced lazy (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>startup copied it into a closure (<code>let atStartup = banner in fun () -&gt; atStartup</code>)</td>
+<td>restart needed, and the reason says who kept it: <code>the running app kept a copy of 'banner', and a patch can't reach a copy: &lt;StartupCode$StateFixture&gt;.$StateFixture.State..cctor (IL_0103) put it in a new StateFixture.State+handlers@88-10, while the app started</code>. The app still serves the old value until you restart, and the page isn't refreshed</td>
+<td>rule 2 guard, <code>banner</code> (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>a <code>lazy</code> read it after startup (a request forced it)</td>
+<td>restart needed, naming the lazy's thunk. The Lazy cached what it read, and no patch reaches that</td>
+<td>rule 2, forced lazy (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>any code that hands it on (returns it, passes it along, stores it) has already run</td>
+<td>restart needed. SageFs can't tell whether whoever got it kept it, so it doesn't guess</td>
+<td><code>ValueReadsTests</code>, and every interleaving in <code>ValueReadSimTests</code> (DST)</td>
+</tr>
+<tr>
+<td>it isn't public, its annotation changed, or its assembly was built with optimizations</td>
+<td>restart needed</td>
+<td>planner: <code>ReloadPlanningTests</code>; evidence: <code>ValueReadsTests</code></td>
+</tr>
+</tbody>
+</table>
+<p>That fourth row is where this falls short in practice, and it's worth saying
+plainly: a page handler that renders <code>greeting</code> hands it on, so once you've
+loaded that page, a save of <code>greeting</code> is a restart. Where rule 2 pays off is a
+value nothing has used yet, or one that's only read and thrown away.</p>
+<p><code>ValueReadSimTests</code> is the deterministic simulation behind this. It runs the
+real classifier, the real ledger and the real save check through 4000 seeded
+interleavings of startup reads, requests, lazies forced late, the startup
+window closing, probes coming off and saves landing anywhere (during startup
+too), and checks that a Patched never lands on top of a copy of the old value.
+Four twins put the naive rules back (ignore reads after startup, treat a stored
+value like a dead local, check once and patch, record the caller after the read)
+and it catches every one.</p>
+<h3 id="reflection-reads">Reflection reads</h3>
+<p>A value read through reflection (<code>PropertyInfo.GetValue</code>, <code>MethodBase.Invoke</code>,
+<code>FieldInfo.GetValue</code>, a delegate made from its getter) has no read of it in
+anyone's IL, so the probes can't see it. While the app starts, the getter's
+own watch catches it. After that, SageFs watches the reflection entry points
+themselves, and how it watches is a choice you make, because every option
+costs something:</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>What a reflective read costs</th>
+<th>What an edit to that value does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>probe-callers</code> (the default)</td>
+<td>about 40 ns once the caller's been seen. The first read from each caller walks the stack once (about 16 us) and rewires that caller's reflection calls so later reads name it for free</td>
+<td>patched, if the caller threw the value away at that call. Restart, naming the caller, if it kept it</td>
+</tr>
+<tr>
+<td><code>mark-on-reflect</code></td>
+<td>about 20 ns more on every reflective call in the process. Plain reads cost nothing</td>
+<td>restart. It doesn't look for who read it</td>
+</tr>
+<tr>
+<td><code>exact-every-read</code></td>
+<td>8 to 16 us on EVERY read of a tracked value, plain reads included, for the app's life</td>
+<td>patched or restart, like probe-callers, naming the caller</td>
+</tr>
+</tbody>
+</table>
+<p>Measured in the REPL on a loaded box (read-tracking-costs.md has the method and
+the raw numbers), so treat them as orders of magnitude. A plain <code>let</code> read
+through its getter is 3 ns, and only <code>exact-every-read</code> touches that.</p>
+<p>When to pick which:</p>
+<ul>
+<li><strong><code>probe-callers</code></strong> almost always. It's the precise one and it's nearly free.
+It falls back to a walk (16 us) for a reflection call it can't rewire (an API
+other than the <code>GetValue</code>/<code>Invoke</code> family, a generic method, a static
+initializer) and for a loop that never returns: rewiring a method changes its
+NEXT call, so a <code>while running do ...</code> that runs for the app's whole life keeps
+walking.</li>
+<li><strong><code>mark-on-reflect</code></strong> if the reads are hot and you don't care about editing
+those values live. It's the cheapest, and it never guesses who read what.</li>
+<li><strong><code>exact-every-read</code></strong> only to chase something down. It also sees reads that
+don't go through a reflection entry point at all: a compiled expression tree
+or a function pointer calling the getter directly. The other two modes don't
+see those.</li>
+</ul>
+<p>Set the mode new sessions start in with the <code>hotreload.reflectionReadMode</code>
+setting (the dashboard's settings panel, global or per repo). Switch a running
+app from the Hot Reload panel or with the <code>set_reflection_read_mode</code> MCP tool.
+Switching takes effect on the next read, with no restart. Moving to
+<code>exact-every-read</code> puts the getter watches back on, except on a getter hot
+reload already re-pointed (patching it again would undo that), which the entry
+watch keeps covering.</p>
+<p><strong>When a reflective loop gets hot</strong> (1,000 reads of one value inside a second),
+SageFs asks you, once per value, on the dashboard's Hot Reload panel and in
+<code>set_reflection_read_mode</code>: which value, which caller, how fast, what the
+current mode is costing you, and each choice with what it does. Pick one and
+the question's answered.</p>
+<p>One thing I found building this that you should know about: on .NET, a patch
+on a runtime method that hasn't been recompiled yet gets thrown away when
+tiered compilation recompiles it, and it doesn't come back. I measured it in
+the REPL: 4,000 of 12,000 calls to <code>MethodBase.Invoke</code> still hit the patch,
+and the other 8,000 didn't. SageFs checks for this. A canary read goes through
+every entry point at every save, and if the watch ever stops seeing reads,
+every value that session tracks restarts on its next edit until the app
+restarts, and the panel says why. A read SageFs might have missed never gets a
+Patched.</p>
+<p>So you get a choice, the <code>hotreload.tieredCompilation</code> setting. It's in the
+dashboard settings panel, global or per repo, and it applies the next time a
+session starts, because it's an environment variable the host reads once when
+it starts up.</p>
+<p><code>tiering-off-while-watching</code> is the default. It turns tiered compilation off
+for the process running your app, so nothing gets recompiled and the watch
+can't lapse. Your app pays for it: every method gets the fully optimized JIT
+on its first call, and dynamic PGO never runs.</p>
+<p><code>keep-tiering</code> leaves the runtime alone. Your app runs at the runtime's normal
+speed, but the watch can lapse, and after a lapse every tracked value restarts
+on its next edit until the app restarts. You get more restarts, never a wrong
+answer.</p>
+<p>Here's what that cost looked like on my machine, for the hot reload test app
+on net11 (5 runs each, taking turns, median):</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>App start</th>
+<th>Per request, warm</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tiering-off-while-watching</code></td>
+<td>8.5s</td>
+<td>340 µs</td>
+</tr>
+<tr>
+<td><code>keep-tiering</code></td>
+<td>7.8s</td>
+<td>563 µs</td>
+</tr>
+</tbody>
+</table>
+<p>Tiering off costs about 0.7s at startup. Requests actually came out faster
+with it off, because 2,200 requests in a couple of seconds isn't enough for
+the runtime to finish promoting code to its optimized tier. A long-running app
+with tiering on would catch up, and past that point PGO could win. For the
+edit loop, where the app gets restarted a lot and rarely runs long, off is the
+better deal, so that's the default. If your app does heavy work that you're
+measuring, turn tiering back on for that repo.</p>
+<p>I checked whether <code>exact-every-read</code> could skip this. Its getter watch covers
+a plain call or a <code>PropertyInfo.GetValue</code> on a tracked value by itself. But a
+<code>FieldInfo.GetValue</code> read of the backing field, or turning the getter into a
+delegate, only ever shows up through the entry watch, in every mode. So the
+setting applies the same way to all three modes.</p>
+<p>Pinned by <code>ReflectionReadTrackingTests</code> (a real emitted app, including a
+forced lapse), <code>ReflectionReadSimTests</code> (DST: 3000 seeded runs of reflective
+reads from many callers, reads inside other reflective calls, threads, mode
+switches, saves and injected lapses under <code>keep-tiering</code>: never Patched over a
+copy, never Patched while lapsed, never a read filed under the wrong caller)
+and the real-app rule 2 reflection tests in <code>HotReloadStateOutcomeTests</code>
+(net10 + net11), including one that hammers a real app with <code>keep-tiering</code>
+set and checks that a real lapse fails closed.</p>
+<h3 id="restarts">Restarts</h3>
+<p>Anything that takes effect at <strong>startup</strong> can't be patched into a process
+that's already started, and SageFs restarts the app instead (or, if SageFs
+isn't the one running your app, tells you a restart is needed):</p>
+<table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Why not</th>
+<th>Pinned by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a value computed once at startup and closed over, like <code>let getHome : HttpHandler = Response.ofHtml (pageLayout [])</code> or <code>let h = let x = compute () in fun () -&gt; x</code></td>
+<td>it ran at module initialisation and the route captured the result, so nothing is called per request</td>
+<td>shape matrix <code>eager</code> (real app)</td>
+</tr>
+<tr>
+<td>an immutable value the running app kept a copy of</td>
+<td>see the values table. It's never reported as patched, and the reason names who kept it</td>
+<td>rule 2 guard, <code>banner</code>, and the forced lazy (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>a <code>let mutable</code> whose type changed</td>
+<td>see the state table</td>
+<td>rule 4 (real app, net10 + net11)</td>
+</tr>
+<tr>
+<td>a function that uses a <strong>private function, value or type</strong> in its file</td>
+<td>FSI would need that member's code, not just a field, and a patch can't see private members. Private <code>let mutable</code>s are fine (see above)</td>
+<td>planner: <code>ReloadPlanningTests</code> &ldquo;carried live state&rdquo;</td>
+</tr>
+<tr>
+<td>a type whose <strong>fields, cases or members</strong> were added, removed or re-typed</td>
+<td>the compiled assembly's shape no longer matches, and live instances were laid out by the old definition</td>
+<td>planner: <code>ReloadPlanningTests</code>, <code>ReloadPlanningDecisionMutationTests</code></td>
+</tr>
+<tr>
+<td>the <strong>entry point</strong>, a bare expression that runs at startup, a module alias, added or removed</td>
+<td>it takes effect when the process starts</td>
+<td>planner: <code>ReloadPlanningTests</code></td>
+</tr>
+<tr>
+<td>a lambda that <strong>starts capturing</strong> something it did not, or gains or loses a lambda inside it</td>
+<td>the closures the app already built have no room for the change. It says <code>ClosureShapeChanged</code> and names the field</td>
+<td>parity <code>inlineNewCapture</code></td>
+</tr>
+<tr>
+<td>an instance member that starts reading a <strong>constructor argument</strong> (the compiler adds a field)</td>
+<td>the objects the app already built do not have it. It says <code>InstanceLayoutChanged</code> and names the field</td>
+<td>parity <code>instanceNewField</code></td>
+</tr>
+<tr>
+<td>a <strong>generic function</strong> in a program that can make instantiations by <strong>reflection</strong> (<code>MakeGenericMethod</code> anywhere in your code, or <code>MakeGenericType</code> while a generic type or method reaches the function), including a delegate bound straight to a generic method</td>
+<td>the runtime compiles a generic function once per value type and once for all reference types, and SageFs patches every body it can find in your code. Reflection can make one that no code names, so a patch could leave it on the old body. It says <code>GenericInstantiationsUnknown</code> and names what it saw. If the function only has to work for one type, annotate its arguments with it and it is re-pointed like any other</td>
+<td>parity <code>genericReflection</code>, <code>genericDelegate</code></td>
+</tr>
+<tr>
+<td>a generic function with a <strong>byref parameter</strong>, a <strong>struct return</strong>, a member of a <strong>generic struct</strong>, or a static generic method of a generic class used with a reference type</td>
+<td>the stub that carries the exact instantiation cannot take an address or a return buffer, and nothing at that call names the class. It says <code>GenericInstantiationsUnknown</code></td>
+<td><code>GenericReloadTests</code> (struct return)</td>
+</tr>
+</tbody>
+</table>
+<p>Each of those leaves the running app exactly as it was, and the whole save with
+it: one refusal anywhere in a save stops every detour of it.</p>
+<p>If a handler isn't picking up edits, check whether its value is <strong>computed</strong>
+rather than <strong>a function</strong>: <code>let getHome : HttpHandler = fun ctx -&gt; ...</code> and
+<code>let getHome (ctx: HttpContext) = ...</code> both reload;
+<code>let getHome : HttpHandler = Response.ofHtml (...)</code> is built once and won't.
+This trips people up constantly and it's almost always this.</p>
+<h3 id="build-without-optimizations">Build without optimizations</h3>
+<p>Hot reload re-points <strong>methods</strong>. The F# compiler's Release optimizer inlines
+small functions into their callers (including into the closures a route
+table captures at startup), so in an optimized build there's often no call
+left to re-point: the patch lands on a method nothing calls anymore. SageFs
+builds your project with <code>-p:Optimize=false</code> for exactly this reason, so a
+session SageFs built is covered. <strong>If you build Release by hand after
+starting the session</strong>, that optimized assembly is what gets loaded and
+edits to inlined functions won't reach the running app. Rebuild through
+SageFs (<code>hard_reset</code> with <code>rebuild: true</code>, or the dashboard's HARD_RESET).</p>
+<p>I don't trust a claim in these tables that isn't backed by a test, and for
+anything about what the app actually does I want one that starts a real
+process. It's too easy to convince yourself something works when it doesn't.</p>
+<p>One requirement: the baseline is the source your loaded assembly was
+built from, so build the project before starting the session. A source file
+edited after its last build gets re-evaluated whole instead of patched, and
+SageFs logs that it's doing so.</p>
+<h3 id="file-watching">File watching</h3>
+<p>A save only reaches SageFs if something is watching the directory. The daemon
+roots one recursive watcher at each session's working directory, and
+<code>bin</code>, <code>obj</code>, <code>.git</code>, <code>node_modules</code>, <code>.runs</code>, <code>artifacts</code> and nested checkouts
+are filtered out of its events (<code>SageFs.Core/FileWatcher.fs</code>,
+<code>startPrunedWatcherUnder</code>).</p>
+<p>A working directory that is your home directory, one that contains it, or a
+filesystem root is refused, and nothing is watched there. A recursive watch
+costs an inotify watch per directory, and a daemon started in <code>$HOME</code> would hand
+<code>$HOME</code> out as a session root. The refusal is not quiet. It is logged, and it
+shows up in <code>/health</code> under <code>componentFailures</code> as <code>file-watcher:&lt;directory&gt;</code>
+with the reason and a hint: open the session in a project directory, not the home
+directory or a filesystem root, and restart it. That hint also says hot reload and
+live testing get no file events for the session until you do. The check compares
+whole path segments, so <code>~</code> is not mistaken for <code>~</code>, and a
+dotfiles repo at <code>$HOME</code> is refused as well, since the cost is the directory
+count whether or not <code>.git</code> is there.</p>
+<p>The other failure you can hit is Linux running out of inotify instances. That is
+reported the same way, with a hint to raise <code>fs.inotify.max_user_instances</code>.</p>
+<h2 id="nudging-a-value">Nudging a value</h2>
+<p>You can change one value in a source file the session owns without opening the file. The <code>nudge_value</code> tool finds the expression, replaces just that range, and the save reaches the running app the way any other save does. It is the first door onto the live-tweak engine in <a href="https://github.com/WillEhrendreich/SageFs/tree/master/SageFs.Core/Features/Tweak"><code>SageFs.Core/Features/Tweak/</code></a>, which could find, edit and undo an expression before anything called it.</p>
+<p>The tool has four actions:</p>
+<ul>
+<li><code>inspect</code> lists what can be nudged in a file: each value's address (<code>Game.Tuning.tuning/{JumpVelocity}/BinOp.Right</code>), its text, its hash, where it sits (<code>line</code>, <code>column</code>, <code>endLine</code>, <code>endColumn</code>: lines from 1, columns from 0) and, for a literal, its kind and its <code>value</code> typed by that kind (a number, a boolean, or the text or case name). It also says how much history the file has and where undo stands.</li>
+<li><code>set</code> takes an address, the hash <code>inspect</code> gave for it, and either a <code>literal</code> (read as the kind the literal already is, so <code>13.2</code> for a float, <code>true</code> for a bool, <code>Hard</code> for a union case) or an <code>expression</code> (any F# expression, such as <code>gravity * 2.0</code>). A literal keeps your style: <code>1.0</code> stays <code>1.0</code>, <code>0x1F</code> stays hex, <code>12.5&lt;m/s&gt;</code> keeps its unit.</li>
+<li><code>undo</code> and <code>redo</code> step back and forward through what the tool wrote to that file.</li>
+</ul>
+<p>What it will not do, and what it does about it:</p>
+<ul>
+<li>It only touches the project files of the session you call it for. Anything else is refused as <code>NotOwned</code>, and so is a symbolic link, because a rename over a link would replace the link. A project file hot reload is not watching is still written, and the reply says so with the <code>FileNotWatched</code> note. When several sessions share a directory, pass <code>session_id</code>: the directory alone is refused as ambiguous.</li>
+<li>It never guesses at a stale address. If the expression changed since you inspected it you get <code>SourceMoved</code> with the text that is there now. If the binding was renamed you get <code>AddressMoved</code> with the new address to confirm, and nothing is written until you send it again. If it is gone you get <code>AddressGone</code>.</li>
+<li>It never writes a number the literal's own type cannot hold. A byte past 255, an <code>int</code> past 2,147,483,647, <code>NaN</code>, infinity, and a negative number in a hex, octal or binary literal are refused as <code>ValueOutOfRange</code> with the limits named, and the file is untouched.</li>
+<li>It holds a number to the range a person chose for it. See &ldquo;Choosing a range and step&rdquo; below.</li>
+<li>A failed write leaves the file byte-identical. The file is replaced by renaming a finished temp file over it, so a crash at any step leaves the old file or the new one, never half of one.</li>
+<li>Every write is journaled before the file changes, in a per-file journal under the tweaks folder of SageFs's data directory. A crash between the record and the rename leaves a record for a write that did not land, and the next call finds it, marks it undone and says so. A torn record is removed the same way.</li>
+<li><code>undo</code> refuses with all three texts when the expression was edited after the write, and leaves your edit alone.</li>
+<li>Two nudges to one file take turns. Two that start from the same hash cannot both land: the second is told the expression moved.</li>
+<li>Who may call it is the same question as for any tool that changes things: a member token needs the Implementer role.</li>
+</ul>
+<p>Where it falls short:</p>
+<ul>
+<li>An <code>expression</code> is parsed, not type-checked. A type error shows up as a failed reload verdict, the app keeps serving its last good value, and <code>undo</code> puts the old text back. Every reply that wrote an expression says so.</li>
+<li>It writes the file. Dragging a value live in the running app, before you save, is not built, and neither is an editor control that would call this tool. The dashboard's Live Bindings pane calls the same door (not the tool): a row whose binding name a project file declares says so (<code>in source</code>), and a number gets a drag handle, step buttons and the arrow keys, a bool a switch, a string or a formula a field. Each change is one write per settle, with the hash the row last showed, and each row has its own undo and redo. The pane matches a row to a file by the binding's name, because the live values carry no file or line; two files declaring the name is <code>ambiguous</code>, never a first match, and a value the REPL bound that no file holds says <code>not in a file</code>. What the pane does not do yet: apply a value to the running app before it is saved, and say a value was copied at startup.</li>
+<li>If hot reload is not watching the file, the file changes and the running app does not. The reply says so.</li>
+<li>A journal holds 5000 events per file per session. Past that a new write is refused and undo still works. Compacting a journal is not built.</li>
+<li>A nested module declared with a dotted name (<code>module A.B =</code> inside a file) cannot be addressed.</li>
+</ul>
+<h3 id="choosing-a-range-and-step">Choosing a range and step</h3>
+<p>A number's slider in the Live Bindings pane is a gauge. Its two ends are the lowest and the highest the number may take, so where the handle sits is where the number sits in its range, and the ends are labelled under the track with the step between them. The <code>-</code> and <code>+</code> buttons stop at an end. Press <strong>range</strong> at the end of the row to choose three things for that number: the lowest, the highest and how far one step moves it. An empty box means none chosen.</p>
+<ul>
+<li><p>With no range chosen the handle covers 100 steps either way, and the ends are blank rather than a scale. The number's own type still bounds it: an <code>int</code> stops at the top of an int, a byte at 255, a hex literal at zero.</p>
+</li>
+<li><p>The choice is kept in <code>.SageFs/tweak-limits.json</code> beside the project, so it travels with the code and a team shares it. The file is plain JSON, one entry per row, rows in name order:</p>
+<pre><code class="language-json">{
+  &quot;gravity&quot;: { &quot;min&quot;: 0, &quot;max&quot;: 30, &quot;step&quot;: 0.1 },
+  &quot;rig/Mass&quot;: { &quot;min&quot;: 1, &quot;max&quot;: 500, &quot;step&quot;: 5 }
+}
+</code></pre>
+<p>A row is its binding, then <code>/</code> and a record field for each step down. A whole number steps by a whole amount, never below 1.</p>
+</li>
+<li><p>It holds for every writer, not only the slider. A write outside the range is refused as <code>ValueOutOfRange</code> and the file is byte-identical: the dashboard's step buttons and handle, <code>nudge_value</code> whether it sends the number as a <code>literal</code> or as an <code>expression</code>, and an eval that is written back to its file (the eval runs, and the reply says <code>not persisted: &lt;reason&gt;</code>).</p>
+</li>
+<li><p>A number already outside its range can only be stepped back in: its handle has no steps on the side it is past.</p>
+</li>
+<li><p>A file that is not JSON, or has an entry no number fits (a lowest above the highest, a step of zero), is read as broken, never as &ldquo;no limits&rdquo;: while it is, no number is written and a step says why when you try one, because a broken file read as empty would let through a number the person had ruled out. The dashboard never overwrites a broken file, since it holds the person's other choices.</p>
+</li>
+</ul>
+<p>Pinned by <a href="../SageFs.Tests/NumberLimitsTests.fs"><code>NumberLimitsTests</code></a> (the arithmetic, the ends, the file) and <a href="../SageFs.Tests/LiveBindingsTweakServiceTests.fs"><code>LiveBindingsTweakServiceTests</code></a> (the real file on disk, the door, <code>nudge_value</code>).</p>
+<p>Each of these is pinned by a test: <a href="../SageFs.Tests/NudgeTests.fs"><code>NudgeTests</code></a> for the behavior and the refusals, <a href="../SageFs.Tests/NudgeSimDstTests.fs"><code>NudgeSimDstTests</code></a> for the crash and concurrency invariants across 500 seeds, <a href="../SageFs.Tests/NudgeMutationTests.fs"><code>NudgeMutationTests</code></a> for the decisions, and <a href="../SageFs.Tests/NudgeOutcomeTests.fs"><code>NudgeOutcomeTests</code></a> for the running app on net10 and net11.</p>
+<h2 id="where-it-falls-short-right-now">Where it falls short right now</h2>
+<p>I'd rather you hear this from me than find it at 11pm.</p>
+<ul>
+<li><p><strong>A lambda edit in a project you built Release by hand restarts.</strong> SageFs
+builds your project with optimizations off, and its FSI compiles patches with
+<code>--optimize-</code> to match. An assembly you built optimized has closures of
+another shape (a <code>task { }</code> is a static state machine, a captured constant is
+folded away), so the new lambda can't be matched to the old one and the save
+says <code>ClosureShapeChanged</code>. Rebuild through SageFs and it holds.</p>
+</li>
+<li><p><strong>A caller in another file keeps the old method after a signature change.</strong>
+The saved callers move onto the new method; one you haven't saved yet still
+calls the old one, until you save it. The report names who and where
+(<a href="#callers-in-other-files">Callers in other files</a>). A caller whose call needs no
+edit stays pending after you save it, and a restart moves it.</p>
+</li>
+<li><p><strong>A generic function is patched in every body SageFs can find, and &ldquo;found&rdquo;
+means read from your code.</strong> One <code>MakeGenericMethod</code> call anywhere in the
+assemblies that can name the function turns every generic edit in them into a
+restart, because that call can make an instantiation no code names. That is
+coarse on purpose. And <code>Patched</code> for a generic function means a new body was
+seen running and every body was patched in the same save, not that every
+instantiation has been called since.</p>
+</li>
+<li><p><strong>Adding a member to an existing type is a restart on the detour route.</strong>
+Microsoft's mechanism supports it. The detour route treats any change to a type's
+member list as a shape change. The metadata-delta route for a <code>run_app</code> app takes
+a method added to a type the app already runs, and restarts for an added field,
+a virtual member or a constructor.</p>
+</li>
+<li><p><strong>A redefined value restarts once anything that hands it on has run.</strong>
+Load the page that renders <code>greeting</code>, then edit <code>greeting</code>, and it's a
+restart: the handler returned the value to something SageFs can't follow.
+It never says Patched when it can't prove it, so you lose a restart, not the
+truth.</p>
+</li>
+<li><p><strong>Some reads through reflection still aren't seen after startup.</strong> The
+entry points SageFs watches cover <code>GetValue</code>, <code>Invoke</code> and delegates made
+from a getter. A compiled expression tree or a function pointer that calls the
+getter directly isn't one of them, unless you're in <code>exact-every-read</code>. See
+<a href="#reflection-reads">Reflection reads</a>.</p>
+</li>
+<li><p><strong>Code you eval in the REPL that reads a value usually counts as a copy of it</strong>
+(an eval that runs code counts as having read it), so a
+value you've poked at in the REPL restarts on its next edit.</p>
+</li>
+<li><p><strong>When SageFs isn't the one running your app and a save needs a restart</strong>
+(a signature or type change, say), SageFs re-evaluates the whole file
+instead, and that re-declares every <code>let mutable</code> in it. Your live state in
+that file is reset. The outcome says restart-required, which is true, but it
+doesn't say your state went with it. Start the app with <code>run_app</code> and SageFs
+patches it by metadata delta, or restarts it properly and says why.</p>
+</li>
+<li><p><strong>A metadata delta changes the app, and not the REPL, and the session says so.</strong>
+The delta goes into the process the app runs in, the worker. The FSI host, where
+<code>send_fsharp_code</code>, <code>check_fsharp_code</code> and live tests run, keeps the code of the
+last build, so a REPL call to a function you just saved runs the old body. I
+measured it: the app served <code>closure:B</code> and the REPL answered <code>closure:A</code>. That is
+not left as a note. The session carries it as <code>replFreshness</code> (<code>InSync</code> or
+<code>BehindApp</code>, with the number of saves and what was patched, or <code>Unknown</code> with
+the reason when it could not be read), and it is a field in
+<code>get_session_status</code> and <code>list_sessions</code>, a warning line after the result of every
+<code>send_fsharp_code</code>, <code>check_fsharp_code</code> and <code>run_tests</code>, and a line on the
+dashboard's session card. It clears when the worker is replaced. The session also
+brings the REPL level by itself, in the background, when that loses nothing: no eval
+is running, the REPL has run none of your own evals since it was built, an init
+script defined nothing in it, no editor buffer's live tests are in it and no test run
+is in flight (one in flight finishes first). It replaces the FSI host and leaves the
+app's process and state alone, which takes about 3 seconds on a small project and 25 to 40 seconds on SageFs.Tests under load (an eval sent meanwhile waits for it and runs on the new host, and is never refused). The session records how long its last reset took and levels by itself only while that was 10 seconds or less, so a small project is leveled on every save and a large one is left to you, and the state reads
+<code>BehindApp</code> with a message saying it is being brought level until the tests and
+coverage maps have been fetched again. When something would be lost it does
+nothing, and <code>blockedBy</code> on the state lists what stopped it (<code>ReplHoldsDefinitions</code>,
+<code>InitScriptDefined</code>, <code>LiveTestsDefined</code>, <code>EvalRunning</code>, <code>TestsRunning</code>, <code>GateDriven</code>,
+<code>LevelWouldTakeTooLong</code> and the rest). Then <code>hard_reset_fsi_session</code> with <code>rebuild=true</code> brings it level, and
+the warning says what it costs: it replaces the worker, so the running app stops
+with it and its in-memory state is lost, and <code>run_app</code> starts it again. The
+<a href="decisions.html#the-repl-is-behind-the-app-after-a-delta-and-the-session-says-so-instead-of-refreshing-it-behind-your-back">decision</a>
+says why the leveling is limited to the empty REPL.</p>
+</li>
+<li><p><strong>The build is the floor.</strong> A save to a <code>run_app</code> app waits for <code>dotnet build</code>,
+1.6 to 2.4 seconds on my fixture, and everything after it is milliseconds. A
+detour has no build to wait for.</p>
+</li>
+<li><p><strong>A debugger on the app's process, or a Harmony patch on a method the save
+rewrites, restarts.</strong> The runtime refuses an update under a debugger, and a
+Harmony patch wraps the body a delta would replace. Both are named in the restart
+(<code>MetadataDeltaUnavailable</code>) before the runtime is asked.</p>
+</li>
+<li><p><strong>A project built Release by hand can't take a delta.</strong> The runtime edits only an
+assembly built without optimizations, which is what SageFs's own build makes.</p>
+</li>
+<li><p><strong>The reset button runs just the initializer.</strong> If the initializer uses
+something private in its file, the save can't check it and you get a restart
+instead of a kept value.</p>
+</li>
+</ul>
+<h2 id="what-im-working-on">What I'm working on</h2>
+<p>In the order I'm doing them. None of them is done until a real-app test proves
+it on both .NET 10 and .NET 11.</p>
+<p>Done already: a redefined immutable value gets its new value when nothing in
+the running app kept a copy (the values table above). The running app says
+where every read of the value went, so a Patched is never a guess.</p>
+<p>Also done: an app started by <code>.SageFs/init.fsx</code> <code>#load</code>ing your sources
+used to restart on an edit (.NET 10) or get patched on the wrong copy while
+still saying &ldquo;Patched&rdquo; (.NET 11). The init script's <code>#load</code> skipped the
+hot-reload middleware, so SageFs never learned which copy of a function the
+app was holding. Now it tracks that, patches the copy the app holds, and never
+reports &ldquo;Patched&rdquo; when it couldn't find it.</p>
+<ol>
+<li><strong>Handlers that render a value.</strong> A value a handler hands on is a restart
+once the handler has run (see above). Following the value past the
+handler, into the response, would let those patch too. That needs to know
+the response doesn't keep it, and I'd rather prove that than assume it.</li>
+</ol>
+<p>It's the same place Flutter, React Fast Refresh and Clojure's <code>defonce</code> ended
+up, and I think they got it right. The one thing people complain about in
+Flutter is that it keeps state without telling you, which is why a kept value
+always comes with a notice.</p>
+<h2 id="browser-auto-refresh-devreload">Browser auto-refresh (DevReload)</h2>
+<p>Web apps need no extra configuration. SageFs auto-injects DevReload
+middleware into your ASP.NET pipeline via
+<a href="https://github.com/pardeike/Harmony">Harmony</a>, with no code changes on your
+part. Your Falco/ASP.NET app gets browser auto-refresh once SageFs is
+running. When a compile fails, an accessible error overlay appears in the
+browser with source context and editor links, and the page reloads
+automatically once the error is fixed. A save that only kept live state doesn't
+refresh the page, since nothing it would fetch changed.</p>
+<p>Set <code>SAGEFS_DEVRELOAD=0</code> (or <code>false</code>) to disable auto-injection.</p>
+<p>The VS Code extension gives per-file and per-directory hot reload toggles.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

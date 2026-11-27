@@ -1,0 +1,192 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/FrictionSanitize.fs</title></head><body>
+<p><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/FrictionSanitize.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Features.FrictionSanitize
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Sanitization for friction reports before they leave the user&#39;s machine.
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  /// This is the FIRST line of defense — the Cloudflare Worker re-applies
+<a id="L6"></a>   6  /// the same patterns as defense-in-depth, so a bug here can&#39;t leak raw
+<a id="L7"></a>   7  /// paths into R2. But if this module is correct, the user never even
+<a id="L8"></a>   8  /// sees &quot;what would be sent&quot; with sensitive data in it.
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  open System.Text.RegularExpressions
+<a id="L11"></a>  11  open SageFs.Features.FrictionTelemetryTypes
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  /// Max length of a free-text field after sanitization. Matches the
+<a id="L14"></a>  14  /// server-side cap so the user&#39;s preview and the actual payload agree.
+<a id="L15"></a>  15  let MaxTextLen = 200
+<a id="L16"></a>  16  let MaxAltLen = 50
+<a id="L17"></a>  17  let MaxToolNameLen = 100
+<a id="L18"></a>  18  let MaxBlockerLen = 100
+<a id="L19"></a>  19  let MaxKindLen = 50
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  // Paths — non-greedy, stop at whitespace or common delimiters so
+<a id="L22"></a>  22  // surrounding text survives. The client is on Windows; the worker
+<a id="L23"></a>  23  // covers both for defense.
+<a id="L24"></a>  24  let private WindowsPathRegex =
+<a id="L25"></a>  25    Regex(@&quot;[A-Za-z]:[\\\/](?:[^\\\/*??&quot;&quot;&lt;&gt;|\s]*[\\\/])*[^\\\/*??&quot;&quot;&lt;&gt;|\s]*&quot;, RegexOptions.Compiled)
+<a id="L26"></a>  26  let private UncPathRegex =
+<a id="L27"></a>  27    Regex(@&quot;\\\\[^\s\\/:*?&quot;&quot;&lt;&gt;|]+(?:\\[^\s\\/:*?&quot;&quot;&lt;&gt;|]+)+&quot;, RegexOptions.Compiled)
+<a id="L28"></a>  28  // Any absolute path (or one under `~`), whatever its first directory: an allow list of top directories let `/work/...`,
+<a id="L29"></a>  29  // `/data/...` and `/src/...` through as written. A slash after a word, a dot, a colon or another slash is not the start of
+<a id="L30"></a>  30  // a path (`and/or`, `./rel`, a URL&#39;s `//host`), and neither is a slash followed by a space (`50 / 50`).
+<a id="L31"></a>  31  let private UnixPathRegex =
+<a id="L32"></a>  32    Regex(@&quot;(?&lt;![\w.:/\\])~?\/[^\s/&#39;&quot;&quot;,&lt;&gt;]+(?:\/[^\s&#39;&quot;&quot;,&lt;&gt;]*)*&quot;, RegexOptions.Compiled)
+<a id="L33"></a>  33  let private Ipv4Regex =
+<a id="L34"></a>  34    Regex(@&quot;\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b&quot;, RegexOptions.Compiled)
+<a id="L35"></a>  35  let private EmailRegex =
+<a id="L36"></a>  36    Regex(@&quot;\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b&quot;, RegexOptions.Compiled)
+<a id="L37"></a>  37  // 8+ char hex. Shorter could be timestamps or other benign numbers.
+<a id="L38"></a>  38  let private SessionIdRegex =
+<a id="L39"></a>  39    Regex(@&quot;\b[a-f0-9]{8,40}\b&quot;, RegexOptions.Compiled ||| RegexOptions.IgnoreCase)
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  let private redactPaths (s: string) : string =
+<a id="L42"></a>  42    let s1 = WindowsPathRegex.Replace(s, fun m -&gt; $&quot;{m.Value.[0]}:\&lt;path&gt;&quot;)
+<a id="L43"></a>  43    let s2 = UncPathRegex.Replace(s1, fun _ -&gt; &quot;\\\\&lt;path&gt;&quot;)
+<a id="L44"></a>  44    UnixPathRegex.Replace(s2, fun _ -&gt; &quot;/&lt;path&gt;&quot;)
+<a id="L45"></a>  45  
+<a id="L46"></a>  46  let private redactIps (s: string) : string = Ipv4Regex.Replace(s, &quot;&lt;ip&gt;&quot;)
+<a id="L47"></a>  47  let private redactEmails (s: string) : string = EmailRegex.Replace(s, &quot;&lt;email&gt;&quot;)
+<a id="L48"></a>  48  let private redactSessionIds (s: string) : string = SessionIdRegex.Replace(s, &quot;&lt;session-id&gt;&quot;)
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// What a log line says about a piece of submitted source: its length and the first 12 hex digits of its SHA-256,
+<a id="L51"></a>  51  /// enough to tell two submissions apart and match one to a transcript, and nothing of what it says. People paste
+<a id="L52"></a>  52  /// connection strings and keys into a REPL, and the daemon log at Debug wrote every eval&#39;s source.
+<a id="L53"></a>  53  let codeSummary (code: string) : string =
+<a id="L54"></a>  54    match code with
+<a id="L55"></a>  55    | null -&gt; &quot;0 chars&quot;
+<a id="L56"></a>  56    | text -&gt;
+<a id="L57"></a>  57      let hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes text)
+<a id="L58"></a>  58      sprintf &quot;%d chars, sha256 %s&quot; text.Length (System.Convert.ToHexString(hash).Substring(0, 12).ToLowerInvariant())
+<a id="L59"></a>  59  
+<a id="L60"></a>  60  /// Apply all redactions, trim, and cap to maxLen.
+<a id="L61"></a>  61  let sanitizeText (s: string) (maxLen: int) : string =
+<a id="L62"></a>  62    if System.String.IsNullOrEmpty s then &quot;&quot;
+<a id="L63"></a>  63    else
+<a id="L64"></a>  64      let scrubbed =
+<a id="L65"></a>  65        s.Trim()
+<a id="L66"></a>  66        |&gt; redactPaths
+<a id="L67"></a>  67        |&gt; redactIps
+<a id="L68"></a>  68        |&gt; redactEmails
+<a id="L69"></a>  69        |&gt; redactSessionIds
+<a id="L70"></a>  70      if scrubbed.Length &lt;= maxLen then scrubbed
+<a id="L71"></a>  71      // Truncate to exactly maxLen including the ellipsis: [..maxLen-4] yields
+<a id="L72"></a>  72      // maxLen-3 chars (index maxLen-4 inclusive) + &quot;...&quot; = maxLen. Previously
+<a id="L73"></a>  73      // [..maxLen-2] produced maxLen+2 — an off-by-two that let oversized text
+<a id="L74"></a>  74      // past the documented cap (caught by the F# sanitizer property tests).
+<a id="L75"></a>  75      else scrubbed.[..maxLen - 4] + &quot;...&quot;
+<a id="L76"></a>  76  
+<a id="L77"></a>  77  /// Unwrap a private-case smart wrapper to its underlying string.
+<a id="L78"></a>  78  let private unwrap (tool: ToolName) : string = ToolName.value tool
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// The shape we POST to the Worker. Lighter than the full FrictionReport
+<a id="L81"></a>  81  /// (no Session field, no internal counts, no raw reasons).
+<a id="L82"></a>  82  type OutgoingReport = {
+<a id="L83"></a>  83    SchemaVersion: int
+<a id="L84"></a>  84    SageFsVersion: string
+<a id="L85"></a>  85    SubmittedAtUtc: string
+<a id="L86"></a>  86    TotalEvents: int
+<a id="L87"></a>  87    TotalFeedbackItems: int
+<a id="L88"></a>  88    ToolsWithFriction: OutgoingTool list
+<a id="L89"></a>  89    TopBlockers: OutgoingBlocker list
+<a id="L90"></a>  90    FrequentTransitions: OutgoingTransition list
+<a id="L91"></a>  91    RecentFeedback: OutgoingFeedback list
+<a id="L92"></a>  92    RecommendedWorkItems: OutgoingWorkItem list
+<a id="L93"></a>  93  }
+<a id="L94"></a>  94  and OutgoingTool = {
+<a id="L95"></a>  95    Tool: string
+<a id="L96"></a>  96    Invocations: int
+<a id="L97"></a>  97    Blocked: int
+<a id="L98"></a>  98    Abandoned: int
+<a id="L99"></a>  99    ExplicitFeedback: int
+<a id="L100"></a> 100    SuggestedFix: string
+<a id="L101"></a> 101  }
+<a id="L102"></a> 102  and OutgoingBlocker = {
+<a id="L103"></a> 103    Blocker: string
+<a id="L104"></a> 104    Count: int
+<a id="L105"></a> 105    AffectedTools: string list
+<a id="L106"></a> 106  }
+<a id="L107"></a> 107  and OutgoingTransition = {
+<a id="L108"></a> 108    From: string
+<a id="L109"></a> 109    To: string
+<a id="L110"></a> 110    Count: int
+<a id="L111"></a> 111  }
+<a id="L112"></a> 112  and OutgoingFeedback = {
+<a id="L113"></a> 113    Tool: string
+<a id="L114"></a> 114    Kind: string
+<a id="L115"></a> 115    Count: int
+<a id="L116"></a> 116    Reason: string
+<a id="L117"></a> 117    Alternative: string option
+<a id="L118"></a> 118  }
+<a id="L119"></a> 119  and OutgoingWorkItem = {
+<a id="L120"></a> 120    Title: string
+<a id="L121"></a> 121    TargetTool: string option
+<a id="L122"></a> 122    Reason: string
+<a id="L123"></a> 123    SuggestedAction: string
+<a id="L124"></a> 124  }
+<a id="L125"></a> 125  
+<a id="L126"></a> 126  let CurrentSchemaVersion = 1
+<a id="L127"></a> 127  
+<a id="L128"></a> 128  /// Build the outgoing report from the in-memory FrictionReport.
+<a id="L129"></a> 129  /// `reasons` is a map of (tool, kind) -&gt; user-edited reason text; if a
+<a id="L130"></a> 130  /// key is present, the user-edited text is used instead of the raw
+<a id="L131"></a> 131  /// `LatestReason` from the FrictionReport. This is the edit step in
+<a id="L132"></a> 132  /// the dashboard — the user can override each reason before sending.
+<a id="L133"></a> 133  let toOutgoing
+<a id="L134"></a> 134    (sageFsVersion: string)
+<a id="L135"></a> 135    (report: SageFs.Features.FrictionTelemetry.FrictionReport)
+<a id="L136"></a> 136    (reasons: Map&lt;string * string, string&gt;)
+<a id="L137"></a> 137    : OutgoingReport =
+<a id="L138"></a> 138    let pickReason (tool: string) (kind: string) (fallback: string) =
+<a id="L139"></a> 139      match Map.tryFind (tool, kind) reasons with
+<a id="L140"></a> 140      | Some edited -&gt; sanitizeText edited MaxTextLen
+<a id="L141"></a> 141      | None -&gt; sanitizeText fallback MaxTextLen
+<a id="L142"></a> 142    let pickAlt (fallback: string option) =
+<a id="L143"></a> 143      fallback |&gt; Option.map (fun s -&gt; sanitizeText s MaxAltLen)
+<a id="L144"></a> 144    {
+<a id="L145"></a> 145      SchemaVersion = CurrentSchemaVersion
+<a id="L146"></a> 146      SageFsVersion = sanitizeText sageFsVersion 50
+<a id="L147"></a> 147      SubmittedAtUtc = System.DateTimeOffset.UtcNow.ToString(&quot;O&quot;)
+<a id="L148"></a> 148      TotalEvents = max 0 report.TotalEvents
+<a id="L149"></a> 149      TotalFeedbackItems = max 0 report.TotalFeedbackItems
+<a id="L150"></a> 150      ToolsWithFriction = report.HighestPriorityTools |&gt; List.map (fun t -&gt;
+<a id="L151"></a> 151        {
+<a id="L152"></a> 152          Tool = sanitizeText (unwrap t.Tool) MaxToolNameLen
+<a id="L153"></a> 153          Invocations = max 0 t.TotalInvocations
+<a id="L154"></a> 154          Blocked = max 0 t.BlockedCount
+<a id="L155"></a> 155          Abandoned = max 0 t.AbandonedCount
+<a id="L156"></a> 156          ExplicitFeedback = max 0 t.ExplicitFeedbackCount
+<a id="L157"></a> 157          SuggestedFix = sanitizeText t.SuggestedFixTarget MaxTextLen
+<a id="L158"></a> 158        })
+<a id="L159"></a> 159      TopBlockers = report.TopBlockers |&gt; List.map (fun b -&gt;
+<a id="L160"></a> 160        {
+<a id="L161"></a> 161          Blocker = sanitizeText (string b.Blocker) MaxBlockerLen
+<a id="L162"></a> 162          Count = max 0 b.Count
+<a id="L163"></a> 163          AffectedTools = b.MostAffectedTools |&gt; List.map (fun t -&gt; sanitizeText (unwrap t) MaxToolNameLen)
+<a id="L164"></a> 164        })
+<a id="L165"></a> 165      FrequentTransitions = report.FrequentTransitions |&gt; List.map (fun t -&gt;
+<a id="L166"></a> 166        {
+<a id="L167"></a> 167          From = sanitizeText (unwrap t.FromTool) MaxToolNameLen
+<a id="L168"></a> 168          To = sanitizeText (unwrap t.ToTool) MaxToolNameLen
+<a id="L169"></a> 169          Count = max 0 t.Frequency
+<a id="L170"></a> 170        })
+<a id="L171"></a> 171      RecentFeedback = report.RecentFeedback |&gt; List.map (fun f -&gt;
+<a id="L172"></a> 172        {
+<a id="L173"></a> 173          Tool = sanitizeText (unwrap f.Tool) MaxToolNameLen
+<a id="L174"></a> 174          Kind = sanitizeText (string f.Kind) MaxKindLen
+<a id="L175"></a> 175          Count = max 0 f.Count
+<a id="L176"></a> 176          Reason = pickReason (unwrap f.Tool) (string f.Kind) f.LatestReason
+<a id="L177"></a> 177          Alternative = pickAlt f.LatestAlternative
+<a id="L178"></a> 178        })
+<a id="L179"></a> 179      RecommendedWorkItems = report.RecommendedWorkItems |&gt; List.map (fun w -&gt;
+<a id="L180"></a> 180        {
+<a id="L181"></a> 181          Title = sanitizeText w.Title MaxTextLen
+<a id="L182"></a> 182          TargetTool = w.TargetTool |&gt; Option.map (fun t -&gt; sanitizeText (unwrap t) MaxToolNameLen)
+<a id="L183"></a> 183          Reason = sanitizeText w.Reason MaxTextLen
+<a id="L184"></a> 184          SuggestedAction = sanitizeText w.SuggestedAction MaxTextLen
+<a id="L185"></a> 185        })
+<a id="L186"></a> 186    }
+<a id="L187"></a> 187  
+</pre></body></html>

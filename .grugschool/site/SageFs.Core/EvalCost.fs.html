@@ -1,0 +1,194 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/EvalCost.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/EvalCost.fs</h1>
+<pre>
+<a id="L1"></a>   1  // What an eval cost, and the one line that says so (docs/plans/eval-cost-line.md).
+<a id="L2"></a>   2  //
+<a id="L3"></a>   3  // BCL and `Timeouts` only. This file is compiled into SageFs.Core and into the isolated FSI host: the host measures
+<a id="L4"></a>   4  // the figures around its eval, the wire carries them, and the daemon writes the line, all from this one definition.
+<a id="L5"></a>   5  //
+<a id="L6"></a>   6  // An agent trying two versions of a function reads the line and sees which one did less. Allocation volume is a far
+<a id="L7"></a>   7  // steadier signal than time on a busy machine, so the line carries both. A fast, light eval carries no line, so the
+<a id="L8"></a>   8  // common reply is no longer.
+<a id="L9"></a>   9  namespace SageFs
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  open System
+<a id="L12"></a>  12  open System.Globalization
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// What one eval cost, measured in the process that ran it.
+<a id="L15"></a>  15  type EvalCost =
+<a id="L16"></a>  16    { /// Wall time around the eval itself, without the queue wait or the wire.
+<a id="L17"></a>  17      Elapsed: TimeSpan
+<a id="L18"></a>  18      /// Bytes the process allocated while the eval ran.
+<a id="L19"></a>  19      Allocated: int64
+<a id="L20"></a>  20      /// Collections that ran in each generation while the eval ran.
+<a id="L21"></a>  21      Gen0: int
+<a id="L22"></a>  22      Gen1: int
+<a id="L23"></a>  23      Gen2: int }
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  /// The two sizes past which an eval earns a line.
+<a id="L26"></a>  26  type CostThresholds =
+<a id="L27"></a>  27    { Slow: TimeSpan
+<a id="L28"></a>  28      HeavyAllocation: int64 }
+<a id="L29"></a>  29  
+<a id="L30"></a>  30  [&lt;RequireQualifiedAccess&gt;]
+<a id="L31"></a>  31  module EvalCost =
+<a id="L32"></a>  32  
+<a id="L33"></a>  33    /// How many bytes make one kilobyte, megabyte and gigabyte in the line (decimal, so &quot;100 MB&quot; is 100,000,000 bytes).
+<a id="L34"></a>  34    [&lt;Literal&gt;]
+<a id="L35"></a>  35    let BytesPerKilobyte = 1000L
+<a id="L36"></a>  36  
+<a id="L37"></a>  37    /// The key an eval&#39;s cost travels under in its reply metadata, from the eval actor through the worker to the daemon.
+<a id="L38"></a>  38    [&lt;Literal&gt;]
+<a id="L39"></a>  39    let MetadataKey = &quot;evalCost&quot;
+<a id="L40"></a>  40  
+<a id="L41"></a>  41    /// An eval that allocated this much is annotated even when it was quick: allocation volume is what an agent
+<a id="L42"></a>  42    /// comparing two versions of a function wants to see. FsiMcp 0.3.0 uses the same 100 MB.
+<a id="L43"></a>  43    [&lt;Literal&gt;]
+<a id="L44"></a>  44    let HeavyAllocationBytes = 100L * BytesPerKilobyte * BytesPerKilobyte
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// The thresholds the product uses.
+<a id="L47"></a>  47    let productThresholds : CostThresholds =
+<a id="L48"></a>  48      { Slow = Timeouts.evalCostSlow
+<a id="L49"></a>  49        HeavyAllocation = HeavyAllocationBytes }
+<a id="L50"></a>  50  
+<a id="L51"></a>  51    /// A cost of nothing: what an eval that was not measured carries.
+<a id="L52"></a>  52    let unmeasured : EvalCost =
+<a id="L53"></a>  53      { Elapsed = TimeSpan.Zero
+<a id="L54"></a>  54        Allocated = 0L
+<a id="L55"></a>  55        Gen0 = 0
+<a id="L56"></a>  56        Gen1 = 0
+<a id="L57"></a>  57        Gen2 = 0 }
+<a id="L58"></a>  58  
+<a id="L59"></a>  59    /// Two costs added: what a send of several statements cost altogether.
+<a id="L60"></a>  60    let sum (a: EvalCost) (b: EvalCost) : EvalCost =
+<a id="L61"></a>  61      { Elapsed = a.Elapsed + b.Elapsed
+<a id="L62"></a>  62        Allocated = a.Allocated + b.Allocated
+<a id="L63"></a>  63        Gen0 = a.Gen0 + b.Gen0
+<a id="L64"></a>  64        Gen1 = a.Gen1 + b.Gen1
+<a id="L65"></a>  65        Gen2 = a.Gen2 + b.Gen2 }
+<a id="L66"></a>  66  
+<a id="L67"></a>  67    /// The cost of an eval from the readings taken before and after it. A reading that went backwards (a counter that
+<a id="L68"></a>  68    /// restarted, a clock that was stepped) is a zero, never a negative figure.
+<a id="L69"></a>  69    let measured (elapsed: TimeSpan) (allocatedBefore: int64, allocatedAfter: int64) (gen0: int * int) (gen1: int * int) (gen2: int * int) : EvalCost =
+<a id="L70"></a>  70      let rise (before: int64) (after: int64) = max 0L (after - before)
+<a id="L71"></a>  71      { Elapsed = max TimeSpan.Zero elapsed
+<a id="L72"></a>  72        Allocated = rise allocatedBefore allocatedAfter
+<a id="L73"></a>  73        Gen0 = int (rise (int64 (fst gen0)) (int64 (snd gen0)))
+<a id="L74"></a>  74        Gen1 = int (rise (int64 (fst gen1)) (int64 (snd gen1)))
+<a id="L75"></a>  75        Gen2 = int (rise (int64 (fst gen2)) (int64 (snd gen2))) }
+<a id="L76"></a>  76  
+<a id="L77"></a>  77    /// The counters of this process, read at one moment. The eval host and the in-process session read them before an eval and
+<a id="L78"></a>  78    /// after it, and `between` turns the two readings into a cost.
+<a id="L79"></a>  79    ///
+<a id="L80"></a>  80    /// Bytes are the whole process&#39;s (`GC.GetTotalAllocatedBytes`), so an eval that starts its own tasks or threads is charged
+<a id="L81"></a>  81    /// for them. The thread-local counter misses those: 100 MB allocated by a `Parallel.For` read 2 KB there. The price is that a
+<a id="L82"></a>  82    /// background thread&#39;s allocation during the eval is counted too (12 MB of 72 MB in a measured string-builder loop).
+<a id="L83"></a>  83    type Readings =
+<a id="L84"></a>  84      { Timestamp: int64
+<a id="L85"></a>  85        Allocated: int64
+<a id="L86"></a>  86        Gen0: int
+<a id="L87"></a>  87        Gen1: int
+<a id="L88"></a>  88        Gen2: int }
+<a id="L89"></a>  89  
+<a id="L90"></a>  90    /// Read the counters now.
+<a id="L91"></a>  91    let take () : Readings =
+<a id="L92"></a>  92      { Timestamp = System.Diagnostics.Stopwatch.GetTimestamp()
+<a id="L93"></a>  93        Allocated = GC.GetTotalAllocatedBytes false
+<a id="L94"></a>  94        Gen0 = GC.CollectionCount 0
+<a id="L95"></a>  95        Gen1 = GC.CollectionCount 1
+<a id="L96"></a>  96        Gen2 = GC.CollectionCount 2 }
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// What happened between two readings.
+<a id="L99"></a>  99    let between (before: Readings) (after: Readings) : EvalCost =
+<a id="L100"></a> 100      measured
+<a id="L101"></a> 101        (System.Diagnostics.Stopwatch.GetElapsedTime(before.Timestamp, after.Timestamp))
+<a id="L102"></a> 102        (before.Allocated, after.Allocated)
+<a id="L103"></a> 103        (before.Gen0, after.Gen0)
+<a id="L104"></a> 104        (before.Gen1, after.Gen1)
+<a id="L105"></a> 105        (before.Gen2, after.Gen2)
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    /// Whether this cost is past either threshold. At the threshold counts as past it.
+<a id="L108"></a> 108    let isNotable (thresholds: CostThresholds) (cost: EvalCost) : bool =
+<a id="L109"></a> 109      cost.Elapsed &gt;= thresholds.Slow || cost.Allocated &gt;= thresholds.HeavyAllocation
+<a id="L110"></a> 110  
+<a id="L111"></a> 111    let inv = CultureInfo.InvariantCulture
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    /// The units a byte count is written in.
+<a id="L114"></a> 114    type ByteUnit =
+<a id="L115"></a> 115      | Bytes
+<a id="L116"></a> 116      | Kilobytes
+<a id="L117"></a> 117      | Megabytes
+<a id="L118"></a> 118      | Gigabytes
+<a id="L119"></a> 119  
+<a id="L120"></a> 120    /// The unit&#39;s label in the line. The one place that spells it.
+<a id="L121"></a> 121    let unitLabel (unit: ByteUnit) : string =
+<a id="L122"></a> 122      match unit with
+<a id="L123"></a> 123      | Bytes -&gt; &quot;B&quot;
+<a id="L124"></a> 124      | Kilobytes -&gt; &quot;KB&quot;
+<a id="L125"></a> 125      | Megabytes -&gt; &quot;MB&quot;
+<a id="L126"></a> 126      | Gigabytes -&gt; &quot;GB&quot;
+<a id="L127"></a> 127  
+<a id="L128"></a> 128    let allUnits =[ Bytes; Kilobytes; Megabytes; Gigabytes ]
+<a id="L129"></a> 129  
+<a id="L130"></a> 130    /// How many bytes one of the unit is.
+<a id="L131"></a> 131    let bytesIn (unit: ByteUnit) : int64 =
+<a id="L132"></a> 132      match unit with
+<a id="L133"></a> 133      | Bytes -&gt; 1L
+<a id="L134"></a> 134      | Kilobytes -&gt; BytesPerKilobyte
+<a id="L135"></a> 135      | Megabytes -&gt; BytesPerKilobyte * BytesPerKilobyte
+<a id="L136"></a> 136      | Gigabytes -&gt; BytesPerKilobyte * BytesPerKilobyte * BytesPerKilobyte
+<a id="L137"></a> 137  
+<a id="L138"></a> 138    /// The label read back: `None` for a word that is not a unit.
+<a id="L139"></a> 139    let tryUnitOfLabel (label: string) : ByteUnit option = allUnits |&gt; List.tryFind (fun u -&gt; unitLabel u = label)
+<a id="L140"></a> 140  
+<a id="L141"></a> 141    /// The largest unit the count reaches one of, so the figure has one digit or more before the point.
+<a id="L142"></a> 142    let unitFor (bytes: int64) : ByteUnit =
+<a id="L143"></a> 143      allUnits |&gt; List.rev |&gt; List.tryFind (fun u -&gt; bytes &gt;= bytesIn u) |&gt; Option.defaultValue Bytes
+<a id="L144"></a> 144  
+<a id="L145"></a> 145    /// Bytes as a short figure: `812 B`, `4.2 KB`, `312.4 MB`, `1.5 GB`.
+<a id="L146"></a> 146    let describeBytes (bytes: int64) : string =
+<a id="L147"></a> 147      let bytes = max 0L bytes
+<a id="L148"></a> 148      match unitFor bytes with
+<a id="L149"></a> 149      | Bytes -&gt; String.Format(inv, &quot;{0} {1}&quot;, bytes, unitLabel Bytes)
+<a id="L150"></a> 150      | unit -&gt; String.Format(inv, &quot;{0:F1} {1}&quot;, float bytes / float (bytesIn unit), unitLabel unit)
+<a id="L151"></a> 151  
+<a id="L152"></a> 152    /// The one line: `[0.84 s &#183; 312.4 MB allocated &#183; GCs gen0 14 / gen1 3 / gen2 1]`. Nothing when the eval was under both thresholds.
+<a id="L153"></a> 153    let line (thresholds: CostThresholds) (cost: EvalCost) : string option =
+<a id="L154"></a> 154      match isNotable thresholds cost with
+<a id="L155"></a> 155      | false -&gt; None
+<a id="L156"></a> 156      | true -&gt;
+<a id="L157"></a> 157        String.Format(
+<a id="L158"></a> 158          inv,
+<a id="L159"></a> 159          &quot;[{0:F2} s &#183; {1} allocated &#183; GCs gen0 {2} / gen1 {3} / gen2 {4}]&quot;,
+<a id="L160"></a> 160          cost.Elapsed.TotalSeconds,
+<a id="L161"></a> 161          describeBytes cost.Allocated,
+<a id="L162"></a> 162          cost.Gen0,
+<a id="L163"></a> 163          cost.Gen1,
+<a id="L164"></a> 164          cost.Gen2
+<a id="L165"></a> 165        )
+<a id="L166"></a> 166        |&gt; Some
+<a id="L167"></a> 167  
+<a id="L168"></a> 168    let linePattern =
+<a id="L169"></a> 169      System.Text.RegularExpressions.Regex(
+<a id="L170"></a> 170        @&quot;^\[(?&lt;s&gt;\d+\.\d{2}) s &#183; (?&lt;n&gt;\d+(?:\.\d+)?) (?&lt;u&gt;[A-Z]+) allocated &#183; GCs gen0 (?&lt;g0&gt;\d+) / gen1 (?&lt;g1&gt;\d+) / gen2 (?&lt;g2&gt;\d+)\]$&quot;,
+<a id="L171"></a> 171        System.Text.RegularExpressions.RegexOptions.Compiled
+<a id="L172"></a> 172      )
+<a id="L173"></a> 173  
+<a id="L174"></a> 174    /// The figures a line carries, read back. Time is to the hundredth of a second and bytes to the precision the line
+<a id="L175"></a> 175    /// printed, so a line read and written again is the same line. The reader exists for the tests and for a client that wants the numbers.
+<a id="L176"></a> 176    let tryParseLine (text: string) : EvalCost option =
+<a id="L177"></a> 177      let m = linePattern.Match(text.Trim())
+<a id="L178"></a> 178      match m.Success, tryUnitOfLabel m.Groups[&quot;u&quot;].Value with
+<a id="L179"></a> 179      | true, Some unit -&gt;
+<a id="L180"></a> 180        let number = Double.Parse(m.Groups[&quot;n&quot;].Value, inv)
+<a id="L181"></a> 181        Some
+<a id="L182"></a> 182          // Through ticks and a rounding: converting 0.57 with FromSeconds gives 5,699,999 ticks, a tick short of the 0.57 s the line printed.
+<a id="L183"></a> 183          { Elapsed = TimeSpan.FromTicks(int64 (Math.Round(Double.Parse(m.Groups[&quot;s&quot;].Value, inv) * float TimeSpan.TicksPerSecond)))
+<a id="L184"></a> 184            Allocated = int64 (Math.Round(number * float (bytesIn unit)))
+<a id="L185"></a> 185            Gen0 = int m.Groups[&quot;g0&quot;].Value
+<a id="L186"></a> 186            Gen1 = int m.Groups[&quot;g1&quot;].Value
+<a id="L187"></a> 187            Gen2 = int m.Groups[&quot;g2&quot;].Value }
+<a id="L188"></a> 188      | _ -&gt; None
+<a id="L189"></a> 189  
+</pre></body></html>

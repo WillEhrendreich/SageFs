@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Why F#?: Lessons from Building SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="why-f-lessons-from-building-sagefs">Why F#?: Lessons from Building SageFs</h1>
+<p>I built SageFs (F# Interactive with your project loaded, live tests and hot reload on top, and a daemon that
+lets an editor, a browser dashboard and an AI agent share one session) almost entirely in F#. Here's what I actually learned doing it,
+with real code from the codebase as the receipts.</p>
+<hr />
+<h2 id="discriminated-unions-make-impossible-states-unrepresentable">1. Discriminated Unions Make Impossible States Unrepresentable</h2>
+<p>SageFs models session lifecycle with a discriminated union. Here's the real one, unedited:</p>
+<pre><code class="language-fsharp">type SessionState =
+  | Uninitialized
+  | WarmingUp
+  | Ready
+  | Evaluating
+  | Faulted
+</code></pre>
+<p>There is no <code>null</code> session, and no boolean <code>isReady</code> that can quietly desync from <code>isEvaluating</code>. The compiler
+enforces exhaustive handling: add a new case and every <code>match</code> in the codebase fails to compile until you handle
+it. That's the whole safety net, and it costs nothing extra to get.</p>
+<p>In C# the same idea needs an enum plus runtime checks plus defensive <code>if (state == null)</code> guards scattered
+wherever someone remembered to add them. In F# the type system does that work for you, at compile time, whether
+you remember or not.</p>
+<hr />
+<h2 id="railway-oriented-programming-eliminates-trycatch-spaghetti">2. Railway-Oriented Programming Eliminates Try/Catch Spaghetti</h2>
+<p>SageFs represents domain errors as <code>Result&lt;'T, SageFsError&gt;</code> values and still uses exceptions at the runtime and I/O edges.
+The standard <code>Result</code> combinators compose:</p>
+<pre><code class="language-fsharp">request
+|&gt; validate
+|&gt; Result.bind transform
+|&gt; Result.map serialize
+|&gt; Result.mapError (fun e -&gt; e.describe())
+</code></pre>
+<p>Every function in the chain either succeeds and passes the value forward, or fails and short-circuits with a
+typed error. No hidden control flow. No forgotten catch block. No <code>NullReferenceException</code> surfacing three
+stack frames away from where it actually went wrong.</p>
+<p>The <code>SageFsError</code> DU has cases across five categories (client, internal, gateway, infra and overload, which are the <code>ErrorCategory</code> cases in <code>SageFsError.fs</code>). An architecture test
+verifies every case has exactly one classification and a valid HTTP status code, so you cannot add a new error
+case without classifying it. The compiler and the test suite both hold you to it.</p>
+<hr />
+<h2 id="immutability-by-default-eliminates-entire-bug-categories">3. Immutability by Default Eliminates Entire Bug Categories</h2>
+<p>SageFs pushes state transitions through pure update functions:</p>
+<pre><code class="language-fsharp">let update (msg: Msg) (model: Model) : Model * Cmd&lt;Msg&gt; =
+  match msg with
+  | KeyPressed key -&gt; handleKey key model
+  | EvalCompleted result -&gt; { model with Output = result }, Cmd.none
+  | ...
+</code></pre>
+<p>The model is a record. Updates produce new records via <code>{ model with ... }</code>, which keeps daemon and session
+transitions explicit and testable instead of scattering shared mutable state across every client that touches it.</p>
+<p>Because the update functions are pure, I can throw FsCheck at them and trust the result. The worker-restart
+backoff policy, for instance, gets checked against thousands of generated inputs instead of a handful of
+examples I thought to write by hand:</p>
+<pre><code class="language-fsharp">testPropertyWithConfig propConfig &quot;nextBackoff never exceeds BackoffMax&quot; &lt;|
+  fun (NonNegativeInt count) -&gt;
+    let delay = nextBackoff defaultPolicy count
+    (defaultPolicy.BackoffMax, delay) |&gt; Expect.isGreaterThanOrEqual &quot;capped at max&quot;
+</code></pre>
+<p>No hand-picked count is going to accidentally prove that property for every possible restart count. FsCheck
+doesn't have that problem.</p>
+<hr />
+<h2 id="units-of-measure-prevent-timing-bugs-at-compile-time">4. Units of Measure Prevent Timing Bugs at Compile Time</h2>
+<p>SageFs defines:</p>
+<pre><code class="language-fsharp">[&lt;Measure&gt;] type ms
+</code></pre>
+<p>Every timing value in the pipeline instrumentation carries this type:</p>
+<pre><code class="language-fsharp">type CompletedStage = {
+  Name: string
+  ElapsedMs: float&lt;ms&gt;
+  Outcome: StageOutcome
+}
+</code></pre>
+<p>You cannot accidentally add milliseconds to seconds. You cannot pass a raw <code>float</code> where <code>float&lt;ms&gt;</code> is
+expected. The compiler catches unit mismatches that would be silent, &ldquo;why is this eval taking 1000x longer
+than it should&rdquo; runtime bugs in any other language.</p>
+<p>Cost: zero. Units of measure are erased at compile time. No runtime overhead and no boxing: it all happens at compile time.
+safety for a whole class of numerical mistakes I'd otherwise make eventually.</p>
+<hr />
+<h2 id="pattern-matching-replaces-ifelse-chains">5. Pattern Matching Replaces If/Else Chains</h2>
+<p>SageFs uses pattern matching for decisions over closed unions and records:</p>
+<pre><code class="language-fsharp">match response.EvaluationResult with
+| Ok result -&gt;
+  emit (EvalCompleted {| Code = code; Result = result |})
+| Error ex -&gt;
+  emit (EvalFailed {| Code = code; Error = ex.Message |})
+</code></pre>
+<p>Pattern matching is:</p>
+<ul>
+<li><strong>Exhaustive</strong>: the compiler warns about missing cases</li>
+<li><strong>Decomposing</strong>: you extract data in the same expression that checks the shape</li>
+<li><strong>Composable</strong>: nested matches, active patterns, and guard clauses all stack</li>
+</ul>
+<p>Compare that to the C# version: <code>if (result.IsSuccess)</code> checks, null guards, and <code>as</code> casts scattered across
+the codebase, each one a place a new case can slip through unnoticed.</p>
+<hr />
+<h2 id="computation-expressions-are-a-superpower">6. Computation Expressions Are a Superpower</h2>
+<p>SageFs's eval pipeline uses a custom computation expression:</p>
+<pre><code class="language-fsharp">let result = pipeline {
+  let! validated = stage &quot;Validate&quot; (validate request)
+  let! transformed = stage &quot;Transform&quot; (transform validated)
+  let! compiled = stage &quot;Compile&quot; (compile transformed)
+  return compiled
+}
+</code></pre>
+<p>Each <code>stage</code> records timing and outcome. The CE short-circuits on failure automatically, with full trace
+context attached. It's the same pattern as <code>async { }</code> or <code>task { }</code>, just domain-specific to eval tracing.</p>
+<p>You can build your own control-flow abstractions that read like language features. No macros, no code
+generation, just the type system doing what it's there for.</p>
+<hr />
+<h2 id="the-module-system-scales-without-ceremony">7. The Module System Scales Without Ceremony</h2>
+<p>SageFs.Core alone compiles 283 files (counted in <code>SageFs.Core.fsproj</code> on 2026-10-01), no class hierarchies, no
+dependency-injection containers, no abstract factory patterns in sight.</p>
+<pre><code class="language-fsharp">module SageFs.Middleware.Tracing
+
+let buildTracedPipeline (middleware: NamedMiddleware list) (evalFn: MiddlewareNext) =
+  // 40 lines of pure pipeline composition
+</code></pre>
+<p>Functions are the unit of abstraction. Modules are the unit of organization. No <code>ITracingMiddlewareFactory</code>.
+No <code>AbstractPipelineBuilderBase&lt;T&gt;</code>. That said, 283 files is also a lot of files, and a few of the biggest
+ones in this repo have grown past where I'd like them to be (the biggest source file is
+<code>SageFs/DaemonMode.fs</code>, about 4,200 lines, and the biggest in <code>SageFs.Core</code> is <code>Features/LiveTestingTypes.fs</code>, about 3,700). Modules-not-classes buys you a lot, but it
+doesn't save you from writing a file that size if you're not paying attention. I'm not.</p>
+<hr />
+<h2 id="property-based-testing-finds-bugs-example-tests-miss">8. Property-Based Testing Finds Bugs Example Tests Miss</h2>
+<p>SageFs uses FsCheck to throw thousands of random inputs at the code and check invariants hold:</p>
+<pre><code class="language-fsharp">testProperty &quot;RingBuffer push/toList length ≤ capacity&quot; (fun (items: int list, cap: int) -&gt;
+  let cap' = max 1 (abs cap % 100)
+  let buf = RingBuffer.create cap'
+  items |&gt; List.iter (RingBuffer.push buf)
+  RingBuffer.toList buf |&gt; List.length &lt;= cap')
+</code></pre>
+<p>This single test replaces dozens of hand-written examples. FsCheck found a <code>BatchFlusher</code> race condition that
+no example test caught, by generating rapid concurrent sequences that happened to hit the exact interleaving
+that caused data loss. I would not have thought to write that example by hand. That's the whole point.</p>
+<p>The suite has thousands of tests, with property tests numbering in the hundreds across the core abstractions.
+The test-count badge in the README is derived from source, never hand-typed.</p>
+<hr />
+<h2 id="type-inference-keeps-code-clean">9. Type Inference Keeps Code Clean</h2>
+<p>F# infers types almost everywhere. You write:</p>
+<pre><code class="language-fsharp">let pipeline = buildTracedPipeline namedMiddleware &quot;CoreEval&quot; evalFn
+</code></pre>
+<p>Not:</p>
+<pre><code class="language-csharp">PipelineResult&lt;EvalResponse, AppState&gt; pipeline =
+  TracingMiddleware.BuildTracedPipeline&lt;string, EvalRequest, EvalResponse, AppState&gt;(
+    namedMiddleware, &quot;CoreEval&quot;, evalFn);
+</code></pre>
+<p>Same safety. A fraction of the noise. I'll take it.</p>
+<hr />
+<h2 id="the-ecosystem-effect">10. The Ecosystem Effect</h2>
+<p>Because SageFs is written in F#, it gets to:</p>
+<ul>
+<li><strong>Hot-reload F# source files</strong> into a live FSI session. The language's own REPL is first-class, so I'm not bolting one on</li>
+<li><strong>Use FSharp.Compiler.Service</strong> directly for real-time diagnostics, completions, and symbol analysis</li>
+<li><strong>Generate Fable JavaScript</strong> for the VS Code extension from the same F# source</li>
+<li><strong>Share types</strong> between the CLI, dashboard, editor integrations, and test project with minimal translation</li>
+</ul>
+<p>None of that is a side effect of choosing F#. It's what made this specific project possible to build the way
+I built it. A language that hot-reloads its own source and compiles to JS for free is doing a lot of the
+heavy lifting so I don't have to.</p>
+<hr />
+<h2 id="the-numbers">The Numbers</h2>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tests</td>
+<td>thousands (auto-derived into the README badge)</td>
+</tr>
+<tr>
+<td>Property tests</td>
+<td>hundreds</td>
+</tr>
+<tr>
+<td>Current client surfaces</td>
+<td>VS Code, Neovim, web dashboard, MCP</td>
+</tr>
+<tr>
+<td>Runtime overhead of units of measure</td>
+<td>0 bytes (erased at compile time)</td>
+</tr>
+<tr>
+<td>Null reference exceptions</td>
+<td>0 (by design)</td>
+</tr>
+<tr>
+<td>Unhandled pattern matches</td>
+<td>0 (compiler-enforced)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="getting-started">Getting Started</h2>
+<pre><code class="language-bash">dotnet tool install --global SageFs
+sagefs
+</code></pre>
+<p>That starts the daemon in the foreground. It's not a REPL by itself, it's the thing your editor, an MCP
+client, or the dashboard talks to. Point one of them at <code>MyProject.fsproj</code> and it spins up a session for you.</p>
+<hr />
+<p>SageFs is open source. Tell me I'm wrong about any of this. That can be fun too.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

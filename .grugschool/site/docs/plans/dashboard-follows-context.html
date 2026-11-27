@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Dashboard panels that follow your context</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="dashboard-panels-that-follow-your-context">Dashboard panels that follow your context</h1>
+<p>Roadmap item: <code>dashboard-follows-context</code> (Next, Dashboard). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;"><code>worktree-agent-a1a5c9a8ceb72df95</code>, <code>.claude/worktrees/agent-a1a5c9a8ceb72df95</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">the newest commit that touches this file (<code>git log -1 -- docs/plans/dashboard-follows-context.md</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">None for this item. One check is left for the next release gate: <code>LiveTestingBrowserTests</code> in <code>--integration-lt</code> (its <code>ensureLiveTestingOn</code> now clicks the Turn on button on the reason line, and was edited without a run; a throwaway daemon already showed the click turning live testing on). Not in this item: the live bindings becoming a pane in REPL mode and a pane moving between regions (<code>move-and-dock-dashboard-panes</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, taken as recommended by the roadmap agent, Will to overrule: (1) alarms, failure narratives and a clean diagnostics check stay <code>Quiet</code>, silent on the page, and show as &ldquo;none&rdquo; in the future View menu; (2) a cohort holding only orphaned claims or landings keeps its panel, collapsed, headed by &ldquo;no cohort is running; 1 orphaned claim remains&rdquo;; (3) finding 1 is a bug, and the reason line carries a &ldquo;Turn on&rdquo; button.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The plan was written against a tree where <code>PanelVisibility</code> had two cases. By the time of the work it had a third, <code>NotOffered</code> (friction nobody asked for), so the friction panel became <code>Quiet FrictionNotRequested</code> rather than <code>Hidden</code>. The reason bar was already a <code>details</code> element, so the &ldquo;Turn on&rdquo; button rides on its summary line, the part that is visible while the sentence is closed. <code>renderDiagnostics</code> had no production caller (only three snapshot tests), so it was deleted instead of consolidated. The route scan test rejects a route registered through a constant, so <code>Dashboard.fs</code> keeps the literal paths and a test checks that <code>DashboardRoutes</code> names the same ones. The browser matrix found two defects nobody had listed: the lane and territory SVGs carried <code>height=&quot;auto&quot;</code> (not an SVG length, a console error in Chromium for any cohort), and the session switch patched <code>#statusline-left</code>, which the page no longer holds (a <code>PatchElementsNoTargetsFound</code> warning on every click of a session row, found with a throwaway daemon and a headless run of the states no session, created from the picker, clicked row and sessions with a bare URL). Both are fixed. <code>renderStatuslineLeft</code> and its tests pinned a surface the page no longer draws, so the function, those tests and the two <code>.statusline-left</code> and <code>.statusline-file</code> rules are deleted.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>For every panel the dashboard can draw, one pure function says whether it is shown, hidden with a reason, or quiet because it has
+nothing to report. A hidden panel leaves a one-line reason where it would have been, and the line offers the next step when
+there is one (a button that turns the thing on, or the name of the control that does). No panel disappears without a decision
+that a test can read. The outcome gate is a browser journey over a state matrix, served from memory with the real stylesheet
+and Datastar bundle (the <code>DashboardMobileBrowserTests.fs</code> technique): {no session, REPL session, Hot Reload session, Live
+Testing session with live testing off, on and blocked, cohort absent, present, and holding only orphaned claims, friction
+opted in or not, diagnostics not checked, clean, and failing} x {375, 768, 1400 px wide}. In each cell, each panel is on the
+page, or its reason line is, and the page does not scroll sideways.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified by reading the code.</p>
+<ul>
+<li><code>SageFs/DashboardTypes.fs</code> (about lines 1560 to 1700): <code>OptionalPanel = HotReload | LiveTesting | Cohort | Friction</code>,
+<code>PanelVisibility = Shown | Hidden of reason: string</code>, <code>PanelFacts</code> (viewed session, cohort presence, friction opt-in),
+<code>PanelVisibility.decide</code>, and <code>PanelVisibility.apply</code>, which swaps a hidden panel for <code>reasonBar</code>. The bar is a
+<code>div.panel.panel-hidden-reason</code> with id <code>hidden-reason-&lt;panel&gt;</code> (<code>DomIds.HiddenReason*</code>), styled at <code>dashboard.css</code> line 1269.
+The DU comment says the reasons are &ldquo;for the View menu the redesign adds later&rdquo;.</li>
+<li><code>apply</code> is called at five sites in <code>Dashboard.fs</code> (lines 1612, 1638, 1928, 3406, 3414), after the snapshot is built.
+The snapshot builder still builds every panel, including the friction panel's SQLite read and observed-signal pass
+(<code>frictionPanelTask</code>, line 1185), and <code>apply</code> throws the result away. I have not measured the cost.</li>
+<li><code>SageFs/DockPanes.fs</code> does the same job for the bottom dock: <code>PaneState.decide</code>, <code>CollapsedBecause.text</code> (three one-line
+reasons), <code>PinOffer</code>. This is the model the sidebar rules copy.</li>
+<li>The hygiene panel (<code>renderHygienePanel</code>, <code>DashboardFragments.fs</code>) renders a state for every <code>HygieneView</code> case, including
+<code>NoRepository</code>. It never disappears.</li>
+<li>Tests: <code>SageFs.Tests/DashboardPanelVisibilityTests.fs</code> (rules, render, reason ids). Browser tests exist for the dock
+(<code>DashboardLiveBindingsDockBrowserTests.fs</code>) and the hygiene panel (<code>HygieneBrowserTests.fs</code>), none for the sidebar reasons.</li>
+</ul>
+<p>Inventory of every panel, by reading <code>renderMainContent</code> (<code>DashboardFragments.fs</code> line 2254), <code>buildDashboardSnapshotWithSessions</code>
+and the no-session builder in <code>Dashboard.fs</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Panel</th>
+<th>When it has nothing</th>
+<th>Says why?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hot reload</td>
+<td>REPL or Live Testing workflow, or no session</td>
+<td>Yes, a reason line. No next step.</td>
+</tr>
+<tr>
+<td>Live testing</td>
+<td>live testing off, or no session</td>
+<td>Yes. But see finding 1.</td>
+</tr>
+<tr>
+<td>Cohort (members, claims, landings)</td>
+<td>no present member</td>
+<td>Yes. But see finding 2.</td>
+</tr>
+<tr>
+<td>Cohort lanes, trunk, scrub control</td>
+<td><code>renderCohortLanesPanel</code>, <code>renderTrunkPanel</code>, <code>renderCohortScrubControl</code> return an empty <code>div</code></td>
+<td>No. Silent inside a cohort that is shown.</td>
+</tr>
+<tr>
+<td>Friction</td>
+<td>not opted in</td>
+<td>Yes, names <code>?panels=friction</code>.</td>
+</tr>
+<tr>
+<td>Live bindings (dock)</td>
+<td>no session, none bound</td>
+<td>Yes (<code>DockPanes</code>).</td>
+</tr>
+<tr>
+<td>App output (dock)</td>
+<td>no session, no output</td>
+<td>Yes (<code>DockPanes</code>).</td>
+</tr>
+<tr>
+<td>Hygiene</td>
+<td>never empty</td>
+<td>Yes, a state per case.</td>
+</tr>
+<tr>
+<td>Sessions</td>
+<td>no sessions</td>
+<td>Yes, a <code>sessions-empty</code> hint (<code>renderSessionsForSession</code>).</td>
+</tr>
+<tr>
+<td>Session context</td>
+<td><code>renderSessionContextEmpty</code></td>
+<td>Says &ldquo;No session context&rdquo;, gives no reason.</td>
+</tr>
+<tr>
+<td>Hot reload panel when &ldquo;Shown&rdquo; but the worker did not answer</td>
+<td><code>renderHotReloadEmpty</code></td>
+<td>Says &ldquo;Hot Reload: OFF / No active session&rdquo;, which can be false.</td>
+</tr>
+<tr>
+<td>Alarm banner</td>
+<td>no alarms</td>
+<td>No: <code>display:none</code> div.</td>
+</tr>
+<tr>
+<td>Failure narratives</td>
+<td>zero failures</td>
+<td>No: empty root, by design (&ldquo;absence of red is the signal&rdquo;).</td>
+</tr>
+<tr>
+<td>Diagnostics</td>
+<td>none</td>
+<td>No: <code>renderCurrentDiagnostics</code> draws an empty root. Clean and not-yet-checked look the same.</td>
+</tr>
+<tr>
+<td>Daemon health bar</td>
+<td><code>GetDaemonHealth()</code> returns <code>None</code></td>
+<td>No: empty div.</td>
+</tr>
+<tr>
+<td>Per-card test grid</td>
+<td>no test entries</td>
+<td>No: the <code>match ... | 0 -&gt; ()</code> at <code>DashboardFragments.fs</code> line ~2092.</td>
+</tr>
+<tr>
+<td>Per-card coverage map</td>
+<td><code>None</code> or zero probes</td>
+<td>No: same place, line ~2113.</td>
+</tr>
+<tr>
+<td>Eval-to-pixel latency</td>
+<td>no eval yet, or perf toggle closed</td>
+<td>A user toggle plus no data. Leave it.</td>
+</tr>
+</tbody>
+</table>
+<p>Findings that change the plan:</p>
+<ol>
+<li>Live testing cannot be turned on from the dashboard for a session where it is off. The only dashboard &ldquo;Enable&rdquo; button
+(<code>renderLiveTestingPanel</code>, testid <code>live-testing-toggle</code>) is inside the panel, and <code>PanelVisibility.decide</code> hides that panel
+exactly when <code>LiveTestActivity.Off</code>. The reason line has no button. I grepped for other callers of
+<code>/dashboard/live-testing/enable</code> and found only that panel. I could not find another dashboard control. The browser test
+<code>LiveTestingBrowserTests.ensureLiveTestingOn</code> still assumes the panel is &ldquo;always visible&rdquo;, so it is stale against the
+commit that hid it (<code>53748e14</code>) or only passes on sessions where live testing starts on. I did not run it.</li>
+<li>The cohort gate hides history the renderer was written to show. <code>renderCohortPanel</code> computes
+<code>hasAnythingToShow = memberCount &gt; 0 || claimCount &gt; 0 || landings &gt; 0</code> and its comments explain that an orphaned claim must
+still draw. <code>PanelFacts.cohortPresence</code> counts present seats only, so with zero members the whole block, orphaned claims
+included, is replaced by &ldquo;no cohort is running&rdquo;. An orphaned claim waits for a conductor to reassign it, so a person asking
+&ldquo;why was my claim refused&rdquo; sees nothing.</li>
+<li>Two renderers (<code>renderDiagnostics</code>, <code>renderCurrentDiagnostics</code>) share <code>DomIds.DiagnosticsPanel</code>. Only the second is in the
+snapshot. The first says &ldquo;No diagnostics&rdquo;. Neither can say &ldquo;not checked&rdquo;.</li>
+</ol>
+<h2 id="design">Design</h2>
+<p>Make absence a named case everywhere. Extend the existing module, do not add a second one.</p>
+<pre><code class="language-fsharp">type ContextPanel =                     // replaces OptionalPanel; every panel in the table
+  | HotReload | LiveTesting | Cohort | CohortLanes | CohortTrunk | Friction
+  | SessionContext | Diagnostics | FailureNarratives | Alarms | DaemonHealth | TestGrid | CoverageMap
+
+type HiddenBecause =                    // one case per sentence the user can read
+  | NoSessionSelected of panel: ContextPanel
+  | SessionInReplMode | SessionInLiveTestingMode
+  | LiveTestingOff
+  | NoCohortRunning
+  | OnlyCohortHistory of orphanedClaims: int * landings: int
+  | FrictionNotRequested
+  | NotCheckedYet of what: string          // diagnostics before the first check
+
+type NextStep =
+  | NoNextStep
+  | PostAction of label: string * route: string      // rendered with Ds.onClick (Ds.post route)
+  | UseControl of controlName: string                // &quot;switch the workflow in the header&quot;
+
+type QuietBecause = NoAlarms | NoFailingTests | NoDiagnostics | NoTestsDiscovered | NoCoverageYet
+
+type PanelPresence =
+  | Shown
+  | Hidden of because: HiddenBecause * next: NextStep
+  | Quiet of because: QuietBecause           // nothing to report; renders nothing, but is a decision
+</code></pre>
+<p><code>HiddenBecause.text</code> and <code>HiddenBecause.next</code> are exhaustive matches, so a new reason cannot be added without writing its
+sentence and its step. The current strings stay byte-identical so the existing assertions keep passing.</p>
+<p><code>PanelVisibility.decisions (facts) : (ContextPanel * PanelPresence) list</code> is the one list every other piece reads: <code>apply</code>, the
+render tests, and later the View menu (<code>move-and-dock-dashboard-panes</code>) and the command palette
+(<code>command-palette-and-one-timeline</code>), which show a quiet panel as &ldquo;none&rdquo; and a hidden one with its reason.</p>
+<p>Three consequences:</p>
+<ul>
+<li><code>PanelFacts</code> grows: <code>Diagnostics: DiagnosticsCheck</code> (<code>NotChecked | Checked of count</code>), <code>Cohort</code> becomes
+<code>CohortPresence = NoActiveMembers | OnlyHistory of orphanedClaims * landings | ActiveMembers of int</code>. Session cards get the
+same decision for their grid and map from the card's own entries.</li>
+<li>Decide first, then build. If the measurement below shows the hidden friction build costs real time, <code>decisions</code> runs before
+<code>buildDashboardSnapshotWithSessions</code> and hidden panels are never built.</li>
+<li>The reason bar renders a <code>NextStep</code> as a button using <code>Ds.onClick (Ds.post route)</code> and an <code>Ds.indicator</code> signal for in-flight
+feedback, the pattern in <code>renderLiveTestingPanel</code>. Never a hand-written attribute string. <code>UseControl</code> renders text only.</li>
+</ul>
+<p>Layout: the bar is already <code>overflow-wrap: anywhere</code> and a flex child. The button wraps under the text below 480 px (one
+<code>flex-wrap: wrap</code> rule), so the full resize range is a text line that can grow taller and never wider.</p>
+<p>Files: <code>DashboardTypes.fs</code>, <code>DashboardFragments.fs</code> (the silent <code>()</code> and <code>Elem.div [] []</code> sites), <code>Dashboard.fs</code> (facts and the
+five call sites), a new <code>SageFs/DashboardRoutes.fs</code> (route literals, plus its line in <code>SageFs.fsproj</code>), <code>dashboard.css</code>,
+<code>DashboardPanelVisibilityTests.fs</code>, <code>LiveTestingBrowserTests.fs</code>.</p>
+<p>Wire and clients: none. The dashboard is server-rendered and its routes are not in <code>EndpointContracts.fs</code>. <code>apiVersion</code> stays 4;
+<code>sagefs.nvim</code> and <code>sagefs-vscode</code> have their own panels and are unaffected. No MCP tool, no token cost. No persistence.
+<code>DashboardTypes.fs</code> is on the repo's wire-surface list, so each commit that touches it carries the trailer
+<code>Plugin: n/a dashboard markup only, no wire change</code>, and <code>scripts/ship.fsx</code> checks for it.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li>In <code>DashboardPanelVisibilityTests.fs</code>: &ldquo;a hidden live testing panel offers the way to turn it on&rdquo;. Render
+<code>PanelVisibility.apply replFacts (snapshotWith off joined)</code> and assert the html contains <code>/dashboard/live-testing/enable</code>
+inside <code>#hidden-reason-live-testing</code>. Fails today (the route sits only in the dropped panel), so it is behaviour-red with the
+current API.</li>
+<li>&ldquo;every panel has a decision&rdquo;: <code>PanelVisibility.decisions</code> returns exactly one entry per <code>ContextPanel</code> case, over a generated
+set of facts. Compile-red.</li>
+<li>Property test over the full cross product of facts (3 workflows x 2 session states x 9 <code>LiveTestActivity</code> cases x 3 cohort
+x 2 friction x 3 diagnostics, a few hundred combinations, all enumerated): <code>decide</code> is total, every <code>Hidden</code> has a
+non-empty sentence, and <code>Shown</code> never co-occurs with a reason line in the html. Route agreement is by construction: the
+route strings become literals in one <code>DashboardRoutes</code> module that both the endpoint list and <code>NextStep.PostAction</code> use,
+so no test greps source for a path (<code>createEndpoints</code> needs a full set of fake queries to call, which is too heavy to
+stand up for this).</li>
+<li>&ldquo;diagnostics that were never checked do not read as clean&rdquo;: no session gives <code>Hidden(NotCheckedYet ...)</code>, a checked empty
+list gives <code>Quiet NoDiagnostics</code>.</li>
+<li>&ldquo;a cohort holding only orphaned claims says so&rdquo;: frame built with <code>Join</code>, <code>AcquireClaim</code>, <code>Depart</code> (the helper
+<code>frameAfter</code> in the existing test file) gives <code>OnlyHistory(1, 0)</code> and the line &ldquo;no cohort is running; 1 orphaned claim remains&rdquo;.</li>
+<li>Mutation: add a <code>Mutant</code> for <code>PanelVisibility.decide</code> in the style of <code>MutationTestingFramework.fs</code> (swap two reasons, drop a
+case) and require the assertions above to fail.</li>
+</ol>
+<p>Simulation: the decision is pure, so the enumeration in test 3 plays the role of the exhaustive spec (<code>CohortSpec</code> style), and no
+seeded scheduler is needed. The one timing path is the push after a state change. Test that a facts change alone (live testing
+turned on, nothing else) changes the rendered <code>#main</code>, so the no-change guard in <code>createStreamHandler</code> (<code>lastPushedMain</code>,
+<code>SnapshotRenderGuard</code>) cannot swallow it. No wall-clock waits: the test drives <code>renderMainContent</code> twice and compares.</p>
+<p>Outcome gate: <code>DashboardPanelContextBrowserTests.fs</code>, in-memory page as above, <code>Integration.Dedicated &quot;--integration-browser&quot;</code>.
+Plus one daemon journey in the <code>--integration-lt</code> tier: REPL session, live testing off, click &ldquo;Turn on&rdquo; in the reason line, wait for
+<code>#live-testing-panel</code> with <code>PlaywrightExpect.waitForSelectorText</code>, never a sleep. Every cell asserts zero console errors and zero
+<code>PatchElementsNoTargetsFound</code>.</p>
+<h2 id="steps">Steps</h2>
+<ol>
+<li>RED test 1. Introduce <code>HiddenBecause</code>, <code>NextStep</code>, keep strings, render the step. Owns <code>DashboardTypes.fs</code> (panel
+visibility region), <code>DashboardPanelVisibilityTests.fs</code>, <code>dashboard.css</code>.</li>
+<li>Fix <code>LiveTestingBrowserTests.ensureLiveTestingOn</code> to use the reason-line button. Owns <code>LiveTestingBrowserTests.fs</code>. Parallel
+with 3.</li>
+<li><code>ContextPanel</code>, <code>Quiet</code>, <code>decisions</code>, tests 2 and 3. Owns <code>DashboardTypes.fs</code> (same region as step 1, so after it).</li>
+<li>Diagnostics <code>NotChecked</code> and the renderer consolidation. Owns the two diagnostics render functions in
+<code>DashboardFragments.fs</code> and <code>DashboardDiagnosticsTests.fs</code>. Parallel with 5.</li>
+<li>Session context and hot reload empty states say a true reason. Owns <code>renderSessionContextEmpty</code>,
+<code>renderHotReloadEmpty</code> and their call sites in <code>Dashboard.fs</code> (lines ~1113, 1139, 1369, 1371).</li>
+<li>Cohort <code>OnlyHistory</code>, after Will's decision. Owns the cohort region of <code>DashboardTypes.fs</code> and <code>DashboardFragments.fs</code>.</li>
+<li>Cohort lanes, trunk and scrub control say why when empty; per-card grid and map likewise.</li>
+<li>The in-memory browser matrix, then the daemon journey. Owns the new test file.</li>
+<li>Measure first result applied: decide-before-build, if it pays.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>Measured 2026-11-07, in a SageFs REPL session on this worktree, with a throwaway SQLite store holding 5000 rows (the
+<code>SAGEFS_FRICTION_MAX_ROWS</code> cap) and a concurrent <code>dotnet build</code> running on the machine:</p>
+<ul>
+<li>Hidden friction build: <code>reportDirect</code> plus <code>FrictionReviewView.build</code> plus <code>renderFrictionPanel</code> plus <code>renderNode</code> took
+32 to 78 ms warm (median 55 ms over 10 runs, 322 ms cold, 6620 characters out). That is several milliseconds, so step 9 applies:
+the decision runs before the build, and a tab that did not opt in never reads the store (<code>PanelContext.frictionPresence</code>, tested by
+counting <code>GetFrictionStore</code> calls).</li>
+<li>The live testing &ldquo;Enable&rdquo; button was unreachable for a session with live testing off: the RED test showed the reason line holding
+no route (REPL eval on the unmodified tree printed <code>false</code> and the markup of a bare <code>details</code>). Confirmed as a bug.</li>
+<li><code>Ds.indicator</code> inside the swapped-in node: the reason line's button carries its own indicator signal (<code>panelActionLoading</code>), the
+same pattern as the live testing panel. The browser matrix (step 8) is where this is checked across a morph.</li>
+</ul>
+<p>The original questions, kept for the record:</p>
+<ul>
+<li>What does the hidden friction build cost per snapshot? Experiment: time <code>buildDashboardSnapshotWithSessions</code> on a daemon
+whose store holds the 5000-row cap (<code>SAGEFS_FRICTION_MAX_ROWS</code>), with and without <code>?panels=friction</code>. If it is under a
+millisecond, leave the order alone. If it is several, step 9 moves the decision first.</li>
+<li>Is the live testing Enable button really unreachable? Experiment: start a REPL session, open the dashboard, look for any
+control that posts <code>/dashboard/live-testing/enable</code>. This confirms finding 1 before step 2 changes a stale test.</li>
+<li>Does <code>Ds.onClick (Ds.post ...)</code> inside a node that <code>apply</code> swaps in keep its <code>Ds.indicator</code> signal across the morph? The
+Live Testing panel already does; check once in the in-memory page.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li><code>DashboardTypes.fs</code> is 2005 lines and <code>move-and-dock-dashboard-panes</code> edits the same region. Land this first.</li>
+<li>Changing <code>Hidden of string</code> breaks every pattern match on it. There are few (the test file and <code>keep</code>). Compile errors list them.</li>
+<li><code>friction-reports-you-can-read-first</code> decides when the friction panel stops being opt-in; this plan keeps its current reason
+until then.</li>
+<li>The roadmap sentence about &ldquo;the live bindings becoming a real pane in REPL mode&rdquo; belongs to <code>move-and-dock-dashboard-panes</code>.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>M, about a week. The type change is small and mechanical; the browser matrix and the per-panel states are the bulk.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Alarms, failure narratives and diagnostics with nothing to report: stay silent (<code>Quiet</code>) or draw a muted &ldquo;none&rdquo; line?
+Recommend quiet on the page, and a &ldquo;none&rdquo; entry in the future View menu, so alerts do not add noise.</li>
+<li>Should a cohort that holds only orphaned claims or old landings keep its panel open? Recommend yes, collapsed, headed by
+the <code>OnlyHistory</code> line, because the claim is real state another agent can trip on.</li>
+<li>Confirm finding 1 is a bug and not intent. Recommend the reason line carries a &ldquo;Turn on&rdquo; button.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

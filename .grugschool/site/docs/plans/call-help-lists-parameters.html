@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>`sagefs call &lt;tool&gt; --help` says what the tool takes</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-call-tool-help-says-what-the-tool-takes"><code>sagefs call &lt;tool&gt; --help</code> says what the tool takes</h1>
+<p>Roadmap item: <code>call-help-lists-parameters</code> (Next, Platform). Plan written 2026-11-08 against master 213fbc10.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none. Worked on master.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">The commit that added <code>Target.DescribeTool</code> (<code>git log -S DescribeTool -- SageFs.Core/McpCall.fs</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">None. The item is Built: its landmark is <code>Target.DescribeTool</code> in <code>SageFs.Core/McpCall.fs</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-09, by the implementing agent: the parsed command gets <code>Target.DescribeTool of tool</code> (not a new <code>Invocation</code> case), so the help for a tool carries the port and token choice like any other run. <code>--help</code> alone, and <code>--help</code> beside <code>--list</code>, stay <code>Invocation.Help</code>. <code>--help</code> after a tool name ignores the arguments typed beside it. A tool name the daemon does not list gets its own outcome (<code>ToolNotListed</code>) with at most 3 nearest names (substring or a few edits away) and a pointer to <code>--list</code>; it does not reuse <code>ArgRefusal.UnknownTool</code>, which names every tool. With no daemon, <code>&lt;tool&gt; --help</code> prints the usage on stdout, how to start one on stderr, and exits 1 (the tool's help could not be given).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The old test <code>run_tests --help</code> expected exit 0 and the usage with no daemon. That behaviour changed on purpose and the test now uses <code>--help</code> alone for it.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p><code>sagefs call send_fsharp_code --help</code> prints the tool's own sentence and what it takes, one parameter a line with its type and whether it is required, and says where the full manual is (<code>discover_features</code> with <code>tool</code>). <code>sagefs call --help</code> still prints the command's usage. A tool name the daemon does not list is refused the way a call to it already is: <code>ArgRefusal.UnknownTool</code> names the tools that caller is shown.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Checked by running it on 2026-11-08, then by reading the code.</p>
+<ul>
+<li><code>sagefs call send_fsharp_code --help</code> prints the command's usage and exits 0. It says nothing about <code>send_fsharp_code</code>. A person has to run <code>sagefs call --list</code>, which shows only the first line of each description, then read <code>docs/mcp-tools.md</code>, or call the tool wrong and read the refusal.</li>
+<li>The wrong-call refusal already knows the answer: <code>ToolSpec.describeParams</code> prints <code>&quot;&lt;tool&gt; takes: name (type, required), ...&quot;</code>, from the input schema the daemon sends in <code>tools/list</code> (<code>SageFs.Core/McpCall.fs</code>, <code>ParamSpec</code>, <code>ParamKind.label</code>).</li>
+<li><code>Invocation.Help</code> carries no tool name (<code>McpCall.fs</code>), so the parser cannot say which tool was asked about. <code>help</code> is one of the command's own options (<code>CommandOption.Help</code>) and is read wherever it stands.</li>
+<li><code>converse</code> in <code>McpCallCommand.fs</code> already shakes hands and reads the tool list before it finds the tool, so a help for one tool needs no new round trip.</li>
+<li>A tool's description in the list is one sentence of at most 160 characters since <code>small-default-tool-list</code>. The full manual for a tool is <code>discover_features</code> with <code>tool</code>.</li>
+</ul>
+<h2 id="steps">Steps</h2>
+<ol>
+<li>RED: <code>McpCallTests</code> (pure): <code>--help</code> after a tool name parses to a request to describe that tool. <code>--help</code> alone still parses to <code>Invocation.Help</code>. <code>--list --help</code> stays the usage.</li>
+<li>Add the case to <code>Invocation</code> (or a <code>Target.DescribeTool</code>), and a pure <code>ToolSpec.helpText</code> that joins the description, one line per parameter and the pointer to the manual. <code>describeParams</code> stays as the one line the refusals use.</li>
+<li><code>McpCallCommand.converse</code> answers it from the tool list it already read, and an unknown name goes through <code>Arguments.findTool</code>'s existing refusal.</li>
+<li><code>docs/mcp-tools.md</code> line 203 area (the <code>sagefs call --list</code> row) gets the sentence, and the usage text says <code>&lt;tool&gt; --help</code>.</li>
+<li><code>McpCallIntegrationTests</code>: a real daemon, a real tool, and the printed parameters match the tool's schema.</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<ul>
+<li>Pure cases in step 1, plus a property over the registered tools: for every tool, the help text names every parameter in its schema and marks the required ones.</li>
+<li>The integration case in step 5 is the outcome gate. The expected parameter names come from the tool's own schema, never from a literal in the test.</li>
+<li>A twin that prints the usage for a tool must fail the property.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A tool parameter with a command option's name would be unreachable by flag, so a test already reads the registered tools against <code>CommandOption.all</code>. <code>--help</code> for a tool must not break that.</li>
+<li>No wire change: the daemon's answers are unchanged, so <code>Plugin: n/a</code>.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="19">
+<li></li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<p>None.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

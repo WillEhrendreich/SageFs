@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Markers on individual Expecto cases</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="markers-on-individual-expecto-cases">Markers on individual Expecto cases</h1>
+<p>Roadmap item: <code>markers-on-expecto-cases</code> (Later, Live testing). Plan written 2026-10-26 against master <code>59a8692c</code>.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master <code>8975e898</code>. The item is most of the way done; this section says what is left and how to prove it. The <code>Resume here</code> block below was last written at step 7 and has been corrected in this commit: the simulation (plan test 8) landed in <code>a28d5c9c</code> and the branch named there no longer exists (<code>git branch --list 'plan/*'</code> is empty; every step is on master).</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Open an Expecto file in VS Code, Neovim or the dashboard and each <code>testCase</code>, <code>testTask</code>, <code>testAsync</code>, <code>testProperty</code> and <code>test &quot;n&quot; { }</code> with a literal name has its own mark on its own line, with its own verdict. A slow test with no telltale word in its name stops running on every keystroke when its enclosing list, its file path or its body says it is an integration test. What is missing today is the proof that this holds through a real daemon and the clients: plan test 9, the journey on a fixture Expecto file under <code>--integration-lt</code>, has not been written, and nobody has looked at a 500-mark file in either editor. Gate: that journey green in an unfiltered <code>--integration-lt --summary</code> run, across the matrix in &ldquo;What done looks like&rdquo;, on Linux. Windows and macOS are unproven (the native tree-sitter library is the risk there, see <code>TestTreeSitter.NativeAvailability</code>).</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The slice is <code>SageFs.Core/Features/ExpectoCases.fs</code>: <code>matchedCase</code> <code>:72</code>, <code>place</code> <code>:89</code>, <code>discover</code> <code>:202</code>, <code>categoryOf</code> <code>:312</code> (re-exported from <code>Features/LiveTestingCategories.fs</code>, which the isolated FSI host compiles; <code>SageFs.Core/SageFs.Core.fsproj:182,295</code>). Compile order comment at <code>SageFs.Core.fsproj:328-334</code>.</li>
+<li>The edge is <code>SageFs.Core/Features/TestLocationsApplied.fs:11</code> (<code>apply</code>), called once from <code>SageFs/SageFsApp.fs:1468</code>.</li>
+<li>The simulation is <code>SageFs.Simulation/ExpectoCasesSim.fs</code> (registered <code>SageFs.Simulation.fsproj:83</code>) with tests in <code>SageFs.Tests/ExpectoCasesSimTests.fs</code> (<code>SageFs.Tests.fsproj:697</code>): the real <code>place</code> plus projection, an offset twin that drifts after an insert above, seeds 1 to 400.</li>
+<li>Existing tests: <code>ExpectoCasesTests.fs</code>, <code>TestLocationsAppliedTests.fs</code>, <code>TestTreeSitterCasesTests.fs</code> (default suite; a missing native library fails through <code>NativeAvailability.Degraded</code> at <code>:71,91</code>; no skip), golden at <code>SageFs.Tests/fixtures/TreeSitter/expecto-builder-shapes.txt</code>.</li>
+<li>The journey harness to copy: <code>SageFs.Tests/LiveTestingJourneyTests.fs:63</code> <code>journey (body: HttpClient -&gt; string -&gt; SseFeed -&gt; string -&gt; Task&lt;unit&gt;)</code>, <code>expectFrame</code>/<code>awaitSettled</code> from <code>SageFs.Tests/LtStream.fs</code>. The <code>--integration-lt</code> runner is <code>SageFs.Tests/DashboardBrowserRunner.fs:703</code> <code>runLiveTestingBrowserJourneys</code>; it copies the FromCSharp sample per shard (<code>SageFs.Tests/LiveTestingShards.fs:93-107</code>, <code>sampleCopy</code>) and registers the tree at <code>LiveTestingShards.fs:27-36</code>. The sample has two files (<code>samples/from-csharp/SageFs.Samples.FromCSharp/SageFs.Samples.FromCSharp.fsproj:11-12</code>: <code>Hello.fs</code>, <code>Program.fs</code>).</li>
+<li>The entries route the journey reads: <code>SageFs/McpServer.fs:3590</code> <code>GET /api/live-testing/entries</code>.</li>
+<li>Clients: <code>sagefs-vscode/src/TestCodeLensProvider.fs</code> (153 lines), <code>TestDecorations.fs</code> (218), <code>TestDecorationsPure.fs</code>; <code>~/Work/sagefs.nvim/lua/sagefs/annotations.lua</code> (263), <code>coverage.lua</code> (370). Neither has been run against a file with hundreds of marks <code>[not verified]</code>.</li>
+<li>Docs still describing the old behaviour: <code>docs/how-live-testing-works.md:166</code> (&ldquo;a marker on one specific testCase line isn't something you get today&rdquo;), <code>docs/LIVE_TESTING_GUIDE.md</code> <code>[not verified which paragraph]</code>.</li>
+<li>No <code>ExpectoMarks.fs</code> fixture anywhere (grep over <code>SageFs.Tests</code>, <code>samples</code>: nothing).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>RED, plan test 9, the journey.</strong> New fixture file <code>ExpectoMarks.fs</code> added to the FromCSharp sample's <code>.fsproj</code> between <code>Hello.fs</code> and <code>Program.fs</code> (the runner copies the whole sample, so the copy gets it for free), with one <code>[&lt;Tests&gt;]</code> binding that covers the matrix: a case in a binding, one in a <code>testList</code>, one three lists deep, one under a list with a computed name, the five builders, one <code>ptestCase</code>, one <code>ftestCase</code> behind a comment (a live <code>ftest</code> would silence the other 11 tests the tier depends on; see <code>how-live-testing-works.md:25</code>), and one case with a neutral name whose body opens a <code>SqliteConnection</code> (the category check). New <code>SageFs.Tests/ExpectoMarksJourneyTests.fs</code> using <code>LiveTestingJourneyTests.journey</code>: flip one case's assertion through <code>buffer-changed</code>, wait on the <code>/events</code> frame with <code>expectFrame</code>, read <code>GET /api/live-testing/entries</code>, assert exactly that case's line is red and its siblings' lines are green; a second case asserts the SqliteConnection case did not run on the keystroke and does run on <code>POST /api/live-testing/run</code>. Register the file in <code>SageFs.Tests.fsproj</code> next to <code>LiveTestingJourneyTests.fs</code> and add its list to <code>LiveTestingShards.tree</code> (<code>LiveTestingShards.fs:27-36</code>). Commit red with the step number. Edge; the only new product code it may need is below.</li>
+<li><strong>Green.</strong> Whatever step 1 shows. Two known candidates from the plan's own surprises: equal structured paths across two bindings resolve to the first in source order (<code>Decisions made</code>, step 3), and the SqliteConnection fixture needs <code>SageFs.Samples.FromCSharp</code> to reference <code>Microsoft.Data.Sqlite</code> or the body scan to match on a type that is already referenced. DECISION: if the sample must gain a package to carry the category case, use a string the scan already matches that needs no package (<code>Process.Start</code> from <code>bodyIoPatterns</code>). Recommendation: <code>Process.Start</code>.</li>
+<li><strong>Clients, render cost.</strong> Generate a 500-case Expecto file in a scratch project, open it in headless VS Code (the <code>--integration-vsc</code> fixture) and in Neovim with the plugin's busted specs, and time the annotation handler. If a render takes over a frame (16 ms) collapse runs of adjacent unchanged marks in <code>TestDecorationsPure.fs</code> and <code>annotations.lua</code>, with a pure test for the collapse. Otherwise write the measured number into <code>Resume here</code> and change nothing. Plugin work lands first in <code>~/Work/sagefs.nvim</code>, with its own spec.</li>
+<li><strong>Docs and landmark.</strong> Rewrite <code>docs/how-live-testing-works.md:166</code> from the journey's result; the Expecto paragraph in <code>docs/LIVE_TESTING_GUIDE.md</code>; add the landmark <code>SageFs.Core/Features/ExpectoCases.fs</code> in <code>scripts/roadmap/RoadmapItems.fs:425</code>, run <code>dotnet fsi scripts/gen-roadmap.fsx</code>, set Status to Done.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: a session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> to drive <code>ExpectoCases.place</code> and <code>discover</code> on the fixture text before the journey runs (<code>discover</code> needs the native library, which the session has).</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop for the journey: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-lt --summary --filter-test-list &quot;ExpectoMarks&quot;</code> (name the list so the filter can see it; read <code>ran=</code> on the TRUST line).</li>
+<li>Acceptance: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-lt --summary</code> unfiltered, then the default <code>--summary</code>.</li>
+<li>Editors: <code>sagefs-vscode</code> tests via its own runner (<code>sagefs-vscode/tests/</code>), the plugin via busted in <code>~/Work/sagefs.nvim</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A live <code>ftestCase</code> in the fixture silences the sample's other tests and the whole tier's baseline (<code>DashboardBrowserRunner.fs:911-922</code> waits for 11 green).</li>
+<li>The fixture is copied, never edited in place; the journey restores <code>ExpectoMarks.fs</code> in a <code>finally</code> as <code>Hello.fs</code> is.</li>
+<li>No wall-clock waits: <code>expectFrame</code> and <code>awaitSettled</code> only.</li>
+<li><code>LiveTestingTypes.fs</code> is at its budget (3487) and <code>SageFsApp.fs</code> at 2455 (<code>RatchetBudgets.fs:198,232</code>); any new line there is paid for by moving a block out.</li>
+<li>A wire change (a new field on <code>file_annotations</code>) needs a <code>Plugin:</code> trailer and the plugin first. Step 1 as written needs none: <code>Plugin: n/a, file_annotations keeps its shape</code>.</li>
+<li>Commit the sample's <code>.fsproj</code> and <code>SageFs.Tests.fsproj</code> whole, by pathspec.</li>
+<li>Linux-only machine: the native tree-sitter library on Windows and macOS is a separate item.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Two to three days. Step 1 and 2 first (one person, two commits). Step 3 can run in parallel with step 2 (different repos). Step 4 last. First commit: the red journey.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Collapsing marks in the clients unless step 3 measures a problem.</li>
+<li>An explicit <code>// category:</code> marker (decision 1 below): still no.</li>
+<li><code>run-tests-reuses-proven-results</code> wants <code>SourceCase.Body</code> for its per-case scan; it exists now, and that item reads it from its own edge.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">In progress (step 7 of 9: the wire and the simulation are green; the journey, plan test 9, is not written)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none; every step is on master (the <code>plan/markers-on-expecto-cases</code> branch was merged and deleted)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;"><code>a28d5c9c</code> (step 8 in the commit's own numbering, plan test 8): <code>SageFs.Simulation/ExpectoCasesSim.fs</code> folds the real <code>place</code> and projection against a seeded edit schedule and an offset twin, tests in <code>SageFs.Tests/ExpectoCasesSimTests.fs</code>. Step 7's wire went green in <code>a7bb7fbf</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Work order step 1 above: the RED journey <code>SageFs.Tests/ExpectoMarksJourneyTests.fs</code> on a new fixture <code>ExpectoMarks.fs</code> in the FromCSharp sample, under <code>--integration-lt</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-10-26, Will's session: &ldquo;Measure first&rdquo; question 1 answered before any code. Tree-sitter reaches the <code>testCase</code> application in all six builder shapes: each parses as an <code>application_expression</code> whose second child is the string literal, under <code>application_expression</code>, <code>infix_expression</code> (for <code>&lt;\|</code>) or <code>ce_expression</code> (for the CE builders). No hand scanner fallback needed. Pinned in <code>SageFs.Tests/fixtures/TreeSitter/expecto-builder-shapes.txt</code>. 2026-10-26, step 2: label matching splits each label on non-letter/non-digit runs and compares whole tokens, keeping <code>arch</code> and <code>ui</code> working as whole labels while <code>building</code> and <code>searching</code> no longer trip them. Net zero lines in LiveTestingTypes.fs (3708, at its budget). 2026-10-26, step 3: <code>SourceCase</code> carries <code>FilePath</code> and <code>Kind</code> (Binding/List/Case), neither of which is in the plan's sketch: <code>Exact</code> names a file and <code>place</code> takes no file parameter, and without <code>Kind</code> a list and a case with the same path are indistinguishable while reflected paths are leaves. <code>unmatched</code> carries the reflected segments at Computed positions (the names the text cannot check). <code>NearestAncestor</code> lands on the deepest ancestor whose path is all literal and whose span holds the case, with the binding (<code>Path = []</code>) as the last prefix tried and the case's own line as the last resort when the source has no ancestor entry at all; spans also keep two bindings' equal paths apart. Equal structured paths across two bindings resolve to the first in source order, because the segments carry no binding name; watch for that at step 7's wiring. Compile order: <code>TestTreeSitter.fs</code> moved above <code>LiveTestingExecutors.fs</code> (comment in <code>SageFs.Core.fsproj</code>) so <code>ExpectoCases</code> can serve both step 5 (discover needs the parse surface) and step 6 (discoverLeafTests needs <code>categoryOf</code>). Plan test 7's <code>categoryOf</code> mutants belong to step 6, where that function exists; its two <code>place</code> mutants are killed here. 2026-10-27, step 4: <code>TestCase</code> carries <code>NamePath: string list</code> instead of a side map. The worker hook DTO already carries <code>TestCase</code> (additive JSON on an internal channel), the step 7 edge then reads the path straight off <code>state.DiscoveredTests</code> for its one line, and one record cannot drift from a parallel map. Attribute discovery fills <code>[]</code>, because a <code>MethodInfo</code> has no list chain; only Expecto discovery produces structure. The god-file budget was paid by moving the tail cluster (debounce, test-cycle requests, <code>TestCycleEffect</code>, 165 lines) into <code>Features/LiveTestingRequests.fs</code>, compiled after <code>LiveTestingTypes.fs</code>, and the <code>fileSize</code> row is dropped by <code>--tighten</code>, never by hand. 2026-10-27, step 5: <code>TestTreeSitter.tryResources</code> exposes the one native Language and compiled queries so <code>discover</code> never builds a second Language against the same library. Binding entries are found by row containment, because <code>TestTreeSitter.discover</code> reports the binding name's line (the attribute and the <code>let</code> may share a line or not, and only containment handles both); the REPL prototype's start-row equality passed purely because its fixture had them on one line. <code>nameArgument</code> calls only a quoted string const Literal: interpolation and any other expression become Computed. 2026-10-27, step 6: <code>categoryOf</code> takes a <code>CategoryEvidence</code> record (ListLabels, FilePath, Body) rather than the SourceCase itself, reversing an earlier lean: reflection discovery's signature is (cache, asm) with no source case to hand, and inventing one would fabricate Line and EndLine values; the record keeps each input honest and a source-side caller can fill all three from a real SourceCase later. The measure-first diff was run over all 17551 discovered cases: 581 change category, zero flip to Integration (reflection supplies no body, so the I/O rule cannot fire there), the losses are whole-name coincidences (CohortIntegrationScopeTests and title-marked [Integration] latency tests fall to Unit, the direction that keeps them running) and the gains are real list labels (transitions: Unit to Property 253, Unit to Architecture 80, Integration to Browser 74, Unit to Benchmark 2, against Integration to Unit 111, Browser to Unit 51, Browser to Architecture 6, Integration to Architecture 4); the full list is saved as category-diff.txt in the session scratchpad. <code>bodyIoPatterns</code> checks the longer names before the shorter because SqlConnection is a substring of NpgsqlConnection. 2026-10-27, step 6 (host mirror): the rules live in <code>Features/LiveTestingCategories.fs</code> rather than in <code>ExpectoCases</code>, because <code>FsiHost.fsproj</code> compiles the live-testing executors in the isolated host and takes no packages on purpose, so the file carrying the TreeSitter parse surface could never join that list. The ConfigHost suite test failed on exactly that: the host's copy of LiveTestingExecutors could not see ExpectoCases after the switch. The call site now names <code>LiveTestingCategories</code> directly so the host never needs <code>ExpectoCases</code>, and <code>ExpectoCases</code> re-exports <code>categoryOf</code>, <code>categoryWords</code> and <code>categoryEvidenceTokens</code>, so the plan's <code>ExpectoCases.categoryOf</code> contract and the mutation tests keep a single implementation. All three mirrors (<code>FsiHost.fsproj</code>, Core's <code>FsiHost</code> embeds, <code>FsiHostBuild.hostSourceNames</code>) carry the new file in matching position. 2026-10-27, step 7 (wire): the edge re-categorises, settled on this step: plan test 9 requires a SqliteConnection fixture case to stay off the keystroke, and only a body-supplied categoryOf can make that distinction, because only the edge has bodies. Every placed test's category is recomputed from CategoryEvidence (reflection's labels, the source's file, the source's body); an unplaced test keeps discovery's answer. <code>matchedCase</code> is the one selection shared by <code>place</code> and the edge, so a mark and its category can never name two different cases. <code>apply</code> runs the old merge first and <code>place</code> after it, so placement wins where the method-name heuristic also spoke, and the locations pass through untouched. Both producers parse each file twice, attributes then cases; the second parse sits outside the TreeSitterParse trace, so the histogram still measures only tree-sitter, and sharing one parse is a possible follow-up if the keystroke path ever shows cost. SageFsApp shrank under its ceiling and the fileSize row was tightened with &ndash;tighten, 2467 to 2465.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;"><code>categorize</code> had two existing rows pinning <code>[&quot;arch&quot;]</code> as Architecture, so the fix had to keep whole-token <code>arch</code> working rather than dropping the short form. Also: the FSI session resolves <code>SageFs.Tests</code> oddly because <code>PaneId</code> has a union case <code>Tests</code> (documented in ProjectLoading.fs); qualifying with <code>global.SageFs.Tests...</code> avoids it. A generated binding is one root shape, because a <code>[&lt;Tests&gt;]</code> let is one expression. Step 4's file list in this plan missed two mirrors of the FSI host's sources: <code>FsiHost.fsproj</code> and <code>FsiHostBuild.hostSourceNames</code> name the same files as Core's <code>FsiHost</code> embeds, and moving only the fsproj put an FSC error inside a cache directory, far from the edit. All three move together now, and a registered invariant test pins the agreement. A text sweep over this item also needs more than a <code>with</code> keyword window: one of this file's own test names contains the word, and the window read it as an update expression. The matrix test's first expectation (lines 2 to 7) was written from the REPL fixture where the attribute shared a line with the <code>let</code>; <code>fixtureSource</code> gives the attribute its own line, so the real lines are 3 to 8. The production output was probed directly and was right, so the check was corrected against the fixture rather than the code bent to match it. The FSI rebuild hint blaming <code>FeatureDiscoveryTests.fs</code> for the missing <code>discover</code> was noise; the missing member was the real cause, quoted in the red commit. The plan's measure-first fear (a Unit to Integration flip driven by the I/O list) could not occur at this site over 17551 cases: reflection supplies neither body nor file, so those two rules stay dormant until a source-side caller exists, and that handoff is step 7's decision. The switch broke the FSI host a second time, same miss class as step 4's <code>LiveTestingRequests</code>: the host's file list is its own world, so a reference added on the daemon side stays invisible there until a test actually builds a host. The registered mirror guard pins agreement between the three lists but cannot see a file none of them has, so the ConfigHost test in the default suite is what catches a missing file; the two layers do different real work. The previous handoff named the sim file <code>TestScenario.fs</code> and a <code>GetSessionRuns</code> expectation; the plan says <code>ExpectoCasesSim.fs</code> (plan test 8) and the outcome journey on fixture <code>ExpectoMarks.fs</code> (plan test 9), and the Next action row now says so.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Open an Expecto test file. Every <code>testCase</code>, <code>testCaseTask</code>, <code>testTask</code>, <code>testAsync</code>, <code>testProperty</code> and <code>test &quot;name&quot; { }</code> that has a literal name carries its own mark on its own line, with its own verdict, in VS Code, Neovim and the dashboard. A case whose name is computed gets the mark of its nearest named ancestor and says it was placed by fallback. A test's category comes from where it sits (the list it is in, the file it is in), and a slow test with no telltale word in its name stops running on every change. The outcome gate is a journey on a fixture Expecto file that edits one case's body and asserts that exactly that line's mark changes, across the matrix below.</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>Cells</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Name shape</td>
+<td>literal, interpolated (<code>$&quot;...&quot;</code>), <code>sprintf</code>, built in a <code>for</code>/<code>List.map</code></td>
+</tr>
+<tr>
+<td>Nesting</td>
+<td>case in a binding, case in one <code>testList</code>, case in three nested lists, case in a list that has a computed name</td>
+</tr>
+<tr>
+<td>Builder</td>
+<td><code>testCase &quot;n&quot; &lt;\| fun</code>, <code>testCase &quot;n&quot; (fun () -&gt;</code>, <code>testTask</code>, <code>testProperty</code>, <code>test &quot;n&quot; { }</code></td>
+</tr>
+<tr>
+<td>Buffer</td>
+<td>saved text, unsaved edit that moves lines</td>
+</tr>
+<tr>
+<td>State</td>
+<td>pending (<code>ptestCase</code>), focused (<code>ftestCase</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>Discovery of an Expecto leaf is reflection. <code>ExpectoExecutor.discoverLeafTests</code> (<code>SageFs.Core/Features/LiveTestingExecutors.fs</code>, around line 786) flattens each <code>[&lt;Tests&gt;]</code> binding with <code>Expecto.TestModule.toTestCodeList</code> and builds one <code>TestCase</code> per <code>FlatTest</code>. The full name is <code>Namespace.Module.binding/list/.../case</code>. The list path is available as <code>string list</code> at that point (<code>name</code>) and is thrown away after joining with <code>/</code>. <code>Origin = TestOrigin.ReflectionOnly</code>, <code>Labels = []</code>, and <code>Category = CategoryDetection.categorize [] fullName TestFramework.Expecto [||] None</code>.</li>
+<li>Source positions come from tree-sitter, and only for attributed bindings. <code>SageFs.Core/tests.scm</code> matches <code>[&lt;Tests&gt;] let name = ...</code> (and the xUnit, NUnit, MSTest attributes); <code>TestTreeSitter.discover</code> returns <code>SourceTestLocation { AttributeName; FunctionName; FilePath; Line; Column }</code>. Nothing queries the <code>testCase</code> application inside the binding.</li>
+<li><code>SourceMapping.mergeSourceLocations</code> (<code>LiveTestingTypes.fs</code>, around line 3021) matches by <code>extractMethodName test.FullName</code>, which for an Expecto name is the binding name before the first <code>/</code>. So every leaf under one binding gets the binding's line.</li>
+<li>The gutter projects by line. <code>TestAnnotations.project</code> groups <code>SourceMapped(file, line)</code> entries by line and keeps the worst status, so one binding with 40 cases shows one mark with the worst verdict. <code>LiveTestingTypes.annotationsForFile</code> does the same.</li>
+<li>Categories: <code>CategoryDetection.categorize</code> takes labels, the full name, referenced assemblies and optional source text. It checks <code>fullName.ToLowerInvariant().Contains &quot;integration&quot;</code> (and <code>&quot;browser&quot;</code>, <code>&quot;e2e&quot;</code>) over the whole name, which includes the case's own title. For Expecto the source text is always <code>None</code>, so the I/O heuristic (<code>containsIoPattern</code>: <code>System.IO</code>, <code>File.</code>, <code>HttpClient</code>, <code>SqliteConnection</code>, <code>Process.Start</code> and others) never runs on an Expecto test. Run policy defaults: unit and property on every change, integration and browser on demand, architecture on save (<code>RunPolicyDefaults</code>).</li>
+<li>A latent bug in the label branch of <code>categorize</code>: it tests <code>l.Contains &quot;ui&quot;</code> for Browser and <code>l.Contains &quot;arch&quot;</code> for Architecture, as substring matches. <code>Labels</code> is empty for Expecto so it is inert today. Filling <code>Labels</code> with list names, which this plan wants, would turn &ldquo;building&rdquo; into Browser and &ldquo;search&rdquo; into Architecture.</li>
+<li>How much this matters in this repo, counted with grep over <code>SageFs.Tests</code> on 2026-10-26: about 7,850 <code>testCase &quot;</code>, 1,110 <code>testTask &quot;</code>, 120 <code>testAsync &quot;</code>, 520 <code>testProperty &quot;</code>, 630 <code>testPropertyWithConfig</code>, 3,980 <code>test &quot;</code> (a count that includes <code>ptest &quot;</code>/<code>ftest &quot;</code>), 3,020 <code>testList &quot;</code>, 1,684 <code>[&lt;Tests&gt;]</code>. Names that are not a literal right after the builder: about 37 <code>testCase (</code>, 6 <code>testCase &lt;ident&gt;</code>, 12 <code>testList &lt;ident or paren&gt;</code>. So literal names are the overwhelming case; the fallback is for the rest. The grep is rough and the first step recounts it properly.</li>
+</ul>
+<p>I could not find: the parse-tree shape tree-sitter gives for <code>testCase &quot;n&quot; &lt;| fun _ -&gt; ...</code>, <code>testCase &quot;n&quot; (fun () -&gt; ...)</code> and <code>test &quot;n&quot; { ... }</code>. <code>tests.scm</code> documents only the attribute shapes. Step 1 dumps them.</p>
+<h2 id="design">Design</h2>
+<p>Read the cases from source, match them to the reflected leaves by list path, put each leaf on its case's line, and decide the category from where the case sits.</p>
+<h3 id="types-all-in-a-new-sagefs.corefeaturesexpectocases.fs-a-vertical-slice-livetestingtypes.fs-is-at-its-size-budget-of-3708-lines-and-may-not-grow">Types (all in a new <code>SageFs.Core/Features/ExpectoCases.fs</code>, a vertical slice; <code>LiveTestingTypes.fs</code> is at its size budget of 3708 lines and may not grow)</h3>
+<pre><code class="language-fsharp">/// One case or list found in the text, with the literal names on the way down to it.
+type SourceCase =
+  { Path: SourceName list          // outermost list first, the case last
+    Line: int
+    Column: int
+    EndLine: int                   // the span of the call, for the I/O scan
+    Body: string }
+
+[&lt;RequireQualifiedAccess&gt;]
+type SourceName =
+  | Literal of string
+  | Computed                        // interpolated, sprintf, an identifier, a loop variable
+
+/// Where a reflected leaf landed.
+[&lt;RequireQualifiedAccess&gt;]
+type CasePlacement =
+  | Exact of file: string * line: int            // every segment of the reflected path matched a literal
+  | NearestAncestor of file: string * line: int * unmatched: string list   // placed on the closest matched list or the binding
+  | NotInSource                                    // no binding found: stays ReflectionOnly
+</code></pre>
+<p><code>TestOrigin.SourceMapped of file * line</code> stays as it is; <code>CasePlacement</code> is the decision, and a pure function turns it into an <code>Origin</code>. <code>NearestAncestor</code> carries why, and the row's tooltip says &ldquo;placed by the list it is in; its name is computed&rdquo;.</p>
+<h3 id="the-pure-core">The pure core</h3>
+<ul>
+<li><code>ExpectoCases.discover : filePath:string -&gt; code:string -&gt; SourceCase array</code>, a new function in <code>TestTreeSitter</code> territory (it needs the native library, so the pure matcher below takes its output as data).</li>
+<li><code>ExpectoCases.place : SourceCase array -&gt; reflectedPaths:(string * string list) list -&gt; (string * CasePlacement) list</code>. Input is each leaf's full name and its structured list path. Matching walks the path against the source tree: a <code>Literal</code> segment matches an equal literal; a <code>Computed</code> source segment matches any one reflected segment and everything below it falls back to <code>NearestAncestor</code>. A reflected path with segments that contain <code>/</code> is why the structured list is kept; splitting the joined full name on <code>/</code> is wrong for a case title like &ldquo;a/b&rdquo;.</li>
+<li><code>ExpectoCases.categoryOf : CategoryEvidence -&gt; TestCategory * CategoryWhy</code> where <code>CategoryWhy</code> is a closed DU (<code>FromListLabel of string | FromFilePath of string | FromBodyIo of string | FromDefault</code>). Order: the nearest enclosing list whose label is a whole word equal to a category name (<code>unit</code>, <code>integration</code>, <code>browser</code>, <code>e2e</code>, <code>property</code>, <code>architecture</code>, <code>benchmark</code>), then the file path (a directory or a file name with <code>Integration</code>, <code>Browser</code>, <code>E2E</code> as whole tokens), then the I/O scan of the case's own <code>Body</code> limited to patterns that mean a network, a database or a child process (<code>HttpClient</code>, <code>Socket</code>, <code>SqlConnection</code>, <code>NpgsqlConnection</code>, <code>SqliteConnection</code>, <code>Process.Start</code>), then Unit. The existing whole-name substring check is dropped for Expecto. <code>File.</code>/<code>Path.</code>/<code>System.IO</code> are excluded from the Expecto I/O scan on purpose: a unit test that calls <code>Path.Combine</code> would otherwise leave the on-every-change set and stop giving feedback. The rule is to fail toward running.</li>
+<li><code>categorize</code> itself gets whole-token matching for labels (split on non-letters, compare whole tokens), which fixes the <code>&quot;ui&quot;</code>/<code>&quot;arch&quot;</code> substring bug for every framework.</li>
+</ul>
+<h3 id="the-edge">The edge</h3>
+<ul>
+<li><code>discoverLeafTests</code> keeps the structured path (new field on the internal result, then a new <code>TestCase</code> field or a side map; step 4 decides, see Measure first) and stops computing the category inline.</li>
+<li><code>TuiEvent.TestLocationsDetected</code> (handled in <code>SageFs/SageFsApp.fs</code> around line 1479) already merges tree-sitter output into <code>DiscoveredTests</code>. It gains a second input, the cases, and applies <code>ExpectoCases.place</code>. <code>SageFsApp.fs</code> is at its size budget (2467); the call is one line into the new file.</li>
+<li>Tree-sitter runs on the buffer on every keystroke (50 ms debounce), so an unsaved edit that moves lines moves the marks with it. Reflected names come from the last compile, so a case renamed in an unsaved buffer is <code>NotInSource</code> for the reflected name and a new, undiscovered case until the next eval. That is the existing behaviour for renamed tests, and the plan keeps it.</li>
+</ul>
+<h3 id="wire-and-clients">Wire and clients</h3>
+<p><code>file_annotations</code> already carries a line per entry, so marks, lenses and coverage hovers move to case lines with no new fields. Neovim and VS Code get N marks per file instead of one per binding; a 500-case file has 500 lens/extmark entries. Both clients need a check that rendering stays cheap (Measure first). Categories already travel in the entries. <code>apiVersion</code> does not move. Commit trailer: <code>Plugin: n/a, file_annotations keeps its shape; the plugin renders more lines</code>.</p>
+<h3 id="persistence">Persistence</h3>
+<p><code>.sagetc</code> stores results and coverage by test id (<code>TestCachePersistence.fs</code>). Test ids come from <code>TestId.create fullName framework</code> and do not change. Nothing to migrate.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>ExpectoCasesTests.fs</code> (pure, default suite): <code>place</code> of a source with <code>testList &quot;a&quot; [ testCase &quot;x&quot; ...; testCase &quot;y&quot; ... ]</code> against reflected paths <code>[&quot;a&quot;;&quot;x&quot;]</code> and <code>[&quot;a&quot;;&quot;y&quot;]</code> returns <code>Exact</code> with two different lines. Fails today because nothing exists.</li>
+<li><code>CategoryDetectionTests</code>: <code>categorize [&quot;Building blocks&quot;] ...</code> is <code>Unit</code> (today's code returns Browser once labels are used, because &ldquo;building&rdquo; contains &ldquo;ui&rdquo;); <code>&quot;Searching&quot;</code> is not <code>Architecture</code>; a case titled &ldquo;integration of the parser&rdquo; inside <code>testList &quot;unit&quot;</code> is <code>Unit</code>, with <code>CategoryWhy.FromListLabel &quot;unit&quot;</code>.</li>
+<li><code>categoryOf</code> with a body containing <code>new SqliteConnection(</code> and no word in any name is <code>Integration</code>, <code>FromBodyIo &quot;SqliteConnection&quot;</code>; a body containing only <code>Path.Combine</code> is <code>Unit</code>.</li>
+<li>Property (FsCheck): for any generated tree of lists and cases with literal names, <code>place</code> is <code>Exact</code> for every leaf and the lines are strictly increasing in source order; replacing any one name with <code>Computed</code> changes only that subtree to <code>NearestAncestor</code>; no leaf is ever placed outside its own binding.</li>
+<li>Property: names containing <code>/</code> still place correctly, because placement uses the structured path.</li>
+<li>Tree-sitter shape tests (<code>TestTreeSitterCasesTests.fs</code>, needs the native lib, in the tier that already runs <code>TestTreeSitter</code> tests): the six builders in the matrix each produce a <code>SourceCase</code> with the right line. A missing native library fails the test with <code>NativeAvailability.describe</code>, it does not skip.</li>
+<li>Mutation (<code>MutationTestingFramework</code>): <code>place</code> with the nearest-ancestor fallback replaced by &ldquo;drop the leaf&rdquo;; with <code>Computed</code> treated as <code>Literal &quot;&quot;</code>; <code>categoryOf</code> with the list-label check and the file-path check swapped. Each killed.</li>
+<li>Simulation (<code>SageFs.Simulation/ExpectoCasesSim.fs</code>, new): pool is a generated source tree and a seeded edit schedule (insert a line above, rename a case, delete a case, reorder lists, add a computed name); the sim folds the REAL <code>ExpectoCases.place</code> with the REAL <code>TestAnnotations.project</code>. Invariants: every <code>Exact</code> mark's line holds the case's literal name in the text; no two leaves share a line unless both are <code>NearestAncestor</code> of the same parent; a mark never lands in another file. Twin: place by line offset from the binding without re-reading the text (breaks the first invariant after an insert above); same seed same trace.</li>
+<li>Outcome gate: <code>LiveTestingJourneyTests</code>-style journey under <code>--integration-lt</code> on a new fixture <code>ExpectoMarks.fs</code> copied beside the FromCSharp sample: flip one case's assertion, wait on the <code>/events</code> frame, assert via <code>GET /api/live-testing/entries</code> and <code>file_annotations</code> that exactly that case's line goes red and its neighbours stay green; cover each cell of the matrix. For categories, a fixture case that opens a <code>SqliteConnection</code> with a neutral name must not run on a keystroke and must run on an explicit <code>run_tests</code>.</li>
+</ol>
+<p>No wall-clock waits: the journey waits on frames through <code>LtStream.expectFrame</code>.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Dump the tree-sitter parse of the six builder shapes into a golden file under <code>SageFs.Tests</code> fixtures (a test that fails when the grammar changes shape). Smallest first commit; no behaviour change.</li>
+<li>Fix <code>categorize</code> label matching to whole tokens (RED test 2 first). Files: <code>LiveTestingTypes.fs</code> (net zero lines: replace, do not add). Independent.</li>
+<li><code>ExpectoCases.fs</code> with <code>SourceCase</code>, <code>place</code>, and tests 1, 4, 5, 7. Pure. Parallel with 2 and 4.</li>
+<li>Keep the structured path out of <code>discoverLeafTests</code> (decide field vs side map after reading <code>TestCase</code> consumers), tests for it. Files: <code>LiveTestingExecutors.fs</code>, possibly <code>LiveTestingTypes.fs</code>. Parallel with 3.</li>
+<li><code>tests.scm</code> additions and <code>ExpectoCases.discover</code> (test 6). Files: <code>SageFs.Core/tests.scm</code>, <code>TestTreeSitter.fs</code>. Needs 1.</li>
+<li><code>categoryOf</code> and its tests (3, 7), then switch <code>discoverLeafTests</code> to it.</li>
+<li>Wire into <code>TestLocationsDetected</code> (one line in <code>SageFsApp.fs</code>), the sim (8), the journey (9).</li>
+<li>Clients: a rendering check in VS Code (<code>TestCodeLensProvider.fs</code>, <code>TestDecorations.fs</code>) and sagefs.nvim (<code>annotations.lua</code>, <code>coverage.lua</code>) on a 500-case file; collapse a run of adjacent unchanged marks only if it is slow.</li>
+<li>Docs: <code>how-live-testing-works.md</code> (&ldquo;What's still rough&rdquo;, the Expecto paragraph), <code>LIVE_TESTING_GUIDE.md</code>, the roadmap landmark (<code>ExpectoCases.fs</code>).</li>
+</ol>
+<p>First week: steps 1 to 4 in parallel (four file-disjoint owners), step 5 and 6 at the end.</p>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Does tree-sitter reach the case applications in this grammar (ionide/tree-sitter-fsharp via TreeSitter.DotNet)? Step 1 answers it. If <code>testCase &quot;n&quot; &lt;| fun</code> parses as an operator expression with an unreliable shape, the fallback is a small hand scanner over the buffer for <code>testCase</code>-family identifiers followed by a string literal, with the same <code>SourceCase</code> output; the pure core does not change.</li>
+<li>What fraction of <code>SageFs.Tests</code> leaves are <code>Exact</code>, <code>NearestAncestor</code> and <code>NotInSource</code> once built. Recount the grep above with the real matcher. If <code>NearestAncestor</code> is above 5 percent, look at what shapes it and extend the query before shipping.</li>
+<li>How many cases change category under <code>categoryOf</code> versus today, and whether any flip from Unit to Integration that a person would want on every change. Run it over the whole suite and read the diff list by hand; this is the check on the I/O pattern list.</li>
+<li>Render cost of a 500-mark file in both editors.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A mark on every case makes a long file loud. Collapsing runs of marks is a client setting.</li>
+<li>A false Integration category silently removes feedback. That is why the I/O list is narrow, <code>CategoryWhy</code> is shown on the row, and the default is Unit.</li>
+<li>Depends on nothing else in the roadmap. <code>run-tests-reuses-proven-results</code> benefits from <code>Body</code>: a test whose body reads files must not have its pass reused, and this plan produces the body per case. <code>test-selection-that-learns</code> can use the same per-case line and category as features.</li>
+<li>The sibling items <code>confirm-builds-without-restarting-the-worker</code> and <code>live-testing-numbers-on-bigger-projects</code> are unaffected.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The pure core and the category rules are days; the tree-sitter shapes are the unknown that decides whether it is one week or two.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>&ldquo;Take categories from where you put them&rdquo;: I read that as the enclosing list's label and the file's path. Do you also want an explicit marker (for example a <code>// category: integration</code> comment above the case, or a naming convention in <code>.SageFs/config</code>)? Recommendation: not now. A comment is invisible to reflection and drifts; lists and files are what people already do.</li>
+<li>Drop the whole-name <code>Contains &quot;integration&quot;</code> check for Expecto? Recommendation: yes. It misfires on case titles, and the list label check covers the real use.</li>
+<li>Should a case that is <code>NearestAncestor</code> show a mark at all, or only the parent's? Recommendation: show it, dimmed, with the reason in the tooltip; hiding a case hides a verdict.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

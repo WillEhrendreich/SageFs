@@ -1,0 +1,118 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/SeatNonces.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/SeatNonces.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs.Server
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Collections.Generic
+<a id="L5"></a>   5  open SageFs
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  /// The one-use tickets the dashboard&#39;s Seat button carries.
+<a id="L8"></a>   8  ///
+<a id="L9"></a>   9  /// The Seat route is open to any process that can reach the dashboard&#39;s port, because the dashboard has no credential
+<a id="L10"></a>  10  /// (the operator credential is for `/api/cohort/seat`). So the route cannot know a person clicked, and a header the browser
+<a id="L11"></a>  11  /// sets proves nothing against a process that sets the same header. What a ticket proves is smaller and true: the request
+<a id="L12"></a>  12  /// names a button THIS daemon rendered, for that member, not long ago, and nobody has used that button yet. A request that
+<a id="L13"></a>  13  /// is forged blind, replayed, or aimed at another member&#39;s button is refused. A process that can read the page can read a
+<a id="L14"></a>  14  /// ticket out of it, and the docs say so.
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// A ticket is held here, server-side, with the member it was issued for and when it stops being good. It is removed the
+<a id="L17"></a>  17  /// first time anyone presents it, whether or not the presentation was right, so a guess costs the guesser the ticket.
+<a id="L18"></a>  18  module SeatNonces =
+<a id="L19"></a>  19  
+<a id="L20"></a>  20    /// Why a presented ticket was not good. Closed, with one `describe`.
+<a id="L21"></a>  21    [&lt;RequireQualifiedAccess&gt;]
+<a id="L22"></a>  22    type NonceRefusal =
+<a id="L23"></a>  23      /// No ticket was presented.
+<a id="L24"></a>  24      | Missing
+<a id="L25"></a>  25      /// Nobody issued it, or it was already used.
+<a id="L26"></a>  26      | NotIssuedOrUsed
+<a id="L27"></a>  27      /// It was issued for another member&#39;s button.
+<a id="L28"></a>  28      | ForAnotherMember
+<a id="L29"></a>  29      /// It was good once and its time is up.
+<a id="L30"></a>  30      | Expired
+<a id="L31"></a>  31  
+<a id="L32"></a>  32    module NonceRefusal =
+<a id="L33"></a>  33      let describe (refusal: NonceRefusal) : string =
+<a id="L34"></a>  34        match refusal with
+<a id="L35"></a>  35        | NonceRefusal.Missing -&gt; &quot;the request carries no ticket from the page&#39;s Seat button.&quot;
+<a id="L36"></a>  36        | NonceRefusal.NotIssuedOrUsed -&gt; &quot;the ticket is not one this daemon issued, or it has been used already.&quot;
+<a id="L37"></a>  37        | NonceRefusal.ForAnotherMember -&gt; &quot;the ticket was issued for another member&#39;s Seat button.&quot;
+<a id="L38"></a>  38        | NonceRefusal.Expired -&gt; &quot;the ticket has expired; the page was open too long.&quot;
+<a id="L39"></a>  39  
+<a id="L40"></a>  40    /// The pair a Replace button is for: the holder it replaces and the member who would sit.
+<a id="L41"></a>  41    type ReplacePair = { HolderName: string; TargetName: string }
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    /// What a Replace button&#39;s ticket is issued for: the pair of the holder it replaces and the member who would sit. The holder&#39;s
+<a id="L44"></a>  44    /// length leads, so no two different pairs make the same text whatever characters the names hold, and the prefix keeps it
+<a id="L45"></a>  45    /// apart from a Seat button&#39;s subject (the member&#39;s own name).
+<a id="L46"></a>  46    let replaceSubject (pair: ReplacePair) : string =
+<a id="L47"></a>  47      sprintf &quot;replace:%d:%s%s&quot; pair.HolderName.Length pair.HolderName pair.TargetName
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    /// One issued ticket: whose button it is for, when it was issued, when it stops being good, and its place in the order
+<a id="L50"></a>  50    /// they were issued (the oldest goes first when the store is full).
+<a id="L51"></a>  51    type Ticket = { Member: string; Issued: DateTime; Expires: DateTime; Order: int64 }
+<a id="L52"></a>  52  
+<a id="L53"></a>  53    /// The tickets, behind one lock. `clock` is the daemon&#39;s clock and a test&#39;s own; `lifetime` is how long a ticket is good;
+<a id="L54"></a>  54    /// `capacity` bounds how many are held.
+<a id="L55"></a>  55    type Store(clock: unit -&gt; DateTime, lifetime: TimeSpan, capacity: int) =
+<a id="L56"></a>  56      let gate = obj ()
+<a id="L57"></a>  57      let tickets = Dictionary&lt;string, Ticket&gt;()
+<a id="L58"></a>  58      let mutable issuedSoFar = 0L
+<a id="L59"></a>  59  
+<a id="L60"></a>  60      let fresh () : string =
+<a id="L61"></a>  61        Security.Cryptography.RandomNumberGenerator.GetBytes 16
+<a id="L62"></a>  62        |&gt; Convert.ToBase64String
+<a id="L63"></a>  63        |&gt; fun text -&gt; text.TrimEnd(&#39;=&#39;).Replace(&#39;+&#39;, &#39;-&#39;).Replace(&#39;/&#39;, &#39;_&#39;)
+<a id="L64"></a>  64  
+<a id="L65"></a>  65      /// The ticket to show for `memberName`: the one already issued while it has more than half its life left, otherwise a
+<a id="L66"></a>  66      /// new one (the old stays good until its own end). Expired tickets are cleared first, and the oldest go when full.
+<a id="L67"></a>  67      member _.Issue(memberName: string) : string =
+<a id="L68"></a>  68        lock gate (fun () -&gt;
+<a id="L69"></a>  69          let now = clock ()
+<a id="L70"></a>  70          for expired in tickets |&gt; Seq.filter (fun kv -&gt; kv.Value.Expires &lt;= now) |&gt; Seq.map (fun kv -&gt; kv.Key) |&gt; List.ofSeq do
+<a id="L71"></a>  71            tickets.Remove expired |&gt; ignore
+<a id="L72"></a>  72          let halfLife = lifetime / 2.0
+<a id="L73"></a>  73          let reusable =
+<a id="L74"></a>  74            tickets
+<a id="L75"></a>  75            |&gt; Seq.filter (fun kv -&gt; kv.Value.Member = memberName &amp;&amp; now - kv.Value.Issued &lt; halfLife)
+<a id="L76"></a>  76            |&gt; Seq.sortByDescending (fun kv -&gt; kv.Value.Order)
+<a id="L77"></a>  77            |&gt; Seq.tryHead
+<a id="L78"></a>  78          match reusable with
+<a id="L79"></a>  79          | Some kv -&gt; kv.Key
+<a id="L80"></a>  80          | None -&gt;
+<a id="L81"></a>  81            let nonce = fresh ()
+<a id="L82"></a>  82            issuedSoFar &lt;- issuedSoFar + 1L
+<a id="L83"></a>  83            tickets.[nonce] &lt;- { Member = memberName; Issued = now; Expires = now + lifetime; Order = issuedSoFar }
+<a id="L84"></a>  84            while tickets.Count &gt; capacity do
+<a id="L85"></a>  85              let oldest = tickets |&gt; Seq.minBy (fun kv -&gt; kv.Value.Order)
+<a id="L86"></a>  86              tickets.Remove oldest.Key |&gt; ignore
+<a id="L87"></a>  87            nonce)
+<a id="L88"></a>  88  
+<a id="L89"></a>  89      /// Spend a ticket. The presenting spends it whether or not it was right, so a guess costs the guesser the ticket.
+<a id="L90"></a>  90      member _.Redeem(nonce: string, memberName: string) : Result&lt;unit, NonceRefusal&gt; =
+<a id="L91"></a>  91        lock gate (fun () -&gt;
+<a id="L92"></a>  92          match String.IsNullOrWhiteSpace nonce with
+<a id="L93"></a>  93          | true -&gt; Result.Error NonceRefusal.Missing
+<a id="L94"></a>  94          | false -&gt;
+<a id="L95"></a>  95            match tickets.TryGetValue nonce with
+<a id="L96"></a>  96            | false, _ -&gt; Result.Error NonceRefusal.NotIssuedOrUsed
+<a id="L97"></a>  97            | true, ticket -&gt;
+<a id="L98"></a>  98              tickets.Remove nonce |&gt; ignore
+<a id="L99"></a>  99              match clock () &gt;= ticket.Expires, ticket.Member = memberName with
+<a id="L100"></a> 100              | true, _ -&gt; Result.Error NonceRefusal.Expired
+<a id="L101"></a> 101              | false, false -&gt; Result.Error NonceRefusal.ForAnotherMember
+<a id="L102"></a> 102              | false, true -&gt; Result.Ok())
+<a id="L103"></a> 103  
+<a id="L104"></a> 104      /// How many tickets are held.
+<a id="L105"></a> 105      member _.Outstanding : int = lock gate (fun () -&gt; tickets.Count)
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    /// How many tickets may be outstanding at once. A render issues one per present member and reuses a good one, so this is
+<a id="L108"></a> 108    /// a bound on memory and not a number a page reaches.
+<a id="L109"></a> 109    let capacity = 256
+<a id="L110"></a> 110  
+<a id="L111"></a> 111    /// The daemon&#39;s one store.
+<a id="L112"></a> 112    let shared = Store((fun () -&gt; DateTime.UtcNow), Timeouts.dashboardSeatNonceLifetime, capacity)
+<a id="L113"></a> 113  
+</pre></body></html>

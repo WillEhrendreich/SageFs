@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs</title></head><body>
+<p><a href="../../../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs</h1>
+<pre>
+<a id="L1"></a>   1  // Pure parsing for the demo-recording environment variables that the Raylib
+<a id="L2"></a>   2  // samples honor: SAGEFS_DEMO_WINDOW (window position + size) and
+<a id="L3"></a>   3  // SAGEFS_DEMO_SEED (RNG seed), so recorded demos are reproducible.
+<a id="L4"></a>   4  //
+<a id="L5"></a>   5  // This module is intentionally side-effect-free: it takes the already-read
+<a id="L6"></a>   6  // environment value as a `string option` (None when the var is unset) and
+<a id="L7"></a>   7  // returns None whenever the value is missing or malformed.
+<a id="L8"></a>   8  module SageFs.Samples.DemoEnv
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  open System
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  /// A demo-recording window placement: pixel position and size on screen.
+<a id="L13"></a>  13  type WindowSpec =
+<a id="L14"></a>  14    { X: int
+<a id="L15"></a>  15      Y: int
+<a id="L16"></a>  16      Width: int
+<a id="L17"></a>  17      Height: int }
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  /// Parses &quot;x,y,w,h&quot; (e.g. &quot;10,20,800,600&quot;) into a WindowSpec.
+<a id="L20"></a>  20  /// Returns None for a missing value, an empty/whitespace string, wrong arity,
+<a id="L21"></a>  21  /// non-integer components, or a non-positive width/height.
+<a id="L22"></a>  22  let parseWindow (raw: string option) : WindowSpec option =
+<a id="L23"></a>  23    match raw with
+<a id="L24"></a>  24    | None -&gt; None
+<a id="L25"></a>  25    | Some text -&gt;
+<a id="L26"></a>  26      match text.Trim() with
+<a id="L27"></a>  27      | &quot;&quot; -&gt; None
+<a id="L28"></a>  28      | trimmed -&gt;
+<a id="L29"></a>  29        match trimmed.Split(&#39;,&#39;) with
+<a id="L30"></a>  30        | [| xs; ys; ws; hs |] -&gt;
+<a id="L31"></a>  31          match Int32.TryParse xs, Int32.TryParse ys, Int32.TryParse ws, Int32.TryParse hs with
+<a id="L32"></a>  32          | (true, x), (true, y), (true, w), (true, h) when w &gt; 0 &amp;&amp; h &gt; 0 -&gt;
+<a id="L33"></a>  33            Some { X = x; Y = y; Width = w; Height = h }
+<a id="L34"></a>  34          | _ -&gt; None
+<a id="L35"></a>  35        | _ -&gt; None
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  /// Parses an integer RNG seed. Returns None for a missing or non-integer value.
+<a id="L38"></a>  38  let parseSeed (raw: string option) : int option =
+<a id="L39"></a>  39    match raw with
+<a id="L40"></a>  40    | None -&gt; None
+<a id="L41"></a>  41    | Some text -&gt;
+<a id="L42"></a>  42      match Int32.TryParse(text.Trim()) with
+<a id="L43"></a>  43      | true, value -&gt; Some value
+<a id="L44"></a>  44      | false, _ -&gt; None
+<a id="L45"></a>  45  
+</pre></body></html>

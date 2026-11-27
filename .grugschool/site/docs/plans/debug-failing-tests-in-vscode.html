@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Debug failing tests properly in VS Code</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="debug-failing-tests-properly-in-vs-code">Debug failing tests properly in VS Code</h1>
+<p>Roadmap item: <code>debug-failing-tests-in-vscode</code> (Next, Live testing). Plan written 2026-10-26 against master <code>59a8692c</code>.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. The working tree had uncommitted edits to <code>SageFs/Mcp.fs</code>, <code>McpTools.fs</code>, <code>DaemonMode.fs</code> and <code>SessionManager.fs</code> from other work; none of the files below were among them.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>What is left of this item is three things. (a) Breakpoints in evaluated code. A test the session re-evaluated has no PDB, so a breakpoint in it never binds. After this, when the hold says <code>symbols: eval</code>, VS Code offers &ldquo;Build and debug the compiled copy&rdquo;, the daemon confirms the build in a throwaway worker (the venue <code>confirm-builds-without-restarting-the-worker</code> built; that item is Done at <code>docs/roadmap.md:133</code>), holds the test there, and the breakpoint binds. (b) The extension-host proof debugs several tests under one attach, which the daemon side already proves in <code>--integration-lt</code>. (c) Two hand measurements written into this plan with dates: a test stopped at a breakpoint past <code>Timeouts.watchdogGracePeriod</code> (30 s, scaled), and the attach time of Microsoft's <code>ms-dotnettools.csharp</code> adapter.</p>
+<p>Outcome gate: <code>--integration-lt</code> (19 cases, <code>Trusted</code> three times on 2026-11-10) gains an eval cell: a test defined by eval is debugged through the compiled-copy route, its row says <code>Compiled</code> with a verdict and no duration, and a breakpoint in it stops the host (<code>host_not_answering</code> naming netcoredbg, as the breakpoint case asserts today). <code>--integration-host</code> (<code>VscodeCommandProofTests</code>, <code>ProofCase.Debug</code>) debugs three tests and checks three rows. Linux and netcoredbg only. Microsoft's adapter stays a hand check per release, and the date and the three attach times go in this plan.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Daemon routes: <code>SageFs/McpDebugTest.fs:67</code> <code>beginDebug</code>, <code>:95</code> <code>continueDebug</code>, the verdict dispatch at <code>:113-116</code> (<code>held.Verdict</code>, then <code>TuiEvent.DebugRunFinished</code>). <code>HeldTargets</code> is the type at <code>:29</code>, owned per daemon through <code>SageFs/McpServer.fs:2533</code> (<code>HeldDebugTargets</code>) and made at <code>:4992</code>. The hold is noted to the confirmation venue at <code>:60-64</code> (<code>ConfirmWorkers.handWork.Note ... DebugReleased</code>).</li>
+<li>Record: <code>SageFs.Core/Features/DebugRunRecord.fs</code> (<code>DebugRunRecord</code>, <code>DebugTicketLog</code> with capacity 64); tests <code>SageFs.Tests/DebugRunRecordTests.fs</code>.</li>
+<li>A hold is a kept state: <code>SageFs.Core/ConfirmationVenue.fs:100-104</code> (<code>KeptState.HeldDebugTest</code>), <code>:123-129</code> (<code>Venue.SwapInPlace | ThrowawayWorker | Refused</code>), <code>:151</code> <code>decide</code>. Throwaway workers: <code>SageFs/ConfirmWorkers.fs:77</code> <code>startJob</code>, <code>:164</code> <code>start</code>, <code>:179</code> <code>retire</code>, <code>:194</code> <code>awaitReady</code>, <code>:287</code> <code>handWork</code>.</li>
+<li>VS Code: <code>sagefs-vscode/src/TestDebugCommand.fs:130</code> <code>holdAndAttachAll</code> (several ids, one attach), <code>:221</code> <code>whilePaused</code> (pause, then resume on every way out), <code>:248</code> <code>debugTests</code>; <code>TestControllerAdapter.fs:143</code> <code>debugIdsOf</code> (every id in <code>request.include</code>), <code>:151</code> <code>debugHandler</code>; <code>TestDebugPure.fs:39-58</code> <code>DebugStatus</code> (closed set, <code>statusOfWire</code> at <code>:60</code>).</li>
+<li>Extension-host proof: <code>sagefs-vscode/test-electron/ExtensionHostSuite.fs:136</code> <code>debugTestSequence</code> debugs ONE test (<code>Array.tryHead before</code>), <code>:183</code> <code>runDebugProof</code>. Runner: <code>SageFs.Tests/VscodeCommandProofTests.fs:283</code> <code>ProofCase</code>, <code>:305</code> a daemon per proof, <code>:457</code> the shim, <code>:514-516</code> the netcoredbg gate, <code>:552</code> registration in <code>--integration-host</code>.</li>
+<li>Journeys: <code>SageFs.Tests/DebugRowJourneyTests.fs:158-161</code> (two <code>Integration.dedicatedCaseTask &quot;--integration-lt&quot;</code> cases); <code>DebugAttachJourneyTests.fs</code> (attach, breakpoint, a ticket across a confirming build); tree order in <code>LiveTestingShards.fs:31-36</code>, the breakpoint case first because it needs compiled code. <code>SAGEFS_REQUIRE_DEBUGGER</code> is read at <code>DebugAttachJourneyTests.fs:37</code> and set by <code>scripts/local-gate.fsx:387</code> through <code>ReleaseRules.debuggerRequirementEnvironment</code> (<code>ReleaseRulesTests.fs:524</code>).</li>
+<li>Waits: <code>SageFs.Core/Timeouts.fs:728</code> <code>debugHold</code> 2 min, <code>:736</code> <code>debugAttachGrace</code> 5 s, <code>:751</code> <code>debugHostAnswerGrace</code> 5 s, <code>:773</code> <code>watchdogGracePeriod</code> 30 s (read only by <code>SageFs.Core/Watchdog.fs:50</code>).</li>
+<li>Docs: <code>docs/LIVE_TESTING_GUIDE.md:300-352</code> is current. <code>docs/how-live-testing-works.md:122-124</code>, <code>:139</code> and <code>:148</code> are stale: they say a debug run is not recorded in the live-testing state and that several tests are &ldquo;further out&rdquo;. Both are built. <code>docs/roadmap.md:22</code> says breakpoints in evaluated code wait on <code>confirm-builds-without-restarting-the-worker</code>; that item is Built, so nothing blocks them now (the roadmap is generated from <code>scripts/roadmap/RoadmapItems.fs</code>, the orchestrator's file).</li>
+<li>Three bullets under &ldquo;What exists today&rdquo; below are out of date and the facts above replace them: &ldquo;Nothing dispatches it into the Elm model&rdquo; (it does, <code>McpDebugTest.fs:116</code>), &ldquo;debugs only <code>items.[0]</code>&rdquo; (every id, <code>TestControllerAdapter.fs:143</code>), &ldquo;VS Code sends <code>{ testId }</code> and <code>{ ticket }</code> only&rdquo; (it sends <code>sessionId</code>, <code>TestDebugCommand.fs:96,179</code>).</li>
+<li>Not opened today: the host's <code>SymbolSupport</code> decision in <code>SageFs.Core/HostAgent.fs</code> (<code>TestDebug</code> module) <code>[not verified]</code>.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>(edge, VS Code) RED in <code>ExtensionHostSuite.fs</code> <code>debugTestSequence</code>: take the first three entries, execute <code>sagefs.debugTest</code> with all three ids (the command takes an array, <code>TestControllerAdapter.fs:159</code>), assert three rows with <code>00:00:00</code>. Red today because the sequence passes one id. Build the extension the way <code>sagefs-vscode/package.json</code> says <code>[not verified]</code>, then run the host command in section 4.</li>
+<li>(pure, Core) DECISION below first. RED <code>SageFs.Tests/DebugCompiledCopyTests.fs</code> (new; <code>&lt;Compile Include=&quot;DebugCompiledCopyTests.fs&quot; /&gt;</code> beside <code>DebugRunRecordTests.fs</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code>): a pure <code>DebugVenue.decide</code> over (<code>SymbolSupport</code>, the venue facts) answering <code>HoldHere | HoldInThrowaway of why | Refuse of why</code>: <code>DefinedByEval</code> with room for a throwaway gives <code>HoldInThrowaway</code>, <code>CompiledWithSymbols</code> gives <code>HoldHere</code>, <code>MemoryHeadroom.Short</code> gives <code>Refuse</code> with the reason. New file <code>SageFs.Core/DebugVenue.fs</code>, fsproj entry after <code>ConfirmationVenue.fs</code>.</li>
+<li>(edge, daemon) <code>McpDebugTest.beginDebug</code>: on <code>HoldInThrowaway</code>, start the confirming build for the session (<code>ConfirmWorkers.startJob</code>), wait for the throwaway to be Ready (<code>awaitReady</code>), send <code>WorkerMessage.DebugTestBegin</code> to that worker, and answer with its host pid. <code>continueDebug</code> routes the ticket to the same worker, so <code>HeldTargets</code> keeps the worker beside the ticket; the throwaway is retired after <code>Ended</code>. The <code>debug</code> response gains an optional <code>venue</code> field (<code>session</code> or <code>throwaway</code>). Additive. Check <code>sagefs.nvim/lua/sagefs/debug_test.lua</code> reads only <code>pid</code>, <code>ticket</code> and <code>status</code>, then trailer <code>Plugin: n/a, pid and ticket keep their meaning and Neovim reads nothing else</code>.</li>
+<li>(edge, VS Code) <code>TestDebugPure</code>: a <code>Notice</code> for <code>symbols = eval</code> with buttons &ldquo;Build and debug the compiled copy&rdquo; and &ldquo;Debug anyway&rdquo;; <code>holdAndAttachAll</code> sends <code>compiledCopy: true</code> on the hold when chosen. Contract case in <code>sagefs-vscode/tests/TestDebugContractTests.fsx</code> first.</li>
+<li>(test) The eval cell in <code>DebugRowJourneyTests.fs</code>: edit the sample's test file so its tests are <code>Evaluated</code>, hold with <code>compiledCopy</code>, assert <code>symbols: compiled</code>, drive a breakpoint as <code>DebugAttachJourneyTests</code> does, assert the row's verdict and <code>Compiled</code>. Register with <code>Integration.dedicatedCaseTask &quot;--integration-lt&quot;</code> and put it in <code>LiveTestingShards.tree</code> AFTER the breakpoint case.</li>
+<li>(docs) <code>how-live-testing-works.md:139,148</code> and <code>LIVE_TESTING_GUIDE.md:322</code> (the &ldquo;Code you evaluated&rdquo; bullet) describe the offer. The two hand measurements from &ldquo;Measure first: what it takes to run&rdquo; are written here with dates and numbers.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: <code>create_project_session</code> on <code>SageFs.Tests/SageFs.Tests.fsproj</code>; prove <code>DebugVenue.decide</code> with <code>send_fsharp_code</code> before writing the file.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;debug&quot;</code> (a list filter, the leaf names start with <code>WHY</code>).</li>
+<li>Acceptance: <code>SAGEFS_REQUIRE_DEBUGGER=1 dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-lt --summary</code> (the whole tier, <code>Trusted</code>), then the same with <code>--integration-host --summary</code> (the VS Code proofs; <code>@vscode/test-electron</code> downloads a VS Code the first time). netcoredbg must be on PATH (<code>~/.local/bin/netcoredbg</code>, 3.2.0-1092 here).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>The breakpoint case stays first in <code>LiveTestingShards.tree</code>: a journey that edits <code>Hello.fs</code> leaves the tests <code>Evaluated</code>.</li>
+<li>A confirming build on a session that holds a test already runs in a throwaway worker. Step 3 reuses that; do not add a second spawn path.</li>
+<li><code>DebugRunRecord</code> field names (<code>OwnerSession</code>, <code>HoldTicket</code>, <code>Verdict</code>, <code>CodeBasis</code>) are deliberate: shorter names made record expressions elsewhere infer the wrong type.</li>
+<li><code>HostAgent.fs</code> is embedded in the FSI host and cannot reference daemon types.</li>
+<li>Step 3 is a wire change: <code>Plugin:</code> trailer, plugin first.</li>
+<li>No timing assertions. The 120 and 240 in <code>ExtensionHostSuite.fs:149-150</code> are ceilings on events, never the pass condition.</li>
+<li>Commit <code>SageFs.Tests/SageFs.Tests.fsproj</code> whole, with the new test file.</li>
+<li>A throwaway is a second worker per session: <code>MemoryHeadroom.Short</code> refuses, and that refusal must reach the VS Code notice in words.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Step 1 is an hour. Steps 2 to 5 are three to five days for one person; step 2 and step 4 are file-disjoint and can run in parallel. First commit: step 1's RED (three ids in <code>debugTestSequence</code>).</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>A daemon-owned pause with a reason (a <code>LivePause</code> case), which would give Neovim auto-pause for free: a wire shape change; decision 1 below chose client-driven first.</li>
+<li>A batch hold inside the host (<code>Hold</code> head and tail): the client-driven batch made it unnecessary.</li>
+<li>Coverage from a debug run: discarded on purpose around the hold.</li>
+</ul>
+<p>DECISION (blocks step 2): where the compiled copy is debugged. (a) A throwaway worker from the confirmation venue: the session's FSI state survives, the attach pid is the throwaway host's. (b) Hard reset the session with a rebuild: loses REPL state, no new code, available by hand today. (c) Keep the note and stop here. Recommendation: (a). It is what <code>confirm-builds-without-restarting-the-worker</code> was built for.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">In progress (steps 1 to 5, 7, the batch, the simulation and the mutation cases are done; the two row journeys and four more debug cases run green in <code>--integration-lt</code> against netcoredbg, 2026-11-10, see <code>debug-row-journeys-run-green</code>; the extension-host debug case has a fixture of its own and ran green three times in a row, 2026-11-10, see &ldquo;Written and never run&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M for the Next scope, L overall</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;"><code>worktree-agent-ad20eb97ce17072e5</code> at <code>.claude/worktrees/agent-ad20eb97ce17072e5</code> (2026-11-07, merge by the orchestrator)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">see the branch log: the last <code>feat(debug)</code> commit on it</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">The row journeys are back in the tier and green (<code>debug-row-journeys-run-green</code>, Done). Still here: (1) the extension-host debug case is done (own daemon with hot reload off and a plain session, <code>ProofCase.Debug</code> in <code>VscodeCommandProofTests.fs</code>); its multi-test selection and the evaluated-code cell are not in it. (2) &ldquo;Measure first&rdquo; run 1 (a test stopped at a breakpoint longer than the watchdog), which the hand run of 2026-11-10 covered for 35.9 s only (one test held at a breakpoint for 35.858 s, the session stayed Healthy, the same ticket answered <code>attached</code>). (3) Microsoft's adapter, by hand per release. Slice 4's evaluated-code half is unblocked since <code>confirm-builds-without-restarting-the-worker</code> went Built; the Work order above is the plan for it.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, the implementing agent: (1) Accepted by the coordinator 2026-11-07: several tests are taken one after another by the client under one attach, not by a batch hold in the host. The host slot still holds one test, the debugger stays on the host between tests, so no daemon wire change, no change to <code>Hold</code>, and each verdict records as its test ends. The <code>Hold</code> head-and-tail design in &ldquo;Slice 4&rdquo; is not built. (2) Auto-pause stays client-driven (slice 3) and is skipped when the person had already paused. (3) A debug verdict overwrites the row and records no duration. The plan's open decisions 1 and 2 follow the plan's recommendations, still for Will to confirm.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The host's <code>DebugEnd.Attached</code> names no test, so the daemon keeps a bounded table of the holds it granted (<code>McpDebugTest.heldTargets</code>, keyed by session and ticket, taken on the first <code>Ended</code>) to say which row a verdict belongs to; that also gives &ldquo;exactly one dispatch per ticket&rdquo; at the route. <code>DebugRunRecord</code> fields are <code>OwnerSession</code>, <code>HoldTicket</code>, <code>Verdict</code>, <code>CodeBasis</code> because <code>Session</code>, <code>Ticket</code>, <code>Result</code> as field names made record expressions elsewhere in Core infer the wrong type. The per-file annotation push is gated on a key that moves with no row verdict, so <code>testSummaryProjectionKey</code> gained a debug-run count (a count of verdicts ever recorded, since the ticket log is bounded). <code>HostAgent.fs</code> is embedded in the FSI host, so the host cannot reference <code>DebugRunRecord</code>; the record lives in the daemon only. The <code>run_tests</code> argument is <code>pattern</code>; <code>tools/sagefs-call.fsx</code> sends <code>testPattern</code>, which the daemon ignores, so a filtered call from that driver starts the whole suite.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You click Debug on a failing test in VS Code, the C# debugger attaches to the process that runs it, the test runs under your breakpoints, and when it finishes the test's mark, lens and Test Explorer row show the verdict you just saw, on every client, without a normal run. You can select several tests in the Test Explorer and debug them in one attach, one after another. When the test lives in code the session evaluated, SageFs offers the compiled copy so your breakpoints bind. The outcome gate is a journey under <code>--integration-lt</code> that runs the three configurations below and asserts the row the user would see; the HTTP answer is only the means.</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>Cells</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Test code</td>
+<td>compiled (PDB), defined by eval (no PDB)</td>
+</tr>
+<tr>
+<td>Selection</td>
+<td>one test, three tests</td>
+</tr>
+<tr>
+<td>Verdict</td>
+<td>passes under the debugger, fails under the debugger, debugger detached early</td>
+</tr>
+<tr>
+<td>Client</td>
+<td>VS Code extension host, Neovim (unchanged, must keep working)</td>
+</tr>
+</tbody>
+</table>
+<p>No cell may skip silently. A machine without a debugger fails with a &ldquo;prerequisite missing&rdquo; case that names the install command.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified by reading the files named.</p>
+<ul>
+<li>The daemon holds a test in the host and hands back a pid and a ticket. Routes <code>POST /api/live-testing/debug</code> and <code>/debug/continue</code> are in <code>SageFs/McpServer.fs</code> (around line 4117, <code>respondDebug</code>), which delegate to <code>McpDebugTest.beginDebug</code> and <code>McpDebugTest.continueDebug</code> in <code>SageFs/McpDebugTest.fs</code>. Those call <code>DebugTestRequest.beginDebug</code> / <code>continueDebug</code> (<code>SageFs.Core/DebugTestRequest.fs</code>), which send <code>WorkerMessage.DebugTestBegin</code> and <code>DebugTestContinue</code> to the worker (<code>SageFs.Host/WorkerMain.fs</code> around line 320).</li>
+<li>The host side is <code>HostAgent.TestDebug</code> (<code>SageFs.Core/HostAgent.fs</code> from line 293): a pure <code>step</code> over a one-slot <code>Hold</code> (<code>Idle | Holding | Awaiting | Running | Ended</code>), and the <code>DebugHold</code> shell around it. <code>Agent.DebugBegin</code> / <code>DebugContinue</code> expose it. The slot holds exactly one <code>TestCase</code>.</li>
+<li><code>DebugHold</code> runs the test with <code>firstAnswer runners test</code> (<code>HostAgent.fs</code> around line 722), not through <code>executeOne</code>. So there is no per-test timeout (good for a breakpoint) and also no stdout capture and no coverage read.</li>
+<li>The result of a finished hold is <code>DebugProgress.Ended (DebugEnd.Attached TestResult)</code>. <code>McpDebugTest.continueDebug</code> turns it into a <code>DebugWire</code> and drops it. Nothing dispatches it into the Elm model. That is the &ldquo;debug runs updating the gutter&rdquo; gap. <code>docs/LIVE_TESTING_GUIDE.md</code> says so under &ldquo;What it does not do yet&rdquo;.</li>
+<li>The VS Code side: <code>sagefs-vscode/src/TestDebugCommand.fs</code> (<code>debugTest</code>, <code>begin'</code>, <code>attachAndWait</code>, <code>waitForTest</code>), pure decisions in <code>TestDebugPure.fs</code> (<code>DebugAnswerView</code>, <code>beginStep</code>, <code>continueStep</code>, <code>chooseDebugger</code>, <code>RecommendedExtensionId = &quot;ms-dotnettools.csharp&quot;</code>), HTTP in <code>SageFsClient.fs</code> (<code>debugTest</code>, <code>debugContinue</code> near line 742), registration in <code>Extension.fs</code> (<code>reg &quot;sagefs.debugTest&quot;</code>, near line 2866). The Test Explorer profile in <code>TestControllerAdapter.fs</code> (<code>debugHandler</code>) debugs only <code>items.[0]</code> of the request.</li>
+<li>A difference from Neovim that I found by reading both: <code>sagefs.nvim/lua/sagefs/debug_test.lua</code> sends <code>sessionId</code> in both bodies (<code>build_hold_body</code>, <code>build_continue_body</code>). The VS Code client sends <code>{ testId }</code> and <code>{ ticket }</code> only. The neighbouring <code>sagefs.runTest</code> command goes through <code>sessionCommand</code> and does name its session. On a daemon with two sessions the VS Code debug route resolves its session by the daemon's fallback rules, and the continue can land on a different session than the hold.</li>
+<li>The attach is proven for Neovim's debugger only: <code>SageFs.Tests/DebugAttachJourneyTests.fs</code> (tier <code>--integration-lt</code>) attaches <code>dotnet-debug</code>/<code>netcoredbg</code>, lists the threads of the pid the daemon named, then releases the test. It prints <code>SKIPPED the attach</code> when the machine cannot reach the worker or the debugger is absent. No test drives the VS Code extension through a real attach. <code>sagefs-vscode/tests/TestDebugContractTests.fsx</code> covers the pure module, and <code>sagefs-vscode/test-electron/ExtensionHostSuite.fs</code> runs commands inside a real extension host, but none of its cases debugs.</li>
+<li>The simulation exists: <code>SageFs.Simulation/TestDebugSim.fs</code>, invariants in <code>TestDebugSimInvariants.fs</code>, tests in <code>SageFs.Tests/TestDebugSimTests.fs</code>. Route tests: <code>DebugTestRoutesHttpTests.fs</code>, <code>DebugTestRequestTests.fs</code>, <code>TestDebugTests.fs</code>.</li>
+<li>Live testing already has a pause: <code>LivePause = Live | Paused</code> (<code>LiveTestingTypes.fs</code>), routes <code>/api/live-testing/pause</code> and <code>/resume</code>. <code>docs/decisions.md</code> (&ldquo;Pause and an include or exclude set are enough&rdquo;) says a debug session is the editor's to pause with.</li>
+</ul>
+<p>I could not find: any use of the pause route by the debug command, a test of a test stopped at a breakpoint for longer than the watchdog (<code>Timeouts.watchdogGracePeriod</code> is 30 s forMachine), or a per-file buffer table (not needed here).</p>
+<h2 id="design">Design</h2>
+<p>Four slices, in dependency order. Slices 1 to 3 are the Next-horizon scope. Slice 4 waits on <code>confirm-builds-without-restarting-the-worker</code>.</p>
+<h3 id="slice-1-the-vs-code-client-names-its-session">Slice 1: the VS Code client names its session</h3>
+<p>Move body construction into <code>TestDebugPure</code> (pure, runs under <code>dotnet fsi</code>): <code>holdBody testId sessionId</code> and <code>continueBody ticket sessionId</code>, mirroring Neovim. <code>Extension.fs</code> passes the window's session id the way <code>sagefs.runTest</code> does. <code>sessionId</code> is already an optional field on both routes, so no wire change and no <code>apiVersion</code> move.</p>
+<h3 id="slice-2-a-debug-run-is-recorded-where-every-other-run-is">Slice 2: a debug run is recorded where every other run is</h3>
+<p>New file <code>SageFs.Core/Features/DebugRunRecord.fs</code>:</p>
+<pre><code class="language-fsharp">type DebugRunRecord =
+  { Session: string
+    Ticket: string
+    Result: TestRunResult
+    /// Compiled when the PDB existed, Evaluated when the test was defined by eval.
+    Basis: ResultProvenance }
+
+/// Pure: the cycle with this one verdict on its row. A ticket already recorded changes nothing.
+val record : DebugRunRecord -&gt; LiveTestCycleState -&gt; LiveTestCycleState
+</code></pre>
+<p>Rules, each a test below:</p>
+<ul>
+<li>The row takes the verdict and the provenance from <code>SymbolSupport</code> (<code>CompiledWithSymbols</code> gives <code>Compiled</code>, <code>DefinedByEval</code> gives <code>Evaluated</code>).</li>
+<li>Idempotent per ticket. <code>DebugHold.Continue</code> is &ldquo;safe to repeat&rdquo;, and a late continue after the hold ended still answers, so the daemon sees <code>Ended (Attached _)</code> more than once. The cycle keeps a bounded set of recorded tickets.</li>
+<li>A debug run is not a flake sample. It skips <code>FlakyDetection.recordResult</code> and <code>evaluateQuarantineForBatch</code>, because a test stopped at a breakpoint for ten minutes says nothing about stability.</li>
+<li>It skips <code>PendingRunSummary</code> (no &ldquo;N passed&rdquo; line appears later under an unrelated run).</li>
+<li>It records the verdict and <code>Output = None</code>. The duration the host measured includes time stopped at breakpoints. Record <code>TimeSpan.Zero</code> and make the row show no duration for a debug verdict. This is the one place I am unsure what the row renders for zero; step 3 reads that code first.</li>
+</ul>
+<p>Wiring: a new <code>TuiEvent.DebugRunFinished of DebugRunRecord</code>, dispatched from <code>McpDebugTest.continueDebug</code> through <code>ctx.Dispatch</code> (the same hook <code>McpRunTests.runTests</code> uses) when the answer is <code>DebugProgress.Ended (DebugEnd.Attached result)</code>. Existing SSE (<code>test_results_batch</code>, <code>file_annotations</code>) carries the change to VS Code, Neovim and the dashboard, so no client needs new code for the gutter. <code>SageFsApp.fs</code> (2467 lines) and <code>LiveTestingTypes.fs</code> (3708) sit exactly at their <code>RatchetBudgets.fileSize</code> entries: the reducer arm must be net zero lines in <code>SageFsApp.fs</code>, so it is one line delegating to <code>DebugRunRecord.record</code>, paid for by moving a comparable block out in the same commit.</p>
+<p>The host also has to leave coverage clean. A debug run executes instrumented code and sets probe bits that no <code>TakeCoverage</code> clears, so the next normal test's reading would include the debugged test's lines. <code>DebugHold</code>'s <code>runTest</code> wrapper calls <code>CoverageProbes.readAndClear</code> before and after and discards the reading. (Feeding it to the daemon as that test's coverage is possible later; it is out of scope here.)</p>
+<h3 id="slice-3-automatic-runs-wait-while-a-test-is-held">Slice 3: automatic runs wait while a test is held</h3>
+<p>A held or running debug test stops the whole host process at a breakpoint, so a keystroke eval or a type-check sent to that host would queue behind it until <code>LiveCheckRelay</code>'s 30 s bound. The VS Code command calls <code>POST /api/live-testing/pause</code> when the hold is granted and <code>/resume</code> in its <code>finally</code>, the way <code>docs/decisions.md</code> says an editor should. Resume must run on every exit path, including a detach and a dead attach, so the <code>finally</code> goes in <code>TestDebugCommand.debugTest</code> around <code>begin'</code>. A later daemon-owned pause (a <code>LivePause</code> case carrying why) would give Neovim the same for free. It changes a wire shape, so it is a separate step and a decision below.</p>
+<h3 id="slice-4-several-tests-then-evaluated-code">Slice 4: several tests, then evaluated code</h3>
+<p>Several tests. Change the slot to hold a head and a tail (so an empty batch cannot be built), and run them sequentially under one attach. <code>WorkerMessage.DebugTestBegin</code> carries the list too; that message is between the daemon and its own worker, which ship together.</p>
+<pre><code class="language-fsharp">type Hold =
+  | Idle
+  | Holding of ticket: DebugTicket * tests: (TestCase * TestCase list)
+  | Awaiting of ticket: DebugTicket * tests: (TestCase * TestCase list)
+  | Running of ticket: DebugTicket * remaining: TestCase list * finished: (TestId * TestResult) list
+  | Ended of ticket: DebugTicket * outcome: DebugEnd   // Attached carries (TestId * TestResult) list
+</code></pre>
+<p>Parallel debugging is refused by construction: one process, one debugger, one thread stops everything. The request gains an optional <code>testIds</code> array beside <code>testId</code>; the response gains a <code>results</code> array and keeps the flat fields for the single-test case. Additive, so <code>apiVersion</code> stays 4. Per-test progress (the gutter updates as each test finishes, not at the end) needs <code>DebugProgress.StillRunning</code> to carry the finished-so-far list and the daemon to record the new ones per poll. Do the end-of-batch record first, per-test progress second. <code>TestControllerAdapter.debugHandler</code> passes every id in <code>request.include</code>. <code>sagefs.nvim</code> needs nothing; it keeps sending <code>testId</code>, and the plugin trailer is <code>Plugin: n/a, request and response are additive and Neovim debugs one test</code>.</p>
+<p>Evaluated code. <code>DebugWire.Symbols</code> already says <code>&quot;eval&quot;</code> and <code>SymbolsNote</code> already tells the person to rebuild. Offer it: when <code>Symbols = eval</code> the extension asks &ldquo;Build and debug the compiled copy?&rdquo; and the daemon runs the confirming build in a throwaway worker, so the session's FSI state survives (<code>confirm-builds-without-restarting-the-worker</code>), then holds the test in that worker. The pid in the answer is the throwaway worker's. Until that item lands, the note stays and nothing else changes. The unsaved buffer cannot be debugged this way and the message says so.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, in this order. Names are proposals.</p>
+<ol>
+<li><code>sagefs-vscode/tests/TestDebugContractTests.fsx</code>: <code>holdBody &quot;t1&quot; &quot;s1&quot;</code> contains <code>&quot;sessionId&quot;:&quot;s1&quot;</code> and <code>continueBody &quot;debug-1-1&quot; &quot;s1&quot;</code> the same. Fails today because the functions do not exist.</li>
+<li><code>SageFs.Tests/DebugRunRecordTests.fs</code> (default suite, pure): a cycle with test <code>T</code> discovered and <code>Passed</code> gets <code>Failed</code> after <code>record</code> of a failed debug result for <code>T</code>, with provenance <code>Compiled</code>; the same record twice changes nothing the second time; a <code>DefinedByEval</code> record gives <code>Evaluated</code>; the flake window and <code>PendingRunSummary</code> are untouched.</li>
+<li><code>DebugTestRoutesHttpTests.fs</code>: with a fake worker that answers <code>Ended (Attached (Failed ...))</code>, two <code>continue</code> calls dispatch exactly one <code>DebugRunFinished</code>.</li>
+<li><code>HostAgentDebugCoverageTests</code>: probes set during a held run are not visible to the next <code>TakeCoverage</code>.</li>
+<li>Property (FsCheck): any interleaving of repeated <code>continue</code> calls and <code>Expire</code>/<code>HostEnding</code> events yields at most one record per ticket, and none for <code>NoDebuggerWithin</code>, <code>ReleasedWithoutDebugger</code>, <code>NoSuchHold</code>, <code>HostLost</code>.</li>
+<li>Mutation: <code>DebugRunRecord.record</code> with the ticket check removed, with the flake skip removed, with <code>Basis</code> swapped. Each must be killed (<code>MutationTestingFramework.Mutant&lt;'a&gt;</code>).</li>
+<li>Simulation: extend <code>TestDebugSim</code> with the daemon side. Pool: two sessions, three tests, tickets. Ops: begin, release with and without a debugger, repeat continue, host ends, expire. Invariants: a recorded verdict has an <code>Attached</code> end for the same ticket; the model holds at most one record per ticket; a record only ever lands in the session that began the hold. Twins: record on every continue (breaks idempotence), record <code>NoDebuggerWithin</code> as a failure (fabricates a failure), resolve the session by the daemon default (cross-session record). Each twin must violate its invariant; same seed gives the same trace.</li>
+<li>Batch (slice 4): <code>Hold</code> property tests: results come back in the order requested, a failure in test 2 does not skip test 3, <code>HostEnding</code> mid-batch ends the rest as <code>HostLost</code>.</li>
+</ol>
+<p>Status 2026-11-08: the row journey is written and NOT registered in <code>--integration-lt</code> (see the note in <code>LiveTestingShards.tree</code>). Its first run was the 0.6.940 release gate: the release answered 502 <code>worker_failed</code> (a confirming build replaced the worker under the held test; fixed with <code>fromRest</code>), and past that it waits on a debugger attach that was not shown to complete on the machine it was run on. It goes back into the tier when the attach-and-resume protocol has been run to green by hand.</p>
+<p>Outcome gate. <code>SageFs.Tests/DebugRowJourneyTests.fs</code>, tier <code>--integration-lt</code>, built on <code>DebugAttachJourneyTests</code> (reuse <code>attachAndAsk</code>). After the attach and release, read <code>GET /api/live-testing/entries</code> (the route the harness already fetches in <code>LtStream.withEntries</code>) and assert the debugged test's row verdict. Matrix: failing test and passing test, compiled code, one and three tests. The eval cell asserts <code>symbols = &quot;eval&quot;</code> and the note, and the row says <code>Evaluated</code>. A missing debugger fails with the install command; it does not print SKIPPED. To retire the existing <code>SKIPPED</code> branches, <code>machineCondition</code> cases become failing cases when the tier is the self-hosted gate (<code>SAGEFS_REQUIRE_DEBUGGER=1</code>), one named switch.</p>
+<p>VS Code real attach. Add a case to <code>sagefs-vscode/test-electron/ExtensionHostSuite.fs</code> that executes <code>sagefs.debugTest</code> for a failing test inside a real extension host. Microsoft's <code>coreclr</code> adapter is not redistributable to a CI image, so the test registers its own <code>DebugAdapterDescriptorFactory</code> for type <code>coreclr</code> that launches <code>netcoredbg --interpreter=vscode</code> (the debugger the Neovim journey already uses), and asserts on the daemon's entries, with no UI scraping. This proves the extension's sequence (hold, <code>startDebugging</code>, <code>onDidStartDebugSession</code>, continue, detach) against a real adapter. It does not prove Microsoft's adapter attaches, and the plan says so in the guide.</p>
+<p>No wall-clock waits. Every wait ends on an event: the debug session's start/terminate events, the daemon's <code>/events</code> frames through <code>LtStream.expectFrame</code>, the hold's own <code>Ended</code>. The existing <code>Timeouts.debugAttachGrace</code> stays the host's bound and is not copied into a test.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Slice 1 (RED test 1, then <code>TestDebugPure</code> bodies, then <code>SageFsClient</code> and <code>Extension.fs</code>). Files: <code>sagefs-vscode/src/TestDebugPure.fs</code>, <code>SageFsClient.fs</code>, <code>Extension.fs</code>, the contract test. Commit trailer: <code>Plugin: n/a, the VS Code client now sends what Neovim already sends</code>.</li>
+<li>Host coverage hygiene (RED test 4). Files: <code>SageFs.Core/HostAgent.fs</code>. Parallel with 1.</li>
+<li>Read how a <code>Passed</code> with zero duration renders (<code>LiveTestStatusView.fs</code>, <code>TestAnnotations.fs</code>); then <code>DebugRunRecord.fs</code> with tests 2, 5, 6. New file plus its fsproj entry and <code>SageFs.Tests</code> entries.</li>
+<li>Wire <code>TuiEvent.DebugRunFinished</code>, the one-line reducer arm, <code>McpDebugTest.continueDebug</code> dispatch (tests 3, 7). Files: <code>SageFs/TuiEvent.fs</code>, <code>SageFs/SageFsApp.fs</code>, <code>SageFs/McpDebugTest.fs</code>, <code>SageFs.Simulation/TestDebugSim*.fs</code>. Needs 3.</li>
+<li>Pause around the VS Code run (slice 3). Files: <code>TestDebugCommand.fs</code>, <code>SageFsClient.fs</code>. Needs 1. Parallel with 3 and 4.</li>
+<li>The row journey (<code>DebugRowJourneyTests.fs</code>) and the extension-host case with the <code>netcoredbg</code> shim. Needs 4 and 1.</li>
+<li>Docs: <code>LIVE_TESTING_GUIDE.md</code> (remove &ldquo;not recorded in the live-testing state&rdquo;), <code>how-live-testing-works.md</code> (the Debugging section and the Visual Studio table row), the roadmap landmark moves to <code>DebugRunRecord.fs</code>.</li>
+<li>Batch hold (slice 4a), then per-test progress (4b), then <code>TestControllerAdapter.debugHandler</code> and a multi-select cell in the journey.</li>
+<li>Compiled-copy offer for evaluated code, after <code>confirm-builds-without-restarting-the-worker</code>.</li>
+</ol>
+<p>First week: steps 1 to 5 are file-disjoint enough for three sub-agents (client and pause; host coverage; record and wiring), and step 6 lands at the end of the week.</p>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>A test stopped at a breakpoint for four minutes: does anything recycle the host? Experiment: hold a test, attach netcoredbg, hit a breakpoint, wait past <code>watchdogGracePeriod</code> (30 s, scaled), read <code>get_session_status</code> and the daemon log. If the worker or host is recycled, the debug session dies and slice 3 must also stop the watchdog from counting a held host as unresponsive, which is a <code>SessionManager</code> change and moves the size to L.</li>
+<li>How long <code>ms-dotnettools.csharp</code>'s adapter takes to attach to the host. The 5 s <code>debugAttachGrace</code> was set from netcoredbg's 1.5 s. I have no number for vsdbg. A manual run on a machine with Microsoft's VS Code gives it; if it exceeds the grace, the release path returns <code>released_without_debugger</code> for every real user.</li>
+<li>What <code>DebugHold</code> does for an in-process (non-isolated) session, where the host is the worker itself and a breakpoint freezes the worker's HTTP server. The continue route would stop answering.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Microsoft's debugger is licensed for Microsoft's VS Code build. The proof above uses netcoredbg, which is an honest limit on what CI shows.</li>
+<li><code>TestResultsBatchPayload.deriveCompletion</code> marks a batch Complete when it returned every requested result; a one-test debug record must not look like a full discovery to clients. Clients sweep on <code>DiscoveryGeneration</code>, so this should hold. Test 2 should assert the record does not bump <code>DiscoveryGeneration</code>.</li>
+<li>Depends on <code>confirm-builds-without-restarting-the-worker</code> for slice 4's evaluated-code half. The Built item <code>neovim-debug-a-failing-test</code> shares the routes: any wire change here needs the plugin's <code>KNOWN_STATUSES</code> and bodies checked in the same stretch.</li>
+<li>Enables: nothing in this group depends on it, but the out-of-run record path in step 4 is the pattern <code>run-tests-reuses-proven-results</code> follows for a reused verdict.</li>
+</ul>
+<h2 id="written-and-never-run">Written and never run</h2>
+<p><strong>Update, 2026-11-10.</strong> The first case (the row journeys) has run: both pass in <code>--integration-lt</code> against netcoredbg 3.2.0-1092 (see <code>debug-row-journeys-run-green</code>). The second ran first on 2026-11-10 with netcoredbg and the shim and stopped at <code>the daemon has no discovered test to debug in this session</code>: the proof's daemon runs with <code>SAGEFS_HOT_RELOAD=true</code> and a HotReload session, and on that session discovery answers <code>ready_zero_tests</code> (the same sample discovers 11 tests with hot reload off and a plain session; setting hot reload off with the HotReload workflow still gave none, read by hand with <code>/api/live-testing/status</code>). It now has a fixture of its own. <code>VscodeCommandProofTests.fs</code> runs two proofs, each with its own daemon and its own extension host (<code>ProofCase.Commands</code>, the hot-reload commands, as before; <code>ProofCase.Debug</code>: hot reload off, a plain session), and tells the suite which one it is through <code>SAGEFS_TE_CASE</code>. The debug proof runs <code>sagefs.debugTest</code> through the shim, watches live testing go paused while the test is held and live again after the debug session ends, and then checks that the row holds a verdict, a provenance and the zero duration a debug verdict carries. With <code>SAGEFS_REQUIRE_DEBUGGER=1</code> it passed three times in a row (<code>--integration-host --filter-test-case</code>, about 26 s each, a VS Code 1.145.3 that <code>@vscode/test-electron</code> downloaded), and the commands proof passed alone. A machine without netcoredbg fails the debug proof with the install command under <code>SAGEFS_REQUIRE_DEBUGGER=1</code> and says SKIPPED without launching a VS Code otherwise. What stays unproven is Microsoft's own adapter. The case waits for the rows to appear (<code>awaitEntries</code>).</p>
+<p>Both cases below were written on 2026-11-07 on a machine with no usable debugger (<code>dotnet-debug</code> is installed, its licence is not accepted, and there is no <code>netcoredbg</code>). They compile and are registered in their tiers. Neither has executed, so each is a hypothesis until it has. The simulation, the mutation cases and every case named in the commit log as passing did run.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Case</th>
+<th style="text-align: left;">What it checks</th>
+<th style="text-align: left;">Command that runs it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SageFs.Tests/DebugRowJourneyTests.fs</code>, two cases in <code>--integration-lt</code></td>
+<td style="text-align: left;">One test debugged: its row in <code>GET /api/live-testing/entries</code> shows the verdict the release answered and the provenance the hold named, with no normal run between. Three tests debugged one after another under one attach: each row shows its own verdict.</td>
+<td style="text-align: left;"><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-lt --summary</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>sagefs-vscode/test-electron/ExtensionHostSuite.fs</code>, <code>debugTestSequence</code>, run by the <code>--integration-host</code> proof in <code>VscodeCommandProofTests.fs</code></td>
+<td style="text-align: left;"><code>sagefs.debugTest</code> in a real extension host, with the <code>coreclr</code> adapter the shim in <code>test-electron/coreclr-shim</code> contributes (it execs <code>netcoredbg --interpreter=vscode</code>). It watches the daemon: live testing goes paused while the test is held and live again after the debug session ends, then the test's row holds a verdict and a provenance.</td>
+<td style="text-align: left;"><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary</code> (the runner offers the shim only when <code>netcoredbg</code> is on PATH)</td>
+</tr>
+</tbody>
+</table>
+<p>With <code>SAGEFS_REQUIRE_DEBUGGER=1</code> a machine without a debugger fails both with the install command. Without it they print <code>SKIPPED</code> and pass, which is why the gate that wants them sets it. What they cannot show: that Microsoft's <code>ms-dotnettools.csharp</code> adapter attaches. That is checked by hand, per release, with the second measurement below.</p>
+<p>Guesses in them that the first run will confirm or break: the shape of a <code>TestId</code> in the entries JSON (a string or a one-field union), <code>program</code> in the shim's <code>package.json</code> running a shell script as the adapter, and <code>netcoredbg</code> accepting <code>attach</code> with <code>processId</code> over its <code>vscode</code> interpreter.</p>
+<h2 id="measure-first-what-it-takes-to-run">Measure first: what it takes to run</h2>
+<p>Measurement 3 is answered from source and needs no run: a session is never in-process in production (<code>SageFs.Host/WorkerMain.fs</code> sets <code>FsiKind = SessionKinds.Isolated</code>, and <code>SageFs.Core/SessionKinds.fs</code> says production never constructs <code>InProcess</code>), so a breakpoint stops the FSI host and the worker's HTTP server keeps answering. The <code>continue</code> route is not frozen.</p>
+<p>Measurements 1 and 2 need a real attach and a debugger. Will accepts the licence, not an agent:</p>
+<ol>
+<li>Accept the licence once: <code>dotnet-debug attach --accept-license-agreement 1</code>. Put <code>netcoredbg</code> on PATH too if the extension-host case is to run (<a href="https://github.com/Samsung/netcoredbg/releases">https://github.com/Samsung/netcoredbg/releases</a>).</li>
+<li>Measurement 1, a test stopped at a breakpoint for longer than <code>Timeouts.watchdogGracePeriod</code> (30 s, scaled): start a daemon and a session on a project with a test, <code>POST /api/live-testing/debug</code> with <code>{ &quot;pattern&quot;: &quot;&lt;test name&gt;&quot;, &quot;sessionId&quot;: &quot;&lt;id&gt;&quot; }</code>, attach <code>dotnet-debug attach &lt;pid&gt;</code> (or <code>netcoredbg</code>) to the pid it names, set a breakpoint in the test with the debugger's own command, release with <code>POST /api/live-testing/debug/continue</code>, wait two minutes, then <code>get_session_status</code> for the session and read the daemon log for a recycle of the host or worker. A recycled host answers whether slice 3 must also teach the watchdog about a held host.</li>
+<li>Measurement 2, how long <code>ms-dotnettools.csharp</code> takes to attach: in Microsoft's VS Code with the C# extension, run <code>sagefs.debugTest</code> on a test of a running session, and read the notification. A <code>released without debugger</code> answer means the attach took longer than <code>Timeouts.debugAttachGrace</code> (5 s, scaled), and the number to record is the Debug Console's time from the attach request to <code>Attached</code>. Repeat three times and write the three numbers here.</li>
+</ol>
+<h2 id="what-sagefs.nvim-needs">What sagefs.nvim needs</h2>
+<p>Written 2026-11-07. The wire did not change (no field, route or <code>apiVersion</code> move), so nothing breaks. These are the things the plugin should take, as its own work, with a busted spec first for each and a check in real Neovim against the daemon:</p>
+<ol>
+<li>Gutter and lens after a debug run. The daemon now records the verdict on the row, so the <code>test_results_batch</code> and <code>file_annotations</code> frames carry it. Add a spec that after <code>:SageFsDebugTest</code> finishes the sign and the panel row show the verdict with no <code>:SageFsRunTests</code>. Check the plugin does not drop a frame whose run generation did not move.</li>
+<li>A debug verdict has no duration (the row's duration is zero) and the row's provenance says <code>Compiled</code> or <code>Evaluated</code>. Make the panel and the virtual text hide a zero duration instead of printing <code>0ms</code>, and show the provenance if it already does for normal rows.</li>
+<li>Pause while held. VS Code pauses live testing for the session before it holds a test and resumes in every exit path, only when the status <code>Pause</code> field read <code>live</code> first. Neovim does not. Do the same in <code>debug_test.lua</code>: read <code>GET /api/live-testing/status?session=&lt;id&gt;</code>, <code>POST /api/live-testing/pause</code> with <code>{ &quot;sessionId&quot;: ... }</code>, resume in the finally path.</li>
+<li>Several tests (optional, parity). <code>debug_test.lua</code> could take a list and run hold, release, hold, release against the one attach, the way <code>TestDebugCommand.fs</code> does. The daemon needs nothing for it.</li>
+</ol>
+<h2 id="size">Size</h2>
+<p>M for steps 1 to 7 (the Next scope: one to two weeks, mostly the record path and the extension-host proof), L overall with slice 4, because the batch hold changes the pure <code>Hold</code> type and its simulation.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Where should auto-pause live? Recommendation: client-driven now (slice 3), daemon-owned later as a <code>LivePause</code> case with a reason, so Neovim gets it with the same commit and the dashboard can show &ldquo;paused: debugging&rdquo;.</li>
+<li>Should a debug verdict overwrite a normal verdict on the row? Recommendation: yes, it is the latest real run of that code. The debug origin is recorded in the daemon log and nowhere on the row.</li>
+<li>Is the netcoredbg shim an acceptable stand-in for Microsoft's adapter in CI? Recommendation: yes, with the guide stating that Microsoft's adapter is checked by hand per release.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

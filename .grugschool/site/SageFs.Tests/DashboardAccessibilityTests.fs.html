@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/DashboardAccessibilityTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/DashboardAccessibilityTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The accessibility basics of the dashboard shell: enough contrast for the dim text the page uses for every secondary
+<a id="L2"></a>   2  /// line, a way for a person who asks their system for less motion to get it, and banners a screen reader is told about.
+<a id="L3"></a>   3  module SageFs.Tests.DashboardAccessibilityTests
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  open System
+<a id="L6"></a>   6  open System.Text.RegularExpressions
+<a id="L7"></a>   7  open Expecto
+<a id="L8"></a>   8  open Expecto.Flip
+<a id="L9"></a>   9  open Falco.Markup
+<a id="L10"></a>  10  open SageFs.Server
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  /// WCAG 2.x AA for normal-size text. The page sets its secondary lines at 0.65 to 0.75 rem, so the large-text allowance
+<a id="L13"></a>  13  /// (3:1) does not apply.
+<a id="L14"></a>  14  let private minimumContrast = 4.5
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  /// The `--name: #rrggbb` the stylesheet declares in its first (default theme) block.
+<a id="L17"></a>  17  let private declaredColour (name: string) : string =
+<a id="L18"></a>  18    let m = Regex.Match(Dashboard.dashboardCss, sprintf @&quot;%s:\s*#([0-9a-fA-F]{6})&quot; (Regex.Escape name))
+<a id="L19"></a>  19    match m.Success with
+<a id="L20"></a>  20    | true -&gt; m.Groups.[1].Value
+<a id="L21"></a>  21    | false -&gt; failwithf &quot;the stylesheet declares no %s&quot; name
+<a id="L22"></a>  22  
+<a id="L23"></a>  23  /// Relative luminance of an sRGB colour, as WCAG defines it.
+<a id="L24"></a>  24  let private luminance (hex: string) : float =
+<a id="L25"></a>  25    let channel (offset: int) =
+<a id="L26"></a>  26      let c = float (Convert.ToInt32(hex.Substring(offset, 2), 16)) / 255.0
+<a id="L27"></a>  27      match c &lt;= 0.03928 with
+<a id="L28"></a>  28      | true -&gt; c / 12.92
+<a id="L29"></a>  29      | false -&gt; Math.Pow((c + 0.055) / 1.055, 2.4)
+<a id="L30"></a>  30    0.2126 * channel 0 + 0.7152 * channel 2 + 0.0722 * channel 4
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  let private contrast (foreground: string) (background: string) : float =
+<a id="L33"></a>  33    let a, b = luminance foreground, luminance background
+<a id="L34"></a>  34    (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05)
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// The body of the first `@media (prefers-reduced-motion: reduce) { ... }` rule, braces matched.
+<a id="L37"></a>  37  let private reducedMotionBlock () : string option =
+<a id="L38"></a>  38    let css = Dashboard.dashboardCss
+<a id="L39"></a>  39    let start = css.IndexOf &quot;@media (prefers-reduced-motion: reduce)&quot;
+<a id="L40"></a>  40    match start with
+<a id="L41"></a>  41    | -1 -&gt; None
+<a id="L42"></a>  42    | _ -&gt;
+<a id="L43"></a>  43      let open&#39; = css.IndexOf(&#39;{&#39;, start)
+<a id="L44"></a>  44      let mutable depth = 0
+<a id="L45"></a>  45      let mutable finish = open&#39;
+<a id="L46"></a>  46      let mutable fin = false
+<a id="L47"></a>  47      while not fin &amp;&amp; finish &lt; css.Length do
+<a id="L48"></a>  48        match css.[finish] with
+<a id="L49"></a>  49        | &#39;{&#39; -&gt; depth &lt;- depth + 1
+<a id="L50"></a>  50        | &#39;}&#39; -&gt;
+<a id="L51"></a>  51          depth &lt;- depth - 1
+<a id="L52"></a>  52          fin &lt;- depth = 0
+<a id="L53"></a>  53        | _ -&gt; ()
+<a id="L54"></a>  54        finish &lt;- finish + 1
+<a id="L55"></a>  55      Some (css.Substring(open&#39;, finish - open&#39;))
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  [&lt;Tests&gt;]
+<a id="L58"></a>  58  let tests =
+<a id="L59"></a>  59    testList &quot;Dashboard accessibility basics&quot; [
+<a id="L60"></a>  60  
+<a id="L61"></a>  61      testCase &quot;the contrast helper has teeth: the old dim colour fails on the panel and white-on-black passes&quot; &lt;| fun _ -&gt;
+<a id="L62"></a>  62        (contrast &quot;727169&quot; &quot;2a2a37&quot; &lt; minimumContrast) |&gt; Expect.isTrue &quot;#727169 on #2a2a37 is 2.88:1 and must be flagged&quot;
+<a id="L63"></a>  63        (contrast &quot;ffffff&quot; &quot;000000&quot; &gt; 20.0) |&gt; Expect.isTrue &quot;the maximum contrast is 21:1&quot;
+<a id="L64"></a>  64  
+<a id="L65"></a>  65      testCase &quot;WHY — --fg-dim reaches 4.5:1 on the page, the panel and the selection, because every secondary line is set in it at 0.65 to 0.75 rem&quot; &lt;| fun _ -&gt;
+<a id="L66"></a>  66        let dim = declaredColour &quot;--fg-dim&quot;
+<a id="L67"></a>  67        for background in [ &quot;--bg-default&quot;; &quot;--bg-panel&quot;; &quot;--bg-selection&quot; ] do
+<a id="L68"></a>  68          let ratio = contrast dim (declaredColour background)
+<a id="L69"></a>  69          (ratio &gt;= minimumContrast)
+<a id="L70"></a>  70          |&gt; Expect.isTrue (sprintf &quot;#%s on %s is %.2f:1, below %.1f:1&quot; dim background ratio minimumContrast)
+<a id="L71"></a>  71  
+<a id="L72"></a>  72      testCase &quot;WHY — --fg-dim stays dimmer than the body text, because lifting it to default would flatten the hierarchy the dim colour exists for&quot; &lt;| fun _ -&gt;
+<a id="L73"></a>  73        let dim, body = luminance (declaredColour &quot;--fg-dim&quot;), luminance (declaredColour &quot;--fg-default&quot;)
+<a id="L74"></a>  74        (dim &lt; body) |&gt; Expect.isTrue &quot;dim text is still darker than default text&quot;
+<a id="L75"></a>  75  
+<a id="L76"></a>  76      testCase &quot;WHY — every built-in theme&#39;s dim text reaches 4.5:1 on the page, the panel and the selection, because the running dashboard writes the theme&#39;s values over the stylesheet&#39;s fallback&quot; &lt;| fun _ -&gt;
+<a id="L77"></a>  77        let bare (hex: string) = hex.TrimStart &#39;#&#39;
+<a id="L78"></a>  78        let below =
+<a id="L79"></a>  79          [ for (name, theme) in SageFs.ThemePresets.all do
+<a id="L80"></a>  80              for (surface, background) in [ &quot;page&quot;, theme.BgDefault; &quot;panel&quot;, theme.BgPanel; &quot;selection&quot;, theme.BgSelection ] do
+<a id="L81"></a>  81                let ratio = contrast (bare theme.FgDim) (bare background)
+<a id="L82"></a>  82                if ratio &lt; minimumContrast then
+<a id="L83"></a>  83                  yield sprintf &quot;%s: dim %s on the %s (%s) is %.2f:1&quot; name theme.FgDim surface background ratio ]
+<a id="L84"></a>  84        below |&gt; Expect.isEmpty (sprintf &quot;no theme may set dim text below %.1f:1, but %s&quot; minimumContrast (String.Join(&quot;; &quot;, below)))
+<a id="L85"></a>  85  
+<a id="L86"></a>  86      testCase &quot;WHY — every built-in theme keeps dim text dimmer than its body text, because lifting dim to default would flatten the hierarchy&quot; &lt;| fun _ -&gt;
+<a id="L87"></a>  87        let bare (hex: string) = hex.TrimStart &#39;#&#39;
+<a id="L88"></a>  88        let flattened =
+<a id="L89"></a>  89          [ for (name, theme) in SageFs.ThemePresets.all do
+<a id="L90"></a>  90              if luminance (bare theme.FgDim) &gt;= luminance (bare theme.FgDefault) then
+<a id="L91"></a>  91                yield sprintf &quot;%s: dim %s is not dimmer than default %s&quot; name theme.FgDim theme.FgDefault ]
+<a id="L92"></a>  92        flattened |&gt; Expect.isEmpty &quot;dim stays below default in every theme&quot;
+<a id="L93"></a>  93  
+<a id="L94"></a>  94      testCase &quot;WHY — a reduced-motion preference stops every animation, because the connection pulse repeats for as long as the daemon is away&quot; &lt;| fun _ -&gt;
+<a id="L95"></a>  95        match reducedMotionBlock () with
+<a id="L96"></a>  96        | None -&gt; failtest &quot;the stylesheet has no prefers-reduced-motion rule&quot;
+<a id="L97"></a>  97        | Some block -&gt;
+<a id="L98"></a>  98          block |&gt; Expect.stringContains &quot;it applies to every element&quot; &quot;*&quot;
+<a id="L99"></a>  99          // Not `animation: none`: the tooltip fade-in ends on `forwards` at opacity 1, so removing it would leave every
+<a id="L100"></a> 100          // tooltip invisible. A one-tick, one-iteration animation still lands on its end state.
+<a id="L101"></a> 101          block |&gt; Expect.stringContains &quot;an animation that repeats runs once&quot; &quot;animation-iteration-count: 1 !important&quot;
+<a id="L102"></a> 102          block |&gt; Expect.stringContains &quot;and runs for one tick, still arriving at its end state&quot; &quot;animation-duration: 0.01ms !important&quot;
+<a id="L103"></a> 103          block |&gt; Expect.stringContains &quot;without waiting to start&quot; &quot;animation-delay: 0s !important&quot;
+<a id="L104"></a> 104          block |&gt; Expect.stringContains &quot;transitions are cut the same way&quot; &quot;transition-duration: 0.01ms !important&quot;
+<a id="L105"></a> 105          block |&gt; Expect.stringContains &quot;and smooth scrolling is off&quot; &quot;scroll-behavior: auto !important&quot;
+<a id="L106"></a> 106  
+<a id="L107"></a> 107      testCase &quot;WHY — the hard banner is an alert, because a screen reader is otherwise never told the daemon went away&quot; &lt;| fun _ -&gt;
+<a id="L108"></a> 108        DashboardConnection.hardBanner ()
+<a id="L109"></a> 109        |&gt; renderNode
+<a id="L110"></a> 110        |&gt; Expect.stringContains &quot;the daemon-not-running banner announces itself assertively&quot; &quot;role=\&quot;alert\&quot;&quot;
+<a id="L111"></a> 111  
+<a id="L112"></a> 112      testCase &quot;WHY — the soft banner is a status, because paused live updates are worth saying but not worth interrupting for&quot; &lt;| fun _ -&gt;
+<a id="L113"></a> 113        DashboardConnection.softBanner ()
+<a id="L114"></a> 114        |&gt; renderNode
+<a id="L115"></a> 115        |&gt; Expect.stringContains &quot;the paused-updates banner announces itself politely&quot; &quot;role=\&quot;status\&quot;&quot;
+<a id="L116"></a> 116    ]
+<a id="L117"></a> 117  
+</pre></body></html>

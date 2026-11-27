@@ -1,0 +1,404 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/TrustSignalTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/TrustSignalTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.TrustSignalTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System.IO
+<a id="L4"></a>   4  open System.Text.RegularExpressions
+<a id="L5"></a>   5  open Expecto
+<a id="L6"></a>   6  open Expecto.Flip
+<a id="L7"></a>   7  open FsCheck
+<a id="L8"></a>   8  open SageFs.Tests.TestInfrastructure
+<a id="L9"></a>   9  open SageFs.Tests.TestInfrastructure.TrustSignal
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  let private tally passed failed errored ignored =
+<a id="L12"></a>  12    { Passed = passed; Failed = failed; Errored = errored; Ignored = ignored }
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  let verdictTests =
+<a id="L15"></a>  15    testList &quot;TrustSignal verdict&quot; [
+<a id="L16"></a>  16      testProperty &quot;any failure or error outranks every other verdict&quot; &lt;|
+<a id="L17"></a>  17        fun (NonNegativeInt p) (NonNegativeInt f) (NonNegativeInt e) (NonNegativeInt i) (NonNegativeInt r) (narrowed: bool) -&gt;
+<a id="L18"></a>  18          let f, e = f + 1, e
+<a id="L19"></a>  19          let scope = match narrowed with true -&gt; Narrowed | false -&gt; Acceptance
+<a id="L20"></a>  20          judge scope r (tally p f e i) = TestsFailed (f, e)
+<a id="L21"></a>  21  
+<a id="L22"></a>  22      testProperty &quot;a run that executed nothing is never green, filtered or not&quot; &lt;|
+<a id="L23"></a>  23        fun (NonNegativeInt r) (narrowed: bool) -&gt;
+<a id="L24"></a>  24          let scope = match narrowed with true -&gt; Narrowed | false -&gt; Acceptance
+<a id="L25"></a>  25          let v = judge scope r (tally 0 0 0 0)
+<a id="L26"></a>  26          v = NothingRan &amp;&amp; Verdict.exitCode 0 v = 3
+<a id="L27"></a>  27  
+<a id="L28"></a>  28      testProperty &quot;an acceptance run is Trusted exactly when it ran what was registered&quot; &lt;|
+<a id="L29"></a>  29        fun (PositiveInt p) (NonNegativeInt i) (NonNegativeInt r) -&gt;
+<a id="L30"></a>  30          let t = tally p 0 0 i
+<a id="L31"></a>  31          match judge Acceptance r t with
+<a id="L32"></a>  32          | Trusted -&gt; t.Ran = r
+<a id="L33"></a>  33          | CountMismatch (reg, ran) -&gt; reg = r &amp;&amp; ran = t.Ran &amp;&amp; t.Ran &lt;&gt; r
+<a id="L34"></a>  34          | _ -&gt; false
+<a id="L35"></a>  35  
+<a id="L36"></a>  36      testProperty &quot;a filtered clean run is only ever NarrowedRun, never Trusted&quot; &lt;|
+<a id="L37"></a>  37        fun (PositiveInt p) (NonNegativeInt r) -&gt;
+<a id="L38"></a>  38          judge Narrowed r (tally p 0 0 0) = NarrowedRun
+<a id="L39"></a>  39  
+<a id="L40"></a>  40      testCase &quot;every narrowing flag makes the run Narrowed&quot; &lt;| fun _ -&gt;
+<a id="L41"></a>  41        [ &quot;--filter&quot;; &quot;--filter-test-list&quot;; &quot;--filter-test-case&quot;; &quot;--run&quot;; &quot;--stress&quot; ]
+<a id="L42"></a>  42        |&gt; List.iter (fun flag -&gt;
+<a id="L43"></a>  43          scopeOf [| &quot;--summary&quot;; flag; &quot;x&quot; |] |&gt; Expect.equal (sprintf &quot;%s narrows the run&quot; flag) Narrowed)
+<a id="L44"></a>  44        scopeOf [| &quot;--summary&quot;; &quot;--sequenced&quot; |] |&gt; Expect.equal &quot;summary/sequenced are acceptance-shaped&quot; Acceptance
+<a id="L45"></a>  45  
+<a id="L46"></a>  46      testCase &quot;NothingRan and CountMismatch never exit 0, whatever Expecto said&quot; &lt;| fun _ -&gt;
+<a id="L47"></a>  47        Verdict.exitCode 0 NothingRan |&gt; Expect.equal &quot;empty run fails closed&quot; 3
+<a id="L48"></a>  48        Verdict.exitCode 0 (CountMismatch (5, 4)) |&gt; Expect.equal &quot;under-run fails closed&quot; 3
+<a id="L49"></a>  49        Verdict.exitCode 0 (TestsFailed (1, 0)) |&gt; Expect.equal &quot;failure is never 0&quot; 1
+<a id="L50"></a>  50        Verdict.exitCode 0 (SurvivorsUnderBar 2) |&gt; Expect.equal &quot;survivors under the bar keep the gate&#39;s own verdict&quot; 0
+<a id="L51"></a>  51  
+<a id="L52"></a>  52      // The AGENTS.md trap, through the real runner: a case filter that matches
+<a id="L53"></a>  53      // nothing made Expecto print &quot;0 failed&quot; and exit 0. Measured before this
+<a id="L54"></a>  54      // change; it must now exit non-zero.
+<a id="L55"></a>  55      // These two run a real Expecto run inside a test. --no-spinner, always: a
+<a id="L56"></a>  56      // nested spinner shares the outer run&#39;s console locks, and that deadlocked
+<a id="L57"></a>  57      // the whole tier once.
+<a id="L58"></a>  58      testCase &quot;a real run whose filter matches nothing exits 3, not 0&quot; &lt;| fun _ -&gt;
+<a id="L59"></a>  59        let tree = testList &quot;trust-probe&quot; [ testCase &quot;only&quot; ignore ]
+<a id="L60"></a>  60        runReporting ignore &quot;probe&quot; [| &quot;--no-spinner&quot;; &quot;--filter-test-case&quot;; &quot;no-such-case&quot; |] tree
+<a id="L61"></a>  61        |&gt; Expect.equal &quot;a filter matching nothing must not read as green&quot; 3
+<a id="L62"></a>  62  
+<a id="L63"></a>  63      testCase &quot;a real unfiltered run of everything registered is Trusted (exit 0)&quot; &lt;| fun _ -&gt;
+<a id="L64"></a>  64        // The subject is how the trust signal counts an ignored case, so the probe tree holds one, built from Expecto&#39;s
+<a id="L65"></a>  65        // own constructors. It runs only inside runReporting&#39;s private run and is never registered in this assembly.
+<a id="L66"></a>  66        let ignoredCase = Test.TestLabel(&quot;b&quot;, Test.TestCase(Sync ignore, FocusState.Pending), FocusState.Normal)
+<a id="L67"></a>  67        let tree = testList &quot;trust-probe&quot; [ testCase &quot;a&quot; ignore; ignoredCase ]
+<a id="L68"></a>  68        runReporting ignore &quot;probe&quot; [| &quot;--no-spinner&quot; |] tree |&gt; Expect.equal &quot;pending cases count as ran-and-ignored&quot; 0
+<a id="L69"></a>  69  
+<a id="L70"></a>  70      testCase &quot;a redirected run never starts Expecto&#39;s spinner&quot; &lt;| fun _ -&gt;
+<a id="L71"></a>  71        spinnerArgs Redirected
+<a id="L72"></a>  72        |&gt; List.exists (function Expecto.Tests.CLIArguments.No_Spinner -&gt; true | _ -&gt; false)
+<a id="L73"></a>  73        |&gt; Expect.isTrue &quot;the spinner&#39;s timer lock deadlocks against console writers&quot;
+<a id="L74"></a>  74        spinnerArgs Interactive |&gt; Expect.isEmpty &quot;a terminal still gets its spinner&quot;
+<a id="L75"></a>  75    ]
+<a id="L76"></a>  76  
+<a id="L77"></a>  77  /// Every tier the test assembly can run must be invoked by CI, through the
+<a id="L78"></a>  78  /// ledgered `testTier` step — and CI must invoke nothing the assembly cannot
+<a id="L79"></a>  79  /// dispatch. Before this, &quot;registered&quot;, &quot;dispatched&quot; and &quot;invoked by CI&quot; were
+<a id="L80"></a>  80  /// three separate facts; a suite could satisfy the first two and still run
+<a id="L81"></a>  81  /// nowhere (the disconnect journeys did, for weeks).
+<a id="L82"></a>  82  let ciWiringTests =
+<a id="L83"></a>  83    let repoRoot = RepoPaths.repoPathFull [||]
+<a id="L84"></a>  84    let pipeline = lazy (File.ReadAllText(Path.Combine(repoRoot, &quot;ci-pipeline.fsx&quot;)))
+<a id="L85"></a>  85  
+<a id="L86"></a>  86    /// Tier names CI invokes: the first token of each `testTier &quot;&lt;args&gt;&quot;`, with
+<a id="L87"></a>  87    /// the bare `--summary` default run named &quot;default&quot;.
+<a id="L88"></a>  88    let invokedTiers () =
+<a id="L89"></a>  89      pipelineTierArgs pipeline.Value |&gt; List.map tierOfArgs |&gt; Set.ofList
+<a id="L90"></a>  90  
+<a id="L91"></a>  91    let alwaysPresent = set [ &quot;default&quot;; &quot;--integration-host&quot;; &quot;--mutation-score&quot;; Ratchet.entryPoint ]
+<a id="L92"></a>  92  
+<a id="L93"></a>  93    testList &quot;TrustSignal CI wiring&quot; [
+<a id="L94"></a>  94      testCase &quot;every tier the assembly registers is invoked by a CI stage&quot; &lt;| fun _ -&gt;
+<a id="L95"></a>  95        let expected =
+<a id="L96"></a>  96          Integration.dedicatedEntryPoints ()
+<a id="L97"></a>  97          |&gt; List.filter Integration.isBareFlagEntryPoint
+<a id="L98"></a>  98          |&gt; Set.ofList
+<a id="L99"></a>  99          |&gt; Set.union alwaysPresent
+<a id="L100"></a> 100        Set.difference expected (invokedTiers ())
+<a id="L101"></a> 101        |&gt; Set.toList
+<a id="L102"></a> 102        |&gt; Expect.isEmpty &quot;registered tiers no CI stage invokes (a dark gate: written, registered, never run)&quot;
+<a id="L103"></a> 103  
+<a id="L104"></a> 104      // The reverse dark gate: an entry point that dispatches, and that CI
+<a id="L105"></a> 105      // invokes, but that no suite registers against runs NOTHING. That is what
+<a id="L106"></a> 106      // `--integration-shapes` became once the shape matrix moved into the host
+<a id="L107"></a> 107      // suite — and the first trust-ledger run reported it as NothingRan.
+<a id="L108"></a> 108      testCase &quot;every dispatched entry point has registered suites to run&quot; &lt;| fun _ -&gt;
+<a id="L109"></a> 109        let registered = Integration.dedicatedEntryPoints () |&gt; Set.ofList
+<a id="L110"></a> 110        Set.difference (Set.ofList Integration.dispatchedEntryPoints) registered
+<a id="L111"></a> 111        |&gt; Set.toList
+<a id="L112"></a> 112        |&gt; Expect.isEmpty &quot;dispatched entry points with no registered suite (they would run zero tests)&quot;
+<a id="L113"></a> 113  
+<a id="L114"></a> 114      testCase &quot;CI invokes no tier the test assembly cannot dispatch&quot; &lt;| fun _ -&gt;
+<a id="L115"></a> 115        let dispatchable = Set.union alwaysPresent (Set.ofList Integration.dispatchedEntryPoints)
+<a id="L116"></a> 116        Set.difference (invokedTiers ()) dispatchable
+<a id="L117"></a> 117        |&gt; Set.toList
+<a id="L118"></a> 118        |&gt; Expect.isEmpty &quot;CI invokes flags Program.fs has no branch for&quot;
+<a id="L119"></a> 119  
+<a id="L120"></a> 120      testCase &quot;every test-assembly invocation in CI goes through the ledgered testTier step&quot; &lt;| fun _ -&gt;
+<a id="L121"></a> 121        Regex.Matches(pipeline.Value, &quot;run \\$\&quot;dotnet \\{testDll\\}&quot;)
+<a id="L122"></a> 122        |&gt; Seq.length
+<a id="L123"></a> 123        |&gt; Expect.equal &quot;a raw `run $\&quot;dotnet {testDll} ...\&quot;` bypasses the trust ledger and stops the pipeline on red&quot; 0
+<a id="L124"></a> 124  
+<a id="L125"></a> 125      // Exclusive admission is a claim about the machine, and the claim&#39;s REASON travels with
+<a id="L126"></a> 126      // the declaration (TierPlan.Demand): the hold line and the failure report both say it.
+<a id="L127"></a> 127      // Two claims qualify: a tier that MEASURES the product, and a tier that asserts wall clock
+<a id="L128"></a> 128      // against a real renderer. A tier that merely times out claims nothing and must stay declared
+<a id="L129"></a> 129      // with plain `testTier`.
+<a id="L130"></a> 130      //
+<a id="L131"></a> 131      // `--integration-hr-restart` used to be the named example of a tier that only times out. It is not:
+<a id="L132"></a> 132      // its case asserts a p95 bound on save-to-served (`reportAndGate`), which is a latency claim.
+<a id="L133"></a> 133      // Concurrent with the other tiers it measured their load: the gate that shipped 0.6.932&#39;s
+<a id="L134"></a> 134      // fixes read p95 66.7 s against the bound of 60 s, with the series&#39; own saves running 91 s in
+<a id="L135"></a> 135      // the middle and settling at 15 s, over a bound that is four times the worst figure measured
+<a id="L136"></a> 136      // on a quiet machine. It is declared exclusive like its siblings `--integration-hr-delta` and
+<a id="L137"></a> 137      // `--integration-hr-growth`: admission, never a longer timeout.
+<a id="L138"></a> 138      testCase &quot;the tiers that take the machine alone declare their reason, and only they&quot; &lt;| fun _ -&gt;
+<a id="L139"></a> 139        // `\$?` because a sharded tier declares itself interpolated: `testTierExclusive $&quot;--integration-lt
+<a id="L140"></a> 140        // --shard {k}/{ltShards} --summary&quot;`. Without it the regex silently skips every interpolated
+<a id="L141"></a> 141        // declaration, and a tier would vanish from this list instead of being checked.
+<a id="L142"></a> 142        let exclusive =
+<a id="L143"></a> 143          Regex.Matches(pipeline.Value, &quot;testTierExclusive \$?\&quot;([^\&quot;]+)\&quot; \&quot;([^\&quot;]*)\&quot; \&quot;([^\&quot;]*)\&quot;&quot;)
+<a id="L144"></a> 144          |&gt; Seq.map (fun m -&gt; m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value)
+<a id="L145"></a> 145          |&gt; List.ofSeq
+<a id="L146"></a> 146        exclusive
+<a id="L147"></a> 147        |&gt; List.map (fun (args, _, _) -&gt; args)
+<a id="L148"></a> 148        |&gt; List.sort
+<a id="L149"></a> 149        |&gt; Expect.equal
+<a id="L150"></a> 150             &quot;the measurement and the rendering assertions are the only claims about the machine&quot;
+<a id="L151"></a> 151             [ &quot;--integration-browser --summary&quot;
+<a id="L152"></a> 152               &quot;--integration-disconnect --summary&quot;
+<a id="L153"></a> 153               &quot;--integration-host --shard {k}/{hostShards} --summary&quot;
+<a id="L154"></a> 154               &quot;--integration-hr --summary&quot;
+<a id="L155"></a> 155               &quot;--integration-hr-delta --summary&quot;
+<a id="L156"></a> 156               &quot;--integration-hr-growth --summary&quot;
+<a id="L157"></a> 157               &quot;--integration-hr-restart --summary&quot;
+<a id="L158"></a> 158               &quot;--integration-lt --shard {k}/{ltShards} --summary&quot; ]
+<a id="L159"></a> 159        // Every browser-bearing tier carries the rendering reason, not the measuring one: the class
+<a id="L160"></a> 160        // is what failed (four different cases across four runs), so the class is what is declared.
+<a id="L161"></a> 161        exclusive
+<a id="L162"></a> 162        |&gt; List.filter (fun (args, _, _) -&gt; args.Contains &quot;--integration-browser&quot; || args.Contains &quot;--integration-hr &quot; || args.Contains &quot;--integration-lt&quot; || args.Contains &quot;--integration-disconnect&quot;)
+<a id="L163"></a> 163        |&gt; List.iter (fun (args, hold, _) -&gt;
+<a id="L164"></a> 164            hold |&gt; Expect.equal (sprintf &quot;%s asserts rendering, and says so&quot; args) &quot;asserting wall-clock rendering&quot;)
+<a id="L165"></a> 165        for (args, hold, loadLead) in exclusive do
+<a id="L166"></a> 166          hold |&gt; Expect.isNotEmpty (sprintf &quot;%s declares what its hold line says&quot; args)
+<a id="L167"></a> 167          loadLead |&gt; Expect.isNotEmpty (sprintf &quot;%s declares what its failure report says&quot; args)
+<a id="L168"></a> 168        let plain =
+<a id="L169"></a> 169          Regex.Matches(pipeline.Value, &quot;testTier \&quot;([^\&quot;]+)\&quot;&quot;)
+<a id="L170"></a> 170          |&gt; Seq.map (fun m -&gt; m.Groups[1].Value)
+<a id="L171"></a> 171          |&gt; Set.ofSeq
+<a id="L172"></a> 172        plain.Contains &quot;--integration-hr-restart --summary&quot;
+<a id="L173"></a> 173        |&gt; Expect.isFalse &quot;the restart series asserts a p95 bound, so it is not declared as a tier that only times out&quot;
+<a id="L174"></a> 174        exclusive
+<a id="L175"></a> 175        |&gt; List.filter (fun (args, _, _) -&gt; args.StartsWith &quot;--integration-hr-delta&quot; || args.StartsWith &quot;--integration-hr-growth&quot; || args.StartsWith &quot;--integration-hr-restart&quot;)
+<a id="L176"></a> 176        |&gt; List.iter (fun (args, hold, _) -&gt;
+<a id="L177"></a> 177            hold |&gt; Expect.equal (sprintf &quot;%s asserts a measured bound, and says so&quot; args) &quot;measuring the product&#39;s latency&quot;)
+<a id="L178"></a> 178    ]
+<a id="L179"></a> 179  
+<a id="L180"></a> 180  /// The default suite has to run on every framework the tool ships for. It ran
+<a id="L181"></a> 181  /// on net11 only, and a net10-only failure (a raw F# union reaching
+<a id="L182"></a> 182  /// System.Text.Json, which .NET 11 writes and .NET 10 throws on) reached the
+<a id="L183"></a> 183  /// net10 tool asset without any gate seeing it. Each framework&#39;s default run is
+<a id="L184"></a> 184  /// its own tier, so a net10-only failure is its own red row in the trust report.
+<a id="L185"></a> 185  let frameworkTierTests =
+<a id="L186"></a> 186    let repoRoot = RepoPaths.repoPathFull [||]
+<a id="L187"></a> 187    let pipeline = lazy (File.ReadAllText(Path.Combine(repoRoot, &quot;ci-pipeline.fsx&quot;)))
+<a id="L188"></a> 188  
+<a id="L189"></a> 189    testList &quot;TrustSignal framework tiers&quot; [
+<a id="L190"></a> 190      testCase &quot;the frameworks the gate can run are exactly the frameworks the repo ships&quot; &lt;| fun _ -&gt;
+<a id="L191"></a> 191        let props = File.ReadAllText(Path.Combine(repoRoot, &quot;Directory.Build.props&quot;))
+<a id="L192"></a> 192        let shipped =
+<a id="L193"></a> 193          Regex.Match(props, &quot;&lt;SageFsTargetFrameworks&gt;([^&lt;]+)&lt;/SageFsTargetFrameworks&gt;&quot;).Groups[1].Value.Split(&#39;;&#39;)
+<a id="L194"></a> 194          |&gt; Array.map (fun s -&gt; s.Trim())
+<a id="L195"></a> 195          |&gt; Set.ofArray
+<a id="L196"></a> 196        SageFs.Build.TierPlan.Framework.all
+<a id="L197"></a> 197        |&gt; List.map SageFs.Build.TierPlan.Framework.tfm
+<a id="L198"></a> 198        |&gt; Set.ofList
+<a id="L199"></a> 199        |&gt; Expect.equal &quot;a new shipped framework needs a Framework case, a build and a tier before the gate can pass&quot; shipped
+<a id="L200"></a> 200  
+<a id="L201"></a> 201      testCase &quot;CI runs the default suite once per framework&quot; &lt;| fun _ -&gt;
+<a id="L202"></a> 202        let declared = pipelineFrameworkTiers pipeline.Value
+<a id="L203"></a> 203        SageFs.Build.TierPlan.Framework.all
+<a id="L204"></a> 204        |&gt; List.filter (fun f -&gt; not (declared |&gt; List.contains (f, &quot;--summary&quot;)))
+<a id="L205"></a> 205        |&gt; Expect.isEmpty &quot;frameworks with no default-suite tier in ci-pipeline.fsx (a dark framework)&quot;
+<a id="L206"></a> 206  
+<a id="L207"></a> 207      testCase &quot;the pipeline builds the test assembly for every framework it runs a tier on&quot; &lt;| fun _ -&gt;
+<a id="L208"></a> 208        Regex.IsMatch(pipeline.Value, &quot;TierPlan\\.testBuildCommands&quot;)
+<a id="L209"></a> 209        |&gt; Expect.isTrue &quot;a tier on a framework nobody built runs a stale or missing dll&quot;
+<a id="L210"></a> 210  
+<a id="L211"></a> 211      testCase &quot;a tier&#39;s ledger row carries the framework the process really ran on&quot; &lt;| fun _ -&gt;
+<a id="L212"></a> 212        qualifiedTier &quot;.NETCoreApp,Version=v11.0&quot; &quot;default&quot; |&gt; Expect.equal &quot;the primary framework keeps the plain name&quot; &quot;default&quot;
+<a id="L213"></a> 213        qualifiedTier &quot;.NETCoreApp,Version=v10.0&quot; &quot;default&quot; |&gt; Expect.equal &quot;net10 is its own row&quot; &quot;default-net10&quot;
+<a id="L214"></a> 214        qualifiedTier &quot;.NETCoreApp,Version=v10.0&quot; &quot;--integration-host[2/5]&quot;
+<a id="L215"></a> 215        |&gt; Expect.equal &quot;the suffix goes on the whole name&quot; &quot;--integration-host[2/5]-net10&quot;
+<a id="L216"></a> 216  
+<a id="L217"></a> 217      testCase &quot;a process that cannot tell its framework cannot pass for the primary one&quot; &lt;| fun _ -&gt;
+<a id="L218"></a> 218        qualifiedTier null &quot;default&quot; |&gt; Expect.notEqual &quot;an unidentified framework is never the plain default row&quot; &quot;default&quot;
+<a id="L219"></a> 219        qualifiedTier &quot;.NETFramework,Version=v4.8&quot; &quot;default&quot; |&gt; Expect.notEqual &quot;nor is a framework with no tier&quot; &quot;default&quot;
+<a id="L220"></a> 220    ]
+<a id="L221"></a> 221  
+<a id="L222"></a> 222  /// `build.fsx` is the contributor&#39;s first-run script (CONTRIBUTING.md). Its `test` target used to let exit code 2
+<a id="L223"></a> 223  /// through as &quot;no TTY, cosmetic&quot;. The tiers exit 1 or 2 when a test failed or errored and 3 when nothing ran or the
+<a id="L224"></a> 224  /// count did not match, so a script that swallowed 2 reported a suite with an errored test as passed.
+<a id="L225"></a> 225  let buildScriptTests =
+<a id="L226"></a> 226    let repoRoot = RepoPaths.repoPathFull [||]
+<a id="L227"></a> 227    let script = lazy (File.ReadAllText(Path.Combine(repoRoot, &quot;build.fsx&quot;)))
+<a id="L228"></a> 228  
+<a id="L229"></a> 229    testList &quot;TrustSignal build.fsx&quot; [
+<a id="L230"></a> 230      testCase &quot;the suite is run by a step that fails on any non-zero exit, with no exit code let through&quot; &lt;| fun _ -&gt;
+<a id="L231"></a> 231        Regex.IsMatch(script.Value, &quot;runAllowCodes|allowCodes|AllowCodes&quot;)
+<a id="L232"></a> 232        |&gt; Expect.isFalse &quot;an allow-list of exit codes is how an errored suite passed&quot;
+<a id="L233"></a> 233        let suiteRuns =
+<a id="L234"></a> 234          script.Value.Split(&#39;\n&#39;)
+<a id="L235"></a> 235          |&gt; Array.filter (fun line -&gt; line.Contains &quot;SageFs.Tests&quot; &amp;&amp; line.Contains &quot;\&quot;dotnet\&quot;&quot;)
+<a id="L236"></a> 236        suiteRuns |&gt; Expect.isNonEmpty &quot;the test target runs the suite&quot;
+<a id="L237"></a> 237        suiteRuns
+<a id="L238"></a> 238        |&gt; Array.filter (fun line -&gt; not (line.TrimStart().StartsWith &quot;run \&quot;dotnet\&quot;&quot;))
+<a id="L239"></a> 239        |&gt; Expect.isEmpty &quot;every run of the suite goes through `run`, which fails on any non-zero exit&quot;
+<a id="L240"></a> 240  
+<a id="L241"></a> 241      testCase &quot;no verdict that is not a pass exits 0, so failing on any non-zero exit is the right policy&quot; &lt;| fun _ -&gt;
+<a id="L242"></a> 242        for expectoExit in [ 0; 1; 2 ] do
+<a id="L243"></a> 243          [ TestsFailed (1, 0); TestsFailed (0, 1); NothingRan; CountMismatch (5, 4) ]
+<a id="L244"></a> 244          |&gt; List.filter (fun verdict -&gt; Verdict.exitCode expectoExit verdict = 0)
+<a id="L245"></a> 245          |&gt; Expect.isEmpty (sprintf &quot;verdicts that exit 0 for Expecto&#39;s %d&quot; expectoExit)
+<a id="L246"></a> 246    ]
+<a id="L247"></a> 247  
+<a id="L248"></a> 248  /// The repo is PUBLIC and both the main build and the release publish run on
+<a id="L249"></a> 249  /// this developer machine through a self-hosted runner. A `pull_request` job is
+<a id="L250"></a> 250  /// executed from the PR&#39;s OWN copy of the workflow, so a fork PR reaching a
+<a id="L251"></a> 251  /// self-hosted job would run arbitrary code in this machine&#39;s home directory
+<a id="L252"></a> 252  /// (tokens, keys, the daemon). `workflow_call` is the same hole one step
+<a id="L253"></a> 253  /// removed: a PR-triggered workflow can call a reusable one.
+<a id="L254"></a> 254  ///
+<a id="L255"></a> 255  /// The invariant, over EVERY workflow file rather than just main.yml: a job on
+<a id="L256"></a> 256  /// the self-hosted runner is either guarded by its own
+<a id="L257"></a> 257  /// `github.event_name != &#39;pull_request&#39;`, or lives in a workflow a pull
+<a id="L258"></a> 258  /// request cannot reach at all.
+<a id="L259"></a> 259  module private SelfHostedSafety =
+<a id="L260"></a> 260    /// A job key&#39;s whole value: its own line plus any deeper-indented
+<a id="L261"></a> 261    /// continuation, so a block scalar (`if: |`) is read in full instead of
+<a id="L262"></a> 262    /// being mistaken for an empty guard.
+<a id="L263"></a> 263    let keyBlock (prefix: string) (body: string list) =
+<a id="L264"></a> 264      match body |&gt; List.tryFindIndex (fun line -&gt; line.StartsWith prefix) with
+<a id="L265"></a> 265      | None -&gt; &quot;&quot;
+<a id="L266"></a> 266      | Some start -&gt;
+<a id="L267"></a> 267        body
+<a id="L268"></a> 268        |&gt; List.skip start
+<a id="L269"></a> 269        |&gt; List.indexed
+<a id="L270"></a> 270        |&gt; List.takeWhile (fun (i, line) -&gt; i = 0 || line.Trim() = &quot;&quot; || line.StartsWith &quot;      &quot;)
+<a id="L271"></a> 271        |&gt; List.map snd
+<a id="L272"></a> 272        |&gt; String.concat &quot;\n&quot;
+<a id="L273"></a> 273  
+<a id="L274"></a> 274    /// (job name, runs-on, if) for one workflow&#39;s text. Only the job&#39;s own keys
+<a id="L275"></a> 275    /// at job-body indentation count: comment text that merely MENTIONS
+<a id="L276"></a> 276    /// &quot;self-hosted&quot; must never decide anything.
+<a id="L277"></a> 277    let jobsIn (text: string) =
+<a id="L278"></a> 278      let lines = text.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;)
+<a id="L279"></a> 279      match lines |&gt; Array.tryFindIndex (fun l -&gt; l = &quot;jobs:&quot;) with
+<a id="L280"></a> 280      | None -&gt; []
+<a id="L281"></a> 281      | Some jobsAt -&gt;
+<a id="L282"></a> 282        let jobKey = Regex(&quot;^  ([A-Za-z0-9_-]+):\\s*$&quot;)
+<a id="L283"></a> 283        lines[jobsAt + 1 ..]
+<a id="L284"></a> 284        |&gt; Array.fold (fun (acc: (string * string list) list) line -&gt;
+<a id="L285"></a> 285          match jobKey.Match line with
+<a id="L286"></a> 286          | m when m.Success -&gt; (m.Groups[1].Value, []) :: acc
+<a id="L287"></a> 287          | _ -&gt;
+<a id="L288"></a> 288            match acc with
+<a id="L289"></a> 289            | (name, body) :: rest -&gt; (name, line :: body) :: rest
+<a id="L290"></a> 290            | [] -&gt; acc) []
+<a id="L291"></a> 291        |&gt; List.rev
+<a id="L292"></a> 292        |&gt; List.map (fun (name, body) -&gt;
+<a id="L293"></a> 293          let body = List.rev body
+<a id="L294"></a> 294          name, keyBlock &quot;    runs-on:&quot; body, keyBlock &quot;    if:&quot; body)
+<a id="L295"></a> 295  
+<a id="L296"></a> 296    /// Whether a pull request can reach this workflow at all: a `pull_request`
+<a id="L297"></a> 297    /// trigger runs the fork&#39;s copy of it, and a `workflow_call` one lets a
+<a id="L298"></a> 298    /// PR-triggered workflow call it.
+<a id="L299"></a> 299    let reachableFromPullRequest (text: string) =
+<a id="L300"></a> 300      let lines = text.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;)
+<a id="L301"></a> 301      let on =
+<a id="L302"></a> 302        match lines |&gt; Array.tryFindIndex (fun l -&gt; l = &quot;jobs:&quot;) with
+<a id="L303"></a> 303        | Some jobsAt -&gt; lines[.. jobsAt - 1] |&gt; String.concat &quot;\n&quot;
+<a id="L304"></a> 304        | None -&gt; text
+<a id="L305"></a> 305      Regex.IsMatch(on, @&quot;^\s{2,4}(pull_request|workflow_call):&quot;, RegexOptions.Multiline)
+<a id="L306"></a> 306  
+<a id="L307"></a> 307    let isSelfHosted (_, runsOn: string, _) = runsOn.Contains &quot;self-hosted&quot;
+<a id="L308"></a> 308  
+<a id="L309"></a> 309    /// The jobs that break the invariant, named file/job.
+<a id="L310"></a> 310    let breaches (workflows: (string * string) list) =
+<a id="L311"></a> 311      workflows
+<a id="L312"></a> 312      |&gt; List.collect (fun (file, text) -&gt;
+<a id="L313"></a> 313        match reachableFromPullRequest text with
+<a id="L314"></a> 314        | false -&gt; []
+<a id="L315"></a> 315        | true -&gt;
+<a id="L316"></a> 316          jobsIn text
+<a id="L317"></a> 317          |&gt; List.filter isSelfHosted
+<a id="L318"></a> 318          |&gt; List.filter (fun (_, _, guard) -&gt; not (guard.Contains &quot;github.event_name != &#39;pull_request&#39;&quot;))
+<a id="L319"></a> 319          |&gt; List.map (fun (name, _, _) -&gt; sprintf &quot;%s/%s&quot; file name))
+<a id="L320"></a> 320  
+<a id="L321"></a> 321  let selfHostedSafetyTests =
+<a id="L322"></a> 322    let repoRoot = RepoPaths.repoPathFull [||]
+<a id="L323"></a> 323  
+<a id="L324"></a> 324    let workflows =
+<a id="L325"></a> 325      lazy
+<a id="L326"></a> 326        (Directory.GetFiles(Path.Combine(repoRoot, &quot;.github&quot;, &quot;workflows&quot;), &quot;*.yml&quot;)
+<a id="L327"></a> 327         |&gt; Array.sort
+<a id="L328"></a> 328         |&gt; Array.map (fun path -&gt; Path.GetFileName path, File.ReadAllText path)
+<a id="L329"></a> 329         |&gt; Array.toList)
+<a id="L330"></a> 330  
+<a id="L331"></a> 331    /// A workflow shaped like the real ones, so the twin below breaks the same
+<a id="L332"></a> 332    /// parser the repo check uses.
+<a id="L333"></a> 333    let workflowText (triggers: string) (guard: string) (runsOn: string) =
+<a id="L334"></a> 334      String.concat &quot;\n&quot; [
+<a id="L335"></a> 335        &quot;name: made up&quot;
+<a id="L336"></a> 336        &quot;&quot;
+<a id="L337"></a> 337        &quot;on:&quot;
+<a id="L338"></a> 338        triggers
+<a id="L339"></a> 339        &quot;&quot;
+<a id="L340"></a> 340        &quot;jobs:&quot;
+<a id="L341"></a> 341        &quot;  build:&quot;
+<a id="L342"></a> 342        guard
+<a id="L343"></a> 343        sprintf &quot;    runs-on: %s&quot; runsOn
+<a id="L344"></a> 344        &quot;    steps:&quot;
+<a id="L345"></a> 345        &quot;    - run: echo hi&quot;
+<a id="L346"></a> 346      ]
+<a id="L347"></a> 347  
+<a id="L348"></a> 348    let guardLine = &quot;    if: github.event_name != &#39;pull_request&#39;&quot;
+<a id="L349"></a> 349    let blockGuard = &quot;    if: |\n      github.event_name != &#39;pull_request&#39; &amp;&amp;\n      github.event.workflow_run.conclusion == &#39;success&#39;&quot;
+<a id="L350"></a> 350  
+<a id="L351"></a> 351    testList &quot;Self-hosted runner safety&quot; [
+<a id="L352"></a> 352      testCase &quot;no self-hosted job in any workflow is reachable from a pull request&quot; &lt;| fun _ -&gt;
+<a id="L353"></a> 353        SelfHostedSafety.breaches workflows.Value
+<a id="L354"></a> 354        |&gt; Expect.isEmpty &quot;self-hosted jobs a pull_request can reach (a fork PR would run on this machine)&quot;
+<a id="L355"></a> 355  
+<a id="L356"></a> 356      testCase &quot;some job targets the self-hosted runner, so the rule above is not vacuous&quot; &lt;| fun _ -&gt;
+<a id="L357"></a> 357        workflows.Value
+<a id="L358"></a> 358        |&gt; List.collect (snd &gt;&gt; SelfHostedSafety.jobsIn)
+<a id="L359"></a> 359        |&gt; List.exists SelfHostedSafety.isSelfHosted
+<a id="L360"></a> 360        |&gt; Expect.isTrue &quot;the main build should run on this machine&#39;s self-hosted runner&quot;
+<a id="L361"></a> 361  
+<a id="L362"></a> 362      testCase &quot;every workflow file is read, not just main.yml&quot; &lt;| fun _ -&gt;
+<a id="L363"></a> 363        workflows.Value
+<a id="L364"></a> 364        |&gt; List.map fst
+<a id="L365"></a> 365        |&gt; Expect.contains &quot;publish.yml runs on this machine too, so it has to be checked&quot; &quot;publish.yml&quot;
+<a id="L366"></a> 366  
+<a id="L367"></a> 367      // The twins: each one is a workflow that MUST be reported, so a parser
+<a id="L368"></a> 368      // that quietly stops seeing breaches fails here instead of going green.
+<a id="L369"></a> 369      testCase &quot;an unguarded self-hosted job on a pull_request trigger is reported&quot; &lt;| fun _ -&gt;
+<a id="L370"></a> 370        [ &quot;bad.yml&quot;, workflowText &quot;  pull_request:&quot; &quot;&quot; &quot;[self-hosted, sagefs-local]&quot; ]
+<a id="L371"></a> 371        |&gt; SelfHostedSafety.breaches
+<a id="L372"></a> 372        |&gt; Expect.equal &quot;a fork PR could run this job on this machine&quot; [ &quot;bad.yml/build&quot; ]
+<a id="L373"></a> 373  
+<a id="L374"></a> 374      testCase &quot;an unguarded self-hosted job on a workflow_call trigger is reported&quot; &lt;| fun _ -&gt;
+<a id="L375"></a> 375        [ &quot;bad.yml&quot;, workflowText &quot;  workflow_call:&quot; &quot;&quot; &quot;[self-hosted, sagefs-local]&quot; ]
+<a id="L376"></a> 376        |&gt; SelfHostedSafety.breaches
+<a id="L377"></a> 377        |&gt; Expect.equal &quot;a PR-triggered workflow could call this one&quot; [ &quot;bad.yml/build&quot; ]
+<a id="L378"></a> 378  
+<a id="L379"></a> 379      testCase &quot;a guard written as a block scalar counts, so the parser reads past `if: |`&quot; &lt;| fun _ -&gt;
+<a id="L380"></a> 380        [ &quot;ok.yml&quot;, workflowText &quot;  pull_request:&quot; blockGuard &quot;[self-hosted, sagefs-local]&quot; ]
+<a id="L381"></a> 381        |&gt; SelfHostedSafety.breaches
+<a id="L382"></a> 382        |&gt; Expect.isEmpty &quot;the job excludes pull_request in its multi-line guard&quot;
+<a id="L383"></a> 383  
+<a id="L384"></a> 384      testCase &quot;a hosted runner needs no guard&quot; &lt;| fun _ -&gt;
+<a id="L385"></a> 385        [ &quot;ok.yml&quot;, workflowText &quot;  pull_request:&quot; &quot;&quot; &quot;ubuntu-latest&quot; ]
+<a id="L386"></a> 386        |&gt; SelfHostedSafety.breaches
+<a id="L387"></a> 387        |&gt; Expect.isEmpty &quot;nothing runs on this machine, so a fork PR is harmless&quot;
+<a id="L388"></a> 388  
+<a id="L389"></a> 389      testCase &quot;a comment mentioning self-hosted is not a self-hosted job&quot; &lt;| fun _ -&gt;
+<a id="L390"></a> 390        [ &quot;ok.yml&quot;, workflowText &quot;  pull_request:&quot; &quot;    # self-hosted was considered here&quot; &quot;ubuntu-latest&quot; ]
+<a id="L391"></a> 391        |&gt; SelfHostedSafety.breaches
+<a id="L392"></a> 392        |&gt; Expect.isEmpty &quot;only the job&#39;s own runs-on decides where it runs&quot;
+<a id="L393"></a> 393    ]
+<a id="L394"></a> 394  
+<a id="L395"></a> 395  [&lt;Tests&gt;]
+<a id="L396"></a> 396  let tests =
+<a id="L397"></a> 397    let ratchet (test: Test) = TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant test
+<a id="L398"></a> 398    testList &quot;TrustSignal&quot; [ verdictTests; ratchet ciWiringTests; ratchet frameworkTierTests; ratchet buildScriptTests; ratchet selfHostedSafetyTests ]
+<a id="L399"></a> 399  
+</pre></body></html>

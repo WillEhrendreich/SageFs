@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>run_tests reuses proven results</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="run_tests-reuses-proven-results">run_tests reuses proven results</h1>
+<p>Roadmap item: <code>run-tests-reuses-proven-results</code> (Later, Live testing). Plan written 2026-10-26 against master <code>59a8692c</code>.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master <code>8975e898</code>. The plan below is sound; its line numbers have moved and one of its dependencies has landed. Corrections: the landing gate's key construction is at <code>SageFs/DaemonMode.fs:3543-3562</code> (the plan says 3020 to 3085; <code>filesEvaluatedOverBuild</code> is also called at <code>:3026</code> and <code>:3173</code>); the <code>run_tests</code> tool is <code>SageFs/McpTools.fs:2384</code> with the &ldquo;never counted&rdquo; sentence at <code>:2381</code>; the effect handler arm is <code>SageFs/SageFsEffectHandler.fs:1012</code>; <code>TestRunRequest</code> moved to <code>SageFs.Core/Features/LiveTestingRequests.fs:99</code>; <code>LiveTestingTypes.fs</code> is now budgeted at 3487 and <code>SageFsApp.fs</code> at 2455 (<code>SageFs.Tests/RatchetBudgets.fs:198,232</code>). <code>markers-on-expecto-cases</code> has landed <code>SourceCase.Body</code> and <code>CategoryEvidence</code> (<code>SageFs.Core/Features/ExpectoCases.fs</code>), so the per-case body scan this plan called a soft dependency is available.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent calls <code>run_tests</code> twice with nothing changed and the second receipt says how many lines were reused, from which run, and why the rest ran; the verdict stays <code>AllPassed</code> only when every line is a pass on an <code>InSync</code> source. Change a covered file and exactly the tests that cover it run. Anything the cache cannot vouch for runs: no coverage, a prior failure, a property or integration test, an evaluated result, a stale source. Gate: the pure <code>RunReuse</code> tests and the simulation in the default suite, and the journey on the FromCSharp sample under <code>--integration-lt</code> asserting the receipt and what ran from the <code>/events</code> stream. Linux today; the logic is pure and runs anywhere the daemon does.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Cache and key: <code>SageFs.Core/Features/TestRunKey.fs</code> (<code>InputHash.compute</code> <code>:44</code>, <code>TestRunKey</code> <code>:65</code>, private-constructor <code>TestResultCache</code> <code>:89</code> with <code>lookup</code> <code>:94</code>, <code>insert</code> <code>:96</code>, <code>count</code> <code>:99</code>). <code>SageFs.Core/Features/LandingCache.fs</code> (<code>partition</code> <code>:29</code>, <code>failingOfCached</code> <code>:53</code>, <code>record</code> <code>:64</code>, <code>verify</code> <code>:100</code>; <code>verify</code> synthesizes <code>Passed TimeSpan.Zero</code> / <code>Failed &quot;failed in a prior cached run&quot;</code> at <code>:122-131</code>, so it cannot feed a receipt). Trust: <code>SageFs.Core/Features/InputHashCoverage.fs</code> (<code>toolchainFingerprint</code> <code>:122</code>, <code>trustBeyond</code> <code>:189</code>, refusals <code>NoInstrumentation</code>/<code>BitmapDoesNotMatchMap</code>/<code>CoversNothing</code> <code>:7-11</code>).</li>
+<li>The one caller: <code>SageFs/DaemonMode.fs:3543-3562</code> builds <code>toolchain</code>, <code>blind</code> and <code>inputHashOf</code> inline and calls <code>cohortLandingCacheOwner.Verify</code> (owner started at <code>:2522</code>; <code>SageFs.Core/Features/CohortOwner.fs:616</code> <code>LandingCacheOwner</code>).</li>
+<li>Receipt: <code>SageFs.Core/Features/TestRunReceipt.fs</code> (<code>ReceiptLine</code> <code>:42</code>, <code>RanReceipt</code> <code>:71</code>, <code>RunReceipt</code> <code>:84</code>, <code>lineOutcome</code> <code>:136</code> reads <code>ResultGenerations</code>, <code>observe</code> <code>:173</code>, <code>plan</code> <code>:229</code>, <code>summarize</code> <code>:263</code>, <code>toJson</code> <code>:297</code>). Generation stamping: <code>SageFs.Core/Features/RequestedRuns.fs</code> (<code>request</code> <code>:37</code>, <code>started</code> <code>:72</code>, <code>stampResults</code> <code>:85</code>).</li>
+<li>Entry point: <code>SageFs/McpRunTests.fs:170</code> <code>runTests</code>; <code>RunTestsRequest</code> <code>:20-27</code> (no <code>fresh</code> field); the dispatch of <code>TuiEvent.RunTestsRequested (Some sid, dispatchCases, Some requestId)</code> at <code>:206</code>; <code>TuiEvent.fs:357</code> defines it as a tuple.</li>
+<li>The empty-run hole the plan names: <code>SageFs/SageFsApp.fs:1822-1823</code> returns <code>cycle, []</code> for an empty test array, and <code>SageFsEffectHandler.fs:1019-1020</code> does nothing for empty <code>Tests</code>. The first RED test (plan test 6) targets exactly this.</li>
+<li>State the plan needs: <code>LiveTestingTypes.fs</code> <code>LastResults</code> <code>:1734</code>, <code>FlakyHistory</code> <code>:1748</code>, <code>TestCoverageBitmaps</code> <code>:1751</code>, <code>ResultGenerations</code> <code>:1774</code>, <code>Provenances</code> <code>:1776</code>; <code>ResultProvenance</code> <code>:424-432</code> (<code>Compiled | Evaluated | VerifiedByBuild | BuildDisagrees</code>); <code>SourceState</code> at <code>SageFs.Core/Features/SourceState.fs:70</code>.</li>
+<li>Existing tests: <code>TestRunKeyTests.fs</code>, <code>LandingCacheTests.fs</code>, <code>InputHashCoverageTests.fs</code>, <code>TestRunReceiptTests.fs</code> (lists at <code>:85,98,180</code>), <code>CohortLandingCacheOwnerTests.fs</code>.</li>
+<li>Nothing of the design exists: no <code>RunReuse.fs</code>, no <code>RunKeys.fs</code>, no <code>RunReuseSim.fs</code> (checked).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>RED</strong> <code>SageFs.Tests/RunReusePlanTests.fs</code> (plan tests 1 to 3): a stored pass under the current key is reused; no prior result and a prior failure run, with <code>NoPriorResult</code> and <code>PriorWasNotAPass</code>. Compile-red. <strong>Green</strong>: <code>SageFs.Core/Features/RunReuse.fs</code> with <code>NotReusable</code>, <code>RunFreshness</code>, <code>ReuseDecision</code>, <code>ReusePlan</code>, <code>plan</code>. Add after <code>LandingCache.fs</code> in <code>SageFs.Core.fsproj</code> (<code>:310</code>); the test after <code>LandingCacheTests.fs</code> in <code>SageFs.Tests.fsproj</code> (<code>:1176</code>). Pure.</li>
+<li><strong>RED</strong> the property (plan test 4) and the mutants (plan test 5, <code>MutationTestingFramework</code>). <strong>Green</strong>: <code>record</code> and the bounded owner (<code>RunReuseOwner</code>, a <code>MailboxProcessor</code> like <code>LandingCacheOwner</code>), <code>maxEntries</code> named with its reason. Pure core, edge owner.</li>
+<li><strong>Refactor, behaviour unchanged</strong>: lift <code>DaemonMode.fs:3543-3556</code> into <code>SageFs.Core/Features/RunKeys.fs</code> (<code>keyOf : blind -&gt; toolchain -&gt; readFile -&gt; maps -&gt; bitmaps -&gt; TestId -&gt; HashTrust</code>) with its own tests; the gate's existing tests are the guard. <code>DaemonMode.fs</code> shrinks, which the budget (<code>:341</code>, 5529) allows.</li>
+<li><strong>RED</strong> receipt tests (plan test 7) in <code>TestRunReceiptTests.fs</code>. <strong>Green</strong>: <code>ReceiptLine.Origin = RanNow | ReusedFrom of DateTimeOffset</code>, <code>RanReceipt.Reused: int</code>, JSON <code>counts.reused</code> and per-line <code>origin</code>, <code>summarize</code> text; the <code>McpTools.fs:2381</code> sentence rewritten. Pure.</li>
+<li><strong>RED</strong> <code>McpRunTestsReuseTests.fs</code> (plan test 6): all-reusable run starts and completes with nothing to run, receipt <code>AllPassed</code> with <code>reused = n</code>. <strong>Green</strong>: <code>TuiEvent.RunTestsRequested</code> becomes a record with <code>Reused: TestRunResult array</code> (every in-repo dispatcher updated in the same commit); <code>TestRunRequest</code> gains <code>Reused</code> (<code>LiveTestingRequests.fs:99</code>); <code>SageFsApp.fs:1822</code> stops short-circuiting when <code>Reused</code> is non-empty (net zero lines, move a block out if needed); the effect handler dispatches start, the reused batch, the rest, complete. Edge. DECISION: <code>fresh</code> parameter default (below).</li>
+<li><code>McpRunTests.runTests</code> computes the plan after <code>Preflight.Dispatch</code> (<code>:201</code>) using step 3's <code>keyOf</code>, the session's bitmaps and maps, <code>Provenances</code>, <code>FlakyHistory</code>, <code>QuarantinedTests</code>, and <code>SourceCase.Body</code> where <code>TestLocationsApplied</code> placed the case (for <code>ReadsOutsideTheKey</code>); records the settled receipt into the owner. <code>fresh</code> parsed at the edge (<code>McpTools.fs:2384</code>, a new optional <code>[&lt;Description&gt;]</code> parameter). Edge.</li>
+<li><strong>RED</strong> <code>SageFs.Simulation/RunReuseSim.fs</code> with the plan's ops, invariants and four twins, tests in <code>SageFs.Tests/RunReuseSimTests.fs</code> (model <code>ExpectoCasesSimTests.fs</code>); then the journey <code>RunReuseJourneyTests.fs</code> under <code>--integration-lt</code> using <code>LiveTestingJourneyTests.journey</code> (<code>:63</code>) and <code>LtStream</code>, added to <code>LiveTestingShards.tree</code> (<code>LiveTestingShards.fs:27-36</code>).</li>
+<li>Docs (<code>docs/mcp-tools.md</code>, <code>docs/how-live-testing-works.md</code> receipt paragraph), landmark <code>SageFs.Core/Features/RunReuse.fs</code> at <code>RoadmapItems.fs:435</code>, <code>gen-roadmap.fsx</code>, Status Done.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: session on <code>SageFs.Tests</code>; prove <code>RunReuse.plan</code> by <code>send_fsharp_code</code> with hand-built <code>TestResultCache</code> values; <code>run_tests</code> with <code>pattern=RunReuse</code>.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (tool-list budget and file sizes).</li>
+<li>Inner loop: <code>--summary --filter-test-list &quot;RunReuse&quot;</code>; read <code>ran=</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code>, then <code>--integration-lt --summary</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>SAGE-005: <code>keyOf</code> takes <code>blind: string list</code> and <code>toolchain: string</code> next to a <code>readFile</code>; wrap <code>toolchain</code> (<code>ToolchainFingerprint of string</code>) so two strings cannot swap.</li>
+<li><code>RatchetBudgets.toolList</code> (<code>:462</code>, 38,286) only goes down: <code>fresh</code> adds about 100 characters, so pay for it in the same commit by shortening another <code>run_tests</code> sentence, and check with <code>ToolListBudgetTests</code> before committing.</li>
+<li><code>SageFsApp.fs</code> (2455) and <code>LiveTestingTypes.fs</code> (3487) are at budget; <code>DaemonMode.fs</code> (5529) and <code>McpTools.fs</code> (3173) are near theirs.</li>
+<li><code>CohortCommand</code> corpus fixtures: <code>TuiEvent.RunTestsRequested</code> is no cohort command; still, grep <code>RunTestsRequested</code> across <code>SageFs.Tests</code> before changing its shape, because every constructor site moves in one commit.</li>
+<li>Wire change: the receipt JSON gains fields and <code>run_tests</code> gains a parameter. Trailer <code>Plugin: n/a, run_tests is an MCP tool for agents; the editors read test_results_batch</code>, and <code>docs/mcp-tools.md</code> in the same commit.</li>
+<li>No timing-sensitive tests: the owner tests use <code>Started.asTask</code>; the journey waits on <code>awaitReceipt</code> and frames.</li>
+<li>Commit <code>SageFs.Core.fsproj</code>, <code>SageFs.Tests.fsproj</code>, <code>SageFs.Simulation.fsproj</code> whole, by pathspec.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 3 are three days, two of them pure, and 1 and 3 touch different files. Step 4 a day. Step 5 and 6 are the delicate week (generation logic in <code>SageFsApp.fs</code> and the effect handler). Step 7 two days. About three weeks of one person. First commit: step 1's RED.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Persistence across a daemon restart (decision 2 below): a <code>.sagetc</code> version bump, later.</li>
+<li>&ldquo;Run tests inside the live session once I know a redefinition changes what your compiled tests call&rdquo;: belongs to <code>mutants-in-the-live-session</code>'s first experiment.</li>
+<li>Reusing results across sessions on the same checkout: the key already carries <code>SessionId</code>; widening it is a trust decision.</li>
+</ul>
+<h3 id="decisions-for-will-this-sections-additions">DECISIONs for Will (this section's additions)</h3>
+<ul>
+<li><code>fresh</code> default: on (reuse off) until step 6's measurement shows the reusable fraction and <code>ReadsOutsideTheKey</code> is decided per case from <code>SourceCase.Body</code>. Recommendation unchanged: off by default in v1, then on for <code>Unit</code> only.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a stored pass under the current key is reused. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You or an agent call <code>run_tests</code> on a session twice with no change to anything a test can see. The second receipt says <code>38 passed (36 reused from the run at 14:02, identical inputs)</code>, names the two that ran, and comes back in a fraction of the time. Change one covered file and exactly the tests that cover it run again. Anything the cache cannot vouch for runs: a test with no coverage, a failure, a flaky or property test, a test that reads files outside the instrumented sources, a result from evaluated code. The outcome gate is a journey across the matrix below that asserts both the receipt and what ran, read from the engine's own run record.</p>
+<table>
+<thead>
+<tr>
+<th>Axis</th>
+<th>Cells</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Change between two runs</td>
+<td>none, a covered source file, an uncovered file, <code>Directory.Packages.props</code>, the daemon version, a file evaluated over the build</td>
+</tr>
+<tr>
+<td>Prior result</td>
+<td>passed, failed, skipped, never covered, flaky, property</td>
+</tr>
+<tr>
+<td>Source state</td>
+<td>in sync, stale, rebuilding, unknown</td>
+</tr>
+<tr>
+<td>Prior provenance</td>
+<td>compiled, evaluated, verified by build</td>
+</tr>
+<tr>
+<td>Caller</td>
+<td><code>run_tests</code> default, <code>run_tests</code> asking for a fresh run</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The cache: <code>SageFs.Core/Features/TestRunKey.fs</code> (<code>InputHash.compute</code>, <code>TestRunKey { TestId; SessionId; InputHash }</code>, the private-constructor <code>TestResultCache</code> with <code>lookup</code>, <code>insert</code>, <code>count</code>) and <code>SageFs.Core/Features/LandingCache.fs</code> (<code>partition</code>, <code>failingOfCached</code>, <code>record</code>, <code>verify</code>). <code>verify</code> returns only the failing subset, and for the tests it ran it records synthesized results: <code>Passed TimeSpan.Zero</code> or <code>Failed (AssertionFailed &quot;failed in a prior cached run&quot;)</code>. It caches failures. A receipt line needs the real message and duration, so <code>verify</code> cannot be reused as it stands; <code>partition</code> and <code>record</code> can.</li>
+<li>The key's input: <code>SageFs.Core/Features/InputHashCoverage.fs</code>. <code>trustBeyond blind toolchain readFile map bitmap</code> returns <code>HashTrust.Trusted hash</code> or <code>Untrusted</code> with one of <code>NoInstrumentation | BitmapDoesNotMatchMap | CoversNothing</code>. The hash covers the toolchain fingerprint (<code>toolchainFingerprint</code>: SageFs semantics version, <code>Directory.Packages.props</code>, <code>Directory.Build.props</code>, FSharp.Core version, runtime), the path and bytes of every source file the test's coverage bitmap names, and <code>blind</code> (files coverage cannot see, evaluated over the build).</li>
+<li>The one caller: the cohort landing gate, <code>SageFs/DaemonMode.fs</code> around lines 3020 to 3085, through <code>CohortOwner.LandingCacheOwner</code> (a <code>MailboxProcessor</code> single owner, in memory only; a daemon restart empties it).</li>
+<li>The receipt: <code>SageFs.Core/Features/TestRunReceipt.fs</code>. <code>RunReceipt</code> is <code>Refused | Pending | Started | Ran | Unattributable</code>. <code>observe</code> builds a <code>Ran</code> receipt from the engine's <code>RunRequests</code> record, and <code>lineOutcome</code> counts a result only if <code>ResultGenerations</code> says this very run stamped it (&ldquo;a pass from an earlier run is not this run's pass&rdquo;). The tool description in <code>SageFs/McpTools.fs</code> (<code>run_tests</code>, around line 2310) repeats it: &ldquo;A pass from an earlier run is never counted.&rdquo;</li>
+<li>How a run's results get their generation: <code>RequestedRuns.stampResults</code> stamps each arriving result with the session's running generation (<code>RequestedRuns.started</code> sets the phase). A result arriving with no run in flight is stamped with nothing.</li>
+<li>The entry point: <code>SageFs/McpRunTests.fs</code> <code>runTests</code>: resolve session, <code>TestRunReceipt.plan</code>, <code>CohortLandingVerify.preflight</code>, read the disk (<code>sourceOfSession</code>, <code>SourceState</code>), dispatch <code>TuiEvent.RunTestsRequested (Some sid, dispatchCases, Some requestId)</code>, await the receipt, attach the source reading (<code>withReflectedSource</code>). The effect that runs it is <code>TestCycleEffect.RunRequestedTests</code> in <code>SageFs/SageFsEffectHandler.fs</code> (around line 962); it does nothing when its test array is empty.</li>
+<li>Inputs the engine already holds per session: <code>TestState.TestCoverageBitmaps</code>, <code>InstrumentationMaps</code> (the landing gate reads them the same way), <code>Provenances: Map&lt;TestId, ResultProvenance&gt;</code>, <code>LastResults</code>, <code>FlakyHistory</code>, <code>QuarantinedTests</code>.</li>
+<li>The honest limits recorded in the code: <code>inputHashOf</code> is <code>None</code> for any test without trustworthy coverage, so it always runs and is never cached (<code>LandingCache.verify</code> comment).</li>
+</ul>
+<p>I could not find: any non-source input in the key. A test that reads a data file, a doc page, an environment variable or the clock is invisible to it. This repository has such tests (the generated-page ratchets read <code>docs/roadmap.md</code>, for one), so an unfiltered reuse here would let a stale pass stand after a doc edit. I also could not find a bound on <code>TestResultCache</code> size, or any persistence of it.</p>
+<h2 id="design">Design</h2>
+<p>A second, separate cache for <code>run_tests</code>, built from the same pure parts, with stricter rules than the landing gate, because a landing is re-checked by a gate and a receipt is read by an agent as proof.</p>
+<h3 id="rules-the-pure-core">Rules (the pure core)</h3>
+<p>New slice <code>SageFs.Core/Features/RunReuse.fs</code>:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type NotReusable =
+  | NoTrustedKey of UntrustedHash          // from InputHashCoverage
+  | NoPriorResult
+  | PriorWasNotAPass of TestResult
+  | PriorProvenance of ResultProvenance    // anything but Compiled or VerifiedByBuild
+  | CategoryNeverReused of TestCategory    // Property, Architecture, Integration, Browser, Benchmark
+  | Flaky of flips: int
+  | Quarantined
+  | ReadsOutsideTheKey of evidence: string // from the per-case body scan; see markers-on-expecto-cases
+  | SourceNotInSync of SourceState
+
+[&lt;RequireQualifiedAccess&gt;]
+type ReuseDecision =
+  | Reuse of TestRunResult * provedAt: DateTimeOffset
+  | MustRun of NotReusable
+
+type ReusePlan =
+  { Reused: (TestCase * TestRunResult * DateTimeOffset) list
+    MustRun: (TestCase * NotReusable) list }
+
+val plan : cache -&gt; RunFreshness -&gt; SourceState -&gt; keyOf:(TestCase -&gt; HashTrust) -&gt; TestCase array -&gt; ReusePlan
+val record : cache -&gt; keyOf -&gt; Receipt:RanReceipt -&gt; state:LiveTestState -&gt; cache
+</code></pre>
+<p><code>RunFreshness = ReuseProven | RunEverything</code> is the caller's choice. Every <code>MustRun</code> carries why, and the receipt prints the reasons grouped (as <code>GuardCoverage</code> does for skips), so &ldquo;why did this run again&rdquo; has an answer.</p>
+<p>Reuse is allowed only when all of these hold: the source state at dispatch is <code>InSync</code>; the test's last result is a real <code>Passed</code> recorded under the same <code>TestRunKey</code>; its provenance was <code>Compiled</code> or <code>VerifiedByBuild</code>; its category is <code>Unit</code>; it has no flake window with a flip and is not quarantined; its key is <code>Trusted</code>. A failure is never reused (a red must be re-proven, and a flaky red must not become sticky). Recording follows the mirror rules, applied only to a receipt that finished with <code>Source = InSync</code>, from the engine's real <code>LastResults</code> (the synthesized results of <code>LandingCache.verify</code> are never used).</p>
+<h3 id="the-edge">The edge</h3>
+<p><code>McpRunTests.runTests</code> computes the plan after <code>CohortLandingVerify.Preflight.Dispatch dispatchCases</code>:</p>
+<ol>
+<li><code>keyOf</code> uses the session's own bitmaps, maps, and the same <code>toolchainFingerprint</code> and <code>filesEvaluatedOverBuild</code> the landing gate uses (extract that block of <code>DaemonMode.fs</code> into a function both call; it is duplicated inline today).</li>
+<li>The run request gains the reused results: <code>TuiEvent.RunTestsRequested (sid, tests, requestId)</code> becomes a record with a <code>Reused: TestRunResult array</code>. <code>RequestedRuns.request</code> records all tests (reused and to-run) so the receipt lists every requested test. <code>TestRunRequest</code> (the effect payload) carries the reused array. The effect handler dispatches start, then the reused results as a <code>TestResultsBatch</code> (so <code>stampResults</code> stamps them with this run's generation), then runs the rest, then completes. When every test is reused the handler must still start and complete the run; today the <code>RunTestsRequested</code> arm in <code>SageFsApp.fs</code> returns no effect for an empty test array, and the effect handler ignores an empty <code>Tests</code>, so that case is the first one to get a RED test.</li>
+<li>The receipt gets per-line origin and a count: <code>ReceiptLine</code> gains <code>Origin = RanNow | ReusedFrom of provedAt: DateTimeOffset</code>; <code>RanReceipt</code> gains <code>Reused: int</code>. The verdict does not change: <code>AllPassed</code> still needs every line to be a pass and the source <code>InSync</code>. The JSON gains <code>counts.reused</code> and per-line <code>origin</code>; <code>summarize</code> says how many were reused and why the others ran.</li>
+<li>After a run settles, the settled receipt is recorded into the cache by a single owner (a <code>MailboxProcessor</code>, as <code>LandingCacheOwner</code> is). Bounded: at most <code>RunReuse.maxEntries</code> entries, oldest first out; the size is a named constant with its reason beside it.</li>
+</ol>
+<p>The owner is separate from the landing owner. Keys include the session id, so sharing would be sound, but the landing cache caches failures and synthesizes results and this one must not.</p>
+<h3 id="wire-clients-token-cost">Wire, clients, token cost</h3>
+<ul>
+<li><code>run_tests</code> gains one optional parameter, <code>fresh</code> (a string <code>&quot;true&quot;</code> or empty, parsed at the edge into <code>RunFreshness</code>; the domain never holds a bool). The description sentence &ldquo;A pass from an earlier run is never counted&rdquo; is rewritten to say a pass from an earlier run is counted only when marked reused, on identical proven inputs. About 100 tokens added to the catalog of about 28,000; a catalog size check should be run before and after (I did not find one in the tests).</li>
+<li>The receipt gains additive fields. No editor consumes <code>run_tests</code>. <code>apiVersion</code> stays 4 as long as the fields are additive. <code>Plugin: n/a, run_tests is an MCP tool for agents; the editors read test_results_batch</code>.</li>
+<li><code>docs/mcp-tools.md</code> and <code>docs/how-live-testing-works.md</code> change (the &ldquo;receipt&rdquo; paragraph).</li>
+</ul>
+<h3 id="persistence">Persistence</h3>
+<p>Phase 1 is in memory, like the landing cache. Phase 2 persists proven results so the first <code>run_tests</code> after a daemon restart reuses. The coverage bitmaps already persist in <code>.sagetc</code> (<code>TestCachePersistence.fs</code>); a new section for results under key would be a format change, so it needs a <code>.sagetc</code> version bump and a reader that ignores the section in older files. That is a separate step and a decision below.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>RunReusePlanTests.fs</code> (pure, default suite): three tests, one with a stored pass under the current key, one with no stored result, one with a stored failure. <code>plan</code> reuses the first and runs the other two with <code>NoPriorResult</code> and <code>PriorWasNotAPass</code>. Fails today, no module.</li>
+<li>A stored pass under an old key (the covered file changed) is <code>MustRun</code>, not reused: the same test, key from the new file content.</li>
+<li>Every <code>NotReusable</code> case has a test that produces it and a test that its opposite reuses (provenance <code>Evaluated</code> blocks; <code>VerifiedByBuild</code> allows).</li>
+<li>Property (FsCheck): for any generated history of runs and edits, a reused result's key equals the key computed from the files as they are now (the cache never answers for other bytes); <code>plan</code> partitions the input (reused and run are disjoint and cover it); <code>RunEverything</code> reuses nothing.</li>
+<li>Mutation: <code>plan</code> with the <code>InSync</code> check removed; with the failure check removed; <code>record</code> accepting a <code>Stale</code> receipt; the key ignoring <code>blind</code>. Each killed.</li>
+<li><code>McpRunTestsReuseTests.fs</code>: with a fake model, a run whose tests are all reusable dispatches a request that starts and completes with no tests to run (the empty-array case) and the receipt is <code>AllPassed</code> with <code>reused = n</code>.</li>
+<li>Receipt tests (<code>TestRunReceiptTests.fs</code> extended): a reused line shows <code>origin</code> and its original time; a reused pass still yields <code>PassedOnStaleSource</code> when the source is stale (reuse is not allowed then, so the receipt shows the tests ran); JSON round-trips.</li>
+<li>Simulation, <code>SageFs.Simulation/RunReuseSim.fs</code>: pool of eight tests across three files and a <code>SourceState</code> sequence; ops: run, edit covered file, edit uncovered file, edit toolchain props, daemon version bump, flip a test to flaky, quarantine, stale source, rebuild in progress, evaluated run. Folds the REAL <code>RunReuse.plan</code> and <code>record</code>. Invariants: a reused result's key matches the current files; a failure is never reused; a result recorded under <code>Stale</code>, <code>Rebuilding</code> or <code>Unknown</code> never exists; every test in a receipt is accounted for (reused or ran). Twins: ignore the file content (key by test id only), record under a stale source, reuse failures, drop <code>blind</code>. Each must violate its invariant; the same seed gives the same trace.</li>
+<li>Outcome gate: <code>RunReuseJourneyTests.fs</code>, <code>--integration-lt</code>, on the FromCSharp sample: run, run again (all reused, asserted from the receipt and from the <code>/events</code> stream showing no <code>RunAffectedTests</code> for them), edit a covered file and save (those tests run, the rest reuse), edit an uncovered file (all reuse), <code>fresh=true</code> (all run). Wait on <code>Confirmation = idle</code> and on receipts via <code>awaitReceipt</code>, no sleeps.</li>
+</ol>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li><code>RunReuse.fs</code> with <code>NotReusable</code>, <code>plan</code>, tests 1 to 5. Pure, new file. Smallest first commit: <code>plan</code> with an empty cache runs everything.</li>
+<li><code>record</code> and the bounded owner, with the retention property (oldest out, size never above the constant). Parallel with step 1 after its types exist.</li>
+<li>Extract the landing gate's key construction (<code>toolchain</code>, <code>blind</code>, <code>keyOf</code>) out of <code>DaemonMode.fs</code> into a function with its own tests, and make the gate call it. Files: <code>SageFs/DaemonMode.fs</code>, new <code>SageFs.Core/Features/RunKeys.fs</code>. Behaviour of the gate must not change; its existing tests are the guard.</li>
+<li>Receipt types and JSON (test 7). Files: <code>TestRunReceipt.fs</code>, <code>McpTools.fs</code> description.</li>
+<li>The request/effect plumbing for reused results (test 6). Files: <code>SageFs/TuiEvent.fs</code>, <code>SageFs/SageFsApp.fs</code> (net zero lines, it is at its budget), <code>SageFs/SageFsEffectHandler.fs</code>, <code>SageFs.Core/Features/LiveTestingTypes.fs</code> (where <code>TestRunRequest</code> is defined, near line 3636; the file is at its size budget, so the new field is paid for by moving a block out in the same commit). Needs 1 and 4.</li>
+<li><code>McpRunTests.runTests</code> computing and recording the plan. Needs 2, 3, 5.</li>
+<li>Simulation (test 8) and journey (test 9).</li>
+<li>Docs and the roadmap landmark (<code>RunReuse.fs</code>).</li>
+<li>Phase 2 persistence, if wanted.</li>
+</ol>
+<p>First week: step 1 on day one, steps 2 and 3 in parallel, 4 and 5 by the middle, 6 at the end. Steps 1, 3 and 4 touch different files.</p>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>How many <code>SageFs.Tests</code> tests are reusable under these rules. Run the plan over a real session's state after one full run: count <code>Reuse</code> and each <code>NotReusable</code> reason. If more than half end up <code>ReadsOutsideTheKey</code> or <code>CategoryNeverReused</code>, the saving is small and the plan should say so before more is built.</li>
+<li>The time a reused result saves. Take it from <code>live-testing-numbers-on-bigger-projects</code> once the harness exists: floor runs on large suites, and the time of a <code>run_tests</code> with and without reuse on the synthetic subject.</li>
+<li>Whether an <code>Untrusted</code> key is common. <code>CoversNothing</code> and a stale bitmap size are the two ways, and a session on the <code>Interactive</code> workflow has no instrumentation at all (<code>NeedsAWorkflow</code> in <code>docs/mcp-tools.md</code>). Reuse then does nothing, and that must be said in the receipt, not silently.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The key does not see non-source inputs. This is the main unsoundness and the rules above are the mitigation: category, flake history, and the per-case body scan. The scan needs the case body, which <code>markers-on-expecto-cases</code> produces (<code>SourceCase.Body</code>). Until it lands, <code>ReadsOutsideTheKey</code> cannot be decided per test, so v1 ships with reuse off by default (<code>fresh</code> defaults to true) and the pure core and the plumbing are exercised by the journey with reuse asked for. See decision 1.</li>
+<li>An agent that reads <code>AllPassed</code> with reused lines is trusting a cache. That is why the lines are labelled and <code>fresh=true</code> exists. If a reused line is ever wrong, the whole receipt contract loses trust, so the rules lean toward running.</li>
+<li><code>SageFsApp.fs</code> and <code>LiveTestingTypes.fs</code> are at their size budgets; new logic goes in new files.</li>
+<li>The second half of the roadmap text, &ldquo;run tests inside the live session once I know a redefinition changes what your compiled tests call&rdquo;, is not in this plan. <code>mutants-in-the-live-session</code> answers the question it waits on, as its first experiment.</li>
+<li>Depends on: <code>markers-on-expecto-cases</code> for per-case bodies (soft). Enables: <code>test-selection-that-learns</code> (a recorded history of proven results is a training row). Informed by: <code>live-testing-numbers-on-bigger-projects</code>, <code>confirm-builds-without-restarting-the-worker</code> (a throwaway worker's <code>Compiled</code> run can be recorded).</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The pure core is days; the request and effect plumbing across <code>SageFsApp.fs</code> and the effect handler, which are at their budgets and carry the generation logic, is the delicate week.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Default on or off for agents? Recommendation: off (<code>fresh</code> defaults to true) until step 1's measure shows what fraction is reusable and the per-case body scan exists, then on for <code>Unit</code> tests only. A receipt that agents treat as proof should not change meaning silently.</li>
+<li>Persist across a daemon restart? Recommendation: later. It needs a <code>.sagetc</code> version bump, and the in-memory version already serves the loop that matters (repeated runs in one session).</li>
+<li>May a reused pass count toward <code>AllPassed</code>? Recommendation: yes, with <code>counts.reused</code> and per-line origin in the receipt. The alternative, a new verdict token, breaks every agent that branches on the six tokens it knows.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

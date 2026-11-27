@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>GrugSchool visual notes</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="grugschool-visual-notes">GrugSchool visual notes</h1>
+<h2 id="character">Character</h2>
+<p>Grug is a practical cave teacher: broad, sturdy silhouette; warm stone-brown skin; dark swept hair; moss tunic; expressive eyebrows. He points at evidence, thinks before speaking, and looks skeptical when a claim has not earned trust. Keep proportions and facial construction consistent across poses.</p>
+<h2 id="palette">Palette</h2>
+<ul>
+<li>Charcoal <code>#1a120c</code>, deepest background and ink</li>
+<li>Rock <code>#2a1d14</code>, panels and cave walls</li>
+<li>Amber <code>#f2a33a</code>, torchlight, active paths, important discoveries</li>
+<li>Bone <code>#f0e6d2</code>, text and paper</li>
+<li>Moss <code>#9cc27f</code>, learning, sound reasoning, safe paths</li>
+<li>Fire <code>#ee7048</code>, warnings, broken assumptions, skepticism</li>
+</ul>
+<h2 id="line-and-surface">Line and surface</h2>
+<p>Use dark, confident outlines around 5-8 px at a 1200 px canvas scale. Secondary rock contours are 2-4 px. Prefer slightly irregular curves, small hatching marks, sparse stipple and layered translucent washes. Avoid perfectly uniform strokes, glossy gradients, bevels, 3D lighting and sterile geometry. Texture stays behind content at low contrast; body text always sits on a quiet, solid or nearly solid surface.</p>
+<h2 id="typography">Typography</h2>
+<p>Pair a sturdy humanist sans for interface and body copy (e.g. Atkinson Hyperlegible or Source Sans 3) with a warm editorial serif for chapter titles (e.g. Literata or Alegreya). Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.</p>
+<h2 id="grug-voice-rules">Grug voice rules</h2>
+<ul>
+<li>Grug gets short labels, marginal notes, reactions and occasional punchlines.</li>
+<li>Technical explanations remain grammatically clear and precise.</li>
+<li>One joke per section is plenty. Never translate every sentence into caveman speech.</li>
+<li>Grug points to evidence; he does not replace evidence.</li>
+<li>&ldquo;GRUG NOT CONVINCED&rdquo; is reserved for a claim that lacks proof, not used as a decorative catchphrase.</li>
+<li>Let diagrams and source references do the teaching. Grug is the guide, not the whole show.</li>
+</ul>
+<h2 id="layout">Layout</h2>
+<p>Use the hero as a wide banner with headline space on the left and the schoolhouse on the right. Keep diagrams and code excerpts crisp and high contrast. Use the rock texture sparingly and never beneath dense prose. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

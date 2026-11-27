@@ -1,0 +1,144 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/SessionAccess.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/SessionAccess.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open SageFs.Affordances
+<a id="L4"></a>   4  open SageFs.MemberTable
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  // ── Who may do a harmful thing: three lists, one decision each ───────────────────────────────────────────
+<a id="L7"></a>   7  //
+<a id="L8"></a>   8  // This comment is the one place that says how the three fit together.
+<a id="L9"></a>   9  //
+<a id="L10"></a>  10  //   `Affordances.destructiveTools`    Information. Published on `tools/list` as MCP&#39;s `destructiveHint`, so a client
+<a id="L11"></a>  11  //                                     knows what it is holding and may keep a prompt of its own. It decides nothing here.
+<a id="L12"></a>  12  //   `Affordances.confirmationLosses`  The one prompt. A tool in it asks a person, naming what it takes away. Only
+<a id="L13"></a>  13  //                                     `manage_local_data` is in it, because it acts on no session and an agent has no
+<a id="L14"></a>  14  //                                     reason to call it mid-task (`ConfirmationPolicy.decide`).
+<a id="L15"></a>  15  //   `SessionAccess` (this file)       The one refusal. The five calls that stop or restart a session (`SessionAction`)
+<a id="L16"></a>  16  //                                     are refused to a bound member that did not make the session, unless it is the
+<a id="L17"></a>  17  //                                     conductor of the cohort the session sits in or the operator. Nobody is asked.
+<a id="L18"></a>  18  //
+<a id="L19"></a>  19  // A tool that is in `destructiveTools` and in neither of the other two is only labelled. `SessionAccessTests` holds
+<a id="L20"></a>  20  // every `SessionAction`&#39;s tool to `destructiveTools`, so the refusal never guards a tool the client was not told about.
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  /// Who is asking to act on a session, as far as one decision needs to know.
+<a id="L23"></a>  23  [&lt;RequireQualifiedAccess&gt;]
+<a id="L24"></a>  24  type SessionCaller =
+<a id="L25"></a>  25    /// The daemon&#39;s operator credential is on the request.
+<a id="L26"></a>  26    | Operator
+<a id="L27"></a>  27    /// The conductor of the cohort the session sits in.
+<a id="L28"></a>  28    | Conductor of MemberId
+<a id="L29"></a>  29    /// A bound member (a token, a client key or a connection) that holds no seat of authority over the session.
+<a id="L30"></a>  30    | Member of MemberId
+<a id="L31"></a>  31    /// The call is on no bound identity: the dashboard, an editor over HTTP, the CLI, a test.
+<a id="L32"></a>  32    | Unbound
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  module SessionCaller =
+<a id="L35"></a>  35    /// Pure: who is calling, from whether the operator credential is on the request, the identity the call is bound to
+<a id="L36"></a>  36    /// (None when it is bound to none), and that identity&#39;s authority in the cohort the session sits in. Only the
+<a id="L37"></a>  37    /// conductor&#39;s own id makes a caller the conductor: a bound member that is not in the cohort is an ordinary member.
+<a id="L38"></a>  38    let resolve (operator: bool) (bound: MemberId option) (authority: Cohort.Authority&lt;MemberId&gt;) : SessionCaller =
+<a id="L39"></a>  39      match operator, bound with
+<a id="L40"></a>  40      | true, _ -&gt; SessionCaller.Operator
+<a id="L41"></a>  41      | false, None -&gt; SessionCaller.Unbound
+<a id="L42"></a>  42      | false, Some who -&gt;
+<a id="L43"></a>  43        match authority with
+<a id="L44"></a>  44        | Cohort.Authority.Conductor conductor when conductor = who -&gt; SessionCaller.Conductor who
+<a id="L45"></a>  45        | Cohort.Authority.Conductor _
+<a id="L46"></a>  46        | Cohort.Authority.Member _
+<a id="L47"></a>  47        | Cohort.Authority.Anonymous -&gt; SessionCaller.Member who
+<a id="L48"></a>  48  
+<a id="L49"></a>  49  /// Who made a session, as far as the daemon remembers. The record lives in memory, so a session made from the dashboard
+<a id="L50"></a>  50  /// or the CLI has none, and neither has one a restarted daemon resumed.
+<a id="L51"></a>  51  [&lt;RequireQualifiedAccess&gt;]
+<a id="L52"></a>  52  type SessionMaker =
+<a id="L53"></a>  53    | MadeBy of MemberId
+<a id="L54"></a>  54    | NoRecord
+<a id="L55"></a>  55  
+<a id="L56"></a>  56  /// Why a call may act, so a test (and a log line) can tell the reasons apart.
+<a id="L57"></a>  57  [&lt;RequireQualifiedAccess&gt;]
+<a id="L58"></a>  58  type AccessReason =
+<a id="L59"></a>  59    | ByOperator
+<a id="L60"></a>  60    | ByConductor
+<a id="L61"></a>  61    | ByMaker
+<a id="L62"></a>  62    /// The daemon has no record of a maker, so no other member&#39;s session is at stake.
+<a id="L63"></a>  63    | NoMakerOnRecord
+<a id="L64"></a>  64    /// The call is on no bound identity, so there is no member to compare.
+<a id="L65"></a>  65    | NotOnAConnection
+<a id="L66"></a>  66  
+<a id="L67"></a>  67  [&lt;RequireQualifiedAccess&gt;]
+<a id="L68"></a>  68  type SessionAccess =
+<a id="L69"></a>  69    | Allowed of AccessReason
+<a id="L70"></a>  70    /// A bound member that is not the maker, the conductor or the operator. Carries the maker, so the refusal can name it.
+<a id="L71"></a>  71    | Refused of maker: MemberId
+<a id="L72"></a>  72  
+<a id="L73"></a>  73  /// The calls the rule guards: the ones that stop or restart a session someone else may be working in.
+<a id="L74"></a>  74  [&lt;RequireQualifiedAccess&gt;]
+<a id="L75"></a>  75  type SessionAction =
+<a id="L76"></a>  76    | Stop
+<a id="L77"></a>  77    | Reset
+<a id="L78"></a>  78    | HardReset
+<a id="L79"></a>  79    | SwitchWorkflow
+<a id="L80"></a>  80    | StopApp
+<a id="L81"></a>  81  
+<a id="L82"></a>  82  module SessionAction =
+<a id="L83"></a>  83    let all : SessionAction list =
+<a id="L84"></a>  84      [ SessionAction.Stop; SessionAction.Reset; SessionAction.HardReset; SessionAction.SwitchWorkflow; SessionAction.StopApp ]
+<a id="L85"></a>  85  
+<a id="L86"></a>  86    /// The MCP tool each action is. One exhaustive function, so a new action cannot be added without naming its tool.
+<a id="L87"></a>  87    let toolName (action: SessionAction) : ToolName =
+<a id="L88"></a>  88      match action with
+<a id="L89"></a>  89      | SessionAction.Stop -&gt; ToolName.StopSession
+<a id="L90"></a>  90      | SessionAction.Reset -&gt; ToolName.ResetFsiSession
+<a id="L91"></a>  91      | SessionAction.HardReset -&gt; ToolName.HardResetFsiSession
+<a id="L92"></a>  92      | SessionAction.SwitchWorkflow -&gt; ToolName.SwitchWorkflow
+<a id="L93"></a>  93      | SessionAction.StopApp -&gt; ToolName.StopApp
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    /// The guarded action a tool is, or None for every other tool.
+<a id="L96"></a>  96    let ofTool (tool: ToolName) : SessionAction option = all |&gt; List.tryFind (fun action -&gt; toolName action = tool)
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// What the caller was trying to do, in a verb phrase that ends in the session.
+<a id="L99"></a>  99    let verb (action: SessionAction) : string =
+<a id="L100"></a> 100      match action with
+<a id="L101"></a> 101      | SessionAction.Stop -&gt; &quot;stop&quot;
+<a id="L102"></a> 102      | SessionAction.Reset -&gt; &quot;reset&quot;
+<a id="L103"></a> 103      | SessionAction.HardReset -&gt; &quot;hard-reset&quot;
+<a id="L104"></a> 104      | SessionAction.SwitchWorkflow -&gt; &quot;switch the workflow of&quot;
+<a id="L105"></a> 105      | SessionAction.StopApp -&gt; &quot;stop the app of&quot;
+<a id="L106"></a> 106  
+<a id="L107"></a> 107  module SessionAccess =
+<a id="L108"></a> 108    /// The status a refused HTTP call answers with: the caller is known and not allowed.
+<a id="L109"></a> 109    [&lt;Literal&gt;]
+<a id="L110"></a> 110    let ForbiddenStatus = 403
+<a id="L111"></a> 111  
+<a id="L112"></a> 112    /// The rule, in one place. The operator may always act, and so may a call on no bound identity (the dashboard and the
+<a id="L113"></a> 113    /// CLI have no member to compare). A session with no maker on record is nobody else&#39;s. Past those, the conductor of
+<a id="L114"></a> 114    /// the cohort and the maker may act, and a different bound member may not.
+<a id="L115"></a> 115    let decide (maker: SessionMaker) (caller: SessionCaller) : SessionAccess =
+<a id="L116"></a> 116      match caller, maker with
+<a id="L117"></a> 117      | SessionCaller.Operator, _ -&gt; SessionAccess.Allowed AccessReason.ByOperator
+<a id="L118"></a> 118      | SessionCaller.Unbound, _ -&gt; SessionAccess.Allowed AccessReason.NotOnAConnection
+<a id="L119"></a> 119      | _, SessionMaker.NoRecord -&gt; SessionAccess.Allowed AccessReason.NoMakerOnRecord
+<a id="L120"></a> 120      | SessionCaller.Conductor _, SessionMaker.MadeBy _ -&gt; SessionAccess.Allowed AccessReason.ByConductor
+<a id="L121"></a> 121      | SessionCaller.Member who, SessionMaker.MadeBy owner when who = owner -&gt; SessionAccess.Allowed AccessReason.ByMaker
+<a id="L122"></a> 122      | SessionCaller.Member _, SessionMaker.MadeBy owner -&gt; SessionAccess.Refused owner
+<a id="L123"></a> 123  
+<a id="L124"></a> 124    /// What a refusal says happened, and what the caller can do next: the three people who may act, and a session of the
+<a id="L125"></a> 125    /// caller&#39;s own. It is the same error `RouteGate` and `ToolAuthorityGate` refuse with (an authority refusal: a reason
+<a id="L126"></a> 126    /// and a next action), so every client that reads those reads this one.
+<a id="L127"></a> 127    let refusal (action: SessionAction) (sessionId: string) (maker: MemberId) : SageFsError =
+<a id="L128"></a> 128      let reason =
+<a id="L129"></a> 129        sprintf
+<a id="L130"></a> 130          &quot;session &#39;%s&#39; was made by another member (%s). Only its maker, the conductor of its cohort or the operator may %s it.&quot;
+<a id="L131"></a> 131          sessionId
+<a id="L132"></a> 132          (MemberId.display maker)
+<a id="L133"></a> 133          (SessionAction.verb action)
+<a id="L134"></a> 134      let next =
+<a id="L135"></a> 135        sprintf
+<a id="L136"></a> 136          &quot;Ask the maker (%s) to do it, ask the cohort conductor to, or have the operator call it with the operator credential (SAGEFS_OPERATOR_TOKEN). To work on your own, create a session with create_project_session and use that one.&quot;
+<a id="L137"></a> 137          (MemberId.display maker)
+<a id="L138"></a> 138      SageFsError.CohortActionFailed(reason, next)
+<a id="L139"></a> 139  
+</pre></body></html>

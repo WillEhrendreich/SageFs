@@ -1,0 +1,219 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Host/RunAppDelta.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Host/RunAppDelta.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The delta route for an app SageFs started with `run_app`.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// The app runs in this process, out of the reach of the reload agent, so a detour cannot change it. What
+<a id="L4"></a>   4  /// can: the project&#39;s own build, and the difference between that build and the assembly this process
+<a id="L5"></a>   5  /// loaded, handed to the runtime as a metadata delta. This is the part that does the doing, one save at a
+<a id="L6"></a>   6  /// time. What it decides comes from `DeltaSession`, which is pure and is what the simulation folds.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// One `Session` per loaded module. A restart replaces the process and so the session; a second run of the
+<a id="L9"></a>   9  /// app in the same process continues the chain, because the module is the same patched module.
+<a id="L10"></a>  10  module SageFs.RunAppDelta
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open System
+<a id="L13"></a>  13  open System.Collections.Generic
+<a id="L14"></a>  14  open System.Diagnostics
+<a id="L15"></a>  15  open System.IO
+<a id="L16"></a>  16  open System.Reflection
+<a id="L17"></a>  17  open System.Threading
+<a id="L18"></a>  18  open SageFs.Features.MetadataDelta
+<a id="L19"></a>  19  open SageFs.Features.PatchConfirmation
+<a id="L20"></a>  20  open SageFs.Middleware.EntryProbes
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  /// How long each part of a save took, in milliseconds. Measured so the route&#39;s cost is a number, not a feeling.
+<a id="L23"></a>  23  type SaveTimings =
+<a id="L24"></a>  24    { BuildMs: float
+<a id="L25"></a>  25      PrepareMs: float
+<a id="L26"></a>  26      ApplyMs: float }
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// A save the runtime took.
+<a id="L29"></a>  29  type Landed =
+<a id="L30"></a>  30    { /// The methods whose new bodies are watched, each with the probe that says it started.
+<a id="L31"></a>  31      Watched: WatchedDecl list
+<a id="L32"></a>  32      /// Methods the delta added. Nothing runs them until a caller does, so they are not watched.
+<a id="L33"></a>  33      Added: int
+<a id="L34"></a>  34      /// What a metadata-update handler threw while telling the process, if anything. The code is patched.
+<a id="L35"></a>  35      HandlerFailures: string list
+<a id="L36"></a>  36      Timings: SaveTimings }
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  /// What a save came to.
+<a id="L39"></a>  39  [&lt;RequireQualifiedAccess&gt;]
+<a id="L40"></a>  40  type SaveResult =
+<a id="L41"></a>  41    /// The build is the one the process already runs.
+<a id="L42"></a>  42    | Unchanged
+<a id="L43"></a>  43    /// The app restarts, for these reasons.
+<a id="L44"></a>  44    | Restart of first: Refusal * rest: Refusal list
+<a id="L45"></a>  45    /// The project did not build. The process is as it was.
+<a id="L46"></a>  46    | BuildFailed of message: string
+<a id="L47"></a>  47    | Landed of Landed
+<a id="L48"></a>  48  
+<a id="L49"></a>  49  /// A save that always answers. An exception a step throws that none of them turned into an answer (the built file
+<a id="L50"></a>  50  /// missing or unreadable, a key the writer did not index, a probe hook it cannot name) becomes a restart whose reason
+<a id="L51"></a>  51  /// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.
+<a id="L52"></a>  52  let answerFaults (onFault: exn -&gt; unit) (save: unit -&gt; Async&lt;SaveResult&gt;) : Async&lt;SaveResult&gt; =
+<a id="L53"></a>  53    async {
+<a id="L54"></a>  54      match! Async.Catch(async { return! save () }) with
+<a id="L55"></a>  55      | Choice1Of2 result -&gt; return result
+<a id="L56"></a>  56      | Choice2Of2 e -&gt;
+<a id="L57"></a>  57        onFault e
+<a id="L58"></a>  58        return SaveResult.Restart(DeltaSession.faulted e, [])
+<a id="L59"></a>  59    }
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  /// Where the build of this assembly lands: the directory the shadow copy was made from.
+<a id="L62"></a>  62  let private builtPathOf (loadedPath: string) : Result&lt;string, string&gt; =
+<a id="L63"></a>  63    match SageFs.ShadowCopy.tryReadOriginDir loadedPath with
+<a id="L64"></a>  64    | Some originDir -&gt; Result.Ok (Path.Combine(originDir, Path.GetFileName loadedPath))
+<a id="L65"></a>  65    | None -&gt; Result.Error (sprintf &quot;%s is not a shadow copy, so the build it came from is not known&quot; loadedPath)
+<a id="L66"></a>  66  
+<a id="L67"></a>  67  let private probeTarget : ProbeTarget =
+<a id="L68"></a>  68    ProbeTarget.ofMethod (typeof&lt;EntryHooks&gt;.GetMethod &quot;Enter&quot;)
+<a id="L69"></a>  69  
+<a id="L70"></a>  70  /// Where one assembly&#39;s route is. A chain exists only for a route that was started; a route refused at the start, or
+<a id="L71"></a>  71  /// retired after a fault, has none and says why.
+<a id="L72"></a>  72  [&lt;RequireQualifiedAccess&gt;]
+<a id="L73"></a>  73  type private Route =
+<a id="L74"></a>  74    /// A chain started at the loaded module, and what `DeltaSession` says it is good for now.
+<a id="L75"></a>  75    | Chained of standing: Standing * chain: DeltaChain
+<a id="L76"></a>  76    /// No save can be a delta in this process.
+<a id="L77"></a>  77    | Retired of why: string
+<a id="L78"></a>  78  
+<a id="L79"></a>  79  let private standingOf (route: Route) : Standing =
+<a id="L80"></a>  80    match route with
+<a id="L81"></a>  81    | Route.Chained(standing, _) -&gt; standing
+<a id="L82"></a>  82    | Route.Retired why -&gt; Standing.Unusable why
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  /// The route for one loaded assembly. Saves are taken one at a time: a delta is prepared from the generation the
+<a id="L85"></a>  85  /// chain is at, so two saves in flight would prepare from the same one, and the second would be refused as stale.
+<a id="L86"></a>  86  [&lt;Sealed&gt;]
+<a id="L87"></a>  87  type Session private (assembly: Assembly, project: string, workingDir: string, builtPath: string, initial: Route) =
+<a id="L88"></a>  88    let gate = new SemaphoreSlim(1, 1)
+<a id="L89"></a>  89    let mutable route = initial
+<a id="L90"></a>  90    // Set from the moment the runtime is handed a delta until the save answers: a step that throws in that window
+<a id="L91"></a>  91    // leaves the process holding a delta the chain may not have recorded, so the route is not used again.
+<a id="L92"></a>  92    let mutable handedToRuntime = false
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    // One save, run while the gate is held.
+<a id="L95"></a>  95    let saveUnderGate () : Async&lt;SaveResult&gt; =
+<a id="L96"></a>  96      async {
+<a id="L97"></a>  97          let running = assembly.ManifestModule.ModuleVersionId
+<a id="L98"></a>  98          let capability = DeltaApply.capability ()
+<a id="L99"></a>  99          let gaps = DeltaApply.moduleGaps capability assembly
+<a id="L100"></a> 100          match route with
+<a id="L101"></a> 101          | Route.Retired why -&gt; return SaveResult.Restart(Refusal.Unavailable why, [])
+<a id="L102"></a> 102          | Route.Chained(standing, current) -&gt;
+<a id="L103"></a> 103          match DeltaSession.precheck standing running gaps with
+<a id="L104"></a> 104          | Result.Error refusal -&gt; return SaveResult.Restart(refusal, [])
+<a id="L105"></a> 105          | Result.Ok _ -&gt;
+<a id="L106"></a> 106            let watch = Stopwatch.StartNew()
+<a id="L107"></a> 107            match! SageFs.SessionBuild.runBuildAsync [ project ] workingDir with
+<a id="L108"></a> 108            | Result.Error err -&gt; return SaveResult.BuildFailed (SageFs.SageFsError.describe err)
+<a id="L109"></a> 109            | Result.Ok _ -&gt;
+<a id="L110"></a> 110              let buildMs = watch.Elapsed.TotalMilliseconds
+<a id="L111"></a> 111              watch.Restart()
+<a id="L112"></a> 112              let next = PeImage.OfFile builtPath
+<a id="L113"></a> 113              // A save gets a fresh probe per method it patches, so a probe says &quot;this save&#39;s body ran&quot;. Asked for more than
+<a id="L114"></a> 114              // once while the delta is written, and the same method keeps its probe within one.
+<a id="L115"></a> 115              let allocated = Dictionary&lt;MethodId, EntryProbe&gt;()
+<a id="L116"></a> 116              let assign (method&#39;: MethodId) : int64 =
+<a id="L117"></a> 117                match allocated.TryGetValue method&#39; with
+<a id="L118"></a> 118                | true, probe -&gt; probe.Id
+<a id="L119"></a> 119                | false, _ -&gt;
+<a id="L120"></a> 120                  let probe = ProbeRegistry.Shared.Allocate(MethodId.describe method&#39;)
+<a id="L121"></a> 121                  allocated[method&#39;] &lt;- probe
+<a id="L122"></a> 122                  probe.Id
+<a id="L123"></a> 123              let prepared = current.PrepareProbing(Guid.NewGuid(), next, EntryProbing.ProbeEntry(probeTarget, assign))
+<a id="L124"></a> 124              let prepareMs = watch.Elapsed.TotalMilliseconds
+<a id="L125"></a> 125              let preparation =
+<a id="L126"></a> 126                match prepared with
+<a id="L127"></a> 127                | PrepareOutcome.NothingChanged -&gt; Preparation.NothingChanged
+<a id="L128"></a> 128                | PrepareOutcome.Refused causes -&gt; Preparation.Refused causes
+<a id="L129"></a> 129                | PrepareOutcome.Ready delta -&gt; Preparation.Ready delta.FromGeneration
+<a id="L130"></a> 130              match DeltaSession.decide standing running gaps preparation, prepared with
+<a id="L131"></a> 131              | SaveDecision.Unchanged, _ -&gt; return SaveResult.Unchanged
+<a id="L132"></a> 132              | SaveDecision.Restart(first, rest), _ -&gt; return SaveResult.Restart(first, rest)
+<a id="L133"></a> 133              | SaveDecision.Apply, (PrepareOutcome.NothingChanged | PrepareOutcome.Refused _) -&gt;
+<a id="L134"></a> 134                return SaveResult.Restart(Refusal.Unavailable &quot;the route decided to apply a delta that was not prepared&quot;, [])
+<a id="L135"></a> 135              | SaveDecision.Apply, PrepareOutcome.Ready delta -&gt;
+<a id="L136"></a> 136                match DeltaApply.check capability assembly delta.Payload, DeltaSession.decide (standingOf route) running gaps (Preparation.Ready delta.FromGeneration) with
+<a id="L137"></a> 137                | CapabilityCheck.Incapable found, _ -&gt;
+<a id="L138"></a> 138                  return SaveResult.Restart(Refusal.Unavailable(found |&gt; List.map DeltaApply.describeGap |&gt; String.concat &quot;; &quot;), [])
+<a id="L139"></a> 139                // Asked again at the moment of the call, against the standing as it is then: the saves are taken one at a time,
+<a id="L140"></a> 140                // and this is what makes that a property of the decision and not only of the lock around it.
+<a id="L141"></a> 141                | CapabilityCheck.Capable, SaveDecision.Restart(first, rest) -&gt; return SaveResult.Restart(first, rest)
+<a id="L142"></a> 142                | CapabilityCheck.Capable, SaveDecision.Unchanged -&gt; return SaveResult.Unchanged
+<a id="L143"></a> 143                | CapabilityCheck.Capable, SaveDecision.Apply -&gt;
+<a id="L144"></a> 144                  watch.Restart()
+<a id="L145"></a> 145                  handedToRuntime &lt;- true
+<a id="L146"></a> 146                  let outcome = DeltaApply.apply assembly delta.Payload
+<a id="L147"></a> 147                  let applyMs = watch.Elapsed.TotalMilliseconds
+<a id="L148"></a> 148                  let landing = DeltaSession.landingOf outcome
+<a id="L149"></a> 149                  let settled = DeltaSession.settle (standingOf route) landing
+<a id="L150"></a> 150                  route &lt;- Route.Chained(settled, current)
+<a id="L151"></a> 151                  match landing with
+<a id="L152"></a> 152                  | Landing.DidNotLand why -&gt; return SaveResult.Restart(Refusal.Unavailable why, [])
+<a id="L153"></a> 153                  | Landing.Landed
+<a id="L154"></a> 154                  | Landing.LandedWithHandlerFailures _ -&gt;
+<a id="L155"></a> 155                    route &lt;- Route.Chained(settled, current.Commit delta)
+<a id="L156"></a> 156                    // This save&#39;s bodies are the ones that run now: an earlier probe of the same method that never ran is superseded.
+<a id="L157"></a> 157                    for probe in allocated.Values do
+<a id="L158"></a> 158                      ProbeRegistry.Shared.Commit probe
+<a id="L159"></a> 159                    let failures =
+<a id="L160"></a> 160                      match landing with
+<a id="L161"></a> 161                      | Landing.LandedWithHandlerFailures found -&gt; found
+<a id="L162"></a> 162                      | _ -&gt; []
+<a id="L163"></a> 163                    let watched =
+<a id="L164"></a> 164                      delta.Payload.Probes
+<a id="L165"></a> 165                      |&gt; List.map (fun (method&#39;, id) -&gt; { Declaration = MethodId.describe method&#39;; Probes = [ id ] })
+<a id="L166"></a> 166                    return
+<a id="L167"></a> 167                      SaveResult.Landed
+<a id="L168"></a> 168                        { Watched = watched
+<a id="L169"></a> 169                          Added = delta.Payload.AddedMethods.Length
+<a id="L170"></a> 170                          HandlerFailures = failures
+<a id="L171"></a> 171                          Timings = { BuildMs = buildMs; PrepareMs = prepareMs; ApplyMs = applyMs } }
+<a id="L172"></a> 172      }
+<a id="L173"></a> 173  
+<a id="L174"></a> 174    /// The assembly this session patches.
+<a id="L175"></a> 175    member _.Assembly : Assembly = assembly
+<a id="L176"></a> 176  
+<a id="L177"></a> 177    member _.Standing : Standing = standingOf route
+<a id="L178"></a> 178  
+<a id="L179"></a> 179    /// Capture the baseline: the module this process loaded, as it is now. What it can do is read from the runtime
+<a id="L180"></a> 180    /// here, once, and again before every save (a debugger can attach later).
+<a id="L181"></a> 181    static member Start(assembly: Assembly, project: string, workingDir: string) : Session =
+<a id="L182"></a> 182      let running = assembly.ManifestModule.ModuleVersionId
+<a id="L183"></a> 183      let gaps = DeltaApply.moduleGaps (DeltaApply.capability ()) assembly
+<a id="L184"></a> 184      let unusable (why: string) = Session(assembly, project, workingDir, &quot;&quot;, Route.Retired why)
+<a id="L185"></a> 185      match DeltaSession.start running gaps, builtPathOf assembly.Location with
+<a id="L186"></a> 186      | Standing.Unusable why, _ -&gt; unusable why
+<a id="L187"></a> 187      | _, Result.Error why -&gt; unusable why
+<a id="L188"></a> 188      | tracking, Result.Ok builtPath -&gt;
+<a id="L189"></a> 189        try
+<a id="L190"></a> 190          let image = PeImage.OfFile assembly.Location
+<a id="L191"></a> 191          match image.Mvid = running with
+<a id="L192"></a> 192          | false -&gt; unusable &quot;the file this assembly was loaded from is not the module in memory&quot;
+<a id="L193"></a> 193          | true -&gt;
+<a id="L194"></a> 194            let chain = DeltaChain.Start(image, ProbeStripping.StripCoverageProbes CoverageProbe.hitSymbol)
+<a id="L195"></a> 195            Session(assembly, project, workingDir, builtPath, Route.Chained(tracking, chain))
+<a id="L196"></a> 196        with e -&gt; unusable (sprintf &quot;the loaded assembly cannot be read: %s&quot; e.Message)
+<a id="L197"></a> 197  
+<a id="L198"></a> 198    /// Build the project and take what changed as a delta. Always answers: a step that throws is a restart naming the
+<a id="L199"></a> 199    /// exception (`answerFaults`), and one that throws after the runtime was handed the delta also retires the route.
+<a id="L200"></a> 200    member _.Save() : Async&lt;SaveResult&gt; =
+<a id="L201"></a> 201      async {
+<a id="L202"></a> 202        do! gate.WaitAsync() |&gt; Async.AwaitTask
+<a id="L203"></a> 203        try
+<a id="L204"></a> 204          handedToRuntime &lt;- false
+<a id="L205"></a> 205          let afterFault (e: exn) =
+<a id="L206"></a> 206            match handedToRuntime with
+<a id="L207"></a> 207            | true -&gt;
+<a id="L208"></a> 208              route &lt;- Route.Retired(sprintf &quot;a save failed with %s after its delta was handed to the runtime&quot; (e.GetType().Name))
+<a id="L209"></a> 209            | false -&gt; ()
+<a id="L210"></a> 210          return! answerFaults afterFault saveUnderGate
+<a id="L211"></a> 211        finally
+<a id="L212"></a> 212          gate.Release() |&gt; ignore
+<a id="L213"></a> 213      }
+<a id="L214"></a> 214  
+</pre></body></html>

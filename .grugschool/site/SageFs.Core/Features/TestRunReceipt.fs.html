@@ -1,0 +1,338 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/TestRunReceipt.fs</title></head><body>
+<p><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/TestRunReceipt.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The receipt `run_tests` returns. Its types live in this module, not at namespace level,
+<a id="L2"></a>   2  /// because `Pending`, `Failed` and `Skipped` are also cases of other unions in SageFs.Features
+<a id="L3"></a>   3  /// and a namespace-level `RunReceipt.Pending` makes every unqualified use of those ambiguous.
+<a id="L4"></a>   4  module SageFs.Features.RunReceipts
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  open System
+<a id="L7"></a>   7  open SageFs
+<a id="L8"></a>   8  open SageFs.Features.LiveTesting
+<a id="L9"></a>   9  open SageFs.Features.Verification
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  /// Why `run_tests` did not start a run. Every case says why and what to do, so
+<a id="L12"></a>  12  /// an agent never has to guess what a refusal means.
+<a id="L13"></a>  13  [&lt;RequireQualifiedAccess&gt;]
+<a id="L14"></a>  14  type RunRefusal =
+<a id="L15"></a>  15    /// The session cannot be believed right now (warming up, stale, ambiguous...).
+<a id="L16"></a>  16    | SessionNotTrusted of SessionTrust
+<a id="L17"></a>  17    /// The session has no discovered tests yet.
+<a id="L18"></a>  18    | NothingDiscovered
+<a id="L19"></a>  19    /// Tests exist, but none matched the filters the caller gave.
+<a id="L20"></a>  20    | NoTestMatched of filters: string
+<a id="L21"></a>  21    /// Named tests that were not discovered into this session&#39;s own cycle.
+<a id="L22"></a>  22    | NotAttributed of TestId list
+<a id="L23"></a>  23    /// Named tests that are not among the session&#39;s discovered tests.
+<a id="L24"></a>  24    | NotDiscovered
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  /// What `run_tests` decided before dispatching anything.
+<a id="L27"></a>  27  [&lt;RequireQualifiedAccess&gt;]
+<a id="L28"></a>  28  type RunPlan =
+<a id="L29"></a>  29    | Refuse of RunRefusal
+<a id="L30"></a>  30    | Run of TestCase array
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  /// What one requested test did in THIS run, and only this run.
+<a id="L33"></a>  33  [&lt;RequireQualifiedAccess&gt;]
+<a id="L34"></a>  34  type LineOutcome =
+<a id="L35"></a>  35    | Passed of duration: TimeSpan
+<a id="L36"></a>  36    | Failed of reason: string
+<a id="L37"></a>  37    | Skipped of reason: string
+<a id="L38"></a>  38    /// No result from this run: never reported, cut off, or only an earlier run&#39;s
+<a id="L39"></a>  39    /// result exists. Not a failure (nothing is known about the code) and never a pass.
+<a id="L40"></a>  40    | DidNotReport of reason: string
+<a id="L41"></a>  41  
+<a id="L42"></a>  42  type ReceiptLine =
+<a id="L43"></a>  43    { Id: TestId
+<a id="L44"></a>  44      Name: string
+<a id="L45"></a>  45      Outcome: LineOutcome }
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  [&lt;RequireQualifiedAccess&gt;]
+<a id="L48"></a>  48  type RunVerdict =
+<a id="L49"></a>  49    /// Tests were named and every one passed in this run.
+<a id="L50"></a>  50    | AllPassed
+<a id="L51"></a>  51    | SomeFailed
+<a id="L52"></a>  52    /// Nothing failed, but not every test passed here (skipped, cut off, never reported,
+<a id="L53"></a>  53    /// or no tests named). Never to be read as green.
+<a id="L54"></a>  54    | Incomplete
+<a id="L55"></a>  55    /// Every requested test passed, but files the build was made from changed on disk after the build the tests ran
+<a id="L56"></a>  56    /// against. What passed is not what the files say. Never to be read as green.
+<a id="L57"></a>  57    | PassedOnStaleSource
+<a id="L58"></a>  58    /// Every requested test passed while a rebuild was in progress, so the run says nothing about the edits the rebuild
+<a id="L59"></a>  59    /// is picking up. Never to be read as green.
+<a id="L60"></a>  60    | PassedWhileRebuilding
+<a id="L61"></a>  61    /// Every requested test passed, but nothing could say whether the build is current (see `source` for why).
+<a id="L62"></a>  62    /// Never to be read as green.
+<a id="L63"></a>  63    | PassedOnUnknownSource
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  type RunCounts =
+<a id="L66"></a>  66    { Passing: int
+<a id="L67"></a>  67      Failing: int
+<a id="L68"></a>  68      Skipping: int
+<a id="L69"></a>  69      Unreported: int }
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  type RanReceipt =
+<a id="L72"></a>  72    { RequestId: RunRequestId
+<a id="L73"></a>  73      Session: string
+<a id="L74"></a>  74      Generation: RunGeneration
+<a id="L75"></a>  75      Verdict: RunVerdict
+<a id="L76"></a>  76      Counts: RunCounts
+<a id="L77"></a>  77      Lines: ReceiptLine list
+<a id="L78"></a>  78      /// Whether the build these tests ran against is behind the files on disk, as of this run. `observe` starts it at
+<a id="L79"></a>  79      /// `Unknown NotAssessed`; `withSource` puts the real reading in and the verdict follows it.
+<a id="L80"></a>  80      Source: SourceState }
+<a id="L81"></a>  81  
+<a id="L82"></a>  82  /// What the engine can say about a `run_tests` request right now.
+<a id="L83"></a>  83  [&lt;RequireQualifiedAccess&gt;]
+<a id="L84"></a>  84  type RunReceipt =
+<a id="L85"></a>  85    | Refused of RunRefusal
+<a id="L86"></a>  86    /// Generation allocated; the worker has not started the run.
+<a id="L87"></a>  87    | Pending of RunRequestId * requested: int
+<a id="L88"></a>  88    /// The worker is running it.
+<a id="L89"></a>  89    | Started of RunRequestId * requested: int
+<a id="L90"></a>  90    | Ran of RanReceipt
+<a id="L91"></a>  91    /// No record of this request (never made, or evicted from the bounded map), so
+<a id="L92"></a>  92    /// nothing can be claimed about it.
+<a id="L93"></a>  93    | Unattributable of RunRequestId
+<a id="L94"></a>  94  
+<a id="L95"></a>  95  module RunVerdict =
+<a id="L96"></a>  96    /// Stable wire token, one per case.
+<a id="L97"></a>  97    let token = function
+<a id="L98"></a>  98      | RunVerdict.AllPassed -&gt; &quot;AllPassed&quot;
+<a id="L99"></a>  99      | RunVerdict.SomeFailed -&gt; &quot;SomeFailed&quot;
+<a id="L100"></a> 100      | RunVerdict.Incomplete -&gt; &quot;Incomplete&quot;
+<a id="L101"></a> 101      | RunVerdict.PassedOnStaleSource -&gt; &quot;PassedOnStaleSource&quot;
+<a id="L102"></a> 102      | RunVerdict.PassedWhileRebuilding -&gt; &quot;PassedWhileRebuilding&quot;
+<a id="L103"></a> 103      | RunVerdict.PassedOnUnknownSource -&gt; &quot;PassedOnUnknownSource&quot;
+<a id="L104"></a> 104  
+<a id="L105"></a> 105  module LineOutcome =
+<a id="L106"></a> 106    let token = function
+<a id="L107"></a> 107      | LineOutcome.Passed _ -&gt; &quot;Passed&quot;
+<a id="L108"></a> 108      | LineOutcome.Failed _ -&gt; &quot;Failed&quot;
+<a id="L109"></a> 109      | LineOutcome.Skipped _ -&gt; &quot;Skipped&quot;
+<a id="L110"></a> 110      | LineOutcome.DidNotReport _ -&gt; &quot;DidNotReport&quot;
+<a id="L111"></a> 111  
+<a id="L112"></a> 112  module RunRefusal =
+<a id="L113"></a> 113    /// What went wrong and what to do about it.
+<a id="L114"></a> 114    let describe (refusal: RunRefusal) : string =
+<a id="L115"></a> 115      match refusal with
+<a id="L116"></a> 116      | RunRefusal.SessionNotTrusted trust -&gt;
+<a id="L117"></a> 117        sprintf &quot;Not running: %s. Wait for the session to be Ready (get_session_status with wait_seconds), or fix what it names.&quot; (SessionTrust.describe trust)
+<a id="L118"></a> 118      | RunRefusal.NothingDiscovered -&gt;
+<a id="L119"></a> 119        &quot;Not running: this session has no discovered tests yet. Enable live testing and wait for discovery (list_tests shows them when it is done).&quot;
+<a id="L120"></a> 120      | RunRefusal.NoTestMatched filters -&gt;
+<a id="L121"></a> 121        sprintf &quot;Not running: no discovered test matched (%s). list_tests shows what exists.&quot; filters
+<a id="L122"></a> 122      | RunRefusal.NotAttributed ids -&gt;
+<a id="L123"></a> 123        sprintf &quot;Not running: %d named test(s) were not discovered into this session&#39;s own test list, so running them would verify some other session&#39;s code.&quot; ids.Length
+<a id="L124"></a> 124      | RunRefusal.NotDiscovered -&gt;
+<a id="L125"></a> 125        &quot;Not running: some named test ids are not among this session&#39;s discovered tests.&quot;
+<a id="L126"></a> 126  
+<a id="L127"></a> 127  module TestRunReceipt =
+<a id="L128"></a> 128    let private describeFailure (failure: TestFailure) : string =
+<a id="L129"></a> 129      match failure with
+<a id="L130"></a> 130      | TestFailure.AssertionFailed message -&gt; message
+<a id="L131"></a> 131      | TestFailure.ExceptionThrown (message, _) -&gt; message
+<a id="L132"></a> 132      | TestFailure.TimedOut after -&gt; sprintf &quot;timed out after %.0fs&quot; after.TotalSeconds
+<a id="L133"></a> 133  
+<a id="L134"></a> 134    /// One test&#39;s outcome in the run that had `generation`. A result only counts if
+<a id="L135"></a> 135    /// this very run stamped it: a pass from an earlier run is not this run&#39;s pass.
+<a id="L136"></a> 136    let private lineOutcome (generation: RunGeneration) (state: LiveTestState) (id: TestId) : LineOutcome =
+<a id="L137"></a> 137      match Map.tryFind id state.LastResults, Map.tryFind id state.ResultGenerations with
+<a id="L138"></a> 138      | Some result, Some stamped when stamped = generation -&gt;
+<a id="L139"></a> 139        match result.Result with
+<a id="L140"></a> 140        | TestResult.Passed duration -&gt; LineOutcome.Passed duration
+<a id="L141"></a> 141        | TestResult.Failed (failure, _) -&gt; LineOutcome.Failed (describeFailure failure)
+<a id="L142"></a> 142        | TestResult.Skipped reason -&gt; LineOutcome.Skipped reason
+<a id="L143"></a> 143        | TestResult.NotRun -&gt; LineOutcome.DidNotReport &quot;the engine marked it not run&quot;
+<a id="L144"></a> 144        | TestResult.NoResult reason -&gt; LineOutcome.DidNotReport (NoResultReason.describe reason)
+<a id="L145"></a> 145      | Some _, _ -&gt; LineOutcome.DidNotReport &quot;the only result is from an earlier run, not this one&quot;
+<a id="L146"></a> 146      | None, _ -&gt; LineOutcome.DidNotReport &quot;no result was reported for it&quot;
+<a id="L147"></a> 147  
+<a id="L148"></a> 148    let private countsOf (lines: ReceiptLine list) : RunCounts =
+<a id="L149"></a> 149      lines
+<a id="L150"></a> 150      |&gt; List.fold (fun counts line -&gt;
+<a id="L151"></a> 151        match line.Outcome with
+<a id="L152"></a> 152        | LineOutcome.Passed _ -&gt; { counts with Passing = counts.Passing + 1 }
+<a id="L153"></a> 153        | LineOutcome.Failed _ -&gt; { counts with Failing = counts.Failing + 1 }
+<a id="L154"></a> 154        | LineOutcome.Skipped _ -&gt; { counts with Skipping = counts.Skipping + 1 }
+<a id="L155"></a> 155        | LineOutcome.DidNotReport _ -&gt; { counts with Unreported = counts.Unreported + 1 }) { Passing = 0; Failing = 0; Skipping = 0; Unreported = 0 }
+<a id="L156"></a> 156  
+<a id="L157"></a> 157    /// AllPassed needs tests to have been named, every one to have passed here, and the source the build was made from to be in
+<a id="L158"></a> 158    /// sync with the files. Every other all-passed run says what the source was instead, so a pass over a build that is behind
+<a id="L159"></a> 159    /// the files, mid-rebuild, or of unknown currency is never spelled AllPassed.
+<a id="L160"></a> 160    let verdictOf (source: SourceState) (counts: RunCounts) : RunVerdict =
+<a id="L161"></a> 161      let total = counts.Passing + counts.Failing + counts.Skipping + counts.Unreported
+<a id="L162"></a> 162      match counts.Failing, counts.Passing = total &amp;&amp; total &gt; 0 with
+<a id="L163"></a> 163      | 0, true -&gt;
+<a id="L164"></a> 164        match source with
+<a id="L165"></a> 165        | SourceState.InSync _ -&gt; RunVerdict.AllPassed
+<a id="L166"></a> 166        | SourceState.Stale _ -&gt; RunVerdict.PassedOnStaleSource
+<a id="L167"></a> 167        | SourceState.Rebuilding _ -&gt; RunVerdict.PassedWhileRebuilding
+<a id="L168"></a> 168        | SourceState.Unknown _ -&gt; RunVerdict.PassedOnUnknownSource
+<a id="L169"></a> 169      | 0, false -&gt; RunVerdict.Incomplete
+<a id="L170"></a> 170      | _ -&gt; RunVerdict.SomeFailed
+<a id="L171"></a> 171  
+<a id="L172"></a> 172    /// What the engine can say about `requestId`, read from its own durable record.
+<a id="L173"></a> 173    let observe (requestId: RunRequestId) (state: LiveTestState) : RunReceipt =
+<a id="L174"></a> 174      match Map.tryFind requestId state.RunRequests with
+<a id="L175"></a> 175      | None -&gt; RunReceipt.Unattributable requestId
+<a id="L176"></a> 176      | Some request -&gt;
+<a id="L177"></a> 177        match request.RequestedStatus with
+<a id="L178"></a> 178        | RequestedRunStatus.Pending -&gt; RunReceipt.Pending (requestId, request.RequestedTests.Length)
+<a id="L179"></a> 179        | RequestedRunStatus.Running -&gt; RunReceipt.Started (requestId, request.RequestedTests.Length)
+<a id="L180"></a> 180        | RequestedRunStatus.Completed -&gt;
+<a id="L181"></a> 181          let nameOf (id: TestId) =
+<a id="L182"></a> 182            state.DiscoveredTests
+<a id="L183"></a> 183            |&gt; Array.tryFind (fun tc -&gt; tc.Id = id)
+<a id="L184"></a> 184            |&gt; Option.map (fun tc -&gt; tc.FullName)
+<a id="L185"></a> 185            |&gt; Option.defaultValue (TestId.value id)
+<a id="L186"></a> 186          let lines =
+<a id="L187"></a> 187            request.RequestedTests
+<a id="L188"></a> 188            |&gt; List.map (fun id -&gt;
+<a id="L189"></a> 189              { Id = id
+<a id="L190"></a> 190                Name = nameOf id
+<a id="L191"></a> 191                Outcome = lineOutcome request.RequestedGeneration state id })
+<a id="L192"></a> 192          let counts = countsOf lines
+<a id="L193"></a> 193          // Nothing has looked at the disk yet, so the source is not assessed and the verdict says so: `withSource` is what
+<a id="L194"></a> 194          // puts the real reading in.
+<a id="L195"></a> 195          let notAssessed = SourceState.Unknown UnknownReason.NotAssessed
+<a id="L196"></a> 196          RunReceipt.Ran
+<a id="L197"></a> 197            { RequestId = requestId
+<a id="L198"></a> 198              Session = request.RequestedSession
+<a id="L199"></a> 199              Generation = request.RequestedGeneration
+<a id="L200"></a> 200              Verdict = verdictOf notAssessed counts
+<a id="L201"></a> 201              Counts = counts
+<a id="L202"></a> 202              Lines = lines
+<a id="L203"></a> 203              Source = notAssessed }
+<a id="L204"></a> 204  
+<a id="L205"></a> 205    /// The receipt with the source reading a run was made against, and the verdict that follows from it. Only a run that
+<a id="L206"></a> 206    /// finished has a verdict, so every other receipt is returned as it is.
+<a id="L207"></a> 207    let withSource (source: SourceState) (receipt: RunReceipt) : RunReceipt =
+<a id="L208"></a> 208      match receipt with
+<a id="L209"></a> 209      | RunReceipt.Ran ran -&gt; RunReceipt.Ran { ran with Source = source; Verdict = verdictOf source ran.Counts }
+<a id="L210"></a> 210      | RunReceipt.Refused _
+<a id="L211"></a> 211      | RunReceipt.Pending _
+<a id="L212"></a> 212      | RunReceipt.Started _
+<a id="L213"></a> 213      | RunReceipt.Unattributable _ -&gt; receipt
+<a id="L214"></a> 214  
+<a id="L215"></a> 215    /// Every requested test that did not pass in this run. Fail-closed, and the
+<a id="L216"></a> 216    /// same set `RequestedRuns.failingIn` reports for the cohort landing gate.
+<a id="L217"></a> 217    let notPassed (receipt: RanReceipt) : TestId list =
+<a id="L218"></a> 218      receipt.Lines
+<a id="L219"></a> 219      |&gt; List.filter (fun line -&gt;
+<a id="L220"></a> 220        match line.Outcome with
+<a id="L221"></a> 221        | LineOutcome.Passed _ -&gt; false
+<a id="L222"></a> 222        | _ -&gt; true)
+<a id="L223"></a> 223      |&gt; List.map (fun line -&gt; line.Id)
+<a id="L224"></a> 224  
+<a id="L225"></a> 225    /// The decision made before anything is dispatched. Trust first (a session that
+<a id="L226"></a> 226    /// cannot be believed never runs anything), then whether there is anything to run.
+<a id="L227"></a> 227    /// `discovered` is the session&#39;s own test list, `matched` what the caller&#39;s filters
+<a id="L228"></a> 228    /// left of it, `filters` how to name those filters in a refusal.
+<a id="L229"></a> 229    let plan (trust: SessionTrust) (discovered: TestCase array) (matched: TestCase array) (filters: string) : RunPlan =
+<a id="L230"></a> 230      match SessionTrust.isTrusted trust, discovered.Length, matched.Length with
+<a id="L231"></a> 231      | false, _, _ -&gt; RunPlan.Refuse (RunRefusal.SessionNotTrusted trust)
+<a id="L232"></a> 232      | true, 0, _ -&gt; RunPlan.Refuse RunRefusal.NothingDiscovered
+<a id="L233"></a> 233      | true, _, 0 -&gt; RunPlan.Refuse (RunRefusal.NoTestMatched filters)
+<a id="L234"></a> 234      | true, _, _ -&gt; RunPlan.Run matched
+<a id="L235"></a> 235  
+<a id="L236"></a> 236    let private statusToken (receipt: RunReceipt) : string =
+<a id="L237"></a> 237      match receipt with
+<a id="L238"></a> 238      | RunReceipt.Refused _ -&gt; &quot;Refused&quot;
+<a id="L239"></a> 239      | RunReceipt.Pending _ -&gt; &quot;Pending&quot;
+<a id="L240"></a> 240      | RunReceipt.Started _ -&gt; &quot;Started&quot;
+<a id="L241"></a> 241      | RunReceipt.Ran _ -&gt; &quot;Ran&quot;
+<a id="L242"></a> 242      | RunReceipt.Unattributable _ -&gt; &quot;Unattributable&quot;
+<a id="L243"></a> 243  
+<a id="L244"></a> 244    let private refusalToken (refusal: RunRefusal) : string =
+<a id="L245"></a> 245      match refusal with
+<a id="L246"></a> 246      | RunRefusal.SessionNotTrusted _ -&gt; &quot;SessionNotTrusted&quot;
+<a id="L247"></a> 247      | RunRefusal.NothingDiscovered -&gt; &quot;NothingDiscovered&quot;
+<a id="L248"></a> 248      | RunRefusal.NoTestMatched _ -&gt; &quot;NoTestMatched&quot;
+<a id="L249"></a> 249      | RunRefusal.NotAttributed _ -&gt; &quot;NotAttributed&quot;
+<a id="L250"></a> 250      | RunRefusal.NotDiscovered -&gt; &quot;NotDiscovered&quot;
+<a id="L251"></a> 251  
+<a id="L252"></a> 252    let private lineDetail (outcome: LineOutcome) : string =
+<a id="L253"></a> 253      match outcome with
+<a id="L254"></a> 254      | LineOutcome.Passed duration -&gt; sprintf &quot;passed in %.0fms&quot; duration.TotalMilliseconds
+<a id="L255"></a> 255      | LineOutcome.Failed reason -&gt; sprintf &quot;failed: %s&quot; reason
+<a id="L256"></a> 256      | LineOutcome.Skipped reason -&gt; sprintf &quot;skipped: %s&quot; reason
+<a id="L257"></a> 257      | LineOutcome.DidNotReport reason -&gt; sprintf &quot;did not report: %s&quot; reason
+<a id="L258"></a> 258  
+<a id="L259"></a> 259    let private waitAdvice (requestId: RunRequestId) : string =
+<a id="L260"></a> 260      sprintf &quot;Ask again with run_tests receipt_id=%s (and wait_seconds) to see the result.&quot; ((RunRequestId.value requestId).ToString())
+<a id="L261"></a> 261  
+<a id="L262"></a> 262    /// Plain-language receipt for the text block of the tool result.
+<a id="L263"></a> 263    let summarize (receipt: RunReceipt) : string =
+<a id="L264"></a> 264      match receipt with
+<a id="L265"></a> 265      | RunReceipt.Refused refusal -&gt; RunRefusal.describe refusal
+<a id="L266"></a> 266      | RunReceipt.Pending (requestId, requested) -&gt;
+<a id="L267"></a> 267        sprintf &quot;Queued %d test(s); the worker has not started them. %s&quot; requested (waitAdvice requestId)
+<a id="L268"></a> 268      | RunReceipt.Started (requestId, requested) -&gt;
+<a id="L269"></a> 269        sprintf &quot;Running %d test(s). %s&quot; requested (waitAdvice requestId)
+<a id="L270"></a> 270      | RunReceipt.Unattributable requestId -&gt;
+<a id="L271"></a> 271        sprintf &quot;Request %s cannot be attributed: it was never made, or it aged out of the engine&#39;s bounded record. Run run_tests again.&quot; ((RunRequestId.value requestId).ToString())
+<a id="L272"></a> 272      | RunReceipt.Ran ran -&gt;
+<a id="L273"></a> 273        let c = ran.Counts
+<a id="L274"></a> 274        let head =
+<a id="L275"></a> 275          sprintf &quot;%d passed, %d failed, %d skipped, %d did not report (session %s, run %d).&quot;
+<a id="L276"></a> 276            c.Passing c.Failing c.Skipping c.Unreported ran.Session (RunGeneration.value ran.Generation)
+<a id="L277"></a> 277        let verdict =
+<a id="L278"></a> 278          match ran.Verdict with
+<a id="L279"></a> 279          | RunVerdict.AllPassed -&gt; &quot;Every requested test passed in this run.&quot;
+<a id="L280"></a> 280          | RunVerdict.SomeFailed -&gt; &quot;Some tests failed:&quot;
+<a id="L281"></a> 281          | RunVerdict.Incomplete -&gt; &quot;This is not green: not every test passed in this run.&quot;
+<a id="L282"></a> 282          | RunVerdict.PassedOnStaleSource -&gt;
+<a id="L283"></a> 283            &quot;Every requested test passed, but on STALE source: they ran the build, not the files. This is not green.&quot;
+<a id="L284"></a> 284          | RunVerdict.PassedWhileRebuilding -&gt;
+<a id="L285"></a> 285            &quot;Every requested test passed, but a rebuild was in progress, so this says nothing about the edits it is picking up. This is not green.&quot;
+<a id="L286"></a> 286          | RunVerdict.PassedOnUnknownSource -&gt;
+<a id="L287"></a> 287            &quot;Every requested test passed, but whether the build is current could not be told. This is not green.&quot;
+<a id="L288"></a> 288        let problems =
+<a id="L289"></a> 289          ran.Lines
+<a id="L290"></a> 290          |&gt; List.filter (fun line -&gt; match line.Outcome with LineOutcome.Passed _ -&gt; false | _ -&gt; true)
+<a id="L291"></a> 291          |&gt; List.map (fun line -&gt; sprintf &quot;  %s: %s&quot; line.Name (lineDetail line.Outcome))
+<a id="L292"></a> 292        let source = sprintf &quot;Source: %s&quot; (SourceState.describe ran.Source)
+<a id="L293"></a> 293        String.concat &quot;\n&quot; (head :: verdict :: problems @ [ source ])
+<a id="L294"></a> 294  
+<a id="L295"></a> 295    /// The receipt as data, with a stable token for every case so an agent branches on
+<a id="L296"></a> 296    /// the token and never parses the text.
+<a id="L297"></a> 297    let toJson (receipt: RunReceipt) : System.Text.Json.Nodes.JsonObject =
+<a id="L298"></a> 298      let node = System.Text.Json.Nodes.JsonObject()
+<a id="L299"></a> 299      node[&quot;status&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(statusToken receipt)
+<a id="L300"></a> 300      node[&quot;message&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(summarize receipt)
+<a id="L301"></a> 301      match receipt with
+<a id="L302"></a> 302      | RunReceipt.Refused refusal -&gt;
+<a id="L303"></a> 303        node[&quot;reason&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(refusalToken refusal)
+<a id="L304"></a> 304      | RunReceipt.Pending (requestId, requested)
+<a id="L305"></a> 305      | RunReceipt.Started (requestId, requested) -&gt;
+<a id="L306"></a> 306        node[&quot;receiptId&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value requestId).ToString())
+<a id="L307"></a> 307        node[&quot;requested&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(requested)
+<a id="L308"></a> 308      | RunReceipt.Unattributable requestId -&gt;
+<a id="L309"></a> 309        node[&quot;receiptId&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value requestId).ToString())
+<a id="L310"></a> 310      | RunReceipt.Ran ran -&gt;
+<a id="L311"></a> 311        node[&quot;receiptId&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value ran.RequestId).ToString())
+<a id="L312"></a> 312        node[&quot;session&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(ran.Session)
+<a id="L313"></a> 313        node[&quot;generation&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(RunGeneration.value ran.Generation)
+<a id="L314"></a> 314        node[&quot;verdict&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(RunVerdict.token ran.Verdict)
+<a id="L315"></a> 315        // The disk against the build the tests ran against: its own field, and not the REPL&#39;s `replFreshness`.
+<a id="L316"></a> 316        node[&quot;source&quot;] &lt;- System.Text.Json.Nodes.JsonNode.Parse(Json.serialize Json.standard (SourceState.toWire ran.Source))
+<a id="L317"></a> 317        let counts = System.Text.Json.Nodes.JsonObject()
+<a id="L318"></a> 318        counts[&quot;passing&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Passing)
+<a id="L319"></a> 319        counts[&quot;failing&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Failing)
+<a id="L320"></a> 320        counts[&quot;skipping&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Skipping)
+<a id="L321"></a> 321        counts[&quot;unreported&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Unreported)
+<a id="L322"></a> 322        node[&quot;counts&quot;] &lt;- counts
+<a id="L323"></a> 323        let lines = System.Text.Json.Nodes.JsonArray()
+<a id="L324"></a> 324        for line in ran.Lines do
+<a id="L325"></a> 325          let item = System.Text.Json.Nodes.JsonObject()
+<a id="L326"></a> 326          item[&quot;id&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(TestId.value line.Id)
+<a id="L327"></a> 327          item[&quot;name&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(line.Name)
+<a id="L328"></a> 328          item[&quot;outcome&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(LineOutcome.token line.Outcome)
+<a id="L329"></a> 329          item[&quot;detail&quot;] &lt;- System.Text.Json.Nodes.JsonValue.Create(lineDetail line.Outcome)
+<a id="L330"></a> 330          lines.Add item
+<a id="L331"></a> 331        node[&quot;lines&quot;] &lt;- lines
+<a id="L332"></a> 332      node
+<a id="L333"></a> 333  
+</pre></body></html>

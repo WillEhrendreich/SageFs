@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Hot reload checked on Windows and macOS</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="hot-reload-checked-on-windows-and-macos">Hot reload checked on Windows and macOS</h1>
+<p>Roadmap item: <code>hot-reload-on-windows-and-macos</code> (Later, Platform). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898 (0.6.945). Every <code>path:line</code> below was read that day; where the older plan under this section disagrees, this wins. The maintainer has no Mac and after 2026-11-12 no agent time, so part A is a work order for a contributor who has one, and part B is the Linux-side work anyone can do.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>A person on macOS or Windows asks <code>sagefs check</code> what is known about hot reload on their machine and gets a line that comes from evidence: <code>proven by leg &lt;name&gt; since &lt;version&gt;</code>, <code>known broken, see #149</code>, or <code>unproven: no leg runs here</code>. The Readme and <code>docs/how-hot-reload-works.md</code> say the same thing because a test ties their sentences to one table. Separately, the two open macOS bugs get the data they are blocked on: the exact failure text of the five &ldquo;the real detours&rdquo; tests (#149) and the <code>[watcher]</code> lines after a save (#174). Outcome gate for the table: <code>PlatformSupportTests</code> in the default suite plus a hosted-runner leg per platform in <code>main.yml</code> that runs the <code>--platform-proof</code> lane; a row moves to <code>Proven</code> only in the commit that names a green leg. Linux x64 is the only platform with evidence today. macOS arm64 is <code>KnownBroken</code> for the detour cells and unproven for everything else; macOS x64, Windows x64 and Linux arm64 are unproven everywhere.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The five failing cases are the <code>testCase</code>s of <code>testList &quot;the real detours&quot;</code> at <code>SageFs.Tests/GenericReloadTests.fs:250</code>, lines 252, 279, 296, 328, 345; the list is a plain <code>[&lt;Tests&gt;]</code> (<code>:161</code>), default tier. <code>HarmonyCanaryTests.fs:69</code> &ldquo;HarmonyCanary integration&rdquo; (its one real detour at <code>:71</code>) and <code>DetourEntryPointTests.fs:36</code> are default tier too. The real-app save is <code>Integration.hostCaseTask &quot;real file save hot-reloads a running module-declared app (save-driven, no restart)&quot;</code> at <code>WebAppHotReloadVerificationTests.fs:511</code>, <code>--integration-host</code>.</li>
+<li>Platform-shaped code: <code>resolveJitCodeAddress</code> decodes the x64 <code>FF 25</code> precode (<code>SageFs.Core/Middleware/HotReloadCore.fs:202-209</code>, used at <code>:234</code>); <code>module private NativeDetours</code> reaches MonoMod's <code>GetNativeMethodBody</code> and <code>CreateNativeDetour</code> by reflection (<code>:768-783</code>); <code>GenericReload.sharedStub</code> (<code>SageFs.Core/Middleware/GenericReload.fs:504</code>) and <code>returnsThroughBuffer</code> (<code>:498</code>) assume the x64 struct-return convention. <code>HotReloadDebuggerTests.fs:57</code> refuses anything but Linux x64 and says so (<code>:59</code>).</li>
+<li>Docs that make the claim: <code>Readme.md:73</code> (names #149, #174, #183, #148), <code>docs/how-hot-reload-works.md:243</code>, <code>docs/decisions.md:458</code> (&ldquo;Not tried: ... Windows and macOS&rdquo;).</li>
+<li>CI: <code>.github/workflows/main.yml</code> has <code>local</code> (<code>:57</code>, self-hosted) and <code>pr</code> (<code>:244</code>, <code>ubuntu-latest</code>, runs <code>dotnet fsi ci-pipeline.fsx -- ci</code>). Both check out <code>sagefs.nvim</code> and set <code>SAGEFS_NVIM_DIR</code> (<code>:85</code>, <code>:269</code>) because <code>SseParityTests.fs:133</code> reads it in a module-level <code>let</code> and a missing folder aborts the test process. <code>ci-pipeline.fsx</code>: <code>tierArgs</code> (<code>:66</code>), <code>hasTier</code> (<code>:69</code>), stages <code>restore mcp sdk fork</code> (<code>:1735</code>), <code>restore harmony fork</code> (<code>:1766</code>, commands at <code>:1776-1786</code>, constants <code>:95-107</code>), <code>build</code> (<code>:1789</code>), <code>test tiers</code> (<code>:1951</code>), <code>packaged tool smoke</code> (<code>:2169</code>). <code>mcpPackProjects</code> (<code>:1597</code>) lists the three SDK projects to pack. <code>nuget.config</code> points at <code>mcp-sdk-nupkg</code> and <code>harmony-nupkg</code> (<code>:5-6</code>). <code>global.json</code> pins SDK <code>11.0.100-rc.1.26425.128</code> with <code>rollForward: latestFeature</code>.</li>
+<li>Tiers and ratchets: <code>Program.fs</code> dispatches <code>--ratchets</code> (<code>:250-278</code>), <code>--integration-host</code> (<code>:299</code>), <code>--integration-browser</code> (<code>:374</code>), through <code>TrustSignal.run</code>; <code>Ratchet.register</code> is <code>TestInfrastructure.fs:774</code>, <code>Integration.register</code> <code>:475</code>. <code>EnvCheck.checkMachineTier</code> (<code>SageFs/EnvCheck.fs:664</code>), <code>runAll</code> (<code>:684</code>). <code>EnvCheckTests.fs</code> has lists for <code>isPortFree</code>, <code>findFsproj</code>, <code>checkFsproj</code>, <code>checkPort</code>, <code>checkDotnetSdk</code> (<code>:69-188</code>), none for the machine tier.</li>
+<li>#174's instrument shipped: <code>[watcher] &lt;path&gt; changed, queued for live testing</code> / <code>changed, dropped: &lt;reason&gt;</code> / <code>dropped at read: &lt;reason&gt;</code> at <code>SageFs/DaemonMode.fs:1453, 1455, 1501</code>, reasons from <code>WatchDrop</code> (<code>SageFs.Core/FileWatcher.fs:273</code>), commit 759b2967, in 0.6.945. The issue is labelled <code>waiting-on-reporter</code>.</li>
+<li>Not built: <code>PlatformSupport.fs</code>, <code>checkPlatform</code>, the <code>--platform-proof</code> lane, the <code>platform</code> pipeline token, the <code>main.yml</code> matrix job. <code>[not verified]</code>: GitHub's current hosted macOS and Windows runner labels; that the Harmony fork builds on macOS or Windows at all.</li>
+</ul>
+<h3 id="part-a.work-order-for-a-contributor-with-a-mac-149-and-174">Part A. Work order for a contributor with a Mac (#149 and #174)</h3>
+<p>What is needed is output, not a fix. Attach everything to the issue as text, not screenshots.</p>
+<p><strong>A0. Environment.</strong> Any Apple Silicon Mac; an Intel Mac is a second data point and welcome. Install the .NET SDK <code>global.json</code> names (11.0.100-rc.1 or a later 11.0.1xx) and, for #174, the .NET 10 SDK too. Attach <code>sw_vers</code>, <code>uname -m</code>, <code>dotnet --info | head -20</code>.</p>
+<p><strong>A1. Bootstrap the repo.</strong> The two forked packages are not on any feed, so a plain build fails at restore until these run (they are the same commands <code>ci-pipeline.fsx:1735-1786</code> runs):</p>
+<pre><code class="language-bash">git clone https://github.com/WillEhrendreich/SageFs.git &amp;&amp; cd SageFs
+git clone --depth 1 https://github.com/WillEhrendreich/sagefs.nvim.git ../sagefs.nvim   # SseParityTests reads its Lua; without it the test process aborts (exit 134)
+git clone --depth 1 https://github.com/WillEhrendreich/ModelContextProtocolSdk.git mcp-sdk
+for p in ModelContextProtocol.Core ModelContextProtocol ModelContextProtocol.AspNetCore; do dotnet pack &quot;mcp-sdk/src/$p&quot; -o mcp-sdk-nupkg -c Release -p:NuGetAudit=false; done
+git clone --no-checkout https://github.com/WillEhrendreich/LibHarmony.git harmony-fork
+git -C harmony-fork fetch --depth 1 origin ffb6e9cabd1b83d4a51ef02fcaa914bf1269e51d &amp;&amp; git -C harmony-fork checkout --force ffb6e9cabd1b83d4a51ef02fcaa914bf1269e51d &amp;&amp; git -C harmony-fork submodule update --init --recursive --depth 1
+dotnet build harmony-fork/Lib.Harmony/Lib.Harmony.csproj -c Release -p:SageFsBuild=1
+dotnet pack harmony-fork/Lib.Harmony/Lib.Harmony.csproj -c Release --no-build -o harmony-nupkg -p:SageFsBuild=1
+dotnet build SageFs.Tests -c Release
+</code></pre>
+<p>The three pack projects are <code>mcpPackProjects</code> (<code>ci-pipeline.fsx:1597</code>, dirs at <code>:105-108</code>). If the Harmony build or pack fails on the Mac, stop and attach that output: it is itself the answer for #149's &ldquo;is it the Harmony fork on arm64&rdquo; question.</p>
+<p><strong>A2. #149, the five detour tests.</strong></p>
+<pre><code class="language-bash">dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;the real detours&quot; 2&gt;&amp;1 | tee detours-macos.txt
+</code></pre>
+<p>Attach <code>detours-macos.txt</code> whole. Check the <code>TRUST</code> line says <code>ran=5</code>; <code>ran=0</code> means the filter matched nothing and the file is useless. Then the two probes the plan's &ldquo;Measure first&rdquo; asks for, if you can spare an hour: add two throwaway <code>testCase</code>s in <code>HarmonyCanaryTests.fs</code> (a) <code>CreateNativeDetour</code> between two plain static methods redirects a call, (b) a native detour of a generic method's shared body to a stub with the hidden-argument signature records the argument it receives. Run with <code>--filter-test-list &quot;HarmonyCanary&quot;</code> and attach. (a) red means Harmony or MonoMod on arm64 macOS; (a) green and (b) wrong means <code>sharedStub</code>'s argument order is x64-only.</p>
+<p><strong>A3. #174, the missed save.</strong> Install the released tool, not the tree: <code>dotnet tool install --global SageFs</code> (0.6.945 or newer, which has the <code>[watcher]</code> lines), start the daemon as you normally do, and run the issue's four steps exactly as written there (two <code>net10.0</code> projects, <code>global.json</code> pinning 10.0.201, a <code>livetesting</code> session, save <code>Tests.fs</code>, save <code>Lib.fs</code>). After each save, read the daemon log: <code>curl -s http://localhost:37750/api/daemon-info</code> gives <code>logPath</code> (<code>docs/TROUBLESHOOTING.md:220-230</code>), launchd console output is under <code>~/Library/Logs/sagefs/</code> (<code>Readme.md:235</code>). Attach every <code>[watcher]</code> and <code>[live]</code> line from session start to the end. The three outcomes the issue's second comment lists are what decide the next step; no line at all after a save means macOS never raised the event to .NET.</p>
+<p><strong>A4. Also.</strong> Run the unfiltered default suite once, <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary 2&gt;&amp;1 | tail -60</code>, and attach the tail: it tells us whether #148's fix (0.6.914) holds and whether anything else is macOS-shaped.</p>
+<h3 id="part-b.steps-on-linux-the-table-the-check-line-the-lane">Part B. Steps on Linux (the table, the check line, the lane)</h3>
+<ol>
+<li><strong>Pure.</strong> RED <code>SageFs.Tests/PlatformSupportTests.fs</code>: &ldquo;WHY - a platform nobody listed is Unproven, never supported&rdquo; (<code>evidenceFor { Os = MacOS; Arch = Arm64 } GenericSharedBody</code> is <code>KnownBroken &quot;#149&quot;</code>, an invented <code>{ Windows; Arm64 }</code> is <code>Unproven</code>), and the totality property over the three DUs. Register in <code>SageFs.Tests.fsproj</code> beside <code>EnvCheckTests.fs</code> (<code>:956</code>). Then <code>SageFs.Core/PlatformSupport.fs</code> with the types from the Design section; table seeded Linux x64 <code>Proven</code> (leg <code>pr</code>, since the version at HEAD), macOS arm64 <code>KnownBroken</code> for the four detour cells, everything else <code>Unproven</code>. <code>ofRuntime</code> is the one edge function.</li>
+<li><strong>Edge.</strong> <code>checkPlatform ()</code> in <code>EnvCheck.fs</code> beside <code>checkMachineTier</code> (<code>:664</code>), added to <code>runAll</code> (<code>:684</code>); RED in <code>EnvCheckTests.fs</code> first (<code>Warn</code> with the issue id for macOS arm64, <code>Pass</code> for Linux x64).</li>
+<li><strong>Pure.</strong> <code>PlatformDocsTests.fs</code>: every <code>KnownBroken</code> issue id appears in <code>Readme.md</code> and <code>docs/how-hot-reload-works.md</code>; neither uses &ldquo;proven&rdquo; for a platform whose row is not <code>Proven</code>. Then fix <code>docs/decisions.md:458</code> to point at the table.</li>
+<li><strong>Edge.</strong> <code>PlatformProof.register</code> in <code>TestInfrastructure.fs</code> (after <code>Ratchet</code>, <code>:748</code>), the <code>--platform-proof</code> dispatch in <code>Program.fs</code> through <code>TrustSignal.run</code>, registration by reference in <code>GenericReloadTests.fs</code>, <code>HarmonyCanaryTests.fs</code>, <code>DetourEntryPointTests.fs</code>. Must be Trusted on Linux before any other platform sees it. <code>TrustSignalTests</code> will demand the tier appears in <code>ci-pipeline.fsx</code>; that is step 5.</li>
+<li><strong>Edge.</strong> <code>ci-pipeline.fsx</code>: token <code>platform</code> in <code>tierArgs</code>, stages <code>platform build</code> (the two restores, <code>dotnet build SageFs.Tests -c Release</code>) and <code>platform proof</code>, <code>when'</code> guards on every Linux-only stage, and a wiring test that fails on a stage with neither.</li>
+<li><strong>Edge.</strong> <code>main.yml</code> job <code>platform</code>, hosted runners only, <code>continue-on-error</code> while no row is <code>Proven</code>, the <code>sagefs.nvim</code> checkout and <code>SAGEFS_NVIM_DIR</code> copied from the <code>pr</code> job. <code>DECISION:</code> confirm each runner label on GitHub's current list before merging; the plan's labels are from memory. First push is expected red on macOS; its log is the #149 evidence if Part A never happens.</li>
+<li><code>--platform-proof --with-app</code> and <code>platform tool smoke</code> (<code>scripts/smoke-test.fsx</code> against an installed nupkg), after 6 is green anywhere.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> <code>PlatformSupport.evidenceFor</code> over the enumerated DUs before writing the test.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>... --summary --filter-test-list &quot;PlatformSupport&quot;</code>; read <code>ran=</code>.</li>
+<li>The lane: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --platform-proof</code> must print <code>TRUST tier=platform-proof ... verdict=Trusted</code> on Linux. Acceptance: unfiltered <code>--summary</code>, and the <code>pr</code> job green on a pull request.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>TrustSignalTests</code> fails the fast suite if a registered tier is not invoked by <code>ci-pipeline.fsx</code>: steps 4 and 5 land in one push or 4 stays red.</li>
+<li>Hosted runners only for anything a pull request reaches; <code>TrustSignalTests</code> checks that too.</li>
+<li><code>publish.yml</code> publishes on a green <code>main build</code>: a gating red leg blocks every release. Keep <code>gating: false</code> until a row is <code>Proven</code>.</li>
+<li>SAGE-005: <code>describe (os: string) (arch: string)</code> is the shape to avoid; the <code>Platform</code> record is the parameter.</li>
+<li>No new NuGet package; no <code>Version</code> in an <code>.fsproj</code>.</li>
+<li>Linux-only machine: nothing in Part B proves a platform. Only Part A or a hosted leg does.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Part A: an afternoon for a contributor with a Mac, no code. Part B: steps 1 to 3 a day, 4 to 6 three or four days, 7 later. 1 and 2 in parallel after the types compile; 3 any time; 4 then 5 in one push; 6 after. First commit: <code>test(platform): a platform nobody listed is Unproven, never supported</code>, RED, with the <code>.fsproj</code> line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Fixing #149: its own plan once A2 or step 6 says whether the fault is Harmony, the stub or the canary.</li>
+<li>A native <code>SageFs.Host.exe</code> for Windows: the muxer path works and nothing has shown it does not.</li>
+<li>A macOS 27 self-hosted runner: one run on a contributor's Mac is enough.</li>
+<li>Rows for the getter sandbox (<code>getter-sandbox-beyond-linux</code>) and start-on-login: they reuse the legs this item adds.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a platform nobody listed is Unproven. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A person on macOS (Apple Silicon or Intel), Windows or Linux arm64 can ask SageFs what is known about hot reload on their machine and get an answer that comes from a CI run on that platform. <code>sagefs check</code> prints one line per platform fact (<code>hot reload detours: unproven on macOS arm64, see #149</code>, or <code>proven by leg windows-x64, since 0.6.9xx</code>), and the Readme and <code>docs/how-hot-reload-works.md</code> say the same thing because a test ties their sentences to the same table. The table moves a row to <code>Proven</code> only in a commit that also names a CI leg that ran green on that platform.</p>
+<p>The outcome gate is a CI leg per platform that runs three things on a GitHub-hosted runner: the in-process detour proof, the packaged-tool session smoke, and one real save that the same running app serves with the new value. The matrix is five platforms (macOS arm64, macOS x64, Windows x64, Linux arm64, and Linux x64 as the control that already passes) against five cells (plain static detour, value-type generic body, shared generic body, instance member, real app save). No cell is skipped silently: a cell a platform cannot run is a <code>KnownBroken</code> or <code>Unproven</code> row, and the leg's exit code says so.</p>
+<p>The plan stops short of fixing the five #149 failures. It gets their exact text from CI with no Mac in the loop, and it replaces the guess behind &ldquo;does hot reload work here&rdquo; with a table row.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>CI shape, all read this session:</p>
+<ul>
+<li><code>.github/workflows/main.yml</code> has two jobs. <code>local</code> runs on <code>[self-hosted, sagefs-local]</code> for push and dispatch and promotes the bundle the local gate built. <code>pr</code> runs <code>dotnet fsi ci-pipeline.fsx -- ci</code> on <code>ubuntu-latest</code>. There is no Windows or macOS job. Commit <code>5358bcfd</code> (&ldquo;ci: collapse to a single Linux leg, drop the windows job&rdquo;) removed the last one, and the header comment in <code>ci-pipeline.fsx</code> says &ldquo;If a real Windows runtime issue ever surfaces, add a scheduled windows smoke back.&rdquo;</li>
+<li><code>.github/workflows/publish.yml</code> publishes only when the <code>main build</code> workflow run concluded <code>success</code>. A failing extra job in <code>main.yml</code> therefore blocks a release. This shapes the whole design below.</li>
+<li><code>ci-pipeline.fsx</code> is one <code>pipeline &quot;sagefs&quot;</code> with stages: <code>source ratchets</code>, <code>restore mcp sdk fork</code>, <code>restore harmony fork</code>, <code>build</code>, <code>ratchets</code>, <code>build other frameworks</code>, <code>format</code>, <code>build samples for integration suites</code>, three <code>vscode ...</code> stages, <code>test tiers</code>, <code>classify failures</code>, <code>trust report</code>, <code>package vscode extension</code>, <code>pack release bundle</code>, <code>packaged tool smoke</code>. The tokens <code>ci</code> and <code>release</code> are read with <code>hasTier</code> and stripped by <code>tierArgs</code>; stages gate themselves with <code>when'</code>.</li>
+<li>Linux assumptions inside it: each tier runs in a <code>systemd-run --user --scope</code>, Chromium installs from <code>.playwright/node/linux-x64/node</code>, tiers run in reflink clones. A Windows or macOS leg cannot reuse the <code>test tiers</code> stage as it stands.</li>
+<li>The two Linux jobs each check out <code>sagefs.nvim</code> and set <code>SAGEFS_NVIM_DIR</code>. The reason is written in <code>main.yml</code>: <code>SseParityTests</code> reads that repo's Lua from a module-level <code>let</code>, and when the folder is missing the type initializer throws and aborts the process (exit 134). Any new lane that forces test discovery hits the same crash.</li>
+</ul>
+<p>Hot reload code and its known platform assumptions:</p>
+<ul>
+<li>The five tests of issue #149 are the five <code>testCase</code>s in <code>testList &quot;the real detours&quot;</code> in <code>SageFs.Tests/GenericReloadTests.fs</code> (lines 252, 279, 296, 328, 345). The last one asserts a refusal, so on macOS arm64 even a refusal case fails. On 2026-11-11 the issue has one comment (Will, 2026-11-01) asking the reporter for the filtered run's output, and still no failure text.</li>
+<li><code>SageFs.Core/Middleware/HotReloadCore.fs</code> (<code>module private NativeDetours</code>, near line 764) reaches MonoMod's <code>PlatformTriple</code> by reflection and calls <code>GetNativeMethodBody</code> and <code>CreateNativeDetour</code>.</li>
+<li><code>SageFs.Core/Middleware/GenericReload.fs</code> <code>sharedStub</code> (line 504) builds a <code>DynamicMethod</code> whose signature is <code>self; hidden; visible</code>, then <code>calli</code>s the new body. Its comment on <code>returnsThroughBuffer</code> (line 497) says a struct return buffer comes &ldquo;before the hidden argument&rdquo;. That is the x64 calling convention. I did not check the arm64 one.</li>
+<li><code>HotReloadCore.fs</code> line 202 (<code>resolveJitCodeAddress</code>) decodes <code>FF 25</code> (an x64 <code>jmp [rip+disp]</code>) to find the real code. The comment says &ldquo;On x64 .NET&rdquo;. An arm64 method has a different precode stub, so the canary that confirms a detour changed bytes is x64-shaped.</li>
+<li><code>docs/decisions.md</code> line 458 (on 2026-11-11) lists &ldquo;Windows and macOS&rdquo; under &ldquo;Not tried&rdquo;. <code>HotReloadDebuggerTests.fs</code> line 57 fails on anything but Linux x64.</li>
+<li>The Harmony stack is a fork: <code>restore harmony fork</code> clones LibHarmony at a pinned commit and builds <code>SageFs.Harmony 2.4.2-sagefs.1</code>. <code>Directory.Build.props</code> explains the MonoMod patch for .NET 11.</li>
+</ul>
+<p>Install and first session on each platform:</p>
+<ul>
+<li><code>runtimes/</code> carries tree-sitter natives for <code>linux-x64</code>, <code>linux-arm64</code>, <code>osx-x64</code>, <code>osx-arm64</code> and <code>win-x64</code>.</li>
+<li><code>Args.resolveHostLaunch</code> (<code>SageFs.Core/Args.fs</code> line 287) prefers <code>SageFs.Host.exe</code> on Windows and falls back to running <code>SageFs.Host.dll</code> through the dotnet muxer. The <code>ci-pipeline.fsx</code> header says a Windows user gets the muxer path. I did not unpack a nupkg to confirm that <code>SageFs.Host.exe</code> is absent.</li>
+<li><code>scripts/smoke-test.fsx</code> (602 lines, plain F#: <code>Process</code>, <code>HttpClient</code>) installs nothing itself; the <code>packaged tool smoke</code> stage installs the nupkg to a throwaway <code>--tool-path</code> and runs the script against that install. Nothing ever ran it on Windows or macOS.</li>
+<li><code>Features.MachineMemory.current</code> reads <code>/proc/meminfo</code> on Linux and approximates elsewhere (its own doc comment says so).</li>
+<li>Many tests are already guarded for Windows (<code>4609ff06</code>: they are registered only where they mean something), so someone has thought about Windows. Nobody has run the suite there.</li>
+<li><code>sagefs check</code> (<code>SageFs/EnvCheck.fs</code>, <code>runAll</code> line 684) has no platform line. <code>checkMachineTier</code> (line 664) is the precedent for an informational one.</li>
+<li>Today a user learns the status only from one paragraph in <code>Readme.md</code> (line 73) and one bullet in <code>docs/how-hot-reload-works.md</code> (line 243).</li>
+</ul>
+<h2 id="design">Design</h2>
+<h3 id="the-evidence-table">The evidence table</h3>
+<p>A new vertical slice <code>SageFs.Core/PlatformSupport.fs</code>, pure, no Option or bool state:</p>
+<pre><code class="language-fsharp">type OsName = Linux | MacOS | Windows
+type CpuArch = X64 | Arm64
+type Platform = { Os: OsName; Arch: CpuArch }
+
+type PlatformCapability =
+  | PlainDetour | GenericOwnBody | GenericSharedBody | InstanceMember | RealAppSave
+  | PackagedToolSession | ThreadSandbox   // ThreadSandbox rows belong to getter-sandbox-beyond-linux
+
+type Evidence =
+  | Proven of leg: string * since: string
+  | KnownBroken of issue: string * symptom: string
+  | Unproven of why: string
+
+module PlatformSupport =
+  val table : (Platform * PlatformCapability * Evidence) list
+  val evidenceFor : Platform -&gt; PlatformCapability -&gt; Evidence   // total: a missing row is Unproven &quot;no leg runs here&quot;
+  val describe : Platform -&gt; PlatformCapability -&gt; string        // one line for `sagefs check`
+  val ofRuntime : unit -&gt; Platform                               // edge, from RuntimeInformation
+</code></pre>
+<p><code>evidenceFor</code> is total on purpose. A platform nobody listed answers <code>Unproven</code>. The table lives in code because an installed tool cannot read <code>quality/</code>. <code>quality/definition-of-done.json</code> already carries run ids for client journeys; platform rows can cite the same run id and commit in <code>since</code>, and a ratchet checks that each <code>Proven</code> leg name exists in <code>main.yml</code> (see Tests).</p>
+<p><code>sagefs check</code> gets <code>checkPlatform ()</code> beside <code>checkMachineTier</code>, <code>Status.Pass</code> for <code>Proven</code>, <code>Status.Warn</code> with a hint for <code>Unproven</code> and <code>KnownBroken</code>.</p>
+<h3 id="the-platform-lane">The platform lane</h3>
+<p>A new tier flag <code>--platform-proof</code> in <code>SageFs.Tests</code>, built the way the ratchet lane is built (<code>TestInfrastructure.Ratchet</code>, <code>Program.fs</code> line 242): a registry <code>PlatformProof.register</code> that selects existing tests by the identity of their bodies, so nothing moves out of the default suite and a typo cannot drop a test. It runs through <code>TrustSignal.run</code>, so zero ran is <code>NothingRan</code> (exit 3). AGENTS.md forbids a gate reachable only by a name filter; this is the sanctioned shape.</p>
+<p>The lane registers, by reference:</p>
+<table>
+<thead>
+<tr>
+<th>Cell</th>
+<th>Existing test</th>
+<th>Needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>plain static detour</td>
+<td><code>HarmonyCanaryTests</code> &ldquo;detourMethod with canary confirms successful Harmony detour&rdquo;</td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>value-type generic body, shared generic body, instance member</td>
+<td>the five cases of &ldquo;the real detours&rdquo; in <code>GenericReloadTests.fs</code></td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>entry point</td>
+<td><code>DetourEntryPointTests</code></td>
+<td>nothing</td>
+</tr>
+<tr>
+<td>real app save</td>
+<td><code>WebAppHotReloadVerificationTests</code> &ldquo;real file save hot-reloads a running module-declared app (save-driven, no restart)&rdquo; (line 508, a <code>hostCaseTask</code>)</td>
+<td>built FSI host, free ports, about a minute</td>
+</tr>
+</tbody>
+</table>
+<p>The first four rows run in seconds in one process. The last row boots a daemon, so it is a second lane flag, <code>--platform-proof --with-app</code>, and the leg runs the cheap lane first so a macOS failure shows in the first minutes.</p>
+<h3 id="the-pipeline">The pipeline</h3>
+<p><code>ci-pipeline.fsx</code> gets one more token, <code>platform</code> (add it to <code>tierArgs</code>, read it with <code>hasTier</code>). New stages <code>platform build</code>, <code>platform proof</code>, <code>platform app save</code> and <code>platform tool smoke</code> carry <code>when' platformRequested</code>. Every Linux-only stage gets <code>when' (not platformRequested)</code>. A wiring test in the style of <code>PackagedToolSmokeWiringTests</code> fails if a stage declares neither, so a new stage cannot forget which world it belongs to.</p>
+<p><code>platform build</code> is: <code>restore harmony fork</code> (its <code>dotnet build</code> and <code>dotnet pack</code> are portable), then <code>dotnet build SageFs.Tests -c Release</code>. It skips samples, VS Code and the second framework. <code>platform tool smoke</code> packs, installs the nupkg to a throwaway <code>--tool-path</code>, and runs <code>scripts/smoke-test.fsx</code> against it, the same code path <code>packaged tool smoke</code> uses on Linux. The pack on a non-Linux runner is not the release artifact; the smoke exists to prove the install-and-first-session path on that OS, which is what Advent readers on Windows and macOS will do first.</p>
+<h3 id="the-workflow-job">The workflow job</h3>
+<p>One new job <code>platform</code> inside the existing <code>main.yml</code> workflow:</p>
+<pre><code class="language-yaml">platform:
+  strategy:
+    fail-fast: false
+    matrix:
+      include:
+        - { leg: macos-arm64,   runs-on: macos-15,          gating: false }
+        - { leg: macos-x64,     runs-on: macos-15-intel,    gating: false }
+        - { leg: windows-x64,   runs-on: windows-latest,    gating: false }
+        - { leg: linux-arm64,   runs-on: ubuntu-24.04-arm,  gating: false }
+  runs-on: ${{ matrix.runs-on }}
+  continue-on-error: ${{ !matrix.gating }}
+</code></pre>
+<p>Hosted runners only: the self-hosted label is never used for a job a pull request can reach (a rule <code>TrustSignalTests</code> already enforces). The labels above are what I know of GitHub's public-repo runner set; I could not check GitHub's current list from here, so step 3 confirms each label before it is merged. <code>continue-on-error</code> is the answer to the publish coupling: while a leg is <code>Unproven</code>, a red leg shows a red mark on the job and does not stop <code>publish.yml</code>. The flip to <code>gating: true</code> happens in the same commit that sets the row to <code>Proven</code>, and a wiring test fails if a row is <code>Proven</code> while its leg is not gating, or the reverse.</p>
+<h3 id="wire-and-client-impact">Wire and client impact</h3>
+<p>None on the daemon wire. <code>sagefs-vscode</code> and <code>sagefs.nvim</code> are untouched. The Readme and <code>docs/how-hot-reload-works.md</code> sentences change. A test (<code>PlatformDocsTests</code>) asserts that every <code>KnownBroken</code> issue id appears in the Readme and that the Readme does not use the word &ldquo;proven&rdquo; for a platform whose row is not <code>Proven</code>. None of these files is on the wire-surface list in AGENTS.md, so no commit here needs a <code>Plugin:</code> trailer.</p>
+<p>Token cost: no new MCP tool.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, in this order:</p>
+<ol>
+<li><code>PlatformSupportTests</code>: &ldquo;WHY - a platform nobody listed is Unproven, never supported&rdquo;. Asserts <code>evidenceFor { Os = MacOS; Arch = Arm64 } GenericSharedBody</code> equals <code>KnownBroken(&quot;#149&quot;, ...)</code> and an invented <code>{ Os = Windows; Arch = Arm64 }</code> equals <code>Unproven</code>. Fails to compile today (module missing), which is the proof of broken.</li>
+<li><code>EnvCheckTests</code>: <code>checkPlatform</code> returns <code>Status.Warn</code> with a hint naming the issue for macOS arm64 and <code>Status.Pass</code> for Linux x64.</li>
+<li>Wiring: every stage of <code>sagefsPipeline</code> is declared Linux-only or all-platform, and every <code>Proven</code> row names a matrix leg that is <code>gating: true</code>.</li>
+<li>The lane itself, run on the hosted macOS arm64 leg. Its first run is expected to be red with the #149 failures. That red run is the evidence the plan is after, and its log is the artifact.</li>
+</ol>
+<p>Property tests: <code>evidenceFor</code> is total over <code>OsName x CpuArch x PlatformCapability</code> (enumerate the DU cases, no generator needed) and <code>describe</code> never returns an empty string.</p>
+<p>Simulation: nothing in this item is a schedule or IO race, so no <code>SageFs.Simulation</code> entry. The probes of &ldquo;did the new body run&rdquo; already wait on the probe registry, and none of them waits on a clock. The lane waits on nothing it measures with a deadline: the real-app row uses the existing case, which awaits the app's own response.</p>
+<p>Outcome gate and tiers: the matrix above, one row per <code>(platform, cell)</code>, in the <code>--platform-proof</code> tier. The default and <code>--integration-host</code> tiers stay as they are on Linux. The trust report prints one <code>TRUST tier=platform-proof leg=&lt;leg&gt;</code> row per leg.</p>
+<h2 id="steps">Steps</h2>
+<ol>
+<li><code>PlatformSupport.fs</code> plus tests 1 and 2, table seeded with the facts above (Linux x64 <code>Proven</code>, macOS arm64 <code>KnownBroken &quot;#149&quot;</code>, everything else <code>Unproven</code>). Owns <code>SageFs.Core/PlatformSupport.fs</code>, <code>SageFs.Core.fsproj</code> entry, new test file. Green on Linux.</li>
+<li><code>checkPlatform</code> in <code>EnvCheck.fs</code> and <code>runAll</code>. Owns <code>SageFs/EnvCheck.fs</code>. Parallel with 1 after the types exist.</li>
+<li><code>PlatformProof</code> registry and the <code>--platform-proof</code> entry point, registering the four existing cases by reference. Owns <code>SageFs.Tests/TestInfrastructure.fs</code> (new module at the end), <code>Program.fs</code> dispatch, one registration line in each of <code>GenericReloadTests.fs</code>, <code>HarmonyCanaryTests.fs</code>, <code>DetourEntryPointTests.fs</code>. Run on Linux first: it must pass here before it is allowed to fail anywhere else.</li>
+<li><code>ci-pipeline.fsx</code>: the <code>platform</code> token, <code>platform build</code>, <code>platform proof</code>, <code>when'</code> guards, the wiring test. Owns <code>ci-pipeline.fsx</code> and its wiring test. Not parallel with 3.</li>
+<li><code>main.yml</code> job with the matrix, all legs <code>gating: false</code>, the nvim checkout and <code>SAGEFS_NVIM_DIR</code> steps copied from the <code>pr</code> job. First push is expected red on macOS arm64. Capture the five failure texts into the issue.</li>
+<li><code>--platform-proof --with-app</code> and <code>platform tool smoke</code> stages.</li>
+<li>Diagnose #149 from the captured text (see Measure first). The fix is its own plan once the cause is known.</li>
+<li>Flip each row to <code>Proven</code> and its leg to <code>gating: true</code> as it goes green. Update the Readme, <code>docs/how-hot-reload-works.md</code> and <code>docs/decisions.md</code> line 396. Steps 1 and 2 can be done by one sub-agent, step 3 by another, since their files are disjoint. Steps 4 and 5 are sequential.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>The exact failure text of the five tests on macOS arm64. Experiment: step 5's first run. If the hosted runner is green where tw0po1nt's Mac was red, the cause is the OS version (his is macOS 27 on SDK rc.1) or the machine, and the leg needs a second macOS image.</li>
+<li>Whether the failure is in detouring or in the stub. Experiment: two throwaway tests in a scratch branch, run on the leg: (a) <code>GetNativeMethodBody</code> of a plain static method returns a non-zero address and <code>CreateNativeDetour</code> between two plain static methods redirects a call; (b) a native detour of the shared body of a generic method over a reference type to a hand-written stub with the shared body's signature (hidden argument included) that only records the argument it receives and returns a constant. If (a) fails, the problem is the Harmony fork on that CPU or macOS's write-protected code pages. If (a) passes and (b) shows a wrong or zero argument, the stub's <code>self; hidden; visible</code> order is wrong for arm64. If both pass, look at <code>GenericReload.sharedStub</code>'s <code>calli</code> and then at <code>resolveJitCodeAddress</code> and the canary.</li>
+<li>Whether <code>macos-15</code> hosted runners match a real M-series Mac for this purpose. Experiment: the same lane on tw0po1nt's machine, once, from the same commit.</li>
+<li>Wall time of the leg on a 3 core macOS runner. If <code>platform build</code> passes 40 minutes, drop the smoke into its own matrix cell.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Publish coupling (above). If <code>continue-on-error</code> turns out to hide a real regression, make <code>gating: true</code> the default as each row proves.</li>
+<li>Harmony fork build on macOS or Windows may fail before any test runs. That result answers the question for that platform and goes in the table.</li>
+<li>The Windows leg shares the pipeline with <code>start-on-login-windows</code> (its install test runs there) and <code>getter-sandbox-beyond-linux</code> (it needs the <code>ubuntu-24.04-arm</code> leg to verify the arm64 filter). Both depend on step 5.</li>
+<li><code>admit-heavy-work-by-measured-cost</code> needs the platform legs to learn whether machine memory is readable off Linux.</li>
+<li>What would change my mind: if the lane on macOS arm64 is green on a hosted runner, #149 may be specific to macOS 27 or SDK rc.1, and the plan shrinks to proving the matrix and closing the issue as &ldquo;not reproduced on macOS 15&rdquo;.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The table, the check line and the lane are days; the pipeline split and a first useful macOS result are another week or two, and the #149 fix is not counted.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Run the platform legs on every push and pull request, or only on push to master and manual dispatch? I recommend push and dispatch, plus pull requests that touch <code>SageFs.Core/Middleware/**</code>; public-repo hosted minutes are free, but macOS queues can be long.</li>
+<li><code>continue-on-error</code> while a row is unproven, or a separate scheduled workflow that cannot affect <code>publish.yml</code>? The house rule is that new coverage is a stage of the one pipeline, so I recommend <code>continue-on-error</code> with the <code>gating</code> flip tied to <code>Proven</code>.</li>
+<li>Table in F# (read by <code>sagefs check</code>) or rows in <code>quality/definition-of-done.json</code>? I recommend the F# table, citing the same run ids.</li>
+<li>Is a macOS 27 beta host worth a self-hosted runner? I recommend no. One run on tw0po1nt's machine is enough.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

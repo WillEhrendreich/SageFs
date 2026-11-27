@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Demos/SageFs.Demos.fsproj</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Demos/SageFs.Demos.fsproj</h1>
+<pre>
+<a id="L1"></a>   1  &lt;Project Sdk=&quot;Microsoft.NET.Sdk&quot;&gt;
+<a id="L2"></a>   2  
+<a id="L3"></a>   3    &lt;PropertyGroup&gt;
+<a id="L4"></a>   4      &lt;OutputType&gt;Exe&lt;/OutputType&gt;
+<a id="L5"></a>   5      &lt;LangVersion&gt;preview&lt;/LangVersion&gt;
+<a id="L6"></a>   6      &lt;!-- Standalone tool: drives the daemon over HTTP + Playwright at
+<a id="L7"></a>   7           runtime, so it must NOT reference SageFs.Core/SageFs — the same
+<a id="L8"></a>   8           host-closure lesson that keeps the FSI host&#39;s dependency surface
+<a id="L9"></a>   9           small (demo-gif-plan.md &#167;4/&#167;8, roast &#167;1). --&gt;
+<a id="L10"></a>  10    &lt;/PropertyGroup&gt;
+<a id="L11"></a>  11  
+<a id="L12"></a>  12    &lt;ItemGroup&gt;
+<a id="L13"></a>  13      &lt;PackageReference Include=&quot;FSharp.Core&quot; /&gt;
+<a id="L14"></a>  14      &lt;PackageReference Include=&quot;Microsoft.Playwright&quot; /&gt;
+<a id="L15"></a>  15    &lt;/ItemGroup&gt;
+<a id="L16"></a>  16  
+<a id="L17"></a>  17    &lt;ItemGroup&gt;
+<a id="L18"></a>  18      &lt;!-- Bundled demo assets (&#167;8, &#167;9): a crisp, anti-aliased synthetic cursor
+<a id="L19"></a>  19           (28px arrow, hotspot at pixel (2,2)) and click-ripple ring PNG, both
+<a id="L20"></a>  20           generated once via ImageMagick at 4x scale then downscaled for
+<a id="L21"></a>  21           anti-aliasing (drawbox/drawtext cannot draw a smooth diagonal or a
+<a id="L22"></a>  22           circle — see Ffmpeg.fs&#39;s module doc). Copied next to the built DLL
+<a id="L23"></a>  23           so Runtime.fs can resolve them via AppContext.BaseDirectory exactly
+<a id="L24"></a>  24           like the rest of the tool&#39;s own asset resolution (chromiumDir). --&gt;
+<a id="L25"></a>  25      &lt;None Include=&quot;assets\cursor.png&quot;&gt;
+<a id="L26"></a>  26        &lt;CopyToOutputDirectory&gt;PreserveNewest&lt;/CopyToOutputDirectory&gt;
+<a id="L27"></a>  27      &lt;/None&gt;
+<a id="L28"></a>  28      &lt;None Include=&quot;assets\ripple.png&quot;&gt;
+<a id="L29"></a>  29        &lt;CopyToOutputDirectory&gt;PreserveNewest&lt;/CopyToOutputDirectory&gt;
+<a id="L30"></a>  30      &lt;/None&gt;
+<a id="L31"></a>  31    &lt;/ItemGroup&gt;
+<a id="L32"></a>  32  
+<a id="L33"></a>  33    &lt;ItemGroup&gt;
+<a id="L34"></a>  34      &lt;Compile Include=&quot;Domain.fs&quot; /&gt;
+<a id="L35"></a>  35      &lt;Compile Include=&quot;Motion.fs&quot; /&gt;
+<a id="L36"></a>  36      &lt;Compile Include=&quot;Cadence.fs&quot; /&gt;
+<a id="L37"></a>  37      &lt;Compile Include=&quot;Keymap.fs&quot; /&gt;
+<a id="L38"></a>  38      &lt;Compile Include=&quot;Layout.fs&quot; /&gt;
+<a id="L39"></a>  39      &lt;Compile Include=&quot;Schedule.fs&quot; /&gt;
+<a id="L40"></a>  40      &lt;Compile Include=&quot;Input.fs&quot; /&gt;
+<a id="L41"></a>  41      &lt;Compile Include=&quot;Ffmpeg.fs&quot; /&gt;
+<a id="L42"></a>  42      &lt;Compile Include=&quot;Compose.fs&quot; /&gt;
+<a id="L43"></a>  43      &lt;Compile Include=&quot;Storyboard.fs&quot; /&gt;
+<a id="L44"></a>  44      &lt;Compile Include=&quot;Fingerprint.fs&quot; /&gt;
+<a id="L45"></a>  45      &lt;Compile Include=&quot;Wire.fs&quot; /&gt;
+<a id="L46"></a>  46      &lt;Compile Include=&quot;XTest.fs&quot; /&gt;
+<a id="L47"></a>  47      &lt;Compile Include=&quot;Sandbox.fs&quot; /&gt;
+<a id="L48"></a>  48      &lt;Compile Include=&quot;Actors\Actor.fs&quot; /&gt;
+<a id="L49"></a>  49      &lt;Compile Include=&quot;Actors\Dashboard.fs&quot; /&gt;
+<a id="L50"></a>  50      &lt;Compile Include=&quot;Actors\VsCode.fs&quot; /&gt;
+<a id="L51"></a>  51      &lt;Compile Include=&quot;Actors\Neovim.fs&quot; /&gt;
+<a id="L52"></a>  52      &lt;Compile Include=&quot;Actors\App.fs&quot; /&gt;
+<a id="L53"></a>  53      &lt;Compile Include=&quot;Actors\Agent.fs&quot; /&gt;
+<a id="L54"></a>  54      &lt;Compile Include=&quot;Recorder.fs&quot; /&gt;
+<a id="L55"></a>  55      &lt;Compile Include=&quot;CellAgent.fs&quot; /&gt;
+<a id="L56"></a>  56      &lt;Compile Include=&quot;Scenarios.fs&quot; /&gt;
+<a id="L57"></a>  57      &lt;Compile Include=&quot;Scenarios.VsCode.fs&quot; /&gt;
+<a id="L58"></a>  58      &lt;Compile Include=&quot;Scenarios.Neovim.fs&quot; /&gt;
+<a id="L59"></a>  59      &lt;Compile Include=&quot;Scenarios.Agent.fs&quot; /&gt;
+<a id="L60"></a>  60      &lt;Compile Include=&quot;Scenarios.Cohort.fs&quot; /&gt;
+<a id="L61"></a>  61      &lt;Compile Include=&quot;Scenarios.All.fs&quot; /&gt;
+<a id="L62"></a>  62      &lt;Compile Include=&quot;Runtime.VsCode.fs&quot; /&gt;
+<a id="L63"></a>  63      &lt;Compile Include=&quot;Runtime.Neovim.fs&quot; /&gt;
+<a id="L64"></a>  64      &lt;Compile Include=&quot;Runtime.App.fs&quot; /&gt;
+<a id="L65"></a>  65      &lt;Compile Include=&quot;Runtime.Agent.fs&quot; /&gt;
+<a id="L66"></a>  66      &lt;Compile Include=&quot;Runtime.Cohort.fs&quot; /&gt;
+<a id="L67"></a>  67      &lt;Compile Include=&quot;Runtime.fs&quot; /&gt;
+<a id="L68"></a>  68      &lt;Compile Include=&quot;Program.fs&quot; /&gt;
+<a id="L69"></a>  69    &lt;/ItemGroup&gt;
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  &lt;/Project&gt;
+<a id="L72"></a>  72  
+</pre></body></html>

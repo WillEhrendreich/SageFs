@@ -1,0 +1,318 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/FsiHostBuildTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/FsiHostBuildTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.FsiHostBuildTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Text.Json
+<a id="L6"></a>   6  open Expecto
+<a id="L7"></a>   7  open Expecto.Flip
+<a id="L8"></a>   8  open SageFs.FsiHostBuild
+<a id="L9"></a>   9  open SageFs.Tests.TestInfrastructure
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  let private sources = [ &quot;FsiHost.fsproj&quot;, &quot;&lt;Project/&gt;&quot;; &quot;Program.fs&quot;, &quot;module P&quot;; &quot;FsiProtocol.fs&quot;, &quot;module Q&quot; ]
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  let private repoRoot = RepoPaths.repoPathFull [||]
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  /// The dotnet the tests run with (honours DOTNET_HOST_PATH like the daemon does).
+<a id="L16"></a>  16  let private dotnet =
+<a id="L17"></a>  17    match Environment.GetEnvironmentVariable &quot;DOTNET_HOST_PATH&quot; with
+<a id="L18"></a>  18    | null
+<a id="L19"></a>  19    | &quot;&quot; -&gt; &quot;dotnet&quot;
+<a id="L20"></a>  20    | path -&gt; path
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  let private withTempCache (body: string -&gt; unit) =
+<a id="L23"></a>  23    let cache = Path.Combine(Path.GetTempPath(), &quot;sagefs-fsihost-&quot; + Guid.NewGuid().ToString &quot;N&quot;)
+<a id="L24"></a>  24    try body cache
+<a id="L25"></a>  25    finally
+<a id="L26"></a>  26      try Directory.Delete(cache, true) with _ -&gt; ()
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  let private builtDll (cache: string) : string =
+<a id="L29"></a>  29    match resolveSdkVersion dotnet repoRoot |&gt; Result.bind (fun sdk -&gt; ensureBuilt dotnet sdk cache) with
+<a id="L30"></a>  30    | Result.Ok(Built dll)
+<a id="L31"></a>  31    | Result.Ok(Reused dll) -&gt; dll
+<a id="L32"></a>  32    | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  [&lt;Tests&gt;]
+<a id="L35"></a>  35  let tests =
+<a id="L36"></a>  36    testList &quot;FsiHostBuild&quot; [
+<a id="L37"></a>  37      testList &quot;cacheKey&quot; [
+<a id="L38"></a>  38        testCase &quot;is stable for identical inputs&quot; &lt;| fun _ -&gt;
+<a id="L39"></a>  39          Expect.equal &quot;same inputs, same key&quot; (cacheKey &quot;10.0.401&quot; sources) (cacheKey &quot;10.0.401&quot; sources)
+<a id="L40"></a>  40  
+<a id="L41"></a>  41        testCase &quot;changes with the SDK version&quot; &lt;| fun _ -&gt;
+<a id="L42"></a>  42          Expect.notEqual &quot;different SDK, different key&quot; (cacheKey &quot;10.0.401&quot; sources) (cacheKey &quot;11.0.100&quot; sources)
+<a id="L43"></a>  43  
+<a id="L44"></a>  44        testCase &quot;changes when any source changes&quot; &lt;| fun _ -&gt;
+<a id="L45"></a>  45          let edited = sources |&gt; List.map (fun (name, content) -&gt; if name = &quot;Program.fs&quot; then name, content + &quot; &quot; else name, content)
+<a id="L46"></a>  46          Expect.notEqual &quot;edited source, different key&quot; (cacheKey &quot;10.0.401&quot; sources) (cacheKey &quot;10.0.401&quot; edited)
+<a id="L47"></a>  47  
+<a id="L48"></a>  48        testCase &quot;does not depend on the order the sources are listed&quot; &lt;| fun _ -&gt;
+<a id="L49"></a>  49          Expect.equal &quot;order-independent&quot; (cacheKey &quot;10.0.401&quot; sources) (cacheKey &quot;10.0.401&quot; (List.rev sources))
+<a id="L50"></a>  50  
+<a id="L51"></a>  51        testCase &quot;is a safe directory name&quot; &lt;| fun _ -&gt;
+<a id="L52"></a>  52          let key = cacheKey &quot;11.0.100-rc.1.26425.128&quot; sources
+<a id="L53"></a>  53          Expect.isFalse &quot;no path separators or invalid characters&quot; (key.IndexOfAny(Path.GetInvalidFileNameChars()) &gt;= 0)
+<a id="L54"></a>  54      ]
+<a id="L55"></a>  55  
+<a id="L56"></a>  56      testList &quot;globalJson&quot; [
+<a id="L57"></a>  57        testCase &quot;pins exactly one SDK with no roll-forward&quot; &lt;| fun _ -&gt;
+<a id="L58"></a>  58          use document = JsonDocument.Parse(globalJson &quot;11.0.100-rc.1.26425.128&quot;)
+<a id="L59"></a>  59          let sdk = document.RootElement.GetProperty &quot;sdk&quot;
+<a id="L60"></a>  60          Expect.equal &quot;version&quot; &quot;11.0.100-rc.1.26425.128&quot; (sdk.GetProperty(&quot;version&quot;).GetString())
+<a id="L61"></a>  61          Expect.equal &quot;no roll-forward&quot; &quot;disable&quot; (sdk.GetProperty(&quot;rollForward&quot;).GetString())
+<a id="L62"></a>  62      ]
+<a id="L63"></a>  63  
+<a id="L64"></a>  64      testList &quot;hostBuildRuntimeEnvironment&quot; [
+<a id="L65"></a>  65        testCase &quot;the build&#39;s own processes (MSBuild and fsc) run with tiered PGO off, so a cold host build spends less CPU&quot; &lt;| fun _ -&gt;
+<a id="L66"></a>  66          hostBuildRuntimeEnvironment |&gt; Expect.contains &quot;DOTNET_TieredPGO=0 reaches the build&quot; (&quot;DOTNET_TieredPGO&quot;, &quot;0&quot;)
+<a id="L67"></a>  67  
+<a id="L68"></a>  68        testCase &quot;it names nothing that would change what the build produces&quot; &lt;| fun _ -&gt;
+<a id="L69"></a>  69          hostBuildRuntimeEnvironment
+<a id="L70"></a>  70          |&gt; List.map fst
+<a id="L71"></a>  71          |&gt; List.filter (fun name -&gt; not (name.StartsWith(&quot;DOTNET_Tiered&quot;, StringComparison.Ordinal)))
+<a id="L72"></a>  72          |&gt; Expect.isEmpty &quot;only runtime tiering knobs, which change how fast the compiler runs and never what it emits&quot;
+<a id="L73"></a>  73      ]
+<a id="L74"></a>  74  
+<a id="L75"></a>  75      testList &quot;embedded sources&quot; [
+<a id="L76"></a>  76        testCase &quot;every host source is embedded and non-empty&quot; &lt;| fun _ -&gt;
+<a id="L77"></a>  77          match embeddedSources () with
+<a id="L78"></a>  78          | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L79"></a>  79          | Result.Ok found -&gt;
+<a id="L80"></a>  80            Expect.equal &quot;all host files, in order&quot; hostSourceNames (found |&gt; List.map fst)
+<a id="L81"></a>  81            for name, content in found do
+<a id="L82"></a>  82              Expect.isFalse (sprintf &quot;%s is empty&quot; name) (String.IsNullOrWhiteSpace content)
+<a id="L83"></a>  83  
+<a id="L84"></a>  84        TestInfrastructure.Ratchet.case TestInfrastructure.Ratchet.Invariant &quot;the host&#39;s source list is exactly the compile and embedded-resource list of FsiHost.fsproj, in order&quot; &lt;| fun _ -&gt;
+<a id="L85"></a>  85          let project = System.Xml.Linq.XDocument.Load(Path.Combine(repoRoot, &quot;SageFs.FsiHost&quot;, &quot;FsiHost.fsproj&quot;))
+<a id="L86"></a>  86          let compiled =
+<a id="L87"></a>  87            project.Descendants()
+<a id="L88"></a>  88            |&gt; Seq.filter (fun element -&gt; element.Name.LocalName = &quot;Compile&quot; || element.Name.LocalName = &quot;EmbeddedResource&quot;)
+<a id="L89"></a>  89            |&gt; Seq.map (fun element -&gt; element.Attribute(System.Xml.Linq.XName.Get &quot;Include&quot;).Value)
+<a id="L90"></a>  90            |&gt; Seq.toList
+<a id="L91"></a>  91          hostSourceNames
+<a id="L92"></a>  92          |&gt; List.filter (fun name -&gt; name &lt;&gt; &quot;FsiHost.fsproj&quot;)
+<a id="L93"></a>  93          |&gt; Expect.equal &quot;a file the project compiles but the build does not write is a host that cannot be built&quot; compiled
+<a id="L94"></a>  94  
+<a id="L95"></a>  95        TestInfrastructure.Ratchet.case TestInfrastructure.Ratchet.Invariant &quot;the embedded protocol is the file the tests were built from&quot; &lt;| fun _ -&gt;
+<a id="L96"></a>  96          let onDisk = File.ReadAllText(Path.Combine(repoRoot, &quot;SageFs.FsiHost&quot;, &quot;FsiProtocol.fs&quot;))
+<a id="L97"></a>  97          match embeddedSources () with
+<a id="L98"></a>  98          | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L99"></a>  99          | Result.Ok found -&gt;
+<a id="L100"></a> 100            Expect.equal &quot;embedded == source&quot; onDisk (found |&gt; List.find (fun (name, _) -&gt; name = &quot;FsiProtocol.fs&quot;) |&gt; snd)
+<a id="L101"></a> 101      ]
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      testList &quot;hostCacheRoot&quot; [
+<a id="L104"></a> 104        testCase &quot;defaults to hosts/ under the data dir&quot; &lt;| fun _ -&gt;
+<a id="L105"></a> 105          SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -&gt; null) &quot;/data&quot;
+<a id="L106"></a> 106          |&gt; Expect.equal &quot;default&quot; (Path.Combine(&quot;/data&quot;, &quot;hosts&quot;))
+<a id="L107"></a> 107  
+<a id="L108"></a> 108        testCase &quot;an explicit cache dir wins, so daemons with isolated data dirs can share content-addressed hosts&quot; &lt;| fun _ -&gt;
+<a id="L109"></a> 109          SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -&gt; &quot;/shared/hosts&quot;) &quot;/data&quot;
+<a id="L110"></a> 110          |&gt; Expect.equal &quot;override&quot; &quot;/shared/hosts&quot;
+<a id="L111"></a> 111  
+<a id="L112"></a> 112        testCase &quot;a blank value is ignored, not treated as a path&quot; &lt;| fun _ -&gt;
+<a id="L113"></a> 113          SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -&gt; &quot;  &quot;) &quot;/data&quot;
+<a id="L114"></a> 114          |&gt; Expect.equal &quot;default&quot; (Path.Combine(&quot;/data&quot;, &quot;hosts&quot;))
+<a id="L115"></a> 115  
+<a id="L116"></a> 116        testCase &quot;reads exactly the documented variable&quot; &lt;| fun _ -&gt;
+<a id="L117"></a> 117          let mutable asked = &quot;&quot;
+<a id="L118"></a> 118          SageFs.IsolatedFsiSession.hostCacheRootWith (fun name -&gt; asked &lt;- name; null) &quot;/data&quot; |&gt; ignore
+<a id="L119"></a> 119          Expect.equal &quot;variable&quot; SageFs.IsolatedFsiSession.HostCacheEnvironmentVariable asked
+<a id="L120"></a> 120      ]
+<a id="L121"></a> 121  
+<a id="L122"></a> 122      testList &quot;the host&#39;s Harmony&quot; [
+<a id="L123"></a> 123        testCase &quot;renameAssembly re-identifies the assembly and leaves its types alone&quot; &lt;| fun _ -&gt;
+<a id="L124"></a> 124          let source = File.ReadAllBytes(typeof&lt;HarmonyLib.Harmony&gt;.Assembly.Location)
+<a id="L125"></a> 125          use renamed = new MemoryStream(renameAssembly &quot;Renamed.Harmony&quot; source)
+<a id="L126"></a> 126          use assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly renamed
+<a id="L127"></a> 127          Expect.equal &quot;the new identity&quot; &quot;Renamed.Harmony&quot; assembly.Name.Name
+<a id="L128"></a> 128          Expect.isNotNull &quot;HarmonyLib.Harmony is still there, so source compiled against it is unchanged&quot; (assembly.MainModule.GetType &quot;HarmonyLib.Harmony&quot;)
+<a id="L129"></a> 129  
+<a id="L130"></a> 130        testCase &quot;the host&#39;s Harmony is never called 0Harmony, so a project&#39;s own Lib.Harmony cannot collide with it&quot; &lt;| fun _ -&gt;
+<a id="L131"></a> 131          Expect.notEqual &quot;identity&quot; &quot;0Harmony&quot; HostHarmonyName
+<a id="L132"></a> 132      ]
+<a id="L133"></a> 133  
+<a id="L134"></a> 134      // A host built for the SDK carries the SDK&#39;s FSharp.Core. A project that pins a newer one runs on a host
+<a id="L135"></a> 135      // whose FSharp.Core IS that one, because the runtime will not take a newer app-local assembly from an
+<a id="L136"></a> 136      // extra manifest and refuses a second FSharp.Core in the default context. The variant is a cheap copy.
+<a id="L137"></a> 137      testList &quot;ensureFSharpCoreVariant&quot; [
+<a id="L138"></a> 138        let writeFakeHost (root: string) =
+<a id="L139"></a> 139          let bin = Path.Combine(root, &quot;sdk-1.0.0-abc&quot;, &quot;bin&quot;)
+<a id="L140"></a> 140          Directory.CreateDirectory(Path.Combine(bin, &quot;cs&quot;)) |&gt; ignore
+<a id="L141"></a> 141          for name, text in
+<a id="L142"></a> 142            [ &quot;FsiHost.dll&quot;, &quot;host&quot;
+<a id="L143"></a> 143              &quot;FsiHost.deps.json&quot;, &quot;{}&quot;
+<a id="L144"></a> 144              &quot;FsiHost.runtimeconfig.json&quot;, &quot;{}&quot;
+<a id="L145"></a> 145              &quot;FSharp.Core.dll&quot;, &quot;sdk fsharp core&quot;
+<a id="L146"></a> 146              &quot;FSharp.Core.xml&quot;, &quot;docs&quot;
+<a id="L147"></a> 147              &quot;FSharp.Compiler.Service.dll&quot;, &quot;compiler service&quot; ] do
+<a id="L148"></a> 148            File.WriteAllText(Path.Combine(bin, name), text)
+<a id="L149"></a> 149          File.WriteAllText(Path.Combine(bin, &quot;cs&quot;, &quot;FSharp.Core.resources.dll&quot;), &quot;satellite&quot;)
+<a id="L150"></a> 150          Path.Combine(bin, &quot;FsiHost.dll&quot;)
+<a id="L151"></a> 151  
+<a id="L152"></a> 152        let writeProjectCore (root: string) (text: string) =
+<a id="L153"></a> 153          let path = Path.Combine(root, &quot;project&quot;, text, &quot;FSharp.Core.dll&quot;)
+<a id="L154"></a> 154          Directory.CreateDirectory(Path.GetDirectoryName path) |&gt; ignore
+<a id="L155"></a> 155          File.WriteAllText(path, text)
+<a id="L156"></a> 156          path
+<a id="L157"></a> 157  
+<a id="L158"></a> 158        let ensure (hostDll: string) (core: string) =
+<a id="L159"></a> 159          match ensureFSharpCoreVariant hostDll core with
+<a id="L160"></a> 160          | Result.Ok variantDll -&gt; variantDll
+<a id="L161"></a> 161          | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L162"></a> 162  
+<a id="L163"></a> 163        testCase &quot;the variant&#39;s FSharp.Core is the project&#39;s, and the original host is untouched&quot; &lt;| fun _ -&gt;
+<a id="L164"></a> 164          withTempCache (fun root -&gt;
+<a id="L165"></a> 165            let hostDll = writeFakeHost root
+<a id="L166"></a> 166            let core = writeProjectCore root &quot;project fsharp core&quot;
+<a id="L167"></a> 167            let variantDll = ensure hostDll core
+<a id="L168"></a> 168            let variantBin = Path.GetDirectoryName variantDll
+<a id="L169"></a> 169            File.ReadAllText(Path.Combine(variantBin, &quot;FSharp.Core.dll&quot;))
+<a id="L170"></a> 170            |&gt; Expect.equal &quot;the project&#39;s FSharp.Core&quot; &quot;project fsharp core&quot;
+<a id="L171"></a> 171            File.ReadAllText(Path.Combine(Path.GetDirectoryName hostDll, &quot;FSharp.Core.dll&quot;))
+<a id="L172"></a> 172            |&gt; Expect.equal &quot;the original host keeps the SDK&#39;s&quot; &quot;sdk fsharp core&quot;)
+<a id="L173"></a> 173  
+<a id="L174"></a> 174        testCase &quot;the host dll is a real copy, because the runtime finds the app folder from its real path&quot; &lt;| fun _ -&gt;
+<a id="L175"></a> 175          withTempCache (fun root -&gt;
+<a id="L176"></a> 176            let hostDll = writeFakeHost root
+<a id="L177"></a> 177            let variantDll = ensure hostDll (writeProjectCore root &quot;core&quot;)
+<a id="L178"></a> 178            FileInfo(variantDll).LinkTarget |&gt; Expect.isNull &quot;FsiHost.dll is not a symbolic link&quot;
+<a id="L179"></a> 179            for name in [ &quot;FsiHost.deps.json&quot;; &quot;FsiHost.runtimeconfig.json&quot; ] do
+<a id="L180"></a> 180              FileInfo(Path.Combine(Path.GetDirectoryName variantDll, name)).LinkTarget |&gt; Expect.isNull (sprintf &quot;%s is a real copy&quot; name))
+<a id="L181"></a> 181  
+<a id="L182"></a> 182        testCase &quot;everything else of the host is there, the satellite folders too, and the old FSharp.Core docs are not&quot; &lt;| fun _ -&gt;
+<a id="L183"></a> 183          withTempCache (fun root -&gt;
+<a id="L184"></a> 184            let hostDll = writeFakeHost root
+<a id="L185"></a> 185            let variantBin = Path.GetDirectoryName(ensure hostDll (writeProjectCore root &quot;core&quot;))
+<a id="L186"></a> 186            File.ReadAllText(Path.Combine(variantBin, &quot;FSharp.Compiler.Service.dll&quot;)) |&gt; Expect.equal &quot;the compiler service&quot; &quot;compiler service&quot;
+<a id="L187"></a> 187            File.ReadAllText(Path.Combine(variantBin, &quot;cs&quot;, &quot;FSharp.Core.resources.dll&quot;)) |&gt; Expect.equal &quot;the satellite&quot; &quot;satellite&quot;
+<a id="L188"></a> 188            File.Exists(Path.Combine(variantBin, &quot;FSharp.Core.xml&quot;)) |&gt; Expect.isFalse &quot;docs belong to the SDK&#39;s build&quot;)
+<a id="L189"></a> 189  
+<a id="L190"></a> 190        testCase &quot;asking again for the same FSharp.Core reuses the variant, and a different one gets its own&quot; &lt;| fun _ -&gt;
+<a id="L191"></a> 191          withTempCache (fun root -&gt;
+<a id="L192"></a> 192            let hostDll = writeFakeHost root
+<a id="L193"></a> 193            let core = writeProjectCore root &quot;core one&quot;
+<a id="L194"></a> 194            let first = ensure hostDll core
+<a id="L195"></a> 195            let stamp = File.GetLastWriteTimeUtc first
+<a id="L196"></a> 196            ensure hostDll core |&gt; Expect.equal &quot;the same variant&quot; first
+<a id="L197"></a> 197            File.GetLastWriteTimeUtc first |&gt; Expect.equal &quot;not rebuilt&quot; stamp
+<a id="L198"></a> 198            let other = ensure hostDll (writeProjectCore root &quot;core two&quot;)
+<a id="L199"></a> 199            other |&gt; Expect.notEqual &quot;a different FSharp.Core is a different folder&quot; first)
+<a id="L200"></a> 200  
+<a id="L201"></a> 201        testCase &quot;a FSharp.Core that does not exist is an error that names it, not an exception&quot; &lt;| fun _ -&gt;
+<a id="L202"></a> 202          withTempCache (fun root -&gt;
+<a id="L203"></a> 203            let hostDll = writeFakeHost root
+<a id="L204"></a> 204            let missing = Path.Combine(root, &quot;nowhere&quot;, &quot;FSharp.Core.dll&quot;)
+<a id="L205"></a> 205            match ensureFSharpCoreVariant hostDll missing with
+<a id="L206"></a> 206            | Result.Error reason -&gt; describeBuildError reason |&gt; Expect.stringContains &quot;names the file&quot; &quot;nowhere&quot;
+<a id="L207"></a> 207            | Result.Ok variant -&gt; failtestf &quot;expected an error, got %s&quot; variant)
+<a id="L208"></a> 208      ]
+<a id="L209"></a> 209  
+<a id="L210"></a> 210      testList &quot;parseSdkList&quot; [
+<a id="L211"></a> 211        testCase &quot;reads the version at the start of each line&quot; &lt;| fun _ -&gt;
+<a id="L212"></a> 212          parseSdkList &quot;10.0.401 [~/.dotnet/sdk]\n11.0.100-rc.1.26425.128 [~/.dotnet/sdk]\n&quot;
+<a id="L213"></a> 213          |&gt; Expect.equal &quot;both versions&quot; [ &quot;10.0.401&quot;; &quot;11.0.100-rc.1.26425.128&quot; ]
+<a id="L214"></a> 214  
+<a id="L215"></a> 215        testCase &quot;ignores blank and non-version lines&quot; &lt;| fun _ -&gt;
+<a id="L216"></a> 216          parseSdkList &quot;\n  \nWARNING: nothing here\n9.0.300 [/x]\r\n&quot;
+<a id="L217"></a> 217          |&gt; Expect.equal &quot;only the version&quot; [ &quot;9.0.300&quot; ]
+<a id="L218"></a> 218      ]
+<a id="L219"></a> 219  
+<a id="L220"></a> 220      Integration.hostList &quot;ensureBuilt (real SDK build)&quot; [
+<a id="L221"></a> 221        // FCS&#39;s API differs between SDKs (SDK 11 changed a tooltip type), so the ONE host source must compile with
+<a id="L222"></a> 222        // EVERY installed SDK. A build that fails on any of them is a real bug, not an environment quirk.
+<a id="L223"></a> 223        testCase &quot;the host builds with every installed SDK&quot; &lt;| fun _ -&gt;
+<a id="L224"></a> 224          withTempCache (fun cache -&gt;
+<a id="L225"></a> 225            let sdks =
+<a id="L226"></a> 226              match installedSdkVersions dotnet with
+<a id="L227"></a> 227              | Result.Ok sdks -&gt; sdks
+<a id="L228"></a> 228              | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L229"></a> 229            Expect.isNonEmpty &quot;at least one SDK is installed&quot; sdks
+<a id="L230"></a> 230            for sdk in sdks do
+<a id="L231"></a> 231              match ensureBuilt dotnet sdk cache with
+<a id="L232"></a> 232              | Result.Ok _ -&gt; ()
+<a id="L233"></a> 233              | Result.Error reason -&gt; failtestf &quot;the host does not build with SDK %s:\n%s&quot; sdk (describeBuildError reason))
+<a id="L234"></a> 234  
+<a id="L235"></a> 235        testCase &quot;a built host directory holds the agent&#39;s Harmony under its own name, and no 0Harmony and no SageFs assembly&quot; &lt;| fun _ -&gt;
+<a id="L236"></a> 236          withTempCache (fun cache -&gt;
+<a id="L237"></a> 237            let files = Directory.GetFiles(Path.GetDirectoryName(builtDll cache)) |&gt; Array.map Path.GetFileName
+<a id="L238"></a> 238            Expect.contains &quot;the renamed Harmony ships with the host&quot; (HostHarmonyName + &quot;.dll&quot;) files
+<a id="L239"></a> 239            Expect.isFalse &quot;no 0Harmony&quot; (files |&gt; Array.contains &quot;0Harmony.dll&quot;)
+<a id="L240"></a> 240            let foreign =
+<a id="L241"></a> 241              files
+<a id="L242"></a> 242              |&gt; Array.filter (fun name -&gt; name.StartsWith(&quot;SageFs&quot;, StringComparison.OrdinalIgnoreCase) &amp;&amp; name.EndsWith &quot;.dll&quot;)
+<a id="L243"></a> 243              |&gt; Array.filter (fun name -&gt; name &lt;&gt; HostHarmonyName + &quot;.dll&quot;)
+<a id="L244"></a> 244            Expect.isEmpty &quot;no other SageFs assembly can reach the user&#39;s process&quot; foreign)
+<a id="L245"></a> 245  
+<a id="L246"></a> 246        testCase &quot;the built host&#39;s runtimeconfig turns tiered PGO off, so its start does not pay for profile instrumentation&quot; &lt;| fun _ -&gt;
+<a id="L247"></a> 247          withTempCache (fun cache -&gt;
+<a id="L248"></a> 248            let config = Path.Combine(Path.GetDirectoryName(builtDll cache) |&gt; string, &quot;FsiHost.runtimeconfig.json&quot;)
+<a id="L249"></a> 249            use doc = JsonDocument.Parse(File.ReadAllText config)
+<a id="L250"></a> 250            let mutable value = Unchecked.defaultof&lt;JsonElement&gt;
+<a id="L251"></a> 251            let found =
+<a id="L252"></a> 252              doc.RootElement.GetProperty(&quot;runtimeOptions&quot;).GetProperty(&quot;configProperties&quot;).TryGetProperty(&quot;System.Runtime.TieredPGO&quot;, &amp;value)
+<a id="L253"></a> 253            Expect.isTrue &quot;the runtimeconfig names System.Runtime.TieredPGO (&lt;TieredPGO&gt; in SageFs.FsiHost/FsiHost.fsproj)&quot; found
+<a id="L254"></a> 254            Expect.equal &quot;and it is false&quot; JsonValueKind.False value.ValueKind)
+<a id="L255"></a> 255  
+<a id="L256"></a> 256        testCase &quot;builds the host once, then reuses it from the cache&quot; &lt;| fun _ -&gt;
+<a id="L257"></a> 257          withTempCache (fun cache -&gt;
+<a id="L258"></a> 258            let sdk =
+<a id="L259"></a> 259              match resolveSdkVersion dotnet repoRoot with
+<a id="L260"></a> 260              | Result.Ok sdk -&gt; sdk
+<a id="L261"></a> 261              | Result.Error reason -&gt; failtest (describeBuildError reason)
+<a id="L262"></a> 262            let dll =
+<a id="L263"></a> 263              match ensureBuilt dotnet sdk cache with
+<a id="L264"></a> 264              | Result.Ok(Built dll) -&gt; dll
+<a id="L265"></a> 265              | other -&gt; failtestf &quot;first call should build, got %A&quot; other
+<a id="L266"></a> 266            Expect.isTrue &quot;host assembly exists&quot; (File.Exists dll)
+<a id="L267"></a> 267            Expect.isTrue &quot;the SDK&#39;s own compiler service sits beside it&quot; (File.Exists(Path.Combine(Path.GetDirectoryName dll |&gt; string, &quot;FSharp.Compiler.Service.dll&quot;)))
+<a id="L268"></a> 268            let stamp = File.GetLastWriteTimeUtc dll
+<a id="L269"></a> 269            match ensureBuilt dotnet sdk cache with
+<a id="L270"></a> 270            | Result.Ok(Reused again) -&gt;
+<a id="L271"></a> 271              Expect.equal &quot;same path&quot; dll again
+<a id="L272"></a> 272              Expect.equal &quot;not rebuilt&quot; stamp (File.GetLastWriteTimeUtc dll)
+<a id="L273"></a> 273            | other -&gt; failtestf &quot;second call should reuse, got %A&quot; other)
+<a id="L274"></a> 274  
+<a id="L275"></a> 275        testCase &quot;the host closure contains nothing SageFs-owned&quot; &lt;| fun _ -&gt;
+<a id="L276"></a> 276          withTempCache (fun cache -&gt;
+<a id="L277"></a> 277            let dll = builtDll cache
+<a id="L278"></a> 278            let owned = [ &quot;SageFs&quot;; &quot;Fantomas&quot;; &quot;Cecil&quot;; &quot;Harmony&quot;; &quot;Adaptive&quot;; &quot;Ionide&quot;; &quot;TreeSitter&quot;; &quot;SystemTextJson&quot; ]
+<a id="L279"></a> 279            let assemblies =
+<a id="L280"></a> 280              Directory.GetFiles(Path.GetDirectoryName dll |&gt; string, &quot;*.dll&quot;)
+<a id="L281"></a> 281              |&gt; Array.map (fun path -&gt; Path.GetFileName(path: string) |&gt; string)
+<a id="L282"></a> 282            // The one exception is the agent&#39;s own Harmony, which ships under a name no user package can share.
+<a id="L283"></a> 283            let offenders =
+<a id="L284"></a> 284              assemblies
+<a id="L285"></a> 285              |&gt; Array.filter (fun name -&gt; name &lt;&gt; HostHarmonyName + &quot;.dll&quot;)
+<a id="L286"></a> 286              |&gt; Array.filter (fun name -&gt; owned |&gt; List.exists (fun o -&gt; name.Contains o))
+<a id="L287"></a> 287            Expect.isEmpty (sprintf &quot;SageFs-owned assemblies in the host: %A&quot; offenders) offenders)
+<a id="L288"></a> 288      ]
+<a id="L289"></a> 289  
+<a id="L290"></a> 290      // The host&#39;s sources are named in three places that must agree: FsiHost.fsproj (what the host build
+<a id="L291"></a> 291      // compiles), hostSourceNames (what the cache copies), and the embeds in this assembly (what the copy
+<a id="L292"></a> 292      // reads). A file named in one and not the others surfaces as an FSC error inside a materialized cache
+<a id="L293"></a> 293      // directory, far from the edit that caused it.
+<a id="L294"></a> 294      Ratchet.register Ratchet.Invariant &lt;|
+<a id="L295"></a> 295        testCase &quot;the host&#39;s fsproj, embedded sources and hostSourceNames name the same files&quot; (fun _ -&gt;
+<a id="L296"></a> 296          let fsprojPath = Path.Combine(RepoPaths.repoPathFull [||], &quot;SageFs.FsiHost&quot;, &quot;FsiHost.fsproj&quot;)
+<a id="L297"></a> 297          let pattern = &quot;&lt;Compile Include=\&quot;([^\&quot;]+)\&quot;&quot;
+<a id="L298"></a> 298          let compiled =
+<a id="L299"></a> 299            System.Text.RegularExpressions.Regex.Matches(File.ReadAllText fsprojPath, pattern)
+<a id="L300"></a> 300            |&gt; Seq.cast&lt;System.Text.RegularExpressions.Match&gt;
+<a id="L301"></a> 301            |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L302"></a> 302            |&gt; Seq.filter (fun name -&gt; name.EndsWith &quot;.fs&quot;)
+<a id="L303"></a> 303            |&gt; Seq.sort
+<a id="L304"></a> 304            |&gt; List.ofSeq
+<a id="L305"></a> 305          let copied = hostSourceNames |&gt; List.filter (fun name -&gt; name.EndsWith &quot;.fs&quot;) |&gt; List.sort
+<a id="L306"></a> 306          let embedded =
+<a id="L307"></a> 307            match embeddedSources () with
+<a id="L308"></a> 308            | Ok sources -&gt; sources |&gt; List.filter (fun (name, _) -&gt; name.EndsWith &quot;.fs&quot;) |&gt; Seq.map fst |&gt; Seq.sort |&gt; List.ofSeq
+<a id="L309"></a> 309            | Error failure -&gt; failtestf &quot;an embedded host source is missing from SageFs.Core: %A&quot; failure
+<a id="L310"></a> 310          Expect.equal &quot;the cache&#39;s copy list matches the host build&#39;s compile list&quot; copied compiled
+<a id="L311"></a> 311          embedded |&gt; Expect.equal &quot;every copied source is embedded in SageFs.Core&quot; copied)
+<a id="L312"></a> 312    ]
+<a id="L313"></a> 313  
+</pre></body></html>

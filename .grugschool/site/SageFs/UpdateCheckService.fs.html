@@ -1,0 +1,236 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/UpdateCheckService.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/UpdateCheckService.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Net.Http
+<a id="L6"></a>   6  open System.Text.Json
+<a id="L7"></a>   7  open System.Threading.Tasks
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  /// The impure adapter for issue #136 (&quot;tell users and agents when they are
+<a id="L10"></a>  10  /// running a stale SageFs&quot;). Everything decidable is in `SageFs.UpdateCheck`
+<a id="L11"></a>  11  /// (pure, property-tested); this module supplies the three facts that
+<a id="L12"></a>  12  /// module can&#39;t know on its own — the clock, the on-disk cache, and one
+<a id="L13"></a>  13  /// bounded GET against NuGet&#39;s flat container — and nothing else. Any
+<a id="L14"></a>  14  /// failure here (offline, timeout, garbled JSON, an unwritable cache dir)
+<a id="L15"></a>  15  /// is swallowed into `UpdateOutcome.CheckFailed`; this module must never
+<a id="L16"></a>  16  /// throw into a caller, never block daemon startup, and never slow a
+<a id="L17"></a>  17  /// session.
+<a id="L18"></a>  18  [&lt;RequireQualifiedAccess&gt;]
+<a id="L19"></a>  19  module UpdateCheckService =
+<a id="L20"></a>  20  
+<a id="L21"></a>  21    let private nugetIndexUrl = &quot;https://api.nuget.org/v3-flatcontainer/sagefs/index.json&quot;
+<a id="L22"></a>  22  
+<a id="L23"></a>  23    let private httpClient = new HttpClient(Timeout = Timeouts.updateCheckFetch)
+<a id="L24"></a>  24  
+<a id="L25"></a>  25    /// The file is indented, keys as written, like the JSON files people open by hand.
+<a id="L26"></a>  26    let private cacheProfile = Json.indented Json.standard
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    /// On-disk shape of `&lt;SageFsDir&gt;/update-check.json`. Plain primitives only
+<a id="L29"></a>  29    /// (no `option`, no `DateTimeOffset`): `0L` / `&quot;&quot;` are the &quot;nothing yet&quot;
+<a id="L30"></a>  30    /// values, read back via `toLastChecked`/`toLatest` below. NOT `private`:
+<a id="L31"></a>  31    /// a `private` type&#39;s auto-generated constructor is private too, and the
+<a id="L32"></a>  32    /// reader would not find it, so `readCache` would fall back to &quot;no cache
+<a id="L33"></a>  33    /// exists&quot; on every read, after every write (this file&#39;s own tests caught
+<a id="L34"></a>  34    /// that: dismissing a version appeared to work, but a follow-up read never
+<a id="L35"></a>  35    /// saw it).
+<a id="L36"></a>  36    type CacheFile = {
+<a id="L37"></a>  37      LastCheckedUtcTicks: int64
+<a id="L38"></a>  38      LastKnownLatest: string
+<a id="L39"></a>  39      DismissedVersions: string[]
+<a id="L40"></a>  40    }
+<a id="L41"></a>  41  
+<a id="L42"></a>  42    let private emptyCache : CacheFile =
+<a id="L43"></a>  43      { LastCheckedUtcTicks = 0L; LastKnownLatest = &quot;&quot;; DismissedVersions = [||] }
+<a id="L44"></a>  44  
+<a id="L45"></a>  45    let private cachePath (sageFsDir: string) : string = Path.Combine(sageFsDir, &quot;update-check.json&quot;)
+<a id="L46"></a>  46  
+<a id="L47"></a>  47    /// Fail-safe: a missing or malformed cache file resolves to `emptyCache`,
+<a id="L48"></a>  48    /// never a throw — the same discipline `SettingsStore.readLayer` uses for
+<a id="L49"></a>  49    /// its own layer files.
+<a id="L50"></a>  50    let private readCache (sageFsDir: string) : CacheFile =
+<a id="L51"></a>  51      try
+<a id="L52"></a>  52        let path = cachePath sageFsDir
+<a id="L53"></a>  53        match File.Exists path with
+<a id="L54"></a>  54        | false -&gt; emptyCache
+<a id="L55"></a>  55        | true -&gt;
+<a id="L56"></a>  56          match Json.deserialize&lt;CacheFile&gt; cacheProfile (File.ReadAllText path) with
+<a id="L57"></a>  57          | Ok cache -&gt; cache
+<a id="L58"></a>  58          | Error error -&gt;
+<a id="L59"></a>  59            Utils.Log.warn &quot;[UpdateCheck] %s is not a readable cache, starting empty: %s&quot; path (JsonError.describe error)
+<a id="L60"></a>  60            emptyCache
+<a id="L61"></a>  61      with _ -&gt; emptyCache
+<a id="L62"></a>  62  
+<a id="L63"></a>  63    /// Atomic (tmp + move) and best-effort: a failed write never blocks or
+<a id="L64"></a>  64    /// throws — worst case, the daemon simply re-checks NuGet again sooner
+<a id="L65"></a>  65    /// than `Timeouts.updateCheckInterval` intends.
+<a id="L66"></a>  66    let private writeCache (sageFsDir: string) (cache: CacheFile) : unit =
+<a id="L67"></a>  67      try
+<a id="L68"></a>  68        Directory.CreateDirectory sageFsDir |&gt; ignore
+<a id="L69"></a>  69        let target = cachePath sageFsDir
+<a id="L70"></a>  70        let tmp = target + &quot;.tmp&quot;
+<a id="L71"></a>  71        File.WriteAllText(tmp, Json.serialize cacheProfile cache)
+<a id="L72"></a>  72        File.Move(tmp, target, true)
+<a id="L73"></a>  73      with _ -&gt; ()
+<a id="L74"></a>  74  
+<a id="L75"></a>  75    let private toLastChecked (cache: CacheFile) : DateTimeOffset option =
+<a id="L76"></a>  76      match cache.LastCheckedUtcTicks with
+<a id="L77"></a>  77      | 0L -&gt; None
+<a id="L78"></a>  78      | ticks -&gt; Some(DateTimeOffset(ticks, TimeSpan.Zero))
+<a id="L79"></a>  79  
+<a id="L80"></a>  80    let private toLatest (cache: CacheFile) : Version option = UpdateCheck.tryParseVersion cache.LastKnownLatest
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    /// `dotnet tool install -g` always lays its launcher here.
+<a id="L83"></a>  83    let private dotnetToolsDir =
+<a id="L84"></a>  84      Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), &quot;.dotnet&quot;, &quot;tools&quot;)
+<a id="L85"></a>  85  
+<a id="L86"></a>  86    /// Reads THIS process&#39;s own executable path. Correct for the daemon (it
+<a id="L87"></a>  87    /// answers for itself); for the CLI&#39;s one-shot `evaluateForCli` below it
+<a id="L88"></a>  88    /// is an assumption — that the same `sagefs` launcher that ran this CLI
+<a id="L89"></a>  89    /// invocation is the one that would also run the daemon on this machine,
+<a id="L90"></a>  90    /// true for every install path this repo ships (the tool package and a
+<a id="L91"></a>  91    /// local build each produce exactly one `sagefs` entry point).
+<a id="L92"></a>  92    let private installKind () : InstallKind =
+<a id="L93"></a>  93      InstallKind.classify (Environment.ProcessPath |&gt; Option.ofObj) dotnetToolsDir
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    let private optOutEnvVar = &quot;SAGEFS_UPDATE_CHECK_DISABLED&quot;
+<a id="L96"></a>  96  
+<a id="L97"></a>  97    let private optedOut () : bool =
+<a id="L98"></a>  98      match SettingsInForce.read optOutEnvVar with
+<a id="L99"></a>  99      | null | &quot;&quot; -&gt; false
+<a id="L100"></a> 100      | v -&gt; not (v = &quot;0&quot; || v.Equals(&quot;false&quot;, StringComparison.OrdinalIgnoreCase))
+<a id="L101"></a> 101  
+<a id="L102"></a> 102    /// This daemon&#39;s own running version, read the same way the rest of the
+<a id="L103"></a> 103    /// codebase already does (`SageFsVersion.current`, which prefers
+<a id="L104"></a> 104    /// `AssemblyInformationalVersion`), then parsed for comparison.
+<a id="L105"></a> 105    let private ownVersion () : Version option =
+<a id="L106"></a> 106      SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ()
+<a id="L107"></a> 107      |&gt; UpdateCheck.tryParseVersion
+<a id="L108"></a> 108  
+<a id="L109"></a> 109    /// One bounded GET against NuGet&#39;s flat container. Every failure mode —
+<a id="L110"></a> 110    /// offline, DNS, a timeout (`Timeouts.updateCheckFetch`), a non-JSON body,
+<a id="L111"></a> 111    /// a response with no parseable versions — becomes `Error`, never an
+<a id="L112"></a> 112    /// exception that escapes this function.
+<a id="L113"></a> 113    let private fetchLatestVersion () : Task&lt;Result&lt;Version, string&gt;&gt; =
+<a id="L114"></a> 114      task {
+<a id="L115"></a> 115        try
+<a id="L116"></a> 116          let! json = httpClient.GetStringAsync nugetIndexUrl
+<a id="L117"></a> 117          use doc = JsonDocument.Parse json
+<a id="L118"></a> 118          match doc.RootElement.TryGetProperty &quot;versions&quot; with
+<a id="L119"></a> 119          | true, arr when arr.ValueKind = JsonValueKind.Array -&gt;
+<a id="L120"></a> 120            let versions =
+<a id="L121"></a> 121              arr.EnumerateArray()
+<a id="L122"></a> 122              |&gt; Seq.choose (fun el -&gt;
+<a id="L123"></a> 123                match el.ValueKind with
+<a id="L124"></a> 124                | JsonValueKind.String -&gt; UpdateCheck.tryParseVersion (el.GetString())
+<a id="L125"></a> 125                | _ -&gt; None)
+<a id="L126"></a> 126              |&gt; Seq.toList
+<a id="L127"></a> 127            match versions with
+<a id="L128"></a> 128            | [] -&gt; return Error &quot;NuGet&#39;s flat container returned no parseable version&quot;
+<a id="L129"></a> 129            | vs -&gt; return Ok(vs |&gt; List.max)
+<a id="L130"></a> 130          | _ -&gt; return Error &quot;NuGet&#39;s flat container response had no &#39;versions&#39; array&quot;
+<a id="L131"></a> 131        with
+<a id="L132"></a> 132        | :? TaskCanceledException -&gt; return Error &quot;timed out contacting NuGet&quot;
+<a id="L133"></a> 133        | :? HttpRequestException as ex -&gt; return Error(sprintf &quot;could not reach NuGet: %s&quot; ex.Message)
+<a id="L134"></a> 134        | :? JsonException as ex -&gt; return Error(sprintf &quot;NuGet&#39;s response was not valid JSON: %s&quot; ex.Message)
+<a id="L135"></a> 135        | ex -&gt; return Error(sprintf &quot;update check failed: %s&quot; ex.Message)
+<a id="L136"></a> 136      }
+<a id="L137"></a> 137  
+<a id="L138"></a> 138    let private lockObj = obj ()
+<a id="L139"></a> 139    let mutable private current : UpdateOutcome = UpdateOutcome.CheckSkipped SkipReason.TooSoonSinceLastCheck
+<a id="L140"></a> 140  
+<a id="L141"></a> 141    /// The last outcome `checkOnceAsync` computed, read with no IO — this is
+<a id="L142"></a> 142    /// what `get_fsi_status` and `/health` call on every single request, so it
+<a id="L143"></a> 143    /// must stay a cheap in-memory read (agents call `get_fsi_status`
+<a id="L144"></a> 144    /// constantly; this must never itself become a reason a session is slow).
+<a id="L145"></a> 145    let currentOutcome () : UpdateOutcome = lock lockObj (fun () -&gt; current)
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    let private setCurrent (outcome: UpdateOutcome) : UpdateOutcome =
+<a id="L148"></a> 148      lock lockObj (fun () -&gt; current &lt;- outcome)
+<a id="L149"></a> 149      outcome
+<a id="L150"></a> 150  
+<a id="L151"></a> 151    /// Runs one full check and updates `currentOutcome`. Reuses the on-disk
+<a id="L152"></a> 152    /// cache when it is still inside `Timeouts.updateCheckInterval`
+<a id="L153"></a> 153    /// (`UpdateCheck.shouldCheck`); otherwise asks NuGet once, bounded by
+<a id="L154"></a> 154    /// `Timeouts.updateCheckFetch`. A local build or an opted-out install
+<a id="L155"></a> 155    /// never touches the network or the cache at all — see
+<a id="L156"></a> 156    /// `InstallKind`/`SkipReason` on why those must never even attempt a
+<a id="L157"></a> 157    /// check, let alone report one. Safe to call from daemon startup (fire
+<a id="L158"></a> 158    /// and forget) and from a periodic background loop; never throws.
+<a id="L159"></a> 159    let checkOnceAsync (sageFsDir: string) : Task&lt;UpdateOutcome&gt; =
+<a id="L160"></a> 160      task {
+<a id="L161"></a> 161        match ownVersion () with
+<a id="L162"></a> 162        | None -&gt;
+<a id="L163"></a> 163          return setCurrent (UpdateOutcome.CheckFailed &quot;could not parse this daemon&#39;s own running version&quot;)
+<a id="L164"></a> 164        | Some ver -&gt;
+<a id="L165"></a> 165          let kind = installKind ()
+<a id="L166"></a> 166          let optOut = optedOut ()
+<a id="L167"></a> 167          match kind, optOut with
+<a id="L168"></a> 168          | InstallKind.LocalBuild, _ -&gt;
+<a id="L169"></a> 169            return setCurrent (UpdateCheck.decide kind optOut ver (Error &quot;not checked: local build&quot;))
+<a id="L170"></a> 170          | InstallKind.ToolInstall, true -&gt;
+<a id="L171"></a> 171            return setCurrent (UpdateCheck.decide kind optOut ver (Error &quot;not checked: opted out&quot;))
+<a id="L172"></a> 172          | InstallKind.ToolInstall, false -&gt;
+<a id="L173"></a> 173            let cache = readCache sageFsDir
+<a id="L174"></a> 174            let now = DateTimeOffset.UtcNow
+<a id="L175"></a> 175            let due = UpdateCheck.shouldCheck now (toLastChecked cache) Timeouts.updateCheckInterval
+<a id="L176"></a> 176            let! fetchResult =
+<a id="L177"></a> 177              match due with
+<a id="L178"></a> 178              | true -&gt;
+<a id="L179"></a> 179                task {
+<a id="L180"></a> 180                  let! result = fetchLatestVersion ()
+<a id="L181"></a> 181                  let updated =
+<a id="L182"></a> 182                    match result with
+<a id="L183"></a> 183                    | Ok latest -&gt; { cache with LastCheckedUtcTicks = now.UtcTicks; LastKnownLatest = latest.ToString() }
+<a id="L184"></a> 184                    | Error _ -&gt; { cache with LastCheckedUtcTicks = now.UtcTicks }
+<a id="L185"></a> 185                  writeCache sageFsDir updated
+<a id="L186"></a> 186                  return result
+<a id="L187"></a> 187                }
+<a id="L188"></a> 188              | false -&gt;
+<a id="L189"></a> 189                Task.FromResult(
+<a id="L190"></a> 190                  match toLatest cache with
+<a id="L191"></a> 191                  | Some latest -&gt; Ok latest
+<a id="L192"></a> 192                  | None -&gt; Error &quot;no successful update check yet&quot;)
+<a id="L193"></a> 193            return setCurrent (UpdateCheck.decide kind optOut ver fetchResult)
+<a id="L194"></a> 194      }
+<a id="L195"></a> 195  
+<a id="L196"></a> 196    /// The CLI&#39;s one-shot equivalent: `sagefs status` runs as a separate
+<a id="L197"></a> 197    /// process from the daemon it&#39;s reporting on, so it never hits the
+<a id="L198"></a> 198    /// network itself — it just reads the cache the daemon&#39;s own periodic
+<a id="L199"></a> 199    /// check already maintains and decides from that, given the version the
+<a id="L200"></a> 200    /// daemon reported (over `/api/daemon-info`, already fetched by the
+<a id="L201"></a> 201    /// caller). A cache that has never seen a successful check yet (e.g. the
+<a id="L202"></a> 202    /// daemon started seconds ago) reports `CheckFailed`, never a fabricated
+<a id="L203"></a> 203    /// &quot;up to date&quot;.
+<a id="L204"></a> 204    let evaluateForCli (sageFsDir: string) (daemonVersionText: string) : UpdateOutcome =
+<a id="L205"></a> 205      match UpdateCheck.tryParseVersion daemonVersionText with
+<a id="L206"></a> 206      | None -&gt; UpdateOutcome.CheckFailed &quot;could not parse the daemon&#39;s reported version&quot;
+<a id="L207"></a> 207      | Some ver -&gt;
+<a id="L208"></a> 208        let kind = installKind ()
+<a id="L209"></a> 209        let optOut = optedOut ()
+<a id="L210"></a> 210        match kind, optOut with
+<a id="L211"></a> 211        | InstallKind.LocalBuild, _ -&gt; UpdateCheck.decide kind optOut ver (Error &quot;not checked: local build&quot;)
+<a id="L212"></a> 212        | InstallKind.ToolInstall, true -&gt; UpdateCheck.decide kind optOut ver (Error &quot;not checked: opted out&quot;)
+<a id="L213"></a> 213        | InstallKind.ToolInstall, false -&gt;
+<a id="L214"></a> 214          match toLatest (readCache sageFsDir) with
+<a id="L215"></a> 215          | Some latest -&gt; UpdateCheck.decide kind optOut ver (Ok latest)
+<a id="L216"></a> 216          | None -&gt; UpdateCheck.decide kind optOut ver (Error &quot;no update check has completed yet&quot;)
+<a id="L217"></a> 217  
+<a id="L218"></a> 218    /// Per-version dismiss for the dashboard banner (issue #136: &quot;Dismissible
+<a id="L219"></a> 219    /// per version, so dismissing 0.6.690 does not silence 0.6.750&quot;). Stored
+<a id="L220"></a> 220    /// alongside the rest of the cache; best-effort like every other write
+<a id="L221"></a> 221    /// here.
+<a id="L222"></a> 222    let dismissVersion (sageFsDir: string) (version: Version) : unit =
+<a id="L223"></a> 223      let text = version.ToString()
+<a id="L224"></a> 224      let cache = readCache sageFsDir
+<a id="L225"></a> 225      match cache.DismissedVersions |&gt; Array.contains text with
+<a id="L226"></a> 226      | true -&gt; ()
+<a id="L227"></a> 227      | false -&gt; writeCache sageFsDir { cache with DismissedVersions = Array.append cache.DismissedVersions [| text |] }
+<a id="L228"></a> 228  
+<a id="L229"></a> 229    let isDismissed (sageFsDir: string) (version: Version) : bool =
+<a id="L230"></a> 230      (readCache sageFsDir).DismissedVersions |&gt; Array.contains (version.ToString())
+<a id="L231"></a> 231  
+</pre></body></html>

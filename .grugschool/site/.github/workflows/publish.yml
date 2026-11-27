@@ -1,0 +1,206 @@
+name: publish release
+
+on:
+  workflow_run:
+    workflows: ["main build"]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful main build run ID containing the release-assets artifact
+        required: true
+        type: string
+      bypass_dod:
+        description: "Emergency release bypass: skip the Definition-of-Done gate. ONLY use when users need a working release now and the remaining DoD journeys are tracked in issues #127-#129."
+        required: false
+        default: false
+        type: boolean
+
+# SECURITY: this job runs on THIS machine, with the publishing tokens. The repo
+# is public, so nothing a fork can trigger may reach it: there is no
+# pull_request trigger and no workflow_call (a PR workflow could call one), and
+# workflow_run only fires for a successful main build on master, from this
+# repo, using THIS file rather than the PR's copy. "Self-hosted runner safety"
+# in TrustSignalTests fails the fast suite if that stops being true.
+jobs:
+  publish:
+    if: |
+      github.event_name != 'pull_request' &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch') &&
+        github.event.workflow_run.head_branch == 'master') ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, sagefs-local]
+    timeout-minutes: 60
+    concurrency:
+      group: ${{ github.event_name == 'workflow_dispatch' && format('publish-{0}', github.event.inputs.source_run_id) || format('publish-{0}', github.event.workflow_run.id) }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      # NuGet trusted publishing: the job's OIDC token is traded for a one-hour NuGet key, so no long-lived key is stored.
+      id-token: write
+    env:
+      SOURCE_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.source_run_id || github.event.workflow_run.id }}
+
+    steps:
+    # Checkout FIRST so the workspace is a git repo with full history (the
+    # release-notes step needs tags) AND so `release/` (downloaded below)
+    # stays under the workspace root — later steps reference relative paths.
+    - name: Checkout source
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    # A job step's PATH is the runner service's (/usr/local/bin:/usr/bin), and
+    # /usr/bin/dotnet on this machine is the distro's dotnet-host: a runtime,
+    # no SDKs, so `dotnet fsi` dies with "No .NET SDKs were found". The SDKs
+    # live in DOTNET_ROOT. Put that first and say so, loudly, if it isn't there.
+    - name: Use this machine's .NET SDK
+      shell: bash
+      run: |
+        root="${DOTNET_ROOT:-$HOME/.dotnet}"
+        if [ ! -x "$root/dotnet" ]; then
+          echo "::error::No dotnet at $root. Set DOTNET_ROOT in the runner's .env, or install the SDK there."
+          exit 1
+        fi
+        echo "$root" >> "$GITHUB_PATH"
+        echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
+        "$root/dotnet" --list-sdks
+    # Skipped for an emergency build two ways: an explicit bypass_dod dispatch, or
+    # simply being chained from a build that was dispatched with bypass_tests. An
+    # emergency release is one action — dispatch the build, it publishes — so the
+    # caller never has to remember a second flag.
+    - name: Enforce release Definition of Done
+      if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.bypass_dod == 'true') && github.event.workflow_run.event != 'workflow_dispatch' }}
+      shell: bash
+      run: dotnet fsi scripts/release-dod.fsx
+
+    - name: Warn when release bypassed the Definition of Done gate
+      if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.bypass_dod == 'true') || github.event.workflow_run.event == 'workflow_dispatch' }}
+      shell: bash
+      # Block scalar, not `run: echo "..."`: in an unquoted YAML scalar a space plus `#` starts
+      # a comment, so everything from "issues #127" onward was truncated, the quote never closed,
+      # and bash exited 2 on `unexpected EOF while looking for matching '"'`. That is why this
+      # step had never been exercised without failing: bypass_dod was never used before.
+      run: |
+        echo "::warning::Release Definition of Done gate BYPASSED via workflow_dispatch. Remaining obligations tracked in issues #127 (hot-reload), #128 (live-testing), #129 (friction)."
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
+
+    - name: Install marketplace CLIs
+      # VS Code only: vsce (VS Code Marketplace) + ovsx (Open VSX). The Visual
+      # Studio extension is deprecated and no longer published, so its
+      # publisher CLI (tfx-cli) and publisher id are gone.
+      shell: bash
+      # Pin the OIDC-capable version. npx resolves its OWN cache, not the global install, so the publish step
+      # pins it too — the 0.6.947 publish used a cached older vsce that answered "unknown option '--oidc'".
+      run: npm install -g @vscode/vsce@4.1.1 ovsx
+
+    - name: Download release bundle
+      uses: actions/download-artifact@v4
+      with:
+        github-token: ${{ github.token }}
+        run-id: ${{ env.SOURCE_RUN_ID }}
+        name: release-assets
+        path: release
+
+    # Reads the manifest AND checks every file against its recorded SHA-256, so
+    # nothing ships that the gate didn't build.
+    - name: Read and verify the release bundle
+      id: manifest
+      shell: bash
+      run: dotnet fsi scripts/release-bundle.fsx release
+
+    # Trusted Publishing: the Marketplace policy for WillEhrendreich/SageFs + publish.yml trusts this job's OIDC
+    # token and issues a 15-minute credential. No PAT is stored or rotated — global PATs are retired on Azure DevOps,
+    # and the last one expired here and held back the Marketplace from 0.6.942 to 0.6.946.
+    # An editor marketplace that refuses the upload must not hold back the NuGet package and the GitHub release.
+    # The step may fail; the last step of the job turns that into a red run, so nothing reads as published that was not.
+    - name: Publish VS Code extension to Marketplace
+      id: marketplace
+      continue-on-error: true
+      shell: bash
+      run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "release/sagefs-vscode-${{ steps.manifest.outputs.version }}.vsix" --skip-duplicate
+
+    - name: Create Open VSX namespace (idempotent)
+      continue-on-error: true
+      shell: bash
+      env:
+        OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      run: |
+        echo "Creating Open VSX namespace 'willehrendreich' (a non-zero exit here just means it already exists)."
+        npx ovsx create-namespace willehrendreich --pat "$OVSX_PAT" || true
+
+    - name: Publish VS Code extension to Open VSX
+      continue-on-error: true
+      shell: bash
+      env:
+        OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      run: npx ovsx publish "release/sagefs-vscode-${{ steps.manifest.outputs.version }}.vsix" --pat "$OVSX_PAT" --skip-duplicate
+
+    # The key lasts an hour and works once, so it is asked for right before the push. The policy that allows this is
+    # on nuget.org (Trusted Publishing): repository WillEhrendreich/SageFs, workflow file publish.yml. `user` is the
+    # nuget.org profile name, not an email.
+    - name: NuGet login (OIDC to a short-lived key)
+      id: nuget_login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ secrets.NUGET_USER }}
+
+    - name: Push to NuGet
+      shell: bash
+      env:
+        NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push "release/SageFs.${{ steps.manifest.outputs.version }}.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+    - name: Generate release notes
+      id: release_notes
+      shell: bash
+      run: dotnet fsi scripts/release-notes.fsx "${{ steps.manifest.outputs.version }}" "${{ steps.manifest.outputs.source_sha }}" "$RUNNER_TEMP/RELEASE_NOTES.md"
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v${{ steps.manifest.outputs.version }}
+        name: v${{ steps.manifest.outputs.version }}
+        target_commitish: ${{ steps.manifest.outputs.source_sha }}
+        files: |
+          ${{ github.workspace }}/release/*.nupkg
+          ${{ github.workspace }}/release/*.vsix
+        body_path: ${{ steps.release_notes.outputs.notes_path }}
+        make_latest: true
+
+    # The plugin's version file has ONE writer: scripts/sync-nvim-version.fsx, which scripts/ship.fsx runs after the
+    # push (it tests the plugin, commits to its master and pushes). This step used to write the same file too, on a
+    # branch the plugin does not have (`main`; it is `master`), with a different quote style and a different commit
+    # message, behind a secret that is not set, so it never ran and would have failed quietly if it had. It only
+    # CHECKS now: a public clone, then the owner's own `--check`. A mismatch is a warning and never fails the
+    # release, because the ship's sync runs after the push and can still be on its way when this step reads.
+    - name: Check the sagefs.nvim version matches this release
+      env:
+        VERSION: ${{ steps.manifest.outputs.version }}
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+        tmp=$(mktemp -d)
+        git clone --depth 1 "https://github.com/WillEhrendreich/sagefs.nvim.git" "$tmp"
+        export SAGEFS_NVIM_DIR="$tmp"
+        if ! dotnet fsi scripts/sync-nvim-version.fsx -- --check "$VERSION"; then
+          echo "::warning::the sagefs.nvim version file does not say ${VERSION}. scripts/ship.fsx syncs it after the push; if that was skipped (plugin repo dirty, off master, or red), run: dotnet fsi scripts/sync-nvim-version.fsx -- ${VERSION}"
+        fi
+        rm -rf "$tmp"
+
+    - name: Fail the run when the VS Code Marketplace refused the extension
+      if: steps.marketplace.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::error::NuGet and the GitHub release are published, but the VS Code Marketplace refused the extension. This job publishes with Trusted Publishing (vsce --oidc), so check the Marketplace policy for owner WillEhrendreich, repo SageFs, workflow publish.yml (and the environment, if one is configured), then rerun this job. No PAT is involved."
+        exit 1

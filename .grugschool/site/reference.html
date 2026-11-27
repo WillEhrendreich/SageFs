@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>reference: the full school</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="reference">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <h1>reference: the full school</h1>
+        <details class="deep reference">
+          <summary>reference: the story, the full path, the measured repository and the chapter list</summary>
+<h2 id="what-this-repo-does">what this repo does</h2>
+<h2 id="why">why</h2>
+<h2 id="what-breaks">what breaks</h2>
+<p>A route that mutates a session must name which session. Reading the active pointer and guessing caused a bug (SageFs/DashboardTypes.fs:38#caused). grug calls that a strong opinion from a weak signal.</p>
+<p>The old result list grew without bound when completion never drained it (SageFs/SageFsApp.fs:67#whenever). The summary now keeps counts instead of retaining every result (SageFs/SageFsApp.fs:63#retaining). Both habits cost memory.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>This page is the door. The chapter list, the path through the cave and the risk list sit on <a href="index.html">the index</a>. grug goes there for the whole map. The seam itself is <a href="SageFs/SageFsEffectHandler.fs">the effect handler</a>.</p>
+<h2 id="try-it">try it</h2>
+<p>Open the index. Take the first page in the route and run the proof block on it. Then change line 95 of SageFs/SageFsEffectHandler.fs, the word <code>between</code> in <code>/// This is the seam between pure Elm and impure infrastructure.</code>. Run <code>grugschool check .</code> from the repository root. The gate refuses the citation because the token no longer sits on that line. Put the word back. The gate is quiet again.</p>
+        <h2 id="path">the path through the cave</h2>
+        <p>this is the order a reader needs. a page that says learn first must be read before the page that names it.</p>
+        <details class="path-band" open>
+          <summary>junior grug (level 1 of 6) (2 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L1["junior grug (level 1 of 6)"]
+  direction TB
+  T1["1 the daemon owns sessions and workers do the work"]
+  T2["2 name the fields, name the states, carry the failure"]
+  end
+  T1 --> T2
+  click T1 href "daemon-worker-process-model.html" "the daemon owns sessions and workers do the work"
+  click T2 href "fsharp-values-make-state-explicit.html" "name the fields, name the states, carry the failure"
+        </pre>
+        </details>
+<p class="path-band-link">after <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a> comes <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p>
+        <details class="path-band" open>
+          <summary>mid grug (level 2 of 6) (1 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L2["mid grug (level 2 of 6)"]
+  direction TB
+  T1["3 measured evidence owns the verdict"]
+  end
+  click T1 href "oracle-owns-the-verdict.html" "measured evidence owns the verdict"
+        </pre>
+        </details>
+<p class="path-band-link">after <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> comes <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p>
+        <details class="path-band" open>
+          <summary>senior grug (level 3 of 6) (6 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L3["senior grug (level 3 of 6)"]
+  direction TB
+  T1["4 boot fixes settings and ownership before work starts"]
+  T2["5 the recorder keeps its domain pure and its edges explicit"]
+  T3["6 a late SSE client needs a snapshot and a named gap list"]
+  T4["7 seed the task before the baseline"]
+  T5["8 scoring stays pure so failure and recovery stay separate"]
+  T6["9 a green suite needs a real summary"]
+  end
+  T1 --> T2
+  T2 --> T3
+  T3 --> T4
+  T4 --> T5
+  T5 --> T6
+  click T1 href "sagefs-boot.html" "boot fixes settings and ownership before work starts"
+  click T2 href "recorder-keeps-the-edge-explicit.html" "the recorder keeps its domain pure and its edges explicit"
+  click T3 href "sse-snapshot-contract.html" "a late SSE client needs a snapshot and a named gap list"
+  click T4 href "seed-before-the-baseline.html" "seed the task before the baseline"
+  click T5 href "pure-outcome-scoring.html" "scoring stays pure so failure and recovery stay separate"
+  click T6 href "suite-proof-needs-a-summary.html" "a green suite needs a real summary"
+        </pre>
+        </details>
+<p class="path-band-link">after <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> comes <a href="worktree-session-roots.html">a worktree is a session boundary</a></p>
+        <details class="path-band" open>
+          <summary>staff grug (level 4 of 6) (17 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L4["staff grug (level 4 of 6)"]
+  direction TB
+  T1["10 a worktree is a session boundary"]
+  T2["11 a daemon needs one address and a bounded life"]
+  T3["12 two binary files, checked writes, explicit readers"]
+  T4["13 mcp must answer once and mean what it says"]
+  T5["14 cache the host by SDK and source, then record its last use"]
+  T6["15 one mailbox owns every live-test file watch"]
+  T7["16 buffer text and disk freshness answer different questions"]
+  T8["17 find the checkout from the run, then follow a worktree home"]
+  T9["18 hygiene decides before it touches a disk"]
+  T10["19 the cohort gate proves what never landed"]
+  T11["20 give a newer project core its own host folder"]
+  T12["21 one wire shape, one plan per type, one first error"]
+  T13["22 the worker asks a session port, not a compiler service"]
+  T14["23 one message changes state, and effects cross one edge"]
+  T15["24 each tab owns its view, and the server renders the truth"]
+  T16["25 the dock keeps user state in signals and stable ids"]
+  T17["26 the sandbox walls processes while the daemon keeps owner access"]
+  end
+  T1 --> T2
+  T2 --> T3
+  T3 --> T4
+  T4 --> T5
+  T5 --> T6
+  T6 --> T7
+  T7 --> T8
+  T8 --> T9
+  T9 --> T10
+  T10 --> T11
+  T11 --> T12
+  T12 --> T13
+  T13 --> T14
+  T14 --> T15
+  T15 --> T16
+  T16 --> T17
+  click T1 href "worktree-session-roots.html" "a worktree is a session boundary"
+  click T2 href "daemon-port-ownership-ttl.html" "a daemon needs one address and a bounded life"
+  click T3 href "binary-persistence-contract.html" "two binary files, checked writes, explicit readers"
+  click T4 href "mcp-bridge-and-test-contracts.html" "mcp must answer once and mean what it says"
+  click T5 href "host-build-cache.html" "cache the host by SDK and source, then record its last use"
+  click T6 href "watcher-mailbox.html" "one mailbox owns every live-test file watch"
+  click T7 href "buffer-vs-disk-freshness.html" "buffer text and disk freshness answer different questions"
+  click T8 href "repo-root-resolution.html" "find the checkout from the run, then follow a worktree home"
+  click T9 href "hygiene-decisions.html" "hygiene decides before it touches a disk"
+  click T10 href "cohort-gate-proves-a-negative.html" "the cohort gate proves what never landed"
+  click T11 href "fsharp-core-variant.html" "give a newer project core its own host folder"
+  click T12 href "wire-contract.html" "one wire shape, one plan per type, one first error"
+  click T13 href "session-seam.html" "the worker asks a session port, not a compiler service"
+  click T14 href "sagefs-loop.html" "one message changes state, and effects cross one edge"
+  click T15 href "sagefs-dashboard.html" "each tab owns its view, and the server renders the truth"
+  click T16 href "dock-view-state.html" "the dock keeps user state in signals and stable ids"
+  click T17 href "sandbox-tripwire-and-version-skew.html" "the sandbox walls processes while the daemon keeps owner access"
+        </pre>
+        </details>
+<p class="path-band-link">after <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> comes <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p>
+        <details class="path-band" open>
+          <summary>principal grug (level 5 of 6) (9 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L5["principal grug (level 5 of 6)"]
+  direction TB
+  T1["27 cohort authority lives in state that can tell the truth"]
+  T2["28 cohort panels count seats and prove the stream is alive"]
+  T3["29 a request owns its id, its cancel, and its ending"]
+  T4["30 core adoption happens before the worker exists"]
+  T5["31 a debug ticket belongs to one living host"]
+  T6["32 tool calls route to workers with typed refusals"]
+  T7["33 a new FSI host needs empty host-bound state"]
+  T8["34 a run_app save continues one serialized delta chain"]
+  T9["35 panels say what they know, and live controls keep their state"]
+  end
+  T1 --> T2
+  T2 --> T3
+  T3 --> T4
+  T4 --> T5
+  T5 --> T6
+  T6 --> T7
+  T7 --> T8
+  T8 --> T9
+  click T1 href "cohort-state-and-veto-proofs.html" "cohort authority lives in state that can tell the truth"
+  click T2 href "sagefs-cohorts.html" "cohort panels count seats and prove the stream is alive"
+  click T3 href "host-lifecycle.html" "a request owns its id, its cancel, and its ending"
+  click T4 href "core-adoption-version-gate.html" "core adoption happens before the worker exists"
+  click T5 href "debug-hold-lifetime.html" "a debug ticket belongs to one living host"
+  click T6 href "sagefs-mcp.html" "tool calls route to workers with typed refusals"
+  click T7 href "host-bound-reset.html" "a new FSI host needs empty host-bound state"
+  click T8 href "run-app-delta-serialization.html" "a run_app save continues one serialized delta chain"
+  click T9 href "sagefs-live-tweaks.html" "panels say what they know, and live controls keep their state"
+        </pre>
+        </details>
+<p class="path-band-link">after <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> comes <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p>
+        <details class="path-band" open>
+          <summary>distinguished grug (level 6 of 6) (1 topic(s))</summary>
+        <pre class="mermaid">
+flowchart TB
+  subgraph L6["distinguished grug (level 6 of 6)"]
+  direction TB
+  T1["36 issue 141 needs a narrow rewrite on the shadow copy"]
+  end
+  click T1 href "fsharp-core-rewrite.html" "issue 141 needs a narrow rewrite on the shadow copy"
+        </pre>
+        </details>
+        <details class="path-list">
+          <summary>the same path as a plain list of links</summary>
+        <ol class="path">
+          <li><a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> <small>junior grug (level 1 of 6)</small></li>
+          <li><a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a> <small>junior grug (level 1 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
+          <li><a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> <small>mid grug (level 2 of 6)</small></li>
+          <li><a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></small></li>
+          <li><a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
+          <li><a href="seed-before-the-baseline.html">seed the task before the baseline</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="worktree-session-roots.html">a worktree is a session boundary</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></small></li>
+          <li><a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
+          <li><a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></small></li>
+          <li><a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="fsharp-core-variant.html">give a newer project core its own host folder</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="wire-contract.html">one wire shape, one plan per type, one first error</a> <small>staff grug (level 4 of 6)</small></li>
+          <li><a href="session-seam.html">the worker asks a session port, not a compiler service</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></small></li>
+          <li><a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> <small>staff grug (level 4 of 6)</small></li>
+          <li><a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> <small>staff grug (level 4 of 6)</small></li>
+          <li><a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a>, <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></small></li>
+          <li><a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></small></li>
+          <li><a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></small></li>
+          <li><a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
+          <li><a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
+          <li><a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></small></li>
+          <li><a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
+          <li><a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
+          <li><a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a></small></li>
+          <li><a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> <small>distinguished grug (level 6 of 6)</small><small>learn first: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></small></li>
+        </ol>
+        </details>
+        <h2 id="found">what grug found in the repo</h2>
+        <p>grug read the repo before anyone wrote a topic. The numbers here come from the files. There are 17 project(s) in 3 language(s). <a href="lay-of-the-land.html">the lay of the land</a> shows what each one measures and where they meet.</p>
+        <details class="deep found">
+          <summary>open the measured diagram and the size contrast</summary>
+        <figure class="diagram land"><div class="diagram-scroll">
+        <svg class="land-diagram" viewBox="0 0 640 1494" role="img" aria-label="the projects grug found, by language. F#: SageFs, SageFs.Core, SageFs.Demos, SageFs.FsiHost, SageFs.Host, SageFs.Simulation, sagefs-vscode/src, scripts/lemmings/LemMatrix, scripts/lemmings/LemRun, scripts/lemmings/LemScore, scripts/lemmings/oracles/RingBufferOracle, scripts/lemmings/ui/LemDrive, scripts/lemmings/ui/nvim, tools/agent-hooks; JavaScript: sagefs-vscode, sagefs-vscode/test-electron/coreclr-shim; TypeScript: friction-receiver"><defs><marker id="dg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z"/></marker></defs><path class="dg-link" d="M 248 49 C 320 49, 320 49, 390 49"/><path class="dg-link" d="M 248 133 C 320 133, 320 49, 390 49"/><path class="dg-link" d="M 248 469 C 320 469, 320 49, 390 49"/><path class="dg-link" d="M 248 49 C 320 49, 320 133, 390 133"/><path class="dg-link" d="M 248 133 C 320 133, 320 133, 390 133"/><g><title>SageFs.Core</title><rect class="dg-box dg-a" x="16" y="16" width="232" height="66" rx="12"/><text x="30" y="42">SageFs.Core</text><text class="dg-small" x="30" y="60">F#, 424 files</text><text class="dg-small" x="30" y="75">75500 lines</text></g><g><title>SageFs.Demos</title><rect class="dg-box dg-a" x="16" y="100" width="232" height="66" rx="12"/><text x="30" y="126">SageFs.Demos</text><text class="dg-small" x="30" y="144">F#, 39 files</text><text class="dg-small" x="30" y="159">5173 lines</text></g><g><title>SageFs.FsiHost</title><rect class="dg-box dg-a" x="16" y="184" width="232" height="66" rx="12"/><text x="30" y="210">SageFs.FsiHost</text><text class="dg-small" x="30" y="228">F#, 4 files</text><text class="dg-small" x="30" y="243">1119 lines</text></g><g><title>SageFs.Host</title><rect class="dg-box dg-a" x="16" y="268" width="232" height="66" rx="12"/><text x="30" y="294">SageFs.Host</text><text class="dg-small" x="30" y="312">F#, 10 files</text><text class="dg-small" x="30" y="327">3696 lines</text></g><g><title>SageFs.Simulation</title><rect class="dg-box dg-a" x="16" y="352" width="232" height="66" rx="12"/><text x="30" y="378">SageFs.Simulation</text><text class="dg-small" x="30" y="396">F#, 183 files</text><text class="dg-small" x="30" y="411">23537 lines</text></g><g><title>SageFs</title><rect class="dg-box dg-a" x="16" y="436" width="232" height="66" rx="12"/><text x="30" y="462">SageFs</text><text class="dg-small" x="30" y="480">F#, 168 files</text><text class="dg-small" x="30" y="495">55134 lines</text></g><g><title>friction-receiver</title><rect class="dg-box dg-c" x="16" y="520" width="232" height="66" rx="12"/><text x="30" y="546">friction-receiver</text><text class="dg-small" x="30" y="564">TypeScript, 1 files</text><text class="dg-small" x="30" y="579">356 lines</text></g><g><title>sagefs-vscode</title><rect class="dg-box dg-b" x="16" y="604" width="232" height="66" rx="12"/><text x="30" y="630">sagefs-vscode</text><text class="dg-small" x="30" y="648">JavaScript, 1 files</text><text class="dg-small" x="30" y="663">13 lines</text></g><g><title>sagefs-vscode/src</title><rect class="dg-box dg-a" x="16" y="688" width="232" height="66" rx="12"/><text x="30" y="714">sagefs-vscode/src</text><text class="dg-small" x="30" y="732">F#, 55 files</text><text class="dg-small" x="30" y="747">10851 lines</text></g><g><title>sagefs-vscode/test-electron/coreclr-shim</title><rect class="dg-box dg-b" x="16" y="772" width="232" height="66" rx="12"/><text x="30" y="798">sagefs-vscode/test-electron/c…</text><text class="dg-small" x="30" y="816">JavaScript, 0 files</text><text class="dg-small" x="30" y="831">0 lines</text></g><g><title>scripts/lemmings/LemMatrix</title><rect class="dg-box dg-a" x="16" y="856" width="232" height="66" rx="12"/><text x="30" y="882">scripts/lemmings/LemMatrix</text><text class="dg-small" x="30" y="900">F#, 4 files</text><text class="dg-small" x="30" y="915">379 lines</text></g><g><title>scripts/lemmings/LemRun</title><rect class="dg-box dg-a" x="16" y="940" width="232" height="66" rx="12"/><text x="30" y="966">scripts/lemmings/LemRun</text><text class="dg-small" x="30" y="984">F#, 13 files</text><text class="dg-small" x="30" y="999">2229 lines</text></g><g><title>scripts/lemmings/LemScore</title><rect class="dg-box dg-a" x="16" y="1024" width="232" height="66" rx="12"/><text x="30" y="1050">scripts/lemmings/LemScore</text><text class="dg-small" x="30" y="1068">F#, 9 files</text><text class="dg-small" x="30" y="1083">1800 lines</text></g><g><title>scripts/lemmings/oracles/RingBufferOracle</title><rect class="dg-box dg-a" x="16" y="1108" width="232" height="66" rx="12"/><text x="30" y="1134">scripts/lemmings/oracles/Ring…</text><text class="dg-small" x="30" y="1152">F#, 1 files</text><text class="dg-small" x="30" y="1167">4 lines</text></g><g><title>scripts/lemmings/ui/LemDrive</title><rect class="dg-box dg-a" x="16" y="1192" width="232" height="66" rx="12"/><text x="30" y="1218">scripts/lemmings/ui/LemDrive</text><text class="dg-small" x="30" y="1236">F#, 19 files</text><text class="dg-small" x="30" y="1251">3376 lines</text></g><g><title>scripts/lemmings/ui/nvim</title><rect class="dg-box dg-a" x="16" y="1276" width="232" height="66" rx="12"/><text x="30" y="1302">scripts/lemmings/ui/nvim</text><text class="dg-small" x="30" y="1320">F#, 10 files</text><text class="dg-small" x="30" y="1335">2240 lines</text></g><g><title>tools/agent-hooks</title><rect class="dg-box dg-a" x="16" y="1360" width="232" height="66" rx="12"/><text x="30" y="1386">tools/agent-hooks</text><text class="dg-small" x="30" y="1404">F#, 4 files</text><text class="dg-small" x="30" y="1419">661 lines</text></g><g><title>global.json</title><rect class="dg-contract" x="392" y="16" width="232" height="66" rx="12"/><text x="406" y="42">global.json</text><text class="dg-small" x="406" y="60">data file both name</text></g><g><title>video/talk-2026-11/audio-qwen/manifest.json</title><rect class="dg-contract" x="392" y="100" width="232" height="66" rx="12"/><text x="406" y="126">manifest.json</text><text class="dg-small" x="406" y="144">data file both name</text></g><rect class="dg-loose" x="16" y="1444" width="608" height="34" rx="10"/><text class="dg-small" x="30" y="1465">122 loose script(s) beside the projects</text></svg>
+        </div></figure>
+        <div class="callout"><span class="callout-label">more than one language here</span><p>grug finds F#: 14 project(s), JavaScript: 2 project(s), TypeScript: 1 project(s). When two projects do one job two ways, the difference matters, so the school says what each difference means and what can be inferred from it. <a href="lay-of-the-land.html#contrast">see the measured contrast</a>.</p><p>the school names the languages it measures. a school topic can hold the comparison when one is written.</p></div>
+        </details>
+        <h2 id="chapters">one chapter for each project: 17 chapter(s) below</h2>
+        <p>grug writes these with no author, from the files alone, and rebuilds them when the files change. Each chapter says what the project holds, in what order to read it, who uses it and what it uses. The topics explain why the code has this shape. Every chapter below is in the search too.</p>
+        <details class="deep chapters">
+          <summary>open the list of all 17 measured chapters</summary>
+          <ul>
+          <li><a href="project-sagefs.html"><code>SageFs</code></a>, F#, 168 source file(s): Item 14d (sagefs-multiagent-vision.md) — the blocking test-run primitive cohort landing verification needs.</li>
+          <li><a href="project-sagefs-core.html"><code>SageFs.Core</code></a>, F#, 424 source file(s): Runtime-located paths for THIS repository.</li>
+          <li><a href="project-sagefs-demos.html"><code>SageFs.Demos</code></a>, F#, 39 source file(s): The pure domain model for `sagefs-demos` (demo-gif-plan.md §5, §6.1).</li>
+          <li><a href="project-sagefs-fsihost.html"><code>SageFs.FsiHost</code></a>, F#, 4 source file(s): Wire protocol between SageFs and an isolated FSI host process.</li>
+          <li><a href="project-sagefs-host.html"><code>SageFs.Host</code></a>, F#, 10 source file(s): Runs a session project's compiled entry point inside the worker and owns the resulting app: one app per worker, started, observed and stopped here.</li>
+          <li><a href="project-sagefs-simulation.html"><code>SageFs.Simulation</code></a>, F#, 183 source file(s): Step 8 of docs/plans/markers-on-expecto-cases.md: the deterministic simulation for the marks a file shows while its text changes under it.</li>
+          <li><a href="project-friction-receiver.html"><code>friction-receiver</code></a>, TypeScript, 1 source file(s)</li>
+          <li><a href="project-sagefs-vscode.html"><code>sagefs-vscode</code></a>, JavaScript, 1 source file(s)</li>
+          <li><a href="project-sagefs-vscode-src.html"><code>sagefs-vscode/src</code></a>, F#, 55 source file(s): Thin VSCode API bindings — only the APIs SageFs actually uses. Much simpler than the 723KB Ionide auto-generated bindings.</li>
+          <li><a href="project-sagefs-vscode-test-electron-coreclr-shim.html"><code>sagefs-vscode/test-electron/coreclr-shim</code></a>, JavaScript, 0 source file(s)</li>
+          <li><a href="project-scripts-lemmings-lemmatrix.html"><code>scripts/lemmings/LemMatrix</code></a>, F#, 4 source file(s): A matrix plan: which fixture x task x model combinations to run, and how many times each.</li>
+          <li><a href="project-scripts-lemmings-lemrun.html"><code>scripts/lemmings/LemRun</code></a>, F#, 13 source file(s): Starting, waiting for and ending processes. Everything the harness runs goes through here, so there is one place that says how output is captured, how a wait is bounded and how a process is ended: by its exact pid, TERM first, KILL only if…</li>
+          <li><a href="project-scripts-lemmings-lemscore.html"><code>scripts/lemmings/LemScore</code></a>, F#, 9 source file(s): The closed vocabularies of the lemming harness. Every set is a union with one exhaustive to-string, so a new case that is not named in the summary will not compile.</li>
+          <li><a href="project-scripts-lemmings-oracles-ringbufferoracle.html"><code>scripts/lemmings/oracles/RingBufferOracle</code></a>, F#, 1 source file(s)</li>
+          <li><a href="project-scripts-lemmings-ui-lemdrive.html"><code>scripts/lemmings/ui/LemDrive</code></a>, F#, 19 source file(s): What one driver call came to, the environment the harness hands the driver, and the numbered log every call leaves behind. Shared by the VS Code and Neovim commands so a transcript reads the same for both editors.</li>
+          <li><a href="project-scripts-lemmings-ui-nvim.html"><code>scripts/lemmings/ui/nvim</code></a>, F#, 10 source file(s): The editor sandbox for a Neovim lemming: tmux and Neovim run in it, and a shell inside Neovim (`:!`, `:terminal`, `:lua os.execute`, a filter like `!!sh`) can reach only what is mounted here. A key list cannot be allow-listed down to…</li>
+          <li><a href="project-tools-agent-hooks.html"><code>tools/agent-hooks</code></a>, F#, 4 source file(s): The decision behind the sagefs-repl-guard Claude Code hook.</li>
+          </ul>
+        </details>
+        <h2 id="trouble">what goes wrong for this kind of app</h2>
+        <p>every app of this kind must answer the same hard questions: what happens when the network goes, when the same request arrives twice, and who may do what. The catalog names each question, says what this codebase answers, and says plainly when there is no answer. 8 answer(s) in code, 12 partial, 0 missing, 1 not applicable. <a href="risks.html">read the list</a>.</p>
+        <h2 id="levels">what the levels mean</h2>
+        <p>these are the six rungs of the cave. a page carries the badge of the rank it teaches.</p>
+        <p class="rung" data-rung></p>
+        <ol class="levels">
+          <li><b>junior grug (level 1 of 6)</b> follow a worked trace and say what the code did</li>
+          <li><b>mid grug (level 2 of 6)</b> say why one file has its shape and what breaks if it changes</li>
+          <li><b>senior grug (level 3 of 6)</b> trace a path through the system and name the parts it joins</li>
+          <li><b>staff grug (level 4 of 6)</b> predict how a change in one part shows up in another</li>
+          <li><b>principal grug (level 5 of 6)</b> judge a claim against the code and a proof</li>
+          <li><b>distinguished grug (level 6 of 6)</b> teach the shape of the system to another grug and change it without breaking what sits next to it</li>
+        </ol>
+        <h2 id="how">how to learn in the cave</h2>
+        <ol class="welcome-steps">
+          <li>read this page first, then walk the path above from the top. earlier topics make later ones easy.</li>
+          <li>every topic end with questions. Say the answer out loud first, then tap. grug remembers what you miss and asks again in the pop quiz.</li>
+          <li>press <kbd>/</kbd> on any page to search every topic.</li>
+          <li>when a topic page shows a demon watch box, grug measured the file it explains. The enemy is the complexity spirit demon, worse than a t-rex, because grug can see a t-rex. The box only tells you where to look, so open the file and look.</li>
+          <li>You know a topic when you can explain it to another grug and change it without breaking what sits next to it.</li>
+        </ol>
+        </details>
+        <p><a href="index.html">back to the school</a></p>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>samples</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="samples.html">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<p><a href="index.html">back to the school</a></p>
+<h1>samples</h1>
+  <p>Files this school ships under this directory:</p>
+  <ul>
+<li><a href="samples/demos/raylib-game.fsx">samples/demos/raylib-game.fsx</a></li>
+<li><a href="samples/demos/raylib-hello.fsx">samples/demos/raylib-hello.fsx</a></li>
+<li><a href="samples/demos/webapp-datastar.fsx">samples/demos/webapp-datastar.fsx</a></li>
+<li><a href="samples/from-csharp/hello.fsx">samples/from-csharp/hello.fsx</a></li>
+<li><a href="samples/from-java/hello.fsx">samples/from-java/hello.fsx</a></li>
+<li><a href="samples/from-javascript/hello.fsx">samples/from-javascript/hello.fsx</a></li>
+<li><a href="samples/from-jupyter/notebook.fsx">samples/from-jupyter/notebook.fsx</a></li>
+<li><a href="samples/from-koans/00-about-sagefs-koans.fsx">samples/from-koans/00-about-sagefs-koans.fsx</a></li>
+<li><a href="samples/from-python/hello.fsx">samples/from-python/hello.fsx</a></li>
+<li><a href="samples/from-rust/hello.fsx">samples/from-rust/hello.fsx</a></li>
+  </ul>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

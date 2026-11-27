@@ -1,0 +1,1192 @@
+
+> plan · deepseek-v4.1-flash
+$ ls -la .grugschool 2>/dev/null && echo "---" && ls .grugschool/topics .grugschool/quizzes 2>/dev/null | head -50
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  3228 Nov 27 02:11 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will  1118 Nov 27 02:11 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 02:11 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will   183 Nov 27 02:11 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will   156 Nov 27 02:11 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+---
+.grugschool/quizzes:
+sagefs-boot.tsv
+sagefs-boot.why.md
+sagefs-dashboard.tsv
+sagefs-dashboard.why.md
+sagefs-live-tweaks.tsv
+sagefs-live-tweaks.why.md
+sagefs-loop.tsv
+sagefs-loop.why.md
+sagefs-mcp.tsv
+sagefs-mcp.why.md
+
+.grugschool/topics:
+demo-actor-seam.md
+demo-cell-pipeline.md
+demo-gif-graph.md
+demo-scenario-truth.md
+$ which grugschool; ls .grugschool/*.tsv 2>/dev/null
+which: no grugschool in (/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.local/share/mise/installs/bun/latest/bin:/home/will/.local/share/mise/installs/go/1.27.4/bin:/home/will/.local/share/mise/installs/uv/latest/.mise-bins:/home/will/.local/share/mise/installs/claude/latest:/home/will/.local/share/mise/installs/codex/latest/bin:/home/will/.local/share/mise/installs/gh/latest/gh_2.104.0_linux_amd64/bin:/home/will/.local/share/mise/installs/node/latest/bin:/home/will/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/will/.local/share/mise/installs/playwright/latest/node_modules/.bin:/home/will/.local/share/mise/shims:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/will/.local/bin:/opt/cuda/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin)
+.grugschool/engine.tsv
+.grugschool/levels.tsv
+.grugschool/manifest.tsv
+.grugschool/reviews.tsv
+> plan · deepseek-v4.1-flash
+$ for f in .grugschool/topics/*.md; do echo "### $f"; head -12 "$f"; echo; done
+### .grugschool/topics/demo-actor-seam.md
+---
+tier: 4
+concepts: actor-record, semantic-selector, nonfatal-xlib
+covers: SageFs.Demos/Actors/Actor.fs, SageFs.Demos/Actors/Dashboard.fs, SageFs.Demos/Actors/VsCode.fs, SageFs.Demos/Actors/Neovim.fs, SageFs.Demos/Actors/App.fs, SageFs.Demos/Actors/Agent.fs
+---
+
+# the actor seam is four functions and a real channel
+
+## why
+
+The cell-agent used to call `Dashboard.launch` by name. Every new actor would edit the same file, colliding with every other actor (SageFs.Demos/Actors/Actor.fs:5#colliding). `LiveActor` replaces the hard call with a record of four async functions: resolve a selector to a rect, observe a selector, run a command, close (SageFs.Demos/Actors/Actor.fs:23#ResolveRect). The cell-agent holds a map and routes each step to one actor.
+
+
+### .grugschool/topics/demo-cell-pipeline.md
+---
+tier: 4
+concepts: pure-domain, wire-contract, sealed-cell
+covers: SageFs.Demos/Domain.fs, SageFs.Demos/Wire.fs, SageFs.Demos/Sandbox.fs, SageFs.Demos/CellAgent.fs, SageFs.Demos/Runtime.fs, SageFs.Demos/Program.fs
+---
+
+# the demo is a pure plan, a flat wire and a sealed cell
+
+## why
+
+The tool splits at one line: data on one side, processes on the other. The domain file holds only data, with no IO, no socket and no file access (SageFs.Demos/Domain.fs:3#Everything). The one impure edge is `DemoRuntime` at the bottom of that file (SageFs.Demos/Domain.fs:4#bottom). A test can build a whole scenario as a value and check it without Xvfb, Chromium or a daemon. That is the point of the split.
+
+
+### .grugschool/topics/demo-gif-graph.md
+---
+tier: 4
+concepts: typed-graph, segment-time, overlay-eof
+covers: SageFs.Demos/Ffmpeg.fs, SageFs.Demos/Compose.fs, SageFs.Demos/Motion.fs, SageFs.Demos/Cadence.fs, SageFs.Demos/Fingerprint.fs, SageFs.Demos/Recorder.fs
+---
+
+# the gif is one typed filter graph, built before concat
+
+## why
+
+`toCommandString` is the only place a filter graph becomes an ffmpeg string (SageFs.Demos/Ffmpeg.fs:95#nowhere). Every case is total, and `Chain` recurses. A hand-built filter string elsewhere is a second authority that drifts from the graph. grug say no to a second builder.
+
+
+### .grugschool/topics/demo-scenario-truth.md
+---
+tier: 3
+concepts: scenario-data, exact-proof, step-boundary
+covers: SageFs.Demos/Scenarios.fs, SageFs.Demos/Scenarios.VsCode.fs, SageFs.Demos/Scenarios.Neovim.fs, SageFs.Demos/Scenarios.Agent.fs, SageFs.Demos/Scenarios.All.fs
+---
+
+# a scenario is data, and its expectation is the proof
+
+## why
+
+A scenario is a plain F# value: a caption, an action, an expectation and a dwell per step (SageFs.Demos/Scenarios.fs:8#dwell). Closed sets are unions, so a typo in a client or a sample does not compile. The value carries no IO. The runtime resolves it to a wire plan.
+$ cat .grugschool/reviews.tsv; echo "=== manifest ==="; cat .grugschool/manifest.tsv
+# page	state	by	note
+topics/demo-cell-pipeline.md	unreviewed		
+topics/demo-actor-seam.md	unreviewed		
+topics/demo-scenario-truth.md	unreviewed		
+topics/demo-gif-graph.md	unreviewed		
+=== manifest ===
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+SageFs.Demos/Domain.fs	demo-cell-pipeline
+SageFs.Demos/Wire.fs	demo-cell-pipeline
+SageFs.Demos/Sandbox.fs	demo-cell-pipeline
+SageFs.Demos/CellAgent.fs	demo-cell-pipeline
+SageFs.Demos/Runtime.fs	demo-cell-pipeline
+SageFs.Demos/Program.fs	demo-cell-pipeline
+SageFs.Demos/Actors/Actor.fs	demo-actor-seam
+SageFs.Demos/Actors/Dashboard.fs	demo-actor-seam
+SageFs.Demos/Actors/VsCode.fs	demo-actor-seam
+SageFs.Demos/Actors/Neovim.fs	demo-actor-seam
+SageFs.Demos/Actors/App.fs	demo-actor-seam
+SageFs.Demos/Actors/Agent.fs	demo-actor-seam
+SageFs.Demos/Scenarios.fs	demo-scenario-truth
+SageFs.Demos/Scenarios.VsCode.fs	demo-scenario-truth
+SageFs.Demos/Scenarios.Neovim.fs	demo-scenario-truth
+SageFs.Demos/Scenarios.Agent.fs	demo-scenario-truth
+SageFs.Demos/Scenarios.All.fs	demo-scenario-truth
+SageFs.Demos/Ffmpeg.fs	demo-gif-graph
+SageFs.Demos/Compose.fs	demo-gif-graph
+SageFs.Demos/Motion.fs	demo-gif-graph
+SageFs.Demos/Cadence.fs	demo-gif-graph
+SageFs.Demos/Fingerprint.fs	demo-gif-graph
+SageFs.Demos/Recorder.fs	demo-gif-graph
+> plan · deepseek-v4.1-flash
+$ grep -rn "reviewed" .grugschool/reviews.tsv .grugschool/engine.tsv 2>/dev/null; echo "---"; cat .grugschool/engine.tsv; echo "---"; cat .grugschool/levels.tsv
+.grugschool/reviews.tsv:2:topics/demo-cell-pipeline.md	unreviewed		
+.grugschool/reviews.tsv:3:topics/demo-actor-seam.md	unreviewed		
+.grugschool/reviews.tsv:4:topics/demo-scenario-truth.md	unreviewed		
+.grugschool/reviews.tsv:5:topics/demo-gif-graph.md	unreviewed		
+---
+minimum	32b2285e8c3077058a159569e052b818d15b3c63
+# Written by grugschool new: the engine this content needs. A build records what actually ran.
+# A dirty build is still identified by its source SHA: the pin drops the -dirty suffix so a clean build of that source meets it.
+---
+tier	name
+1	junior grug
+2	mid grug
+3	senior grug
+4	staff grug
+5	principal grug
+6	distinguished grug
+$ ls ~/.local/bin 2>/dev/null | grep -i grug; ls ~/.dotnet/tools 2>/dev/null | grep -i grug; find / -maxdepth 4 -name "grugschool*" -type f 2>/dev/null | head
+grug-local
+/tmp/grugschool_tracked_docs.txt
+/tmp/grugschool-check-after.out
+/tmp/grugschool-check.out
+/tmp/grugschool-check-librarian.out
+/tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/stand-in-cli/grugschool.dll
+/tmp/engine-probe4-b03dc00bef6e4756bc72e879e0811b2b/grugschool.dll
+/tmp/relay-probe-dcdd6d02db46492d864ba97e7b2cd0c4/grugschool.dll
+/tmp/engine-probe3-67a3a03226f0443ba023784e3a350476/grugschool.dll
+/tmp/engine-probe2-4b74bbc43fb2432296f61a83d1f08e60/grugschool.dll
+/tmp/engine-probe-b6e0b0e93c48465abaf32280cded4ac4/grugschool.dll
+> plan · deepseek-v4.1-flash
+$ file ~/.local/bin/grug-local 2>/dev/null; head -5 ~/.local/bin/grug-local 2>/dev/null; ls -la /tmp/grugschool-check.out 2>/dev/null && tail -20 /tmp/grugschool-check.out
+/home/will/.local/bin/grug-local: Bourne-Again shell script, ASCII text executable
+#!/usr/bin/env bash
+# grug-local: the tool `grugschool draft --harness ...` starts.
+#
+# Reads a brief on standard input, sends it to the local Ollama server, and
+# prints the model's reply and nothing else. Four fixes over a bare
+-rw-r--r-- 1 will will 4696 Nov 24 00:47 /tmp/grugschool-check.out
+check landing: no .grugschool/landing.md here, so there is no landing to hold
+check roll-in: no .grugschool/manifest.tsv under ., so there is nothing to roll in
+check start page: no .grugschool/start.md, so the first page carries only the engine's welcome (informational)
+  write the entrance: what the repo does, the decisions worth knowing before reading any code, and a diagram or two
+check lay of the land: 7 project(s), 1 language(s): F# (src/GrugSchool.Cli, src/GrugSchool.Core, src/GrugSchool.Daemon, src/GrugSchool.Host, src/GrugSchool.Mcp, src/GrugSchool.Store)
+  contract: .config/dotnet-tools.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: .github/workflows/ci.yml, named by src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: global.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+check dependencies: 2 hub(s), 0 cycle(s) among the projects (informational, never red)
+  src/GrugSchool.Core is referenced by 5 projects, so a change there reaches all of them
+  src/GrugSchool.Store is referenced by 4 projects, so a change there reaches all of them
+check demon watch: no .grugschool/manifest.tsv, so there are no pages to measure
+check history: 435 commit(s) read (informational, never red)
+  changes most: src/GrugSchool.Core/Render.fs (118 commit(s))
+  changes most: src/GrugSchool.Cli/Program.fs (108 commit(s))
+  changes most: tests/GrugSchool.Tests/RenderTests.fs (108 commit(s))
+  changes together: src/GrugSchool.Core/Render.fs and tests/GrugSchool.Tests/RenderTests.fs (79 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and src/GrugSchool.Core/Render.fs (39 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and tests/GrugSchool.Tests/RenderTests.fs (37 commit(s))
+check no-swallow: 28 site(s) held against 28 debt entry(ies), 0 finding(s)
+$ ls /tmp/grug-daemon-*/ 2>/dev/null | head; find /tmp -maxdepth 3 -name "grugschool" -type f 2>/dev/null | head
+/tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/:
+alpha
+stand-in-cli
+
+/tmp/grug-daemon-54f370f269a8443c8545cb0773c62b69/:
+alpha
+stand-in-cli
+
+/tmp/grug-daemon-69c314b500f043e4b33f866d1128b7cc/:
+alpha
+/tmp/opencode/grug-build-check2/grugschool
+/tmp/opencode/grug-tests-check/grugschool
+/tmp/opencode/grug-build-check/grugschool
+> plan · deepseek-v4.1-flash
+$ /tmp/opencode/grug-build-check/grugschool check . 2>&1 | tail -40
+refusal: the content needs source 32b2285e8c3077058a159569e052b818d15b3c63 and this engine is source d8b873813d21a4817bf73a0d445ba4a9c588bf7a: install the engine this content declares, or lower the minimum in .grugschool/engine.tsv if the content no longer needs it
+> plan · deepseek-v4.1-flash
+$ for d in /tmp/opencode/grug-build-check /tmp/opencode/grug-build-check2 /tmp/opencode/grug-tests-check; do echo "## $d"; ls "$d" | head; "$d/grugschool" --version 2>&1 | head -2; done
+## /tmp/opencode/grug-build-check
+analyzers
+FSharp.Core.dll
+grugschool
+GrugSchool.Core.deps.json
+GrugSchool.Core.dll
+GrugSchool.Core.pdb
+grugschool.deps.json
+grugschool.dll
+GrugSchool.Mcp.deps.json
+GrugSchool.Mcp.dll
+refusal: "--version" is not a verb: the verbs are build, draft, improve, resources, quote, refresh, check, handoff, pedagogy, approve, new, quiz, koan, koans, journey, signin, settings, mcp, daemon and version
+## /tmp/opencode/grug-build-check2
+analyzers
+FSharp.Core.dll
+grugschool
+GrugSchool.Core.deps.json
+GrugSchool.Core.dll
+GrugSchool.Core.pdb
+grugschool.deps.json
+grugschool.dll
+GrugSchool.Mcp.deps.json
+GrugSchool.Mcp.dll
+refusal: "--version" is not a verb: the verbs are build, draft, improve, resources, quote, refresh, check, handoff, pedagogy, approve, new, quiz, koan, koans, journey, signin, settings, mcp, daemon and version
+## /tmp/opencode/grug-tests-check
+analyzers
+Expecto.dll
+Expecto.FsCheck3.dll
+Falco.Datastar.dll
+Falco.dll
+Falco.Markup.dll
+FsCheck.dll
+FSharp.Core.dll
+grugschool
+GrugSchool.Core.deps.json
+refusal: "--version" is not a verb: the verbs are build, draft, improve, resources, quote, refresh, check, handoff, pedagogy, approve, new, quiz, koan, koans, journey, signin, settings, mcp, daemon and version
+> plan · deepseek-v4.1-flash
+$ grep -rn "reviews.tsv\|unreviewed\|reviewed" /home/will/Work/GrugSchool/.grugschool 2>/dev/null | head; ls /home/will/Work | head -30
+agents-md
+Bozzetto
+career-search
+code-city
+CsharpDsaPractice
+daily
+dashboard-shots
+datastar
+datastarv2
+discord-export
+Falco.Datastar
+fcs-check
+fsadvent-video
+fsharp-compiler-services
+fsharp-il-repro
+grugschool
+grugschool-wt
+harvey
+herdr
+HotReloadRumble
+install2.log
+Ionide-nvim
+molina
+molina-mongo-claim
+molina-mongo-proof
+molina-mongo-snapshot
+molina-mongo-target
+molina-outreach
+monomod-net11
+nehemiah
+$ /tmp/opencode/grug-build-check/grugschool approve 2>&1 | head -20; echo "=== help ==="; /tmp/opencode/grug-build-check/grugschool 2>&1 | grep -iA3 approve | head -20
+refusal: the content needs source 32b2285e8c3077058a159569e052b818d15b3c63 and this engine is source d8b873813d21a4817bf73a0d445ba4a9c588bf7a: install the engine this content declares, or lower the minimum in .grugschool/engine.tsv if the content no longer needs it
+=== help ===
+refusal: the verbs are build, draft, improve, resources, quote, refresh, check, handoff, pedagogy, approve, new, quiz, koan, koans, journey, signin, settings, mcp, daemon and version
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && git log --oneline -3; git rev-parse HEAD
+d8b8738 fix(build): remove stale lab model when a school drops its lab
+32b2285 fix(render): omit undeclared lab model and explain unsurved repositories
+cc01cb2 docs(librarian): drop shipped chapter vignettes claim after art fix
+d8b873813d21a4817bf73a0d445ba4a9c588bf7a
+$ cd /home/will/Work/grugschool && grep -rn "unreviewed" --include=*.fs . | head -20
+./src/GrugSchool.Cli/ScaffoldDoor.fs:140:          // The ledger of what goes wrong starts as a skeleton with every verdict unreviewed, and an existing one is never overwritten.
+./src/GrugSchool.Cli/ScaffoldDoor.fs:145:            printfn "  wrote %s (every failure mode unreviewed until someone judges it)" risksFile
+./src/GrugSchool.Cli/ScaffoldDoor.fs:147:          // first check holds exactly the ids the skeleton left unreviewed.
+./src/GrugSchool.Cli/ScaffoldDoor.fs:151:            printfn "  wrote %s (%d unreviewed risk id(s) grandfathered)" GrugSchool.Risks.debtFilePath (List.length ids)
+./src/GrugSchool.Cli/DraftDoor.fs:767:              // written: a scaffold left with every failure mode unreviewed stays red under every gate, so answering
+./src/GrugSchool.Cli/ChecksContent.fs:208:let reviewStateAction = "write unreviewed, reviewed with a by and a note, or rejected with a reason in the note column"
+./src/GrugSchool.Cli/ChecksContent.fs:230:  | Unreviewed -> page + "\tunreviewed\t\t"
+./src/GrugSchool.Cli/ChecksContent.fs:258:          | "unreviewed" -> loop (index + 1) (Set.add page seen) ((page, Unreviewed) :: rows)
+./src/GrugSchool.Cli/ChecksContent.fs:374:      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+./src/GrugSchool.Cli/ChecksEvidence.fs:399:  | GrugSchool.Risks.StillUnreviewed (id, at) -> sprintf "  %s: %s is still unreviewed; %s" (where at) id GrugSchool.Risks.stillUnreviewedAction
+./src/GrugSchool.Cli/ChecksEvidence.fs:410:    "  %s:%d %s is no longer unreviewed; %s"
+./src/GrugSchool.Cli/ChecksEvidence.fs:517:          "check risks: %d catalog item(s) in %d class(es), %d handled, %d partial, %d missing, %d not applicable, %d unreviewed, %d finding(s)"
+./src/GrugSchool.Core/Briefs.fs:101:    "per failure mode with a verdict under it. A fresh scaffold marks every one unreviewed, and the gate counts each"
+./src/GrugSchool.Core/Briefs.fs:102:    "unreviewed verdict as a finding: a failure mode nobody looked at. You answer them from the code."
+./src/GrugSchool.Core/Drafts.fs:59:/// A reply that opens a Markdown document but carries no `## <id>` section leaves the scaffold's unreviewed verdicts
+./src/GrugSchool.Core/Risks.fs:13:// handled. unreviewed is what a freshly written ledger says, and it is a finding: a failure mode nobody has judged is
+./src/GrugSchool.Core/Risks.fs:35:let verdictNames = [ "handled"; "partial"; "missing"; "not-applicable"; "unreviewed" ]
+./src/GrugSchool.Core/Risks.fs:44:  | Unreviewed -> "unreviewed"
+./src/GrugSchool.Core/Risks.fs:52:  | "unreviewed" -> Some Unreviewed
+./src/GrugSchool.Core/Risks.fs:249:let noVerdictAction = "add a line `verdict: handled`, `partial`, `missing`, `not-applicable` or `unreviewed` under the heading"
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "stillUnreviewedAction\|reviewStateAction" src/GrugSchool.Cli/ChecksContent.fs | head; grep -rn "UngatedReview\|tool approve\|approve" src/GrugSchool.Cli/ChecksContent.fs | head -20
+208:let reviewStateAction = "write unreviewed, reviewed with a by and a note, or rejected with a reason in the note column"
+263:          | other -> Result.Error (BadReviewState (index + 1, page, other, reviewStateAction))
+$ cd /home/will/Work/grugschool && sed -n '190,290p' src/GrugSchool.Cli/ChecksContent.fs
+/// The type a person records for one drafted page. The `by` field is the text the person supplied. The engine supplies
+/// no name of its own.
+type Review =
+  | Unreviewed
+  | Reviewed of by: string * note: string
+  | Rejected of reason: string
+
+/// The file a school keeps one row per drafted page in.
+let reviewsFile = GrugSchool.Content.inSchool "reviews.tsv"
+
+/// A school that holds this file asks the review half to turn its findings red. A school without it gets the same lines
+/// as information only.
+let reviewRequiredFile = GrugSchool.Content.inSchool "review-required.txt"
+
+let reviewsComment = "# page\tstate\tby\tnote"
+
+let reviewAction = "review this page and record reviewed with who reviewed it and a note, or rejected with a reason"
+let staleReviewAction = "remove this row from " + reviewsFile + " because no drafted page has this name"
+let reviewStateAction = "write unreviewed, reviewed with a by and a note, or rejected with a reason in the note column"
+let reviewColumnsAction = "write four tab-separated columns: page, state, by, note"
+let reviewOnceAction = "give each drafted page one row and keep the first one"
+
+/// What a reviews file can get wrong. Each refusal names the line it happened on and the next action.
+type ReviewRefusal =
+  | BadReviewState of line: int * page: string * seen: string * nextAction: string
+  | BadReviewColumns of line: int * page: string * seen: int * nextAction: string
+  | ReviewPageNamedTwice of line: int * page: string * nextAction: string
+
+let describeReviewRefusal (refusal: ReviewRefusal) : string =
+  match refusal with
+  | BadReviewState (line, page, seen, action) -> sprintf "line %d of %s names %s with state '%s'; %s" line reviewsFile page seen action
+  | BadReviewColumns (line, page, seen, action) -> sprintf "line %d of %s has %d columns for %s; %s" line reviewsFile seen page action
+  | ReviewPageNamedTwice (line, page, action) -> sprintf "line %d of %s repeats page %s; %s" line reviewsFile page action
+
+/// A cell with a tab or a newline would break the row, so keep its text on one line.
+let flat (text: string) = text.Replace("\t", " ").Replace("\r", " ").Replace("\n", " ")
+
+/// One row of the reviews file. The columns are page, state, by and note. A rejection puts its reason in the note.
+let reviewRow (page: string) (review: Review) : string =
+  match review with
+  | Unreviewed -> page + "\tunreviewed\t\t"
+  | Reviewed (by, note) -> sprintf "%s\treviewed\t%s\t%s" (flat page) (flat by) (flat note)
+  | Rejected reason -> sprintf "%s\trejected\t\t%s" (flat page) (flat reason)
+
+/// The reviews a school wrote, in file order. Comment lines and blank lines are skipped. A row with an unknown state,
+/// too many columns or a page named twice is refused on its line.
+let parseReviews (text: string) : Result<(string * Review) list, ReviewRefusal> =
+  let lines = text.Replace("\r\n", "\n").Split '\n'
+  let rec loop (index: int) (seen: Set<string>) (rows: (string * Review) list) =
+    if index >= lines.Length then Result.Ok (List.rev rows)
+    else
+      let raw = lines.[index]
+      let trimmed = raw.Trim ()
+      if trimmed = "" || trimmed.StartsWith "#" then
+        loop (index + 1) seen rows
+      else
+        let fields = raw.Split '\t' |> Array.toList
+        let padded = (fields @ [ ""; ""; ""; "" ]) |> List.take 4
+        let page = padded.[0]
+        let state = padded.[1]
+        let who = padded.[2]
+        let note = padded.[3]
+        if page = "" || List.length fields > 4 then
+          Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+        elif Set.contains page seen then
+          Result.Error (ReviewPageNamedTwice (index + 1, page, reviewOnceAction))
+        else
+          match state with
+          | "unreviewed" -> loop (index + 1) (Set.add page seen) ((page, Unreviewed) :: rows)
+          | "reviewed" when who <> "" && note <> "" -> loop (index + 1) (Set.add page seen) ((page, Reviewed (who, note)) :: rows)
+          | "reviewed" -> Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+          | "rejected" when note <> "" -> loop (index + 1) (Set.add page seen) ((page, Rejected note) :: rows)
+          | "rejected" -> Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+          | other -> Result.Error (BadReviewState (index + 1, page, other, reviewStateAction))
+  loop 0 Set.empty []
+
+/// What the half says about one page or one stale row. Every finding carries the action that clears it.
+type ReviewFinding =
+  | MissingReview of page: string * nextAction: string
+  | StillUnreviewed of page: string * nextAction: string
+  | RejectedStillVisible of page: string * reason: string * nextAction: string
+  | StaleReviewRow of page: string * nextAction: string
+
+/// The review recorded for one page. A page with no row gets no guess.
+let reviewOf (rows: (string * Review) list) (page: string) : Review option =
+  rows |> List.tryPick (fun (name, review) -> if name = page then Some review else None)
+
+/// The findings over the pages a school drafted and the rows it recorded. The lookup is a parameter so a planted
+/// mutation of it can be shown to hide a missing row.
+let reviewFindingsWith
+  (lookup: (string * Review) list -> string -> Review option)
+  (pages: string list)
+  (rows: (string * Review) list)
+  : ReviewFinding list =
+  (pages
+   |> List.choose (fun page ->
+        match lookup rows page with
+        | None -> Some (MissingReview (page, reviewAction))
+        | Some Unreviewed -> Some (StillUnreviewed (page, reviewAction))
+        | Some (Reviewed _) -> None
+        | Some (Rejected reason) -> Some (RejectedStillVisible (page, reason, reviewAction))))
+> plan · deepseek-v4.1-flash
+$ grep -rn "review-required" /home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs | head; ls /home/will/Work/SageFs/.grugschool/review-required.txt 2>/dev/null || echo "none"
+202:let reviewRequiredFile = GrugSchool.Content.inSchool "review-required.txt"
+none
+$ find /home/will/Work -maxdepth 3 -name reviews.tsv 2>/dev/null | head -10
+/home/will/Work/SageFs/.grugschool/reviews.tsv
+/home/will/Work/pong-odin/.grugschool/reviews.tsv
+> plan · deepseek-v4.1-flash
+$ cat /home/will/Work/pong-odin/.grugschool/reviews.tsv
+# page	state	by	note
+topics/state-is-one-value.md	reviewed	school author	Checked the struct fields and the initialiser against state.odin.
+topics/fixed-step-loop.md	reviewed	school author	Checked the accumulator, cap and capacity against update.odin.
+topics/input-snapshot.md	reviewed	school author	Checked key calls and direction arithmetic against input.odin.
+topics/axis-separated-collision.md	reviewed	school author	Checked both passes and the push-out against update.odin.
+topics/scoring-and-serve.md	reviewed	school author	Checked goal tests and serve direction against both source files.
+topics/draw-reads-state.md	reviewed	school author	Checked draw calls and the frame order in draw.odin and main.odin.
+topics/adr-fixed-timestep.md	reviewed	school author	Checked the decision note and the cap it names.
+topics/adr-plain-state.md	reviewed	school author	Checked the boundary note and the pointer in advance.
+topics/adr-axis-collision.md	reviewed	school author	Checked both passes and the corner trade-off against ADR 003.
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "approve" src/GrugSchool.Cli/Program.fs | head -20
+(no output)
+$ cd /home/will/Work/grugschool-wt 2>/dev/null && git log --oneline -2 && git status --short | head -5; ls /home/will/Work/grugschool-wt/src 2>/dev/null | head
+fatal: not a git repository (or any parent up to mount point /)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rln "approve" src/GrugSchool.Cli/*.fs | head; grep -rn "\"approve\"" src/GrugSchool.Cli/*.fs | head
+src/GrugSchool.Cli/Args.fs
+src/GrugSchool.Cli/ProofDoor.fs
+src/GrugSchool.Cli/Args.fs:163:let knownVerbs = [ "build"; "draft"; "improve"; "resources"; "quote"; "refresh"; "check"; "handoff"; "pedagogy"; "approve"; "new"; "quiz"; "koan"; "koans"; "journey"; "signin"; "settings"; "mcp"; "daemon"; "version" ]
+src/GrugSchool.Cli/Args.fs:451:    | "approve" ->
+src/GrugSchool.Cli/Args.fs:456:        readFlags "approve" allowed rest
+src/GrugSchool.Cli/Args.fs:459:        readFlags "approve" [ "--write" ] rest
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && sed -n '440,470p' src/GrugSchool.Cli/Args.fs
+| Some _ ->
+        // The plan reads and writes nothing, so a skip flag beside it would be a flag that does nothing. Refuse it by name.
+        match rest |> Array.tryFind (fun word -> word <> planFlag) with
+        | Some other -> Result.Error (UnknownArgument ("refresh", other, [ planFlag ], planTakesNoOtherFlag))
+        | None -> Result.Ok RefreshPlan
+      | None ->
+        let apply = rest |> Array.exists ((=) "--apply")
+        let withoutApply = rest |> Array.filter (fun word -> word <> "--apply")
+        readFlags "refresh" (List.map fst skipFlags) withoutApply
+        |> Result.bind stepsLeftAfter
+        |> Result.map (if apply then RefreshApply else Refresh)
+    | "approve" ->
+      // `--pin` switches approve to the pin writer. Plain approve keeps its one flag, so a typo is still named against
+      // that one flag and the old plan and write shapes parse as they did before.
+      if rest |> Array.contains "--pin" then
+        let allowed = [ "--pin"; "--write" ]
+        readFlags "approve" allowed rest
+        |> Result.map (fun seen -> Pin (write = List.contains "--write" seen))
+      else
+        readFlags "approve" [ "--write" ] rest
+        |> Result.map (fun seen -> Approve (write = List.contains "--write" seen))
+    | "new" ->
+      // The scan flag is taken out before the mode flags are read. The door reads the same command line for the opt-in,
+      // so the verb keeps the one case it had and a flag of another verb is still named against the mode flags alone.
+      let modeWords = rest |> Array.filter (fun word -> word <> noSwallowFlag)
+      readFlags "new" [ "--redeclare" ] modeWords
+      |> Result.map (fun seen -> New (if List.contains "--redeclare" seen then Redeclare else Scaffold))
+    | "quiz" ->
+      let required = [ "--topic"; "--user"; "--school" ]
+      let optional = [ "--item"; "--answer" ]
+      readOptions "quiz" quizExample required optional rest
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rln "Approve" src/GrugSchool.Cli/*.fs; grep -rn "Approve (write" -A40 src/GrugSchool.Cli/*.fs | head -60
+src/GrugSchool.Cli/Args.fs
+src/GrugSchool.Cli/Program.fs
+src/GrugSchool.Cli/ProofDoor.fs
+src/GrugSchool.Cli/Args.fs:460:        |> Result.map (fun seen -> Approve (write = List.contains "--write" seen))
+src/GrugSchool.Cli/Args.fs-461-    | "new" ->
+src/GrugSchool.Cli/Args.fs-462-      // The scan flag is taken out before the mode flags are read. The door reads the same command line for the opt-in,
+src/GrugSchool.Cli/Args.fs-463-      // so the verb keeps the one case it had and a flag of another verb is still named against the mode flags alone.
+src/GrugSchool.Cli/Args.fs-464-      let modeWords = rest |> Array.filter (fun word -> word <> noSwallowFlag)
+src/GrugSchool.Cli/Args.fs-465-      readFlags "new" [ "--redeclare" ] modeWords
+src/GrugSchool.Cli/Args.fs-466-      |> Result.map (fun seen -> New (if List.contains "--redeclare" seen then Redeclare else Scaffold))
+src/GrugSchool.Cli/Args.fs-467-    | "quiz" ->
+src/GrugSchool.Cli/Args.fs-468-      let required = [ "--topic"; "--user"; "--school" ]
+src/GrugSchool.Cli/Args.fs-469-      let optional = [ "--item"; "--answer" ]
+src/GrugSchool.Cli/Args.fs-470-      readOptions "quiz" quizExample required optional rest
+src/GrugSchool.Cli/Args.fs-471-      |> Result.bind (fun values ->
+src/GrugSchool.Cli/Args.fs-472-        schoolKeyAt "quiz" (Map.find "--school" values)
+src/GrugSchool.Cli/Args.fs-473-        |> Result.map (fun school ->
+src/GrugSchool.Cli/Args.fs-474-          Quiz (
+src/GrugSchool.Cli/Args.fs-475-            topic = Map.find "--topic" values,
+src/GrugSchool.Cli/Args.fs-476-            user = Map.find "--user" values,
+src/GrugSchool.Cli/Args.fs-477-            school = school,
+src/GrugSchool.Cli/Args.fs-478-            item = (match Map.tryFind "--item" values with Some id -> NamedItem id | None -> NextUnpassed),
+src/GrugSchool.Cli/Args.fs-479-            answer = (match Map.tryFind "--answer" values with Some text -> GivenAnswer text | None -> ReadFromStdin))))
+src/GrugSchool.Cli/Args.fs-480-    | "journey" ->
+src/GrugSchool.Cli/Args.fs-481-      readOptions "journey" journeyExample [ "--user"; "--school" ] [] rest
+src/GrugSchool.Cli/Args.fs-482-      |> Result.bind (fun values ->
+src/GrugSchool.Cli/Args.fs-483-        schoolKeyAt "journey" (Map.find "--school" values)
+src/GrugSchool.Cli/Args.fs-484-        |> Result.map (fun school -> Journey (user = Map.find "--user" values, school = school)))
+src/GrugSchool.Cli/Args.fs-485-    | "version" ->
+src/GrugSchool.Cli/Args.fs-486-      match rest with
+src/GrugSchool.Cli/Args.fs-487-      | [||] -> Result.Ok Version
+src/GrugSchool.Cli/Args.fs-488-      | extra -> Result.Error (UnknownArgument ("version", extra.[0], [], takeNoArguments "version"))
+src/GrugSchool.Cli/Args.fs-489-    | "signin" ->
+src/GrugSchool.Cli/Args.fs-490-      readOptions "signin" signinExample [ "--user" ] [] rest
+src/GrugSchool.Cli/Args.fs-491-      |> Result.map (fun values -> Signin (user = Map.find "--user" values))
+src/GrugSchool.Cli/Args.fs-492-    | "mcp" ->
+src/GrugSchool.Cli/Args.fs-493-      match rest with
+src/GrugSchool.Cli/Args.fs-494-      | [||] -> Result.Ok McpServe
+src/GrugSchool.Cli/Args.fs-495-      | extra -> Result.Error (UnknownArgument ("mcp", extra.[0], [], takeNoArguments "mcp"))
+src/GrugSchool.Cli/Args.fs-496-    | "daemon" ->
+src/GrugSchool.Cli/Args.fs-497-      let words, options = splitWords rest
+src/GrugSchool.Cli/Args.fs-498-      // `list` and `remove` take no option, so an option beside them is refused by the same reader that would name it.
+src/GrugSchool.Cli/Args.fs-499-      let withoutOptions (action: DaemonAction) : Result<Verb, CliRefusal> =
+src/GrugSchool.Cli/Args.fs-500-        readOptions "daemon" daemonExample [] [] options |> Result.map (fun _ -> Daemon action)
+--
+src/GrugSchool.Cli/ProofDoor.fs:528:let runPinApprove (write: bool) : int = runPinApproveAt "." write
+src/GrugSchool.Cli/ProofDoor.fs-529-
+src/GrugSchool.Cli/ProofDoor.fs-530-/// The typed verdict of each proof against its pin, with the diff `Proofs.lineDiff` names. The proofs half of `check`
+src/GrugSchool.Cli/ProofDoor.fs-531-/// calls this after it ran the proofs, so no command starts twice. A proof with no pin refuses with the action to
+src/GrugSchool.Cli/ProofDoor.fs-532-/// record one; a school with no pins keeps the expected lines its pages already hold.
+src/GrugSchool.Cli/ProofDoor.fs-533-let pinVerdicts (pins: GrugSchool.ProofApprove.Pin list) (runs: ProofRun list) : string list * int =
+src/GrugSchool.Cli/ProofDoor.fs-534-  let judged =
+src/GrugSchool.Cli/ProofDoor.fs-535-    runs
+src/GrugSchool.Cli/ProofDoor.fs-536-    |> List.choose (fun run ->
+src/GrugSchool.Cli/ProofDoor.fs-537-      match run.Outcome with
+src/GrugSchool.Cli/ProofDoor.fs-538-      | Result.Ok output -> Some (GrugSchool.ProofApprove.proofIdOf run.Proof, output)
+src/GrugSchool.Cli/ProofDoor.fs-539-      | Result.Error _ -> None)
+src/GrugSchool.Cli/ProofDoor.fs-540-    |> List.distinctBy fst
+src/GrugSchool.Cli/ProofDoor.fs-541-    |> List.map (fun (proofId, output) ->
+src/GrugSchool.Cli/ProofDoor.fs-542-      match GrugSchool.ProofApprove.compareOutput proofId output pins with
+src/GrugSchool.Cli/ProofDoor.fs-543-      | Result.Error refusal -> [ GrugSchool.ProofApprove.sayPinRefusal refusal ], exitRefused
+src/GrugSchool.Cli/ProofDoor.fs-544-      | Result.Ok verdict ->
+src/GrugSchool.Cli/ProofDoor.fs-545-        GrugSchool.ProofApprove.sayPinVerdict proofId verdict,
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for f in .grugschool/topics/*.md; do echo "=== $f"; grep -oE 'SageFs\.Demos/[A-Za-z/._-]+\.fs:[0-9]+#[A-Za-z0-9_]+' "$f" | sort -u | while IFS=: read -r path line tok; do actual=$(sed -n "${line}p" "$path"); case "$actual" in *"$tok"*) echo "OK   $path:$line#$tok";; *) echo "MISS $path:$line#$tok  -> ${actual:0:70}";; esac; done; done
+=== .grugschool/topics/demo-actor-seam.md
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Actor.fs:23#ResolveRect#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Actor.fs:5#colliding#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Actors/App.fs:9#spawns#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Dashboard.fs:37#long#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Neovim.fs:112#Unchecked#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Neovim.fs:146#WM_NAME#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Actors/Neovim.fs:48#PROCESS#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Actors/VsCode.fs:5#debugging#
+=== .grugschool/topics/demo-cell-pipeline.md
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Domain.fs:3#Everything#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Domain.fs:4#bottom#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Program.fs:122#EntryPoint#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Runtime.fs:3#WORKTREE#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Runtime.fs:62#Always#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Runtime.fs:80#Builds#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Sandbox.fs:13#bulky#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Sandbox.fs:31#unshare#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Wire.fs:11#access#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Wire.fs:4#DTOs#
+=== .grugschool/topics/demo-gif-graph.md
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:127#truncating#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:171#default#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:241#drastically#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:62#axis#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:66#anti#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:6#BEFORE#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Ffmpeg.fs:95#nowhere#
+=== .grugschool/topics/demo-scenario-truth.md
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.Agent.fs:12#proven#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.fs:163#falsely#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.fs:17#proves#
+sed: -e expression #1, char 2: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.fs:8#dwell#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.Neovim.fs:131#sharper#
+sed: -e expression #1, char 4: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.Neovim.fs:230#comment#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.Neovim.fs:68#unmapped#
+sed: -e expression #1, char 3: comments don't accept any addresses
+OK   SageFs.Demos/Scenarios.VsCode.fs:11#remaining#
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && grep -ohE 'SageFs\.Demos/[A-Za-z0-9/._-]+\.fs:[0-9]+#[A-Za-z0-9_]+' .grugschool/topics/*.md | sort -u > /dev/null 2>&1; grep -ohE 'SageFs\.Demos/[A-Za-z0-9/._-]+\.fs:[0-9]+#[A-Za-z0-9_]+' .grugschool/topics/*.md | sort -u | awk -F'[:#]' '{print $1"\t"$2"\t"$3}' | while IFS=$'\t' read -r p l t; do a=$(awk -v n="$l" 'NR==n' "$p"); if [ -z "$a" ]; then echo "EMPTY $p:$l#$t"; elif printf '%s' "$a" | grep -qF -- "$t"; then echo "ok $p:$l#$t"; else echo "BAD  $p:$l#$t :: $a"; fi; done
+ok SageFs.Demos/Actors/Actor.fs:23#ResolveRect
+ok SageFs.Demos/Actors/Actor.fs:5#colliding
+ok SageFs.Demos/Actors/App.fs:9#spawns
+ok SageFs.Demos/Actors/Dashboard.fs:37#long
+ok SageFs.Demos/Actors/Neovim.fs:112#Unchecked
+ok SageFs.Demos/Actors/Neovim.fs:146#WM_NAME
+ok SageFs.Demos/Actors/Neovim.fs:48#PROCESS
+ok SageFs.Demos/Actors/VsCode.fs:5#debugging
+ok SageFs.Demos/Domain.fs:3#Everything
+ok SageFs.Demos/Domain.fs:4#bottom
+ok SageFs.Demos/Ffmpeg.fs:127#truncating
+ok SageFs.Demos/Ffmpeg.fs:171#default
+ok SageFs.Demos/Ffmpeg.fs:241#drastically
+ok SageFs.Demos/Ffmpeg.fs:62#axis
+ok SageFs.Demos/Ffmpeg.fs:66#anti
+ok SageFs.Demos/Ffmpeg.fs:6#BEFORE
+ok SageFs.Demos/Ffmpeg.fs:95#nowhere
+ok SageFs.Demos/Program.fs:122#EntryPoint
+ok SageFs.Demos/Runtime.fs:3#WORKTREE
+ok SageFs.Demos/Runtime.fs:62#Always
+ok SageFs.Demos/Runtime.fs:80#Builds
+ok SageFs.Demos/Sandbox.fs:13#bulky
+ok SageFs.Demos/Sandbox.fs:31#unshare
+ok SageFs.Demos/Scenarios.Agent.fs:12#proven
+ok SageFs.Demos/Scenarios.fs:163#falsely
+ok SageFs.Demos/Scenarios.fs:17#proves
+ok SageFs.Demos/Scenarios.fs:8#dwell
+ok SageFs.Demos/Scenarios.Neovim.fs:131#sharper
+ok SageFs.Demos/Scenarios.Neovim.fs:230#comment
+ok SageFs.Demos/Scenarios.Neovim.fs:68#unmapped
+ok SageFs.Demos/Scenarios.VsCode.fs:11#remaining
+ok SageFs.Demos/Wire.fs:11#access
+ok SageFs.Demos/Wire.fs:4#DTOs
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && awk '
+/^```proof$/ {inp=1; cmd=""; exp=""; phase="cmd"; next}
+inp && /^```$/ {inp=0; print "CMD: " cmd; print "---"; print exp; print "========"; next}
+inp && phase=="cmd" && /^---$/ {phase="exp"; next}
+inp && phase=="cmd" {cmd = (cmd=="" ? $0 : cmd "\n" $0); next}
+inp && phase=="exp" {exp = (exp=="" ? $0 : exp "\n" $0)}
+' .grugschool/topics/demo-cell-pipeline.md | head -60
+awk: cmd. line:2: /^```proof$/ {inp=1; cmd=""; exp=""; phase="cmd"; next}
+awk: cmd. line:2:                                 ^ syntax error
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for f in .grugschool/topics/*.md; do
+  inb=0; phase=""; cmd=""; want=""
+  while IFS= read -r line; do
+    if [ "$line" = '```proof' ]; then inb=1; phase=cmd; cmd=""; want=""; continue; fi
+    if [ $inb -eq 1 ] && [ "$line" = '```' ]; then
+      inb=0
+      got=$(eval "$cmd" 2>&1)
+      if [ "$got" = "$want" ]; then echo "PROOF OK   $f :: $cmd"; else echo "PROOF FAIL $f :: $cmd"; echo "--want--"; echo "$want"; echo "--got--"; echo "$got"; fi
+      continue
+    fi
+    if [ $inb -eq 1 ]; then
+      if [ "$phase" = cmd ] && [ "$line" = '---' ]; then phase=exp; continue; fi
+      if [ "$phase" = cmd ]; then cmd="${cmd}${line}"$'\n'; else want="${want}${line}"$'\n'; fi
+    fi
+  done < "$f"
+done
+PROOF FAIL .grugschool/topics/demo-actor-seam.md :: sed -n '18,30p' SageFs.Demos/Actors/Actor.fs
+
+--want--
+type LiveActor =
+  { Id: ActorId
+    /// Resolve a wire selector/target to the screen rect this actor measured
+    /// live (never a guess — §3 ResolvedTarget doctrine).
+    ResolveRect: string -> Async<ScreenRect option>
+    /// Observe a wire expectation selector through this actor's own semantic
+    /// surface (DOM for dashboard, ext-host for VS Code, RPC for nvim).
+    Observe: string -> float -> Async<bool>
+    /// Run a non-input client command (OpenFile/RunApp/...) if this actor
+    /// supports it; used by Action.Setup steps.
+    Command: string -> Async<unit>
+    Close: unit -> Async<unit> }
+
+--got--
+/// One live actor inside a cell.
+type LiveActor =
+  { Id: ActorId
+    /// Resolve a wire selector/target to the screen rect this actor measured
+    /// live (never a guess — §3 ResolvedTarget doctrine).
+    ResolveRect: string -> Async<ScreenRect option>
+    /// Observe a wire expectation selector through this actor's own semantic
+    /// surface (DOM for dashboard, ext-host for VS Code, RPC for nvim).
+    Observe: string -> float -> Async<bool>
+    /// Run a non-input client command (OpenFile/RunApp/...) if this actor
+    /// supports it; used by Action.Setup steps.
+    Command: string -> Async<unit>
+    Close: unit -> Async<unit> }
+PROOF FAIL .grugschool/topics/demo-actor-seam.md :: sed -n '47,57p' SageFs.Demos/Actors/Neovim.fs
+
+--want--
+/// Xlib's DEFAULT error handler does not just print an `XErrorEvent` — for
+/// most error types it calls `exit()` on the WHOLE PROCESS (confirmed
+/// directly: an `XSetInputFocus` `BadMatch` — the target window not yet
+/// fully viewable at the exact moment focus was requested, a real, expected
+/// timing race, never a genuine bug in the request itself — killed the
+/// entire cell-agent mid-recording with no StepLog ever written). Mirrors
+/// `Actors/App.fs`'s own identical fix for the identical class of problem:
+/// installing a handler that returns instead of aborting turns a transient,
+/// recoverable X protocol timing race into an ordinary failed call (a
+/// non-zero return this module already treats as "try again"/"give up
+/// gracefully"), never a process-ending abort.
+
+--got--
+/// Xlib's DEFAULT error handler does not just print an `XErrorEvent` — for
+/// most error types it calls `exit()` on the WHOLE PROCESS (confirmed
+/// directly: an `XSetInputFocus` `BadMatch` — the target window not yet
+/// fully viewable at the exact moment focus was requested, a real, expected
+/// timing race, never a genuine bug in the request itself — killed the
+/// entire cell-agent mid-recording with no StepLog ever written). Mirrors
+/// `Actors/App.fs`'s own identical fix for the identical class of problem:
+/// installing a handler that returns instead of aborting turns a transient,
+/// recoverable X protocol timing race into an ordinary failed call (a
+/// non-zero return this module already treats as "try again"/"give up
+/// gracefully"), never a process-ending abort.
+PROOF FAIL .grugschool/topics/demo-actor-seam.md :: sed -n '5,9p' SageFs.Demos/Actors/App.fs
+
+--want--
+/// driven only as a co-actor inside hot-reload scenarios the editor islands
+/// author. Per §2.3: "the App actor only *finds, places, and observes* the
+/// window the session spawned; it does not start it" — the daemon's own
+/// run-app endpoint (`/api/sessions/{sid}/run-app`) is what actually starts
+/// the app; this module never spawns the app process itself.
+
+--got--
+/// driven only as a co-actor inside hot-reload scenarios the editor islands
+/// author. Per §2.3: "the App actor only *finds, places, and observes* the
+/// window the session spawned; it does not start it" — the daemon's own
+/// run-app endpoint (`/api/sessions/{sid}/run-app`) is what actually starts
+/// the app; this module never spawns the app process itself.
+PROOF FAIL .grugschool/topics/demo-cell-pipeline.md :: sed -n '3,4p' SageFs.Demos/Domain.fs
+
+--want--
+/// Everything here is data: no IO, no process/socket/file access. The only
+/// impure edge in the whole tool is `DemoRuntime` at the bottom of this file
+
+--got--
+/// Everything here is data: no IO, no process/socket/file access. The only
+/// impure edge in the whole tool is `DemoRuntime` at the bottom of this file
+PROOF FAIL .grugschool/topics/demo-cell-pipeline.md :: sed -n '4,7p' SageFs.Demos/Wire.fs
+
+--want--
+/// types are deliberately flat, primitive-typed DTOs — not the rich
+/// `Domain.Scenario`/`Step`/`Action` tree — because the cell-agent (running
+/// inside a sealed cell with no reference to this tool's domain vocabulary
+/// beyond "click this selector, expect that selector") only needs the
+
+--got--
+/// types are deliberately flat, primitive-typed DTOs — not the rich
+/// `Domain.Scenario`/`Step`/`Action` tree — because the cell-agent (running
+/// inside a sealed cell with no reference to this tool's domain vocabulary
+/// beyond "click this selector, expect that selector") only needs the
+PROOF FAIL .grugschool/topics/demo-cell-pipeline.md :: sed -n '30,33p' SageFs.Demos/Sandbox.fs
+
+--want--
+  [ "--unshare-user"
+    "--unshare-net"
+    "--unshare-pid"
+    "--unshare-ipc"
+
+--got--
+  [ "--unshare-user"
+    "--unshare-net"
+    "--unshare-pid"
+    "--unshare-ipc"
+PROOF FAIL .grugschool/topics/demo-cell-pipeline.md :: sed -n '1017,1019p' SageFs.Demos/Runtime.fs
+
+--want--
+let record (repoRoot: string) (scenario: Scenario) : Async<Result<Wire.StepLog * RecordedArtifacts, string>> =
+  async {
+    match! buildDaemonFromSource repoRoot with
+
+--got--
+let record (repoRoot: string) (scenario: Scenario) : Async<Result<Wire.StepLog * RecordedArtifacts, string>> =
+  async {
+    match! buildDaemonFromSource repoRoot with
+PROOF FAIL .grugschool/topics/demo-gif-graph.md :: sed -n '92,95p' SageFs.Demos/Ffmpeg.fs
+
+--want--
+// ---------------------------------------------------------------------------
+// toCommandString — the one place a FilterGraph becomes an ffmpeg filter
+// string. Every case below is a fixed, hand-verified ffmpeg filter syntax;
+// nowhere else in this tool builds a filter string by hand.
+
+--got--
+// ---------------------------------------------------------------------------
+// toCommandString — the one place a FilterGraph becomes an ffmpeg filter
+// string. Every case below is a fixed, hand-verified ffmpeg filter syntax;
+// nowhere else in this tool builds a filter string by hand.
+PROOF FAIL .grugschool/topics/demo-gif-graph.md :: sed -n '1,8p' SageFs.Demos/Ffmpeg.fs
+
+--want--
+/// Pure ffmpeg planning (demo-gif-plan.md §4.6, §5). `render` turns a
+/// `ComposePlan` into one `FilterGraph` value: a real multi-input
+/// `-filter_complex` graph — per-step cursor+ripple overlay, caption band,
+/// step counter, progress dots, and (when the layout has an editor pane) a
+/// self-referential magnifier picture-in-picture, all applied to each
+/// step's own input pad BEFORE the steps are concatenated (so every
+/// overlay's ffmpeg-expression `t` is relative to its own segment, never the
+/// whole run — see the module doc on `render` for why), then
+
+--got--
+/// Pure ffmpeg planning (demo-gif-plan.md §4.6, §5). `render` turns a
+/// `ComposePlan` into one `FilterGraph` value: a real multi-input
+/// `-filter_complex` graph — per-step cursor+ripple overlay, caption band,
+/// step counter, progress dots, and (when the layout has an editor pane) a
+/// self-referential magnifier picture-in-picture, all applied to each
+/// step's own input pad BEFORE the steps are concatenated (so every
+/// overlay's ffmpeg-expression `t` is relative to its own segment, never the
+/// whole run — see the module doc on `render` for why), then
+PROOF FAIL .grugschool/topics/demo-gif-graph.md :: sed -n '171,181p' SageFs.Demos/Ffmpeg.fs
+
+--want--
+    // `eof_action=endall` (never the `overlay` filter's own default,
+    // `repeat`): every overlay in this tool composites a FINITE video
+    // against an INFINITE `-loop 1` PNG asset (cursor/ripple), and
+    // `repeat` freezes the finite input's last frame and keeps pulling
+    // frames from the still-infinite one FOREVER instead of ending —
+    // confirmed directly against this machine's ffmpeg (a 2.6s clip
+    // never finished encoding). `endall` ends the filter's output as
+    // soon as the SHORTER of the two inputs ends, which is always the
+    // finite video here (and is a no-op for the magnifier's two
+    // same-length inputs).
+    let core = sprintf "overlay=x=%s:y=%s:eof_action=endall" (extentString x) (extentString y)
+
+--got--
+    // `eof_action=endall` (never the `overlay` filter's own default,
+    // `repeat`): every overlay in this tool composites a FINITE video
+    // against an INFINITE `-loop 1` PNG asset (cursor/ripple), and
+    // `repeat` freezes the finite input's last frame and keeps pulling
+    // frames from the still-infinite one FOREVER instead of ending —
+    // confirmed directly against this machine's ffmpeg (a 2.6s clip
+    // never finished encoding). `endall` ends the filter's output as
+    // soon as the SHORTER of the two inputs ends, which is always the
+    // finite video here (and is a no-op for the magnifier's two
+    // same-length inputs).
+    let core = sprintf "overlay=x=%s:y=%s:eof_action=endall" (extentString x) (extentString y)
+PROOF FAIL .grugschool/topics/demo-gif-graph.md :: sed -n '61,72p' SageFs.Demos/Ffmpeg.fs
+
+--want--
+/// §9: "28 px arrow ... cursor fill" / "click ripple = Accent ring 8→28px
+/// over 250ms". `drawbox` only draws axis-aligned rectangles — no vector
+/// paths, no native circle/arrow primitive (confirmed against this
+/// machine's `ffmpeg -filters`) — so a stack of rectangles can only ever
+/// stair-step a diagonal edge or a ring; a real screen-recorder-quality
+/// cursor and ripple are pre-rendered, anti-aliased PNGs (`assets/cursor.png`,
+/// `assets/ripple.png` — generated once via ImageMagick at 4x scale then
+/// downscaled, per §9/§8) composited with `overlay`, exactly how every real
+/// screen recorder draws a synthetic pointer. `CursorHotspotX/Y` is the pixel
+/// offset from the cursor image's top-left corner to its ACTUAL pointer tip
+/// (baked into the asset's own geometry, not detected at runtime), so the
+/// tip — not the image's corner — lands on the recorded pointer coordinate.
+
+--got--
+/// §9: "28 px arrow ... cursor fill" / "click ripple = Accent ring 8→28px
+/// over 250ms". `drawbox` only draws axis-aligned rectangles — no vector
+/// paths, no native circle/arrow primitive (confirmed against this
+/// machine's `ffmpeg -filters`) — so a stack of rectangles can only ever
+/// stair-step a diagonal edge or a ring; a real screen-recorder-quality
+/// cursor and ripple are pre-rendered, anti-aliased PNGs (`assets/cursor.png`,
+/// `assets/ripple.png` — generated once via ImageMagick at 4x scale then
+/// downscaled, per §9/§8) composited with `overlay`, exactly how every real
+/// screen recorder draws a synthetic pointer. `CursorHotspotX/Y` is the pixel
+/// offset from the cursor image's top-left corner to its ACTUAL pointer tip
+/// (baked into the asset's own geometry, not detected at runtime), so the
+/// tip — not the image's corner — lands on the recorded pointer coordinate.
+PROOF FAIL .grugschool/topics/demo-gif-graph.md :: sed -n '235,247p' SageFs.Demos/Ffmpeg.fs
+
+--want--
+/// One ffmpeg `if(lt(t,threshold),value,...)` ladder: `samples` are
+/// (holdEndSec, valueDuringThatHold) pairs for every hold EXCEPT the last,
+/// `finalValue` is the value once `t` passes every threshold. This is what
+/// lets ONE `overlay` filter carry the cursor across every recorded sample —
+/// the alternative (one chained `overlay` filter per hold, gated by its own
+/// `enable` window) is DATA-equivalent but was measured directly against
+/// this machine's ffmpeg to be drastically slower: ~20 chained `overlay`
+/// filters over a 3s clip took minutes, because ffmpeg re-synchronizes the
+/// looped image input at every single chained filter. A single filter whose
+/// position EXPRESSION varies with `t` costs one filter's overhead no matter
+/// how many holds it encodes.
+let private ifLadder (samples: (float * int) list) (finalValue: int) : string =
+  List.foldBack (fun (threshold, value) acc -> sprintf "if(lt(t,%s),%d,%s)" (formatFactor threshold) value acc) samples (string finalValue)
+
+--got--
+/// One ffmpeg `if(lt(t,threshold),value,...)` ladder: `samples` are
+/// (holdEndSec, valueDuringThatHold) pairs for every hold EXCEPT the last,
+/// `finalValue` is the value once `t` passes every threshold. This is what
+/// lets ONE `overlay` filter carry the cursor across every recorded sample —
+/// the alternative (one chained `overlay` filter per hold, gated by its own
+/// `enable` window) is DATA-equivalent but was measured directly against
+/// this machine's ffmpeg to be drastically slower: ~20 chained `overlay`
+/// filters over a 3s clip took minutes, because ffmpeg re-synchronizes the
+/// looped image input at every single chained filter. A single filter whose
+/// position EXPRESSION varies with `t` costs one filter's overhead no matter
+/// how many holds it encodes.
+let private ifLadder (samples: (float * int) list) (finalValue: int) : string =
+  List.foldBack (fun (threshold, value) acc -> sprintf "if(lt(t,%s),%d,%s)" (formatFactor threshold) value acc) samples (string finalValue)
+PROOF FAIL .grugschool/topics/demo-scenario-truth.md :: sed -n '6,8p' SageFs.Demos/Scenarios.fs
+
+--want--
+/// and watch the result land. Built the same way the worked hero example in
+/// §6.1 is: a plain F# value, no strings for closed sets, each step a
+/// caption/action/expectation/dwell.
+
+--got--
+/// and watch the result land. Built the same way the worked hero example in
+/// §6.1 is: a plain F# value, no strings for closed sets, each step a
+/// caption/action/expectation/dwell.
+PROOF FAIL .grugschool/topics/demo-scenario-truth.md :: sed -n '161,166p' SageFs.Demos/Scenarios.fs
+
+--want--
+          // "int = 3" (not a bare "3") — deliberately specific: the output
+          // panel already prints "[3/4] Scanned assemblies..." during
+          // warmup, so a bare "3" would trivially, falsely pass before the
+          // eval ever ran. "int = 3" only ever appears in FSI's own
+          // "val it: int = 3" result line.
+          Expect = Expectation.PageTextContains(outputPanelSelector, "int = 3")
+
+--got--
+          // "int = 3" (not a bare "3") — deliberately specific: the output
+          // panel already prints "[3/4] Scanned assemblies..." during
+          // warmup, so a bare "3" would trivially, falsely pass before the
+          // eval ever ran. "int = 3" only ever appears in FSI's own
+          // "val it: int = 3" result line.
+          Expect = Expectation.PageTextContains(outputPanelSelector, "int = 3")
+PROOF FAIL .grugschool/topics/demo-scenario-truth.md :: sed -n '64,70p' SageFs.Demos/Scenarios.Neovim.fs
+
+--want--
+/// Typing and running a command are deliberately SEPARATE steps, never one
+/// `Text` containing both: `Cadence.charToKey` only maps `'\n'`/`'\t'`
+/// inside typed text to `Key.Return`/`Key.Tab` — there is no keysym for a
+/// raw ASCII ESC byte embedded in a string, so `Keymap.resolve` would
+/// silently drop it (`resolve` returns `[]` for an unmapped keysym, not a
+/// loud failure) and the following `:SageFsEvalLine` text would land as
+/// literal buffer content instead of running, while still in insert mode.
+
+--got--
+/// Typing and running a command are deliberately SEPARATE steps, never one
+/// `Text` containing both: `Cadence.charToKey` only maps `'\n'`/`'\t'`
+/// inside typed text to `Key.Return`/`Key.Tab` — there is no keysym for a
+/// raw ASCII ESC byte embedded in a string, so `Keymap.resolve` would
+/// silently drop it (`resolve` returns `[]` for an unmapped keysym, not a
+/// loud failure) and the following `:SageFsEvalLine` text would land as
+/// literal buffer content instead of running, while still in insert mode.
+PROOF FAIL .grugschool/topics/demo-scenario-truth.md :: sed -n '230,234p' SageFs.Demos/Scenarios.Neovim.fs
+
+--want--
+        // NOT YET PASSING — see the doc comment above. Wired, never faked.
+        // The observation channel is corrected to the real one
+        // (`lt-dashboard`'s own step 4) even though this step cannot
+        // reach it today — never left pointed at a channel that could
+        // never observe it either way.
+
+--got--
+        // NOT YET PASSING — see the doc comment above. Wired, never faked.
+        // The observation channel is corrected to the real one
+        // (`lt-dashboard`'s own step 4) even though this step cannot
+        // reach it today — never left pointed at a channel that could
+        // never observe it either way.
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && grep -n "sed -n" .grugschool/topics/demo-actor-seam.md; echo "---"; sed -n '16,20p' SageFs.Demos/Actors/Actor.fs | cat -A | head
+44:sed -n '18,30p' SageFs.Demos/Actors/Actor.fs
+63:sed -n '47,57p' SageFs.Demos/Actors/Neovim.fs
+81:sed -n '5,9p' SageFs.Demos/Actors/App.fs
+---
+open SageFs.Demos.Domain$
+$
+/// One live actor inside a cell.$
+type LiveActor =$
+  { Id: ActorId$
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "expected" src/GrugSchool.Cli/ChecksContent.fs | head -20; grep -rln "proof" src/GrugSchool.Cli/Checks*.fs
+src/GrugSchool.Cli/ChecksContent.fs
+src/GrugSchool.Cli/ChecksEvidence.fs
+src/GrugSchool.Cli/Checks.fs
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "proof" src/GrugSchool.Cli/Checks*.fs | grep -iE "expected|match|compare|line" | head -20; echo ---; grep -rn "let .*Proof" src/GrugSchool.Cli/Checks*.fs | head -20
+src/GrugSchool.Cli/ChecksContent.fs:127:  sprintf "add a citation (path:line#token) or a proof fence under the ## %s section" section
+src/GrugSchool.Cli/ChecksContent.fs:1105:        printfn "  %s: cite the decisive line as <file>:<line>#<token> beside the proof, or widen it to the body" slug
+---
+src/GrugSchool.Cli/ChecksContent.fs:1031:let runDuplicateProofCheck (root: string) : int =
+src/GrugSchool.Cli/ChecksContent.fs:1061:let runProofRecomputeCheckWith (resolve: string -> string[] list) (root: string) : int =
+src/GrugSchool.Cli/ChecksContent.fs:1087:let runProofDepthCheckWith (resolve: string -> string[] list) (root: string) : int =
+src/GrugSchool.Cli/ChecksContent.fs:1098:    let shallow = GrugSchool.ProofDepth.labelOnlyPagesAfterBuild resolve pairs
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "proof" src/GrugSchool.Cli/Checks.fs | head -30
+163:        [ "refusal: check was started from inside a proof, and every proof runs check again without end"
+252:    half "duplicate-proofs" (fun () -> runDuplicateProofCheck root)
+254:    half "proofs" (fun () -> runProofCheck root fresh)
+258:    half "proof-depth" (fun () -> runProofDepthCheckWith evidenceResolve root)
+259:    half "proof-recompute" (fun () -> runProofRecomputeCheckWith evidenceResolve root)
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "runProofCheck" src/GrugSchool.Cli/*.fs | head; grep -rn "let runProofCheck" -A60 src/GrugSchool.Cli/ChecksEvidence.fs | head -80
+src/GrugSchool.Cli/Checks.fs:254:    half "proofs" (fun () -> runProofCheck root fresh)
+src/GrugSchool.Cli/ProofDoor.fs:185:let runProofCheckWith (plan: GrugSchool.Sandbox.Plan) (root: string) : int =
+src/GrugSchool.Cli/ProofDoor.fs:290:let runProofCheckCached (plan: GrugSchool.Sandbox.Plan) (root: string) (fresh: bool) : int =
+src/GrugSchool.Cli/ProofDoor.fs:555:/// `runProofCheckWith` stays the plain path, used by `approve` and anyone who needs execution without a cache.
+src/GrugSchool.Cli/ProofDoor.fs:556:let runProofCheck (root: string) (fresh: bool) : int =
+src/GrugSchool.Cli/ProofDoor.fs:563:      let proofCode = runProofCheckCached plan root fresh
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && sed -n '100,200p' src/GrugSchool.Cli/ProofDoor.fs
+match GrugSchool.Proofs.extractDeclared text with
+      | Result.Error _ -> refusals, snippets
+      | Result.Ok declared ->
+        let here =
+          declared
+          |> List.choose (fun (proof, declaration) ->
+            match declaration with
+            | GrugSchool.Proofs.RunnableSandboxed -> Some (path, proof)
+            | GrugSchool.Proofs.NoDeclaration
+            | GrugSchool.Proofs.RunnableWithoutSandbox -> None)
+        let refusing =
+          GrugSchool.Proofs.snippetFindings (declared |> List.map (fun (proof, declaration) -> proof.At, declaration))
+          |> List.map (fun finding ->
+            match finding with
+            | GrugSchool.Proofs.RunnableWithoutSandboxAt (at, action) ->
+              sprintf "  %s:%d a runnable fence with no sandbox; %s" path at action)
+        refusals @ refusing, snippets @ here)
+    ([], [])
+
+/// Run the distinct commands of the blocks, each once and a few at a time, and pair every block with its outcome.
+/// A school repeats a proof on every page that leans on it, and the slow ones would otherwise run again for every
+/// repeat, one after another.
+let runProofBlocks (plan: GrugSchool.Sandbox.Plan) (root: string) (proofs: (string * GrugSchool.Proofs.Proof) list) : ProofRun list =
+  let distinctCommands = proofs |> List.map (fun (_, proof) -> proof.Command) |> List.distinct |> List.toArray
+  let outcomes : Result<string, GrugSchool.Sandbox.ProofRefusal> array = Array.zeroCreate distinctCommands.Length
+  let options = Threading.Tasks.ParallelOptions (MaxDegreeOfParallelism = proofParallelism)
+  Threading.Tasks.Parallel.For (
+    0,
+    distinctCommands.Length,
+    options,
+    fun index -> outcomes.[index] <- runProofCommand { Root = root; Command = distinctCommands.[index]; Plan = plan }
+  )
+  |> ignore
+  let outcomeOf (command: string) : Result<string, GrugSchool.Sandbox.ProofRefusal> =
+    outcomes.[Array.IndexOf (distinctCommands, command)]
+  proofs |> List.map (fun (path, proof) -> ({ Page = path; Proof = proof; Outcome = outcomeOf proof.Command }: ProofRun))
+
+/// Run the school's runnable snippets under the plan. A snippet whose command is undeclared never reaches this door:
+/// `snippetBlocks` keeps only fences that declared the sandbox. The same runner, plan and proof failures hold a
+/// snippet's output to the lines its fence declares.
+let runSnippets (plan: GrugSchool.Sandbox.Plan) (root: string) : string list * ProofRun list =
+  let refusals, snippets = snippetBlocks root
+  match plan with
+  | GrugSchool.Sandbox.Refuse _ -> refusals, []
+  | _ -> refusals, runProofBlocks plan root snippets
+
+/// Run every proof block of the school's pages, and give back the sentences for the blocks that cannot be read
+/// together with every block's run. `check` and `approve` both read this.
+let runSchoolProofs (plan: GrugSchool.Sandbox.Plan) (root: string) : string list * ProofRun list =
+  let refusals, proofs = proofBlocks root
+  refusals, runProofBlocks plan root proofs
+
+/// The sentences for the runs that did not hold, in the order the pages were read.
+let proofFailures (runs: ProofRun list) : string list =
+  runs
+  |> List.choose (fun run ->
+       let path = run.Page
+       let proof = run.Proof
+       match run.Outcome with
+       | Result.Error why -> Some (sprintf "  %s:%d `%s`: %s" path proof.At proof.Command (GrugSchool.Sandbox.describeProofRefusal why))
+       | Result.Ok output ->
+         let absent = GrugSchool.Proofs.missing proof output
+         match absent with
+         | [] -> None
+         | _ ->
+           let actual = output.Split '\n' |> Array.map (fun line -> line.TrimEnd '\r') |> Array.toList
+           let rendered =
+             GrugSchool.Proofs.lineDiff proof.Expected actual
+             |> fun diff -> GrugSchool.Proofs.describeDiff diff GrugSchool.Proofs.describeDiffShown
+           let diffText = rendered |> List.map (fun line -> sprintf "\n    %s" line) |> String.concat ""
+           Some (
+             sprintf "  %s:%d `%s` did not print %s.%s" path proof.At proof.Command
+               (String.Join (" and ", absent |> List.map (sprintf "%A")))
+               diffText))
+
+/// Print the proofs half's one line and its findings, and choose the exit from them.
+let reportProofRuns (refusals: string list) (runs: ProofRun list) : int =
+  let failures = proofFailures runs
+  printfn "check proofs: %d proof(s) run, %d held, %d failed" (List.length runs) (List.length runs - List.length failures) (List.length failures)
+  for message in refusals @ failures do
+    printfn "%s" message
+  if List.isEmpty refusals && List.isEmpty failures then exitClean else exitRed
+
+/// The proofs half of `check`: every `proof` block is run and its output held to the lines the block expects. A claim
+/// about what the code does is true on the day the check runs, and turns the check red the day it stops being true.
+let runProofCheckWith (plan: GrugSchool.Sandbox.Plan) (root: string) : int =
+  let refusals, runs = runSchoolProofs plan root
+  reportProofRuns refusals runs
+
+/// The cache of a direct check's last clean proof run lives under the school's own directory, beside its pages.
+let proofCachePathAt (root: string) : string =
+  Path.Combine (root, GrugSchool.Content.schoolDirectory, "proof-cache", "outcomes.txt")
+
+/// Bump this word when the cache file's format changes, so an older file can never be read as a newer one.
+let proofCacheVersion = "grugschool-proof-cache-v1"
+
+/// The files a proof could read: what git owns, plus the school's own pages, minus the build's site output and the
+/// cache file this module writes. A cache file inside the fingerprint would move it on every write and never hit.
+/// The executed artifacts named in proof commands are added separately: a gate DLL under `bin/` is gitignored, so a
+/// rebuild could otherwise leave a cached "held" verdict pointing at the old gate behaviour.
+let proofFingerprintFiles (root: string) (proofs: (string * GrugSchool.Proofs.Proof) list) : string list =
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && sed -n '340,400p' src/GrugSchool.Cli/ChecksContent.fs
+/// Record a review for one drafted page. The caller supplies the by text, and the engine writes exactly that text.
+let writeReviewRow (root: string) (path: string) (review: Review) : unit =
+  let file = Path.Combine (root, reviewsFile)
+  let text = if File.Exists file then File.ReadAllText file else ""
+  File.WriteAllText (file, upsertReviewText (pageKeyOf path) review text)
+
+/// Drop the rows of files the draft loop moved out of the school.
+let removeReviewRows (root: string) (paths: string list) : unit =
+  let file = Path.Combine (root, reviewsFile)
+  if File.Exists file then
+    File.WriteAllText (file, removeReviewText (paths |> List.map pageKeyOf) (File.ReadAllText file))
+
+/// The review half of a check. It prints its findings in both modes; a school that asks for reviews turns them red.
+let runReviewCheck (root: string) : int =
+  let file = Path.Combine (root, reviewsFile)
+  let loaded = if File.Exists file then parseReviews (File.ReadAllText file) else Result.Ok []
+  match loaded with
+  | Result.Error refusal ->
+    printfn "refusal: %s" (describeReviewRefusal refusal)
+    exitRefused
+  | Result.Ok rows ->
+    let pages = draftedPagesAt root
+    let findings = reviewFindings pages rows
+    let required = File.Exists (Path.Combine (root, reviewRequiredFile))
+    printfn
+      "check review: %d drafted page(s), %d review row(s), %d finding(s), %s"
+      (List.length pages)
+      (List.length rows)
+      (List.length findings)
+      (if required then "review required" else "informational")
+    for finding in findings do
+      match finding with
+      | MissingReview (page, action) -> printfn "  %s has no review row; %s" page action
+      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+      | RejectedStillVisible (page, reason, action) -> printfn "  %s was rejected: %s; %s" page reason action
+      | StaleReviewRow (page, action) -> printfn "  %s has a review row but is not drafted; %s" page action
+    if required && not (List.isEmpty findings) then exitRed else exitClean
+
+/// The ladder half of a check: every topic file parsed, the ladder's arithmetic held against them, and the
+/// accepted list read from where a school keeps it. Returns the exit code this half wants, so the caller can take
+/// the worst of the halves rather than whichever finished last.
+let runConceptCheck (root: string) : int =
+  let topicsDirectory = Path.Combine (root, GrugSchool.Content.schoolDirectory, "topics")
+  // The review of drafted pages is held in this half because the orchestration that names the report's halves sits
+  // outside this change. It runs even where there are no topics, since a bridge page can be drafted on its own.
+  let reviewExit = runReviewCheck root
+  if not (Directory.Exists topicsDirectory) then
+    printfn "check concepts: no %s here, so there is no ladder to hold" (GrugSchool.Content.schoolDirectory + "/topics")
+    reviewExit
+  else
+    let loaded = loadTopicsFromDirectory root
+    match loaded with
+    | Result.Error failure ->
+      printfn "refusal: %s" (describeLoadFailure failure)
+      max exitRefused reviewExit
+    | Result.Ok topics ->
+      let accepted = acceptedConceptsOf root
+      let ladderReport = GrugSchool.ConceptLint.check accepted topics
+      let countFindings = conceptCountFindings topics
+      let tutorialFindings = tutorialConceptCountFindings topics
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && grep -rn "writeReviewRow" src/GrugSchool.Cli/*.fs | head
+src/GrugSchool.Cli/ChecksContent.fs:342:let writeReviewRow (root: string) (path: string) (review: Review) : unit =
+src/GrugSchool.Cli/DraftDoor.fs:495:          GrugSchool.Cli.ChecksContent.writeReviewRow "." (topicPath file.Name) GrugSchool.Cli.ChecksContent.Unreviewed
+> plan · deepseek-v4.1-flash

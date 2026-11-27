@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Drive real coding agents as cohort members</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="drive-real-coding-agents-as-cohort-members">Drive real coding agents as cohort members</h1>
+<p>Roadmap item: <code>drive-real-agents-as-members</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today a person who wants two coding agents in one cohort starts each by hand, mints each a token, pastes it into each agent's MCP config, and nothing answers the agents' permission prompts from what they hold. After this item, <code>sagefs drive --agent &lt;vendor&gt; --role Implementer --task &quot;&lt;text&gt;&quot;</code> is one process that makes a worktree, mints a token bound to it, starts the agent over the Agent Client Protocol with <code>sagefs mcp</code> as its MCP server under that token, answers each <code>session/request_permission</code> from the member's grant and claims, and revokes the member when the run ends. <code>get_cohort_status</code> shows the agent as <code>cap:&lt;id&gt;</code> with its own claims and landings.</p>
+<p>Outcome gate: a stub ACP agent (a test process in <code>SageFs.Tests</code>, no model, no network) run through the real driver against an isolated daemon, over the matrix {edit inside the claim, edit in scope but unclaimed, edit outside scope, delete, shell command, read outside the checkout, <code>fs/write_text_file</code>} x {Implementer, Verifier, Observer} x {turn ends, cancelled, agent dies, driver killed}. Each cell asserts the permission reply the stub received, the cohort ledger afterwards, and that the token is revoked or expired and the worktree reported. Linux only; a real agent per vendor is a manual tier on the desktop. Windows and macOS process handling for the agent subprocess is unproven.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>Verified by reading on 2026-11-11.</p>
+<ul>
+<li>The roadmap sentence &ldquo;it has to join the cohort before it mints anything&rdquo; is stale. <code>POST /api/members/mint</code> mints with the operator credential and no seat (<code>SageFs.Core/EndpointContracts.fs:77</code>, <code>SageFs/McpMintRoute.fs</code>; <code>operator.token</code>, <code>sfo_</code> prefix, <code>SageFs.Core/EdgeCredential.fs:9-22</code>). Its reply is JSON, <code>McpMintRoute.MintReply</code> (<code>:125</code>), built from <code>McpCapability.MintedMember</code> by <code>replyOf</code> (<code>:135</code>), so the token never goes through prose. The CLI is <code>sagefs member mint --role R (--dir D | --session ID) [--scope S] [--ttl N] [--print-env VAR]</code> (<code>SageFs/MemberMintCommand.fs:16</code>). The driver mints through this route.</li>
+<li>The MCP <code>mint_member</code> reply is still prose with the token on an indented line and still ends <code>revoke_member member=...</code> while the parameter is <code>member_id</code> (<code>SageFs/McpCapability.fs:445</code> against <code>SageFs/McpTools.fs:3138</code>). A one-word fix.</li>
+<li>&ldquo;I could not find the command a person uses to restore a conductor&rdquo; is stale. <code>sagefs cohort seat [&lt;member id&gt; [--replace &lt;holder id&gt;]] [--dir D]</code> (<code>SageFs/Program.fs:694</code>, <code>SageFs/CohortSeatCommand.fs</code>), the operator-only routes <code>GET</code>/<code>POST /api/cohort/seat</code> (<code>EndpointContracts.fs:78-79</code>), and the MCP tool <code>seat_conductor</code> (<code>docs/mcp-tools.md:698</code>) fill a <code>Vacant</code> seat.</li>
+<li><code>revoke_member</code> is an MCP tool, conductor-only (<code>McpTools.fs:3138-3152</code>, <code>McpCapability.revokeMemberIn</code>). There is no HTTP revoke route. A driver that only holds the operator credential can mint but cannot revoke; see the DECISION.</li>
+<li>An MCP-over-HTTP client already lives in the product: <code>SageFs/McpCallCommand.fs</code> (<code>clientFor</code> <code>:56</code>, <code>callTool</code> <code>:63</code>, <code>converse</code> <code>:75</code>, <code>run</code> <code>:106</code>) is what <code>sagefs call</code> uses (<code>docs/mcp-tools.md:195</code>). <code>AGENTS.md</code> forbids a hand-rolled MCP client; this one is the house client. The test project also uses the SDK's <code>HttpClientTransport</code> with <code>AdditionalHeaders</code> (<code>SageFs.Tests/CapabilityHttpIntegrationTests.fs:36-38</code>).</li>
+<li>Grants and roles: <code>Grant</code> (<code>SageFs.Core/Capability.fs:619</code>), <code>RolePreset</code> (<code>:213</code>), <code>admitClaim</code> (<code>:898</code>), <code>RouteBinding</code> (<code>:332</code>), <code>CheckoutRoot</code> (<code>:300</code>), <code>ClaimScope.overlaps</code> (<code>SageFs.Core/Cohort.fs:175</code>). Identity policy <code>TokenRequired</code> (<code>Capability.fs:919</code>).</li>
+<li>Seat states: <code>ConductorBinding.NeverBound</code> and <code>Vacant</code> (<code>Cohort.fs:314-319</code>).</li>
+<li>Worktrees: <code>Features.CohortGit.addWorktree repoDir worktreePath branch baseRef</code> (<code>SageFs/CohortGit.fs:518</code>, used at <code>SageFs/McpCohortIntegration.fs:303</code>); <code>Checkout.classify</code> (<code>SageFs.Core/Checkout.fs:40</code>); <code>tidy_workspace</code>.</li>
+<li>The CLI verb pattern to copy: <code>SageFs/CohortExportCommand.fs</code>, <code>SageFs/CohortSeatCommand.fs</code> (pure <code>parseArgs</code>, <code>UsageRefusal.describe</code>, <code>usage</code>, dispatched from <code>Program.fs:845</code>). <code>CliCommand</code> is at <code>Program.fs:125</code>.</li>
+<li>JSON: <code>SageFs.Json</code> profiles only (<code>SageFs.Core/Json.fs</code>); <code>JsonCentralizationTests</code> is the ratchet.</li>
+<li>No ACP package is in <code>Directory.Packages.props</code>. No <code>AcpWire.fs</code>, <code>AcpDriver.fs</code> or <code>AcpDriverCommand.fs</code> exists.</li>
+<li>Tool list budget: <code>RatchetBudgets.toolList</code> is 38,286 characters for the full catalog and 5,395 for the starter list (<code>SageFs.Tests/RatchetBudgets.fs:462</code>). This item adds no tool.</li>
+<li>ACP facts in &ldquo;What ACP specifies&rdquo; are from the protocol site read 2026-10-26, and the <code>initialize</code> capabilities page was not read. Still unverified.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>RED, pure. <code>SageFs.Tests/AcpWireTests.fs</code>, list <code>AcpWire</code>: &ldquo;WHY - a frame with an embedded newline is refused&rdquo; and a round-trip property over the request, response, notification and error shapes. Register <code>&lt;Compile Include=&quot;AcpWireTests.fs&quot; /&gt;</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code> before <code>Program.fs</code>. Commit red.</li>
+<li>GREEN, pure. <code>SageFs.Core/Features/AcpWire.fs</code>: the message DU, <code>encode</code>/<code>decode</code> through a <code>SageFs.Json</code> profile, newline framing as a pure function over a string buffer. Add to <code>SageFs.Core.fsproj</code> after <code>Capability.fs</code>.</li>
+<li>RED, pure. <code>SageFs.Tests/AcpDriverTests.fs</code>, list <code>AcpDriver</code>: tests 1 to 5 under Tests (<code>OutsideCheckout</code>, <code>OutsideScope</code>, <code>NotClaimed</code>, allowed under a held claim; the agreement property with <code>admitClaim</code>; roles; <code>Execute</code> rejected; <code>allow_always</code> never chosen). Commit red.</li>
+<li>GREEN, pure. <code>SageFs.Core/Features/AcpDriver.fs</code>: <code>HeldScope</code>, <code>PermissionVerdict</code>, <code>RejectReason</code>, <code>decide</code>, as in Design.</li>
+<li>Measure (needs steps 1 and 2, no product code). A logging stub ACP client as an <code>.fsx</code> over <code>AcpWire</code> (<code>scripts/acp-probe.fsx</code>, thin glue only): advertises <code>fs</code> and <code>terminal</code>, approves everything, logs every request. Run each installed agent adapter through one edit-and-test task; record per vendor how many writes arrive as <code>fs/write_text_file</code> against edits made by the agent's own tools, and whether the <code>mcpServers</code> stdio entry with <code>SAGEFS_MEMBER_TOKEN</code> in <code>env</code> makes <code>get_cohort_status</code> show <code>cap:&lt;id&gt;</code>. Write the counts into &ldquo;Measure first&rdquo;. If most writes bypass the client, rewrite the Outcome paragraph: the driver is lifecycle plus claims, and the permission answers are advisory.</li>
+<li>RED then GREEN, pure. Test 6 and the <code>session/new</code> payload builder: the token appears only in the stdio entry's <code>env</code> or the HTTP entry's <code>headers</code>, never in <code>args</code>, logs or the run record (property over generated tokens).</li>
+<li>Edge. Mint and revoke. The driver mints with <code>POST /api/members/mint</code> under <code>SAGEFS_OPERATOR_TOKEN</code>. DECISION below decides revoke. If a route is added: <code>POST /api/members/revoke</code>, operator-only, in <code>memberEndpoints</code>, with the pure half in a new <code>SageFs/McpRevokeRoute.fs</code> mirroring <code>McpMintRoute.fs</code>. <code>EndpointContracts.fs</code> commit carries <code>Plugin: n/a, an operator route the driver calls</code>.</li>
+<li>Edge. The stub agent (<code>SageFs.Tests/AcpStubAgent.fs</code>, started as a child of the test process the way <code>DeltaProgram.fs</code> is), the run state machine (pure, <code>AcpDriver.Run</code>: Started, Prompting, AwaitingPermission, Cancelling, Ended, Crashed), then <code>SageFs/AcpDriverCommand.fs</code> and the <code>Drive of args</code> case in <code>CliCommand</code>. Help text in <code>Program.fs</code>.</li>
+<li>Simulation <code>SageFs.Simulation/AcpDriverSim.fs</code> with the invariants and the <code>allow_always</code> twin under Tests; registered in both fsproj files.</li>
+<li>Fix the <code>member=</code> hint (<code>McpCapability.fs:445</code>). Trailer <code>Plugin: n/a, a word in a reply</code>.</li>
+<li>Outcome gate <code>SageFs.Tests/AcpDriverOutcomeTests.fs</code> as an <code>Integration.hostList</code>, isolated daemon via <code>CohortMcpToolsIntegrationTests.startIsolatedDaemonWith [ CapabilityTransport.policyEnvVar, &quot;TokenRequired&quot; ]</code> with an <code>operator.token</code> in its data dir. Then <code>docs/agents.md</code>, one subsection per vendor with the adapter and its install line.</li>
+</ol>
+<p>DECISION: how the driver revokes. Options: (a) add operator-only <code>POST /api/members/revoke</code> (recommended: small, mirrors mint, keeps the driver off the MCP conductor seat); (b) the driver joins the cohort as conductor over MCP and calls <code>revoke_member</code> (ties every run to one conductor connection and dies with it); (c) rely on <code>ttl_minutes</code> only (a killed agent keeps a live token for up to the TTL).
+DECISION: <code>Execute</code> default rejected with a per-run opt-in (recommended) or allowed inside the checkout.
+DECISION: frame ACP ourselves on <code>SageFs.Json</code> (recommended, about six methods) or take an unofficial NuGet package (needs discussion, none is official).
+DECISION: whether step 5's counts, if they show agents bypass the client, downgrade this item to &ldquo;lifecycle and claims&rdquo; before any edge code is written. Recommendation: yes, and say so in the Outcome.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a session on <code>SageFs.Tests</code>, <code>send_fsharp_code</code> the <code>decide</code> cases and the codec before writing files.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (JSON centralization, tool list, analyzer budgets).</li>
+<li>Filtered: <code>... --summary --filter-test-list &quot;AcpDriver&quot;</code> and <code>--filter-test-list &quot;AcpWire&quot;</code>.</li>
+<li>Acceptance: <code>--summary</code> unfiltered (TRUST <code>Trusted</code>), then <code>--integration-host --summary</code> for the outcome gate. The real-vendor runs are by hand on the desktop, one adapter at a time, and their counts go in the plan.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>SAGE-005: <code>decide</code> takes <code>HeldScope</code> and a <code>PermissionRequest</code> record, never a path string and a scope string side by side. The payload builder takes a <code>MemberToken</code> single-case type, never <code>string</code>.</li>
+<li><code>SageFs.Json</code> only: a <code>JsonSerializerOptions</code> at a call site fails <code>JsonCentralizationTests</code>.</li>
+<li>Child processes in tests go through <code>SpawnEnvironment.apply</code> so the agent subprocess inherits a clean environment; the stub agent starts with it.</li>
+<li>No timing: every wait in the gate is on a protocol message (the stub's stop reason, the daemon's ready event). A driver-killed cell asserts token expiry through the simulation's clock, never a real TTL.</li>
+<li>Budgets only go down: <code>RatchetBudgets.fileSize</code> has a budget of zero for a file not in its table, and the threshold is 1,500 lines; keep each new file under it.</li>
+<li><code>EndpointContracts.fs</code>, <code>McpTools.fs</code> and <code>McpServer.fs</code> are on the wire-surface list: every commit that touches them carries a <code>Plugin:</code> trailer, and <code>scripts/ship.fsx</code> refuses a release without one.</li>
+<li>No new NuGet package without discussion.</li>
+<li>Linux only: the stub agent is a .NET process, so the gate runs anywhere .NET runs, but the real adapters are Node packages that have not been installed on this machine.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 4: two days. Step 5: one day per installed vendor, and it can change the plan. Steps 6 to 8: three to four days. 9 to 11: three days. Total two to three weeks for one person. Order: 1 to 4, then 5 before any edge code. 1-2 and 3-4 are file-disjoint and can run in parallel. First commit: <code>test(acp): RED a frame with an embedded newline is refused</code> with <code>AcpWireTests.fs</code> and the fsproj line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Tokens that survive a daemon restart (<code>tokens-survive-a-restart</code>): until then a restart ends every run, and the driver says so.</li>
+<li>Driving across machines (<code>a-cohort-across-machines</code>).</li>
+<li>A write boundary for agents that edit with their own tools: that is <code>check-the-scope-before-the-write</code>, and the driver's <code>fs/write_text_file</code> path should call its <code>WriteScope.decide</code> once it exists, not a second one.</li>
+<li><code>plan-a-cohort-as-code</code> (<code>calls</code> output): the driver takes a task string first; the plan file comes when that item lands.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: an edit at <code>../outside.fs</code> is rejected <code>OutsideCheckout</code>. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p><code>sagefs drive</code> is one process that holds the conductor seat and runs coding agents (Claude, Copilot, OpenCode, Pi) as members. For each run it creates a worktree, mints a member token bound to that worktree, starts the agent over the Agent Client Protocol with SageFs configured as its MCP server under that token, and answers the agent's permission requests from what the member actually holds: its role, its scope prefix and its claims. When the run ends, or the driver stops, it revokes the member and reports the worktree and branch for tidying. <code>get_cohort_status</code> shows each agent as its own member with its own claims and landings.</p>
+<p>The outcome gate is a run of a scripted ACP agent (a stub speaking the protocol, so the gate needs no model and no network) and, as a manual tier, one real agent per vendor. Matrix: {edit inside the claim, edit inside the scope but unclaimed, edit outside the scope, delete, shell command, read outside the checkout, write through the client's <code>fs/write_text_file</code>} x {Implementer, Verifier, Observer grant} x {agent ends the turn, agent is cancelled, agent process dies, driver is killed}. Each cell asserts the permission answer the agent received, the ledger afterwards, and that no token or worktree is left behind.</p>
+<h2 id="what-acp-specifies-read-2026-10-26-from-agentclientprotocol.com-the-page-i-could-not-read-is-marked">What ACP specifies (read 2026-10-26 from agentclientprotocol.com; the page I could not read is marked)</h2>
+<ul>
+<li>JSON-RPC 2.0. The stdio transport is the implemented one: the client launches the agent as a subprocess and the two exchange UTF-8 messages delimited by newlines, with no embedded newlines. Streamable HTTP is a draft proposal. Custom transports are allowed.</li>
+<li>Agent methods: <code>initialize</code>, <code>authenticate</code>, <code>session/new</code>, <code>session/prompt</code>; optional <code>session/load</code>, <code>session/set_mode</code>; notification <code>session/cancel</code>. Client methods: <code>session/request_permission</code> (baseline), and optional <code>fs/read_text_file</code>, <code>fs/write_text_file</code>, the <code>terminal/*</code> family and <code>elicitation/create</code>, each gated on a capability the client advertises. <code>session/update</code> is the agent's notification stream (message chunks, tool calls and updates, plans).</li>
+<li><code>session/new</code> takes an absolute <code>cwd</code> and <code>mcpServers</code>. A stdio entry is <code>{ name; command (absolute path); args; env: [{ name; value }] }</code>, always supported. An HTTP entry is <code>{ type = &quot;http&quot;; name; url; headers: [{ name; value }] }</code> and needs the agent's <code>mcpCapabilities.http</code>.</li>
+<li><code>session/request_permission</code>: params <code>sessionId</code>, <code>toolCall</code> (<code>toolCallId</code>, <code>title</code>, optional <code>kind</code> in <code>read | edit | delete | move | search | execute | think | fetch | switch_mode | other</code>, <code>locations: [{ path; line? }]</code>, <code>rawInput</code>), and <code>options: [{ optionId; name; kind }]</code> with kinds <code>allow_once | allow_always | reject_once | reject_always</code>. The reply is <code>{ outcome: &quot;selected&quot;, optionId }</code> or <code>{ outcome: &quot;cancelled&quot; }</code>, and a cancelled prompt turn must be answered <code>cancelled</code>. The <code>name</code> field on a tool call is informational and grants no authority.</li>
+<li>Adapters: Claude through <code>claude-agent-acp</code> (Zed's, not Anthropic's), Codex through <code>codex-acp</code>, Pi through <code>pi-acp</code> (svkozak, third party). Copilot CLI, OpenCode and Gemini CLI are listed as native; Copilot's ACP support is a public preview.</li>
+<li>.NET: I found only unofficial SDKs (<code>AgentClientProtocol</code> by nuskey8 0.1.5 on net8/net9, <code>LibAcp</code> 0.1.0, <code>AcpSdk</code> 1.2.0 on StreamJsonRpc). No official one.</li>
+<li>I could not read the pages for <code>initialize</code>'s <code>clientCapabilities</code> or authentication, and I did not read any reference implementation's source. The permission semantics when an agent keeps its own tools (a built-in shell, its own file tools) beyond what it asks the client to do are not stated on the pages I read. That gap decides the design and is the first measurement.</li>
+</ul>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>Tokens: <code>mint_member role scope ttl_minutes working_directory | session_id</code> is conductor-only, shows the token once, seats the member (<code>SageFs/McpCapability.fs</code>, <code>Capability.fs</code>). A grant is <code>{ Preset; Scope; Route; NotAfter }</code>; <code>RolePreset</code> has Observer, Analysis, Verifier, Implementer. <code>revoke_member member_id=cap:&lt;id&gt;</code> departs the seat and orphans its claims.</li>
+<li>Presenting: <code>X-SageFs-Member-Token</code> header per connection, <code>_meta[&quot;sagefs/memberToken&quot;]</code> per call, and <code>SAGEFS_MEMBER_TOKEN</code> read by the stdio bridge <code>sagefs mcp</code> (<code>Capability.CapabilityTransport</code>). The stdio bridge is the route <code>AGENTS.md</code> prefers, because it owns the handshake.</li>
+<li>A client library already in the repo: the MCP SDK's <code>McpClient</code> with <code>HttpClientTransport</code> and <code>AdditionalHeaders</code>, used in <code>SageFs.Tests/CapabilityHttpIntegrationTests.fs</code>. <code>AGENTS.md</code> forbids hand-rolling an MCP client over HTTP.</li>
+<li>The first MCP mint needs a seat. A connection that has not joined is <code>Anonymous</code>, and <code>Capability.decide</code> refuses a mint by anyone but the conductor. The first joiner of a repository's cohort is its conductor (<code>Cohort.decide</code>'s <code>Join</code> from <code>NeverBound</code>). Since 2026-11-02 the operator credential mints without a seat through <code>POST /api/members/mint</code> and <code>sagefs member mint</code> (<code>SageFs/McpMintRoute.fs</code>, <code>SageFs/MemberMintCommand.fs</code>), and that is the route the driver takes.</li>
+<li>Conductor loss: a <code>Vacant</code> seat is never refilled by a join. Since the plan was written, <code>sagefs cohort seat &lt;member id&gt;</code> (<code>SageFs/CohortSeatCommand.fs</code>), the operator-only <code>POST /api/cohort/seat</code> and the MCP tool <code>seat_conductor</code> fill it (seen 2026-11-11). Tokens still die with the daemon (<code>Capability</code> table is in memory).</li>
+<li>Scope is policy: <code>Capability.fs</code>'s header says a prefix &ldquo;refuses claims, an eval routed by the daemon and a landing outside it&rdquo;, and &ldquo;does not stop a process from&rdquo; writing the files. <code>check-the-scope-before-the-write</code> (roadmap, Exploring) is the item about making it a boundary.</li>
+<li>The MCP <code>mint_member</code> reply is prose with the token on an indented line after a <code>TOKEN (shown once...)</code> heading, and it ends &quot;Cut one off with revoke_member member=cap:...&quot;, while the tool's parameter is <code>member_id</code>. The text and the parameter disagree (<code>McpCapability.fs:445</code> against <code>McpTools.fs:3138</code>, seen 2026-11-11). The HTTP mint route already answers with a JSON <code>MintReply</code> (<code>McpMintRoute.fs:125</code>).</li>
+<li>Worktrees: <code>Checkout.classify</code> and the worktree routing boundary, <code>tidy_workspace</code>, and the rule in <code>AGENTS.md</code> that a sub-agent brief reports its worktree path and branch.</li>
+<li><code>docs/agents.md</code> covers Claude Code and a paragraph for &ldquo;other agents&rdquo;; nothing drives an agent.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Vertical slice: pure core in <code>SageFs.Core/Features/AcpDriver.fs</code>, edge in <code>SageFs/AcpDriverCommand.fs</code> (the <code>sagefs drive</code> verb, built like <code>CohortExportCommand</code>: pure <code>parseArgs</code>, every failure a DU case with one <code>describe</code>).</p>
+<pre><code class="language-fsharp">type HeldScope = { Grant: Grant; HeldClaims: ClaimScope list; Checkout: CheckoutRoot }
+
+type AcpToolKind = Read | Edit | Delete | Move | Search | Execute | Think | Fetch | SwitchMode | Other
+
+type PermissionVerdict =
+  | Allow of ToolRisk                       // picks the allow_once option
+  | Reject of RejectReason                  // picks reject_once; the reason is kept for the run record
+  | Cancelled                               // the prompt turn was cancelled
+
+type RejectReason =
+  | OutsideCheckout of path: string
+  | OutsideScope of path: string * ScopePrefix
+  | NotClaimed of path: string
+  | RoleLacks of AcpToolKind * RolePreset
+  | NeedsAShell of command: string          // execute: refused unless the run says otherwise
+  | UnknownKind
+
+AcpDriver.decide : HeldScope -&gt; PermissionRequest -&gt; PermissionVerdict    // total, pure
+</code></pre>
+<p>The mapping uses <code>Capability.admitClaim</code> for the path arithmetic and checks the path against the held claims with <code>ClaimScope.overlaps</code>, so the driver never has a second idea of &ldquo;inside&rdquo;. A path comes from <code>locations</code>; a request with an <code>edit</code>, <code>delete</code> or <code>move</code> kind and no location is rejected (<code>UnknownKind</code> for the shape, never a guess from <code>title</code>). <code>allow_always</code> and <code>reject_always</code> options are never chosen: the driver answers each request on its own merits, because a remembered allow outlives a revoked grant.</p>
+<p>The driver's own flow, as a state machine in the pure core and effects at the edge:</p>
+<ol>
+<li>Join the cohort as conductor through <code>McpClient</code> first, then mint. Under <code>TokenRequired</code> the conductor may act without a token.</li>
+<li>Per run: <code>git worktree add</code> (through <code>CohortGit.addWorktree</code>), <code>mint_member</code> with <code>working_directory</code> set to it, parse the token, start the agent.</li>
+<li><code>session/new</code> with <code>cwd</code> the worktree and one <code>mcpServers</code> entry. Preferred: the stdio entry <code>{ command = &lt;absolute path of sagefs&gt;; args = [&quot;mcp&quot;]; env = [SAGEFS_MEMBER_TOKEN = token] }</code>, which keeps the token out of tool arguments and lets the bridge own the handshake. The HTTP entry with the header is the fallback for agents without stdio MCP.</li>
+<li><code>session/prompt</code> with the task text; answer <code>session/request_permission</code> through <code>decide</code>; forward <code>session/cancel</code> on a stop signal.</li>
+<li>On end, cancellation, agent exit or driver exit: <code>revoke_member</code>, record the worktree and branch in the run record, and leave removal to <code>tidy_workspace</code>. A killed driver cannot revoke, so every token has a short <code>ttl_minutes</code>, and tokens lapse unused after the lease window anyway.</li>
+</ol>
+<p>If the client advertises <code>fs</code> and <code>terminal</code> capabilities, the driver implements <code>fs/write_text_file</code> with the same <code>decide</code> before it writes, and runs <code>terminal/create</code> only inside the checkout. That turns the permission answer into a real write boundary for every agent that routes its writes through the client. An agent that edits through its own tools is covered only by its permission requests, and by the claims and landing checks; say so in the docs.</p>
+<p>Dependencies and wire: no new tool. Preferred JSON-RPC is a small newline-delimited framing in the driver using <code>SageFs.Json</code> profiles, since the protocol surface needed is about six methods; the alternative is an unofficial NuGet SDK, which <code>AGENTS.md</code> says needs discussion first. One wire request: make <code>mint_member</code> return a structured block (member id, token) beside the prose so the driver does not parse an indented line, and fix the <code>member=</code> hint to <code>member_id=</code>. That touches <code>McpCapability.fs</code>, so it carries a <code>Plugin:</code> trailer, and <code>apiVersion</code> moves only if the prose reply changes shape. Token cost: zero new tools; the structured block is a few tokens in one reply.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, <code>SageFs.Tests/AcpDriverTests.fs</code> (default suite):</p>
+<ol>
+<li><code>decide</code> rejects an <code>Edit</code> at <code>../outside.fs</code> with <code>OutsideCheckout</code>, an <code>Edit</code> inside the checkout but outside the prefix with <code>OutsideScope</code>, an <code>Edit</code> inside the prefix with no claim over it with <code>NotClaimed</code>, and allows one under a <code>Held</code> claim.</li>
+<li>Property: for every generated grant, claim set and path, <code>decide</code> allows exactly when <code>Capability.admitClaim</code> is <code>Ok</code> and some held claim overlaps. The driver and the cohort cannot disagree.</li>
+<li>A Verifier or Observer grant is rejected for <code>Edit</code>, <code>Delete</code>, <code>Move</code>; <code>Read</code> and <code>Search</code> inside the checkout are allowed for every role.</li>
+<li><code>Execute</code> is rejected by default with <code>NeedsAShell</code>.</li>
+<li><code>allow_always</code> is never selected, whatever options the agent offers (property over option lists).</li>
+<li>The <code>session/new</code> payload builder puts the token only in <code>env</code> of the stdio entry (or only in <code>headers</code> of the HTTP entry) and in no <code>args</code>, no log line and no run record (property over generated tokens).</li>
+<li>A frame codec round-trips every message shape the driver sends and reads, and a line with an embedded newline is refused.</li>
+</ol>
+<p>Simulation, <code>SageFs.Simulation/AcpDriverSim.fs</code>: the run lifecycle as a state machine (Started, Prompting, AwaitingPermission, Cancelling, Ended, Crashed) with seeded events (permission requests, agent crash, driver kill, token expiry, daemon restart) and <code>FaultInjection</code> for duplicated and dropped messages. Invariants: every minted token is revoked or expired by the end of the schedule; a <code>cancelled</code> turn answers every pending permission request <code>cancelled</code>; no <code>Allow</code> is issued after the grant expires; no worktree is unreported. Twin: a driver that selects <code>allow_always</code>, caught by a revoked-then-reused case.</p>
+<p>Outcome gate: <code>SageFs.Tests/AcpDriverOutcomeTests.fs</code>, <code>--integration-host</code> tier, with a stub ACP agent (a test process in the same project) that performs scripted tool calls, against a real daemon. It asserts, per matrix cell, the permission answer, the cohort status, the claims, and that the worktree and token are accounted for. Every wait is on the protocol: the stub's turn ends with a stop reason, and the test waits for that response.</p>
+<p>Manual tier: one real agent per vendor against a throwaway repo, run on the desktop, checked in as a recorded ledger (<code>cohort-export</code>) under <code>SageFs.Tests/cohorts/</code> only if anonymised.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Tests 1 to 5 and <code>AcpDriver.decide</code>. New file and test file only.</li>
+<li>Frame codec and message types (<code>AcpWire.fs</code>), test 7. Parallel with step 1 (disjoint files).</li>
+<li>Measurement 1 below, with a logging stub client. No product code.</li>
+<li>Test 6 and the <code>session/new</code> builder.</li>
+<li>The stub agent, the run state machine, simulation, then the edge: <code>AcpDriverCommand.fs</code>, <code>Program.fs</code> verb, help text.</li>
+<li>Structured mint reply and the hint fix (<code>McpCapability.fs</code>, <code>McpTools.fs</code>), with a <code>Plugin:</code> trailer.</li>
+<li>Outcome gate, then <code>docs/agents.md</code> section per vendor with the adapter that each needs.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Where do real agents write? Write a stub ACP client that advertises <code>fs.readTextFile</code>, <code>fs.writeTextFile</code> and <code>terminal</code>, logs every request it receives, and approves everything. Run each of Claude (through <code>claude-agent-acp</code>), Copilot, OpenCode and Pi through one task: edit a file, run the tests. Count writes that arrive as <code>fs/write_text_file</code> against edits the agent made itself, and shell commands that arrive as <code>terminal/create</code> against its own. If most go through the client, the driver is a real write boundary and the plan stands. If most bypass the client, the driver's permission answers are advisory and the value is the lifecycle (token, worktree, revoke) and the claims, which is still worth building but should be described that way. Record the counts per vendor.</li>
+<li>Does each agent accept the <code>mcpServers</code> entry, and does it pass the token through? Start each with the stdio entry and call <code>get_cohort_status</code> from inside; confirm the member id the cohort shows is <code>cap:&lt;id&gt;</code> and not the driver's. Note which need <code>mcpCapabilities.http</code>.</li>
+<li>Do permission requests arrive for the actions that matter? Count requests per task per vendor. An agent configured to auto-approve inside its own settings never asks, and the driver sees nothing; the run needs the agent's own settings pinned for the run (a config file in the worktree), which is vendor-specific work.</li>
+<li>Token hygiene: grep each agent's session log directory for the token after a run. Anything found is a leak the docs must name.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The conductor seat. A driver that dies and a daemon that restarts leaves a vacant seat, and no tool fills it. Long-lived driving needs a &ldquo;restore the conductor&rdquo; verb, which belongs to the conductor-seat work and not to this plan; until it exists the driver documents a daemon restart as ending a run, and refuses to start against a vacant seat with the reason.</li>
+<li>Tokens do not survive a daemon restart, so a restart ends every run. <code>tokens-survive-a-restart</code> would change that.</li>
+<li>Vendor drift: ACP is young, Copilot's support is a public preview, and two of the adapters are third-party. The pure <code>decide</code> is vendor-free; adapters sit at the edge and each gets its own manual-tier note.</li>
+<li>Depends on <code>plan-a-cohort-as-code</code> (its <code>calls</code> output is what the driver executes per member), <code>check-the-scope-before-the-write</code> (same boundary question), and <code>each-agent-its-own-member</code>/<code>tokens-bound-to-a-session</code> (built or planned; the driver relies on them). <code>a-cohort-across-machines</code> would let a driver run remotely.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="12">
+<li>The pure decision is S; the protocol framing, the lifecycle simulation, the stub agent and four vendor adapters are where the time goes, and measurement 1 can shrink or grow it.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Frame ACP ourselves with <code>SageFs.Json</code> (about six methods) or take an unofficial NuGet SDK? Recommendation: frame it ourselves, to avoid a new dependency on a 0.1.x package with no official owner.</li>
+<li>Default <code>Execute</code> to rejected? Recommendation: yes, with an explicit per-run opt-in, because a shell cannot be confined by a path prefix.</li>
+<li>Make <code>mint_member</code> return a structured block? Recommendation: yes. Parsing prose for a secret is how a token ends up in a log.</li>
+<li>Is the missing &ldquo;restore the conductor&rdquo; verb in scope for this item or its own item? Recommendation: its own item, scheduled before this one goes past the stub-agent tier.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

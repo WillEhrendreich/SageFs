@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Hot reload without turning tiering off</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="hot-reload-without-turning-tiering-off">Hot reload without turning tiering off</h1>
+<p>Roadmap item: <code>hot-reload-without-tiering-off</code> (Exploring, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read at that commit; the older sections keep their own numbers, some of which have moved.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>A hot reload session starts its FSI host with the runtime's tiered compilation left on, and the reflection watch behind rule 2 still cannot lapse without the save failing closed. Or the item closes because a fresh measurement shows tiering-off costs too little to chase. Either is done. The gate for the build case is a copy of the keep-tiering row at <code>SageFs.Tests/HotReloadStateOutcomeTests.fs:353</code> for the new choice, hammering the entry points well past <code>hammerCalls = 80</code> (line 342) on net10 and net11, asserting the watch never reports <code>Lapsed</code>. The file registers through <code>Integration.hostListConcurrent</code> (line 471), so the acceptance run is <code>--integration-host</code>. Linux only on this machine; Windows and macOS are the <code>hot-reload-on-windows-and-macos</code> item.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>TieringChoice</code> is <code>SageFs.Core/Middleware/ValueReads.fs:576-625</code>: cases at 580 and 584, <code>all</code> 587, <code>standard</code> 595, <code>name</code> 598, <code>parse</code> 609, <code>cost</code> 616, <code>consequence</code> 622. It sits in <code>ReflectionSettings</code> at 934 with <code>standard</code> at 937.</li>
+<li>The setting is <code>tieredCompilationSetting</code> at <code>SageFs.Core/SessionAgent.fs:44</code>, read by <code>reflectionSettingsAt</code> at 85-92 (a bad value falls back to <code>standard</code>). The dashboard lists it at <code>SageFs/Dashboard.fs:2517</code>.</li>
+<li><code>processEnvironment</code> is <code>SageFs.Core/Middleware/ValueReadTracking.fs:1644-1650</code> (the comment above it, 1625-1643, is the reasoning). Its one call site is <code>SageFs.Core/IsolatedFsiSession.fs:800</code>, the FSI host's environment. That comment names <code>read-tracking-costs.md</code>, which is not in the tree.</li>
+<li>The watch: <code>EntryPoint</code> cases <code>ValueReadTracking.fs:746-752</code>, <code>ReflectionCanary</code> 776, <code>canaryHits</code> 793, <code>lapsedPoints</code> 903, <code>patchPoint</code> 911, <code>checkEntryWatch</code> 923, <code>entryWatch</code> (a <code>Lazy</code>) 950, <code>Tracker.Checkpoint</code> 1610.</li>
+<li>PGO is off in <code>SageFs.Host/SageFs.Host.fsproj:26</code> and <code>SageFs.FsiHost/FsiHost.fsproj:23</code>. The R2R list is <code>SageFs.Host/ReadyToRun.targets:39</code>; <code>HostManifestTests.fs:100</code> (<code>HostReadyToRun</code>) pins it.</li>
+<li><code>DOTNET_TC_CallCountingDelayMs=0</code> is already set for one test child at <code>SageFs.Tests/SandboxChild.fs:580</code>, with a comment that says why. M3 can copy that.</li>
+<li>The published numbers are <code>docs/hot-reload.md:474-478</code>. <code>docs/decisions.md:649-650</code> records that a generic detour is lost after tier-up and relies on tiering being off.</li>
+<li>Tests: <code>ReflectionReadSurfaceTests.fs:92-105</code> (<code>processEnvironment</code> per choice), <code>ReflectionReadTrackingTests.fs:135</code> and <code>322</code>, <code>HotReloadStateOutcomeTests.fs:342-378</code>, <code>SageFs.Simulation/ReflectionReadSim.fs:74</code> (<code>Tiering</code> input), <code>313</code> (<code>LoseEntryWatch</code>), <code>429-433</code> (lapse only under <code>KeepTiering</code>), <code>476</code> (<code>neverPatchedWhileLapsed</code>). <code>TieredCompilationCostBenchmark.fs</code> is in the fsproj (line 1011) and is not a registered test; its header says how to run it from a REPL session.</li>
+<li>Nothing in the repo uses <code>System.Diagnostics.Tracing.EventListener</code> or <code>System.Runtime.JitInfo</code> (grep over <code>*.fs</code> and <code>*.fsx</code>). M4 starts from zero.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li>Measurement M1, no code. In a SageFs session on <code>SageFs.Tests</code>: <code>SageFs.Tests.TieredCompilationCostBenchmark.run HostRuntime.Net11;;</code> (await the Task as the file header says), then the same on <code>HostRuntime.Net10</code>. Add the save-to-served p50 from <code>SageFs.Tests/HotReloadLatency.fs</code> under each choice (the setting is the repo key <code>tieredCompilationSetting.Key</code>; <code>TieredCompilationCostBenchmark.configure</code> shows how to set it). Write the numbers into <code>docs/hot-reload.md</code> beside the 2026 table, dated. If the start cost is under about 0.5 s and the save cost under 10 percent, go to step 7 and close. Commit: <code>docs(hot-reload): re-measure tiering-off with PGO off and R2R images</code>.</li>
+<li>Spike M4, scratch only. An <code>.fsx</code> in the scratchpad that starts a <code>System.Diagnostics.Tracing.EventListener</code> for the <code>Microsoft-Windows-DotNETRuntime</code> provider with the JIT keyword, calls <code>MethodBase.Invoke</code> 500 times, and prints every event name and payload it sees. The event and field names are not verified here; printing them is the spike's job. If no event names a method and a tier, candidate C1 is dead: skip to C3 or close.</li>
+<li>Pure core, RED first. <code>SageFs.Tests/EntryTieringTests.fs</code> with the two cases in &ldquo;Tests&rdquo; 1 and 2, listed in <code>SageFs.Tests/SageFs.Tests.fsproj</code> right after <code>ReflectionReadSurfaceTests.fs</code> (line 639). Then <code>SageFs.Core/Middleware/EntryTiering.fs</code>, listed in <code>SageFs.Core/SageFs.Core.fsproj</code> right after <code>ValueReads.fs</code>. BCL only, the state machine from &ldquo;Design&rdquo;. Domain.</li>
+<li>The choice. Add <code>TierEntryPointsFirst</code> to <code>ValueReads.fs:576</code>; the compiler lists every match to fix (<code>name</code>, <code>parse</code>, <code>cost</code>, <code>consequence</code>, <code>all</code>, <code>processEnvironment</code>). RED: extend <code>ReflectionReadSurfaceTests.fs:98</code> with the new choice and the value M3 picked. <code>SessionAgent.fs:44</code> reads <code>TieringChoice.all</code>, so the setting text follows. Domain plus one edge line.</li>
+<li>Wire the phase into <code>entryWatch</code> (<code>ValueReadTracking.fs:950</code>): run the <code>EntryTiering</code> machine with the listener from step 1 before <code>patchPoint</code>, dispose the listener when all six are <code>Patched</code>. Edge. Same file as step 3's <code>processEnvironment</code>, so after it.</li>
+<li>Sim: <code>ReflectionReadSim.fs:429</code> picks from <code>TieringChoice.all</code>, so the new case is generated at once. Add the <code>RuntimeSaysRejitted</code> step and the two invariants from &ldquo;Tests&rdquo;; add the twin. <code>SageFs.Tests/ReflectionReadSimTests.fs</code> (fsproj line 371) runs it. Domain.</li>
+<li>Host row: copy <code>HotReloadStateOutcomeTests.fs:353-378</code> for the new choice with a much higher call ceiling, both runtimes, asserting never <code>Lapsed</code>. Edge, <code>--integration-host</code>.</li>
+<li>Default and docs: <code>TieringChoice.standard</code> (<code>ValueReads.fs:595</code>), <code>docs/hot-reload.md</code>, <code>docs/how-hot-reload-works.md</code>. DECISION: see 1 to 3 under &ldquo;Decisions for Will&rdquo;; my recommendations stand.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code>, <code>send_fsharp_code</code> of the new tests, then <code>hard_reset_fsi_session rebuild=true</code> after persisting.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;EntryTiering&quot;</code> (list name, so <code>--filter-test-list</code>).</li>
+<li>Acceptance: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary</code> unfiltered (sim and pure), then <code>--integration-host --summary</code> for step 6. Run the host tier alone; it spawns real apps.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Budgets only go down: a new <code>DOTNET_TC_CallCountingDelayMs</code> literal is a duration; if it is committed it lives in <code>Timeouts</code> with a name, or <code>TimeoutLiteralsTests</code> fails.</li>
+<li>No timing-sensitive tests: step 6 waits on the report changing, the way line 373 does, never on a sleep.</li>
+<li>The new choice is a new value of an existing setting: trailer <code>Plugin: n/a, a new value of an existing setting</code>. No tool-list change.</li>
+<li>No new NuGet package: <code>EventListener</code> is BCL.</li>
+<li><code>redefine-a-value-a-handler-renders</code> edits the same files; do not run both in the same week.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>S (a day) if step 0 closes it. M (three to five days) for steps 1 to 7. Step 0 and step 1 are independent and can run on the same day; step 2 can start before either finishes. First commit: the step 0 numbers in <code>docs/hot-reload.md</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Pre-tiering generic detours (M5). It only matters if the new choice becomes the default; measure after step 6.</li>
+<li>A runtime tier-up listener kept alive for the whole session (candidate C2). Only if H1 fails.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S if the first measurement closes it, M if not</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: an entry point is never patched before it is promoted. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A hot reload session starts the FSI host with the runtime's tiered compilation left on, and the reflection watch behind rule 2 still cannot lapse unnoticed: the same promise <code>tiering-off-while-watching</code> makes today, kept a cheaper way. Either a measured candidate beats tiering-off on session start, first eval and save latency without adding a lapse, and becomes the default choice; or the measurements show tiering-off costs too little to matter, and the item closes with the new numbers in the docs. Both endings are a result. The outcome gate is the existing lapse rows run across choice (<code>tiering-off-while-watching</code>, the new choice, <code>keep-tiering</code>) by reflection mode (<code>probe-callers</code>, <code>mark-on-reflect</code>, <code>exact-every-read</code>) by runtime (net10, net11) by load (idle, hammering the entry points), each cell stating whether a lapse may occur and what the save says if it does. A cell where a lapse is allowed still has to fail closed.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The choice is a closed type, <code>TieringChoice = TieringOffWhileWatching | KeepTiering</code> in <code>SageFs.Core/Middleware/ValueReads.fs</code> (around line 576), with <code>name</code>, <code>parse</code>, <code>cost</code>, <code>consequence</code> and <code>standard = TieringOffWhileWatching</code>. The setting is <code>hotreload.tieredCompilation</code>, <code>RestartRequired</code>, in <code>SageFs.Core/SessionAgent.fs</code> (<code>tieredCompilationSetting</code>, read by <code>reflectionSettingsAt</code>).</li>
+<li>The only call site that turns it into a process setting is <code>Middleware.ValueReadTracking.processEnvironment</code>, used once, in <code>SageFs.Core/IsolatedFsiSession.fs</code> (line 800 at 8975e898), in the environment of the FSI host. So the cost lands on the process that also runs the F# compiler for every eval, not only on the user's app. For <code>IgnoreValueReads</code> sessions it is empty.</li>
+<li>The watch is six Harmony prefixes on runtime methods: <code>EntryPoint = Invoke | FieldGetValue | CreateDelegate | CreateDelegateFor | DelegateCreateDelegate | DelegateCreateDelegateFor</code> (<code>ValueReadTracking.fs</code> around line 746), patched through <code>patchPoint</code> in <code>entryWatch</code>. A canary per point (<code>ReflectionCanary</code>, <code>canaryHits</code>, <code>exercise</code>) is read at every checkpoint by <code>lapsedPoints</code>. <code>checkEntryWatch</code> re-patches a lapsed point and records a lapse; the comment there says a patch on the recompiled code stays. <code>Tracker.Checkpoint</code> takes the getters' own watch back and, via <code>ReflectionWatchStatus.Lapsed</code>, every tracked value restarts on its next edit until the app restarts. A lapse fails closed.</li>
+<li>The numbers in <code>docs/hot-reload.md</code>: tiering off costs about 0.7 s of app start (8.5 s against 7.8 s, five runs, median) and warm requests were faster off (340 against 563 microseconds). They were measured by <code>SageFs.Tests/TieredCompilationCostBenchmark.fs</code> on the hot reload test app on net11. That benchmark is not a gate and is run from a SageFs session.</li>
+<li>Those numbers predate two other settings that change the picture, both verified in this tree: the host's <code>runtimeconfig</code> turns tiered PGO off (<code>&lt;TieredPGO&gt;false&lt;/TieredPGO&gt;</code> in <code>SageFs.Host/SageFs.Host.fsproj</code> line 26 and <code>SageFs.FsiHost/FsiHost.fsproj</code> line 23; <code>HostManifestTests.fs</code> pins it), and the daemon's host directory carries ReadyToRun images of FCS, FSharp.Core, SageFs.Core and the other big assemblies (<code>SageFs.Host/ReadyToRun.targets</code>, <code>SageFsReadyToRunAssemblies</code>). With PGO off, a hot method promotes once (to tier 1) instead of twice. With R2R, most FCS code is precompiled and, with tiering off, it is used as is and never rejitted. I could not find a measurement of the tiering-off cost taken after those two changes.</li>
+<li><code>decisions.md</code> (&quot;A generic function is re-pointed&hellip;&quot;) records another consequence of the same fact: a detour of a body is lost after tier-up when tiering is on, and &ldquo;the host runs with tiering off&rdquo;. So tiering-off protects the generic-function detours too, not only the reflection watch. Any cheaper way must keep that, or <code>GenericReload</code> bodies need the same treatment.</li>
+<li>Tests that pin the area: <code>ReflectionReadSurfaceTests.fs</code> (lines 95 to 104: <code>processEnvironment</code> per choice), <code>ReflectionReadTrackingTests.fs</code> (the checkpoint row at line 312), <code>HotReloadStateOutcomeTests.fs</code> (line 353: the keep-tiering row that hammers <code>reflectDrop</code> up to <code>hammerCalls = 80</code> times and expects either <code>Watching</code> or <code>Lapsed</code> and a fail-closed save), <code>SageFs.Simulation/ReflectionReadSim.fs</code> (<code>Intent.Lapse</code>, only generated under <code>KeepTiering</code>; <code>Step.LoseEntryWatch</code>).</li>
+</ul>
+<p>What I could not find: any measurement of a lapse in a real host with PGO off and R2R on, and any use of a runtime tier-up event anywhere in the repo.</p>
+<h2 id="design">Design</h2>
+<p>Nothing is built until Measure first answers. The design below is the leading candidate, conditioned on those answers.</p>
+<p>Candidate C1, tier the six entry points first, then patch. Tiering stays on. During watch start, before <code>entryWatch</code> patches anything, the tracker calls each entry path past the runtime's call-count threshold and waits until the runtime reports each of the six methods promoted to its final tier. Only then does it patch. After a method has reached final tier, nothing rejits it again (hypothesis H1, to be measured), so the patch cannot lapse. The existing canary stays as the proof and <code>checkEntryWatch</code> stays as the repair.</p>
+<p>New choice, one case and no bool:</p>
+<pre><code class="language-fsharp">type TieringChoice =
+  | TieringOffWhileWatching
+  /// Leave tiering on; promote the six reflection entry points to their final tier before patching them.
+  | TierEntryPointsFirst
+  | KeepTiering
+</code></pre>
+<p><code>name</code> gives <code>tier-entry-points-first</code>; <code>cost</code> and <code>consequence</code> say what it costs in the words the measurements justify; the setting description and the dashboard text read them, so nothing else is edited. <code>processEnvironment</code> returns <code>[]</code> for it, or <code>DOTNET_TC_CallCountingDelayMs=0</code> if M3 shows the delay stalls promotion during startup.</p>
+<p>The phase is a pure state machine so it can be simulated. New file <code>SageFs.Core/Middleware/EntryTiering.fs</code>, BCL-only:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type EntryTier =
+  | Counting of calls: int
+  | Promoted
+  | Patched
+  /// A promotion seen after the patch: the patch is gone.
+  | LapsedAfterPatch
+
+val step : EntryTier -&gt; EntryTierEvent -&gt; EntryTier * EntryTierEffect
+// events: Called | RuntimeSaysPromoted | PatchApplied | RuntimeSaysRejitted
+// effects: CallAgain | PatchNow | MarkLapsed | NoEffect
+</code></pre>
+<p>Invariants: <code>PatchNow</code> is only emitted from <code>Promoted</code>; <code>RuntimeSaysRejitted</code> after <code>Patched</code> always emits <code>MarkLapsed</code> (fail closed, same as today); a <code>Patched</code> entry never returns to <code>Counting</code>.</p>
+<p>How &ldquo;the runtime says promoted&rdquo; is observed is the open question M4. The candidates are the runtime's tiered-compilation events through an in-process <code>EventListener</code> held only for the length of the phase, or <code>System.Runtime.JitInfo</code> counters used as a coarse &ldquo;no tier-up in flight&rdquo;. I have not verified the event names or fields on .NET 10 and .NET 11. If no per-method signal exists, C1 is dead, because the only other way to know is a timer, and a timer is a guess about work that is still progressing.</p>
+<p>Candidate C2, keep the listener on and re-patch the moment a rejit event for one of the six arrives. The window between the rejit and the re-patch is a window of missed reads, so every rejit would count as a lapse; it removes the dependency on the canary's polling but keeps the restarts. Only if C1 fails H1.</p>
+<p>Candidate C3, make tiering-off cheaper instead of avoiding it: widen the R2R list to the assemblies a hot reload session JITs most (found by M1), keep <code>TieringOffWhileWatching</code>. Needs no new type. Taken if M1 shows the cost is JIT of non-R2R code.</p>
+<p>Wire and clients: the setting's <code>Description</code> text changes (it enumerates the choices); the dashboard and VS Code read the setting catalog, so no client code changes. The new value is a new enum member of an existing setting, additive. No MCP tool, no <code>apiVersion</code> move. Commit trailer <code>Plugin: n/a, a new value of an existing setting</code>. Persistence: configs that hold the old names still parse.</p>
+<h2 id="tests">Tests</h2>
+<p>RED tests first:</p>
+<ol>
+<li><code>EntryTieringTests</code>: &ldquo;WHY - an entry point is never patched before the runtime reports it promoted&rdquo;, asserting <code>step (Counting 40) Called</code> does not emit <code>PatchNow</code> and <code>step Promoted PatchApplied</code> goes to <code>Patched</code>. RED: module missing (compile-red).</li>
+<li>&ldquo;WHY - a rejit after the patch marks the watch lapsed&rdquo;, asserting <code>step Patched RuntimeSaysRejitted</code> is <code>LapsedAfterPatch</code> with <code>MarkLapsed</code>.</li>
+<li><code>ReflectionReadSurfaceTests</code> extension: <code>processEnvironment</code> for <code>TierEntryPointsFirst</code> equals the value M3 chose, and <code>TieringChoice.all</code> lists three names with a <code>cost</code> and <code>consequence</code> each (the existing enumeration test fails until the case has both).</li>
+<li>Host tier, <code>HotReloadStateOutcomeTests</code>: a <code>tier-entry-points-first</code> copy of the line-353 row. Hammer the entry points on a real host for many more calls than 80, on both runtimes, and assert the watch never reports <code>Lapsed</code>. Today's row tolerates <code>Lapsed</code> under <code>KeepTiering</code>; this one may not. Uses the existing &ldquo;wait for the report&rdquo; loop, which ends on the report changing and not on a sleep.</li>
+</ol>
+<p>Simulation: extend <code>ReflectionReadSim</code> with a <code>Tiering</code> input of the three choices. <code>Intent.Lapse</code> is generated under <code>KeepTiering</code> and, for the new choice, only by a seeded <code>RuntimeSaysRejitted</code> that follows a modelled <code>Patched</code> entry (the H1 failure case). New invariants: under <code>TierEntryPointsFirst</code> no read is served by an unpatched entry after <code>Watching</code> is reported; a seeded rejit fails closed exactly like <code>KeepTiering</code>'s lapse (the existing &ldquo;never Patched while lapsed&rdquo;). Twin: patch at once without waiting for <code>Promoted</code> (what <code>KeepTiering</code> does today); the sim must catch it with a lapse during startup.</p>
+<p>Property test: any interleaving of <code>Called</code>, <code>RuntimeSaysPromoted</code> and <code>PatchApplied</code> that reaches <code>Patched</code> has <code>RuntimeSaysPromoted</code> before <code>PatchApplied</code>.</p>
+<p>The cost gate is a measurement and stays one: <code>TieredCompilationCostBenchmark.run</code> gains the new choice and extra columns, results go in <code>docs/hot-reload.md</code> with dates. It is not a pass/fail test.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED tests 1 and 2, <code>EntryTiering.fs</code>. Owns the new file and its test file. Green on the pure machine.</li>
+<li>Measurements M1 to M5 below, taken on a quiet machine, results appended to this plan's section in <code>docs/hot-reload.md</code>. No product change. Parallel with step 1 (file-disjoint: the benchmark file only).</li>
+<li>Decide from the measurements (the table in Measure first). If closing, the work ends with a docs commit.</li>
+<li>If building C1: <code>TieringChoice</code> case, <code>processEnvironment</code>, setting text (<code>ValueReads.fs</code>, <code>ValueReadTracking.fs</code>, <code>SessionAgent.fs</code>). RED test 3. After 1.</li>
+<li>Wire the phase into <code>entryWatch</code>: <code>ValueReadTracking.fs</code> (collides with step 4 on that file, so after it). RED test 4.</li>
+<li>Simulation extension and twin. After 1; file-disjoint from 4 and 5 (<code>SageFs.Simulation/ReflectionReadSim.fs</code> only).</li>
+<li>Make it the default (<code>TieringChoice.standard</code>), update <code>docs/hot-reload.md</code> and <code>docs/how-hot-reload-works.md</code> (&ldquo;No JIT tax from me turning tiering off&rdquo; in the where-Microsoft-is-ahead list), and run the whole <code>--integration-hr</code> tier before and after.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>Run on the machine the other numbers came from (Ryzen 7 5800XT, 16 threads, Linux, .NET 11.0.0-rc.1), idle, taking turns between settings so load drift hits both, with the release-gate not running.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Experiment</th>
+<th>What it decides</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>M1</td>
+<td>What does tiering-off cost the FSI host today, with R2R images and PGO off?</td>
+<td>Using <code>TieredCompilationCostBenchmark</code>'s alternating pattern, time for each choice: spawn to session Ready; first <code>send_fsharp_code</code> round trip; save-to-served p50 from <code>HotReloadLatency.fs</code> (today 258 to 306 ms); app start; warm request cost. Five reps each.</td>
+<td>If the total difference is under about 0.5 s on session start and under 10 percent on save latency, close the item and update the stale 0.7 s figure. If it is larger, which stage owns it: JIT of non-R2R code (take C3) or something else (take C1).</td>
+</tr>
+<tr>
+<td>M2</td>
+<td>With PGO off, how many times does each of the six methods compile, and at which tiers?</td>
+<td>A hot reload host with <code>keep-tiering</code>, <code>DOTNET_JitStdOutFile</code> and <code>DOTNET_JitDisasmSummary=1</code> (the method <code>decisions.md</code> used for generics), 200 calls through each entry path, then 30 s of normal traffic. Count compiles per method and their tiers.</td>
+<td>Confirms or kills H1 (at most one promotion, then stable). More than one promotion kills C1.</td>
+</tr>
+<tr>
+<td>M3</td>
+<td>Does call-counting delay stall promotion during a busy startup?</td>
+<td>Time from first call to promotion for the six methods under default settings and under <code>DOTNET_TC_CallCountingDelayMs=0</code>, while the host is loading a real project.</td>
+<td>If promotion waits on startup quiet for seconds, C1 adds that to session start. Then either the delay env var (and what it costs) or C1 is not cheaper than tiering-off.</td>
+</tr>
+<tr>
+<td>M4</td>
+<td>Is there a per-method promotion signal?</td>
+<td>On net10 and net11, attach an <code>EventListener</code> for the runtime provider with the JIT and tiered-compilation keywords for the length of the phase; log what a named method's promotion looks like. Count events per second during startup to price the listener.</td>
+<td>If a per-method event exists, C1 is buildable with no timer. If not, C1 is dead and C3 or closing are the only outcomes.</td>
+</tr>
+<tr>
+<td>M5</td>
+<td>Does a detour of a generic body survive when only the reflection entry points are pre-tiered?</td>
+<td><code>GenericReloadTests</code> fixture under <code>tier-entry-points-first</code>, hammered.</td>
+<td>Generic detours also need the pre-tier treatment, or the new choice cannot be the default.</td>
+</tr>
+</tbody>
+</table>
+<p>Kill criteria, written before the numbers: C1 is abandoned if M2 shows two promotions, or M4 finds no per-method signal, or M3 shows promotion regularly takes longer than the cost it saves.</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>H1 is a belief about runtime internals. M2 is the check, per runtime. A runtime update can change it; the canary and the repair stay for that reason.</li>
+<li>The new choice must not be the default until the hammer row passes on both runtimes at a call count well above the 80 that today's row uses.</li>
+<li><code>redefine-a-value-a-handler-renders</code> makes more patches rest on the reflection watch being exact. Do not land both in the same week; both edit <code>ValueReads.fs</code>, <code>ValueReadSim</code> and <code>WorkerMain</code> neighbours.</li>
+<li>Depends on nothing else in the roadmap. Nothing depends on it.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S if M1 closes it (a docs commit and fresh numbers). M if C1 survives M2 to M4: a pure machine, a listener phase, one choice case, a sim extension and a host row. L only if the signal does not exist and a different approach has to be found.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Run M1 before anything else, and accept closing the item if the cost is small? Recommend yes; the 0.7 s figure predates R2R images and PGO off, and it may already be wrong.</li>
+<li>If C1 works, make it the default and keep <code>tiering-off-while-watching</code> as a setting? Recommend yes, with the three-choice text on the settings panel.</li>
+<li>Is an in-process <code>EventListener</code> during session start acceptable on the host? It adds a runtime event stream to a process that compiles F# for every eval. Recommend yes for the phase only, disposed when all six are <code>Patched</code>.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

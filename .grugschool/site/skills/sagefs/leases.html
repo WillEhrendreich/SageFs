@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Leases for expensive work</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="leases-for-expensive-work">Leases for expensive work</h1>
+<p>Read this when you are about to start a full <code>dotnet build</code>, a test suite, or an app run yourself, or a lease request comes back denied or delayed.</p>
+<h2 id="before-anything-expensive-ask">Before anything expensive: ask</h2>
+<p>Session create/warmup, <code>hard_reset_fsi_session rebuild=true</code>, a full <code>dotnet build</code>, a test-suite run, starting an app — these cost real machine memory.
+One night, five agents each did one of these against a single daemon, all at
+once. Nobody was misbehaving; nothing coordinated. The daemon had no way to
+know until its RSS was already at 55GB of a 62GB box.</p>
+<p>SageFs-managed session creation and <code>hard_reset_fsi_session rebuild=true</code>
+acquire their own coordination leases. Do not manually lease those operations.</p>
+<p>Before a caller-owned full <code>dotnet build</code>, unfiltered test suite, or app run,
+use the matching MCP tool:</p>
+<ul>
+<li><code>acquire_full_build_lease</code> for a build you start yourself;</li>
+<li><code>acquire_test_suite_lease</code> for a test-suite process you start yourself;</li>
+<li><code>acquire_run_app_lease</code> for a run-app process you start yourself.</li>
+</ul>
+<p>A granted tool returns an opaque <code>leaseId</code>. Call <code>release_work_lease</code> with that
+exact id on the normal exit path. If a lease tool denies or delays the work,
+follow the decision it returns; do not shell around the daemon and spend the
+same memory outside its accounting.</p>
+<h2 id="who-a-lease-belongs-to">Who a lease belongs to</h2>
+<p>A lease belongs to the connection, the <code>agent_name</code> and the <code>working_directory</code>
+you asked under. Sub-agents of one Claude session share ONE MCP connection, so
+the connection alone cannot tell them apart. Pass your own <code>agent_name</code> (a short,
+stable name, different from every sibling's) and your own <code>working_directory</code>
+(your worktree) to every <code>acquire_*_lease</code> call. Without them you are one holder
+with every other sub-agent that passed none.</p>
+<ul>
+<li>Asking again under the same three returns the lease you already hold:
+<code>grant: already_held</code>, the same <code>leaseId</code>, and the expiry is not renewed.</li>
+<li>A different <code>agent_name</code> on the same connection is a different holder, so it
+waits its turn instead of being told it already holds one.</li>
+<li>A <code>wait</code> names who holds the pool (agent, connection, directory, kind of work,
+when it was granted, when it lapses), your place in line, and how long to wait.
+Ask again after that long. Asking again keeps your place. Stop asking and your
+place lapses after five minutes.</li>
+<li>You cannot release another holder's lease. Wait for it to be released or to
+lapse. <code>get_daemon_status</code> shows every holder and how long it has left.</li>
+<li>A <code>refused</code> for a different kind names the lease you hold and its id. Release
+it, then ask again. If you never took it, a sibling that passed no <code>agent_name</code>
+did: give each sibling its own.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

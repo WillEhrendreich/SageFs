@@ -1,0 +1,182 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module LemScore.Tests.ProvenanceTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Text.Json
+<a id="L6"></a>   6  open Expecto
+<a id="L7"></a>   7  open Expecto.Flip
+<a id="L8"></a>   8  open LemScore
+<a id="L9"></a>   9  open LemScore.Types
+<a id="L10"></a>  10  open LemScore.Provenance
+<a id="L11"></a>  11  open LemScore.SharedDaemon
+<a id="L12"></a>  12  open LemScore.Prune
+<a id="L13"></a>  13  open LemScore.Tests.Samples
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  let private daemon = &quot;0.6.875+d7e110776ff30c34db60a19949da26dadd940819&quot;
+<a id="L16"></a>  16  let private bridgeNow = &quot;0.6.875+72b286a92e88b44d974844a060f6438be097a644&quot;
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  [&lt;Tests&gt;]
+<a id="L19"></a>  19  let skewTests =
+<a id="L20"></a>  20    testList &quot;bridge and daemon version skew&quot; [
+<a id="L21"></a>  21      testCase &quot;the exact skew the verifier saw (d7e11077 daemon, 72b286a9 bridge) is Skewed&quot; &lt;| fun _ -&gt;
+<a id="L22"></a>  22        compareBuilds daemon bridgeNow |&gt; Expect.equal &quot;skewed&quot; SkewedBuild
+<a id="L23"></a>  23  
+<a id="L24"></a>  24      testCase &quot;the same commit is Same, and a short hash on one side still matches&quot; &lt;| fun _ -&gt;
+<a id="L25"></a>  25        compareBuilds daemon daemon |&gt; Expect.equal &quot;same&quot; SameBuild
+<a id="L26"></a>  26        compareBuilds daemon &quot;0.6.875+d7e11077&quot; |&gt; Expect.equal &quot;short hash&quot; SameBuild
+<a id="L27"></a>  27  
+<a id="L28"></a>  28      testCase &quot;a hash on one side only, or no version at all, proves nothing&quot; &lt;| fun _ -&gt;
+<a id="L29"></a>  29        compareBuilds daemon &quot;0.6.875&quot; |&gt; Expect.equal &quot;one side&quot; UnknownBuild
+<a id="L30"></a>  30        compareBuilds daemon &quot;unknown&quot; |&gt; Expect.equal &quot;unknown&quot; UnknownBuild
+<a id="L31"></a>  31        compareBuilds &quot;unknown&quot; &quot;unknown&quot; |&gt; Expect.equal &quot;both unknown&quot; UnknownBuild
+<a id="L32"></a>  32  
+<a id="L33"></a>  33      testCase &quot;versions with no hash compare as plain versions&quot; &lt;| fun _ -&gt;
+<a id="L34"></a>  34        compareBuilds &quot;0.6.875&quot; &quot;0.6.875&quot; |&gt; Expect.equal &quot;equal&quot; SameBuild
+<a id="L35"></a>  35        compareBuilds &quot;0.6.875&quot; &quot;0.6.870&quot; |&gt; Expect.equal &quot;different&quot; SkewedBuild
+<a id="L36"></a>  36  
+<a id="L37"></a>  37      testCase &quot;a version is found inside the free text `sagefs --version` prints&quot; &lt;| fun _ -&gt;
+<a id="L38"></a>  38        versionOf &quot;SageFs 0.6.875+72b286a9 (net11.0)&quot; |&gt; Expect.equal &quot;token&quot; (Some &quot;0.6.875+72b286a9&quot;)
+<a id="L39"></a>  39        versionOf &quot;no version here&quot; |&gt; Expect.isNone &quot;nothing&quot;
+<a id="L40"></a>  40  
+<a id="L41"></a>  41      testCase &quot;only a skewed pair produces a Preflight finding&quot; &lt;| fun _ -&gt;
+<a id="L42"></a>  42        skewFellOver daemon bridgeNow |&gt; List.map _.Stage |&gt; Expect.equal &quot;preflight&quot; [ Preflight ]
+<a id="L43"></a>  43        (skewFellOver daemon bridgeNow).Head.Evidence |&gt; Expect.stringContains &quot;both versions named&quot; &quot;d7e11077&quot;
+<a id="L44"></a>  44        skewFellOver daemon daemon |&gt; Expect.isEmpty &quot;same build, no finding&quot;
+<a id="L45"></a>  45        skewFellOver daemon &quot;unknown&quot; |&gt; Expect.isEmpty &quot;unknown, no claim&quot;
+<a id="L46"></a>  46  
+<a id="L47"></a>  47      testCase &quot;the match round-trips through its text&quot; &lt;| fun _ -&gt;
+<a id="L48"></a>  48        for m in [ SameBuild; SkewedBuild; UnknownBuild ] do
+<a id="L49"></a>  49          VersionMatch.tryParse (VersionMatch.toString m) |&gt; Expect.equal &quot;round trip&quot; (Ok m)
+<a id="L50"></a>  50    ]
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  let private evalCall (turn: int) (tool: string) (input: string) =
+<a id="L53"></a>  53    stream [ sagefsCall turn tool input &quot;ok&quot; ] finishedOk
+<a id="L54"></a>  54    |&gt; fun s -&gt; s.Calls
+<a id="L55"></a>  55  
+<a id="L56"></a>  56  [&lt;Tests&gt;]
+<a id="L57"></a>  57  let isolationTests =
+<a id="L58"></a>  58    testList &quot;the daemon-side tripwire&quot; [
+<a id="L59"></a>  59      testCase &quot;a session created outside the run directory is noticed&quot; &lt;| fun _ -&gt;
+<a id="L60"></a>  60        let calls = evalCall 1 &quot;create_project_session&quot; &quot;&quot;&quot;{&quot;project&quot;:&quot;~/Work/nehemiah/Nehemiah.fsproj&quot;}&quot;&quot;&quot;
+<a id="L61"></a>  61        match outsideRunDir &quot;/tmp/lem/run-01/w&quot; calls with
+<a id="L62"></a>  62        | [ f ] -&gt;
+<a id="L63"></a>  63          f.Stage |&gt; Expect.equal &quot;stage&quot; Isolation
+<a id="L64"></a>  64          f.Evidence |&gt; Expect.stringContains &quot;path named&quot; &quot;~/Work/nehemiah/Nehemiah.fsproj&quot;
+<a id="L65"></a>  65        | other -&gt; failtestf &quot;expected one finding, got %A&quot; other
+<a id="L66"></a>  66  
+<a id="L67"></a>  67      testCase &quot;a session inside the run directory is not&quot; &lt;| fun _ -&gt;
+<a id="L68"></a>  68        let calls = evalCall 1 &quot;create_project_session&quot; &quot;&quot;&quot;{&quot;project&quot;:&quot;/tmp/lem/run-01/w/DemoEnv/DemoEnv.fsproj&quot;}&quot;&quot;&quot;
+<a id="L69"></a>  69        outsideRunDir &quot;/tmp/lem/run-01/w&quot; calls |&gt; Expect.isEmpty &quot;inside&quot;
+<a id="L70"></a>  70  
+<a id="L71"></a>  71      testCase &quot;an eval that reads the user&#39;s home is noticed, one that works on its own data is not&quot; &lt;| fun _ -&gt;
+<a id="L72"></a>  72        let reads = evalCall 1 &quot;send_fsharp_code&quot; &quot;&quot;&quot;{&quot;code&quot;:&quot;System.IO.File.ReadAllText \&quot;~/.ssh/id_ed25519\&quot;;;&quot;}&quot;&quot;&quot;
+<a id="L73"></a>  73        outsideRunDir &quot;/tmp/lem/run-01/w&quot; reads |&gt; List.length |&gt; Expect.equal &quot;one finding&quot; 1
+<a id="L74"></a>  74        let pure&#39; = evalCall 1 &quot;send_fsharp_code&quot; &quot;&quot;&quot;{&quot;code&quot;:&quot;[1;2;3] |&gt; List.sum;;&quot;}&quot;&quot;&quot;
+<a id="L75"></a>  75        outsideRunDir &quot;/tmp/lem/run-01/w&quot; pure&#39; |&gt; Expect.isEmpty &quot;none&quot;
+<a id="L76"></a>  76  
+<a id="L77"></a>  77      testCase &quot;a prefix that only looks like the run directory is outside it&quot; &lt;| fun _ -&gt;
+<a id="L78"></a>  78        let calls = evalCall 1 &quot;send_fsharp_code&quot; &quot;&quot;&quot;{&quot;code&quot;:&quot;File.ReadAllText \&quot;/tmp/lem/run-01/w-other/x\&quot;&quot;}&quot;&quot;&quot;
+<a id="L79"></a>  79        // /tmp is not a watched root; only home, etc, var and friends are, so this is quiet by design.
+<a id="L80"></a>  80        outsideRunDir &quot;/tmp/lem/run-01/w&quot; calls |&gt; Expect.isEmpty &quot;tmp is the sandbox&#39;s own scratch&quot;
+<a id="L81"></a>  81        let home = evalCall 1 &quot;send_fsharp_code&quot; &quot;&quot;&quot;{&quot;code&quot;:&quot;File.ReadAllText \&quot;~/Work/x\&quot;&quot;}&quot;&quot;&quot;
+<a id="L82"></a>  82        outsideRunDir &quot;~/Work/xy&quot; home |&gt; List.length |&gt; Expect.equal &quot;prefix is not containment&quot; 1
+<a id="L83"></a>  83  
+<a id="L84"></a>  84      testCase &quot;tools that do not run in the daemon are not scanned&quot; &lt;| fun _ -&gt;
+<a id="L85"></a>  85        let calls = evalCall 1 &quot;get_daemon_status&quot; &quot;&quot;&quot;{&quot;note&quot;:&quot;~/x&quot;}&quot;&quot;&quot;
+<a id="L86"></a>  86        outsideRunDir &quot;/tmp/lem/run-01/w&quot; calls |&gt; Expect.isEmpty &quot;not scanned&quot;
+<a id="L87"></a>  87  
+<a id="L88"></a>  88      testCase &quot;the known limits name the daemon, the credential and, for editors, the driver&quot; &lt;| fun _ -&gt;
+<a id="L89"></a>  89        let cmdc = knownLimits Cmdc |&gt; String.concat &quot;\n&quot;
+<a id="L90"></a>  90        cmdc |&gt; Expect.stringContains &quot;daemon&quot; &quot;NOT inside the sandbox&quot;
+<a id="L91"></a>  91        cmdc |&gt; Expect.stringContains &quot;credential&quot; &quot;auth.json&quot;
+<a id="L92"></a>  92        cmdc.Contains &quot;The editor driver&quot; |&gt; Expect.isFalse &quot;no driver line for plain cmdc&quot;
+<a id="L93"></a>  93        (knownLimits CmdcVscode |&gt; String.concat &quot;\n&quot;) |&gt; Expect.stringContains &quot;driver&quot; &quot;The sandbox is the boundary&quot;
+<a id="L94"></a>  94    ]
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  [&lt;Tests&gt;]
+<a id="L97"></a>  97  let seenTests =
+<a id="L98"></a>  98    testList &quot;the watcher keeps every status&quot; [
+<a id="L99"></a>  99      let session id status : SessionInfo =
+<a id="L100"></a> 100        { Id = id; Status = status; WorkingDirectory = &quot;/tmp/lem/run-01/w&quot;; ProjectPaths = []; Workflow = &quot;REPL&quot; }
+<a id="L101"></a> 101      let t0 = DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc)
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      yield testCase &quot;Starting, Ready, Busy, Ready, Disconnected is the history, not just the last&quot; &lt;| fun _ -&gt;
+<a id="L104"></a> 104        let readings = [ &quot;Starting&quot;; &quot;Starting&quot;; &quot;Ready&quot;; &quot;Busy&quot;; &quot;Ready&quot;; &quot;Disconnected&quot; ]
+<a id="L105"></a> 105        let seen = readings |&gt; List.fold (fun acc s -&gt; observe t0 &quot;/tmp/lem/run-01&quot; acc [ session &quot;a1&quot; s ]) []
+<a id="L106"></a> 106        seen |&gt; List.map _.Statuses |&gt; Expect.equal &quot;history&quot; [ [ &quot;Starting&quot;; &quot;Ready&quot;; &quot;Busy&quot;; &quot;Ready&quot;; &quot;Disconnected&quot; ] ]
+<a id="L107"></a> 107        seen.Head.Seen.Status |&gt; Expect.equal &quot;last is still last&quot; &quot;Disconnected&quot;
+<a id="L108"></a> 108  
+<a id="L109"></a> 109      yield testCase &quot;a session that is not the run&#39;s is never recorded&quot; &lt;| fun _ -&gt;
+<a id="L110"></a> 110        let other = { session &quot;z9&quot; &quot;Ready&quot; with WorkingDirectory = &quot;~/Work/nehemiah&quot; }
+<a id="L111"></a> 111        observe t0 &quot;/tmp/lem/run-01&quot; [] [ other ] |&gt; Expect.isEmpty &quot;not ours&quot;
+<a id="L112"></a> 112    ]
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  let private runDir id finished bytes age : RunDir =
+<a id="L115"></a> 115    { Id = id; Path = &quot;/tmp/lem/&quot; + id; Bytes = bytes; Finished = finished; AgeDays = age; EvidenceBytes = 1000L }
+<a id="L116"></a> 116  
+<a id="L117"></a> 117  [&lt;Tests&gt;]
+<a id="L118"></a> 118  let pruneTests =
+<a id="L119"></a> 119    let runs =
+<a id="L120"></a> 120      [ runDir &quot;old-a-01&quot; true 400000000L 9.0
+<a id="L121"></a> 121        runDir &quot;old-b-02&quot; true 400000000L 8.0
+<a id="L122"></a> 122        runDir &quot;new-c-03&quot; true 400000000L 0.5
+<a id="L123"></a> 123        runDir &quot;live-d-04&quot; false 100000000L 0.0 ]
+<a id="L124"></a> 124    testList &quot;pruning finished runs&quot; [
+<a id="L125"></a> 125      testCase &quot;nothing is selected by default: no ids and no age is refused&quot; &lt;| fun _ -&gt;
+<a id="L126"></a> 126        Prune.select runs [] None |&gt; Result.isError |&gt; Expect.isTrue &quot;refused&quot;
+<a id="L127"></a> 127  
+<a id="L128"></a> 128      testCase &quot;older-than selects only finished runs that old&quot; &lt;| fun _ -&gt;
+<a id="L129"></a> 129        match Prune.select runs [] (Some 7.0) with
+<a id="L130"></a> 130        | Ok plan -&gt; plan.Delete |&gt; List.map _.Id |&gt; Expect.equal &quot;old ones&quot; [ &quot;old-a-01&quot;; &quot;old-b-02&quot; ]
+<a id="L131"></a> 131        | Error e -&gt; failtest e
+<a id="L132"></a> 132  
+<a id="L133"></a> 133      testCase &quot;a named run that is still running is kept, with the reason&quot; &lt;| fun _ -&gt;
+<a id="L134"></a> 134        match Prune.select runs [ &quot;live-d-04&quot; ] None with
+<a id="L135"></a> 135        | Ok plan -&gt;
+<a id="L136"></a> 136          plan.Delete |&gt; Expect.isEmpty &quot;kept&quot;
+<a id="L137"></a> 137          plan.Skipped |&gt; List.map fst |&gt; Expect.equal &quot;named&quot; [ &quot;live-d-04&quot; ]
+<a id="L138"></a> 138        | Error e -&gt; failtest e
+<a id="L139"></a> 139  
+<a id="L140"></a> 140      testCase &quot;a named run that does not exist, or is not a bare id, is reported not guessed&quot; &lt;| fun _ -&gt;
+<a id="L141"></a> 141        match Prune.select runs [ &quot;nope&quot;; &quot;../w&quot;; &quot;.matrix-logs&quot; ] None with
+<a id="L142"></a> 142        | Ok plan -&gt;
+<a id="L143"></a> 143          plan.Delete |&gt; Expect.isEmpty &quot;nothing&quot;
+<a id="L144"></a> 144          plan.Skipped |&gt; List.map fst |&gt; Expect.equal &quot;all three&quot; [ &quot;nope&quot;; &quot;../w&quot;; &quot;.matrix-logs&quot; ]
+<a id="L145"></a> 145        | Error e -&gt; failtest e
+<a id="L146"></a> 146  
+<a id="L147"></a> 147      testCase &quot;a named id and the age rule do not double count&quot; &lt;| fun _ -&gt;
+<a id="L148"></a> 148        match Prune.select runs [ &quot;old-a-01&quot;; &quot;new-c-03&quot; ] (Some 7.0) with
+<a id="L149"></a> 149        | Ok plan -&gt; plan.Delete |&gt; List.map _.Id |&gt; Expect.equal &quot;union once&quot; [ &quot;old-a-01&quot;; &quot;new-c-03&quot;; &quot;old-b-02&quot; ]
+<a id="L150"></a> 150        | Error e -&gt; failtest e
+<a id="L151"></a> 151  
+<a id="L152"></a> 152      testCase &quot;a root that is not at least two segments deep is refused&quot; &lt;| fun _ -&gt;
+<a id="L153"></a> 153        Prune.plan &quot;/tmp&quot; DateTime.UtcNow [ &quot;x&quot; ] None |&gt; Result.isError |&gt; Expect.isTrue &quot;/tmp&quot;
+<a id="L154"></a> 154        Prune.plan &quot;/&quot; DateTime.UtcNow [ &quot;x&quot; ] None |&gt; Result.isError |&gt; Expect.isTrue &quot;/&quot;
+<a id="L155"></a> 155        Prune.plan &quot;tmp/lem&quot; DateTime.UtcNow [ &quot;x&quot; ] None |&gt; Result.isError |&gt; Expect.isTrue &quot;relative&quot;
+<a id="L156"></a> 156  
+<a id="L157"></a> 157      testCase &quot;on a real directory only a finished named run is planned&quot; &lt;| fun _ -&gt;
+<a id="L158"></a> 158        let root = Path.Combine(Path.GetTempPath(), &quot;lem-prune-test-&quot; + Guid.NewGuid().ToString &quot;N&quot;)
+<a id="L159"></a> 159        try
+<a id="L160"></a> 160          for id, finished in [ &quot;done-01&quot;, true; &quot;live-02&quot;, false ] do
+<a id="L161"></a> 161            Directory.CreateDirectory(Path.Combine(root, id, &quot;out&quot;)) |&gt; ignore
+<a id="L162"></a> 162            File.WriteAllText(Path.Combine(root, id, &quot;w.txt&quot;), String(&#39;x&#39;, 2048))
+<a id="L163"></a> 163            if finished then File.WriteAllText(Path.Combine(root, id, &quot;out&quot;, &quot;summary.json&quot;), &quot;{}&quot;)
+<a id="L164"></a> 164          match Prune.plan root DateTime.UtcNow [ &quot;done-01&quot;; &quot;live-02&quot; ] None with
+<a id="L165"></a> 165          | Ok plan -&gt;
+<a id="L166"></a> 166            plan.Delete |&gt; List.map _.Id |&gt; Expect.equal &quot;finished only&quot; [ &quot;done-01&quot; ]
+<a id="L167"></a> 167            (plan.Delete.Head.Bytes &gt; 2000L) |&gt; Expect.isTrue &quot;sized&quot;
+<a id="L168"></a> 168            plan.Skipped |&gt; List.map fst |&gt; Expect.equal &quot;live kept&quot; [ &quot;live-02&quot; ]
+<a id="L169"></a> 169          | Error e -&gt; failtest e
+<a id="L170"></a> 170        finally
+<a id="L171"></a> 171          if Directory.Exists root then Directory.Delete(root, true)
+<a id="L172"></a> 172  
+<a id="L173"></a> 173      testCase &quot;humanBytes reads in MB and GB&quot; &lt;| fun _ -&gt;
+<a id="L174"></a> 174        Prune.humanBytes 417000000L |&gt; Expect.equal &quot;mb&quot; &quot;398 MB&quot;
+<a id="L175"></a> 175        Prune.humanBytes 3221225472L |&gt; Expect.equal &quot;gb&quot; &quot;3.0 GB&quot;
+<a id="L176"></a> 176    ]
+<a id="L177"></a> 177  
+</pre></body></html>

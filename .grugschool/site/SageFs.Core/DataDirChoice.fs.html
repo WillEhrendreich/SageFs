@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/DataDirChoice.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/DataDirChoice.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  // Its own file, and the file before DaemonState.fs, so that finding the data directory does not run DaemonState&#39;s
+<a id="L7"></a>   7  // static initialiser. That one builds an HttpClient from `Timeouts`, and `Timeouts` fixes every scaled wait the
+<a id="L8"></a>   8  // moment it is first read, which has to be after the machine tier is settled from the profile in this directory.
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// Whose state a daemon owns: the user&#39;s own, or an isolated directory named by
+<a id="L11"></a>  11  /// SAGEFS_DATA_DIR (tests, throwaway daemons). The manifest dir and the log dir
+<a id="L12"></a>  12  /// both read this one decision, so a daemon that is isolated for one is isolated
+<a id="L13"></a>  13  /// for the other.
+<a id="L14"></a>  14  [&lt;RequireQualifiedAccess&gt;]
+<a id="L15"></a>  15  type DataDirChoice =
+<a id="L16"></a>  16    | Isolated of dir: string
+<a id="L17"></a>  17    | UserDefault
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  module DataDirChoice =
+<a id="L20"></a>  20    /// The environment variable that requests isolation.
+<a id="L21"></a>  21    [&lt;Literal&gt;]
+<a id="L22"></a>  22    let envVar = &quot;SAGEFS_DATA_DIR&quot;
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    /// Unset, empty and blank all mean &quot;not isolated&quot;.
+<a id="L25"></a>  25    let ofEnvValue (value: string | null) : DataDirChoice =
+<a id="L26"></a>  26      match value with
+<a id="L27"></a>  27      | null -&gt; DataDirChoice.UserDefault
+<a id="L28"></a>  28      | v when String.IsNullOrWhiteSpace v -&gt; DataDirChoice.UserDefault
+<a id="L29"></a>  29      | v -&gt; DataDirChoice.Isolated (Path.GetFullPath v)
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    let current () : DataDirChoice =
+<a id="L32"></a>  32      ofEnvValue (Environment.GetEnvironmentVariable envVar)
+<a id="L33"></a>  33  
+<a id="L34"></a>  34    /// The data directory this process uses: the isolated one, else `~/.SageFs`.
+<a id="L35"></a>  35    let dataDirectory () : string =
+<a id="L36"></a>  36      match current () with
+<a id="L37"></a>  37      | DataDirChoice.Isolated dir -&gt; dir
+<a id="L38"></a>  38      | DataDirChoice.UserDefault -&gt;
+<a id="L39"></a>  39        let home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+<a id="L40"></a>  40        Path.Combine(home, &quot;.SageFs&quot;)
+<a id="L41"></a>  41  
+</pre></body></html>

@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Configuration: environment variables</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="configuration-environment-variables">Configuration: environment variables</h1>
+<p>Apart from the dashboard's settings panel and a repository's
+<code>.SageFs/config.fsx</code>, SageFs is tuned through environment variables. Almost all
+of them are waits and intervals that live in one place,
+<a href="../SageFs.Core/Timeouts.fs"><code>SageFs.Core/Timeouts.fs</code></a>. This page lists every
+one of them, plus the handful that are not durations.</p>
+<p>Set a variable in the environment that starts the daemon (your shell profile, a
+service unit, <code>export</code> before running <code>sagefs</code>). The daemon reads it when it
+starts, so a change needs a restart. Workers the daemon spawns inherit the
+daemon's environment, apart from a short list of MSBuild variables SageFs strips
+(<a href="../SageFs.Core/ProcessEnvironment.fs"><code>ProcessEnvironment.fs</code></a>). The daemon never
+writes a setting into its own environment: the values the dashboard saved and the
+machine tier it worked out go to each worker as a settings snapshot, one argument
+(<a href="../SageFs.Core/SettingsSnapshot.fs"><code>SettingsSnapshot.fs</code></a>).</p>
+<p>The duration variables all work the same way. Unset or empty gives the default,
+which is the value for a <code>Fast</code> machine (see <a href="#machine-tier">Machine tier</a>):
+on a slower machine a wait that is &ldquo;Scaled by tier: yes&rdquo; is multiplied by the
+tier's factor. A variable you set is used as written and is never scaled.
+A value that is not a number, or is zero or negative, is ignored and the default
+is used, with no warning. One variable breaks that rule on purpose:
+<code>SAGEFS_ABANDONED_SESSION_HOURS</code>, where <code>0</code> is a real answer and turns the
+session reaper off (see <a href="#abandoned-sessions">Abandoned sessions</a>). That is the whole rule: there is no 1 second to 10
+minute clamp on these. (<code>ValidTimeout</code>'s 1s to 10min range applies to the
+live-testing timeouts you set at runtime through the MCP tool, not to these
+variables.) The local data retention settings follow the same rule, and the two
+counts (rows and versions) must be positive whole numbers.</p>
+<p>I made these settable because a test or a slow CI box needed one, not because I
+expect anyone to live in this file. If a default is wrong for you in a way that
+isn't a slow machine, tell me, because then the default is the bug.</p>
+<h2 id="settings-you-can-change-from-the-dashboard">Settings you can change from the dashboard</h2>
+<p><code>/dashboard/settings</code> has a row for each setting below. A row shows the value in use, which layer it came from
+(default, global file, repo file, environment variable or command-line flag), the value you saved when that differs,
+and a word for when a change applies: <code>live</code> takes effect on save, <code>restart</code> applies after the daemon restarts,
+<code>next session</code> applies to the next session started in that directory, <code>read-only</code> is shown and never edited there.</p>
+<p>A saved value is written to <code>settings.json</code> in the data directory (<code>~/.SageFs</code>, or <code>SAGEFS_DATA_DIR</code>). The next
+<code>sagefs</code> process reads it first thing and keeps it in its settings snapshot, unless you set the variable yourself, so
+the variable and the page never disagree and the workers the daemon starts get the same snapshot. A variable you set wins, and
+the row says which one: &ldquo;Saved 25. Ignored while SAGEFS_WARMUP_MAX_MINUTES is set.&rdquo; A flag on the command line wins
+over both.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Row</th>
+<th style="text-align: left;">Variable or flag</th>
+<th style="text-align: left;">Applies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Warm-up inactivity limit</td>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Warm-up ceiling</td>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_MAX_MINUTES</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Build timeout</td>
+<td style="text-align: left;"><code>SAGEFS_BUILD_TIMEOUT_MINUTES</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">FSI host build timeout</td>
+<td style="text-align: left;"><code>SAGEFS_HOST_BUILD_MINUTES</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Machine tier (<code>auto</code> or a tier)</td>
+<td style="text-align: left;"><code>SAGEFS_MACHINE_TIER</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Abandoned agent sessions (<code>0</code> is off)</td>
+<td style="text-align: left;"><code>SAGEFS_ABANDONED_SESSION_HOURS</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Stop asking NuGet for updates</td>
+<td style="text-align: left;"><code>SAGEFS_UPDATE_CHECK_DISABLED</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Metadata-delta hot reload</td>
+<td style="text-align: left;"><code>SAGEFS_METADATA_DELTA</code></td>
+<td style="text-align: left;">restart (read when a worker starts)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Per-test timeout</td>
+<td style="text-align: left;"><code>SAGEFS_PER_TEST_TIMEOUT_SECONDS</code></td>
+<td style="text-align: left;">live</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test-run stall window</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">live</td>
+</tr>
+<tr>
+<td style="text-align: left;">MCP port</td>
+<td style="text-align: left;"><code>SAGEFS_MCP_PORT</code>, <code>--mcp-port</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Default working directory</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">live</td>
+</tr>
+<tr>
+<td style="text-align: left;">Bind host</td>
+<td style="text-align: left;"><code>SAGEFS_BIND_HOST</code></td>
+<td style="text-align: left;">read-only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Data directory</td>
+<td style="text-align: left;"><code>SAGEFS_DATA_DIR</code></td>
+<td style="text-align: left;">read-only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Skip restoring sessions at start</td>
+<td style="text-align: left;"><code>--no-resume</code></td>
+<td style="text-align: left;">read-only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Browser dev-reload</td>
+<td style="text-align: left;"><code>SAGEFS_DEVRELOAD</code></td>
+<td style="text-align: left;">restart (read when a worker starts)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Editor for file links (<code>auto</code>, <code>vscode</code>, <code>cursor</code>, <code>jetbrains</code>)</td>
+<td style="text-align: left;"><code>SAGEFS_EDITOR</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">The other waits you can set, in the &ldquo;Waits and limits&rdquo; group</td>
+<td style="text-align: left;">the variables in <a href="#timeouts-and-intervals">Timeouts and intervals</a></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Limits on reply sizes and the compiler's memory</td>
+<td style="text-align: left;"><code>SAGEFS_LIST_MEMBERS_MAX</code>, <code>SAGEFS_REFERENCES_PROJECT_CACHE</code>, <code>SAGEFS_LIST_REFERENCES_MAX</code>, <code>SAGEFS_REFERENCES_RESIDENT_CEILING_MB</code></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">How long local data is kept, and how many of each, in the &ldquo;Local data&rdquo; group</td>
+<td style="text-align: left;">the variables in <a href="#local-data-retention">Local data retention</a></td>
+<td style="text-align: left;">restart</td>
+</tr>
+<tr>
+<td style="text-align: left;">Set by SageFs: the watchdog flag and restart count</td>
+<td style="text-align: left;"><code>SAGEFS_SUPERVISED</code>, <code>SAGEFS_RESTART_COUNT</code></td>
+<td style="text-align: left;">read-only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Identity policy, member token, operator token</td>
+<td style="text-align: left;"><code>SAGEFS_IDENTITY_POLICY</code>, <code>SAGEFS_MEMBER_TOKEN</code>, <code>SAGEFS_OPERATOR_TOKEN</code></td>
+<td style="text-align: left;">read-only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Starter tool list for a connection with no credential</td>
+<td style="text-align: left;"><code>SAGEFS_TOOL_LIST</code></td>
+<td style="text-align: left;">read-only (read when the daemon starts)</td>
+</tr>
+</tbody>
+</table>
+<p>Every variable <code>Timeouts.fs</code> and <code>SageFsConfig.fs</code> read has a row, and a test fails when a new one does not. A row
+that is read-only says why in its own words: the bind host and the identity policy stay where the daemon starts
+because a loopback bind and a token policy are what stand between SageFs, which evaluates F#, and the network, and
+changing them from a page the daemon serves points the trust the wrong way. A token's row says only whether it is
+set, never its value.</p>
+<h2 id="where-the-dashboards-panels-sit">Where the dashboard's panels sit</h2>
+<p>The Panels menu in the dashboard header moves the hot reload, live testing, session context, friction, agent team and workspace
+hygiene panels between the sidebar and a dock under the output, reorders them, closes them and reopens them. Every button on
+it is an ordinary button, so a move needs no dragging. The output and the Sessions list are not on the menu and cannot move.
+Each workflow (REPL, hot reload, live testing, and no session in view) keeps its own layout, and &ldquo;Reset this layout&rdquo; and &ldquo;Reset
+all layouts&rdquo; put them back.</p>
+<p>A layout is saved in the same <code>settings.json</code> as the rows above, one key per workflow, <code>dashboard.layout.repl</code>,
+<code>dashboard.layout.hotreload</code>, <code>dashboard.layout.livetesting</code> and <code>dashboard.layout.nosession</code>. The value reads like
+<code>sidebar=hot-reload,live-testing;dock=cohort;closed=hygiene</code>. A layout equal to the default is not stored, so a key is there
+only while you have moved something. They are not rows on the Settings page, because the menu is the way to change them. If you
+edit the text by hand, a name that is not a panel is left out and a panel you did not place goes to its default place, and the
+menu says so. Text that cannot be read at all shows the default layout, with the reason on the menu, until the next edit
+replaces it.</p>
+<h2 id="session-options-garbage-collector-environment-and-artifacts-folder">Session options: garbage collector, environment and artifacts folder</h2>
+<p>Three options are set per directory and read when a session is created there. Each has a row in the &ldquo;Session&rdquo; group of
+the Settings page (open the page from a session, and pick &ldquo;This repo&rdquo; as the edit target to save into that directory's
+<code>.SageFs/settings.json</code>) and a field in that directory's <code>.SageFs/config.fsx</code>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">Row</th>
+<th style="text-align: left;"><code>config.fsx</code> field</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Garbage collector</td>
+<td style="text-align: left;"><code>session.gc</code>: <code>Workstation</code> or <code>Server</code></td>
+<td style="text-align: left;"><code>Gc = ServerGc</code></td>
+<td style="text-align: left;">Starts the session's FSI host with <code>DOTNET_gcServer=1</code>, so code you time in the REPL runs under the collector it will run with. Server GC commits a heap per core.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Environment</td>
+<td style="text-align: left;"><code>session.environment</code>: <code>NAME=value;NAME=value</code></td>
+<td style="text-align: left;"><code>SessionEnv = [ EnvEntry(&quot;NAME&quot;, &quot;value&quot;) ]</code></td>
+<td style="text-align: left;">Environment variables for the session's FSI host and nothing else. A name SageFs removes from every process it starts is refused. A name SageFs sets itself keeps SageFs's value, and the session's worker log says so. A value that holds <code>;</code> goes in <code>config.fsx</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Artifacts folder</td>
+<td style="text-align: left;"><code>session.artifactsPath</code>: an absolute folder, or empty</td>
+<td style="text-align: left;"><code>Artifacts = ArtifactsIn &quot;/abs/dir&quot;</code></td>
+<td style="text-align: left;">Moves <code>bin</code> and <code>obj</code> of the session's own builds and its project load there (MSBuild's <code>ArtifactsPath</code>), so nothing is written under the project.</td>
+</tr>
+</tbody>
+</table>
+<p>A refused value shows its reason where you typed it, with what to do next: a relative artifacts path, a variable name on
+the poisoned list and an entry with no <code>=</code> are refused when you press Save, and nothing is saved. A value a hand-edited
+file holds that cannot be read back is named in the log and the default stands.</p>
+<p><strong>Who wins.</strong> Option by option: a field <code>config.fsx</code> sets to something other than its default wins over the row, and the
+row stands for an option the file leaves alone. The file is the more specific of the two, written by hand beside the
+project. Because &ldquo;left at the default&rdquo; is how the file says nothing, <code>config.fsx</code> cannot ask for <code>WorkstationGc</code> over a
+saved <code>Server</code> row: change the row. The directory's repo layer wins over the global layer, as for every other row. After a
+session starts in a directory, each row says under its value when <code>config.fsx</code> supplied that option and what was refused.</p>
+<p><strong>Who wins when the project sets its own folder.</strong> If the project's own build files set <code>ArtifactsPath</code> (or
+<code>UseArtifactsOutput</code>, which gives it a default), the project's choice stays, and the session's request is dropped with a
+message that names both folders. The project's files are shared with your team and CI, and keeping them means the session's
+build and its project load read the same folder; an artifacts path that only half applied would make the build write one
+place while the load looked in another. The daemon asks MSBuild before the session starts, with nothing of the session's own
+in the way, so imports and props files count. It asks about the first project of the session. To use the session's folder
+anyway, remove <code>ArtifactsPath</code> from the project's props.</p>
+<p><strong>A running session keeps its options.</strong> The options are fixed when the session's worker is first started and kept for its
+restarts, rebuilds and resets. Creating another session in the same directory later, or saving a row, changes only sessions
+created after that. The daemon holds them per session and releases them when the session stops.</p>
+<h2 id="variables-that-are-not-durations">Variables that are not durations</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DATA_DIR</code></td>
+<td style="text-align: left;">your user data dir (<code>~/.SageFs</code>)</td>
+<td style="text-align: left;">Moves everything the daemon persists (manifest, test cache, themes, friction store) into this directory, and the daemon's own log and the per-session worker logs with it. Unset, empty or blank means not isolated. It exists for tests and throwaway daemons that must not touch your real state (<a href="../SageFs.Core/DaemonState.fs"><code>DaemonState.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MACHINE_TIER</code></td>
+<td style="text-align: left;">worked out</td>
+<td style="text-align: left;"><code>Fast</code>, <code>Standard</code>, <code>Constrained</code> or <code>Minimal</code> (any case). Forces the machine tier instead of letting SageFs probe the machine, so every wait for the machine is scaled by that tier's factor. The daemon also passes it to every worker it starts, so they agree; a variable you set yourself wins over the profile and the probe. Unset, SageFs reads the profile in the data directory, or probes. A value that is not a tier is reported in the daemon log and ignored. See <a href="#machine-tier">Machine tier</a> (<a href="../SageFs.Core/MachineTier.fs"><code>MachineTier.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MCP_PORT</code></td>
+<td style="text-align: left;"><code>37749</code></td>
+<td style="text-align: left;">The MCP server port. The dashboard listens on the next port up. <code>--mcp-port</code> on the command line wins over this. The Settings panel writes the same port as <code>daemon.mcpPort</code>, which sits between this variable and the default, so whichever set it is what the daemon binds and what its clients look for (<a href="../SageFs.Core/DaemonPort.fs"><code>DaemonPort.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_BIND_HOST</code></td>
+<td style="text-align: left;"><code>localhost</code></td>
+<td style="text-align: left;"><code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>. Anything else stops the daemon at startup and <code>sagefs check</code> reports it, because the ports run F# for whoever reaches them and have no authentication. See <a href="TROUBLESHOOTING.html#docker-remote-containers">Docker / Remote Containers</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_IDENTITY_POLICY</code></td>
+<td style="text-align: left;"><code>ConnectionsAllowed</code></td>
+<td style="text-align: left;"><code>ConnectionsAllowed</code> or <code>TokenRequired</code> (any case). What a connection that presents no member token is. <code>ConnectionsAllowed</code> leaves it a plain cohort member, as it was before tokens existed. <code>TokenRequired</code> lets it read <code>get_cohort_status</code> and <code>get_daemon_status</code>, lets the conductor act so it can mint, and refuses everything else with a message that says how to get a token; the first <code>join_cohort</code> still makes its caller the conductor. A value that is set but is neither fails closed, as <code>TokenRequired</code>. See <a href="mcp-tools.html#member-tokens-one-identity-per-agent-run">member tokens</a> (<a href="../SageFs.Core/Capability.fs"><code>Capability.fs</code></a>, <a href="../SageFs/Mcp.fs"><code>Mcp.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_TOOL_LIST</code></td>
+<td style="text-align: left;"><code>Full</code></td>
+<td style="text-align: left;"><code>Full</code> or <code>Starter</code> (any case). What <code>tools/list</code> shows a connection that presents no credential, read once when the daemon starts, so it is the same for every connection. <code>Full</code> lists every tool. <code>Starter</code> lists the nine a first session needs (<code>create_project_session</code>, <code>get_session_status</code>, <code>list_sessions</code>, <code>send_fsharp_code</code>, <code>check_fsharp_code</code>, <code>run_tests</code>, <code>cancel_eval</code>, <code>hard_reset_fsi_session</code>, <code>discover_features</code>) and nothing else; every other tool is still callable by name, and <code>discover_features</code> with <code>tool</code> reads its manual. A member token keeps its role's list and the operator credential keeps the full list under either value. A value that is neither is <code>Full</code>, so a typo hides no tool (<a href="../SageFs.Core/ToolList.fs"><code>ToolList.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MEMBER_TOKEN</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;">Read by <code>sagefs mcp</code>, not by the daemon: a member token from <code>mint_member</code>, sent as the <code>X-SageFs-Member-Token</code> header on every request the bridge makes, so it never appears in a JSON-RPC message (<a href="../SageFs/McpStdioBridge.fs"><code>McpStdioBridge.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOT_RELOAD</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;"><code>1</code> or <code>true</code> runs the hot-reload flow. <code>all</code> is the older spelling of &ldquo;on, and watch every project file&rdquo;, kept so a setup that used it keeps working. Any other value leaves hot reload off until you turn it on from the dashboard (<a href="../SageFs.Core/Args.fs"><code>Args.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOT_RELOAD_ALL_FILES</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;"><code>1</code> or <code>true</code> runs the hot-reload flow and watches every project file, not only the session's own. This is the watch-all half of <code>SAGEFS_HOT_RELOAD</code>, which used to say <code>all</code> and so said two things at once: one variable read two ways meant a value the other reader could not parse, and it warned about it on every start (<a href="../SageFs.Core/Args.fs"><code>Args.fs</code></a>, <a href="../SageFs.Host/WorkerMain.fs"><code>WorkerMain.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DEVRELOAD</code></td>
+<td style="text-align: left;">on</td>
+<td style="text-align: left;"><code>0</code> or <code>false</code>, in any case, turns the browser dev-reload injection off, and <code>enable_hot_reload</code> then answers <code>disabledByEnvVar</code>. Any other value leaves it on. One rule reads it for the injector, the tool and the Settings row (<a href="../SageFs.Core/DevReloadMode.fs"><code>DevReloadMode.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_UPDATE_CHECK_DISABLED</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;">Any non-empty value other than <code>0</code> or <code>false</code> stops the daemon asking NuGet whether a newer SageFs exists. A daemon running from a local build never asks anyway (<a href="../SageFs/UpdateCheckService.fs"><code>UpdateCheckService.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_METADATA_DELTA</code></td>
+<td style="text-align: left;">on</td>
+<td style="text-align: left;"><code>on</code>, <code>1</code> or <code>true</code> makes a hot reload worker patch a <code>run_app</code> app's saves into the running process by metadata delta; <code>off</code>, <code>0</code> or <code>false</code> restarts the app on a save, as it did before. The daemon reads it when it starts a worker and gives that worker <code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code> and the choice, spelled out. See <a href="how-hot-reload-works.html#a-run_app-app-the-same-save-as-a-metadata-delta">how it works</a> (<a href="../SageFs.Core/Features/MetadataDelta/MetadataDeltaFlag.fs"><code>MetadataDeltaFlag.fs</code></a>, <a href="../SageFs.Core/Args.fs"><code>Args.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_EDITOR</code></td>
+<td style="text-align: left;"><code>EDITOR</code>, then <code>code</code></td>
+<td style="text-align: left;">Picks the link scheme for clickable <code>file:line:column</code> links: a name containing <code>rider</code> or <code>jetbrains</code> gives a JetBrains link, <code>cursor</code> gives a Cursor link, anything else a VS Code link. One function reads it for the page script and the Settings row (<a href="../SageFs.Core/EditorLink.fs"><code>EditorLink.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FORWARD_PREFIXES</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;">A <code>;</code> or <code>:</code> separated list of name prefixes. Environment variables starting with one of them are passed into every process SageFs spawns, so a profiler or tracer can reach a worker it did not launch. SageFs does not read or check the values (<a href="../SageFs.Core/ProcessEnvironment.fs"><code>ProcessEnvironment.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOST_CACHE_DIR</code></td>
+<td style="text-align: left;"><code>&lt;data dir&gt;/hosts</code></td>
+<td style="text-align: left;">Where built FSI hosts are cached. A host is addressed by its content, so daemons can share one cache, and a test harness whose daemons each get a fresh data dir uses this to build the host once (<a href="../SageFs.Core/IsolatedFsiSession.fs"><code>IsolatedFsiSession.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_REPO_ROOT</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;">Where the SageFs repository is, for code that has to read a file out of it, such as the test suite's fixtures. A value wins when you set it, and SageFs looks upward from it for the checkout. Unset, it looks upward from the assembly it runs from, then from the working directory. The error it raises when it finds nothing says to set this (<a href="../SageFs.Core/RepoPaths.fs"><code>RepoPaths.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_GATE_HOME</code></td>
+<td style="text-align: left;"><code>~/.local/share/sagefs-gate</code></td>
+<td style="text-align: left;">The release gate's state directory, as <code>scripts/local-gate.fsx</code> names it. The workspace hygiene scan reads it to find the gate's checkouts and pass records and to say how much space they take (<a href="../SageFs/HygieneService.fs"><code>HygieneService.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_REFERENCES_RESIDENT_CEILING_MB</code></td>
+<td style="text-align: left;">a share of the machine's memory</td>
+<td style="text-align: left;">Megabytes the worker may hold in all before <code>list_references</code> drops the compiler's cache. The cache is bounded in projects (<code>SAGEFS_REFERENCES_PROJECT_CACHE</code>) and a project count says nothing about bytes, so this is the bound that keeps a large session from leaving a multi-gigabyte worker behind. Unset, the ceiling is 15 percent of the machine's total memory, never less than 1280 MB (a small machine still keeps one project warm) and never more than 8192 MB. So a 16 GB machine gets about 2.4 GB, a 32 GB machine about 4.8 GB, and a 64 GB machine the 8 GB cap, enough to answer the eight-project <code>SageFs.Tests</code> session project-wide (it needs about 4.5 GB). If the machine's memory cannot be read the ceiling is 2560 MB. A value you set wins; one that is not a positive integer is reported on stderr and ignored. The worker logs the number it chose and why when the first <code>list_references</code> ask builds the cache. The rule is in <a href="../SageFs.Core/Features/ReferenceCacheRetention.fs"><code>ReferenceCacheRetention.fs</code></a> and the setting in <a href="../SageFs.Core/SageFsConfig.fs"><code>SageFsConfig.fs</code></a>. The idle and pressure rules are in the Timeouts table below.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FINAL_GATE</code></td>
+<td style="text-align: left;">unset</td>
+<td style="text-align: left;">Not read by the daemon. It is how you tell the <code>sagefs-repl-guard</code> agent hook that a <code>dotnet build</code> or <code>dotnet test</code> is the final gate and may run. See <a href="agents.md">Using SageFs with AI agents</a> (<a href="../tools/agent-hooks/ReplGuard.fs"><code>ReplGuard.fs</code></a>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_REPL_GUARD</code></td>
+<td style="text-align: left;"><code>enforce</code></td>
+<td style="text-align: left;">Not read by the daemon. It is read by the <code>sagefs-repl-guard</code> agent hook. <code>advise</code> lets a <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code> run and gives the agent the REPL reminder instead of refusing it. Any other value enforces and the refusal says so. A repository can also list commands that always pass in <code>.SageFs/repl-guard.json</code> (<a href="../tools/agent-hooks/ReplGuard.fs"><code>ReplGuard.fs</code></a>, <a href="../tools/agent-hooks/README.md">hook README</a>).</td>
+</tr>
+</tbody>
+</table>
+<p><code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, <code>OTEL_EXPORTER_OTLP_PROTOCOL</code> (<code>grpc</code> by default)
+and <code>OTEL_SERVICE_NAME</code> (<code>sagefs</code> by default) are the standard OpenTelemetry
+variables, and setting the endpoint turns telemetry export on.</p>
+<h3 id="culture-and-unicode-in-a-session">Culture and Unicode in a session</h3>
+<p>Code in a session runs in the FSI host, and the host takes the globalization of the process that started it. On a machine with ICU that is the full
+.NET behavior: <code>&quot;é&quot;.Normalize(NormalizationForm.FormD)</code> splits the accent off and <code>CultureInfo &quot;de-DE&quot;</code> exists, the same as under <code>dotnet fsi</code> and
+<code>dotnet test</code>. Older builds compiled the host with <code>InvariantGlobalization</code>, so both differed (<a href="https://github.com/WillEhrendreich/SageFs/issues/180">#180</a>).
+A machine without ICU, for instance a slim container, sets <code>DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1</code> in the daemon's environment and the host follows.
+The daemon needs that variable too on such a machine, since .NET refuses to start without ICU or the variable.</p>
+<h3 id="set-by-sagefs-not-by-you">Set by SageFs, not by you</h3>
+<p>SageFs writes these into the processes it starts. Setting one yourself in the
+daemon's environment is not something I've tested, so leave them alone.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: left;">Who sets it</th>
+<th style="text-align: left;">What it carries</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_SESSION_PROJECTS</code></td>
+<td style="text-align: left;">daemon, for each worker</td>
+<td style="text-align: left;">The project or solution paths the session was created for, <code>;</code> separated.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_BARE_SESSION</code></td>
+<td style="text-align: left;">daemon, for each worker</td>
+<td style="text-align: left;"><code>1</code> for a session with no project.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_NO_WATCH</code></td>
+<td style="text-align: left;">daemon, for each worker</td>
+<td style="text-align: left;"><code>1</code> when the worker should not start a file watcher.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_AUTO_OPEN_NAMESPACES</code></td>
+<td style="text-align: left;">daemon, for each worker</td>
+<td style="text-align: left;"><code>0</code> when the session should not auto-open namespaces.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DAEMON_PID</code>, <code>SAGEFS_DAEMON_START_TICKS</code></td>
+<td style="text-align: left;">daemon, for each worker</td>
+<td style="text-align: left;">Who owns the worker. The worker watches that process and exits when it is gone, which is how a hard-killed daemon does not leave orphans.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_SUPERVISED</code>, <code>SAGEFS_RESTART_COUNT</code></td>
+<td style="text-align: left;">the watchdog runner</td>
+<td style="text-align: left;">Whether the daemon runs under the auto-restart supervisor, and how many times it has been restarted.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_METADATA_DELTA</code>, <code>DOTNET_MODIFIABLE_ASSEMBLIES</code></td>
+<td style="text-align: left;">daemon, for a hot reload worker</td>
+<td style="text-align: left;">The first says whether the worker takes <code>run_app</code> saves as metadata deltas. When it is <code>on</code> the second is <code>debug</code>, which the runtime only reads at process start and which lets it edit the app's assembly. Nothing the worker spawns inherits the second, so the save's own build and the FSI host don't pay for it.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_PROJECT_OUTPUT</code></td>
+<td style="text-align: left;">daemon, for the isolated host</td>
+<td style="text-align: left;">The primary project's own build output directory. Code in a session can read it to find files next to the project's assembly.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_PROJECT_ASSETS</code></td>
+<td style="text-align: left;">daemon, for the isolated host</td>
+<td style="text-align: left;">The <code>project.assets.json</code> of each project the session loaded, separated by the platform's path separator. The host reads them to find the native libraries the projects' packages carry (they sit in the NuGet cache, which the loader does not search) and to say which package ships none for this machine.</td>
+</tr>
+</tbody>
+</table>
+<p>(Sources: <a href="../SageFs.Core/Args.fs"><code>Args.fs</code></a>, <a href="../SageFs/WatchdogRunner.fs"><code>WatchdogRunner.fs</code></a>, <a href="../SageFs.Core/IsolatedFsiSession.fs"><code>IsolatedFsiSession.fs</code></a>.)</p>
+<h2 id="machine-tier">Machine tier</h2>
+<p>A start that takes 3 seconds on a new desktop takes 17 seconds on a 2009 four core with a spinning disk, and
+more than 30 seconds when something else is using it. A wait written for the first machine is wrong for the
+second, so SageFs works out which kind of machine it is on, and scales the waits that are for the machine.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tier</th>
+<th style="text-align: left;">Chosen when the slowest of these says so</th>
+<th style="text-align: left;">Waits for the machine are</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>Fast</code></td>
+<td style="text-align: left;">single thread within 1.75 times the reference, 8 or more cores, 6 GB or more available</td>
+<td style="text-align: left;">as written below (x1)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Standard</code></td>
+<td style="text-align: left;">1.75 to 3.5 times slower, or 4 to 7 cores, or 3 to 6 GB</td>
+<td style="text-align: left;">x2</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Constrained</code></td>
+<td style="text-align: left;">3.5 to 8 times slower, or 2 or 3 cores, or 1.5 to 3 GB, or a spinning disk</td>
+<td style="text-align: left;">x5</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Minimal</code></td>
+<td style="text-align: left;">8 or more times slower, or 1 core, or under 1.5 GB</td>
+<td style="text-align: left;">x12</td>
+</tr>
+</tbody>
+</table>
+<p>The measurements the boundaries and factors come from, with the machine and the number of runs for each, are in
+<a href="TROUBLESHOOTING.html#slow-machines">Slow machines</a>. The reference is a Ryzen 7 5800XT: the single-thread
+calibration in <a href="../SageFs.Core/MachineCalibration.fs"><code>MachineCalibration.fs</code></a> reads 22 to 24 ms there.</p>
+<p>The daemon reads the tier from <code>SAGEFS_MACHINE_TIER</code>, else from <code>machine-profile.json</code> in the data directory,
+else probes (a short single-thread workload, the cores .NET can use, available memory with any cgroup limit
+applied, and whether the data directory's disk spins) and writes the profile. The same file records, for each
+stage of a start, a smoothed duration and its variation (the way TCP estimates a round trip, RFC 6298), so the
+next start is already as patient as this machine has shown it needs to be. Delete the file to probe again.
+<code>sagefs check</code> and the daemon log say which tier is in force and why.</p>
+<p>No wait is scaled past an hour. A wait that is for a person (a debounce, a poll, a presence window, a lease),
+a network budget or a protocol constant is not scaled at all: the column below says which is which, and
+<code>TimeoutScalingTests</code> fails when a duration is in neither list.</p>
+<h2 id="timeouts-and-intervals">Timeouts and intervals</h2>
+<p>Everything below is generated from <code>Timeouts.fs</code> by
+<a href="../scripts/gen-configuration-doc.fsx"><code>scripts/gen-configuration-doc.fsx</code></a>, so a
+default here is the default in the code. Each description is the constant's own
+doc comment, with its line breaks joined and em dashes written as commas. Four
+constants have no doc comment of their own, and their rows say where the words
+come from. The Source column links to the line, pinned to a commit.
+<code>SageFs.Tests/EnvVarDocTests.fs</code> fails if a variable is in <code>Timeouts.fs</code> and not
+on this page, or the other way round.</p>
+<!-- BEGIN GENERATED: timeouts (scripts/gen-configuration-doc.fsx) -->
+<h3 id="build-warmup">Build &amp; Warmup</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_MAX_MINUTES</code></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">The hard ceiling on a worker's warmup, which neither progress nor silence can argue past. The constant has no doc comment; these words are from the one on <code>awaitWorkerPort</code> in <code>SessionManager.fs</code>.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L130">L130</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long a starting worker may go without reporting progress before it is declared stuck. The clock resets on every <code>WARMUP_PROGRESS=</code> line, so silence, not slowness, is what trips it. The constant has no doc comment; these words are from the one on <code>awaitWorkerPort</code> in <code>SessionManager.fs</code>.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L131">L131</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FSI_HOST_STARTUP_SECONDS</code></td>
+<td style="text-align: right;">120</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long a started FSI host process has to finish its startup handshake (the one-shot config host in ConfigHost and the isolated session host in IsolatedFsiSession) before the start is given up as failed. No recorded reason for 120s.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L138">L138</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DOTNET_SDK_QUERY_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long <code>dotnet --version</code> and <code>dotnet --list-sdks</code> may each take while FsiHostBuild picks the SDK to build the FSI host with. They answer from disk, so a wait this long means a hung muxer. No recorded reason for 30s.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L151">L151</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_STOP_GRACEFUL_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long <code>sagefs stop</code> waits for the daemon's process to exit after the shutdown request, which gives a normal graceful shutdown (manifest save, stopping workers) room before the fallback kill.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L172">L172</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="http-worker-communication">HTTP / Worker Communication</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WORKER_HTTP_READ_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">The read timeout the daemon gives the worker's streaming test proxy (<code>DaemonMode.fs</code>, <code>HttpWorkerClient.streamingTestProxyWithCoverage</code>). The constant has no doc comment; the one on <code>daemonSessionsProbe</code> says that probe is shorter than this.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L179">L179</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WORKER_HTTP_REQUEST_MINUTES</code></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">Bounded request timeout for worker HTTP calls (eval/check/typecheck/reset/etc). An eval that hangs in the worker must not hang the caller forever; 10 minutes matches the ValidTimeout max and the build cap, so legitimately long evals still complete while a wedged worker eventually surfaces as a timeout error instead of an infinite hang.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L185">L185</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_CONFIRM_ANSWER_SECONDS</code></td>
+<td style="text-align: right;">60</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How long a confirmation prompt waits for the person at the client to answer before the call is refused. This is a person reading a sentence, not a process starting, so it is NOT scaled by machine tier; it takes an override because a slow reader is exactly who would need to raise it. Running out is refused rather than waved through, since a prompt that gave up and let the call run would protect nobody, and the refusal says the answer never came.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L197">L197</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="live-testing-configurable-at-runtime-via-mcp-thread-safe">Live Testing (configurable at runtime via MCP, thread-safe)</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_PER_TEST_TIMEOUT_SECONDS</code></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">The per-test timeout when neither the environment nor a setting says otherwise. The constant has no doc comment; these words are from the one on <code>perTestTimeoutFallback</code>, whose default is 5 seconds. The section is headed &ldquo;configurable at runtime via MCP&rdquo;, so this is the starting value.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L261">L261</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="live-testing-as-you-type">Live testing as you type</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_REBUILD_READY_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long after a rebuild restart the live-testing pipeline waits for the session manager to say the session is Ready (which is also when its streaming test proxy exists) before it reports the rebuild as failed. It is the one timer in that wait. No recorded reason for 30s.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L345">L345</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="process-management">Process Management</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_BUILD_TIMEOUT_MINUTES</code></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long a <code>dotnet build</code> run by a session start or rebuild may take before SessionBuild kills it and the session faults with <code>BuildFailure.TimedOut</code>. Large repos need minutes; 10 matches the ValidTimeout max.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L351">L351</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOST_BUILD_MINUTES</code></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long the <code>dotnet build</code> of the FSI host (a cold build, once per host version and SDK) may run before FsiHostBuild gives up. No recorded reason for 5 minutes.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L380">L380</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="hot-reload">Hot reload</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_PATCH_CONFIRM_SECONDS</code></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How long a patched function may go without its new body running before the save reports it as never entered. A page that refreshes on the pending report usually runs the function within a second; a function nothing calls (an idle app, or a caller that kept its own copy of the old body) reads the same, so the report says &ldquo;unconfirmed, exercise it&rdquo;.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L555">L555</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOT_RELOAD_COMPILE_QUEUE_SECONDS</code></td>
+<td style="text-align: right;">60</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long one save waits for the previous save's compile before it gives up and reports that it did. The wait used to be unbounded, which let one wedged eval silently disable hot reload for every other file; bounded, a stuck compiler shows up. No recorded reason for 60s.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L588">L588</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_REFERENCES_CHECK_SECONDS</code></td>
+<td style="text-align: right;">60</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long the compiler checks behind <code>list_references</code> may take, ALL the session's projects together. One budget covers the whole question, so the cost of a reply is bounded whatever the project count: a project that starts with nothing left is skipped and named as not checked, and the reply's scope line says so. Longer than <code>callerCheck</code> because a person asked for this answer and is waiting for it, where a save only wants to say who is stranded. An operator on a very large solution can raise it.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L609">L609</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="watchdog-supervision">Watchdog / Supervision</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HYGIENE_SWEEP_MINUTES</code></td>
+<td style="text-align: right;">15</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How often the daemon runs its workspace hygiene sweep: it saves uncommitted worktree files to a salvage branch, records what it saw in the hygiene ledger, and tidies what is provably safe. A finished agent's worktree is judged by a grace measured in hours, so a sweep every quarter of an hour finds anything new while it is still fresh and costs a few git questions per worktree. It also runs once at start and when a session stops.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L750">L750</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="dashboard-ui">Dashboard / UI</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DASHBOARD_HEARTBEAT_SECONDS</code></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">Server SSE heartbeat cadence: the stream loop patches a heartbeat signal at least this often (even on no-change ticks) so the client can prove liveness.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L769">L769</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DASHBOARD_STALE_AFTER_SECONDS</code></td>
+<td style="text-align: right;">15</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">Client staleness budget: if no heartbeat arrives within this window the live stream is LATE, which is a suspicion and not a verdict. The page then asks the daemon directly (<code>dashboardProbe</code>) before it says anything about whether the daemon is running.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L773">L773</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="daemon-server">Daemon / Server</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_STOP_SESSION_TIMEOUT_SECONDS</code></td>
+<td style="text-align: right;">20</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">Defense-in-depth bound on a <code>StopSession</code> mailbox round-trip (<code>DaemonMode.createSessionOps.StopSession</code>). <code>stopWorker</code> itself is already bounded (workerShutdownDelay + a WaitForExit + a Kill fallback), and the SessionManager mailbox loop is supervised (<code>superviseStep</code>/<code>supervise</code> in SessionManager.fs) so an unhandled exception replies with an error instead of dropping the caller. This timeout is the last line: if the reply STILL never arrives, a future regression, not a known path today, <code>stop_session</code> fails with a stated, actionable error at 20s instead of hanging until the MCP client's own external timeout (300s in the three fcs-onboarding-trial reports, 2026-09-22) makes the caller guess why. &ldquo;A stop always completes&rdquo; is an invariant this bound exists to guarantee even if everything upstream of it were somehow wrong.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L896">L896</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_SUPERVISOR_WEDGE_SECONDS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">How long one command may hold the session manager's loop before the supervisor calls it wedged. Above the slowest honest handler (a parallel stop of every session waits seconds) and below <code>stopSessionMailboxTimeout</code> doubled, so a wedge is named before callers give up on it.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L901">L901</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="persistence">Persistence</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MANIFEST_SAVE_INTERVAL_SECONDS</code></td>
+<td style="text-align: right;">60</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">Cadence of the daemon's periodic manifest save (<code>periodicManifestSave</code>, <code>DaemonMode.fs</code>, <code>cacheSaveTimer</code>): both the timer's initial due time and every reschedule use this value. Default stays 60s in production; tests that need the crash/resume durability boundary to arrive sooner (rather than waiting on a fixed 60s wall-clock tick) can shrink it via the env var. Env-overridable.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L916">L916</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="session-lifecycle">Session Lifecycle</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_ABANDONED_SESSION_HOURS</code></td>
+<td style="text-align: right;">12</td>
+<td style="text-align: left;">hours</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How long the connection that made an agent's session has to be gone, AND how long the session has to be idle, before the daemon stops it (<code>SessionReaper</code>). Both have to reach it. A session with no owner record, made from the dashboard, the CLI or an editor, is never stopped this way. Counted from no earlier than the daemon's own start, so a restart delays a stop and never brings one forward. Twelve hours is a night: an agent that comes back the next morning finds its session. Zero turns the reaper off.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L931">L931</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_READY_POLL_SECONDS</code></td>
+<td style="text-align: right;">120</td>
+<td style="text-align: left;">seconds</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">Maximum time to poll a worker waiting for Ready status after spawn/restart. If exceeded, the session is faulted to prevent infinite WarmingUp states.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L934">L934</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="local-data-retention">Local data retention</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: right;">Default</th>
+<th style="text-align: left;">Unit</th>
+<th style="text-align: left;">Scaled by tier</th>
+<th style="text-align: left;">What it is for</th>
+<th style="text-align: left;">Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FRICTION_MAX_AGE_DAYS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">Friction rows older than this are rolled into the per-version aggregate and deleted.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1013">L1013</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FRICTION_MAX_ROWS</code></td>
+<td style="text-align: right;">5000</td>
+<td style="text-align: left;">rows</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">Raw friction rows kept per table. The newest win.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1015">L1015</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FRICTION_MAX_AGGREGATE_VERSIONS</code></td>
+<td style="text-align: right;">20</td>
+<td style="text-align: left;">versions</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How many SageFs versions keep their small aggregate (a count per kind).</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1017">L1017</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_COHORT_LEDGER_RETENTION_DAYS</code></td>
+<td style="text-align: right;">7</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A finished cohort's ledger rows are cleared once its last entry is older than this. An active cohort is never touched.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1020">L1020</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_HOST_CACHE_MAX_AGE_DAYS</code></td>
+<td style="text-align: right;">30</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A built FSI host that no session has used for this long is pruned by the daemon's housekeeping. A host rebuilds in a few minutes, so a month of disuse says that SDK and source combination is gone from daily use, and 3 GB of 55 hosts is what no pruning cost one machine.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1043">L1043</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_GATE_RETENTION_DAYS</code></td>
+<td style="text-align: right;">14</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A gate checkout or tier clone whose invoking repo is still there is kept this long after its last gate, so the next gate on the same repo stays warm. Past it the checkout is recreated in a few minutes.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1046">L1046</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_TEMP_RUN_MAX_AGE_DAYS</code></td>
+<td style="text-align: right;">2</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A test runner's temp data dir (and any other <code>sagefs-*</code> temp entry nobody records an owner for) is reclaimable this long after it was last touched. A run takes minutes; two days leaves room for a debugging session that wants the leftovers of the run that just failed.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1050">L1050</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WORKER_LOG_MAX_AGE_DAYS</code></td>
+<td style="text-align: right;">14</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A worker's log is kept this long after its last write. Logs are what a person reads after a crash, and a crash is looked at within days.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1053">L1053</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FINISHED_WORKTREE_GRACE_DAYS</code></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: left;">days</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">A merged agent worktree is kept this long after it was last in use, because the agent that made it may be resumed: the release gate often finds a flake in what an agent wrote, and a resume needs the worktree it was in. A day covers a merge, a gate run and the fix that follows. 0 means no grace. Work that is not merged is never removed, whatever this says.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1057">L1057</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_GATE_PASS_RECORDS_KEPT</code></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: left;">versions</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How many of the local gate's pass records are kept, newest first. A record holds a commit's release bundle (about 270 MB each), and the pre-push hook only ever looks up the commit being pushed, so ten covers a day of shipping; 75 of them were 20 GB.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1061">L1061</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_GATE_LOGS_KEPT</code></td>
+<td style="text-align: right;">20</td>
+<td style="text-align: left;">versions</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How many of the gate's logs are kept, newest first. They are what a person reads after a red gate, and a red gate is read within the hour; twenty is a few days of runs.</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1064">L1064</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_DATA_PRUNE_INTERVAL_MINUTES</code></td>
+<td style="text-align: right;">60</td>
+<td style="text-align: left;">minutes</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">How often a running daemon prunes friction again (it also prunes on start).</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/blob/c89ae42e6f698518c9c773e180f508a6d7f02488/SageFs.Core/Timeouts.fs#L1022">L1022</a></td>
+</tr>
+</tbody>
+</table>
+<!-- END GENERATED: timeouts -->
+<h2 id="when-you-would-change-one">When you would change one</h2>
+<p>Most of the comments above give a reason in the sentence itself, and I haven't
+added reasons they don't give. The cases where there is one:</p>
+<p>A large repository can need more than the defaults to get a session up. A
+session that is still making progress keeps its inactivity clock reset by that
+progress, so a big repo resolving many projects mostly needs
+<code>SAGEFS_WARMUP_MAX_MINUTES</code> and <code>SAGEFS_BUILD_TIMEOUT_MINUTES</code>. A session that
+has gone quiet is faulted after <code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code>, and that
+message names the variable; raise it if your NuGet restores are slow. The
+<a href="TROUBLESHOOTING.html#warmup-progress-phases">troubleshooting page</a> walks through
+what each phase is doing.</p>
+<p>A slow CI machine is the other one. The troubleshooting page's example raises
+the warmup ceiling, the build timeout and the per-test timeout together, and
+those three are the ones I'd reach for first.</p>
+<p><code>SAGEFS_MANIFEST_SAVE_INTERVAL_SECONDS</code> is there so a test can reach a boundary
+(the save a crash resumes from) without waiting out the real default.</p>
+<h2 id="retired-variables">Retired variables</h2>
+<p>Most waits no longer have a variable. A wait for the machine is its value on a <code>Fast</code>
+machine scaled by the machine tier, so a slower machine gets more time by setting
+<code>SAGEFS_MACHINE_TIER</code> (or the Machine tier row), and every other wait is one fixed number.
+A daemon that finds one of these variables set says so in its log, and a saved key of one
+stays in <code>settings.json</code> and is ignored with a note. Nothing is deleted, so an older build
+reads the same file. The list is
+<a href="../SageFs.Core/RetiredSettings.fs"><code>RetiredSettings.fs</code></a>, with a reason for each.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: left;">What decides the wait now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_AMBIENT_SDK_PROBE_SECONDS</code>, <code>SAGEFS_TARGET_FRAMEWORK_EVALUATION_SECONDS</code>, <code>SAGEFS_GC_DUMP_CAPTURE_SECONDS</code>, <code>SAGEFS_DAEMON_SESSIONS_PROBE_SECONDS</code>, <code>SAGEFS_GIT_QUICK_SECONDS</code>, <code>SAGEFS_GIT_REBASE_MINUTES</code>, <code>SAGEFS_GIT_WORKTREE_ADD_MINUTES</code>, <code>SAGEFS_COHORT_SETTLE_SECONDS</code>, <code>SAGEFS_HOT_RELOAD_COMPILE_BUDGET_MINUTES</code>, <code>SAGEFS_APP_HOST_APPEAR_SECONDS</code>, <code>SAGEFS_APP_HOST_START_SECONDS</code>, <code>SAGEFS_WORKER_PROBE_TIMEOUT_SECONDS</code>, <code>SAGEFS_JUPYTER_WARMUP_SECONDS</code>, <code>SAGEFS_WORKER_PROXY_WAIT_SECONDS</code></td>
+<td style="text-align: left;">The machine tier: the value for a fast machine, scaled</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_FRICTION_POST_SECONDS</code>, <code>SAGEFS_UPDATE_CHECK_TIMEOUT_SECONDS</code>, <code>SAGEFS_UPDATE_CHECK_INTERVAL_MINUTES</code>, <code>SAGEFS_REFERENCES_CACHE_RETENTION_SECONDS</code>, <code>SAGEFS_REFERENCES_CACHE_SWEEP_SECONDS</code>, <code>SAGEFS_WORKER_PROBE_INTERVAL_SECONDS</code>, <code>SAGEFS_WORKER_READY_POLL_SECONDS</code>, <code>SAGEFS_OWNER_POLL_SECONDS</code>, <code>SAGEFS_AGENT_CLEANUP_SECONDS</code>, <code>SAGEFS_COHORT_REAPER_SECONDS</code>, <code>SAGEFS_ORPHAN_SWEEP_MINUTES</code>, <code>SAGEFS_WATCHER_SYNC_SECONDS</code>, <code>SAGEFS_IDLE_SESSION_THRESHOLD_MINUTES</code>, <code>SAGEFS_SESSION_MANAGER_QUEUE_CAPACITY</code></td>
+<td style="text-align: left;">One fixed number, in <a href="../SageFs.Core/Timeouts.fs"><code>Timeouts.fs</code></a> or <a href="../SageFs.Core/SageFsConfig.fs"><code>SageFsConfig.fs</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WORKER_STARTUP_TIMEOUT_MS</code></td>
+<td style="text-align: left;">Nothing. The warm-up inactivity limit and ceiling replaced it</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_TEST_DAEMON_READY_SECONDS</code>, <code>SAGEFS_TEST_WORKER_RESTART_SECONDS</code>, <code>SAGEFS_TEST_BROWSER_WARMUP_SECONDS</code>, <code>SAGEFS_TEST_WEBAPP_BUILD_SECONDS</code>, <code>SAGEFS_TEST_WEBAPP_PORT_SECONDS</code></td>
+<td style="text-align: left;">The test suites, which take their deadlines from <code>Timeouts</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="abandoned-sessions">Abandoned sessions</h2>
+<p>Agents create sessions and often never stop them. A session keeps its worker
+process and its memory for days, and once the connection that made it is gone
+nobody can stop it over MCP, because an MCP session is stopped only by the
+connection that created it. So the daemon does it.</p>
+<p>A session is stopped when all of these are true:</p>
+<ul>
+<li>an MCP connection made it (the daemon keeps a record of that in
+<code>session-owners.json</code> in its data directory),</li>
+<li>that connection has been gone for <code>SAGEFS_ABANDONED_SESSION_HOURS</code>,</li>
+<li>the session has been idle for the same time, and</li>
+<li>it is not starting, evaluating, building or restarting.</li>
+</ul>
+<p>The default is 12 hours. <code>0</code> turns it off. A session with no record, one you made
+from the dashboard, the CLI or an editor, is never stopped this way.</p>
+<p>After a daemon restart every owner looks gone, because who is connected is not
+saved. So both clocks start no earlier than the daemon's own start. A restart
+delays a stop. It never brings one forward.</p>
+<p>The daemon checks once a minute, and it stops the session the way the Stop button
+does. It writes one log line (session id, agent, how long the owner was gone, how
+long the session was idle). <code>list_sessions</code> shows an <code>Owner:</code> line under each
+agent-made session, so you can see what is about to go, and it lists the sessions
+the daemon stopped since it started. That list is in memory. A restart forgets it,
+and the log line is the record.</p>
+<p>What is rough: &ldquo;gone since&rdquo; is the last minute the daemon saw the connection, so it
+can be a minute stale. A connection that comes back for one tool call counts as
+here, and the clock starts again from that call.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

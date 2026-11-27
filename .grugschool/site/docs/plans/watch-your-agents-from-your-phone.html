@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Watch your agents from your phone</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="watch-your-agents-from-your-phone">Watch your agents from your phone</h1>
+<p>Roadmap item: <code>watch-your-agents-from-your-phone</code> (Later, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898 (0.6.945). Every <code>path:line</code> below was read that day. The plan under this section is older; where its numbers disagree with these, these win.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>A person opens one link on a phone that is on their tailnet and sees the dashboard read-only: sessions, eval output, the cohort panel with members, claims and the landing queue, live test state. No eval box, no stop, reset, create or tidy button, no settings. A mutating request sent to that listener is refused with a reason, whatever the page shows. Later (slice 2) a second kind of link, minted for one landing, shows that landing and one button (veto or resolve-veto) that acts once.</p>
+<p>Outcome gate: a <code>--integration-browser</code> journey (<code>SageFs.Tests/Program.fs:374</code>, the <code>DashboardBrowserRunner</code> entry) that starts a daemon with the viewer listener on a free port and <code>SAGEFS_VIEWER_HOST=localhost</code>, loads the page in headless Chromium, and asserts over the matrix {view link, expired link, forged link} x {every viewer route, plus <code>POST /dashboard/eval</code>, <code>/dashboard/reset</code>, <code>/dashboard/session/stop/{id}</code> asked of the viewer port}: the page has no <code>data-on-click</code> that posts, no form and no input; a mutating POST is answered with the refusal; zero Datastar console errors. Proven on Linux only. A real phone browser (iOS Safari, Android Chrome) holding the SSE stream through <code>tailscale serve</code> is unproven everywhere; nobody on this project can test it until someone with a tailnet runs the &ldquo;Measure first&rdquo; check.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The dashboard is a second <code>WebApplication</code>: <code>startDashboardServer</code> at <code>SageFs/DaemonMode.fs:1671</code>, called at <code>:5301</code> with <code>dashboardEndpoints</code> (<code>:5271</code>) plus the hot reload proxy and live bindings endpoints. Loopback only through <code>LoopbackHost.listenUrl</code> (<code>SageFs.Core/SageFsConfig.fs:171</code>); <code>LoopbackHost.parse</code> (<code>:177</code>) refuses any other host with the text at <code>:185</code>.</li>
+<li>The origin guard: <code>HttpOriginGuard.isLoopbackHost</code> (<code>SageFs.Core/HttpOriginGuard.fs:93</code>) and <code>isLoopbackOrigin</code> (<code>:101</code>). A request that arrives through <code>tailscale serve</code> with a <code>*.ts.net</code> Host is refused by it today. Tests: <code>SageFs.Tests/HttpOriginGuardTests.fs</code>, <code>OriginGuardOutcomeTests.fs</code>.</li>
+<li>Mutating controls are in the markup. Lines carrying <code>Ds.post</code>, <code>Ds.onClick</code> or <code>Ds.onSubmit</code> (<code>grep -c</code>, so a floor): <code>SageFs/DashboardFragments.fs</code> 37, <code>SageFs/LiveBindingsDock.fs</code> 7, <code>SageFs/Dashboard.fs</code> 3, <code>SageFs/PaneMenuView.fs</code> 2, <code>SageFs/AppOutputView.fs</code> 0. The stream handler is <code>createStreamHandler</code> (<code>Dashboard.fs:1582</code>), mapped at <code>:3899</code>; the page's first <code>Ds.onInit</code> is at <code>:383</code>.</li>
+<li>Veto and resolve exist: <code>CohortCommand.VetoLanding</code> (<code>SageFs.Core/Cohort.fs:753</code>), <code>ResolveVeto</code> (<code>:771</code>). The cohort panel is <code>renderCohortPanelCore</code> (<code>DashboardFragments.fs:3317</code>) and <code>renderCohortPanelFor</code> (<code>:3551</code>).</li>
+<li>The credential item shipped slice 0, and that changes this plan's dependency line. <code>sfo_</code> operator credential (<code>SageFs.Core/EdgeCredential.fs:22</code>), <code>EdgeAccess = Open | OperatorOnly</code> (<code>:106</code>), <code>decide</code> (<code>:132</code>); <code>Endpoint.createOperatorOnly</code> (<code>SageFs.Core/EndpointContracts.fs:30</code>) and <code>POST /api/members/mint</code> (<code>:77</code>); the CLI verb <code>member</code> (<code>SageFs/Program.fs:164</code>, usage <code>:692</code>). <code>apiVersion</code> is 4 (<code>EndpointContracts.fs:38</code>), so the plan's &ldquo;already 5&rdquo; is wrong. There is no <code>sfv_</code> viewer credential, no <code>/auth/exchange</code>, no cookie exchange: the plan's section 3 still has to build them, but it can copy the mint route and the <code>member</code> verb instead of waiting for the full credential item.</li>
+<li>Ratchets that bite here: <code>routes open to every caller</code> budget 63 (<code>SageFs.Tests/EdgeAccessBudgetTests.fs:24</code>), so every viewer route must carry a non-<code>Open</code> access; file sizes <code>DashboardFragments.fs</code> 4459 and <code>Dashboard.fs</code> 4259 (<code>SageFs.Tests/RatchetBudgets.fs:343-344</code>) against 4457 and 4256 real lines, two and three lines of room.</li>
+<li>Not built: <code>ViewMode</code>, <code>mutating</code>, <code>ViewerRoutes.fs</code>, <code>ViewerLink.fs</code>, <code>startViewerServer</code>, <code>SAGEFS_VIEWER_HOST</code>, <code>sagefs link</code>. <code>[not verified]</code>: whether <code>tailscale serve</code> passes the Host header and <code>text/event-stream</code> through unchanged.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Pure.</strong> RED <code>SageFs.Tests/DashboardViewModeTests.fs</code>, default tier, <code>[&lt;Tests&gt;]</code>: &ldquo;WHY - a viewer render contains no control that posts&rdquo;. Render <code>renderMainContent</code> (<code>DashboardFragments.fs:2773</code>) with <code>ViewMode.Viewer</code> over a snapshot with a session, a vetoed landing and every panel shown, assert no <code>data-on-click</code> containing <code>@post(</code>, no <code>&lt;form</code>, no <code>&lt;input</code>. Fails to compile. Then new <code>SageFs/DashboardViewMode.fs</code> (<code>ViewMode</code>, <code>mutating</code>), listed in <code>SageFs/SageFs.fsproj</code> before <code>DashboardFragments.fs</code>; <code>renderMainContentIn</code> gains a <code>ViewMode</code> argument and <code>renderMainContent</code> passes <code>Operator</code>. Wrap call sites one file at a time (LiveBindingsDock, PaneMenuView, Dashboard, then Fragments). Add a ratchet table <code>postsOutsideMutating</code> in <code>RatchetBudgets.fs</code>, start at the real count, lower with <code>--ratchets --tighten</code>. Keep each wrap on one line: Fragments has two lines of budget.</li>
+<li><strong>Pure, parallel with 1.</strong> <code>SageFs.Core/ViewerLink.fs</code>: <code>LinkGrant</code>, <code>Spent</code>, an injected clock, <code>exchange</code> and <code>confirm</code> as a total function. Tests in <code>SageFs.Tests/ViewerLinkTests.fs</code> (property: at most one confirm per grant, none after <code>until</code>). Then <code>SageFs.Simulation/ViewerLinkSim.fs</code> with the twins the plan names, test file <code>ViewerLinkSimTests.fs</code>. Register all three in <code>SageFs.Tests/SageFs.Tests.fsproj</code> beside <code>CapabilitySimTests.fs</code> (<code>:912</code>).</li>
+<li><strong>Edge.</strong> <code>EdgeAccess</code> gains a <code>ViewerLink</code> case; <code>EdgeCredential.decide</code> refuses it on the loopback listeners. <code>EndpointContracts.fs</code> gains <code>viewerEndpoints</code>, each created with that access, so the open-route count stays 63. <code>SageFs/ViewerRoutes.fs</code> (the closed <code>ViewerRoute</code> list from the plan), <code>startViewerServer</code> beside <code>startDashboardServer</code>, started only when <code>SAGEFS_VIEWER_HOST</code> is set. The guard gets an allowed-host set for this listener only; test in <code>HttpOriginGuardTests.fs</code>. <code>DECISION:</code> the setting's type. <code>SettingValue</code> (<code>SageFs.Core/Settings.fs:287</code>) has <code>VBindHost of LoopbackHost</code> and no host-name case; add <code>VViewerHost</code> with a parser that accepts a DNS name and refuses anything with a scheme, path or port. Recommendation: add the case; a string setting is a magic string.</li>
+<li><strong>Edge.</strong> <code>sagefs link view --ttl 30m</code>: a <code>Link</code> verb in <code>Program.fs</code> after <code>Member</code> (<code>:164</code>), posting to a new <code>OperatorOnly</code> route <code>POST /api/viewer/link</code> that mints a grant (hash only, in the credential table) and prints <code>https://&lt;SAGEFS_VIEWER_HOST&gt;/dashboard#c=&lt;code&gt;</code>. <code>POST /auth/exchange</code> on the viewer listener spends the code and sets the <code>HttpOnly; SameSite=Strict</code> cookie. Wire change: <code>EndpointContracts.fs</code> is on the wire-surface list, so the commit carries <code>Plugin: n/a, a listener and a CLI verb no editor uses</code>.</li>
+<li><strong>Edge.</strong> The browser journey from section 1. That is the end of slice 1 (read-only view).</li>
+<li><strong>Slice 2.</strong> <code>sagefs link act --landing &lt;id&gt; --action veto|resolve-veto</code>, the action page (GET shows, POST acts once), running <code>VetoLanding</code> or <code>ResolveVeto</code> as the minting member. Needs a notification story to be useful; see &ldquo;Not now&rdquo;.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code>, <code>send_fsharp_code</code> the render of step 1 and read the markup before you write the test.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (the open-route, file-size and new <code>postsOutsideMutating</code> budgets live there).</li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;viewer&quot;</code>; read the TRUST line's <code>ran=</code>.</li>
+<li>Acceptance: the unfiltered default suite (<code>--summary</code>), then <code>--integration-browser</code> for the journey. Both must be Trusted.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Open-route budget 63 (<code>EdgeAccessBudgetTests.fs:24</code>): a viewer route created with <code>Endpoint.create</code> fails the ratchet. Use the new access case.</li>
+<li>File-size budgets with two and three lines of room on the two files you must touch most. Put every new function in <code>DashboardViewMode.fs</code>, never in Fragments or Dashboard.</li>
+<li>SAGE-005: <code>startViewerServer</code> will want <code>(port: int) (host: string)</code> beside the dashboard's <code>(port: int)</code>; take a <code>ViewerListener</code> record, not two primitives.</li>
+<li><code>EndpointContracts.fs</code> is wire surface: <code>Plugin:</code> trailer on every commit that touches it, and <code>scripts/ship.fsx</code> refuses without one.</li>
+<li>Linux-only machine: the phone and <code>tailscale serve</code> cells are manual, by someone with a tailnet. Say so in the docs; do not mark them proven.</li>
+<li>No new NuGet package. Cookies and the one-time code are ASP.NET Core and <code>RandomNumberGenerator</code>.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Slice 1 (read-only): about a week for one person. Steps 1 and 2 run in parallel (disjoint files); 3 after 1; 4 after 2 and 3; 5 last. First commit: <code>test(dashboard): a viewer render contains no control that posts</code> with the RED test and <code>DashboardViewMode.fs</code>. Slice 2: another week, after the measurement below.</p>
+<p>Measure first, by whoever has a tailnet, before slice 2 and ideally before step 3: run <code>tailscale serve --bg --https=443 http://127.0.0.1:37750</code>, open <code>https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net/dashboard</code> from a phone, and record (a) whether the guard refused it (then the Host arrives unchanged, which is what step 3 assumes), (b) how often the connection banner reconnects over an hour with the screen locked between looks.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Binding the tailnet address directly: <code>LoopbackHost.parse</code> says why (<code>SageFsConfig.fs:185</code>), and <code>tailscale serve</code> gives TLS for free.</li>
+<li>Push notifications to the phone: without one the action link needs the person to be looking already. Separate decision.</li>
+<li>Persisting link grants across a restart: <code>tokens-survive-a-restart</code> does not cover them, on purpose.</li>
+<li>Hiding eval output from a viewer: a setting, after the first person asks.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L, M for the read-only view</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the viewer listener maps no route that mutates. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>From a phone on the tailnet, a link opens the dashboard in a read-only view: sessions, eval output, the cohort panel with members, claims and the landing queue, live test state. No eval box, no stop or reset button, no settings. A second kind of link, minted by the person for one landing, opens a page that shows the landing and offers one button, veto or resolve-veto, which acts once and then the link is dead. Both links expire. Nothing is reachable from the tailnet except the viewer listener, and nothing on the existing loopback listeners changes meaning. The outcome gate drives a real daemon with a real headless browser (Playwright.NET, as the other dashboard tests do) over the matrix: link kind (view, action, expired, used, revoked, forged) by route (every route on the viewer listener, plus a sample of the full dashboard's mutating routes asked of the viewer listener), asserting the page shows no mutating control, a mutating request is refused with the reason, and an action link acts exactly once.</p>
+<p>This item cannot start before <code>a-token-for-every-daemon-call</code> ships its credential kinds and the one-time-code exchange.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The dashboard is a second <code>WebApplication</code> started by <code>startDashboardServer</code> (<code>SageFs/DaemonMode.fs:1671</code> on 2026-11-11) on <code>mcpPort + 1</code> (37750), bound through <code>LoopbackHost.listenUrl</code>. It carries <code>useOriginGuard</code> and the Falco endpoints from <code>Dashboard.fs</code>, nothing else. There is no authentication.</li>
+<li>The routes it serves include mutating ones in the same table as the reads: <code>/dashboard/eval</code>, <code>/dashboard/eval-file</code>, <code>/dashboard/hard-reset</code>, <code>/dashboard/reset</code>, <code>/dashboard/session/stop/{id}</code>, <code>/dashboard/session/purge/{id}</code>, <code>/dashboard/session/create</code>, <code>/dashboard/run-app/{id}</code>, <code>/dashboard/hygiene/tidy/{plan}</code>, <code>/dashboard/config/*</code>, <code>/dashboard/settings/*</code>, <code>/dashboard/layout</code>, <code>/api/shutdown</code>, <code>/api/dispatch</code>. Reads: <code>GET /dashboard</code>, <code>/dashboard/stream/{clientId}</code> (the SSE morph), <code>/dashboard/dashboard.css</code>, <code>/dashboard/datastar.js</code>, <code>/dashboard/inspect/{kind}/{id}</code>, <code>/dashboard/app-output/stream</code>. (From <code>grep</code> over <code>SageFs/Dashboard.fs</code>; the full list is in <code>dashboardEndpoints</code>, <code>DaemonMode.fs:5271</code>.)</li>
+<li>The page is one server-rendered shell that is morphed whole on every push (<code>#main</code>). It contains the mutating controls in the markup: on 2026-11-11 <code>DashboardFragments.fs</code> has 37 lines with <code>Ds.post</code>, <code>Ds.onClick</code> or <code>Ds.onSubmit</code>, <code>LiveBindingsDock.fs</code> 7, <code>Dashboard.fs</code> 3 and <code>PaneMenuView.fs</code> 2. The taste record for this repo insists on one authoritative whole-page render path and no per-panel fragmenting, so a read-only mode must come from a parameter to that path.</li>
+<li>Landing veto and resolve exist as cohort commands (<code>Cohort.CohortCommand.VetoLanding of by * LandingId * reason * scope</code>, <code>ResolveVeto of by * LandingId * scope</code>, <code>SageFs.Core/Cohort.fs:753</code> and <code>:771</code>) and as tools <code>veto_landing</code> (a seated Implementer, Verifier or the conductor) and <code>resolve_veto</code> (conductor only). <code>LandingState.Blocked(LandingBlocker.VetoedBy(by, reason), _)</code> is the state the conductor acts on, and <code>renderCohortPanelCore</code> (<code>DashboardFragments.fs:3317</code>) already prints it.</li>
+<li>The bind policy: <code>LoopbackHost.parse</code> in <code>SageFs.Core/SageFsConfig.fs</code> has no non-loopback case on purpose, and the error says SageFs &ldquo;has no authentication, so it only listens on loopback&rdquo;. Exposing a listener on a tailnet address breaks that rule. Tailscale's own documentation says <code>tailscale serve</code> proxies to a local backend (only <code>http://127.0.0.1</code> is supported as a target) and terminates HTTPS with an automatically provisioned certificate, so the daemon can keep its rule and let Tailscale do the exposure. This was read from tailscale.com/kb/1242 on 2026-10-26. That page does not say whether <code>serve</code> adds identity headers; I did not verify that and the plan does not rely on it.</li>
+<li><code>HttpOriginGuard</code> rejects any request whose Host is not loopback, as DNS rebinding. A request that arrives through <code>tailscale serve</code> carries the tailnet host name, so the guard would refuse every phone request unless the viewer listener has its own allowed-host set.</li>
+<li>Credential kinds and the one-time exchange: slice 0 of <code>docs/plans/a-token-for-every-daemon-call.md</code> shipped the operator credential (<code>sfo_</code>, <code>SageFs.Core/EdgeCredential.fs</code>), <code>EdgeAccess.OperatorOnly</code> routes and <code>sagefs member mint</code>. The <code>sfv_</code> viewer prefix, <code>/auth/exchange</code> and the <code>HttpOnly; SameSite=Strict</code> cookie are still designed only.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Three pieces, each small.</p>
+<h3 id="a-third-listener-loopback-only-exposed-by-tailscale">1. A third listener, loopback only, exposed by Tailscale</h3>
+<p><code>startViewerServer</code> beside <code>startDashboardServer</code>, a third <code>WebApplication</code> on <code>mcpPort + 2</code> (37751) bound to loopback through <code>LoopbackHost.listenUrl</code>. It serves only the viewer route set, a closed list built in a new <code>SageFs/ViewerRoutes.fs</code>:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type ViewerRoute =
+  | Page                       // GET /dashboard
+  | Stream                     // GET /dashboard/stream/{clientId}
+  | Asset of path: string      // css, datastar.js, favicon
+  | Inspect                    // GET /dashboard/inspect/...
+  | Exchange                   // POST /auth/exchange (one-time code to cookie)
+  | ActionPage of LandingId    // GET: shows the landing and one button
+  | ActionConfirm of LandingId // POST: the single use
+</code></pre>
+<p>Nothing else is mapped, so a mutating dashboard route on this listener is a 404 by construction. The tailnet exposure is <code>tailscale serve --https=443 http://127.0.0.1:37751</code>, run by the person (and printed by <code>sagefs link --help</code>). The daemon never touches a non-loopback address, and <code>LoopbackHost</code> is unchanged. The viewer listener's origin guard takes an explicit <code>AllowedHosts</code> set from one setting, <code>SAGEFS_VIEWER_HOST</code> (the machine's <code>*.ts.net</code> name); with it unset the listener is not started, so the default install opens nothing. A setting that is present and not a plausible host name fails the daemon's start with the reason, as <code>SAGEFS_BIND_HOST</code> does.</p>
+<h3 id="a-read-only-render">2. A read-only render</h3>
+<p>The shell takes a <code>ViewMode</code> and every mutating control is produced through one function:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type ViewMode =
+  | Operator
+  | Viewer of LinkGrant
+
+let mutating (mode: ViewMode) (control: XmlNode) : XmlNode list =
+  match mode with
+  | ViewMode.Operator -&gt; [ control ]
+  | ViewMode.Viewer _ -&gt; []
+</code></pre>
+<p>Every mutating site changes to go through <code>mutating</code>. A test fails when a <code>Ds.post</code> appears in the dashboard sources outside a <code>mutating</code> call (a source scan with a budget table, counted down to zero, in the style of <code>BlockingReaderRatchetTests</code>). The stream handler for the viewer listener renders with <code>ViewMode.Viewer</code>; the whole-page morph and its no-change suppression stay as they are, so payload economy stays on the transport (Brotli) and the render path does not fragment.</p>
+<h3 id="links">3. Links</h3>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type LinkGrant =
+  | View of until: DateTime
+  | Act of landing: LandingId * action: LandingAction * until: DateTime   // single use
+and LandingAction = Veto | ResolveVeto
+</code></pre>
+<p>Minted outside the model and outside MCP, by the new CLI verb <code>sagefs link view --ttl 30m</code> and <code>sagefs link act --landing &lt;id&gt; --action resolve-veto --ttl 10m</code>, which call a daemon route with the operator credential and print a URL <code>https://&lt;SAGEFS_VIEWER_HOST&gt;/dashboard#c=&lt;one-time code&gt;</code>. The fragment never reaches a server log or a proxy. The page posts the code to <code>/auth/exchange</code>, gets the cookie, and the code is spent. The <code>Act</code> cookie is bound to one landing and one action.</p>
+<p>Why a button and not the link itself: a chat app or a link previewer fetches a URL before the person taps it, so an action must never happen on a GET. The action page shows the landing's state and reason and one POST button; the POST runs <code>Cohort.CohortCommand.VetoLanding</code> or <code>ResolveVeto</code> as the member who minted the link (the conductor), marks the grant spent, and the page says what happened. A landing whose state changed since the link was made shows the new state and no button, with the reason.</p>
+<p>The daemon holds link grants in the same in-memory credential table as other tokens (hash only), so they are revoked by <code>revoke_member</code>-style removal and by a restart. They are not persisted (<code>tokens-survive-a-restart</code> does not extend to them).</p>
+<p>No new MCP tool. The catalog does not grow. <code>sagefs link</code> is a CLI verb and the routes are HTTP, so the token cost is zero.</p>
+<p>Wire and clients: new HTTP routes on the viewer listener, one daemon route for minting links, and the <code>ViewMode</code> parameter, which is internal. <code>EndpointContracts.fs</code> gains a <code>viewerEndpoints</code> list; <code>apiVersion</code> is 4 today (<code>EndpointContracts.fs:38</code>), and whether a new listener bumps it is a call for whoever lands step 3. <code>sagefs-vscode</code> and <code>sagefs.nvim</code> are unaffected; trailer <code>Plugin: n/a, a listener and a CLI verb that no editor uses</code>. Persistence: none.</p>
+<p>Honest limits. A link is a bearer credential: anyone who has it can use it until it expires, and the tailnet is the only network boundary. A viewer sees eval output, which can contain secrets that the dashboard already shows to anyone at the keyboard. The first version offers no push: nothing tells the phone a landing needs the conductor, so the person must already be looking. A notification channel is a separate decision.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li>Default tier, <code>SageFs.Tests/ViewerRoutesTests.fs</code>: <code>WHY - the viewer listener maps no route that mutates</code>. Takes the viewer route list and asserts none appears in a set of the mutating dashboard routes scanned from <code>Dashboard.fs</code>. Fails to compile today.</li>
+<li><code>WHY - a viewer render contains no control that posts</code>: renders the full shell with <code>ViewMode.Viewer</code> over a rich snapshot (sessions, a vetoed landing, hot reload, friction) and asserts the markup has no <code>data-on-click</code> post, no form, no input for code. The matrix covers each panel, so a panel added later is in it by enumeration of <code>OptionalPanel</code>.</li>
+<li>Ratchet table <code>dashboardPostsOutsideMutating</code>: budget counts down from the current number to 0.</li>
+<li><code>WHY - an Act link is single use</code>: the pure link state machine (<code>LinkGrant</code>, <code>Spent</code>) in <code>SageFs.Core/ViewerLink.fs</code>. Property: for any sequence of exchange and confirm events, at most one confirm succeeds per grant, and none succeeds after <code>until</code>.</li>
+<li>Simulation <code>SageFs.Simulation/ViewerLinkSim.fs</code>, in the style of <code>CohortVetoSpec.fs</code>: seeded events (<code>Mint</code>, <code>Exchange</code>, <code>Confirm</code>, <code>LandingChanges</code>, <code>PassMinutes</code>, <code>Restart</code>) over the real cohort <code>decide</code> and the link machine. Invariants: a confirm acts only if the landing is still in the state the link was made for; a spent or expired grant never acts; a view grant never reaches a confirm route. Twins: <code>ConfirmOnGetTwin</code> (acts on the page request), <code>ReusableCodeTwin</code>, <code>IgnoresLandingStateTwin</code>, <code>ViewActsTwin</code>. Each has to trip its invariant.</li>
+<li>Integration tier (the <code>--integration-browser</code> tier, Playwright.NET, F# only): the outcome matrix above against a daemon with the viewer listener started on a free port with <code>SAGEFS_VIEWER_HOST=localhost</code> as a stand-in host, asserting visible state in the page (no button elements, text of the landing state) and the status and reason of refused requests. Zero Datastar console errors across the states (the repo's standing check for the dashboard).</li>
+<li>Host guard test in <code>HttpOriginGuardTests.fs</code>: a request with the configured tailnet host is admitted on the viewer listener and refused on the loopback ones; an unlisted host is refused on both.</li>
+</ol>
+<p>No wall-clock waits: expiry runs on an injected clock in tests 4 and 5; the browser tier waits on the SSE morph's first render event, as the other dashboard browser tests do.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED tests 1 to 3 and the <code>ViewMode</code> plumbing: <code>mutating</code> and the call sites (up to 37, since some <code>Ds.onClick</code> sites are view-only and stay). Owns <code>SageFs/DashboardFragments.fs</code>, <code>Dashboard.fs</code>; run alone because those files are large and others touch them.</li>
+<li><code>ViewerLink.fs</code> (pure machine) and tests 4 and 5. Owns <code>SageFs.Core/ViewerLink.fs</code>, <code>SageFs.Simulation/ViewerLinkSim.fs</code>. Parallel with 1.</li>
+<li><code>ViewerRoutes.fs</code>, <code>startViewerServer</code>, the host guard (test 7), <code>SAGEFS_VIEWER_HOST</code> in <code>SageFsConfig.fs</code>. Owns <code>SageFs/ViewerRoutes.fs</code> and the <code>DaemonMode.fs</code> start-up region.</li>
+<li><code>sagefs link</code> verb and the mint-link route (after the credential item's exchange exists).</li>
+<li>The action page and the veto and resolve-veto confirm path.</li>
+<li>Browser tier test 6, docs (<code>docs/architecture.md</code>, a short &ldquo;phone&rdquo; page), and the Tailscale recipe.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Whether the phone's browser holds the Datastar SSE stream open through <code>tailscale serve</code> for hours (idle timeouts, mobile suspend). Run the existing dashboard behind <code>tailscale serve</code> for a day from a phone, with the daemon's own reconnect banner (<code>DashboardConnection</code>) visible, and record reconnect counts. If reconnects are frequent, the page needs the existing hard and soft banners to work on resume.</li>
+<li>Frame size per push with the full shell on a cellular link: the morph is Brotli compressed (<code>startDashboardServer</code> configures it); measure bytes per push for a typical session to see whether a phone-sized render is needed.</li>
+<li>Whether <code>tailscale serve</code> passes a stable <code>Host</code> header and the SSE <code>Content-Type</code> through unchanged. Run it once.</li>
+<li>Whether Tailscale's identity headers are present on served requests. If they are, the viewer listener can also require a named tailnet user, which would make a leaked link useless to anyone else. Unverified.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Fixing the render sites touches the two biggest files (<code>DashboardFragments.fs</code> 4,457 lines against a budget of 4,459, <code>Dashboard.fs</code> 4,256 against 4,259, on 2026-11-11), under file-size ratchets; the <code>mutating</code> change should not add lines net.</li>
+<li>A mutating control missed in the render lands as a dead button on the phone. Test 2 enumerates panels to catch it, and the interface review lens (no dead controls) is the manual check.</li>
+<li>Depends on <code>a-token-for-every-daemon-call</code> (viewer credential, exchange), and for the Act link on <code>delegate_conductor</code> and the cohort's veto rules (done). Feeds nothing.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="12">
+<li>Read-only view alone is M; the action link and the simulation make it L.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Expose through <code>tailscale serve</code> to a loopback port, or bind the tailnet address directly (the roadmap's wording)? Recommendation: <code>tailscale serve</code>. It keeps the rule that SageFs never listens past loopback, and TLS comes with it.</li>
+<li>Ship the read-only view first and the action link later? Recommendation: yes. The view needs only the credential item; the action link needs a notification story to be useful.</li>
+<li>Should a viewer see eval output? Recommendation: yes by default, with a setting to hide eval and app output, because the phone is the least controlled screen you own.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

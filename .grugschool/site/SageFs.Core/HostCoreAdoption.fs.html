@@ -1,0 +1,579 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/HostCoreAdoption.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/HostCoreAdoption.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Reflection
+<a id="L6"></a>   6  open System.Security.Cryptography
+<a id="L7"></a>   7  open SageFs.Utils
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  /// roast-4 #0(a): adopt a session project&#39;s own build of SageFs.Core into
+<a id="L10"></a>  10  /// the worker process the daemon is about to spawn.
+<a id="L11"></a>  11  ///
+<a id="L12"></a>  12  /// SageFs.Host statically links SageFs.Core, and SageFs.Core.dll is listed
+<a id="L13"></a>  13  /// in SageFs.Host.deps.json — a Trusted-Platform-Assembly (TPA) for the host
+<a id="L14"></a>  14  /// process. TPA-listed dependencies of the ENTRY assembly are resolved by
+<a id="L15"></a>  15  /// the native hostfxr/hostpolicy binder, which the CLR consults BEFORE any
+<a id="L16"></a>  16  /// managed AssemblyLoadContext&#39;s &quot;is this identity already loaded&quot; check
+<a id="L17"></a>  17  /// ever runs. This was verified empirically, not assumed: pre-loading the
+<a id="L18"></a>  18  /// session project&#39;s own SageFs.Core.dll via
+<a id="L19"></a>  19  /// AssemblyLoadContext.Default.LoadFromAssemblyPath as the very first
+<a id="L20"></a>  20  /// action in SageFs.Host&#39;s `main` — before any other Core-typed code in the
+<a id="L21"></a>  21  /// process was JIT-compiled (confirmed via
+<a id="L22"></a>  22  /// AppDomain.CurrentDomain.GetAssemblies() returning empty at that point) —
+<a id="L23"></a>  23  /// still lost: a live `/eval` of a running host resolved
+<a id="L24"></a>  24  /// `typeof&lt;SageFs.SageFsError&gt;.Assembly.Location` to the host&#39;s own TPA
+<a id="L25"></a>  25  /// path, and the &quot;adopted&quot; assembly never even appeared in
+<a id="L26"></a>  26  /// AppDomain.CurrentDomain.GetAssemblies() afterward. No in-process trick
+<a id="L27"></a>  27  /// inside the SPAWNED host process — including a module-level `do`, since
+<a id="L28"></a>  28  /// F# does not run every compiled file&#39;s top-level bindings before
+<a id="L29"></a>  29  /// `[&lt;EntryPoint&gt;] main`, only whichever module the call graph actually
+<a id="L30"></a>  30  /// touches — can win that race.
+<a id="L31"></a>  31  ///
+<a id="L32"></a>  32  /// The fix has to happen BEFORE the process exists: give the launched
+<a id="L33"></a>  33  /// process a directory whose SageFs.Core.dll already IS the session
+<a id="L34"></a>  34  /// project&#39;s own build, so the native binder resolves to it as a matter of
+<a id="L35"></a>  35  /// course. Concurrent sessions all launch from the SAME shared host/
+<a id="L36"></a>  36  /// directory (the daemon&#39;s own, or the installed tool&#39;s) — mutating that
+<a id="L37"></a>  37  /// directory in place would race any other session&#39;s spawn or the running
+<a id="L38"></a>  38  /// worker&#39;s own file handles. So when adoption applies, a fresh PER-SESSION
+<a id="L39"></a>  39  /// private copy of the host directory is materialized instead; the shared
+<a id="L40"></a>  40  /// directory is never touched.
+<a id="L41"></a>  41  module HostCoreAdoption =
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    let assemblyName = &quot;SageFs.Core&quot;
+<a id="L44"></a>  44  
+<a id="L45"></a>  45    /// Every private launch root `resolveLaunchRoot` materializes is named
+<a id="L46"></a>  46    /// with this prefix (see below) — used both to build a fresh root&#39;s name
+<a id="L47"></a>  47    /// and, at sweep time, to recognize candidates under the OS temp root.
+<a id="L48"></a>  48    let adoptedRootPrefix = &quot;sagefs-host-adopt-&quot;
+<a id="L49"></a>  49  
+<a id="L50"></a>  50    /// The marker file `sweepStaleAdoptedRoots` proves liveness against — see
+<a id="L51"></a>  51    /// `markAdoptedRootOwner` and `SageFs.OrphanTempDirSweep`.
+<a id="L52"></a>  52    let adoptedRootOwnerMarkerFileName = &quot;owner.pid&quot;
+<a id="L53"></a>  53  
+<a id="L54"></a>  54    /// Why the daemon did or did not adopt a session project&#39;s own build of
+<a id="L55"></a>  55    /// SageFs.Core for the worker it is about to spawn.
+<a id="L56"></a>  56    [&lt;RequireQualifiedAccess&gt;]
+<a id="L57"></a>  57    type Adoption =
+<a id="L58"></a>  58      /// A same-version candidate was found at this (pre-materialization)
+<a id="L59"></a>  59      /// path — adopt it into a fresh private host root.
+<a id="L60"></a>  60      | Adopted of path: string
+<a id="L61"></a>  61      /// A candidate exists but its version differs from the running
+<a id="L62"></a>  62      /// daemon&#39;s own SageFs.Core — fail closed rather than spawn a worker
+<a id="L63"></a>  63      /// whose Core build cannot possibly match the daemon supervising it.
+<a id="L64"></a>  64      | Refused of reason: string
+<a id="L65"></a>  65  
+<a id="L66"></a>  66    /// Every build of `SageFs.Core.dll` found under a session project&#39;s `bin`
+<a id="L67"></a>  67    /// tree, newest `LastWriteTimeUtc` first — the same &quot;newest copy wins&quot;
+<a id="L68"></a>  68    /// convention `ProjectLoading.ManualProjectParse.collectBinReferences`
+<a id="L69"></a>  69    /// uses when it references project DLLs into FSI. Excludes the host&#39;s own
+<a id="L70"></a>  70    /// output (`/host/`) and reference-assembly folders (`/ref/`) — neither
+<a id="L71"></a>  71    /// is ever a session project&#39;s real build.
+<a id="L72"></a>  72    /// The distinct directories that own the given project files — the roots
+<a id="L73"></a>  73    /// whose `bin` trees hold their built SageFs.Core, if any. Unreadable
+<a id="L74"></a>  74    /// paths are dropped rather than throwing.
+<a id="L75"></a>  75    let projectDirsOf (projects: string list) : string list =
+<a id="L76"></a>  76      projects
+<a id="L77"></a>  77      |&gt; List.choose (fun p -&gt;
+<a id="L78"></a>  78        try Some(Path.GetDirectoryName(Path.GetFullPath p))
+<a id="L79"></a>  79        with _ -&gt; None)
+<a id="L80"></a>  80      |&gt; List.distinct
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    let findCandidates (projectDirs: string list) : string list =
+<a id="L83"></a>  83      let dllFileName = assemblyName + &quot;.dll&quot;
+<a id="L84"></a>  84      projectDirs
+<a id="L85"></a>  85      |&gt; List.collect (fun projectDir -&gt;
+<a id="L86"></a>  86        let binDir = Path.Combine(projectDir, &quot;bin&quot;)
+<a id="L87"></a>  87        match Directory.Exists binDir with
+<a id="L88"></a>  88        | false -&gt; []
+<a id="L89"></a>  89        | true -&gt;
+<a id="L90"></a>  90          try
+<a id="L91"></a>  91            Directory.GetFiles(binDir, dllFileName, SearchOption.AllDirectories)
+<a id="L92"></a>  92            |&gt; Array.toList
+<a id="L93"></a>  93          with _ -&gt; [])
+<a id="L94"></a>  94      |&gt; List.filter (fun path -&gt;
+<a id="L95"></a>  95        let normalized = path.Replace(&#39;\\&#39;, &#39;/&#39;)
+<a id="L96"></a>  96        not (normalized.Contains &quot;/host/&quot;) &amp;&amp; not (normalized.Contains &quot;/ref/&quot;))
+<a id="L97"></a>  97      |&gt; List.distinct
+<a id="L98"></a>  98      |&gt; List.sortByDescending (fun path -&gt;
+<a id="L99"></a>  99        try File.GetLastWriteTimeUtc path
+<a id="L100"></a> 100        with _ -&gt; DateTime.MinValue)
+<a id="L101"></a> 101  
+<a id="L102"></a> 102    /// What is known about one build of SageFs.Core, or why it could not be read.
+<a id="L103"></a> 103    ///
+<a id="L104"></a> 104    /// A union rather than a record with a catch-all, because &quot;the file could not be read&quot; is a
+<a id="L105"></a> 105    /// case the caller has to answer, not a value to swallow.
+<a id="L106"></a> 106    type BuildFacts =
+<a id="L107"></a> 107      /// The assembly version, the identity of the build&#39;s bytes (the SHA-256 of the file, hex),
+<a id="L108"></a> 108      /// and when the build was written.
+<a id="L109"></a> 109      | Known of version: Version * buildId: string * builtAt: DateTime
+<a id="L110"></a> 110      /// The file could not be read: it is missing, unreadable, or not a file.
+<a id="L111"></a> 111      | Unreadable of reason: string
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    /// The identity of a build&#39;s bytes: the SHA-256 of the file, hex. A file copy keeps these
+<a id="L114"></a> 114    /// bytes, so a project that references the Core carries the daemon&#39;s own build and the two
+<a id="L115"></a> 115    /// ids match.
+<a id="L116"></a> 116    let buildIdOf (path: string) : string =
+<a id="L117"></a> 117      File.ReadAllBytes path
+<a id="L118"></a> 118      |&gt; SHA256.HashData
+<a id="L119"></a> 119      |&gt; Convert.ToHexString
+<a id="L120"></a> 120      |&gt; fun hex -&gt; hex.ToLowerInvariant()
+<a id="L121"></a> 121  
+<a id="L122"></a> 122    /// What is known about the build at `path`, or why it could not be read.
+<a id="L123"></a> 123    let factsOf (path: string) (version: Version) : BuildFacts =
+<a id="L124"></a> 124      try
+<a id="L125"></a> 125        Known(version, buildIdOf path, File.GetLastWriteTimeUtc path)
+<a id="L126"></a> 126      with
+<a id="L127"></a> 127      | :? System.IO.IOException as ex -&gt; Unreadable ex.Message
+<a id="L128"></a> 128      | :? System.UnauthorizedAccessException as ex -&gt; Unreadable ex.Message
+<a id="L129"></a> 129  
+<a id="L130"></a> 130    /// Decide whether to adopt a candidate build of SageFs.Core against the running daemon&#39;s own.
+<a id="L131"></a> 131    ///
+<a id="L132"></a> 132    /// Three answers, each answering a different question, and a candidate has to satisfy all of
+<a id="L133"></a> 133    /// them.
+<a id="L134"></a> 134    ///
+<a id="L135"></a> 135    /// The VERSION is what the API contract is checked against, and an EQUAL version is the
+<a id="L136"></a> 136    /// dogfooding case, not a coincidence to be suspicious of: the user edited SageFs.Core,
+<a id="L137"></a> 137    /// `dotnet build` on the session project rebuilt Core (and, via ProjectReference, the daemon&#39;s
+<a id="L138"></a> 138    /// own binaries too) — within that window both builds are one build, and the project&#39;s copy is
+<a id="L139"></a> 139    /// exactly the code the user wants running. Only a genuinely DIFFERENT version is refused.
+<a id="L140"></a> 140    ///
+<a id="L141"></a> 141    /// The BYTES say whether the two are the same build. A project that simply references the
+<a id="L142"></a> 142    /// Core carries a copy of the daemon&#39;s own build, and the copy is the same code whatever the
+<a id="L143"></a> 143    /// clock says about when it was written.
+<a id="L144"></a> 144    ///
+<a id="L145"></a> 145    /// The CLOCK says which of two different builds is newer, and it is what catches a stale copy.
+<a id="L146"></a> 146    /// A project whose `bin` still holds the Core from before the daemon was built has the SAME
+<a id="L147"></a> 147    /// version and OLDER code, and the version check waves it through; the worker then loads that
+<a id="L148"></a> 148    /// older Core and dies inside the product, not at the boundary, with a MissingMethodException
+<a id="L149"></a> 149    /// for a method the daemon&#39;s own code calls. Measured: such a session never reaches Ready, and
+<a id="L150"></a> 150    /// the failure is a stack trace in a worker log rather than a refusal the user can read.
+<a id="L151"></a> 151    ///
+<a id="L152"></a> 152    /// So: the same bytes are adopted whatever the clock says (a copy of the daemon&#39;s own build);
+<a id="L153"></a> 153    /// a different, NEWER build is adopted (the rebuild the user just made); a different, OLDER
+<a id="L154"></a> 154    /// build is refused (a stale copy). Comparing the bytes alone would refuse the dogfooding
+<a id="L155"></a> 155    /// case, and the clock alone would refuse a project that merely references the Core.
+<a id="L156"></a> 156    let decide (host: BuildFacts) (candidatePath: string) (candidate: BuildFacts) : Adoption =
+<a id="L157"></a> 157      match host, candidate with
+<a id="L158"></a> 158      | Known(hostVersion, hostBuildId, hostBuiltAt), Known(candidateVersion, candidateBuildId, candidateBuiltAt) -&gt;
+<a id="L159"></a> 159        let sameBytes = hostBuildId = candidateBuildId
+<a id="L160"></a> 160        let newer = candidateBuiltAt &gt;= hostBuiltAt
+<a id="L161"></a> 161        match candidateVersion = hostVersion, sameBytes, newer with
+<a id="L162"></a> 162        | true, true, _ -&gt; Adoption.Adopted candidatePath
+<a id="L163"></a> 163        | true, false, true -&gt; Adoption.Adopted candidatePath
+<a id="L164"></a> 164        | false, _, _ -&gt;
+<a id="L165"></a> 165          Adoption.Refused(
+<a id="L166"></a> 166            sprintf
+<a id="L167"></a> 167              &quot;The running SageFs daemon (SageFs.Core %s) and the session project&#39;s own build (SageFs.Core %s, read from %s) come from different builds, so rebuild one to match the other, then retry. When the project uses the SageFs package, update the package to the daemon&#39;s version and run `dotnet build` on the project, or update the daemon with `sagefs stop` and `dotnet tool update --global SageFs`. On a checkout of SageFs itself, install the checkout as the daemon: `dotnet fsi scripts/install-local.fsx -- --build --force`. If that path is not the checkout you meant, the project path was resolved somewhere else: pass an absolute path.&quot;
+<a id="L168"></a> 168              (hostVersion.ToString())
+<a id="L169"></a> 169              (candidateVersion.ToString())
+<a id="L170"></a> 170              (Path.GetFullPath candidatePath))
+<a id="L171"></a> 171        | true, false, false -&gt;
+<a id="L172"></a> 172          Adoption.Refused(
+<a id="L173"></a> 173            sprintf
+<a id="L174"></a> 174              &quot;The session project&#39;s own build of SageFs.Core (read from %s) carries the same version as the running daemon&#39;s (SageFs.Core %s) but it is an OLDER build, so a worker that loaded it would fail on a method the daemon&#39;s own code calls. Rebuild the project so its SageFs.Core.dll is the one the daemon was built from, then retry.&quot;
+<a id="L175"></a> 175              (Path.GetFullPath candidatePath)
+<a id="L176"></a> 176              (hostVersion.ToString()))
+<a id="L177"></a> 177      | Unreadable reason, _ -&gt;
+<a id="L178"></a> 178        Adoption.Refused(
+<a id="L179"></a> 179          sprintf
+<a id="L180"></a> 180            &quot;The running daemon&#39;s own SageFs.Core could not be read, so it cannot say whether the session project&#39;s build is the same one: %s&quot;
+<a id="L181"></a> 181            reason)
+<a id="L182"></a> 182      | _, Unreadable reason -&gt;
+<a id="L183"></a> 183        Adoption.Refused(
+<a id="L184"></a> 184          sprintf
+<a id="L185"></a> 185            &quot;The session project&#39;s own build of SageFs.Core (read from %s) could not be read, so the daemon cannot say whether it is the same build the daemon was made from: %s&quot;
+<a id="L186"></a> 186            (Path.GetFullPath candidatePath)
+<a id="L187"></a> 187            reason)
+<a id="L188"></a> 188  
+<a id="L189"></a> 189    /// Whether a project&#39;s copy of the Core is a STALE one: the same version as the daemon&#39;s, different bytes, written before the
+<a id="L190"></a> 190    /// daemon&#39;s build. It is the case `decide` refuses as an &quot;OLDER build&quot; (a property test holds the two together), named here so the
+<a id="L191"></a> 191    /// daemon can act on it before it comes to a refusal. An unreadable build is not stale: the refusal for that says why, and a
+<a id="L192"></a> 192    /// rebuild would not help.
+<a id="L193"></a> 193    let isStaleCopy (host: BuildFacts) (candidate: BuildFacts) : bool =
+<a id="L194"></a> 194      match host, candidate with
+<a id="L195"></a> 195      | Known(hostVersion, hostBuildId, hostBuiltAt), Known(candidateVersion, candidateBuildId, candidateBuiltAt) -&gt;
+<a id="L196"></a> 196        candidateVersion = hostVersion &amp;&amp; candidateBuildId &lt;&gt; hostBuildId &amp;&amp; candidateBuiltAt &lt; hostBuiltAt
+<a id="L197"></a> 197      | Known _, Unreadable _
+<a id="L198"></a> 198      | Unreadable _, Known _
+<a id="L199"></a> 199      | Unreadable _, Unreadable _ -&gt; false
+<a id="L200"></a> 200  
+<a id="L201"></a> 201    /// The files among `candidates` that are stale copies. `versionOf` reads a file&#39;s assembly version, and a file whose version
+<a id="L202"></a> 202    /// cannot be read is left out, because removing it would be a guess.
+<a id="L203"></a> 203    let staleCopies (versionOf: string -&gt; Version option) (host: BuildFacts) (candidates: string list) : string list =
+<a id="L204"></a> 204      candidates
+<a id="L205"></a> 205      |&gt; List.filter (fun path -&gt;
+<a id="L206"></a> 206        match versionOf path with
+<a id="L207"></a> 207        | Some version -&gt; isStaleCopy host (factsOf path version)
+<a id="L208"></a> 208        | None -&gt; false)
+<a id="L209"></a> 209  
+<a id="L210"></a> 210    /// The stale copies among `candidates` (newest first), but only when the NEWEST one is stale, because that is the copy a spawn
+<a id="L211"></a> 211    /// judges. An older stale copy beside a good newest one is left where it is: a build that regenerates it would make every create
+<a id="L212"></a> 212    /// remove it and rebuild the project for nothing.
+<a id="L213"></a> 213    let staleCopiesWhenNewestIs (versionOf: string -&gt; Version option) (host: BuildFacts) (candidates: string list) : string list =
+<a id="L214"></a> 214      match candidates with
+<a id="L215"></a> 215      | [] -&gt; []
+<a id="L216"></a> 216      | newest :: _ -&gt;
+<a id="L217"></a> 217        match staleCopies versionOf host [ newest ] with
+<a id="L218"></a> 218        | [] -&gt; []
+<a id="L219"></a> 219        | _ :: _ -&gt; staleCopies versionOf host candidates
+<a id="L220"></a> 220  
+<a id="L221"></a> 221    /// What happened to one stale copy.
+<a id="L222"></a> 222    [&lt;RequireQualifiedAccess&gt;]
+<a id="L223"></a> 223    type Removal =
+<a id="L224"></a> 224      | Removed
+<a id="L225"></a> 225      | NotRemoved of reason: string
+<a id="L226"></a> 226  
+<a id="L227"></a> 227    /// Removes the given files, each reported with whether it went. A file that is already gone counts as removed. A copy that
+<a id="L228"></a> 228    /// cannot be removed (a lock, a permission) is reported with its reason and left, and the session&#39;s own refusal then names it.
+<a id="L229"></a> 229    let removeCopies (paths: string list) : (string * Removal) list =
+<a id="L230"></a> 230      paths
+<a id="L231"></a> 231      |&gt; List.map (fun path -&gt;
+<a id="L232"></a> 232        try
+<a id="L233"></a> 233          File.Delete path
+<a id="L234"></a> 234          path, Removal.Removed
+<a id="L235"></a> 235        with
+<a id="L236"></a> 236        // File.Delete is silent about a missing file but throws when the whole directory is gone; both mean &quot;nothing left to remove&quot;.
+<a id="L237"></a> 237        | :? DirectoryNotFoundException -&gt; path, Removal.Removed
+<a id="L238"></a> 238        | :? IOException as ex -&gt; path, Removal.NotRemoved ex.Message
+<a id="L239"></a> 239        | :? UnauthorizedAccessException as ex -&gt; path, Removal.NotRemoved ex.Message)
+<a id="L240"></a> 240  
+<a id="L241"></a> 241    /// The stale copies of the Core under these projects&#39; `bin` trees, measured against the running daemon&#39;s own build.
+<a id="L242"></a> 242    let daemonStaleCopies (sharedDaemonBaseDir: string) (hostVersion: Version) (projects: string list) : string list =
+<a id="L243"></a> 243      let host = factsOf (Path.Combine(sharedDaemonBaseDir, assemblyName + &quot;.dll&quot;)) hostVersion
+<a id="L244"></a> 244      // A file that is not a readable assembly has no version to compare, and is left alone.
+<a id="L245"></a> 245      let versionOf (path: string) : Version option =
+<a id="L246"></a> 246        try Some(AssemblyName.GetAssemblyName(path).Version)
+<a id="L247"></a> 247        with
+<a id="L248"></a> 248        | :? BadImageFormatException
+<a id="L249"></a> 249        | :? IOException
+<a id="L250"></a> 250        | :? UnauthorizedAccessException -&gt; None
+<a id="L251"></a> 251      staleCopiesWhenNewestIs versionOf host (findCandidates (projectDirsOf projects))
+<a id="L252"></a> 252  
+<a id="L253"></a> 253    /// Before a session is created: remove the stale copies of the Core under its projects and return the paths removed, so the
+<a id="L254"></a> 254    /// caller rebuilds those projects (the build writes back a copy that matches the daemon). The daemon&#39;s own build and version are
+<a id="L255"></a> 255    /// the ones this assembly is running as, the same pair the worker spawn measures against. A copy that could not be removed is
+<a id="L256"></a> 256    /// logged and left, and the spawn&#39;s refusal then names it.
+<a id="L257"></a> 257    let removeStaleCopiesFor (projects: string list) : string list =
+<a id="L258"></a> 258      let hostVersion = Assembly.GetExecutingAssembly().GetName().Version
+<a id="L259"></a> 259      let stale = daemonStaleCopies AppContext.BaseDirectory hostVersion projects
+<a id="L260"></a> 260      removeCopies stale
+<a id="L261"></a> 261      |&gt; List.choose (fun (path, outcome) -&gt;
+<a id="L262"></a> 262        match outcome with
+<a id="L263"></a> 263        | Removal.Removed -&gt;
+<a id="L264"></a> 264          Log.info &quot;[HostCoreAdoption] removed %s, an older build of this daemon&#39;s SageFs.Core; the project is rebuilt so it carries the daemon&#39;s&quot; path
+<a id="L265"></a> 265          Some path
+<a id="L266"></a> 266        | Removal.NotRemoved why -&gt;
+<a id="L267"></a> 267          Log.warn &quot;[HostCoreAdoption] %s is an older build of this daemon&#39;s SageFs.Core and could not be removed: %s&quot; path why
+<a id="L268"></a> 268          None)
+<a id="L269"></a> 269  
+<a id="L270"></a> 270    /// Copies `sharedHostDir` into a fresh `&lt;privateRoot&gt;/host/` directory and
+<a id="L271"></a> 271    /// substitutes `SageFs.Core.dll` (+ `.pdb`, if either side has one) with
+<a id="L272"></a> 272    /// `candidatePath`. Every other file (including `host-manifest.json`, so
+<a id="L273"></a> 273    /// the host&#39;s own fail-closed startup check still passes) is copied
+<a id="L274"></a> 274    /// through unchanged. Never mutates `sharedHostDir` itself.
+<a id="L275"></a> 275    let materialize (sharedHostDir: string) (privateRoot: string) (candidatePath: string) : unit =
+<a id="L276"></a> 276      let privateHostDir = Path.Combine(privateRoot, &quot;host&quot;)
+<a id="L277"></a> 277      Directory.CreateDirectory privateHostDir |&gt; ignore
+<a id="L278"></a> 278      for file in Directory.GetFiles(sharedHostDir, &quot;*&quot;, SearchOption.AllDirectories) do
+<a id="L279"></a> 279        let relative = Path.GetRelativePath(sharedHostDir, file)
+<a id="L280"></a> 280        let dest = Path.Combine(privateHostDir, relative)
+<a id="L281"></a> 281        Directory.CreateDirectory(Path.GetDirectoryName dest) |&gt; ignore
+<a id="L282"></a> 282        File.Copy(file, dest, true)
+<a id="L283"></a> 283      let destDll = Path.Combine(privateHostDir, assemblyName + &quot;.dll&quot;)
+<a id="L284"></a> 284      File.Copy(candidatePath, destDll, true)
+<a id="L285"></a> 285      let destPdb = Path.ChangeExtension(destDll, &quot;.pdb&quot;)
+<a id="L286"></a> 286      let candidatePdb = Path.ChangeExtension(candidatePath, &quot;.pdb&quot;)
+<a id="L287"></a> 287      match File.Exists candidatePdb with
+<a id="L288"></a> 288      | true -&gt; File.Copy(candidatePdb, destPdb, true)
+<a id="L289"></a> 289      | false -&gt;
+<a id="L290"></a> 290        // The shared host&#39;s own .pdb (just copied through above) would
+<a id="L291"></a> 291        // otherwise describe the WRONG dll&#39;s symbols — remove it rather than
+<a id="L292"></a> 292        // leave a mismatched pdb next to the substituted dll.
+<a id="L293"></a> 293        try File.Delete destPdb with _ -&gt; ()
+<a id="L294"></a> 294  
+<a id="L295"></a> 295    /// Best-effort recursive delete of a private launch root, once the worker
+<a id="L296"></a> 296    /// process using it has exited. Idempotent: a root that is already gone
+<a id="L297"></a> 297    /// (or was never created) is not an error.
+<a id="L298"></a> 298    let cleanup (privateRoot: string) : unit =
+<a id="L299"></a> 299      try
+<a id="L300"></a> 300        match Directory.Exists privateRoot with
+<a id="L301"></a> 301        | true -&gt; Directory.Delete(privateRoot, true)
+<a id="L302"></a> 302        | false -&gt; ()
+<a id="L303"></a> 303      with _ -&gt; ()
+<a id="L304"></a> 304  
+<a id="L305"></a> 305    /// What a launch plan says about a project&#39;s own SageFs.Core beyond the plan itself.
+<a id="L306"></a> 306    [&lt;RequireQualifiedAccess&gt;]
+<a id="L307"></a> 307    type AdoptionNote =
+<a id="L308"></a> 308      | NothingToSay
+<a id="L309"></a> 309      /// A project&#39;s SageFs.Core was found and NOT adopted: the worker runs the daemon&#39;s own build instead, for this reason.
+<a id="L310"></a> 310      | NotAdopted of reason: string
+<a id="L311"></a> 311  
+<a id="L312"></a> 312    /// The outcome of resolving where a worker should launch from: the
+<a id="L313"></a> 313    /// directory to pass to `Args.resolveHostLaunch`, an optional cleanup
+<a id="L314"></a> 314    /// action the caller must run once the spawned process exits, and — when a
+<a id="L315"></a> 315    /// session project&#39;s own SageFs.Core was adopted — the identity
+<a id="L316"></a> 316    /// `(assemblyVersion, originalBuildWriteTimeUtc)` of that adopted build.
+<a id="L317"></a> 317    /// `AdoptedCore` is the ground truth for the self-host staleness signal:
+<a id="L318"></a> 318    /// it is exactly what the worker loaded, captured before the process
+<a id="L319"></a> 319    /// existed, so a later rebuild on disk can be compared against it.
+<a id="L320"></a> 320    type LaunchPlan = {
+<a id="L321"></a> 321      LaunchRoot: string
+<a id="L322"></a> 322      Cleanup: (unit -&gt; unit) option
+<a id="L323"></a> 323      AdoptedCore: (string * DateTime) option
+<a id="L324"></a> 324      /// Whether a project&#39;s own SageFs.Core was found and left out, and why.
+<a id="L325"></a> 325      Note: AdoptionNote
+<a id="L326"></a> 326    }
+<a id="L327"></a> 327  
+<a id="L328"></a> 328    /// Whether a project&#39;s own build of the Core can stand in the daemon&#39;s host directory.
+<a id="L329"></a> 329    [&lt;RequireQualifiedAccess&gt;]
+<a id="L330"></a> 330    type SurfaceVerdict =
+<a id="L331"></a> 331      | Compatible
+<a id="L332"></a> 332      | Incompatible of reason: string
+<a id="L333"></a> 333  
+<a id="L334"></a> 334    /// The path of a project&#39;s own build of the Core that is up for adoption, as against the daemon&#39;s own copy it is
+<a id="L335"></a> 335    /// compared with.
+<a id="L336"></a> 336    type CandidateCore = CandidateCore of path: string
+<a id="L337"></a> 337  
+<a id="L338"></a> 338    /// The daemon&#39;s host directory holds a SageFs.Host.dll that was compiled against the SageFs.Core beside it. A Core of
+<a id="L339"></a> 339    /// another public shape is not a drop-in for it, whatever its version says: the version moves on a release push and a
+<a id="L340"></a> 340    /// worktree&#39;s Core, edited since, carries the same one. A union whose cases moved has new tags, the host&#39;s `match` on the
+<a id="L341"></a> 341    /// old tags casts a message to the wrong case, and every route of the worker answers 500 (reproduced 2026-11-07 with two
+<a id="L342"></a> 342    /// `WorkerMessage` cases swapped). So the two surfaces are compared, and a Core that differs, or whose shape cannot be
+<a id="L343"></a> 343    /// read, is left out: the worker runs the daemon&#39;s own Core and the REPL still loads the project&#39;s.
+<a id="L344"></a> 344    let surfaceVerdict (hostCorePath: string) (candidate: CandidateCore) : SurfaceVerdict =
+<a id="L345"></a> 345      let (CandidateCore candidatePath) = candidate
+<a id="L346"></a> 346      match CoreSurface.surfaceOfFileCached hostCorePath, CoreSurface.surfaceOfFileCached candidatePath with
+<a id="L347"></a> 347      | CoreSurface.SurfaceReading.Read host, CoreSurface.SurfaceReading.Read candidate -&gt;
+<a id="L348"></a> 348        match CoreSurface.compareSurfaces host candidate with
+<a id="L349"></a> 349        | CoreSurface.SurfaceChange.Unchanged -&gt; SurfaceVerdict.Compatible
+<a id="L350"></a> 350        | change -&gt;
+<a id="L351"></a> 351          SurfaceVerdict.Incompatible(
+<a id="L352"></a> 352            sprintf
+<a id="L353"></a> 353              &quot;The session project&#39;s SageFs.Core (read from %s) has a different public shape from the SageFs.Core the daemon&#39;s worker host was built against (%s), so the worker runs the daemon&#39;s own SageFs.Core and the REPL loads the project&#39;s. To run the worker on this build as well, install it as the daemon: dotnet fsi scripts/install-local.fsx -- --build --force&quot;
+<a id="L354"></a> 354              (Path.GetFullPath candidatePath)
+<a id="L355"></a> 355              (CoreSurface.describeChange change))
+<a id="L356"></a> 356      | CoreSurface.SurfaceReading.Unreadable why, _ -&gt;
+<a id="L357"></a> 357        SurfaceVerdict.Incompatible(
+<a id="L358"></a> 358          sprintf
+<a id="L359"></a> 359            &quot;The shape of the daemon&#39;s own SageFs.Core (%s) could not be read (%s), so the session project&#39;s build (read from %s) was not adopted and the worker runs the daemon&#39;s own SageFs.Core.&quot;
+<a id="L360"></a> 360            hostCorePath why (Path.GetFullPath candidatePath))
+<a id="L361"></a> 361      | CoreSurface.SurfaceReading.Read _, CoreSurface.SurfaceReading.Unreadable why -&gt;
+<a id="L362"></a> 362        SurfaceVerdict.Incompatible(
+<a id="L363"></a> 363          sprintf
+<a id="L364"></a> 364            &quot;The shape of the session project&#39;s SageFs.Core (read from %s) could not be read (%s), so it was not adopted and the worker runs the daemon&#39;s own SageFs.Core.&quot;
+<a id="L365"></a> 365            (Path.GetFullPath candidatePath) why)
+<a id="L366"></a> 366  
+<a id="L367"></a> 367    /// What each live session&#39;s last spawn said about its project&#39;s SageFs.Core, with a token for the spawn that said it. A
+<a id="L368"></a> 368    /// session that adopted its Core, or has none of its own, has no entry. The spawn&#39;s own exit removes its entry
+<a id="L369"></a> 369    /// (`forgetNoteOf`), so the book holds one line per live worker with something to say.
+<a id="L370"></a> 370    let notes = System.Collections.Concurrent.ConcurrentDictionary&lt;string, Guid * string&gt;()
+<a id="L371"></a> 371  
+<a id="L372"></a> 372    /// Records what a spawn said, replacing the session&#39;s earlier entry; `NothingToSay` clears it. The token identifies the spawn.
+<a id="L373"></a> 373    let recordNoteForSpawn (sessionId: string) (note: AdoptionNote) : Guid =
+<a id="L374"></a> 374      let token = Guid.NewGuid()
+<a id="L375"></a> 375      match note with
+<a id="L376"></a> 376      | AdoptionNote.NotAdopted reason -&gt; notes[sessionId] &lt;- (token, reason)
+<a id="L377"></a> 377      | AdoptionNote.NothingToSay -&gt; notes.TryRemove sessionId |&gt; ignore
+<a id="L378"></a> 378      token
+<a id="L379"></a> 379  
+<a id="L380"></a> 380    let recordNote (sessionId: string) (note: AdoptionNote) : unit = recordNoteForSpawn sessionId note |&gt; ignore
+<a id="L381"></a> 381  
+<a id="L382"></a> 382    /// What the session&#39;s last spawn said, as a status payload and a create reply tell it.
+<a id="L383"></a> 383    let noteFor (sessionId: string) : AdoptionNote =
+<a id="L384"></a> 384      match notes.TryGetValue sessionId with
+<a id="L385"></a> 385      | true, (_, reason) -&gt; AdoptionNote.NotAdopted reason
+<a id="L386"></a> 386      | false, _ -&gt; AdoptionNote.NothingToSay
+<a id="L387"></a> 387  
+<a id="L388"></a> 388    let forgetNote (sessionId: string) : unit = notes.TryRemove sessionId |&gt; ignore
+<a id="L389"></a> 389  
+<a id="L390"></a> 390    /// Removes the entry only when it is still the one this spawn wrote: a restart records a newer spawn before the old
+<a id="L391"></a> 391    /// worker&#39;s exit is seen, and that exit must not erase the newer entry.
+<a id="L392"></a> 392    let forgetNoteOf (sessionId: string) (token: Guid) : unit =
+<a id="L393"></a> 393      match notes.TryGetValue sessionId with
+<a id="L394"></a> 394      | true, (current, _) when current = token -&gt; notes.TryRemove sessionId |&gt; ignore
+<a id="L395"></a> 395      | _ -&gt; ()
+<a id="L396"></a> 396  
+<a id="L397"></a> 397    /// What the daemon decides for a spawn, before anything is materialized. One rule for the spawn and for the preview.
+<a id="L398"></a> 398    [&lt;RequireQualifiedAccess&gt;]
+<a id="L399"></a> 399    type Judgement =
+<a id="L400"></a> 400      | NoProjectCore
+<a id="L401"></a> 401      | Refused of reason: string
+<a id="L402"></a> 402      | Adopt of path: string * version: Version
+<a id="L403"></a> 403      | LeaveOut of reason: string
+<a id="L404"></a> 404  
+<a id="L405"></a> 405    /// The daemon&#39;s decision for these projects. Raises what reading an assembly raises: a caller names it.
+<a id="L406"></a> 406    let judge (sharedDaemonBaseDir: string) (projects: string list) (hostVersion: Version) : Judgement =
+<a id="L407"></a> 407      match findCandidates (projectDirsOf projects) with
+<a id="L408"></a> 408      | [] -&gt; Judgement.NoProjectCore
+<a id="L409"></a> 409      | best :: _ -&gt;
+<a id="L410"></a> 410        let candidateVersion = AssemblyName.GetAssemblyName(best).Version
+<a id="L411"></a> 411        // The daemon&#39;s OWN copy of the Core, the one it loaded and the one its own code was
+<a id="L412"></a> 412        // built against. The host directory holds a second copy, taken when the tool was
+<a id="L413"></a> 413        // installed, and comparing against that one would date every project by the install
+<a id="L414"></a> 414        // rather than by the build.
+<a id="L415"></a> 415        let hostCorePath = Path.Combine(sharedDaemonBaseDir, assemblyName + &quot;.dll&quot;)
+<a id="L416"></a> 416        match decide (factsOf hostCorePath hostVersion) best (factsOf best candidateVersion) with
+<a id="L417"></a> 417        | Adoption.Refused reason -&gt; Judgement.Refused reason
+<a id="L418"></a> 418        | Adoption.Adopted path -&gt;
+<a id="L419"></a> 419          match surfaceVerdict (Path.Combine(sharedDaemonBaseDir, &quot;host&quot;, assemblyName + &quot;.dll&quot;)) (CandidateCore path) with
+<a id="L420"></a> 420          | SurfaceVerdict.Incompatible reason -&gt; Judgement.LeaveOut reason
+<a id="L421"></a> 421          | SurfaceVerdict.Compatible -&gt; Judgement.Adopt(path, candidateVersion)
+<a id="L422"></a> 422  
+<a id="L423"></a> 423    /// What a spawn for these projects would say about the project&#39;s own Core, without spawning: the create reply&#39;s line. A
+<a id="L424"></a> 424    /// build that cannot be read is the spawn&#39;s refusal to report, not the preview&#39;s.
+<a id="L425"></a> 425    let previewNote (sharedDaemonBaseDir: string) (projects: string list) (hostVersion: Version) : AdoptionNote =
+<a id="L426"></a> 426      try
+<a id="L427"></a> 427        match judge sharedDaemonBaseDir projects hostVersion with
+<a id="L428"></a> 428        | Judgement.LeaveOut reason -&gt; AdoptionNote.NotAdopted reason
+<a id="L429"></a> 429        | Judgement.NoProjectCore
+<a id="L430"></a> 430        | Judgement.Refused _
+<a id="L431"></a> 431        | Judgement.Adopt _ -&gt; AdoptionNote.NothingToSay
+<a id="L432"></a> 432      with
+<a id="L433"></a> 433      | :? IOException
+<a id="L434"></a> 434      | :? BadImageFormatException
+<a id="L435"></a> 435      | :? UnauthorizedAccessException -&gt; AdoptionNote.NothingToSay
+<a id="L436"></a> 436  
+<a id="L437"></a> 437    /// `previewNote` for the daemon this code runs in.
+<a id="L438"></a> 438    let previewNoteForDaemon (projects: string list) : AdoptionNote =
+<a id="L439"></a> 439      previewNote AppContext.BaseDirectory projects (Assembly.GetExecutingAssembly().GetName().Version)
+<a id="L440"></a> 440  
+<a id="L441"></a> 441    /// The full decision for one worker spawn: given the shared daemon-base
+<a id="L442"></a> 442    /// directory (the same one `Args.resolveHostLaunch` would otherwise use
+<a id="L443"></a> 443    /// directly), the session&#39;s id and project paths, and the running
+<a id="L444"></a> 444    /// daemon&#39;s own SageFs.Core version — returns a `LaunchPlan` whose
+<a id="L445"></a> 445    /// `LaunchRoot` is the shared directory unchanged when no project ships its
+<a id="L446"></a> 446    /// own SageFs.Core, or a fresh private root (with a `Cleanup` and an
+<a id="L447"></a> 447    /// `AdoptedCore` identity) when one does.
+<a id="L448"></a> 448    ///
+<a id="L449"></a> 449    /// Fail-closed: a candidate that cannot be inspected (unreadable, not a
+<a id="L450"></a> 450    /// valid assembly) is an `Error`, never silently treated as absent.
+<a id="L451"></a> 451    let resolveLaunchRoot
+<a id="L452"></a> 452      (sharedDaemonBaseDir: string)
+<a id="L453"></a> 453      (sessionId: string)
+<a id="L454"></a> 454      (projects: string list)
+<a id="L455"></a> 455      (hostVersion: Version)
+<a id="L456"></a> 456      : Result&lt;LaunchPlan, string&gt; =
+<a id="L457"></a> 457      let leaveShared (note: AdoptionNote) =
+<a id="L458"></a> 458        Ok { LaunchRoot = sharedDaemonBaseDir; Cleanup = None; AdoptedCore = None; Note = note }
+<a id="L459"></a> 459      try
+<a id="L460"></a> 460        match judge sharedDaemonBaseDir projects hostVersion with
+<a id="L461"></a> 461        | Judgement.NoProjectCore -&gt; leaveShared AdoptionNote.NothingToSay
+<a id="L462"></a> 462        | Judgement.Refused reason -&gt; Error reason
+<a id="L463"></a> 463        | Judgement.LeaveOut reason -&gt; leaveShared (AdoptionNote.NotAdopted reason)
+<a id="L464"></a> 464        | Judgement.Adopt(path, candidateVersion) -&gt;
+<a id="L465"></a> 465          let privateRoot =
+<a id="L466"></a> 466            Path.Combine(
+<a id="L467"></a> 467              Path.GetTempPath(),
+<a id="L468"></a> 468              sprintf &quot;%s%s-%s&quot; adoptedRootPrefix sessionId (Guid.NewGuid().ToString(&quot;N&quot;).[..7]))
+<a id="L469"></a> 469          materialize (Path.Combine(sharedDaemonBaseDir, &quot;host&quot;)) privateRoot path
+<a id="L470"></a> 470          let adopted = (candidateVersion.ToString(), File.GetLastWriteTimeUtc path)
+<a id="L471"></a> 471          Ok { LaunchRoot = privateRoot; Cleanup = Some(fun () -&gt; cleanup privateRoot); AdoptedCore = Some adopted; Note = AdoptionNote.NothingToSay }
+<a id="L472"></a> 472      with ex -&gt;
+<a id="L473"></a> 473        Error(sprintf &quot;Could not verify the session project&#39;s SageFs.Core build under %s: %s&quot; (String.concat &quot;, &quot; (projectDirsOf projects)) ex.Message)
+<a id="L474"></a> 474  
+<a id="L475"></a> 475    /// Record the worker process that owns a materialized private launch
+<a id="L476"></a> 476    /// root, as soon as its pid is known. The directory itself was already
+<a id="L477"></a> 477    /// materialized by `resolveLaunchRoot`, before the worker process
+<a id="L478"></a> 478    /// existed — the caller (`SessionManager.startWorkerProcess`) calls this
+<a id="L479"></a> 479    /// immediately after `Process.Start` succeeds. This is the ground truth
+<a id="L480"></a> 480    /// `sweepStaleAdoptedRoots` proves liveness against: a root with no
+<a id="L481"></a> 481    /// marker (the worker hasn&#39;t started yet, or predates this fix) is never
+<a id="L482"></a> 482    /// swept.
+<a id="L483"></a> 483    let markAdoptedRootOwner (privateRoot: string) (workerPid: int) : unit =
+<a id="L484"></a> 484      OrphanTempDirSweep.writeOwnerPid adoptedRootOwnerMarkerFileName privateRoot workerPid
+<a id="L485"></a> 485  
+<a id="L486"></a> 486    /// Reclaims `sagefs-host-adopt-*` private launch roots under `tempDir`
+<a id="L487"></a> 487    /// whose owning worker process is provably gone (see
+<a id="L488"></a> 488    /// `OrphanTempDirSweep.stale`). This is the backstop for a daemon (or its
+<a id="L489"></a> 489    /// worker) that was hard-killed before its own `Process.Exited` handler
+<a id="L490"></a> 490    /// ever ran: run at daemon startup so ANY daemon starting after a
+<a id="L491"></a> 491    /// hard-killed one reclaims its mess, and again periodically so a single
+<a id="L492"></a> 492    /// long-lived daemon does not sit next to another dead process&#39;s leak for
+<a id="L493"></a> 493    /// its whole uptime. Returns `(path, reclaimedBytes)` for every root
+<a id="L494"></a> 494    /// actually removed, for log visibility.
+<a id="L495"></a> 495    let sweepStaleAdoptedRootsIn (tempDir: string) (liveness: int -&gt; ShadowCopy.OwnerLiveness) : (string * int64) list =
+<a id="L496"></a> 496      OrphanTempDirSweep.sweep tempDir (adoptedRootPrefix + &quot;*&quot;) adoptedRootOwnerMarkerFileName liveness
+<a id="L497"></a> 497  
+<a id="L498"></a> 498    let sweepStaleAdoptedRoots () : (string * int64) list =
+<a id="L499"></a> 499      sweepStaleAdoptedRootsIn (Path.GetTempPath()) ShadowCopy.processLiveness
+<a id="L500"></a> 500  
+<a id="L501"></a> 501    /// How the currently-loaded SageFs.Core build compares to the newest
+<a id="L502"></a> 502    /// build found on disk — the F5b Phase 1 self-hosting signal: a loaded
+<a id="L503"></a> 503    /// build must never silently run stale code without the daemon knowing
+<a id="L504"></a> 504    /// it.
+<a id="L505"></a> 505    [&lt;RequireQualifiedAccess&gt;]
+<a id="L506"></a> 506    type SelfHostFreshness =
+<a id="L507"></a> 507      /// The loaded build IS the newest build on disk.
+<a id="L508"></a> 508      | Current
+<a id="L509"></a> 509      /// A newer (or differently versioned) build exists on disk.
+<a id="L510"></a> 510      | Stale of loaded: string * newest: string
+<a id="L511"></a> 511      /// Freshness cannot be determined — no loaded copy, or no candidate
+<a id="L512"></a> 512      /// found on disk.
+<a id="L513"></a> 513      | Indeterminate of reason: string
+<a id="L514"></a> 514  
+<a id="L515"></a> 515    /// Small tolerance against filesystem write-time jitter (copy/build
+<a id="L516"></a> 516    /// pipelines can nudge a timestamp by a few hundred ms without the bytes
+<a id="L517"></a> 517    /// actually changing) so a same-version build is never flagged Stale
+<a id="L518"></a> 518    /// purely from clock noise.
+<a id="L519"></a> 519    let private freshnessEpsilon = Timeouts.fileWriteTimeTolerance
+<a id="L520"></a> 520  
+<a id="L521"></a> 521    /// Pure: is the loaded SageFs.Core the newest build on disk?
+<a id="L522"></a> 522    ///
+<a id="L523"></a> 523    /// `loaded` and `newest` are each `(assemblyVersion, fileWriteTimeUtc)`,
+<a id="L524"></a> 524    /// or `None` when there is nothing to compare (no build currently
+<a id="L525"></a> 525    /// loaded, or no on-disk candidate at all). Stale when the newest
+<a id="L526"></a> 526    /// candidate&#39;s version differs from the loaded one, OR its write time is
+<a id="L527"></a> 527    /// newer than the loaded one&#39;s by more than `freshnessEpsilon`.
+<a id="L528"></a> 528    let selfHostFreshness
+<a id="L529"></a> 529      (loaded: (string * DateTime) option)
+<a id="L530"></a> 530      (newest: (string * DateTime) option)
+<a id="L531"></a> 531      : SelfHostFreshness =
+<a id="L532"></a> 532      match loaded, newest with
+<a id="L533"></a> 533      | None, _ -&gt; SelfHostFreshness.Indeterminate &quot;no SageFs.Core build is currently loaded to compare against&quot;
+<a id="L534"></a> 534      | _, None -&gt; SelfHostFreshness.Indeterminate &quot;no SageFs.Core build was found on disk to compare against&quot;
+<a id="L535"></a> 535      | Some(loadedVersion, loadedWriteTime), Some(newestVersion, newestWriteTime) -&gt;
+<a id="L536"></a> 536        let versionDiffers = newestVersion &lt;&gt; loadedVersion
+<a id="L537"></a> 537        let newerOnDisk = newestWriteTime - loadedWriteTime &gt; freshnessEpsilon
+<a id="L538"></a> 538        match versionDiffers || newerOnDisk with
+<a id="L539"></a> 539        | true -&gt; SelfHostFreshness.Stale(loadedVersion, newestVersion)
+<a id="L540"></a> 540        | false -&gt; SelfHostFreshness.Current
+<a id="L541"></a> 541  
+<a id="L542"></a> 542    /// The newest SageFs.Core build currently on disk for these projects, as
+<a id="L543"></a> 543    /// `(assemblyVersion, fileWriteTimeUtc)` — the &quot;newest&quot; side to feed
+<a id="L544"></a> 544    /// `selfHostFreshness` at status time. `None` when no project ships its own
+<a id="L545"></a> 545    /// SageFs.Core (the common non-self-hosting case) or nothing is readable.
+<a id="L546"></a> 546    /// Fail-safe: any inspection error yields `None`, never throws — a status
+<a id="L547"></a> 547    /// call must stay total.
+<a id="L548"></a> 548    let newestCandidateIdentity (projects: string list) : (string * DateTime) option =
+<a id="L549"></a> 549      match findCandidates (projectDirsOf projects) with
+<a id="L550"></a> 550      | [] -&gt; None
+<a id="L551"></a> 551      | best :: _ -&gt;
+<a id="L552"></a> 552        try Some(AssemblyName.GetAssemblyName(best).Version.ToString(), File.GetLastWriteTimeUtc best)
+<a id="L553"></a> 553        with _ -&gt; None
+<a id="L554"></a> 554  
+<a id="L555"></a> 555    /// The one-line, actionable affordance to surface for a self-host session&#39;s
+<a id="L556"></a> 556    /// freshness — `None` unless the loaded build is genuinely `Stale`, so
+<a id="L557"></a> 557    /// normal (non-self-hosting or up-to-date) sessions show nothing. The
+<a id="L558"></a> 558    /// message names both the loaded and the newer on-disk build and the exact
+<a id="L559"></a> 559    /// remediation (`hard_reset_fsi_session rebuild=true`).
+<a id="L560"></a> 560    let formatFreshnessAffordance (freshness: SelfHostFreshness) : string option =
+<a id="L561"></a> 561      match freshness with
+<a id="L562"></a> 562      | SelfHostFreshness.Current -&gt; None
+<a id="L563"></a> 563      | SelfHostFreshness.Indeterminate _ -&gt; None
+<a id="L564"></a> 564      | SelfHostFreshness.Stale(loaded, newest) -&gt;
+<a id="L565"></a> 565        // A local rebuild keeps the same assembly version (the version bumps
+<a id="L566"></a> 566        // only on commit), so the common self-host case is &quot;same version, newer
+<a id="L567"></a> 567        // bytes&quot;. Naming the identical version twice (&quot;loaded X … newer build
+<a id="L568"></a> 568        // (X)&quot;) reads as a bug, so that case gets its own phrasing.
+<a id="L569"></a> 569        let detail =
+<a id="L570"></a> 570          match loaded = newest with
+<a id="L571"></a> 571          | true -&gt; sprintf &quot;this session loaded SageFs.Core %s, but a newer build of the same version has been compiled on disk since&quot; loaded
+<a id="L572"></a> 572          | false -&gt; sprintf &quot;this session loaded SageFs.Core %s, but a newer build (%s) is on disk&quot; loaded newest
+<a id="L573"></a> 573        Some(&quot;⚠ Self-host staleness: &quot; + detail + &quot;. Run hard_reset_fsi_session with rebuild=true to reload the current build.&quot;)
+<a id="L574"></a> 574  
+</pre></body></html>

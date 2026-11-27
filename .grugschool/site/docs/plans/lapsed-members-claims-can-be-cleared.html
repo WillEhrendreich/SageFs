@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A conductor can clear the claims a lapsed member left behind</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-conductor-can-clear-the-claims-a-lapsed-member-left-behind">A conductor can clear the claims a lapsed member left behind</h1>
+<p>Roadmap item: <code>lapsed-members-claims-can-be-cleared</code> (Later, Agents). Plan written 2026-11-08 against master 213fbc10.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done on master, 2026-11-09, awaiting the release gate. Pure command, simulation, tool, status text, docs and the Neovim view are done. The dashboard Clear control and a <code>sagefs cohort</code> clear command are not built.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S for the pure command, M with the tool, the dashboard control and the docs</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none: committed on master in the shared checkout. sagefs.nvim commit <code>dddec14</code> is local and not pushed.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;"><code>41adfbe9</code> (built with HEAD plus its files in a private copy, because the shared tree did not compile with other agents' in-flight edits: 12 pure cases, 2 properties, 3 status cases, 3 refusal cases, 14 membership cases with the three twins, the <code>--ratchets</code> lane green except the VS Code docs-title case, analyzer counts within budget, and the real-daemon case below). The REPL proofs are in &ldquo;What was proved&rdquo;.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run the release gate. Then the dashboard control (see &ldquo;Not built&rdquo;), if a person needs to clear without a conductor.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">The conductor may clear a <code>Held</code> claim of a silent member before its lease lapses, with the silence recorded in the event. No person's yes is asked. &ldquo;Silent&rdquo; is <code>Timeouts.cohortHolderSilentAfter</code> (two minutes), the measure the status text already uses for a seat's holder, not the 30 minute lease. The tool is <code>release_claim</code>: the conductor naming a claim that is not its own is a clear (<code>Cohort.releaseOrClear</code> picks the command), so there is no new tool and no new parameter. A call under a member token never clears. The command carries the fence and compares it as <code>ReleaseClaim</code> does.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The status text could not say a claim is clearable from a frame, because a frame carries no lease; <code>Cohort.ClaimStanding.clearable state now</code> is read off the state at the edge, as <code>HolderSilence.ofState</code> is. <code>reassign_claim</code> has no fence, so a clear through it would have skipped the compare-and-swap; that is why the clear rides on <code>release_claim</code>. The <code>ClaimConflict</code> and <code>NotClaimHolder</code> refusals sent a caller to &ldquo;ask the holder&rdquo; with no word about a silent one; both say the conductor can clear it now.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-was-proved">What was proved</h3>
+<p>Against the real <code>Cohort.decide</code> in a SageFs REPL session (bare session, the pure files <code>#load</code>ed), before the build: the conductor's plain <code>release_claim</code> of bob's claim was <code>NotClaimHolder</code> (RED); a clear at one minute was <code>ClearRefused HolderActive(bob, 1 min, 2 min)</code>; at two minutes it released the claim, bob's late release was <code>StaleClaimFence</code>, carol took the scope, carol's own clear was <code>NotConductor</code>, a stale fence was <code>StaleClaimFence</code>, a second clear was <code>AlreadyReleased</code>, and a claim orphaned by bob's departure was cleared with no present target. A landing bob had queued was <code>Blocked(StaleClaimFence)</code> at <code>FastForwardCompleted</code>. <code>CohortVacancySpec.proof ()</code> closed over 149 nodes with no violation, and each of the three twins (<code>clearFaultsAny</code>, <code>clearFaultsNonConductor</code>, <code>clearFaultsKeepFence</code>) closed and violated exactly its rule.</p>
+<p>After the build, against a real daemon with three MCP connections (<code>--integration-host</code>, the case &ldquo;the conductor clears the claim a member left behind with release_claim, and another member can take the scope&rdquo;; one case, <code>ran=1</code>, a filtered run): a second member's <code>acquire_claim</code> was refused while the holder held the scope, the holder left, the status marked the orphaned claim <code>| clearable:</code>, a member that is not the conductor was refused, the conductor's <code>release_claim</code> answered <code>Cleared claim ...</code>, and the other member then acquired the scope.</p>
+<h3 id="not-built">Not built</h3>
+<ul>
+<li>The dashboard cohort panel lists claims with no actions today. A Clear button needs a person's authority (the daemon operator route and a one-use ticket, as the Seat button has) and a command with no <code>by</code>, which would make a <code>Released</code> claim's &ldquo;by&rdquo; the former holder or a new case. I left it: a person replaces a silent conductor (<code>sagefs cohort seat &lt;id&gt; --replace &lt;holder&gt;</code>), and the new conductor clears.</li>
+<li><code>sagefs cohort</code> has only <code>seat</code>; there is no sibling command for claims, so none was added.</li>
+<li>The silent-holder path through a real daemon is not tested end to end: a connection cannot be made silent for two minutes inside a test. The model and the pure cases hold it.</li>
+</ul>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A member goes silent, or its token lapses, and the claims it held do not keep a scope shut to everyone else until a 30 minute timer runs out. The conductor can release a silent member's claim, and can release an orphaned claim without first finding a present member to hand it to. The ledger records who was released, by whom, and how long the holder had been silent, and the old holder's late <code>release_claim</code> is refused as stale.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Read from <code>SageFs.Core/Cohort.fs</code> and <code>docs/mcp-tools.md</code> on 2026-11-08.</p>
+<ul>
+<li><code>ReleaseClaim</code> succeeds only for the claim's current holder with the current fence. Held by someone else, orphaned, or already released all answer <code>NotClaimHolder</code>.</li>
+<li><code>ReassignClaim</code> is conductor-only and works only on an <code>Orphaned</code> claim, and only to a member who is present now (<code>MemberNotPresent</code> otherwise). A claim cannot be released by anyone but its holder, so an orphan can leave the table only by being reassigned to someone present, who then releases it, or by <code>Retention.sweep</code> after <code>settledRetention</code>, which is 30 minutes.</li>
+<li>An orphan does not block anyone. <code>AcquireClaim</code> conflicts only with a <code>Held</code> claim, so the cost of an orphan is clutter in <code>get_cohort_status</code> and the dashboard for up to 30 minutes.</li>
+<li>A <code>Held</code> claim does block. A member with no open stream and no call for 30 minutes (<code>Timeouts.cohortLeaseWindow</code>) departs, and its claims are orphaned then. Until then the scope is shut to everyone else.</li>
+<li><code>revoke_member</code> cuts a member token off and orphans its claims at once. It takes a token's member id, so a member that is not under a token (a bridge or a plain connection) has no way to be cut off sooner.</li>
+<li>A token that lapses stays lapsed, and a new mint is a new member, so the replacement cannot release what its predecessor held (<code>docs/mcp-tools.md</code>, the call section).</li>
+</ul>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<p>Both were built on the recommendations below (2026-11-09: yes to the conductor's clear, no person's yes). Either can be overruled; a person's yes would be a <code>seat_conductor</code>-style question in front of <code>release_claim</code>'s clear branch.</p>
+<ul>
+<li>May the conductor force-release a silent member's <code>Held</code> claim before its lease lapses? My recommendation is yes, for the conductor only, with the holder's silence recorded in the event. The fence already makes it safe: the release bumps the fence, so the old holder's late <code>release_claim</code> is refused as stale, and a landing the old holder had queued is Blocked as <code>StaleClaimFence</code> when it comes to land, which is what already happens when a claim is released, reassigned or orphaned under a queued landing, and its requester can withdraw and resubmit. The cost is that a member that is only slow, not gone, loses its claim. The question the person is shown says how long it has been silent, the same way the replace-a-conductor question does (<code>seat-replace-by-asking</code>).</li>
+<li>Should the person's yes be required, as it is for replacing a conductor? A conductor is one agent, and agents already <code>reassign_claim</code> on their own say-so, so I would not add a question here. Say so if you want it.</li>
+</ul>
+<h2 id="steps">Steps</h2>
+<ol>
+<li>RED first, in <code>CohortTests</code> and the cohort simulation: a conductor releases an orphaned claim without a present target. A conductor releases a <code>Held</code> claim of a member silent for longer than a stated window and is refused for a member that is not silent. A non-conductor is refused both. The old holder's <code>release_claim</code> after either is <code>StaleClaimFence</code>.</li>
+<li>A new <code>CohortCommand.ClearClaim</code> and event <code>ClaimCleared of claimId * former holder * silentFor * by</code>, replayed by <code>Cohort.replay</code>, with one <code>describe</code> for its refusals.</li>
+<li>The MCP tool: extend <code>reassign_claim</code> with a mode, or add one conductor-only tool. Decide with the tool-list work (<code>small-default-tool-list</code>), because every tool costs characters in a first session.</li>
+<li>The dashboard's cohort panel names a silent holder's claims with a Clear control carrying a one-use ticket, as the seat panel does.</li>
+<li><code>docs/mcp-tools.md</code>, <code>skills/sagefs/agents.md</code> and <code>docs/decisions.md</code>.</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<ul>
+<li>Pure cases on the three refusals and the two successes in step 1, plus a property: after any sequence of commands, no scope has two <code>Held</code> claims, and a cleared claim is never <code>Held</code> again under its old fence.</li>
+<li>A twin that lets a non-conductor clear must fail it.</li>
+<li>One integration case with two real connections: the holder goes quiet, the conductor clears, the other member acquires the scope at once.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A wire change: a tool or a mode on one, and a new ledger event, so the commit carries a <code>Plugin:</code> trailer and sagefs.nvim's cohort panel reads the new event name.</li>
+<li>It builds on the cohort's compare-and-swap on the holder, which stays.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S for the pure part, M for the rest.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

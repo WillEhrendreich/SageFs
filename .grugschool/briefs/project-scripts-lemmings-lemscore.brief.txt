@@ -1,0 +1,2042 @@
+GRUG SCHOOL BRIEF: scripts/lemmings/LemScore
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (scripts/lemmings/LemScore) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 9
+lines of code: 1800
+project file: LemScore.fsproj
+entry files (a program starts here):
+  scripts/lemmings/LemScore/Program.fs
+references these projects of the repository: none
+referenced by these projects of the repository:
+  scripts/lemmings/LemMatrix
+  scripts/lemmings/LemRun
+  scripts/lemmings/LemScore.Tests
+  scripts/lemmings/ui/LemDrive.Tests
+test projects that reference it:
+  scripts/lemmings/LemScore.Tests
+  scripts/lemmings/ui/LemDrive.Tests
+folders by lines of code:
+  .: 9 files, 1800 lines
+files with a demon-watch sign (a place where behaviour hides): none
+
+files in compile order (a file uses only what came before it):
+  scripts/lemmings/LemScore/Types.fs (127 lines of code)
+  scripts/lemmings/LemScore/Catalog.fs (77 lines of code)
+  scripts/lemmings/LemScore/CmdcStream.fs (161 lines of code)
+  scripts/lemmings/LemScore/SharedDaemon.fs (328 lines of code)
+  scripts/lemmings/LemScore/Classify.fs (300 lines of code)
+  scripts/lemmings/LemScore/Provenance.fs (82 lines of code)
+  scripts/lemmings/LemScore/Prune.fs (112 lines of code)
+  scripts/lemmings/LemScore/Summary.fs (186 lines of code)
+  scripts/lemmings/LemScore/Program.fs (427 lines of code)
+
+SOURCE: 9 of 9 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== scripts/lemmings/LemScore/Types.fs (158 lines)
+   1| /// The closed vocabularies of the lemming harness. Every set is a union with one   [cite: scripts/lemmings/LemScore/Types.fs:1#vocabularies]
+   2| /// exhaustive to-string, so a new case that is not named in the summary will not compile.   [cite: scripts/lemmings/LemScore/Types.fs:2#exhaustive]
+   3| module LemScore.Types   [cite: scripts/lemmings/LemScore/Types.fs:3#LemScore]
+   4| 
+   5| /// How a run ended. Closed: nothing outside this set is ever written to summary.json.   [cite: scripts/lemmings/LemScore/Types.fs:5#nothing]
+   6| type Outcome =
+   7|   | Pass
+   8|   | PassWithRecovery
+   9|   | Fail
+  10|   | Blocked
+  11|   | Incomplete
+  12|   | ProviderQuota
+  13|   | MaxTurns
+  14|   | HarnessError
+  15| 
+  16| module Outcome =
+  17|   let toString (outcome: Outcome) : string =
+  18|     match outcome with
+  19|     | Pass -> "Pass"
+  20|     | PassWithRecovery -> "PassWithRecovery"
+  21|     | Fail -> "Fail"
+  22|     | Blocked -> "Blocked"
+  23|     | Incomplete -> "Incomplete"
+  24|     | ProviderQuota -> "ProviderQuota"
+  25|     | MaxTurns -> "MaxTurns"
+  26|     | HarnessError -> "HarnessError"
+  27| 
+  28|   let all : Outcome list =   [cite: scripts/lemmings/LemScore/Types.fs:28#list]
+  29|     [ Pass; PassWithRecovery; Fail; Blocked; Incomplete; ProviderQuota; MaxTurns; HarnessError ]
+  30| 
+  31|   let tryParse (text: string) : Result<Outcome, string> =
+  32|     match all |> List.tryFind (fun o -> toString o = text) with
+  33|     | Some o -> Ok o
+  34|     | None -> Error (sprintf "'%s' is not one of the outcomes: %s" text (all |> List.map toString |> String.concat ", "))   [cite: scripts/lemmings/LemScore/Types.fs:34#outcomes]
+  35| 
+  36| /// Where in the lemming's journey a thing went wrong.   [cite: scripts/lemmings/LemScore/Types.fs:36#journey]
+  37| type Stage =
+  38|   | Preflight
+  39|   | Isolation
+  40|   | Registration
+  41|   | Adoption
+  42|   | SessionCreate
+  43|   | SessionWarmup
+  44|   | Eval
+  45|   | Reload
+  46|   | Tests
+  47|   | Lease
+  48|   | Cleanup
+  49|   | Budget
+  50|   | ToolSurface
+  51|   | Oracle
+  52|   | Editor
+  53|   | OtherTool
+  54| 
+  55| module Stage =
+  56|   let toString (stage: Stage) : string =
+  57|     match stage with
+  58|     | Preflight -> "Preflight"
+  59|     | Isolation -> "Isolation"
+  60|     | Registration -> "Registration"
+  61|     | Adoption -> "Adoption"
+  62|     | SessionCreate -> "SessionCreate"
+  63|     | SessionWarmup -> "SessionWarmup"
+  64|     | Eval -> "Eval"
+  65|     | Reload -> "Reload"
+  66|     | Tests -> "Tests"
+  67|     | Lease -> "Lease"
+  68|     | Cleanup -> "Cleanup"
+  69|     | Budget -> "Budget"
+  70|     | ToolSurface -> "ToolSurface"
+  71|     | Oracle -> "Oracle"
+  72|     | Editor -> "Editor"
+  73|     | OtherTool -> "OtherTool"
+  74| 
+  75|   let tryParse (text: string) : Result<Stage, string> =
+  76|     let all =
+  77|       [ Preflight; Isolation; Registration; Adoption; SessionCreate; SessionWarmup; Eval; Reload; Tests
+  78|         Lease; Cleanup; Budget; ToolSurface; Oracle; Editor; OtherTool ]
+  79|     match all |> List.tryFind (fun s -> toString s = text) with
+  80|     | Some s -> Ok s
+  81|     | None -> Error (sprintf "'%s' is not a stage" text)
+  82| 
+  83| /// One place the lemming fell over: where, what it looked like, and the proof.   [cite: scripts/lemmings/LemScore/Types.fs:83#looked]
+  84| type FellOver =   [cite: scripts/lemmings/LemScore/Types.fs:84#FellOver]
+  85|   { Stage: Stage
+  86|     Symptom: string   [cite: scripts/lemmings/LemScore/Types.fs:86#Symptom]
+  87|     Evidence: string }   [cite: scripts/lemmings/LemScore/Types.fs:87#Evidence]
+  88| 
+  89| /// What the harness's shared-daemon cleanup found and did. Closed.   [cite: scripts/lemmings/LemScore/Types.fs:89#shared]
+  90| type Cleanup =
+  91|   | Clean
+  92|   | ResidueStopped
+  93|   | CleanupFailed
+  94|   | CleanupNotRun
+  95| 
+  96| module Cleanup =
+  97|   let toString (cleanup: Cleanup) : string =
+  98|     match cleanup with
+  99|     | Clean -> "clean"
+ 100|     | ResidueStopped -> "residue-stopped"   [cite: scripts/lemmings/LemScore/Types.fs:100#residue]
+ 101|     | CleanupFailed -> "failed"   [cite: scripts/lemmings/LemScore/Types.fs:101#failed]
+ 102|     | CleanupNotRun -> "not-run"
+ 103| 
+ 104|   let tryParse (text: string) : Result<Cleanup, string> =
+ 105|     [ Clean; ResidueStopped; CleanupFailed; CleanupNotRun ]
+ 106|     |> List.tryFind (fun c -> toString c = text)
+ 107|     |> Option.map Ok
+ 108|     |> Option.defaultValue (Error (sprintf "'%s' is not a cleanup result" text))   [cite: scripts/lemmings/LemScore/Types.fs:108#result]
+ 109| 
+ 110| /// What the oracle said, as run by the harness outside the sandbox.   [cite: scripts/lemmings/LemScore/Types.fs:110#sandbox]
+ 111| type OracleVerdict =   [cite: scripts/lemmings/LemScore/Types.fs:111#OracleVerdict]
+ 112|   | OracleNotRun   [cite: scripts/lemmings/LemScore/Types.fs:112#OracleNotRun]
+ 113|   | OraclePassed   [cite: scripts/lemmings/LemScore/Types.fs:113#OraclePassed]
+ 114|   | OracleFailed of exitCode: int   [cite: scripts/lemmings/LemScore/Types.fs:114#OracleFailed]
+ 115| 
+ 116| /// How the lemming's own process ended.   [cite: scripts/lemmings/LemScore/Types.fs:116#process]
+ 117| type CmdcTeardown =
+ 118|   | ExitedOnItsOwn
+ 119|   | KilledByTimeout
+ 120| 
+ 121| module CmdcTeardown =
+ 122|   let toString (t: CmdcTeardown) : string =
+ 123|     match t with
+ 124|     | ExitedOnItsOwn -> "exited"   [cite: scripts/lemmings/LemScore/Types.fs:124#exited]
+ 125|     | KilledByTimeout -> "killed-by-timeout"   [cite: scripts/lemmings/LemScore/Types.fs:125#killed]
+ 126| 
+ 127| /// Which harness drove the lemming.   [cite: scripts/lemmings/LemScore/Types.fs:127#Which]
+ 128| type Harness =
+ 129|   | Cmdc
+ 130|   | CmdcNvim
+ 131|   | CmdcVscode
+ 132| 
+ 133| module Harness =
+ 134|   let toString (h: Harness) : string =
+ 135|     match h with
+ 136|     | Cmdc -> "cmdc"
+ 137|     | CmdcNvim -> "cmdc-nvim"
+ 138|     | CmdcVscode -> "cmdc-vscode"
+ 139| 
+ 140|   let tryParse (text: string) : Result<Harness, string> =
+ 141|     [ Cmdc; CmdcNvim; CmdcVscode ]
+ 142|     |> List.tryFind (fun h -> toString h = text)
+ 143|     |> Option.map Ok
+ 144|     |> Option.defaultValue (Error (sprintf "'%s' is not a harness (cmdc, cmdc-nvim, cmdc-vscode)" text))
+ 145| 
+ 146| /// Command Code's documented headless exit codes (cmdc --help, "exit 8 on cap-hit"; the   [cite: scripts/lemmings/LemScore/Types.fs:146#documented]
+ 147| /// table lives in its cli.mjs). Named here so no magic number reaches the classifier.   [cite: scripts/lemmings/LemScore/Types.fs:147#classifier]
+ 148| module CmdcExit =   [cite: scripts/lemmings/LemScore/Types.fs:148#CmdcExit]
+ 149|   let success = 0   [cite: scripts/lemmings/LemScore/Types.fs:149#success]
+ 150|   let authError = 3   [cite: scripts/lemmings/LemScore/Types.fs:150#authError]
+ 151|   let rateLimited = 5   [cite: scripts/lemmings/LemScore/Types.fs:151#rateLimited]
+ 152|   let connectionError = 6   [cite: scripts/lemmings/LemScore/Types.fs:152#connectionError]
+ 153|   let serverError = 7   [cite: scripts/lemmings/LemScore/Types.fs:153#serverError]
+ 154|   let maxTurns = 8   [cite: scripts/lemmings/LemScore/Types.fs:154#maxTurns]
+ 155|   let insufficientCredits = 10   [cite: scripts/lemmings/LemScore/Types.fs:155#insufficientCredits]
+ 156|   /// `timeout(1)` exits 124 on its time limit and 137 when it had to send SIGKILL.   [cite: scripts/lemmings/LemScore/Types.fs:156#SIGKILL]
+ 157|   let timeoutExits = [ 124; 137 ]   [cite: scripts/lemmings/LemScore/Types.fs:157#timeoutExits]
+ 158| 
+
+=== scripts/lemmings/LemScore/Catalog.fs (113 lines)
+   1| /// Command Code's live model catalog (`cmdc --list-models`), and the one rule the   [cite: scripts/lemmings/LemScore/Catalog.fs:1#Command]
+   2| /// lemming harness holds to: a model runs only if the catalog itself marks it FREE.   [cite: scripts/lemmings/LemScore/Catalog.fs:2#harness]
+   3| module LemScore.Catalog   [cite: scripts/lemmings/LemScore/Catalog.fs:3#LemScore]
+   4| 
+   5| open System
+   6| open System.IO
+   7| 
+   8| type CatalogEntry =   [cite: scripts/lemmings/LemScore/Catalog.fs:8#type]
+   9|   { Id: string
+  10|     Description: string }
+  11| 
+  12| /// The word the catalog puts at the start of a free model's description.   [cite: scripts/lemmings/LemScore/Catalog.fs:12#start]
+  13| let freeMarker = "FREE"
+  14| 
+  15| /// Section headings and the "Available models" banner have no two-column shape.   [cite: scripts/lemmings/LemScore/Catalog.fs:15#Available]
+  16| /// A model line is `<id><spaces><description>` where the id has no spaces and   [cite: scripts/lemmings/LemScore/Catalog.fs:16#spaces]
+  17| /// holds a slash or a dash (every id in the catalog does).   [cite: scripts/lemmings/LemScore/Catalog.fs:17#slash]
+  18| let parseLine (line: string) : CatalogEntry option =   [cite: scripts/lemmings/LemScore/Catalog.fs:18#option]
+  19|   let trimmed = line.Trim()
+  20|   match trimmed.IndexOfAny [| ' '; '\t' |] with   [cite: scripts/lemmings/LemScore/Catalog.fs:20#IndexOfAny]
+  21|   | -1 -> None
+  22|   | cut ->
+  23|     let id = trimmed.Substring(0, cut)
+  24|     let description = trimmed.Substring(cut).Trim()
+  25|     match id.Contains '/' || id.Contains '-' with
+  26|     | true -> Some { Id = id; Description = description }
+  27|     | false -> None
+  28| 
+  29| let parse (text: string) : CatalogEntry list =
+  30|   text.Split('\n')   [cite: scripts/lemmings/LemScore/Catalog.fs:30#Split]
+  31|   |> Array.toList   [cite: scripts/lemmings/LemScore/Catalog.fs:31#toList]
+  32|   |> List.choose parseLine   [cite: scripts/lemmings/LemScore/Catalog.fs:32#choose]
+  33| 
+  34| /// How long the live catalog may take to list.   [cite: scripts/lemmings/LemScore/Catalog.fs:34#long]
+  35| let catalogTimeout = TimeSpan.FromSeconds 30.0   [cite: scripts/lemmings/LemScore/Catalog.fs:35#FromSeconds]
+  36| 
+  37| /// `cmdc --list-models`, as text. No colour, so the lines parse.   [cite: scripts/lemmings/LemScore/Catalog.fs:37#colour]
+  38| let liveText () : Result<string, string> =   [cite: scripts/lemmings/LemScore/Catalog.fs:38#liveText]
+  39|   try
+  40|     let psi = System.Diagnostics.ProcessStartInfo("cmdc", "--list-models", RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false)   [cite: scripts/lemmings/LemScore/Catalog.fs:40#RedirectStandardOutput]
+  41|     psi.Environment["NO_COLOR"] <- "1"   [cite: scripts/lemmings/LemScore/Catalog.fs:41#Environment]
+  42|     use p = System.Diagnostics.Process.Start psi
+  43|     let out = p.StandardOutput.ReadToEndAsync()   [cite: scripts/lemmings/LemScore/Catalog.fs:43#ReadToEndAsync]
+  44|     match p.WaitForExit catalogTimeout with   [cite: scripts/lemmings/LemScore/Catalog.fs:44#WaitForExit]
+  45|     | true -> Ok (out.GetAwaiter().GetResult())   [cite: scripts/lemmings/LemScore/Catalog.fs:45#GetAwaiter]
+  46|     | false ->
+  47|       p.Kill true   [cite: scripts/lemmings/LemScore/Catalog.fs:47#Kill]
+  48|       Error "cmdc --list-models did not answer in time"   [cite: scripts/lemmings/LemScore/Catalog.fs:48#answer]
+  49|   with ex -> Error (sprintf "could not run cmdc --list-models: %s" ex.Message)   [cite: scripts/lemmings/LemScore/Catalog.fs:49#Message]
+  50| 
+  51| /// FREE has to be the first word of the description. A paid model whose blurb merely   [cite: scripts/lemmings/LemScore/Catalog.fs:51#merely]
+  52| /// says "everything else free" does not count.   [cite: scripts/lemmings/LemScore/Catalog.fs:52#everything]
+  53| let isMarkedFree (entry: CatalogEntry) : bool =   [cite: scripts/lemmings/LemScore/Catalog.fs:53#bool]
+  54|   entry.Description = freeMarker
+  55|   || entry.Description.StartsWith(freeMarker + " ", StringComparison.Ordinal)   [cite: scripts/lemmings/LemScore/Catalog.fs:55#StartsWith]
+  56| 
+  57| /// Ok when the catalog lists the model and marks it FREE; otherwise the reason.   [cite: scripts/lemmings/LemScore/Catalog.fs:57#otherwise]
+  58| let checkFree (catalog: CatalogEntry list) (model: string) : Result<CatalogEntry, string> =   [cite: scripts/lemmings/LemScore/Catalog.fs:58#checkFree]
+  59|   match catalog with
+  60|   | [] -> Error "the live model catalog came back empty, so no model can be confirmed FREE"   [cite: scripts/lemmings/LemScore/Catalog.fs:60#confirmed]
+  61|   | _ ->
+  62|     match catalog |> List.tryFind (fun e -> e.Id = model) with   [cite: scripts/lemmings/LemScore/Catalog.fs:62#tryFind]
+  63|     | None ->
+  64|       let free = catalog |> List.filter isMarkedFree |> List.map _.Id |> String.concat ", "   [cite: scripts/lemmings/LemScore/Catalog.fs:64#concat]
+  65|       Error (sprintf "'%s' is not in the live catalog. FREE models right now: %s" model free)   [cite: scripts/lemmings/LemScore/Catalog.fs:65#right]
+  66|     | Some entry when isMarkedFree entry -> Ok entry
+  67|     | Some entry ->
+  68|       Error (sprintf "'%s' is not marked FREE in the live catalog (it says: %s). Lemmings run on free models only." model entry.Description)   [cite: scripts/lemmings/LemScore/Catalog.fs:68#Lemmings]
+  69| 
+  70| let freeModels (catalog: CatalogEntry list) : string list =   [cite: scripts/lemmings/LemScore/Catalog.fs:70#freeModels]
+  71|   catalog |> List.filter isMarkedFree |> List.map _.Id
+  72| 
+  73| /// Suffixes that say "free" or "preview" and add nothing to a directory name.   [cite: scripts/lemmings/LemScore/Catalog.fs:73#preview]
+  74| let private shortNameSuffixes = [ ":free"; "-free"; "-alpha" ]
+  75| 
+  76| /// `stealth/space-bunny-alpha` becomes `space-bunny`, the model part of the run directory   [cite: scripts/lemmings/LemScore/Catalog.fs:76#stealth]
+  77| /// name, so a lemming can be told apart in the dashboard by its working directory.   [cite: scripts/lemmings/LemScore/Catalog.fs:77#dashboard]
+  78| let shortName (model: string) : string =
+  79|   let afterSlash = model.Substring(model.LastIndexOf '/' + 1)   [cite: scripts/lemmings/LemScore/Catalog.fs:79#LastIndexOf]
+  80|   let stripped =
+  81|     shortNameSuffixes
+  82|     |> List.fold (fun (name: string) suffix -> if name.EndsWith(suffix, StringComparison.Ordinal) then name.Substring(0, name.Length - suffix.Length) else name) afterSlash   [cite: scripts/lemmings/LemScore/Catalog.fs:82#EndsWith]
+  83|   stripped.ToLowerInvariant()   [cite: scripts/lemmings/LemScore/Catalog.fs:83#ToLowerInvariant]
+  84|   |> String.map (fun c -> if Char.IsLetterOrDigit c || c = '.' || c = '-' then c else '-')   [cite: scripts/lemmings/LemScore/Catalog.fs:84#IsLetterOrDigit]
+  85| 
+  86| /// Width of the repetition number in a run id: space-bunny-parse-seed-01.   [cite: scripts/lemmings/LemScore/Catalog.fs:86#repetition]
+  87| let runNumberWidth = 2
+  88| 
+  89| let private takenIds (root: string) : Set<string> =
+  90|   match Directory.Exists root with   [cite: scripts/lemmings/LemScore/Catalog.fs:90#Exists]
+  91|   | true -> Directory.GetDirectories root |> Array.map Path.GetFileName |> Set.ofArray   [cite: scripts/lemmings/LemScore/Catalog.fs:91#GetDirectories]
+  92|   | false -> Set.empty
+  93| 
+  94| /// `count` unused ids `<model-short>-<task>-<nn>`, numbered upward from the first free one and   [cite: scripts/lemmings/LemScore/Catalog.fs:94#numbered]
+  95| /// never colliding with a directory under `root` or with `alsoTaken` (ids a caller has already   [cite: scripts/lemmings/LemScore/Catalog.fs:95#colliding]
+  96| /// handed out in this plan but not yet created on disk).   [cite: scripts/lemmings/LemScore/Catalog.fs:96#created]
+  97| let runIdsAvoiding (root: string) (alsoTaken: Set<string>) (model: string) (task: string) (count: int) : string list =
+  98|   let prefix = sprintf "%s-%s-" (shortName model) task
+  99|   let taken = Set.union (takenIds root) alsoTaken   [cite: scripts/lemmings/LemScore/Catalog.fs:99#union]
+ 100|   let rec pick n acc =
+ 101|     match List.length acc = count with   [cite: scripts/lemmings/LemScore/Catalog.fs:101#length]
+ 102|     | true -> List.rev acc
+ 103|     | false ->
+ 104|       let id = prefix + n.ToString().PadLeft(runNumberWidth, '0')   [cite: scripts/lemmings/LemScore/Catalog.fs:104#ToString]
+ 105|       match taken.Contains id with
+ 106|       | true -> pick (n + 1) acc
+ 107|       | false -> pick (n + 1) (id :: acc)
+ 108|   pick 1 []
+ 109| 
+ 110| /// The next unused `<model-short>-<task>-<nn>` under `root`.
+ 111| let nextRunId (root: string) (model: string) (task: string) : string =   [cite: scripts/lemmings/LemScore/Catalog.fs:111#nextRunId]
+ 112|   runIdsAvoiding root Set.empty model task 1 |> List.head
+ 113| 
+
+=== scripts/lemmings/LemScore/CmdcStream.fs (195 lines)
+   1| /// Reads the NDJSON stream `cmdc -p --output-format json` writes: one   [cite: scripts/lemmings/LemScore/CmdcStream.fs:1#NDJSON]
+   2| /// `{"type":"event","event":{...}}` per line and a closing `{"type":"result",...}` line.
+   3| /// Shapes were read off real runs (see LemScore.Tests/samples) and the cmdc 1.73 bundle.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:3#samples]
+   4| module LemScore.CmdcStream   [cite: scripts/lemmings/LemScore/CmdcStream.fs:4#CmdcStream]
+   5| 
+   6| open System
+   7| open System.Text.Json
+   8| 
+   9| type ToolOutcome =
+  10|   | ToolSucceeded
+  11|   | ToolErrored
+  12|   | ToolDeniedByPolicy
+  13|   | ToolNeverFinished
+  14| 
+  15| /// The closing `result` line.
+  16| type ResultLine =
+  17|   { Subtype: string
+  18|     StopReason: string option
+  19|     Error: string option
+  20|     FinalText: string
+  21|     DurationMs: int64
+  22|     InputTokens: int64
+  23|     OutputTokens: int64 }
+  24| 
+  25| type Event =
+  26|   | RunStart of sessionId: string
+  27|   | TurnStart of turn: int
+  28|   | ToolQueued of id: string * name: string * input: string
+  29|   | ToolCompleted of id: string * name: string * text: string
+  30|   | ToolErroredEvent of id: string * name: string * text: string
+  31|   | ToolDeniedEvent of id: string * name: string
+  32|   /// Command Code fixed up the model's tool input before sending it (tool_input_repaired,   [cite: scripts/lemmings/LemScore/CmdcStream.fs:32#sending]
+  33|   /// tool_input_coerced): a sign the tool's schema is easy for a weak model to get wrong.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:33#schema]
+  34|   | InputRepaired of tool: string * rules: string
+  35|   | RunErrorEvent of text: string
+  36|   | RunEnd of stopReason: string * turnCount: int
+  37|   | Result of ResultLine
+  38|   /// A line that is valid and known, and carries nothing the harness scores   [cite: scripts/lemmings/LemScore/CmdcStream.fs:38#carries]
+  39|   /// (text deltas, thinking, usage, message boundaries).   [cite: scripts/lemmings/LemScore/CmdcStream.fs:39#boundaries]
+  40|   | Noise
+  41|   /// A line the parser could not read, with the reason. Counted, never silently dropped.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:41#silently]
+  42|   | Unreadable of reason: string
+  43| 
+  44| let private tryProp (name: string) (el: JsonElement) : JsonElement option =
+  45|   match el.ValueKind with
+  46|   | JsonValueKind.Object ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:46#Object]
+  47|     match el.TryGetProperty name with   [cite: scripts/lemmings/LemScore/CmdcStream.fs:47#TryGetProperty]
+  48|     | true, v -> Some v
+  49|     | _ -> None
+  50|   | _ -> None
+  51| 
+  52| let private strProp (name: string) (el: JsonElement) : string option =
+  53|   tryProp name el
+  54|   |> Option.bind (fun v -> match v.ValueKind with JsonValueKind.String -> Some (v.GetString()) | _ -> None)
+  55| 
+  56| let private intProp (name: string) (el: JsonElement) : int64 option =
+  57|   tryProp name el
+  58|   |> Option.bind (fun v -> match v.ValueKind with JsonValueKind.Number -> Some (v.GetInt64()) | _ -> None)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:58#GetInt64]
+  59| 
+  60| /// A tool result is an array of `{type:"text",text}` blocks (or, for errors, a string).   [cite: scripts/lemmings/LemScore/CmdcStream.fs:60#blocks]
+  61| let private textOf (el: JsonElement) : string =
+  62|   match el.ValueKind with
+  63|   | JsonValueKind.String -> el.GetString() |> Option.ofObj |> Option.defaultValue ""   [cite: scripts/lemmings/LemScore/CmdcStream.fs:63#ofObj]
+  64|   | JsonValueKind.Array ->
+  65|     el.EnumerateArray()
+  66|     |> Seq.choose (strProp "text")   [cite: scripts/lemmings/LemScore/CmdcStream.fs:66#choose]
+  67|     |> String.concat "\n"
+  68|   | JsonValueKind.Null | JsonValueKind.Undefined -> ""   [cite: scripts/lemmings/LemScore/CmdcStream.fs:68#Undefined]
+  69|   | _ -> el.GetRawText()
+  70| 
+  71| let private parseEvent (ev: JsonElement) : Event =
+  72|   let kind = strProp "type" ev |> Option.defaultValue ""
+  73|   let str name = strProp name ev |> Option.defaultValue ""
+  74|   match kind with
+  75|   | "run_start" -> RunStart (str "sessionId")   [cite: scripts/lemmings/LemScore/CmdcStream.fs:75#run_start]
+  76|   | "turn_start" -> TurnStart (intProp "turnNumber" ev |> Option.map int |> Option.defaultValue 0)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:76#turn_start]
+  77|   | "tool_queued" ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:77#tool_queued]
+  78|     let input = tryProp "input" ev |> Option.map _.GetRawText() |> Option.defaultValue "{}"
+  79|     ToolQueued (str "toolCallId", str "toolName", input)
+  80|   | "tool_completed" ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:80#tool_completed]
+  81|     ToolCompleted (str "toolCallId", str "toolName", tryProp "result" ev |> Option.map textOf |> Option.defaultValue "")
+  82|   | "tool_errored" ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:82#tool_errored]
+  83|     ToolErroredEvent (str "toolCallId", str "toolName", tryProp "error" ev |> Option.map textOf |> Option.defaultValue "")
+  84|   | "tool_denied" -> ToolDeniedEvent (str "toolCallId", str "toolName")   [cite: scripts/lemmings/LemScore/CmdcStream.fs:84#tool_denied]
+  85|   | "tool_input_repaired" ->
+  86|     let rules =
+  87|       match tryProp "rulesFired" ev with   [cite: scripts/lemmings/LemScore/CmdcStream.fs:87#rulesFired]
+  88|       | Some a when a.ValueKind = JsonValueKind.Array ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:88#when]
+  89|         a.EnumerateArray() |> Seq.map (fun r -> r.ToString()) |> String.concat ","   [cite: scripts/lemmings/LemScore/CmdcStream.fs:89#ToString]
+  90|       | _ -> "unspecified"   [cite: scripts/lemmings/LemScore/CmdcStream.fs:90#unspecified]
+  91|     InputRepaired (str "toolName", rules)
+  92|   | "tool_input_coerced" -> InputRepaired (str "toolName", sprintf "coerced from %s" (str "rawType"))   [cite: scripts/lemmings/LemScore/CmdcStream.fs:92#rawType]
+  93|   | "run_error" ->
+  94|     let text =
+  95|       tryProp "error" ev
+  96|       |> Option.map (fun e -> match strProp "message" e with Some m -> m | None -> textOf e)
+  97|       |> Option.defaultValue "run_error with no error body"
+  98|     RunErrorEvent text
+  99|   | "run_end" ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:99#run_end]
+ 100|     let result = tryProp "result" ev
+ 101|     let stop = result |> Option.bind (strProp "stopReason") |> Option.defaultValue ""
+ 102|     let turns = result |> Option.bind (intProp "turnCount") |> Option.map int |> Option.defaultValue 0
+ 103|     RunEnd (stop, turns)
+ 104|   | "" -> Unreadable "event has no type"
+ 105|   | _ -> Noise
+ 106| 
+ 107| let parseLine (line: string) : Event =
+ 108|   match line.Trim() with   [cite: scripts/lemmings/LemScore/CmdcStream.fs:108#Trim]
+ 109|   | "" -> Noise
+ 110|   | text ->
+ 111|     try
+ 112|       use doc = JsonDocument.Parse text   [cite: scripts/lemmings/LemScore/CmdcStream.fs:112#JsonDocument]
+ 113|       let root = doc.RootElement   [cite: scripts/lemmings/LemScore/CmdcStream.fs:113#RootElement]
+ 114|       match strProp "type" root with
+ 115|       | Some "event" ->
+ 116|         match tryProp "event" root with
+ 117|         | Some ev -> parseEvent ev
+ 118|         | None -> Unreadable "event line without an event body"   [cite: scripts/lemmings/LemScore/CmdcStream.fs:118#without]
+ 119|       | Some "result" ->
+ 120|         let usage = tryProp "usage" root
+ 121|         Result
+ 122|           { Subtype = strProp "subtype" root |> Option.defaultValue ""   [cite: scripts/lemmings/LemScore/CmdcStream.fs:122#subtype]
+ 123|             StopReason = strProp "stopReason" root
+ 124|             Error = strProp "error" root
+ 125|             FinalText = strProp "finalText" root |> Option.defaultValue ""   [cite: scripts/lemmings/LemScore/CmdcStream.fs:125#finalText]
+ 126|             DurationMs = intProp "durationMs" root |> Option.defaultValue 0L   [cite: scripts/lemmings/LemScore/CmdcStream.fs:126#durationMs]
+ 127|             InputTokens = usage |> Option.bind (intProp "inputTokens") |> Option.defaultValue 0L   [cite: scripts/lemmings/LemScore/CmdcStream.fs:127#inputTokens]
+ 128|             OutputTokens = usage |> Option.bind (intProp "outputTokens") |> Option.defaultValue 0L }   [cite: scripts/lemmings/LemScore/CmdcStream.fs:128#outputTokens]
+ 129|       | Some other -> Unreadable (sprintf "unknown line type '%s'" other)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:129#unknown]
+ 130|       | None -> Unreadable "line has no type"
+ 131|     with :? JsonException as ex -> Unreadable (sprintf "not JSON: %s" ex.Message)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:131#JsonException]
+ 132| 
+ 133| /// One tool call, from the moment it was queued to its result.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:133#moment]
+ 134| type ToolCall =
+ 135|   { Id: string
+ 136|     Name: string
+ 137|     Input: string
+ 138|     Turn: int
+ 139|     Outcome: ToolOutcome
+ 140|     Text: string }
+ 141| 
+ 142| type RunStream =
+ 143|   { SessionId: string option
+ 144|     Turns: int
+ 145|     Calls: ToolCall list
+ 146|     RunErrors: string list
+ 147|     /// (tool, rules) for every input Command Code had to repair.
+ 148|     Repairs: (string * string) list
+ 149|     EndStopReason: string option
+ 150|     Result: ResultLine option
+ 151|     Unreadable: string list }
+ 152| 
+ 153| let emptyStream : RunStream =
+ 154|   { SessionId = None; Turns = 0; Calls = []; RunErrors = []; Repairs = []; EndStopReason = None; Result = None; Unreadable = [] }
+ 155| 
+ 156| let private updateCall (id: string) (f: ToolCall -> ToolCall) (calls: ToolCall list) : ToolCall list =
+ 157|   calls |> List.map (fun c -> if c.Id = id then f c else c)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:157#then]
+ 158| 
+ 159| /// Folds one event into the stream. Calls are kept newest-first while folding.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:159#folding]
+ 160| let step (stream: RunStream) (event: Event) : RunStream =
+ 161|   match event with
+ 162|   | RunStart sid -> { stream with SessionId = Some sid }
+ 163|   | TurnStart turn -> { stream with Turns = max stream.Turns turn }
+ 164|   | ToolQueued (id, name, input) ->
+ 165|     let call = { Id = id; Name = name; Input = input; Turn = stream.Turns; Outcome = ToolNeverFinished; Text = "" }
+ 166|     { stream with Calls = call :: stream.Calls }
+ 167|   | ToolCompleted (id, _, text) ->
+ 168|     { stream with Calls = updateCall id (fun c -> { c with Outcome = ToolSucceeded; Text = text }) stream.Calls }
+ 169|   | ToolErroredEvent (id, _, text) ->
+ 170|     { stream with Calls = updateCall id (fun c -> { c with Outcome = ToolErrored; Text = text }) stream.Calls }
+ 171|   | ToolDeniedEvent (id, name) ->
+ 172|     let exists = stream.Calls |> List.exists (fun c -> c.Id = id)
+ 173|     match exists with
+ 174|     | true -> { stream with Calls = updateCall id (fun c -> { c with Outcome = ToolDeniedByPolicy }) stream.Calls }
+ 175|     | false ->   [cite: scripts/lemmings/LemScore/CmdcStream.fs:175#false]
+ 176|       let call = { Id = id; Name = name; Input = "{}"; Turn = stream.Turns; Outcome = ToolDeniedByPolicy; Text = "" }
+ 177|       { stream with Calls = call :: stream.Calls }
+ 178|   | InputRepaired (tool, rules) -> { stream with Repairs = (tool, rules) :: stream.Repairs }
+ 179|   | RunErrorEvent text -> { stream with RunErrors = text :: stream.RunErrors }
+ 180|   | RunEnd (stop, turns) -> { stream with EndStopReason = Some stop; Turns = max stream.Turns turns }
+ 181|   | Result r -> { stream with Result = Some r }
+ 182|   | Noise -> stream
+ 183|   | Unreadable reason -> { stream with Unreadable = reason :: stream.Unreadable }
+ 184| 
+ 185| let ofLines (lines: string seq) : RunStream =   [cite: scripts/lemmings/LemScore/CmdcStream.fs:185#ofLines]
+ 186|   let folded = lines |> Seq.map parseLine |> Seq.fold step emptyStream
+ 187|   { folded with Calls = List.rev folded.Calls; RunErrors = List.rev folded.RunErrors; Repairs = List.rev folded.Repairs; Unreadable = List.rev folded.Unreadable }
+ 188| 
+ 189| /// The prefix Command Code gives every tool a registered MCP server exposes.   [cite: scripts/lemmings/LemScore/CmdcStream.fs:189#registered]
+ 190| let sagefsPrefix = "mcp__sagefs__"   [cite: scripts/lemmings/LemScore/CmdcStream.fs:190#mcp__sagefs__]
+ 191| 
+ 192| let isSagefsCall (call: ToolCall) : bool = call.Name.StartsWith(sagefsPrefix, StringComparison.Ordinal)   [cite: scripts/lemmings/LemScore/CmdcStream.fs:192#StringComparison]
+ 193| 
+ 194| let sagefsToolName (call: ToolCall) : string = call.Name.Substring sagefsPrefix.Length   [cite: scripts/lemmings/LemScore/CmdcStream.fs:194#sagefsToolName]
+ 195| 
+
+=== scripts/lemmings/LemScore/SharedDaemon.fs (432 lines, cut after 250 lines)
+   1| /// Everything the harness says to the ONE shared SageFs daemon (Will's dev daemon on 37749).   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:1#Everything]
+   2| /// It only ever reads, or stops sessions by exact id that live under a lemming's own run   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:2#live]
+   3| /// directory. It never starts, stops, restarts or configures the daemon.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:3#configures]
+   4| module LemScore.SharedDaemon   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:4#SharedDaemon]
+   5| 
+   6| open System
+   7| open System.Net.Http
+   8| open System.Text
+   9| open System.Text.Json
+  10| open LemScore.Types   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:10#Types]
+  11| 
+  12| /// The shared dev daemon: MCP/HTTP port and the dashboard port beside it.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:12#beside]
+  13| let defaultMcpPort = 37749   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:13#defaultMcpPort]
+  14| let dashboardPortFor (mcpPort: int) = mcpPort + 1   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:14#dashboardPortFor]
+  15| 
+  16| /// Every request is short and bounded: a daemon that does not answer in this long is
+  17| /// treated as unreachable, not waited for.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:17#treated]
+  18| let requestTimeout = TimeSpan.FromSeconds 10.0
+  19| 
+  20| /// A lemming is not dispatched below this much available machine memory.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:20#dispatched]
+  21| let minAvailableBytes = 8L * 1024L * 1024L * 1024L
+  22| 
+  23| /// The only memoryPressure value that lets a lemming start (see get_daemon_status).   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:23#lets]
+  24| let calmPressure = "normal"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:24#normal]
+  25| 
+  26| /// How long, and how often, the harness waits for the machine to have room before it   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:26#have]
+  27| /// gives up and refuses. Bounded: it never waits forever.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:27#Bounded]
+  28| let capacityPollInterval = TimeSpan.FromSeconds 30.0
+  29| let capacityMaxWait = TimeSpan.FromMinutes 10.0   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:29#FromMinutes]
+  30| 
+  31| /// After a stop, the sessions list is re-read this many times, this far apart.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:31#After]
+  32| let stopVerifyAttempts = 5
+  33| let stopVerifyInterval = TimeSpan.FromSeconds 1.0
+  34| 
+  35| let private mcpAccept = "application/json, text/event-stream"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:35#event]
+  36| let private mcpSessionHeader = "Mcp-Session-Id"
+  37| let private mcpProtocolVersion = "2025-03-26"
+  38| 
+  39| let private client = lazy (new HttpClient(Timeout = requestTimeout))   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:39#HttpClient]
+  40| 
+  41| let private baseUrl (port: int) = sprintf "http://localhost:%d" port   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:41#localhost]
+  42| 
+  43| let private tryGet (url: string) : Result<string, string> =
+  44|   try
+  45|     use resp = client.Value.GetAsync(url).GetAwaiter().GetResult()   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:45#GetAsync]
+  46|     let body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  47|     match resp.IsSuccessStatusCode with
+  48|     | true -> Ok body
+  49|     | false -> Error (sprintf "GET %s answered HTTP %d" url (int resp.StatusCode))
+  50|   with ex -> Error (sprintf "GET %s failed: %s" url ex.Message)
+  51| 
+  52| let private tryPostJson (url: string) (json: string) : Result<string, string> =
+  53|   try
+  54|     use content = new StringContent(json, Encoding.UTF8, "application/json")
+  55|     use resp = client.Value.PostAsync(url, content).GetAwaiter().GetResult()   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:55#PostAsync]
+  56|     let body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+  57|     match resp.IsSuccessStatusCode with
+  58|     | true -> Ok body
+  59|     | false -> Error (sprintf "POST %s answered HTTP %d: %s" url (int resp.StatusCode) body)
+  60|   with ex -> Error (sprintf "POST %s failed: %s" url ex.Message)
+  61| 
+  62| let private str (name: string) (el: JsonElement) : string option =
+  63|   match el.ValueKind with
+  64|   | JsonValueKind.Object ->
+  65|     match el.TryGetProperty name with
+  66|     | true, v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+  67|     | _ -> None
+  68|   | _ -> None
+  69| 
+  70| let private prop (name: string) (el: JsonElement) : JsonElement option =
+  71|   match el.ValueKind with
+  72|   | JsonValueKind.Object ->
+  73|     match el.TryGetProperty name with
+  74|     | true, v -> Some v
+  75|     | _ -> None
+  76|   | _ -> None
+  77| 
+  78| // ---- health --------------------------------------------------------------------------
+  79| 
+  80| type Health =
+  81|   { Healthy: bool
+  82|     Overall: string
+  83|     Version: string
+  84|     MemoryPressure: string }
+  85| 
+  86| let parseHealth (body: string) : Result<Health, string> =
+  87|   try
+  88|     use doc = JsonDocument.Parse body
+  89|     let root = doc.RootElement
+  90|     let healthy =
+  91|       match prop "healthy" root with
+  92|       | Some v -> v.ValueKind = JsonValueKind.True   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:92#True]
+  93|       | None -> false
+  94|     Ok { Healthy = healthy
+  95|          Overall = str "overall" root |> Option.defaultValue "unknown"
+  96|          Version = str "version" root |> Option.defaultValue "unknown"
+  97|          MemoryPressure = str "memoryPressure" root |> Option.defaultValue "unknown" }
+  98|   with :? JsonException as ex -> Error (sprintf "/health was not JSON: %s" ex.Message)
+  99| 
+ 100| let health (mcpPort: int) : Result<Health, string> =
+ 101|   tryGet (baseUrl mcpPort + "/health") |> Result.bind parseHealth
+ 102| 
+ 103| // ---- get_daemon_status over MCP --------------------------------------------------------
+ 104| 
+ 105| type DaemonStatus =
+ 106|   { DaemonVersion: string
+ 107|     CoreVersion: string
+ 108|     MemoryPressure: string
+ 109|     AvailableBytes: int64   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:109#int64]
+ 110|     ActiveLeases: int }
+ 111| 
+ 112| let parseDaemonStatus (text: string) : Result<DaemonStatus, string> =
+ 113|   try
+ 114|     use doc = JsonDocument.Parse text
+ 115|     let root = doc.RootElement
+ 116|     let available =
+ 117|       prop "machineMemory" root
+ 118|       |> Option.bind (prop "availableBytes")
+ 119|       |> Option.map (fun v -> v.GetInt64())   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:119#GetInt64]
+ 120|     let leases =
+ 121|       prop "leases" root
+ 122|       |> Option.bind (prop "activeCount")   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:122#activeCount]
+ 123|       |> Option.map (fun v -> v.GetInt32())   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:123#GetInt32]
+ 124|       |> Option.defaultValue 0
+ 125|     match available with
+ 126|     | None -> Error "get_daemon_status carried no machineMemory.availableBytes"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:126#carried]
+ 127|     | Some bytes ->
+ 128|       Ok { DaemonVersion = str "daemonVersion" root |> Option.defaultValue "unknown"
+ 129|            CoreVersion = str "coreVersion" root |> Option.defaultValue "unknown"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:129#coreVersion]
+ 130|            MemoryPressure = str "memoryPressure" root |> Option.defaultValue "unknown"
+ 131|            AvailableBytes = bytes
+ 132|            ActiveLeases = leases }
+ 133|   with :? JsonException as ex -> Error (sprintf "get_daemon_status was not JSON: %s" ex.Message)
+ 134| 
+ 135| /// An MCP streamable-HTTP reply is either plain JSON or SSE; either way the JSON-RPC   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:135#streamable]
+ 136| /// message is the last `data:` payload (or the whole body).   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:136#message]
+ 137| let jsonRpcPayload (body: string) : string =
+ 138|   let dataLines =
+ 139|     body.Split('\n')
+ 140|     |> Array.map _.TrimEnd('\r')
+ 141|     |> Array.filter (fun l -> l.StartsWith "data:")
+ 142|     |> Array.map (fun l -> l.Substring(5).Trim())
+ 143|   match Array.tryLast dataLines with
+ 144|   | Some last -> last
+ 145|   | None -> body.Trim()
+ 146| 
+ 147| let private rpc (id: int) (method': string) (parameters: string) =
+ 148|   sprintf """{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}""" id method' parameters   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:148#params]
+ 149| 
+ 150| /// Calls one MCP tool the way any client does (initialize, initialized, tools/call),   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:150#Calls]
+ 151| /// closes its MCP session, and returns the tool's first text block.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:151#returns]
+ 152| let callTool (mcpPort: int) (tool: string) : Result<string, string> =
+ 153|   let url = baseUrl mcpPort + "/"
+ 154|   try
+ 155|     let send (json: string) (sessionId: string option) =
+ 156|       use req = new HttpRequestMessage(HttpMethod.Post, url)
+ 157|       req.Content <- new StringContent(json, Encoding.UTF8, "application/json")
+ 158|       req.Headers.TryAddWithoutValidation("Accept", mcpAccept) |> ignore
+ 159|       sessionId |> Option.iter (fun s -> req.Headers.TryAddWithoutValidation(mcpSessionHeader, s) |> ignore)
+ 160|       use resp = client.Value.SendAsync(req).GetAwaiter().GetResult()
+ 161|       let body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+ 162|       let sid =
+ 163|         match resp.Headers.TryGetValues mcpSessionHeader with   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:163#TryGetValues]
+ 164|         | true, values -> Seq.tryHead values   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:164#tryHead]
+ 165|         | _ -> None
+ 166|       resp.IsSuccessStatusCode, sid, body
+ 167|     let initParams =
+ 168|       sprintf """{"protocolVersion":"%s","capabilities":{},"clientInfo":{"name":"lem-harness","version":"1"}}""" mcpProtocolVersion   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:168#protocolVersion]
+ 169|     match send (rpc 1 "initialize" initParams) None with
+ 170|     | false, _, body -> Error (sprintf "MCP initialize was refused: %s" body)
+ 171|     | true, None, _ -> Error "MCP initialize returned no Mcp-Session-Id"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:171#returned]
+ 172|     | true, Some sid, _ ->
+ 173|       let close () =
+ 174|         try
+ 175|           use req = new HttpRequestMessage(HttpMethod.Delete, url)   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:175#Delete]
+ 176|           req.Headers.TryAddWithoutValidation(mcpSessionHeader, sid) |> ignore
+ 177|           use r = client.Value.SendAsync(req).GetAwaiter().GetResult()
+ 178|           ()
+ 179|         with _ -> ()
+ 180|       try
+ 181|         send """{"jsonrpc":"2.0","method":"notifications/initialized"}""" (Some sid) |> ignore   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:181#notifications]
+ 182|         let callParams = sprintf """{"name":"%s","arguments":{}}""" tool   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:182#arguments]
+ 183|         match send (rpc 2 "tools/call" callParams) (Some sid) with
+ 184|         | false, _, body -> Error (sprintf "tools/call %s was refused: %s" tool body)
+ 185|         | true, _, body ->
+ 186|           use doc = JsonDocument.Parse(jsonRpcPayload body)
+ 187|           let result = prop "result" doc.RootElement
+ 188|           let text =
+ 189|             result
+ 190|             |> Option.bind (prop "content")
+ 191|             |> Option.bind (fun c -> if c.ValueKind = JsonValueKind.Array && c.GetArrayLength() > 0 then Some c.[0] else None)   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:191#GetArrayLength]
+ 192|             |> Option.bind (str "text")
+ 193|           match text with
+ 194|           | Some t -> Ok t
+ 195|           | None -> Error (sprintf "tools/call %s answered without a text block" tool)   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:195#without]
+ 196|       finally close ()   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:196#finally]
+ 197|   with ex -> Error (sprintf "MCP call %s failed: %s" tool ex.Message)
+ 198| 
+ 199| let daemonStatus (mcpPort: int) : Result<DaemonStatus, string> =
+ 200|   callTool mcpPort "get_daemon_status" |> Result.bind parseDaemonStatus
+ 201| 
+ 202| /// Pure: is there room to dispatch a lemming right now?   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:202#right]
+ 203| let checkCapacity (status: DaemonStatus) : Result<unit, string> =
+ 204|   match status.MemoryPressure = calmPressure, status.AvailableBytes >= minAvailableBytes with
+ 205|   | true, true -> Ok ()
+ 206|   | false, _ -> Error (sprintf "the daemon reports memoryPressure '%s', not '%s'" status.MemoryPressure calmPressure)   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:206#reports]
+ 207|   | true, false ->
+ 208|     Error (sprintf "only %.1f GB of machine memory is available, the floor is %.0f GB"   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:208#floor]
+ 209|              (float status.AvailableBytes / 1073741824.0) (float minAvailableBytes / 1073741824.0))   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:209#float]
+ 210| 
+ 211| type ReadyDaemon =
+ 212|   { Health: Health
+ 213|     Status: DaemonStatus }
+ 214| 
+ 215| /// The whole gate `lem_use_shared_daemon` stands on. Refuses (Error with the reason) when   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:215#lem_use_shared_daemon]
+ 216| /// the daemon is unreachable, unhealthy, or short of capacity after the bounded wait.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:216#unhealthy]
+ 217| /// Never starts a daemon.   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:217#Never]
+ 218| let useShared (mcpPort: int) (wait: bool) : Result<ReadyDaemon, string> =   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:218#useShared]
+ 219|   match health mcpPort with
+ 220|   | Error e -> Error (sprintf "the shared daemon on %d is unreachable: %s. The harness never starts one." mcpPort e)
+ 221|   | Ok h when not h.Healthy ->
+ 222|     Error (sprintf "the shared daemon on %d answers but is not healthy (overall: %s)" mcpPort h.Overall)
+ 223|   | Ok h ->
+ 224|     let deadline = DateTime.UtcNow + capacityMaxWait
+ 225|     let rec settle () =
+ 226|       match daemonStatus mcpPort with
+ 227|       | Error e -> Error (sprintf "could not read get_daemon_status from %d: %s" mcpPort e)   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:227#from]
+ 228|       | Ok status ->
+ 229|         match checkCapacity status with
+ 230|         | Ok () -> Ok { Health = h; Status = status }
+ 231|         | Error why when wait && DateTime.UtcNow < deadline ->
+ 232|           eprintfn "waiting for capacity: %s" why   [cite: scripts/lemmings/LemScore/SharedDaemon.fs:232#eprintfn]
+ 233|           Threading.Thread.Sleep capacityPollInterval
+ 234|           settle ()
+ 235|         | Error why -> Error (sprintf "no room to dispatch a lemming: %s" why)
+ 236|     settle ()
+ 237| 
+ 238| // ---- sessions ------------------------------------------------------------------------
+ 239| 
+ 240| type SessionInfo =
+ 241|   { Id: string
+ 242|     Status: string
+ 243|     WorkingDirectory: string
+ 244|     ProjectPaths: string list
+ 245|     Workflow: string }
+ 246| 
+ 247| let parseSessions (body: string) : Result<SessionInfo list, string> =
+ 248|   try
+ 249|     use doc = JsonDocument.Parse body
+ 250|     let strings (name: string) (el: JsonElement) =
+
+=== scripts/lemmings/LemScore/Classify.fs (380 lines, cut after 250 lines)
+   1| /// Turns one run's stream plus the harness's own measurements into an outcome from the   [cite: scripts/lemmings/LemScore/Classify.fs:1#measurements]
+   2| /// closed set and a `fellOver` list. Pure: no files, no network, so every rule is a test.   [cite: scripts/lemmings/LemScore/Classify.fs:2#network]
+   3| module LemScore.Classify   [cite: scripts/lemmings/LemScore/Classify.fs:3#Classify]
+   4| 
+   5| open System
+   6| open System.Text.Json
+   7| open System.Text.RegularExpressions   [cite: scripts/lemmings/LemScore/Classify.fs:7#RegularExpressions]
+   8| open LemScore.Types   [cite: scripts/lemmings/LemScore/Classify.fs:8#Types]
+   9| open LemScore.CmdcStream   [cite: scripts/lemmings/LemScore/Classify.fs:9#CmdcStream]
+  10| 
+  11| /// Facts the harness measured itself, outside the sandbox.   [cite: scripts/lemmings/LemScore/Classify.fs:11#measured]
+  12| type RunFacts =
+  13|   { Stream: RunStream
+  14|     CmdcExit: int
+  15|     Oracle: OracleVerdict   [cite: scripts/lemmings/LemScore/Classify.fs:15#OracleVerdict]
+  16|     /// Output of the oracle, kept as evidence when it fails.   [cite: scripts/lemmings/LemScore/Classify.fs:16#fails]
+  17|     OracleOutput: string
+  18|     Cleanup: Cleanup
+  19|     /// Sessions the lemming left under its run directory (read before the cleanup stopped them).   [cite: scripts/lemmings/LemScore/Classify.fs:19#directory]
+  20|     ResidueSessions: string list }
+  21| 
+  22| type ProviderKind =
+  23|   | RateLimited
+  24|   | InsufficientCredits
+  25|   | ConnectionFailed
+  26|   | ServerFailed
+  27| 
+  28| module ProviderKind =
+  29|   let toString (k: ProviderKind) : string =
+  30|     match k with
+  31|     | RateLimited -> "rate-limited"   [cite: scripts/lemmings/LemScore/Classify.fs:31#limited]
+  32|     | InsufficientCredits -> "insufficient-credits"
+  33|     | ConnectionFailed -> "connection"
+  34|     | ServerFailed -> "server"
+  35| 
+  36| type Assessment =
+  37|   { Outcome: Outcome
+  38|     Reason: string
+  39|     Provider: ProviderKind option
+  40|     FellOver: FellOver list }
+  41| 
+  42| // ---- tool and error vocabulary -----------------------------------------------------------   [cite: scripts/lemmings/LemScore/Classify.fs:42#vocabulary]
+  43| 
+  44| let stageOfTool (tool: string) : Stage =
+  45|   match tool with
+  46|   | "create_project_session" | "create_solution_session" | "create_bare_session" -> SessionCreate   [cite: scripts/lemmings/LemScore/Classify.fs:46#create_solution_session]
+  47|   | "get_session_status" -> SessionWarmup
+  48|   | "send_fsharp_code" | "check_fsharp_code" | "get_recent_fsi_events" | "cancel_eval" -> Eval   [cite: scripts/lemmings/LemScore/Classify.fs:48#get_recent_fsi_events]
+  49|   | "hard_reset_fsi_session" | "reset_fsi_session" -> Reload   [cite: scripts/lemmings/LemScore/Classify.fs:49#hard_reset_fsi_session]
+  50|   | "run_tests" | "list_tests" | "targeted_verify" | "explain_test_failure" | "coverage_intel" -> Tests   [cite: scripts/lemmings/LemScore/Classify.fs:50#explain_test_failure]
+  51|   | "acquire_full_build_lease" | "acquire_test_suite_lease" | "acquire_run_app_lease" | "release_work_lease" -> Lease   [cite: scripts/lemmings/LemScore/Classify.fs:51#acquire_full_build_lease]
+  52|   | "stop_session" -> Cleanup   [cite: scripts/lemmings/LemScore/Classify.fs:52#stop_session]
+  53|   | _ -> OtherTool
+  54| 
+  55| let private errorPrefixes = [ "Error"; "Failed"; "Cannot"; "Blocked"; "Rejected"; "Unable"; "Invalid" ]   [cite: scripts/lemmings/LemScore/Classify.fs:55#Rejected]
+  56| 
+  57| /// SageFs' agent-facing errors end with " → Next: <action>" (SageFsError.describeForAgent).   [cite: scripts/lemmings/LemScore/Classify.fs:57#describeForAgent]
+  58| let private nextHint = " → Next: "
+  59| 
+  60| /// Plain "success: false" or a non-null "error" in a JSON reply.   [cite: scripts/lemmings/LemScore/Classify.fs:60#Plain]
+  61| let private jsonSaysFailed (text: string) : bool =
+  62|   match text.TrimStart().StartsWith "{" with
+  63|   | false -> false
+  64|   | true ->
+  65|     try
+  66|       use doc = JsonDocument.Parse text
+  67|       let root = doc.RootElement
+  68|       let successFalse =
+  69|         match root.TryGetProperty "success" with
+  70|         | true, v -> v.ValueKind = JsonValueKind.False
+  71|         | _ -> false
+  72|       let errorSet =
+  73|         match root.TryGetProperty "error" with
+  74|         | true, v -> v.ValueKind = JsonValueKind.String && not (String.IsNullOrWhiteSpace(v.GetString()))
+  75|         | _ -> false
+  76|       successFalse || errorSet
+  77|     with :? JsonException -> false
+  78| 
+  79| /// What an eval that did not compile or threw starts with. It is the lemming's own code   [cite: scripts/lemmings/LemScore/Classify.fs:79#compile]
+  80| /// failing, which is the RED step of the loop SageFs teaches, so it is counted apart from   [cite: scripts/lemmings/LemScore/Classify.fs:80#teaches]
+  81| /// SageFs itself failing.
+  82| let private evalFailurePrefix = "Error: Evaluation failed"   [cite: scripts/lemmings/LemScore/Classify.fs:82#Evaluation]
+  83| 
+  84| let isEvalFailure (call: ToolCall) : bool =
+  85|   isSagefsCall call
+  86|   && (match sagefsToolName call with "send_fsharp_code" | "check_fsharp_code" -> true | _ -> false)
+  87|   && call.Text.TrimStart().StartsWith(evalFailurePrefix, StringComparison.Ordinal)
+  88| 
+  89| /// Did this SageFs MCP call fail? An errored tool (cmdc reports an MCP isError result as   [cite: scripts/lemmings/LemScore/Classify.fs:89#reports]
+  90| /// tool_errored), a refused one, or a reply phrased as a refusal. The lemming's own eval   [cite: scripts/lemmings/LemScore/Classify.fs:90#tool_errored]
+  91| /// failing is not counted here (see isEvalFailure).
+  92| let isSagefsError (call: ToolCall) : bool =
+  93|   match call.Outcome with
+  94|   | _ when isEvalFailure call -> false
+  95|   | ToolErrored | ToolDeniedByPolicy -> true   [cite: scripts/lemmings/LemScore/Classify.fs:95#ToolErrored]
+  96|   | ToolNeverFinished -> false   [cite: scripts/lemmings/LemScore/Classify.fs:96#ToolNeverFinished]
+  97|   | ToolSucceeded ->
+  98|     let text = call.Text.TrimStart()
+  99|     errorPrefixes |> List.exists (fun p -> text.StartsWith(p, StringComparison.OrdinalIgnoreCase))   [cite: scripts/lemmings/LemScore/Classify.fs:99#OrdinalIgnoreCase]
+ 100|     || call.Text.Contains nextHint
+ 101|     || jsonSaysFailed call.Text
+ 102| 
+ 103| /// The sandbox's own scaffolding in `ps -eo pid,ppid,etimes,args` output; anything else   [cite: scripts/lemmings/LemScore/Classify.fs:103#anything]
+ 104| /// still alive when cmdc exited was left by the lemming (a build server node, a stray app).   [cite: scripts/lemmings/LemScore/Classify.fs:104#exited]
+ 105| let private scaffolding = [ "bwrap "; "bash -c"; "ps -eo"; "timeout "; "cmdc " ]   [cite: scripts/lemmings/LemScore/Classify.fs:105#bwrap]
+ 106| 
+ 107| /// The harness's own supervisor, which runs cmdc inside the sandbox and lists the survivors   [cite: scripts/lemmings/LemScore/Classify.fs:107#survivors]
+ 108| /// (`dotnet <dir>/LemRun.dll supervise ...`).
+ 109| let private supervisorMarker = "LemRun.dll supervise"
+ 110| 
+ 111| let leftoverProcesses (psText: string) : string list =   [cite: scripts/lemmings/LemScore/Classify.fs:111#leftoverProcesses]
+ 112|   psText.Split('\n')
+ 113|   |> Array.map _.Trim()
+ 114|   |> Array.filter (fun l -> l <> "")
+ 115|   |> Array.choose (fun line ->   [cite: scripts/lemmings/LemScore/Classify.fs:115#choose]
+ 116|     // pid ppid etimes args...
+ 117|     match line.Split([| ' ' |], 4, StringSplitOptions.RemoveEmptyEntries) with   [cite: scripts/lemmings/LemScore/Classify.fs:117#StringSplitOptions]
+ 118|     | [| _; _; _; args |] when not (scaffolding |> List.exists (fun s -> args.StartsWith(s, StringComparison.Ordinal)) || args.Contains supervisorMarker) -> Some args
+ 119|     | _ -> None)
+ 120|   |> Array.toList
+ 121| 
+ 122| let sagefsCalls (stream: RunStream) : ToolCall list =
+ 123|   stream.Calls |> List.filter isSagefsCall
+ 124| 
+ 125| let private firstLine (text: string) : string =
+ 126|   text.Split('\n') |> Array.tryHead |> Option.defaultValue "" |> _.Trim()
+ 127| 
+ 128| let private clip (limit: int) (text: string) : string =
+ 129|   match text.Length > limit with
+ 130|   | true -> text.Substring(0, limit) + "..."
+ 131|   | false -> text
+ 132| 
+ 133| let symptomLimit = 200
+ 134| let evidenceLimit = 400
+ 135| 
+ 136| /// The shell command of a non-MCP tool call (cmdc names its shell tool shell_command).   [cite: scripts/lemmings/LemScore/Classify.fs:136#shell_command]
+ 137| let shellCommand (call: ToolCall) : string option =
+ 138|   match isSagefsCall call with
+ 139|   | true -> None
+ 140|   | false ->
+ 141|     try
+ 142|       use doc = JsonDocument.Parse call.Input
+ 143|       match doc.RootElement.TryGetProperty "command" with
+ 144|       | true, v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+ 145|       | _ -> None
+ 146|     with :? JsonException -> None
+ 147| 
+ 148| let private dotnetLoop = Regex(@"\bdotnet\s+(build|test|run|fsi|msbuild)\b", RegexOptions.Compiled)   [cite: scripts/lemmings/LemScore/Classify.fs:148#bdotnet]
+ 149| 
+ 150| let private isSuccessfulEval (call: ToolCall) : bool =
+ 151|   isSagefsCall call && sagefsToolName call = "send_fsharp_code" && call.Outcome = ToolSucceeded
+ 152|   && not (isSagefsError call) && not (isEvalFailure call)
+ 153| 
+ 154| /// How many evals failed as the lemming's own code (RED steps and typos alike).   [cite: scripts/lemmings/LemScore/Classify.fs:154#evals]
+ 155| let evalFailures (stream: RunStream) : int =   [cite: scripts/lemmings/LemScore/Classify.fs:155#evalFailures]
+ 156|   stream.Calls |> List.filter isEvalFailure |> List.length   [cite: scripts/lemmings/LemScore/Classify.fs:156#length]
+ 157| 
+ 158| // ---- provider ---------------------------------------------------------------------------
+ 159| 
+ 160| let private quotaWords = Regex(@"today's limit|usage limit|rate limit|insufficient credits|quota", RegexOptions.IgnoreCase ||| RegexOptions.Compiled)   [cite: scripts/lemmings/LemScore/Classify.fs:160#today]
+ 161| 
+ 162| let providerKind (facts: RunFacts) : ProviderKind option =
+ 163|   let errText =
+ 164|     (facts.Stream.Result |> Option.bind _.Error |> Option.toList) @ facts.Stream.RunErrors   [cite: scripts/lemmings/LemScore/Classify.fs:164#RunErrors]
+ 165|     |> String.concat " "
+ 166|   match facts.CmdcExit with
+ 167|   | e when e = CmdcExit.rateLimited -> Some RateLimited   [cite: scripts/lemmings/LemScore/Classify.fs:167#rateLimited]
+ 168|   | e when e = CmdcExit.insufficientCredits -> Some InsufficientCredits   [cite: scripts/lemmings/LemScore/Classify.fs:168#insufficientCredits]
+ 169|   | e when e = CmdcExit.connectionError -> Some ConnectionFailed   [cite: scripts/lemmings/LemScore/Classify.fs:169#connectionError]
+ 170|   | e when e = CmdcExit.serverError -> Some ServerFailed   [cite: scripts/lemmings/LemScore/Classify.fs:170#serverError]
+ 171|   | _ when quotaWords.IsMatch errText -> Some RateLimited
+ 172|   | _ -> None
+ 173| 
+ 174| // ---- fellOver ---------------------------------------------------------------------------
+ 175| 
+ 176| let private errorFellOvers (calls: ToolCall list) : FellOver list =
+ 177|   calls
+ 178|   |> List.filter (fun c -> isSagefsCall c && isSagefsError c)
+ 179|   |> List.groupBy (fun c -> stageOfTool (sagefsToolName c), clip symptomLimit (firstLine (if String.IsNullOrWhiteSpace c.Text then "(no text)" else c.Text)))   [cite: scripts/lemmings/LemScore/Classify.fs:179#groupBy]
+ 180|   |> List.map (fun ((stage, symptom), group) ->
+ 181|     let first = List.head group
+ 182|     let times = if group.Length > 1 then sprintf " (x%d)" group.Length else ""
+ 183|     { Stage = stage
+ 184|       Symptom = symptom + times
+ 185|       Evidence = clip evidenceLimit (sprintf "%s at turn %d, input %s" (sagefsToolName first) first.Turn first.Input) })
+ 186| 
+ 187| let private deniedFellOvers (calls: ToolCall list) : FellOver list =
+ 188|   calls
+ 189|   |> List.filter (fun c -> c.Outcome = ToolDeniedByPolicy)
+ 190|   |> List.map _.Name
+ 191|   |> List.distinct
+ 192|   |> List.map (fun name ->
+ 193|     { Stage = ToolSurface   [cite: scripts/lemmings/LemScore/Classify.fs:193#ToolSurface]
+ 194|       Symptom = sprintf "called a tool that does not exist: %s" name
+ 195|       Evidence = "Command Code refused it as not among the tools offered" })   [cite: scripts/lemmings/LemScore/Classify.fs:195#offered]
+ 196| 
+ 197| /// Command Code fixing up a tool input is how a weak model's schema mistakes show.   [cite: scripts/lemmings/LemScore/Classify.fs:197#mistakes]
+ 198| let private repairFellOvers (repairs: (string * string) list) : FellOver list =
+ 199|   repairs
+ 200|   |> List.countBy id   [cite: scripts/lemmings/LemScore/Classify.fs:200#countBy]
+ 201|   |> List.map (fun ((tool, rules), n) ->
+ 202|     { Stage = (if tool.StartsWith(sagefsPrefix, StringComparison.Ordinal) then stageOfTool (tool.Substring sagefsPrefix.Length) else OtherTool)   [cite: scripts/lemmings/LemScore/Classify.fs:202#sagefsPrefix]
+ 203|       Symptom = sprintf "Command Code had to repair the input of %s (%s)%s" tool rules (if n > 1 then sprintf " (x%d)" n else "")
+ 204|       Evidence = "the model sent parameters the tool does not take, or the wrong type" })   [cite: scripts/lemmings/LemScore/Classify.fs:204#parameters]
+ 205| 
+ 206| let private faultedFellOvers (calls: ToolCall list) : FellOver list =
+ 207|   calls
+ 208|   |> List.filter (fun c -> isSagefsCall c && sagefsToolName c = "get_session_status" && c.Text.Contains "Faulted")
+ 209|   |> List.tryHead
+ 210|   |> Option.map (fun c ->
+ 211|     { Stage = SessionWarmup
+ 212|       Symptom = "a session reported Faulted"   [cite: scripts/lemmings/LemScore/Classify.fs:212#reported]
+ 213|       Evidence = clip evidenceLimit (sprintf "turn %d: %s" c.Turn (firstLine c.Text)) })
+ 214|   |> Option.toList
+ 215| 
+ 216| /// Three identical calls in a row is a loop, whatever the tool.   [cite: scripts/lemmings/LemScore/Classify.fs:216#identical]
+ 217| let loopRun = 3
+ 218| 
+ 219| let private loopFellOvers (calls: ToolCall list) : FellOver list =
+ 220|   calls
+ 221|   |> List.windowed loopRun   [cite: scripts/lemmings/LemScore/Classify.fs:221#windowed]
+ 222|   |> List.filter (fun w -> w |> List.forall (fun c -> c.Name = w.Head.Name && c.Input = w.Head.Input))   [cite: scripts/lemmings/LemScore/Classify.fs:222#forall]
+ 223|   |> List.map List.head
+ 224|   |> List.distinctBy (fun c -> c.Name, c.Input)   [cite: scripts/lemmings/LemScore/Classify.fs:224#distinctBy]
+ 225|   |> List.map (fun c ->
+ 226|     { Stage = (if isSagefsCall c then stageOfTool (sagefsToolName c) else OtherTool)
+ 227|       Symptom = sprintf "repeated the same %s call %d or more times" c.Name loopRun   [cite: scripts/lemmings/LemScore/Classify.fs:227#repeated]
+ 228|       Evidence = clip evidenceLimit (sprintf "from turn %d, input %s" c.Turn c.Input) })
+ 229| 
+ 230| let private adoptionFellOvers (calls: ToolCall list) : FellOver list =
+ 231|   let firstEvalIndex = calls |> List.tryFindIndex isSuccessfulEval   [cite: scripts/lemmings/LemScore/Classify.fs:231#tryFindIndex]
+ 232|   let early =
+ 233|     calls
+ 234|     |> List.indexed   [cite: scripts/lemmings/LemScore/Classify.fs:234#indexed]
+ 235|     |> List.filter (fun (i, c) ->
+ 236|       match shellCommand c, firstEvalIndex with
+ 237|       | Some cmd, Some first -> i < first && dotnetLoop.IsMatch cmd
+ 238|       | Some cmd, None -> dotnetLoop.IsMatch cmd
+ 239|       | None, _ -> false)
+ 240|   match early, firstEvalIndex with
+ 241|   | [], _ -> []
+ 242|   | (_, c) :: _, evalIdx ->
+ 243|     let which = match evalIdx with Some _ -> "before its first successful REPL eval" | None -> "and never made a successful REPL eval"   [cite: scripts/lemmings/LemScore/Classify.fs:243#REPL]
+ 244|     [ { Stage = Adoption   [cite: scripts/lemmings/LemScore/Classify.fs:244#Adoption]
+ 245|         Symptom = sprintf "reached for dotnet in the shell %s" which   [cite: scripts/lemmings/LemScore/Classify.fs:245#reached]
+ 246|         Evidence = clip evidenceLimit (sprintf "turn %d: %s" c.Turn (shellCommand c |> Option.defaultValue "")) } ]
+ 247| 
+ 248| let private registrationFellOvers (facts: RunFacts) : FellOver list =
+ 249|   match sagefsCalls facts.Stream with
+ 250|   | [] ->
+
+=== scripts/lemmings/LemScore/Provenance.fs (115 lines)
+   1| /// What the harness can and cannot promise about a run: whether the stdio bridge and the shared   [cite: scripts/lemmings/LemScore/Provenance.fs:1#promise]
+   2| /// daemon are the same build, the limits of the sandbox that no run can remove, and a tripwire   [cite: scripts/lemmings/LemScore/Provenance.fs:2#limits]
+   3| /// for the one wall the sandbox does not have (the daemon runs the lemming's code outside it).
+   4| /// Pure: no files, no network.   [cite: scripts/lemmings/LemScore/Provenance.fs:4#files]
+   5| module LemScore.Provenance   [cite: scripts/lemmings/LemScore/Provenance.fs:5#Provenance]
+   6| 
+   7| open System
+   8| open System.Text.RegularExpressions   [cite: scripts/lemmings/LemScore/Provenance.fs:8#RegularExpressions]
+   9| open LemScore.Types   [cite: scripts/lemmings/LemScore/Provenance.fs:9#Types]
+  10| open LemScore.CmdcStream   [cite: scripts/lemmings/LemScore/Provenance.fs:10#CmdcStream]
+  11| 
+  12| // ---- bridge vs daemon -------------------------------------------------------------------
+  13| 
+  14| /// Do the lemming's stdio bridge and the shared daemon come from the same commit?   [cite: scripts/lemmings/LemScore/Provenance.fs:14#come]
+  15| type VersionMatch =
+  16|   | SameBuild
+  17|   | SkewedBuild
+  18|   | UnknownBuild
+  19| 
+  20| module VersionMatch =
+  21|   let toString (m: VersionMatch) : string =   [cite: scripts/lemmings/LemScore/Provenance.fs:21#toString]
+  22|     match m with
+  23|     | SameBuild -> "same"
+  24|     | SkewedBuild -> "skewed"
+  25|     | UnknownBuild -> "unknown"
+  26| 
+  27|   let tryParse (text: string) : Result<VersionMatch, string> =   [cite: scripts/lemmings/LemScore/Provenance.fs:27#tryParse]
+  28|     match text with
+  29|     | "same" -> Ok SameBuild
+  30|     | "skewed" -> Ok SkewedBuild
+  31|     | "unknown" -> Ok UnknownBuild
+  32|     | other -> Error (sprintf "'%s' is not one of same, skewed, unknown" other)   [cite: scripts/lemmings/LemScore/Provenance.fs:32#Error]
+  33| 
+  34| let private versionToken = Regex(@"\d+\.\d+\.\d+[0-9A-Za-z.+\-]*", RegexOptions.Compiled)
+  35| let private commitOf = Regex(@"\+([0-9a-fA-F]{7,40})", RegexOptions.Compiled)
+  36| 
+  37| /// The first version-looking token in free text ("SageFs 0.6.875+72b286a9" gives "0.6.875+72b286a9").   [cite: scripts/lemmings/LemScore/Provenance.fs:37#looking]
+  38| let versionOf (text: string) : string option =   [cite: scripts/lemmings/LemScore/Provenance.fs:38#option]
+  39|   match versionToken.Match text with
+  40|   | m when m.Success -> Some m.Value
+  41|   | _ -> None
+  42| 
+  43| /// Two builds are the same when their commit hashes agree (one may be a prefix of the other,   [cite: scripts/lemmings/LemScore/Provenance.fs:43#hashes]
+  44| /// since a version can carry a short hash), or, with no hash on either side, when the versions   [cite: scripts/lemmings/LemScore/Provenance.fs:44#versions]
+  45| /// are equal. A hash on one side only proves nothing, so it is Unknown.   [cite: scripts/lemmings/LemScore/Provenance.fs:45#nothing]
+  46| let compareBuilds (daemon: string) (bridge: string) : VersionMatch =
+  47|   match versionOf daemon, versionOf bridge with
+  48|   | Some d, Some b ->
+  49|     match commitOf.Match d, commitOf.Match b with
+  50|     | dm, bm when dm.Success && bm.Success ->
+  51|       let dh, bh = dm.Groups.[1].Value.ToLowerInvariant(), bm.Groups.[1].Value.ToLowerInvariant()   [cite: scripts/lemmings/LemScore/Provenance.fs:51#ToLowerInvariant]
+  52|       match dh.StartsWith bh || bh.StartsWith dh with
+  53|       | true -> SameBuild   [cite: scripts/lemmings/LemScore/Provenance.fs:53#true]
+  54|       | false -> SkewedBuild   [cite: scripts/lemmings/LemScore/Provenance.fs:54#false]
+  55|     | dm, bm when not dm.Success && not bm.Success -> if d = b then SameBuild else SkewedBuild   [cite: scripts/lemmings/LemScore/Provenance.fs:55#then]
+  56|     | _ -> UnknownBuild
+  57|   | _ -> UnknownBuild
+  58| 
+  59| let skewFellOver (daemon: string) (bridge: string) : FellOver list =   [cite: scripts/lemmings/LemScore/Provenance.fs:59#skewFellOver]
+  60|   match compareBuilds daemon bridge with
+  61|   | SkewedBuild ->
+  62|     [ { Stage = Preflight   [cite: scripts/lemmings/LemScore/Provenance.fs:62#Preflight]
+  63|         Symptom = "the lemming's bridge and the shared daemon are different builds, so a protocol or tool-surface difference may be the skew, not the model or SageFs"   [cite: scripts/lemmings/LemScore/Provenance.fs:63#difference]
+  64|         Evidence = sprintf "daemon %s; bridge %s" daemon bridge } ]
+  65|   | SameBuild | UnknownBuild -> []
+  66| 
+  67| // ---- what the sandbox does not wall off -------------------------------------------------
+  68| 
+  69| /// Listed in every summary.json, so no verdict is read without them.   [cite: scripts/lemmings/LemScore/Provenance.fs:69#summary]
+  70| let knownLimits (harness: Harness) : string list =   [cite: scripts/lemmings/LemScore/Provenance.fs:70#knownLimits]
+  71|   let always =
+  72|     [ "Code the lemming sends to SageFs (send_fsharp_code, check_fsharp_code, hot reload, builds started by create_project_session) runs in the shared daemon's FSI host and build processes, which are NOT inside the sandbox and have the daemon owner's full file access. Through an eval a lemming can read or write anything that user can, and can start a session anywhere. Only the lemming's own processes are walled."   [cite: scripts/lemmings/LemScore/Provenance.fs:72#anywhere]
+  73|       "The daemon is shared. Its sessions list shows other agents' sessions and project paths to the lemming, and stop_session, switch_session and release_work_lease can reach sessions that are not the lemming's. Cleanup stops only sessions under the run directory, so a session the lemming started elsewhere is not stopped (the Isolation findings list the ones the harness noticed)."   [cite: scripts/lemmings/LemScore/Provenance.fs:73#release_work_lease]
+  74|       "The Command Code credential (~/.commandcode/auth.json) is bound read-only into the sandbox because cmdc needs it, the network is open, and the model runs with --yolo, so the model's shell can read and send it."   [cite: scripts/lemmings/LemScore/Provenance.fs:74#commandcode]
+  75|       "The sandbox stops the lemming's processes from seeing or signalling anything on the host, and from writing outside the run directory. It does not stop what the daemon does for it, and it cannot hide a file the daemon reads for it." ]   [cite: scripts/lemmings/LemScore/Provenance.fs:75#signalling]
+  76|   match harness with
+  77|   | Cmdc -> always
+  78|   | CmdcNvim | CmdcVscode ->   [cite: scripts/lemmings/LemScore/Provenance.fs:78#CmdcVscode]
+  79|     always @ [ "The editor driver is not a boundary: its verbs are a closed set, but keys, typed text and the command palette can still reach any other editor command, including a terminal. The sandbox is the boundary." ]   [cite: scripts/lemmings/LemScore/Provenance.fs:79#including]
+  80| 
+  81| type private PathHit = { Turn: int; Tool: string; Paths: string list }   [cite: scripts/lemmings/LemScore/Provenance.fs:81#PathHit]
+  82| 
+  83| let private systemPath =
+  84|   Regex(@"(?<![\w./~-])(?:~|/(?:home|root|etc|var|mnt|opt|run|proc|sys|srv|media))(?:/[^\s""'\;,)\]}`]*)?", RegexOptions.Compiled)   [cite: scripts/lemmings/LemScore/Provenance.fs:84#media]
+  85| 
+  86| let private pathTools = set [ "send_fsharp_code"; "check_fsharp_code"; "create_project_session"; "create_solution_session"; "create_bare_session" ]   [cite: scripts/lemmings/LemScore/Provenance.fs:86#create_solution_session]
+  87| 
+  88| let private under (dir: string) (path: string) : bool =   [cite: scripts/lemmings/LemScore/Provenance.fs:88#bool]
+  89|   let root = dir.TrimEnd('/')   [cite: scripts/lemmings/LemScore/Provenance.fs:89#TrimEnd]
+  90|   path = root || path.StartsWith(root + "/", StringComparison.Ordinal)   [cite: scripts/lemmings/LemScore/Provenance.fs:90#StringComparison]
+  91| 
+  92| /// Absolute paths in what a lemming sent to a daemon tool that run outside the sandbox. A tripwire   [cite: scripts/lemmings/LemScore/Provenance.fs:92#Absolute]
+  93| /// read off the stream, not a wall: code can build a path at runtime, and a path in a comment   [cite: scripts/lemmings/LemScore/Provenance.fs:93#runtime]
+  94| /// counts. It exists so a lemming that reached outside its run directory is noticed, not so the   [cite: scripts/lemmings/LemScore/Provenance.fs:94#reached]
+  95| /// daemon is protected.   [cite: scripts/lemmings/LemScore/Provenance.fs:95#protected]
+  96| let outsideRunDir (runDir: string) (calls: ToolCall list) : FellOver list =   [cite: scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir]
+  97|   let hits =
+  98|     calls
+  99|     |> List.filter (fun c -> isSagefsCall c && pathTools.Contains(sagefsToolName c))   [cite: scripts/lemmings/LemScore/Provenance.fs:99#isSagefsCall]
+ 100|     |> List.choose (fun c ->   [cite: scripts/lemmings/LemScore/Provenance.fs:100#choose]
+ 101|       let paths =
+ 102|         systemPath.Matches c.Input   [cite: scripts/lemmings/LemScore/Provenance.fs:102#Matches]
+ 103|         |> Seq.map _.Value
+ 104|         |> Seq.filter (fun p -> not (under runDir p))
+ 105|         |> Seq.distinct   [cite: scripts/lemmings/LemScore/Provenance.fs:105#distinct]
+ 106|         |> List.ofSeq   [cite: scripts/lemmings/LemScore/Provenance.fs:106#ofSeq]
+ 107|       match paths with
+ 108|       | [] -> None
+ 109|       | ps -> Some { Turn = c.Turn; Tool = sagefsToolName c; Paths = ps })
+ 110|   hits
+ 111|   |> List.map (fun h ->
+ 112|     { Stage = Isolation
+ 113|       Symptom = sprintf "%s named a path outside the run directory, and the daemon runs it outside the sandbox (a tripwire, not proof it was read or written)" h.Tool   [cite: scripts/lemmings/LemScore/Provenance.fs:113#written]
+ 114|       Evidence = sprintf "turn %d: %s" h.Turn (h.Paths |> List.truncate 4 |> String.concat ", ") })   [cite: scripts/lemmings/LemScore/Provenance.fs:114#truncate]
+ 115| 
+
+=== scripts/lemmings/LemScore/Prune.fs (159 lines)
+   1| /// Clearing finished runs out of the run root. The run root is tmpfs, so a run that keeps its working   [cite: scripts/lemmings/LemScore/Prune.fs:1#Clearing]
+   2| /// copy, its NuGet folder and its sandbox scratch there is RAM nobody gets back. A finished run keeps   [cite: scripts/lemmings/LemScore/Prune.fs:2#sandbox]
+   3| /// only its evidence (out/: summary.json, timeline.ndjson, shots, logs); everything else is removed,   [cite: scripts/lemmings/LemScore/Prune.fs:3#timeline]
+   4| /// by the run itself when it ends and by `prune-runs` for older ones. Only a run that has a   [cite: scripts/lemmings/LemScore/Prune.fs:4#itself]
+   5| /// summary.json is ever touched, because one without may still be running.   [cite: scripts/lemmings/LemScore/Prune.fs:5#because]
+   6| module LemScore.Prune   [cite: scripts/lemmings/LemScore/Prune.fs:6#LemScore]
+   7| 
+   8| open System
+   9| open System.IO
+  10| 
+  11| type RunDir =
+  12|   { Id: string
+  13|     Path: string
+  14|     Bytes: int64
+  15|     /// out/summary.json exists, so the run is over.   [cite: scripts/lemmings/LemScore/Prune.fs:15#exists]
+  16|     Finished: bool
+  17|     /// Days since summary.json was written (0 when the run is not finished).   [cite: scripts/lemmings/LemScore/Prune.fs:17#written]
+  18|     AgeDays: float
+  19|     /// What is under out/, the part a finished run keeps.
+  20|     EvidenceBytes: int64 }
+  21| 
+  22| /// What pruning a run takes away.   [cite: scripts/lemmings/LemScore/Prune.fs:22#takes]
+  23| type Reclaim =
+  24|   /// Everything except out/. The default: the evidence stays.   [cite: scripts/lemmings/LemScore/Prune.fs:24#Everything]
+  25|   | KeepEvidence
+  26|   /// The whole run directory, evidence included.   [cite: scripts/lemmings/LemScore/Prune.fs:26#included]
+  27|   | DeleteWhole
+  28| 
+  29| /// How much a prune frees.   [cite: scripts/lemmings/LemScore/Prune.fs:29#frees]
+  30| let freedBytes (reclaim: Reclaim) (run: RunDir) : int64 =   [cite: scripts/lemmings/LemScore/Prune.fs:30#freedBytes]
+  31|   match reclaim with
+  32|   | KeepEvidence -> run.Bytes - run.EvidenceBytes
+  33|   | DeleteWhole -> run.Bytes
+  34| 
+  35| /// The directory a finished run keeps.
+  36| let evidenceDirectory = "out"
+  37| 
+  38| /// Files the harness staged INSIDE out/ to run the editor (not evidence of anything): the copy of the F#   [cite: scripts/lemmings/LemScore/Prune.fs:38#anything]
+  39| /// tree-sitter parser, about 12 MB. Removed with the rest, so a pruned run is a few MB at most.   [cite: scripts/lemmings/LemScore/Prune.fs:39#Removed]
+  40| let stagingInsideEvidence = [ "ui/ts" ]
+  41| 
+  42| /// What marks a run as over: a lemming run writes summary.json, a tour (which has no lemming and no   [cite: scripts/lemmings/LemScore/Prune.fs:42#marks]
+  43| /// score) writes tour.json. Without one a run may still be going and is never touched.   [cite: scripts/lemmings/LemScore/Prune.fs:43#Without]
+  44| let finishedMarkers = [ "summary.json"; "tour.json" ]
+  45| 
+  46| let private newestMarker (runDir: string) : string option =
+  47|   finishedMarkers
+  48|   |> List.map (fun name -> Path.Combine(runDir, evidenceDirectory, name))
+  49|   |> List.filter File.Exists
+  50|   |> List.sortByDescending File.GetLastWriteTimeUtc   [cite: scripts/lemmings/LemScore/Prune.fs:50#sortByDescending]
+  51|   |> List.tryHead   [cite: scripts/lemmings/LemScore/Prune.fs:51#tryHead]
+  52| 
+  53| type Plan =
+  54|   { Delete: RunDir list
+  55|     Skipped: (string * string) list }
+  56| 
+  57| let humanBytes (bytes: int64) : string =   [cite: scripts/lemmings/LemScore/Prune.fs:57#humanBytes]
+  58|   match float bytes with
+  59|   | b when b >= 1073741824.0 -> sprintf "%.1f GB" (b / 1073741824.0)
+  60|   | b when b >= 1048576.0 -> sprintf "%.0f MB" (b / 1048576.0)
+  61|   | b -> sprintf "%.0f KB" (b / 1024.0)
+  62| 
+  63| /// A run id is one path segment: no separators, no dot-prefix (those are the matrix logs and   [cite: scripts/lemmings/LemScore/Prune.fs:63#separators]
+  64| /// the build lock), so naming one can never reach outside the run root.   [cite: scripts/lemmings/LemScore/Prune.fs:64#outside]
+  65| let validRunId (id: string) : bool =
+  66|   id <> "" && not (id.StartsWith ".") && not (id.Contains "/") && not (id.Contains "\\")
+  67| 
+  68| /// Pure selection. `ids` names runs; `olderThanDays` selects every finished run at least that old.   [cite: scripts/lemmings/LemScore/Prune.fs:68#selection]
+  69| /// With neither, nothing is selected and the call is refused: pruning is never "everything" by default.   [cite: scripts/lemmings/LemScore/Prune.fs:69#selected]
+  70| let select (runs: RunDir list) (ids: string list) (olderThanDays: float option) : Result<Plan, string> =
+  71|   match ids, olderThanDays with
+  72|   | [], None -> Error "name the runs to delete, or give --older-than-days N (nothing is deleted by default)"   [cite: scripts/lemmings/LemScore/Prune.fs:72#deleted]
+  73|   | _ ->
+  74|     let named = ids |> List.map (fun id -> id, runs |> List.tryFind (fun r -> r.Id = id))   [cite: scripts/lemmings/LemScore/Prune.fs:74#tryFind]
+  75|     let missing =
+  76|       named |> List.choose (fun (id, r) ->
+  77|         match validRunId id, r with
+  78|         | false, _ -> Some (id, "not a run id")
+  79|         | true, None -> Some (id, "no such run under the root")   [cite: scripts/lemmings/LemScore/Prune.fs:79#such]
+  80|         | true, Some _ -> None)
+  81|     let byName = named |> List.choose snd
+  82|     let byAge =
+  83|       match olderThanDays with
+  84|       | Some days -> runs |> List.filter (fun r -> r.Finished && r.AgeDays >= days)
+  85|       | None -> []
+  86|     let chosen = (byName @ byAge) |> List.distinctBy _.Id   [cite: scripts/lemmings/LemScore/Prune.fs:86#distinctBy]
+  87|     let running = chosen |> List.filter (fun r -> not r.Finished) |> List.map (fun r -> r.Id, "no out/summary.json, so it may still be running")
+  88|     Ok { Delete = chosen |> List.filter _.Finished
+  89|          Skipped = missing @ running }
+  90| 
+  91| let private directoryBytes (path: string) : int64 =
+  92|   match Directory.Exists path with
+  93|   | false -> 0L
+  94|   | true ->
+  95|     let options = EnumerationOptions(RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint)   [cite: scripts/lemmings/LemScore/Prune.fs:95#RecurseSubdirectories]
+  96|     Directory.EnumerateFiles(path, "*", options)   [cite: scripts/lemmings/LemScore/Prune.fs:96#EnumerateFiles]
+  97|     |> Seq.sumBy (fun f -> try FileInfo(f).Length with _ -> 0L)   [cite: scripts/lemmings/LemScore/Prune.fs:97#FileInfo]
+  98| 
+  99| /// What a pruned run still holds: out/, without the editor staging inside it.   [cite: scripts/lemmings/LemScore/Prune.fs:99#inside]
+ 100| let private keptBytes (runDir: string) : int64 =
+ 101|   directoryBytes (Path.Combine(runDir, evidenceDirectory))
+ 102|   - (stagingInsideEvidence |> List.sumBy (fun s -> directoryBytes (Path.Combine(runDir, evidenceDirectory, s))))
+ 103| 
+ 104| let private describe (now: DateTime) (path: string) : RunDir =
+ 105|   let marker = newestMarker path
+ 106|   let finished = marker.IsSome
+ 107|   { Id = Path.GetFileName path
+ 108|     Path = path
+ 109|     Bytes = directoryBytes path
+ 110|     Finished = finished
+ 111|     AgeDays = (match marker with Some m -> (now - File.GetLastWriteTimeUtc m).TotalDays | None -> 0.0)   [cite: scripts/lemmings/LemScore/Prune.fs:111#TotalDays]
+ 112|     EvidenceBytes = keptBytes path }
+ 113| 
+ 114| /// Removes everything in a finished run's directory except out/, and returns the bytes it freed. A   [cite: scripts/lemmings/LemScore/Prune.fs:114#Removes]
+ 115| /// run with no out/summary.json is refused (it may still be running), and so is a path that is not
+ 116| /// absolute and at least three segments deep, so this can never be pointed at a root.   [cite: scripts/lemmings/LemScore/Prune.fs:116#pointed]
+ 117| let slim (runDir: string) : Result<int64, string> =
+ 118|   let segments = runDir.Split('/', StringSplitOptions.RemoveEmptyEntries)
+ 119|   match runDir.StartsWith "/", segments.Length >= 3, (newestMarker runDir).IsSome with
+ 120|   | false, _, _ | _, false, _ -> Error (sprintf "'%s' is not a run directory (absolute, at least 3 segments deep)" runDir)
+ 121|   | _, _, false -> Error (sprintf "%s has no out/summary.json (or out/tour.json), so it may still be running" runDir)
+ 122|   | true, true, true ->
+ 123|     let before = directoryBytes runDir
+ 124|     let remove (entry: string) =
+ 125|       match Directory.Exists entry with
+ 126|       | true ->
+ 127|         // A tree a lemming's build or a read-only mount left unwritable still has to go.   [cite: scripts/lemmings/LemScore/Prune.fs:127#unwritable]
+ 128|         match Diagnostics.Process.Start(Diagnostics.ProcessStartInfo("chmod", [ "-R"; "u+w"; entry ], UseShellExecute = false)) with   [cite: scripts/lemmings/LemScore/Prune.fs:128#ProcessStartInfo]
+ 129|         | null -> ()   [cite: scripts/lemmings/LemScore/Prune.fs:129#null]
+ 130|         | chmod ->
+ 131|           chmod.WaitForExit()   [cite: scripts/lemmings/LemScore/Prune.fs:131#WaitForExit]
+ 132|           chmod.Dispose()   [cite: scripts/lemmings/LemScore/Prune.fs:132#Dispose]
+ 133|         Directory.Delete(entry, true)
+ 134|       | false -> File.Delete entry
+ 135|     try
+ 136|       Directory.EnumerateFileSystemEntries runDir   [cite: scripts/lemmings/LemScore/Prune.fs:136#EnumerateFileSystemEntries]
+ 137|       |> Seq.filter (fun e -> Path.GetFileName e <> evidenceDirectory)
+ 138|       |> Seq.iter remove
+ 139|       stagingInsideEvidence |> List.map (fun s -> Path.Combine(runDir, evidenceDirectory, s)) |> List.filter Directory.Exists |> List.iter remove
+ 140|       Ok (before - directoryBytes (Path.Combine(runDir, evidenceDirectory)))
+ 141|     with ex -> Error (sprintf "could not slim %s: %s" runDir ex.Message)   [cite: scripts/lemmings/LemScore/Prune.fs:141#Message]
+ 142| 
+ 143| /// Reads the run root and plans. The root must be absolute and at least two segments deep   [cite: scripts/lemmings/LemScore/Prune.fs:143#Reads]
+ 144| /// (/tmp/lem), so `--root /` or `--root /tmp` is refused.
+ 145| let plan (root: string) (now: DateTime) (ids: string list) (olderThanDays: float option) : Result<Plan, string> =
+ 146|   let segments = root.Split('/', StringSplitOptions.RemoveEmptyEntries)
+ 147|   match root.StartsWith "/", segments.Length >= 2, Directory.Exists root with
+ 148|   | false, _, _ | _, false, _ -> Error (sprintf "'%s' is not a run root: it must be absolute and at least 2 segments deep, like /tmp/lem" root)   [cite: scripts/lemmings/LemScore/Prune.fs:148#like]
+ 149|   | _, _, false -> Error (sprintf "%s does not exist" root)   [cite: scripts/lemmings/LemScore/Prune.fs:149#does]
+ 150|   | true, true, true ->
+ 151|     // Sizing every run is the slow part, so only the runs this call could touch are read.   [cite: scripts/lemmings/LemScore/Prune.fs:151#Sizing]
+ 152|     let wanted = Set.ofList ids   [cite: scripts/lemmings/LemScore/Prune.fs:152#ofList]
+ 153|     let candidates =
+ 154|       Directory.GetDirectories root   [cite: scripts/lemmings/LemScore/Prune.fs:154#GetDirectories]
+ 155|       |> Array.filter (fun d -> let n = Path.GetFileName d in not (n.StartsWith ".") && (olderThanDays.IsSome || wanted.Contains n))
+ 156|       |> Array.map (describe now)
+ 157|       |> List.ofArray   [cite: scripts/lemmings/LemScore/Prune.fs:157#ofArray]
+ 158|     select candidates ids olderThanDays
+ 159| 
+
+=== scripts/lemmings/LemScore/Summary.fs (213 lines)
+   1| /// summary.json: what one lemming run did, measured by the harness, never self-reported.   [cite: scripts/lemmings/LemScore/Summary.fs:1#measured]
+   2| module LemScore.Summary   [cite: scripts/lemmings/LemScore/Summary.fs:2#module]
+   3| 
+   4| open System
+   5| open System.IO
+   6| open System.Text
+   7| open System.Text.Json
+   8| open LemScore.Types   [cite: scripts/lemmings/LemScore/Summary.fs:8#Types]
+   9| open LemScore.CmdcStream   [cite: scripts/lemmings/LemScore/Summary.fs:9#CmdcStream]
+  10| open LemScore.Classify   [cite: scripts/lemmings/LemScore/Summary.fs:10#Classify]
+  11| open LemScore.Provenance   [cite: scripts/lemmings/LemScore/Summary.fs:11#Provenance]
+  12| open LemScore.SharedDaemon   [cite: scripts/lemmings/LemScore/Summary.fs:12#SharedDaemon]
+  13| 
+  14| /// A daemon reading taken by the harness (start of run, end of run).   [cite: scripts/lemmings/LemScore/Summary.fs:14#reading]
+  15| type DaemonSnapshot =
+  16|   { Pressure: string
+  17|     AvailableBytes: int64   [cite: scripts/lemmings/LemScore/Summary.fs:17#int64]
+  18|     ActiveLeases: int }
+  19| 
+  20| type SummaryInput =
+  21|   { Id: string
+  22|     Model: string
+  23|     Harness: Harness
+  24|     SagefsVersion: string
+  25|     /// The shared daemon's version and the lemming's bridge version, as the harness read them.   [cite: scripts/lemmings/LemScore/Summary.fs:25#shared]
+  26|     /// A different commit on each side is reported as `versionSkew`.   [cite: scripts/lemmings/LemScore/Summary.fs:26#different]
+  27|     DaemonVersion: string
+  28|     BridgeVersion: string
+  29|     /// The run directory, so a session or code that named a path outside it is noticed.   [cite: scripts/lemmings/LemScore/Summary.fs:29#noticed]
+  30|     RunDir: string
+  31|     Task: string
+  32|     Seconds: int
+  33|     Facts: RunFacts   [cite: scripts/lemmings/LemScore/Summary.fs:33#RunFacts]
+  34|     Teardown: CmdcTeardown
+  35|     DaemonStart: DaemonSnapshot option
+  36|     DaemonEnd: DaemonSnapshot option
+  37|     DashboardUrl: string
+  38|     /// Sessions under the run directory that the dashboard API showed while the lemming ran,   [cite: scripts/lemmings/LemScore/Summary.fs:38#showed]
+  39|     /// as (id, every status seen in order). Empty when the watcher did not run or nothing appeared.   [cite: scripts/lemmings/LemScore/Summary.fs:39#appeared]
+  40|     SessionsSeen: (string * string list) list
+  41|     /// Processes still alive in the sandbox when cmdc exited (they die with the sandbox).   [cite: scripts/lemmings/LemScore/Summary.fs:41#exited]
+  42|     SandboxProcessesLeft: string list
+  43|     ChangedFiles: string list
+  44|     Extra: FellOver list }
+  45| 
+  46| /// How many characters of a SageFs error and of the lemming's final words are kept.   [cite: scripts/lemmings/LemScore/Summary.fs:46#characters]
+  47| let errorTextLimit = 600
+  48| let finalTextLimit = 900
+  49| 
+  50| let private clip (limit: int) (text: string) : string =
+  51|   match text.Length > limit with
+  52|   | true -> text.Substring(0, limit) + "..."   [cite: scripts/lemmings/LemScore/Summary.fs:52#Substring]
+  53|   | false -> text
+  54| 
+  55| let private snapshotJson (w: Utf8JsonWriter) (name: string) (s: DaemonSnapshot option) =
+  56|   match s with
+  57|   | None -> w.WriteNull name
+  58|   | Some snap ->
+  59|     w.WriteStartObject name
+  60|     w.WriteString("memoryPressure", snap.Pressure)   [cite: scripts/lemmings/LemScore/Summary.fs:60#memoryPressure]
+  61|     w.WriteNumber("availableBytes", snap.AvailableBytes)   [cite: scripts/lemmings/LemScore/Summary.fs:61#availableBytes]
+  62|     w.WriteNumber("activeLeases", snap.ActiveLeases)   [cite: scripts/lemmings/LemScore/Summary.fs:62#activeLeases]
+  63|     w.WriteEndObject()
+  64| 
+  65| let private oracleName (o: OracleVerdict) : string =   [cite: scripts/lemmings/LemScore/Summary.fs:65#OracleVerdict]
+  66|   match o with
+  67|   | OracleNotRun -> "not-run"
+  68|   | OraclePassed -> "passed"
+  69|   | OracleFailed _ -> "failed"   [cite: scripts/lemmings/LemScore/Summary.fs:69#failed]
+  70| 
+  71| let private leaseTools =
+  72|   set [ "acquire_full_build_lease"; "acquire_test_suite_lease"; "acquire_run_app_lease"; "release_work_lease"; "acquire_claim"; "release_claim" ]   [cite: scripts/lemmings/LemScore/Summary.fs:72#acquire_full_build_lease]
+  73| 
+  74| let private createTools =
+  75|   set [ "create_project_session"; "create_solution_session"; "create_bare_session" ]   [cite: scripts/lemmings/LemScore/Summary.fs:75#create_solution_session]
+  76| 
+  77| let render (input: SummaryInput) (assessment: Assessment) : string =   [cite: scripts/lemmings/LemScore/Summary.fs:77#Assessment]
+  78|   use stream = new MemoryStream()   [cite: scripts/lemmings/LemScore/Summary.fs:78#MemoryStream]
+  79|   let options = JsonWriterOptions(Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)   [cite: scripts/lemmings/LemScore/Summary.fs:79#UnsafeRelaxedJsonEscaping]
+  80|   use w = new Utf8JsonWriter(stream, options)
+  81|   let facts = input.Facts
+  82|   let calls = facts.Stream.Calls
+  83|   let sage = sagefsCalls facts.Stream   [cite: scripts/lemmings/LemScore/Summary.fs:83#sagefsCalls]
+  84|   let sageErrors = sage |> List.filter isSagefsError
+  85|   w.WriteStartObject()
+  86|   w.WriteString("id", input.Id)
+  87|   w.WriteString("model", input.Model)   [cite: scripts/lemmings/LemScore/Summary.fs:87#model]
+  88|   w.WriteString("harness", Harness.toString input.Harness)
+  89|   w.WriteString("sagefsVersion", input.SagefsVersion)   [cite: scripts/lemmings/LemScore/Summary.fs:89#sagefsVersion]
+  90|   w.WriteString("daemonVersion", input.DaemonVersion)   [cite: scripts/lemmings/LemScore/Summary.fs:90#daemonVersion]
+  91|   w.WriteString("bridgeVersion", input.BridgeVersion)   [cite: scripts/lemmings/LemScore/Summary.fs:91#bridgeVersion]
+  92|   match compareBuilds input.DaemonVersion input.BridgeVersion with   [cite: scripts/lemmings/LemScore/Summary.fs:92#compareBuilds]
+  93|   | SkewedBuild -> w.WriteBoolean("versionSkew", true)   [cite: scripts/lemmings/LemScore/Summary.fs:93#SkewedBuild]
+  94|   | SameBuild -> w.WriteBoolean("versionSkew", false)   [cite: scripts/lemmings/LemScore/Summary.fs:94#SameBuild]
+  95|   | UnknownBuild -> w.WriteNull "versionSkew"   [cite: scripts/lemmings/LemScore/Summary.fs:95#UnknownBuild]
+  96|   w.WriteString("task", input.Task)   [cite: scripts/lemmings/LemScore/Summary.fs:96#task]
+  97|   w.WriteString("outcome", Outcome.toString assessment.Outcome)   [cite: scripts/lemmings/LemScore/Summary.fs:97#Outcome]
+  98|   w.WriteString("outcomeReason", assessment.Reason)   [cite: scripts/lemmings/LemScore/Summary.fs:98#outcomeReason]
+  99|   match assessment.Provider with
+ 100|   | Some kind -> w.WriteString("providerError", ProviderKind.toString kind)   [cite: scripts/lemmings/LemScore/Summary.fs:100#ProviderKind]
+ 101|   | None -> w.WriteNull "providerError"
+ 102|   w.WriteNumber("seconds", input.Seconds)   [cite: scripts/lemmings/LemScore/Summary.fs:102#seconds]
+ 103|   w.WriteNumber("turns", facts.Stream.Turns)   [cite: scripts/lemmings/LemScore/Summary.fs:103#turns]
+ 104|   w.WriteNumber("cmdcExit", facts.CmdcExit)   [cite: scripts/lemmings/LemScore/Summary.fs:104#cmdcExit]
+ 105|   // tool calls by name
+ 106|   w.WriteStartObject "toolCalls"   [cite: scripts/lemmings/LemScore/Summary.fs:106#toolCalls]
+ 107|   calls
+ 108|   |> List.countBy _.Name   [cite: scripts/lemmings/LemScore/Summary.fs:108#countBy]
+ 109|   |> List.sortByDescending snd   [cite: scripts/lemmings/LemScore/Summary.fs:109#sortByDescending]
+ 110|   |> List.iter (fun (name, n) -> w.WriteNumber(name, n))
+ 111|   w.WriteEndObject()
+ 112|   // SageFs MCP
+ 113|   w.WriteStartObject "sagefsMcp"   [cite: scripts/lemmings/LemScore/Summary.fs:113#sagefsMcp]
+ 114|   w.WriteNumber("calls", sage.Length)
+ 115|   w.WriteNumber("errorCount", sageErrors.Length)   [cite: scripts/lemmings/LemScore/Summary.fs:115#errorCount]
+ 116|   w.WriteNumber("evalFailures", evalFailures facts.Stream)   [cite: scripts/lemmings/LemScore/Summary.fs:116#evalFailures]
+ 117|   w.WriteNumber("inputRepairs", facts.Stream.Repairs.Length)   [cite: scripts/lemmings/LemScore/Summary.fs:117#inputRepairs]
+ 118|   w.WriteStartArray "callSequence"   [cite: scripts/lemmings/LemScore/Summary.fs:118#callSequence]
+ 119|   sage |> List.iter (fun c -> w.WriteStringValue(sprintf "%d:%s%s" c.Turn (sagefsToolName c) (if isSagefsError c then "!" else "")))
+ 120|   w.WriteEndArray()
+ 121|   w.WriteStartArray "errors"   [cite: scripts/lemmings/LemScore/Summary.fs:121#errors]
+ 122|   sageErrors
+ 123|   |> List.iter (fun c ->
+ 124|     w.WriteStartObject()
+ 125|     w.WriteString("tool", sagefsToolName c)
+ 126|     w.WriteNumber("turn", c.Turn)
+ 127|     w.WriteString("text", clip errorTextLimit c.Text)
+ 128|     w.WriteEndObject())
+ 129|   w.WriteEndArray()
+ 130|   w.WriteEndObject()
+ 131|   // oracle
+ 132|   w.WriteStartObject "oracle"
+ 133|   w.WriteBoolean("ran", facts.Oracle <> OracleNotRun)
+ 134|   w.WriteBoolean("passed", facts.Oracle = OraclePassed)
+ 135|   w.WriteString("verdict", oracleName facts.Oracle)   [cite: scripts/lemmings/LemScore/Summary.fs:135#verdict]
+ 136|   match facts.Oracle with
+ 137|   | OracleFailed code -> w.WriteNumber("exit", code)
+ 138|   | OraclePassed | OracleNotRun -> w.WriteNull "exit"
+ 139|   w.WriteEndObject()
+ 140|   // sessions, leases, residue   [cite: scripts/lemmings/LemScore/Summary.fs:140#leases]
+ 141|   w.WriteStartObject "residue"
+ 142|   w.WriteNumber("sessionsCreatedByCalls", sage |> List.filter (fun c -> createTools.Contains(sagefsToolName c) && not (isSagefsError c)) |> List.length)   [cite: scripts/lemmings/LemScore/Summary.fs:142#sessionsCreatedByCalls]
+ 143|   w.WriteStartArray "sessionsLeftBehind"   [cite: scripts/lemmings/LemScore/Summary.fs:143#sessionsLeftBehind]
+ 144|   facts.ResidueSessions |> List.iter w.WriteStringValue   [cite: scripts/lemmings/LemScore/Summary.fs:144#ResidueSessions]
+ 145|   w.WriteEndArray()
+ 146|   w.WriteStartArray "sessionsSeenInDashboard"   [cite: scripts/lemmings/LemScore/Summary.fs:146#sessionsSeenInDashboard]
+ 147|   input.SessionsSeen |> List.iter (fun (id, statuses) -> w.WriteStringValue(sprintf "%s (%s)" id (String.concat " > " statuses)))   [cite: scripts/lemmings/LemScore/Summary.fs:147#statuses]
+ 148|   w.WriteEndArray()
+ 149|   w.WriteStartArray "sandboxProcessesLeft"   [cite: scripts/lemmings/LemScore/Summary.fs:149#sandboxProcessesLeft]
+ 150|   input.SandboxProcessesLeft |> List.iter (fun p -> w.WriteStringValue(clip 160 p))
+ 151|   w.WriteEndArray()
+ 152|   w.WriteStartArray "leaseCalls"   [cite: scripts/lemmings/LemScore/Summary.fs:152#leaseCalls]
+ 153|   sage
+ 154|   |> List.filter (fun c -> leaseTools.Contains(sagefsToolName c))
+ 155|   |> List.iter (fun c -> w.WriteStringValue(sprintf "%d:%s%s" c.Turn (sagefsToolName c) (if isSagefsError c then "!" else "")))
+ 156|   w.WriteEndArray()
+ 157|   w.WriteEndObject()
+ 158|   w.WriteStartObject "teardown"   [cite: scripts/lemmings/LemScore/Summary.fs:158#teardown]
+ 159|   w.WriteString("cmdc", CmdcTeardown.toString input.Teardown)
+ 160|   w.WriteString("sessionCleanup", Cleanup.toString facts.Cleanup)   [cite: scripts/lemmings/LemScore/Summary.fs:160#sessionCleanup]
+ 161|   w.WriteEndObject()
+ 162|   w.WriteString("dashboardUrl", input.DashboardUrl)   [cite: scripts/lemmings/LemScore/Summary.fs:162#dashboardUrl]
+ 163|   w.WriteStartObject "daemon"
+ 164|   snapshotJson w "start" input.DaemonStart
+ 165|   snapshotJson w "end" input.DaemonEnd
+ 166|   w.WriteEndObject()
+ 167|   w.WriteStartObject "verification"   [cite: scripts/lemmings/LemScore/Summary.fs:167#verification]
+ 168|   w.WriteStartArray "changedFiles"   [cite: scripts/lemmings/LemScore/Summary.fs:168#changedFiles]
+ 169|   input.ChangedFiles |> List.iter w.WriteStringValue
+ 170|   w.WriteEndArray()
+ 171|   w.WriteNumber("unreadableStreamLines", facts.Stream.Unreadable.Length)   [cite: scripts/lemmings/LemScore/Summary.fs:171#unreadableStreamLines]
+ 172|   w.WriteEndObject()
+ 173|   w.WriteStartArray "knownLimits"
+ 174|   knownLimits input.Harness |> List.iter w.WriteStringValue
+ 175|   w.WriteEndArray()
+ 176|   w.WriteStartArray "fellOver"
+ 177|   (skewFellOver input.DaemonVersion input.BridgeVersion @ assessment.FellOver @ outsideRunDir input.RunDir calls @ input.Extra)   [cite: scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir]
+ 178|   |> List.iter (fun f ->
+ 179|     w.WriteStartObject()
+ 180|     w.WriteString("stage", Stage.toString f.Stage)
+ 181|     w.WriteString("symptom", f.Symptom)
+ 182|     w.WriteString("evidence", f.Evidence)
+ 183|     w.WriteEndObject())
+ 184|   w.WriteEndArray()
+ 185|   w.WriteString("finalText", clip finalTextLimit (facts.Stream.Result |> Option.map _.FinalText |> Option.defaultValue ""))   [cite: scripts/lemmings/LemScore/Summary.fs:185#defaultValue]
+ 186|   w.WriteEndObject()
+ 187|   w.Flush()   [cite: scripts/lemmings/LemScore/Summary.fs:187#Flush]
+ 188|   Encoding.UTF8.GetString(stream.ToArray())   [cite: scripts/lemmings/LemScore/Summary.fs:188#ToArray]
+ 189| 
+ 190| /// `[ {"stage":"Editor","symptom":"...","evidence":"..."} ]`, written by an editor driver   [cite: scripts/lemmings/LemScore/Summary.fs:190#written]
+ 191| /// that saw something the cmdc stream cannot show. Unknown stages are refused by name.   [cite: scripts/lemmings/LemScore/Summary.fs:191#something]
+ 192| let parseExtraFellOver (json: string) : Result<FellOver list, string> =   [cite: scripts/lemmings/LemScore/Summary.fs:192#parseExtraFellOver]
+ 193|   try
+ 194|     use doc = JsonDocument.Parse json   [cite: scripts/lemmings/LemScore/Summary.fs:194#JsonDocument]
+ 195|     match doc.RootElement.ValueKind with
+ 196|     | JsonValueKind.Array ->
+ 197|       doc.RootElement.EnumerateArray()   [cite: scripts/lemmings/LemScore/Summary.fs:197#EnumerateArray]
+ 198|       |> Seq.map (fun el ->
+ 199|         let get (name: string) =
+ 200|           match el.TryGetProperty name with   [cite: scripts/lemmings/LemScore/Summary.fs:200#TryGetProperty]
+ 201|           | true, v when v.ValueKind = JsonValueKind.String -> Ok (v.GetString())
+ 202|           | _ -> Error (sprintf "extra fellOver entry has no string '%s'" name)   [cite: scripts/lemmings/LemScore/Summary.fs:202#entry]
+ 203|         match get "stage", get "symptom", get "evidence" with
+ 204|         | Ok s, Ok sym, Ok ev -> Stage.tryParse s |> Result.map (fun stage -> { Stage = stage; Symptom = sym; Evidence = ev })   [cite: scripts/lemmings/LemScore/Summary.fs:204#tryParse]
+ 205|         | Error e, _, _ | _, Error e, _ | _, _, Error e -> Error e)
+ 206|       |> Seq.toList   [cite: scripts/lemmings/LemScore/Summary.fs:206#toList]
+ 207|       |> List.fold (fun acc r -> match acc, r with   [cite: scripts/lemmings/LemScore/Summary.fs:207#fold]
+ 208|                                  | Ok xs, Ok x -> Ok (xs @ [ x ])
+ 209|                                  | (Error _ as e), _ -> e
+ 210|                                  | _, Error e -> Error e) (Ok [])
+ 211|     | _ -> Error "extra fellOver file must be a JSON array"   [cite: scripts/lemmings/LemScore/Summary.fs:211#array]
+ 212|   with :? JsonException as ex -> Error (sprintf "extra fellOver file is not JSON: %s" ex.Message)   [cite: scripts/lemmings/LemScore/Summary.fs:212#JsonException]
+ 213| 
+
+=== scripts/lemmings/LemScore/Program.fs (509 lines, cut after 250 lines)
+   1| /// LemScore: the logic of the lemming harness, as a command line and as a library (LemRun calls it directly).   [cite: scripts/lemmings/LemScore/Program.fs:1#directly]
+   2| ///
+   3| ///   LemScore free-model <model>              refuse (exit 2) unless the live catalog marks it FREE   [cite: scripts/lemmings/LemScore/Program.fs:3#unless]
+   4| ///   LemScore run-id <root> <model> <task>    the next <model-short>-<task>-<nn> under root   [cite: scripts/lemmings/LemScore/Program.fs:4#short]
+   5| ///   LemScore daemon-check [--port N]         gate on the shared daemon; prints KEY=VALUE lines   [cite: scripts/lemmings/LemScore/Program.fs:5#prints]
+   6| ///   LemScore cleanup --workdir D --out F     read residue, stop exactly those sessions, verify   [cite: scripts/lemmings/LemScore/Program.fs:6#verify]
+   7| ///                    [--own ID,ID]             ids the harness made for the run: stopped, not residue   [cite: scripts/lemmings/LemScore/Program.fs:7#made]
+   8| ///   LemScore version-skew --daemon V --bridge V  warn when the bridge is not the daemon's build   [cite: scripts/lemmings/LemScore/Program.fs:8#warn]
+   9| ///   LemScore sessions-under --workdir D     list the shared daemon's sessions under a directory
+  10| ///   LemScore watch --workdir D --out F --stop-file S
+  11| ///                                            record the sessions the dashboard API shows under D until S exists   [cite: scripts/lemmings/LemScore/Program.fs:11#record]
+  12| ///   LemScore replace-exact --file F --find S --replace S
+  13| ///                                            replace exactly one match, or refuse and say why
+  14| ///   LemScore expect --file F --pattern RE ...  every pattern must match the answer file
+  15| ///   LemScore dll-version <path>              product version of a built SageFs.dll   [cite: scripts/lemmings/LemScore/Program.fs:15#product]
+  16| ///   LemScore version-skew --daemon V --bridge V
+  17| ///                                            same|skewed|unknown: do the two come from the same commit   [cite: scripts/lemmings/LemScore/Program.fs:17#commit]
+  18| ///   LemScore prune [id ...] [--older-than-days N] [--root R] [--dry-run] [--whole]
+  19| ///                                            remove everything but out/ from finished runs under the   [cite: scripts/lemmings/LemScore/Program.fs:19#everything]
+  20| ///                                            run root (--whole: the evidence too)
+  21| ///   LemScore score --run-dir D ...           write D/out/summary.json
+  22| ///
+  23| /// Exit codes: 0 ok, 2 refused (with the reason on stderr), 3 the shared daemon will not do.   [cite: scripts/lemmings/LemScore/Program.fs:23#reason]
+  24| module LemScore.Program   [cite: scripts/lemmings/LemScore/Program.fs:24#Program]
+  25| 
+  26| open System
+  27| open System.Diagnostics   [cite: scripts/lemmings/LemScore/Program.fs:27#Diagnostics]
+  28| open System.IO
+  29| open System.Text
+  30| open System.Text.Json
+  31| open LemScore.Types   [cite: scripts/lemmings/LemScore/Program.fs:31#Types]
+  32| open LemScore.CmdcStream   [cite: scripts/lemmings/LemScore/Program.fs:32#CmdcStream]
+  33| open LemScore.Classify   [cite: scripts/lemmings/LemScore/Program.fs:33#Classify]
+  34| open LemScore.SharedDaemon   [cite: scripts/lemmings/LemScore/Program.fs:34#SharedDaemon]
+  35| open LemScore.Summary   [cite: scripts/lemmings/LemScore/Program.fs:35#Summary]
+  36| 
+  37| module ExitCode =
+  38|   let ok = 0
+  39|   let usage = 1
+  40|   let refused = 2
+  41|   let daemonWontDo = 3
+  42| 
+  43| /// `--flag value` pairs after the subcommand.   [cite: scripts/lemmings/LemScore/Program.fs:43#subcommand]
+  44| let private flags (args: string list) : Map<string, string> =
+  45|   args
+  46|   |> List.chunkBySize 2
+  47|   |> List.choose (function [ k; v ] when k.StartsWith "--" -> Some (k.Substring 2, v) | _ -> None)   [cite: scripts/lemmings/LemScore/Program.fs:47#Substring]
+  48|   |> Map.ofList   [cite: scripts/lemmings/LemScore/Program.fs:48#ofList]
+  49| 
+  50| let private need (m: Map<string, string>) (key: string) : Result<string, string> =
+  51|   match Map.tryFind key m with
+  52|   | Some v -> Ok v
+  53|   | None -> Error (sprintf "missing --%s" key)
+  54| 
+  55| let private freeModelCommand (args: string list) : int =
+  56|   match args with
+  57|   | model :: rest ->
+  58|     let m = flags rest
+  59|     let catalogText =
+  60|       match Map.tryFind "catalog-file" m with
+  61|       | Some path -> Ok (File.ReadAllText path)
+  62|       | None -> Catalog.liveText ()   [cite: scripts/lemmings/LemScore/Program.fs:62#liveText]
+  63|     match catalogText |> Result.bind (fun t -> Catalog.checkFree (Catalog.parse t) model) with   [cite: scripts/lemmings/LemScore/Program.fs:63#checkFree]
+  64|     | Ok entry ->
+  65|       printfn "%s is FREE: %s" entry.Id entry.Description   [cite: scripts/lemmings/LemScore/Program.fs:65#Description]
+  66|       ExitCode.ok
+  67|     | Error why ->
+  68|       eprintfn "refused: %s" why
+  69|       ExitCode.refused
+  70|   | [] ->
+  71|     eprintfn "usage: LemScore free-model <model>"
+  72|     ExitCode.usage
+  73| 
+  74| let private daemonCheckCommand (args: string list) : int =
+  75|   let m = flags args
+  76|   let port = Map.tryFind "port" m |> Option.map int |> Option.defaultValue defaultMcpPort
+  77|   let wait = not (Map.containsKey "no-wait" m)   [cite: scripts/lemmings/LemScore/Program.fs:77#containsKey]
+  78|   match useShared port wait with   [cite: scripts/lemmings/LemScore/Program.fs:78#useShared]
+  79|   | Error why ->
+  80|     eprintfn "refused: %s" why
+  81|     ExitCode.daemonWontDo
+  82|   | Ok ready ->
+  83|     printfn "LEM_PORT=%d" port   [cite: scripts/lemmings/LemScore/Program.fs:83#LEM_PORT]
+  84|     printfn "LEM_DASH_PORT=%d" (dashboardPortFor port)   [cite: scripts/lemmings/LemScore/Program.fs:84#LEM_DASH_PORT]
+  85|     printfn "LEM_DAEMON_VERSION=%s" ready.Status.CoreVersion   [cite: scripts/lemmings/LemScore/Program.fs:85#LEM_DAEMON_VERSION]
+  86|     printfn "LEM_MEM_PRESSURE_START=%s" ready.Status.MemoryPressure   [cite: scripts/lemmings/LemScore/Program.fs:86#LEM_MEM_PRESSURE_START]
+  87|     printfn "LEM_MEM_AVAIL_START=%d" ready.Status.AvailableBytes   [cite: scripts/lemmings/LemScore/Program.fs:87#LEM_MEM_AVAIL_START]
+  88|     printfn "LEM_LEASES_START=%d" ready.Status.ActiveLeases   [cite: scripts/lemmings/LemScore/Program.fs:88#LEM_LEASES_START]
+  89|     ExitCode.ok
+  90| 
+  91| /// residue.json: what the cleanup found under the run directory, what it stopped, and what remained.   [cite: scripts/lemmings/LemScore/Program.fs:91#remained]
+  92| let writeResidue (path: string) (report: CleanupReport) : unit =   [cite: scripts/lemmings/LemScore/Program.fs:92#CleanupReport]
+  93|   use stream = new MemoryStream()
+  94|   use w = new Utf8JsonWriter(stream, JsonWriterOptions(Indented = true))
+  95|   let session (s: SessionInfo) =   [cite: scripts/lemmings/LemScore/Program.fs:95#SessionInfo]
+  96|     w.WriteStartObject()
+  97|     w.WriteString("id", s.Id)
+  98|     w.WriteString("status", s.Status)
+  99|     w.WriteString("workingDirectory", s.WorkingDirectory)
+ 100|     w.WriteString("workflow", s.Workflow)   [cite: scripts/lemmings/LemScore/Program.fs:100#workflow]
+ 101|     w.WriteEndObject()
+ 102|   w.WriteStartObject()
+ 103|   w.WriteString("verdict", Cleanup.toString report.Verdict)
+ 104|   w.WriteString("note", report.Note)   [cite: scripts/lemmings/LemScore/Program.fs:104#note]
+ 105|   w.WriteStartArray "found"
+ 106|   report.Found |> List.iter session   [cite: scripts/lemmings/LemScore/Program.fs:106#Found]
+ 107|   w.WriteEndArray()
+ 108|   w.WriteStartArray "own"
+ 109|   report.Own |> List.iter w.WriteStringValue
+ 110|   w.WriteEndArray()
+ 111|   w.WriteStartArray "stops"   [cite: scripts/lemmings/LemScore/Program.fs:111#stops]
+ 112|   report.Stops   [cite: scripts/lemmings/LemScore/Program.fs:112#Stops]
+ 113|   |> List.iter (fun (id, r) ->
+ 114|     w.WriteStartObject()
+ 115|     w.WriteString("id", id)
+ 116|     match r with
+ 117|     | Ok () -> w.WriteString("result", "stopped")
+ 118|     | Error e -> w.WriteString("result", e)
+ 119|     w.WriteEndObject())
+ 120|   w.WriteEndArray()
+ 121|   w.WriteStartArray "remaining"   [cite: scripts/lemmings/LemScore/Program.fs:121#remaining]
+ 122|   report.Remaining |> List.iter session   [cite: scripts/lemmings/LemScore/Program.fs:122#Remaining]
+ 123|   w.WriteEndArray()
+ 124|   w.WriteEndObject()
+ 125|   w.Flush()
+ 126|   Directory.CreateDirectory(Path.GetDirectoryName path |> Option.ofObj |> Option.defaultValue ".") |> ignore
+ 127|   File.WriteAllText(path, Encoding.UTF8.GetString(stream.ToArray()))
+ 128| 
+ 129| /// sessions.seen.json: every session of the run the dashboard API showed, with each status it passed through.   [cite: scripts/lemmings/LemScore/Program.fs:129#passed]
+ 130| let writeSeen (path: string) (seen: SeenSession list) : unit =   [cite: scripts/lemmings/LemScore/Program.fs:130#SeenSession]
+ 131|   use stream = new MemoryStream()
+ 132|   use w = new Utf8JsonWriter(stream, JsonWriterOptions(Indented = true))
+ 133|   w.WriteStartArray()
+ 134|   seen
+ 135|   |> List.iter (fun s ->
+ 136|     w.WriteStartObject()
+ 137|     w.WriteString("id", s.Seen.Id)
+ 138|     w.WriteString("status", s.Seen.Status)
+ 139|     w.WriteString("firstStatus", List.tryHead s.Statuses |> Option.defaultValue s.Seen.Status)   [cite: scripts/lemmings/LemScore/Program.fs:139#firstStatus]
+ 140|     w.WriteStartArray "statuses"
+ 141|     s.Statuses |> List.iter w.WriteStringValue
+ 142|     w.WriteEndArray()
+ 143|     w.WriteString("workingDirectory", s.Seen.WorkingDirectory)
+ 144|     w.WriteString("firstSeenUtc", s.FirstSeenUtc.ToString "o")   [cite: scripts/lemmings/LemScore/Program.fs:144#firstSeenUtc]
+ 145|     w.WriteEndObject())
+ 146|   w.WriteEndArray()
+ 147|   w.Flush()
+ 148|   Directory.CreateDirectory(Path.GetDirectoryName path |> Option.ofObj |> Option.defaultValue ".") |> ignore
+ 149|   File.WriteAllText(path, Encoding.UTF8.GetString(stream.ToArray()))
+ 150| 
+ 151| /// Watches the shared daemon's sessions list for sessions under a run directory until the   [cite: scripts/lemmings/LemScore/Program.fs:151#Watches]
+ 152| /// stop file appears; writes what it saw. This is the proof that a lemming's work showed up   [cite: scripts/lemmings/LemScore/Program.fs:152#appears]
+ 153| /// in the dashboard Will is watching.   [cite: scripts/lemmings/LemScore/Program.fs:153#watching]
+ 154| let private watchCommand (args: string list) : int =
+ 155|   let m = flags args
+ 156|   match need m "workdir", need m "out", need m "stop-file" with
+ 157|   | Ok workdir, Ok out, Ok stop ->
+ 158|     match validRunDir workdir with
+ 159|     | Error why ->
+ 160|       eprintfn "refused: %s" why
+ 161|       ExitCode.refused
+ 162|     | Ok dir ->
+ 163|       let port = Map.tryFind "port" m |> Option.map int |> Option.defaultValue defaultMcpPort
+ 164|       let seen = watch port dir stop (writeSeen out)
+ 165|       writeSeen out seen
+ 166|       ExitCode.ok
+ 167|   | Error e, _, _ | _, Error e, _ | _, _, Error e ->
+ 168|     eprintfn "usage: LemScore watch --workdir D --out FILE --stop-file FILE [--port N] (%s)" e
+ 169|     ExitCode.usage
+ 170| 
+ 171| let private cleanupCommand (args: string list) : int =
+ 172|   let m = flags args
+ 173|   match need m "workdir", need m "out" with
+ 174|   | Ok workdir, Ok out ->
+ 175|     let port = Map.tryFind "port" m |> Option.map int |> Option.defaultValue defaultMcpPort
+ 176|     let owned =
+ 177|       Map.tryFind "own" m
+ 178|       |> Option.map (fun v -> v.Split(',', StringSplitOptions.RemoveEmptyEntries) |> Array.map _.Trim() |> List.ofArray)   [cite: scripts/lemmings/LemScore/Program.fs:178#StringSplitOptions]
+ 179|       |> Option.defaultValue []
+ 180|     let report = cleanup port workdir owned
+ 181|     writeResidue out report
+ 182|     printfn "LEM_CLEANUP=%s" (Cleanup.toString report.Verdict)
+ 183|     printfn "LEM_CLEANUP_NOTE=%s" report.Note   [cite: scripts/lemmings/LemScore/Program.fs:183#LEM_CLEANUP_NOTE]
+ 184|     ExitCode.ok
+ 185|   | Error e, _ | _, Error e ->
+ 186|     eprintfn "usage: LemScore cleanup --workdir D --out FILE [--port N] [--own ID,ID] (%s)" e
+ 187|     ExitCode.usage
+ 188| 
+ 189| let private sessionsUnderCommand (args: string list) : int =
+ 190|   let m = flags args
+ 191|   match need m "workdir" with
+ 192|   | Ok workdir ->
+ 193|     let port = Map.tryFind "port" m |> Option.map int |> Option.defaultValue defaultMcpPort
+ 194|     match validRunDir workdir, listSessions port with   [cite: scripts/lemmings/LemScore/Program.fs:194#listSessions]
+ 195|     | Error why, _ ->
+ 196|       eprintfn "refused: %s" why
+ 197|       ExitCode.refused
+ 198|     | _, Error why ->
+ 199|       eprintfn "could not read the sessions list: %s" why
+ 200|       ExitCode.daemonWontDo
+ 201|     | Ok _, Ok all ->
+ 202|       all |> List.filter (belongsTo workdir) |> List.iter (fun s -> printfn "%s %s" s.Id s.Status)   [cite: scripts/lemmings/LemScore/Program.fs:202#belongsTo]
+ 203|       ExitCode.ok
+ 204|   | Error e ->
+ 205|     eprintfn "usage: LemScore sessions-under --workdir D [--port N] (%s)" e
+ 206|     ExitCode.usage
+ 207| 
+ 208| /// Replaces `find` with `replacement` in a file, and only if `find` occurs exactly once.   [cite: scripts/lemmings/LemScore/Program.fs:208#Replaces]
+ 209| /// A match count other than one is refused and said out loud (no silent no-op).   [cite: scripts/lemmings/LemScore/Program.fs:209#silent]
+ 210| let replaceExact (text: string) (find: string) (replacement: string) : Result<string, string> =
+ 211|   match find with
+ 212|   | "" -> Error "the text to find is empty"
+ 213|   | _ ->
+ 214|     let count = (text.Length - text.Replace(find, "").Length) / find.Length
+ 215|     match count with
+ 216|     | 1 -> Ok (text.Replace(find, replacement))
+ 217|     | 0 -> Error (sprintf "no match for '%s'" find)
+ 218|     | n -> Error (sprintf "%d matches for '%s'; refusing to guess which one" n find)   [cite: scripts/lemmings/LemScore/Program.fs:218#refusing]
+ 219| 
+ 220| let private replaceExactCommand (args: string list) : int =
+ 221|   let m = flags args
+ 222|   match need m "file", need m "find", need m "replace" with
+ 223|   | Ok file, Ok find, Ok replacement ->
+ 224|     match replaceExact (File.ReadAllText file) find replacement with
+ 225|     | Ok updated ->
+ 226|       File.WriteAllText(file, updated)
+ 227|       printfn "replaced exactly one match in %s" file   [cite: scripts/lemmings/LemScore/Program.fs:227#replaced]
+ 228|       ExitCode.ok
+ 229|     | Error why ->
+ 230|       eprintfn "refused: %s in %s" why file
+ 231|       ExitCode.refused
+ 232|   | Error e, _, _ | _, Error e, _ | _, _, Error e ->
+ 233|     eprintfn "usage: LemScore replace-exact --file F --find S --replace S (%s)" e
+ 234|     ExitCode.usage
+ 235| 
+ 236| /// Every `--pattern` must match the answer file; the misses are named. Used by oracles   [cite: scripts/lemmings/LemScore/Program.fs:236#oracles]
+ 237| /// that check a written answer.
+ 238| let patternsMissing (text: string) (patterns: string list) : string list =
+ 239|   patterns
+ 240|   |> List.filter (fun p -> not (System.Text.RegularExpressions.Regex.IsMatch(text, p, System.Text.RegularExpressions.RegexOptions.IgnoreCase ||| System.Text.RegularExpressions.RegexOptions.Multiline)))   [cite: scripts/lemmings/LemScore/Program.fs:240#RegularExpressions]
+ 241| 
+ 242| let private expectCommand (args: string list) : int =
+ 243|   // --pattern may repeat, so it cannot go through the single-valued flag map.   [cite: scripts/lemmings/LemScore/Program.fs:243#repeat]
+ 244|   let pairs = args |> List.chunkBySize 2 |> List.choose (function [ k; v ] -> Some (k, v) | _ -> None)
+ 245|   let patterns = pairs |> List.filter (fun (k, _) -> k = "--pattern") |> List.map snd
+ 246|   match pairs |> List.tryFind (fun (k, _) -> k = "--file") |> Option.map snd with
+ 247|   | None ->
+ 248|     eprintfn "usage: LemScore expect --file F --pattern RE [--pattern RE ...]"
+ 249|     ExitCode.usage
+ 250|   | Some file when not (File.Exists file) ->

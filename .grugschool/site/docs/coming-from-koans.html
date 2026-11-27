@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>🧘 Coming from FSharpKoans?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-fsharpkoans">🧘 Coming from FSharpKoans?</h1>
+<p>You already know F#. You filled in the blanks, matched the patterns, piped the lists. What SageFs gives you is that same F#, minus the <code>dotnet watch run</code> cycle, the terminal-only pass/fail output, and the squinting to figure out which koan you broke this time.</p>
+<p>You leave behind the <code>dotnet watch run</code> loop, terminal-only output, the custom <code>[&lt;Koan&gt;]</code> framework that only exists inside the koans repo, and the gap between &ldquo;I finished the exercises&rdquo; and &ldquo;I built something real.&rdquo;</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li>Alt+Enter on any expression shows the result inline, not in the terminal.</li>
+<li>Expecto tests with live ✓/✗ marks on the test lines build directly on what koan assertions taught you.</li>
+<li>No more <code>dotnet run</code> cycles; feedback is instant.</li>
+<li>The skills the koans taught you (DUs, pipelines, options, pattern matching) apply directly to real code, unchanged.</li>
+</ul>
+<p><strong>→ <a href="../samples/from-koans/00-about-sagefs-koans.fsx">Start here: <code>samples/from-koans/00-about-sagefs-koans.fsx</code></a></strong> (the roadmap; then work through <code>01-about-asserts.fsx</code> → <code>21-about-filtering.fsx</code> at your own pace, with <code>22-graduation-guide.fsx</code> at the end)</p>
+<pre><code class="language-fsharp">// Koans taught you this:
+//     let actual_value = __
+//     AssertEquality expected_value actual_value
+//     dotnet run → FAIL → fix → run → PASS → next (~3 sec cycle)
+
+// SageFs: just evaluate it.
+let x = 1 + 1   // Alt+Enter → 2, right here
+
+// Your DU skills, applied to a real domain:
+type OrderStatus =
+    | Pending | Shipped of tracking: string | Cancelled of reason: string
+
+let describe = function
+    | Pending    -&gt; &quot;⏳ Awaiting shipment&quot;
+    | Shipped t  -&gt; $&quot;📦 {t}&quot;
+    | Cancelled r -&gt; $&quot;❌ {r}&quot;
+// Alt+Enter → instant result. No test framework needed for exploration.
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

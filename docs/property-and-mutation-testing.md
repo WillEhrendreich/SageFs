@@ -33,11 +33,11 @@ generated values:
 
 > For any non-empty run of digits, `parse` returns `Ok` of exactly those digits.
 
-Now the generator decides the inputs, and it hunts for your mistake. The value
-is not that it tests more, it is that it finds counterexamples you would never
-have chosen, and that it SHRINKS the failing case to the smallest input that
-breaks it. "It failed on a 1,000-character string" is a nuisance; "it failed on
-the single character `+`" is a bug report.
+Now the generator decides the inputs, and it hunts for your mistake. Property
+testing finds counterexamples you would never have chosen and shrinks each
+failing case to the smallest input that breaks it. "It failed on a
+1,000-character string" is a nuisance; "it failed on the single character `+`"
+is a bug report.
 
 **The rule that makes it work: generate only VALID inputs.** A generator that
 emits a malformed case will fail your property on its own fixture instead of on

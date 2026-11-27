@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>🟨 Coming from JavaScript / TypeScript?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-javascript-typescript">🟨 Coming from JavaScript / TypeScript?</h1>
+<p>F# catches <code>undefined is not a function</code> at compile time, because there is no <code>undefined</code> in the language to begin with. And eval is fast enough that it feels like the browser console, not a build step.</p>
+<p>You leave behind <code>node_modules</code> eating your disk, <code>any</code> creep in TypeScript, the <code>undefined</code>/<code>null</code>/<code>&quot;&quot;</code>/<code>0</code> falsy mess, and webpack rebuilds that outlast your lunch break.</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li><code>Option&lt;'T&gt;</code> means &ldquo;might not exist,&rdquo; and the compiler makes you handle it. No runtime surprise three functions later.</li>
+<li><code>|&gt;</code> pipelines work like <code>.filter().map().reduce()</code>, but for any function, not just array methods.</li>
+<li>No <code>this</code> binding bugs. Functions are just functions.</li>
+<li>Fable compiles F# to JavaScript. The SageFs VS Code extension itself is written in F# and shipped through Fable, so this is a real, working example.</li>
+</ul>
+<p><strong>→ <a href="../samples/from-javascript/hello.fsx">Start here: <code>samples/from-javascript/hello.fsx</code></a></strong></p>
+<pre><code class="language-fsharp">// JS/TS: type Shape = { kind: &quot;circle&quot;; r: number } | { kind: &quot;rect&quot;; w: number; h: number }
+// F# (compiler checks exhaustiveness — no forgotten cases at runtime):
+type Shape =
+  | Circle    of radius: float
+  | Rectangle of width: float * height: float
+
+let area = function
+  | Circle r          -&gt; System.Math.PI * r * r
+  | Rectangle (w, h) -&gt; w * h
+// Forget the Rectangle case? Warning. Add Triangle without updating area? Warning.
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

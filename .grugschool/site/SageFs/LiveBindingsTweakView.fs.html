@@ -1,0 +1,1423 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/LiveBindingsTweakView.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/LiveBindingsTweakView.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// How a live binding&#39;s row shows what it knows about its file, and the knob it offers. Stage 1 of saving tweaked values back to
+<a id="L2"></a>   2  /// source: the persistence state (`BindingTweak.PersistenceState`) is said in words by ONE exhaustive function, so a state cannot be
+<a id="L3"></a>   3  /// added without deciding how it reads, and a row that cannot be tweaked says WHY instead of showing a control that does nothing.
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  /// The controls are Datastar&#39;s typed helpers and nothing else. The client counts steps (a drag, the step buttons and the arrow
+<a id="L6"></a>   6  /// keys are all just a count in one signal per row), the page waits for the settle (one write per settle, with the hash the row
+<a id="L7"></a>   7  /// last showed), and the daemon turns the count into the literal with the same pure function the tests pin
+<a id="L8"></a>   8  /// (`BindingTweak.Stepping.literalAfter`). What the person is dragging lives in a signal, so the one `#main` morph never undoes
+<a id="L9"></a>   9  /// it; what the file holds is the server&#39;s, so the morph after a write shows the truth.
+<a id="L10"></a>  10  module SageFs.Server.LiveBindingsTweakView
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open System
+<a id="L13"></a>  13  open System.Globalization
+<a id="L14"></a>  14  open System.IO
+<a id="L15"></a>  15  open Falco.Markup
+<a id="L16"></a>  16  open Falco.Datastar
+<a id="L17"></a>  17  open SageFs
+<a id="L18"></a>  18  open SageFs.Features
+<a id="L19"></a>  19  open SageFs.Features.Tweak
+<a id="L20"></a>  20  open SageFs.Features.Tweak.LiteralEdit
+<a id="L21"></a>  21  open SageFs.Features.Tweak.Nudge
+<a id="L22"></a>  22  open SageFs.Features.Tweak.BindingTweak
+<a id="L23"></a>  23  open SageFs.Features.Tweak.BindingTweakRows
+<a id="L24"></a>  24  open SageFs.Server.DashboardFragments
+<a id="L25"></a>  25  open SageFs.Server.DashboardSinks
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  // ── the page&#39;s signals ──
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  /// The signals a row&#39;s control stages before it posts, and the names of a row&#39;s own. Per-row names are written from the row&#39;s text
+<a id="L30"></a>  30  /// as lowercase hex, so two different rows never share one (a/b_c and a_b/c do not collide).
+<a id="L31"></a>  31  module TweakSignals =
+<a id="L32"></a>  32    let [&lt;Literal&gt;] Row = &quot;twRow&quot;
+<a id="L33"></a>  33    let [&lt;Literal&gt;] File = &quot;twFile&quot;
+<a id="L34"></a>  34    let [&lt;Literal&gt;] Address = &quot;twAddress&quot;
+<a id="L35"></a>  35    let [&lt;Literal&gt;] Seen = &quot;twSeen&quot;
+<a id="L36"></a>  36    let [&lt;Literal&gt;] SeenText = &quot;twSeenText&quot;
+<a id="L37"></a>  37    let [&lt;Literal&gt;] Verb = &quot;twVerb&quot;
+<a id="L38"></a>  38    let [&lt;Literal&gt;] Value = &quot;twValue&quot;
+<a id="L39"></a>  39    /// The three texts a person typed to choose a number&#39;s range and step, staged for the post.
+<a id="L40"></a>  40    let [&lt;Literal&gt;] LimLow = &quot;twLimLow&quot;
+<a id="L41"></a>  41    let [&lt;Literal&gt;] LimHigh = &quot;twLimHigh&quot;
+<a id="L42"></a>  42    let [&lt;Literal&gt;] LimStep = &quot;twLimStep&quot;
+<a id="L43"></a>  43    /// How a tried value is put into the session (`PushVia.token`), staged beside the row&#39;s request.
+<a id="L44"></a>  44    let [&lt;Literal&gt;] Via = &quot;twVia&quot;
+<a id="L45"></a>  45    /// The requests of &quot;Save all&quot; and &quot;Revert all&quot;, as one JSON list, staged for the post.
+<a id="L46"></a>  46    let [&lt;Literal&gt;] Batch = &quot;twBatch&quot;
+<a id="L47"></a>  47    /// The row whose &quot;use this as the initial value&quot; is waiting for its confirmation, or empty when none is.
+<a id="L48"></a>  48    let [&lt;Literal&gt;] Adopt = &quot;twAdopt&quot;
+<a id="L49"></a>  49    /// Where a chosen range and step are posted.
+<a id="L50"></a>  50    let [&lt;Literal&gt;] LimitsEndpoint = &quot;/dashboard/tweak/limits&quot;
+<a id="L51"></a>  51    /// Where a tried value, and a revert or reset of one, are posted: they evaluate code in the session and write nothing to the file.
+<a id="L52"></a>  52    let [&lt;Literal&gt;] PushEndpoint = &quot;/dashboard/tweak/push&quot;
+<a id="L53"></a>  53    /// Where the strip&#39;s &quot;Save all&quot; and &quot;Revert all&quot; are posted.
+<a id="L54"></a>  54    let [&lt;Literal&gt;] BatchEndpoint = &quot;/dashboard/tweak/batch&quot;
+<a id="L55"></a>  55    /// Where the knob posts. A dashboard route, because the page posts to the origin it was served from.
+<a id="L56"></a>  56    let [&lt;Literal&gt;] Endpoint = &quot;/dashboard/tweak&quot;
+<a id="L57"></a>  57    /// How many steps a drag, the buttons or the keys may count from where the row stands, either way.
+<a id="L58"></a>  58    let [&lt;Literal&gt;] MostSteps = 100
+<a id="L59"></a>  59  
+<a id="L60"></a>  60    /// The initial value of every staging signal, for the page shell.
+<a id="L61"></a>  61    let initial : XmlAttribute list =
+<a id="L62"></a>  62      [ Ds.signal (Row, &quot;&quot;)
+<a id="L63"></a>  63        Ds.signal (File, &quot;&quot;)
+<a id="L64"></a>  64        Ds.signal (Address, &quot;&quot;)
+<a id="L65"></a>  65        Ds.signal (Seen, &quot;&quot;)
+<a id="L66"></a>  66        Ds.signal (SeenText, &quot;&quot;)
+<a id="L67"></a>  67        Ds.signal (Verb, &quot;&quot;)
+<a id="L68"></a>  68        Ds.signal (Value, &quot;&quot;)
+<a id="L69"></a>  69        Ds.signal (LimLow, &quot;&quot;)
+<a id="L70"></a>  70        Ds.signal (LimHigh, &quot;&quot;)
+<a id="L71"></a>  71        Ds.signal (LimStep, &quot;&quot;)
+<a id="L72"></a>  72        Ds.signal (Via, &quot;&quot;)
+<a id="L73"></a>  73        Ds.signal (Batch, &quot;&quot;)
+<a id="L74"></a>  74        Ds.signal (Adopt, &quot;&quot;) ]
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    let hexOf (text: string) : string = Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes text)
+<a id="L77"></a>  77  
+<a id="L78"></a>  78    let named (prefix: string) (key: RowKey) : string = sprintf &quot;%s_%s&quot; prefix (hexOf (RowKey.text key))
+<a id="L79"></a>  79  
+<a id="L80"></a>  80    let stepsOf (key: RowKey) : string = named &quot;twSteps&quot; key
+<a id="L81"></a>  81    let fieldOf (key: RowKey) : string = named &quot;twField&quot; key
+<a id="L82"></a>  82    let busyOf (key: RowKey) : string = named &quot;twBusy&quot; key
+<a id="L83"></a>  83    let stripId (key: RowKey) : string = named &quot;tw&quot; key
+<a id="L84"></a>  84    let sliderId (key: RowKey) : string = named &quot;twr&quot; key
+<a id="L85"></a>  85    let readoutId (key: RowKey) : string = named &quot;twv&quot; key
+<a id="L86"></a>  86    /// The row&#39;s own copies of the three texts, bound to the inputs of its range editor, and the note the route answers with.
+<a id="L87"></a>  87    let limLowOf (key: RowKey) : string = named &quot;twLow&quot; key
+<a id="L88"></a>  88    let limHighOf (key: RowKey) : string = named &quot;twHigh&quot; key
+<a id="L89"></a>  89    let limStepOf (key: RowKey) : string = named &quot;twStep&quot; key
+<a id="L90"></a>  90    let limNoteOf (key: RowKey) : string = named &quot;twLimNote&quot; key
+<a id="L91"></a>  91    let limitsId (key: RowKey) : string = named &quot;twl&quot; key
+<a id="L92"></a>  92    /// The question a row asks before the program&#39;s value is written into the file. The element keeps a client attribute, so it has an id.
+<a id="L93"></a>  93    let adoptQuestionId (key: RowKey) : string = named &quot;twq&quot; key
+<a id="L94"></a>  94  
+<a id="L95"></a>  95  // ── said in words ──
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  [&lt;RequireQualifiedAccess&gt;]
+<a id="L98"></a>  98  type Tone =
+<a id="L99"></a>  99    | Good
+<a id="L100"></a> 100    | Notice
+<a id="L101"></a> 101    | Bad
+<a id="L102"></a> 102    | Quiet
+<a id="L103"></a> 103    /// Something to know that is not a problem and not a warning: the program moved a value on its own.
+<a id="L104"></a> 104    | Info
+<a id="L105"></a> 105  
+<a id="L106"></a> 106  module Tone =
+<a id="L107"></a> 107    /// One class per tone, from one exhaustive function.
+<a id="L108"></a> 108    let cssClass (tone: Tone) : string =
+<a id="L109"></a> 109      match tone with
+<a id="L110"></a> 110      | Tone.Good -&gt; &quot;live-tone-good&quot;
+<a id="L111"></a> 111      | Tone.Info -&gt; &quot;live-tone-info&quot;
+<a id="L112"></a> 112      | Tone.Notice -&gt; &quot;live-tone-notice&quot;
+<a id="L113"></a> 113      | Tone.Bad -&gt; &quot;live-tone-bad&quot;
+<a id="L114"></a> 114      | Tone.Quiet -&gt; &quot;live-tone-quiet&quot;
+<a id="L115"></a> 115  
+<a id="L116"></a> 116  type Described = { Label: string; Tone: Tone; Detail: string }
+<a id="L117"></a> 117  
+<a id="L118"></a> 118  /// Where an expression sits, for a person: the file&#39;s name and the line.
+<a id="L119"></a> 119  let whereOf (place: SourceRef) : string =
+<a id="L120"></a> 120    let name = Path.GetFileName place.File
+<a id="L121"></a> 121    match place.Span.Line with
+<a id="L122"></a> 122    | 0 -&gt; name
+<a id="L123"></a> 123    | line -&gt; sprintf &quot;%s:%d&quot; name line
+<a id="L124"></a> 124  
+<a id="L125"></a> 125  /// Where an expression sits, in a sentence: the file&#39;s name and the line, spelled out (`Tuning.fs line 3`).
+<a id="L126"></a> 126  let whereInWords (place: SourceRef) : string =
+<a id="L127"></a> 127    let name = Path.GetFileName place.File
+<a id="L128"></a> 128    match place.Span.Line with
+<a id="L129"></a> 129    | 0 -&gt; name
+<a id="L130"></a> 130    | line -&gt; sprintf &quot;%s line %d&quot; name line
+<a id="L131"></a> 131  
+<a id="L132"></a> 132  /// A hash, short enough to read and long enough to compare.
+<a id="L133"></a> 133  let shortHash (hash: string) : string = if hash.Length &gt; 8 then hash.Substring(0, 8) else hash
+<a id="L134"></a> 134  
+<a id="L135"></a> 135  /// The words on a badge. One function, so the badge on a row and the line that explains it in the legend are the same text.
+<a id="L136"></a> 136  let tagLabel (tag: StateTag) : string =
+<a id="L137"></a> 137    match tag with
+<a id="L138"></a> 138    | StateTag.InSource -&gt; &quot;in the file&quot;
+<a id="L139"></a> 139    | StateTag.NotInAFile -&gt; &quot;not in a file&quot;
+<a id="L140"></a> 140    | StateTag.FilesUnknown -&gt; &quot;files unknown&quot;
+<a id="L141"></a> 141    | StateTag.NotSpelled -&gt; &quot;not spelled in the file&quot;
+<a id="L142"></a> 142    | StateTag.Held -&gt; &quot;held&quot;
+<a id="L143"></a> 143    | StateTag.Formula -&gt; &quot;formula&quot;
+<a id="L144"></a> 144    | StateTag.MadeOfParts -&gt; &quot;expandable&quot;
+<a id="L145"></a> 145    | StateTag.Ambiguous -&gt; &quot;ambiguous&quot;
+<a id="L146"></a> 146    | StateTag.Tweaked -&gt; &quot;tweaked&quot;
+<a id="L147"></a> 147    | StateTag.Evolved -&gt; &quot;evolved&quot;
+<a id="L148"></a> 148    // What is true about the running app, not a comparison: &quot;differs from the file&quot; sat over a sentence that said &quot;Saved to the
+<a id="L149"></a> 149    // file&quot;, and read as the file not having been written.
+<a id="L150"></a> 150    // &quot;Not running&quot; read as the program being stopped (two reviewers), so the tag says the file&#39;s value has not been applied.
+<a id="L151"></a> 151    // The banner and the session card say &quot;saved but not live&quot; (LiveBindingsPane, SourceState): the row says it in the same words.
+<a id="L152"></a> 152    | StateTag.DiffersFromFile -&gt; &quot;saved but not live&quot;
+<a id="L153"></a> 153    | StateTag.FileChanged -&gt; &quot;file changed&quot;
+<a id="L154"></a> 154    | StateTag.Refused -&gt; &quot;refused&quot;
+<a id="L155"></a> 155    | StateTag.Writing -&gt; &quot;writing&quot;
+<a id="L156"></a> 156  
+<a id="L157"></a> 157  /// What a badge means, in one plain line: the badge&#39;s title and its line in the legend.
+<a id="L158"></a> 158  let tagMeaning (tag: StateTag) : string =
+<a id="L159"></a> 159    match tag with
+<a id="L160"></a> 160    | StateTag.InSource -&gt; &quot;A file holds this value, and the running program has the same one.&quot;
+<a id="L161"></a> 161    | StateTag.NotInAFile -&gt; &quot;No file of the project defines this value. It exists only in the session, so there is nothing to edit.&quot;
+<a id="L162"></a> 162    | StateTag.FilesUnknown -&gt; &quot;The project&#39;s files could not all be read, so the pane cannot tell whether a file defines this.&quot;
+<a id="L163"></a> 163    | StateTag.NotSpelled -&gt; &quot;This part of the value is not written out in the file, so there is nothing here to edit.&quot;
+<a id="L164"></a> 164    | StateTag.Held -&gt; &quot;Reading this would run your code, so it has not been read. The run button reads it.&quot;
+<a id="L165"></a> 165    | StateTag.Formula -&gt; &quot;The file works this value out from other values. You can edit the formula.&quot;
+<a id="L166"></a> 166    | StateTag.MadeOfParts -&gt; &quot;This value is made of smaller values. Each one is a row of its own.&quot;
+<a id="L167"></a> 167    | StateTag.Ambiguous -&gt; &quot;More than one place in the files defines this name, so the pane will not pick one.&quot;
+<a id="L168"></a> 168    | StateTag.Tweaked -&gt; &quot;The running app holds a value that is not in the file yet.&quot;
+<a id="L169"></a> 169    | StateTag.Evolved -&gt; &quot;The program changed this value itself after it was set.&quot;
+<a id="L170"></a> 170    | StateTag.DiffersFromFile -&gt; &quot;The file and the running program hold different values.&quot;
+<a id="L171"></a> 171    | StateTag.FileChanged -&gt; &quot;The file changed after this row was drawn, so nothing was written.&quot;
+<a id="L172"></a> 172    | StateTag.Refused -&gt; &quot;The last edit was refused. The sentence on the row says why.&quot;
+<a id="L173"></a> 173    | StateTag.Writing -&gt; &quot;An edit is being written to the file.&quot;
+<a id="L174"></a> 174  
+<a id="L175"></a> 175  /// The one exhaustive saying of a state: a short label for the chip, a tone, and a sentence that says what is true and what to do.
+<a id="L176"></a> 176  let describe (state: PersistenceState) : Described =
+<a id="L177"></a> 177    match state with
+<a id="L178"></a> 178    | PersistenceState.InSource place -&gt;
+<a id="L179"></a> 179      { Label = tagLabel StateTag.InSource
+<a id="L180"></a> 180        Tone = Tone.Good
+<a id="L181"></a> 181        Detail = sprintf &quot;%s is %s in %s. A change here is written to that file.&quot; (SourceRef.addressText place) place.Text (whereOf place) }
+<a id="L182"></a> 182    | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt -&gt;
+<a id="L183"></a> 183      { Label = tagLabel StateTag.NotInAFile
+<a id="L184"></a> 184        Tone = Tone.Quiet
+<a id="L185"></a> 185        Detail = &quot;Bound in the REPL. No file of this session holds a literal, a record field or a formula by this name, so there is nothing to save it to.&quot; }
+<a id="L186"></a> 186    | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown reason) -&gt;
+<a id="L187"></a> 187      { Label = tagLabel StateTag.FilesUnknown
+<a id="L188"></a> 188        Tone = Tone.Notice
+<a id="L189"></a> 189        Detail =
+<a id="L190"></a> 190          sprintf &quot;The session&#39;s files could not all be read, so the pane cannot say whether one holds this. The problem: %s. This row has no control until the files read cleanly, so fix the file it names.&quot; reason }
+<a id="L191"></a> 191    | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile owner) -&gt;
+<a id="L192"></a> 192      { Label = tagLabel StateTag.NotSpelled
+<a id="L193"></a> 193        Tone = Tone.Quiet
+<a id="L194"></a> 194        Detail = sprintf &quot;%s is in %s, but this part is not a literal or a record field the file spells, so there is nothing here to write.&quot; (SourceRef.addressText owner) (whereOf owner) }
+<a id="L195"></a> 195    | PersistenceState.Held -&gt;
+<a id="L196"></a> 196      { Label = tagLabel StateTag.Held
+<a id="L197"></a> 197        Tone = Tone.Quiet
+<a id="L198"></a> 198        Detail = &quot;Reading it runs your code, so it has not been read. Run it with the button, under a deadline.&quot; }
+<a id="L199"></a> 199    | PersistenceState.Derived(place, DerivedWhy.AFormula) -&gt;
+<a id="L200"></a> 200      { Label = tagLabel StateTag.Formula
+<a id="L201"></a> 201        Tone = Tone.Quiet
+<a id="L202"></a> 202        // One short line: the field beside it already shows the expression and the column beside that names the file.
+<a id="L203"></a> 203        Detail = sprintf &quot;Worked out from other values in %s. Edit the formula; it is not type-checked, so a reload reports an error.&quot; (whereOf place) }
+<a id="L204"></a> 204    | PersistenceState.Derived(place, DerivedWhy.AContainer) -&gt;
+<a id="L205"></a> 205      { Label = tagLabel StateTag.MadeOfParts
+<a id="L206"></a> 206        Tone = Tone.Quiet
+<a id="L207"></a> 207        Detail = sprintf &quot;%s in %s. Its parts are the rows below: the ones the file spells as literals can be changed.&quot; (SourceRef.addressText place) (whereOf place) }
+<a id="L208"></a> 208    | PersistenceState.Ambiguous places -&gt;
+<a id="L209"></a> 209      let where = places |&gt; List.map whereOf |&gt; String.concat &quot;, &quot;
+<a id="L210"></a> 210      { Label = tagLabel StateTag.Ambiguous
+<a id="L211"></a> 211        Tone = Tone.Bad
+<a id="L212"></a> 212        Detail =
+<a id="L213"></a> 213          sprintf &quot;%d places declare this name: %s. The pane will not pick one. Remove or rename all but one, or edit the file by hand.&quot; places.Length where }
+<a id="L214"></a> 214    | PersistenceState.Tweaked(live, place) -&gt;
+<a id="L215"></a> 215      { Label = tagLabel StateTag.Tweaked
+<a id="L216"></a> 216        Tone = Tone.Notice
+<a id="L217"></a> 217        Detail =
+<a id="L218"></a> 218          sprintf &quot;The running app holds %s, which was pushed into it, and %s still says %s. The file does not have the tweak yet.&quot; live (whereOf place) place.Text }
+<a id="L219"></a> 219    | PersistenceState.Evolved(live, EvolvedBy.OvertookTweak pushed, place) -&gt;
+<a id="L220"></a> 220      { Label = tagLabel StateTag.Evolved
+<a id="L221"></a> 221        Tone = Tone.Info
+<a id="L222"></a> 222        Detail =
+<a id="L223"></a> 223          sprintf &quot;You pushed %s, and the program has since changed it to %s. %s still says %s. The pane does not write the program&#39;s value into the file, because that would record the program&#39;s change as your decision.&quot; pushed live (whereInWords place) place.Text }
+<a id="L224"></a> 224    | PersistenceState.Evolved(live, EvolvedBy.MovedWhileRunning, place) -&gt;
+<a id="L225"></a> 225      { Label = tagLabel StateTag.Evolved
+<a id="L226"></a> 226        Tone = Tone.Info
+<a id="L227"></a> 227        Detail =
+<a id="L228"></a> 228          sprintf &quot;The running value is %s and %s says %s: something assigned it while the app ran. The pane does not write that value into the file, because it would record the program&#39;s change as your decision.&quot; live (whereInWords place) place.Text }
+<a id="L229"></a> 229    | PersistenceState.DiffersFromFile(live, place) -&gt;
+<a id="L230"></a> 230      { Label = tagLabel StateTag.DiffersFromFile
+<a id="L231"></a> 231        Tone = Tone.Notice
+<a id="L232"></a> 232        Detail = sprintf &quot;%s holds %s. The running program has %s.&quot; (whereInWords place) place.Text live }
+<a id="L233"></a> 233    | PersistenceState.StaleAddress stale -&gt;
+<a id="L234"></a> 234      let nowText =
+<a id="L235"></a> 235        match stale.Now with
+<a id="L236"></a> 236        | StaleNow.Edited(text, _) -&gt; sprintf &quot;the file now holds %s&quot; text
+<a id="L237"></a> 237        | StaleNow.MovedTo candidate -&gt; sprintf &quot;the same expression is now at %s&quot; (NudgeAddress.format candidate)
+<a id="L238"></a> 238        | StaleNow.Gone reason -&gt; sprintf &quot;that expression is gone: %s&quot; reason
+<a id="L239"></a> 239      { Label = tagLabel StateTag.FileChanged
+<a id="L240"></a> 240        Tone = Tone.Bad
+<a id="L241"></a> 241        Detail = sprintf &quot;The file changed after this row was drawn. The row showed %s, and %s. Nothing was written.&quot; stale.Seen.Text nowText }
+<a id="L242"></a> 242    | PersistenceState.Refused(refusal, _) -&gt;
+<a id="L243"></a> 243      { Label = tagLabel StateTag.Refused
+<a id="L244"></a> 244        Tone = Tone.Bad
+<a id="L245"></a> 245        Detail = sprintf &quot;%s %s&quot; (NudgeRefusal.rule refusal) (NudgeRefusal.nextAction refusal) }
+<a id="L246"></a> 246    | PersistenceState.Writing(kind, place) -&gt;
+<a id="L247"></a> 247      let what =
+<a id="L248"></a> 248        match kind with
+<a id="L249"></a> 249        | WriteKind.SetTo text -&gt; sprintf &quot;Setting %s to %s&quot; (SourceRef.addressText place) text
+<a id="L250"></a> 250        | WriteKind.UndoStep -&gt; sprintf &quot;Undoing the last write in %s&quot; (Path.GetFileName place.File)
+<a id="L251"></a> 251        | WriteKind.RedoStep -&gt; sprintf &quot;Putting the undone write back in %s&quot; (Path.GetFileName place.File)
+<a id="L252"></a> 252      { Label = tagLabel StateTag.Writing
+<a id="L253"></a> 253        Tone = Tone.Notice
+<a id="L254"></a> 254        Detail = sprintf &quot;%s in %s…&quot; what (whereOf place) }
+<a id="L255"></a> 255  
+<a id="L256"></a> 256  /// Whether the numbers on a row need a word each. A row whose running value and file value agree shows one number and needs none. A
+<a id="L257"></a> 257  /// row where they differ shows two: the value in the heading is what the running program holds and the value in the knob is what the
+<a id="L258"></a> 258  /// file holds, and each carries its word, so which number the program uses is said in one place and never left to be guessed.
+<a id="L259"></a> 259  [&lt;RequireQualifiedAccess&gt;]
+<a id="L260"></a> 260  type NumberLabels =
+<a id="L261"></a> 261    | OneNumber
+<a id="L262"></a> 262    | RunningAndFile
+<a id="L263"></a> 263  
+<a id="L264"></a> 264  module NumberLabels =
+<a id="L265"></a> 265    let ofState (state: PersistenceState) : NumberLabels =
+<a id="L266"></a> 266      match state with
+<a id="L267"></a> 267      | PersistenceState.Tweaked _
+<a id="L268"></a> 268      | PersistenceState.Evolved _
+<a id="L269"></a> 269      | PersistenceState.DiffersFromFile _ -&gt; NumberLabels.RunningAndFile
+<a id="L270"></a> 270      | PersistenceState.InSource _
+<a id="L271"></a> 271      | PersistenceState.NotInAFile _
+<a id="L272"></a> 272      | PersistenceState.Held
+<a id="L273"></a> 273      | PersistenceState.Derived _
+<a id="L274"></a> 274      | PersistenceState.Ambiguous _
+<a id="L275"></a> 275      | PersistenceState.StaleAddress _
+<a id="L276"></a> 276      | PersistenceState.Refused _
+<a id="L277"></a> 277      | PersistenceState.Writing _ -&gt; NumberLabels.OneNumber
+<a id="L278"></a> 278  
+<a id="L279"></a> 279    /// The word beside the value in the heading.
+<a id="L280"></a> 280    // &quot;running&quot; beside a value read as a health badge for the whole program (three reviewers); this is where the session holds it.
+<a id="L281"></a> 281    let runningWord : string = &quot;running value&quot;
+<a id="L282"></a> 282    /// The word beside the number in the knob.
+<a id="L283"></a> 283    // &quot;in the file&quot; beside a value that was just changed read as &quot;everything is fine&quot; next to &quot;saved, not applied&quot;: it is the saved value.
+<a id="L284"></a> 284    let fileWord : string = &quot;saved value&quot;
+<a id="L285"></a> 285    let runningMeaning : string = &quot;The value the running program holds.&quot;
+<a id="L286"></a> 286    let fileMeaning : string = &quot;The value in the file. The control below changes it.&quot;
+<a id="L287"></a> 287  
+<a id="L288"></a> 288  /// What a person can do next about a row, in terms of the controls that row really draws. Each case names a control that is on the
+<a id="L289"></a> 289  /// screen or says plainly that none is, so a sentence built from it never points at a control that does not exist.
+<a id="L290"></a> 290  [&lt;RequireQualifiedAccess&gt;]
+<a id="L291"></a> 291  type NextStep =
+<a id="L292"></a> 292    | NoNextStep
+<a id="L293"></a> 293    /// The Undo button on the row takes back the last write. To run the file&#39;s value instead, the person evaluates the binding again or
+<a id="L294"></a> 294    /// uses Rebuild and reload on the session card.
+<a id="L295"></a> 295    | UndoOrReload
+<a id="L296"></a> 296    /// Nothing on this page applies the file&#39;s value to the running program: the person evaluates the binding again or uses Rebuild and
+<a id="L297"></a> 297    /// reload on the session card.
+<a id="L298"></a> 298    | ReloadOnly
+<a id="L299"></a> 299    /// The control on the row sets what the file says.
+<a id="L300"></a> 300    | UseTheControl
+<a id="L301"></a> 301    /// The control on the row now starts from what the file holds.
+<a id="L302"></a> 302    | UseTheControlAgain
+<a id="L303"></a> 303  
+<a id="L304"></a> 304  module NextStep =
+<a id="L305"></a> 305    /// The next step for a row, from its state and the controls it draws now.
+<a id="L306"></a> 306    let ofRow (view: RowView) : NextStep =
+<a id="L307"></a> 307      let knob = TweakView.rowHasKnob view
+<a id="L308"></a> 308      match view.State with
+<a id="L309"></a> 309      | PersistenceState.DiffersFromFile _ -&gt;
+<a id="L310"></a> 310        match view.Undo with
+<a id="L311"></a> 311        | HistoryStep.StepAvailable -&gt; NextStep.UndoOrReload
+<a id="L312"></a> 312        | HistoryStep.OtherRowFirst _
+<a id="L313"></a> 313        | HistoryStep.NothingToStep -&gt; NextStep.ReloadOnly
+<a id="L314"></a> 314      | PersistenceState.Tweaked _
+<a id="L315"></a> 315      | PersistenceState.Evolved _ -&gt; if knob then NextStep.UseTheControl else NextStep.NoNextStep
+<a id="L316"></a> 316      | PersistenceState.StaleAddress _ -&gt; if knob then NextStep.UseTheControlAgain else NextStep.NoNextStep
+<a id="L317"></a> 317      | PersistenceState.InSource _
+<a id="L318"></a> 318      | PersistenceState.NotInAFile _
+<a id="L319"></a> 319      | PersistenceState.Held
+<a id="L320"></a> 320      | PersistenceState.Derived _
+<a id="L321"></a> 321      | PersistenceState.Ambiguous _
+<a id="L322"></a> 322      | PersistenceState.Refused _
+<a id="L323"></a> 323      | PersistenceState.Writing _ -&gt; NextStep.NoNextStep
+<a id="L324"></a> 324  
+<a id="L325"></a> 325    let sentence (step: NextStep) : string =
+<a id="L326"></a> 326      match step with
+<a id="L327"></a> 327      | NextStep.NoNextStep -&gt; &quot;&quot;
+<a id="L328"></a> 328      // One remedy in plain words. The Undo button, when there is one, is on the row and says what it does, so the sentence does not
+<a id="L329"></a> 329      // explain it a second time.
+<a id="L330"></a> 330      | NextStep.UndoOrReload
+<a id="L331"></a> 331      | NextStep.ReloadOnly -&gt;
+<a id="L332"></a> 332        &quot;To run the file&#39;s value, evaluate the binding again with λ Evaluate, or press Rebuild and reload.&quot;
+<a id="L333"></a> 333      | NextStep.UseTheControl -&gt; &quot;The control on this row sets what the file says.&quot;
+<a id="L334"></a> 334      | NextStep.UseTheControlAgain -&gt; &quot;The control on this row now starts from what the file holds. Change it again from there.&quot;
+<a id="L335"></a> 335  
+<a id="L336"></a> 336  /// Why a row&#39;s file value cannot be applied to the session by evaluating it.
+<a id="L337"></a> 337  [&lt;RequireQualifiedAccess&gt;]
+<a id="L338"></a> 338  type ApplyRefusal =
+<a id="L339"></a> 339    /// A record field or list item is not a binding of its own, so evaluating it alone would not rebind anything.
+<a id="L340"></a> 340    | PartOfAValue
+<a id="L341"></a> 341    | SpansLines
+<a id="L342"></a> 342    /// A `;;` inside the text would end the statement before the expression does.
+<a id="L343"></a> 343    | CarriesStatementEnd
+<a id="L344"></a> 344  
+<a id="L345"></a> 345  module ApplyRefusal =
+<a id="L346"></a> 346    let text (refusal: ApplyRefusal) : string =
+<a id="L347"></a> 347      match refusal with
+<a id="L348"></a> 348      | ApplyRefusal.PartOfAValue -&gt; &quot;A part of a value cannot be applied alone. Evaluate the whole binding, or press Rebuild and reload.&quot;
+<a id="L349"></a> 349      | ApplyRefusal.SpansLines -&gt; &quot;The file&#39;s expression spans lines, so it cannot be evaluated from here. Evaluate the binding yourself, or press Rebuild and reload.&quot;
+<a id="L350"></a> 350      | ApplyRefusal.CarriesStatementEnd -&gt; &quot;The file&#39;s expression contains &#39;;;&#39;, so it cannot be evaluated from here. Press Rebuild and reload.&quot;
+<a id="L351"></a> 351  
+<a id="L352"></a> 352  /// Whether a row offers to apply the file&#39;s value to the running session, and the code that would.
+<a id="L353"></a> 353  [&lt;RequireQualifiedAccess&gt;]
+<a id="L354"></a> 354  type ApplyOffer =
+<a id="L355"></a> 355    | Offered of code: string
+<a id="L356"></a> 356    | NotOffered
+<a id="L357"></a> 357  
+<a id="L358"></a> 358  /// A file nothing watches never reaches the session, so the row offers to evaluate what the file holds. This is what a REPL session
+<a id="L359"></a> 359  /// wants: its bindings are not compiled code that hot reload can patch, they are values the session was handed, and rebinding the
+<a id="L360"></a> 360  /// name to the file&#39;s expression is how the session takes the file&#39;s value.
+<a id="L361"></a> 361  module ApplyToSession =
+<a id="L362"></a> 362    /// Where the button posts. Its own route, because it evaluates code in the session and writes nothing to the file.
+<a id="L363"></a> 363    let [&lt;Literal&gt;] Endpoint = &quot;/dashboard/tweak/apply&quot;
+<a id="L364"></a> 364    let words : string = &quot;Apply to this session&quot;
+<a id="L365"></a> 365  
+<a id="L366"></a> 366    /// The statement that rebinds the row&#39;s name to the file&#39;s expression.
+<a id="L367"></a> 367    let codeFor (key: RowKey) (fileText: string) : Result&lt;string, ApplyRefusal&gt; =
+<a id="L368"></a> 368      let text = fileText.Trim()
+<a id="L369"></a> 369      match key.Labels, text.Contains &quot;\n&quot;, text.Contains &quot;;;&quot; with
+<a id="L370"></a> 370      | _ :: _, _, _ -&gt; Error ApplyRefusal.PartOfAValue
+<a id="L371"></a> 371      | [], true, _ -&gt; Error ApplyRefusal.SpansLines
+<a id="L372"></a> 372      | [], false, true -&gt; Error ApplyRefusal.CarriesStatementEnd
+<a id="L373"></a> 373      | [], false, false -&gt; Ok(sprintf &quot;let %s = %s;;&quot; key.Binding text)
+<a id="L374"></a> 374  
+<a id="L375"></a> 375    let offerFor (key: RowKey) (view: RowView) : ApplyOffer =
+<a id="L376"></a> 376      match view.State with
+<a id="L377"></a> 377      | PersistenceState.DiffersFromFile(_, file) -&gt;
+<a id="L378"></a> 378        match view.Watching, view.Place with
+<a id="L379"></a> 379        | WatchStatus.NotWatched, PlaceOf.Placed _ -&gt;
+<a id="L380"></a> 380          match codeFor key file.Text with
+<a id="L381"></a> 381          | Ok code -&gt; ApplyOffer.Offered code
+<a id="L382"></a> 382          | Error _ -&gt; ApplyOffer.NotOffered
+<a id="L383"></a> 383        | WatchStatus.NotWatched, PlaceOf.NotPlaced
+<a id="L384"></a> 384        | WatchStatus.Watched, _ -&gt; ApplyOffer.NotOffered
+<a id="L385"></a> 385      | PersistenceState.InSource _
+<a id="L386"></a> 386      | PersistenceState.NotInAFile _
+<a id="L387"></a> 387      | PersistenceState.Held
+<a id="L388"></a> 388      | PersistenceState.Derived _
+<a id="L389"></a> 389      | PersistenceState.Ambiguous _
+<a id="L390"></a> 390      | PersistenceState.Tweaked _
+<a id="L391"></a> 391      | PersistenceState.Evolved _
+<a id="L392"></a> 392      | PersistenceState.StaleAddress _
+<a id="L393"></a> 393      | PersistenceState.Refused _
+<a id="L394"></a> 394      | PersistenceState.Writing _ -&gt; ApplyOffer.NotOffered
+<a id="L395"></a> 395  
+<a id="L396"></a> 396  /// What a row owes to a call, said once: which callee builds the value and how many places call it, or why the call was not
+<a id="L397"></a> 397  /// followed. A row not built by a call, and a right-hand side that is not a call at all, say nothing. A write here is not a problem,
+<a id="L398"></a> 398  /// only something to know, so it takes the notice colour and never the warning one.
+<a id="L399"></a> 399  let describeThrough (through: ThroughCall) : Described option =
+<a id="L400"></a> 400    let said (tone: Tone) (detail: string) : Described option = Some { Label = &quot;call&quot;; Tone = tone; Detail = detail }
+<a id="L401"></a> 401    match through with
+<a id="L402"></a> 402    | ThroughCall.NoCall -&gt; None
+<a id="L403"></a> 403    | ThroughCall.Through followed -&gt;
+<a id="L404"></a> 404      match followed.Callers with
+<a id="L405"></a> 405      | CallerCount.Counted 1 -&gt;
+<a id="L406"></a> 406        said Tone.Quiet (sprintf &quot;%s builds this value. Only one place calls %s, so changing it changes nothing else.&quot; followed.Callee followed.Callee)
+<a id="L407"></a> 407      | CallerCount.Counted 0 -&gt;
+<a id="L408"></a> 408        said Tone.Info (sprintf &quot;%s builds this value. No call to %s was found in the files, so changing it changes whatever calls it.&quot; followed.Callee followed.Callee)
+<a id="L409"></a> 409      | CallerCount.Counted n -&gt;
+<a id="L410"></a> 410        said Tone.Info (sprintf &quot;%s builds this value. %d places call %s, so changing it changes all of them.&quot; followed.Callee n followed.Callee)
+<a id="L411"></a> 411      | CallerCount.NotCounted reason -&gt;
+<a id="L412"></a> 412        said Tone.Info (sprintf &quot;%s builds this value. Every place that calls %s gets the change. The calls could not be counted: %s&quot; followed.Callee followed.Callee reason)
+<a id="L413"></a> 413    | ThroughCall.CouldNotFollow refusal -&gt;
+<a id="L414"></a> 414      match refusal with
+<a id="L415"></a> 415      | Refusal.NotAPlainCall -&gt; None
+<a id="L416"></a> 416      | Refusal.NoCalleeInFiles name -&gt;
+<a id="L417"></a> 417        said Tone.Quiet (sprintf &quot;Built by %s, which no file of the session declares, so there is nothing here to change.&quot; name)
+<a id="L418"></a> 418      | Refusal.CalleeFilesUnknown reason -&gt;
+<a id="L419"></a> 419        said Tone.Quiet (sprintf &quot;Built by a function call, and the session&#39;s files could not all be read, so the function cannot be found: %s&quot; reason)
+<a id="L420"></a> 420      | Refusal.CalleeDeclaredSeveralTimes(name, places) -&gt;
+<a id="L421"></a> 421        said Tone.Quiet (sprintf &quot;%d places declare %s: %s. The pane will not pick one, so there is nothing to change here.&quot; places.Length name (places |&gt; List.map whereOf |&gt; String.concat &quot;, &quot;))
+<a id="L422"></a> 422      | Refusal.CalleeNotRead(name, file) -&gt;
+<a id="L423"></a> 423        said Tone.Quiet (sprintf &quot;%s is declared in %s, which has not been read, so what it builds is not known.&quot; name (Path.GetFileName file))
+<a id="L424"></a> 424      | Refusal.ResultNotSpelled callee -&gt;
+<a id="L425"></a> 425        said Tone.Quiet (sprintf &quot;%s (%s) does not spell this part as a plain value, so there is nothing to change here.&quot; callee.Address.BindingName (whereOf callee))
+<a id="L426"></a> 426      | Refusal.ResultIsAnExpression expression -&gt;
+<a id="L427"></a> 427        said Tone.Quiet (sprintf &quot;%s spells this part as %s (%s), an expression that can use the call&#39;s arguments, so there is no plain value to change.&quot; expression.Address.BindingName expression.Text (whereOf expression))
+<a id="L428"></a> 428  
+<a id="L429"></a> 429  /// Whether a state&#39;s sentence is written under the row. A value that is simply in its file, and a record that is made of the rows
+<a id="L430"></a> 430  /// below it, are fine as they are: their sentence is the chip&#39;s tooltip, so a long tree is not a wall of repeated text. Everything
+<a id="L431"></a> 431  /// a person has to act on or understand (why there is no knob, what differs, what was refused) is on the row.
+<a id="L432"></a> 432  [&lt;RequireQualifiedAccess&gt;]
+<a id="L433"></a> 433  type DetailShown =
+<a id="L434"></a> 434    | OnTheRow
+<a id="L435"></a> 435    | InTheTooltipOnly
+<a id="L436"></a> 436  
+<a id="L437"></a> 437  let detailShown (state: PersistenceState) : DetailShown =
+<a id="L438"></a> 438    match state with
+<a id="L439"></a> 439    // A row that differs from its file labels both numbers (&quot;running&quot;, &quot;file&quot;) and says the next step in its own line, so its sentence
+<a id="L440"></a> 440    // would say a third time what the row already shows. A formula&#39;s expression is in the field beside its tag.
+<a id="L441"></a> 441    | PersistenceState.InSource _
+<a id="L442"></a> 442    | PersistenceState.DiffersFromFile _
+<a id="L443"></a> 443    | PersistenceState.Derived(_, DerivedWhy.AFormula)
+<a id="L444"></a> 444    | PersistenceState.Derived(_, DerivedWhy.AContainer) -&gt; DetailShown.InTheTooltipOnly
+<a id="L445"></a> 445    | PersistenceState.NotInAFile _
+<a id="L446"></a> 446    | PersistenceState.Held
+<a id="L447"></a> 447    | PersistenceState.Ambiguous _
+<a id="L448"></a> 448    | PersistenceState.Tweaked _
+<a id="L449"></a> 449    | PersistenceState.Evolved _
+<a id="L450"></a> 450    | PersistenceState.StaleAddress _
+<a id="L451"></a> 451    | PersistenceState.Refused _
+<a id="L452"></a> 452    | PersistenceState.Writing _ -&gt; DetailShown.OnTheRow
+<a id="L453"></a> 453  
+<a id="L454"></a> 454  /// Whether a row draws a strip under it, or only a marker. A binding no file holds is the common case in a REPL session, and the
+<a id="L455"></a> 455  /// title bar says it once with a count, so a strip saying it on every row would cost a line each. The marker keeps the state
+<a id="L456"></a> 456  /// readable (`data-state`) for a browser test or an editor, and keeps the id the morph finds the row by when the state changes.
+<a id="L457"></a> 457  [&lt;RequireQualifiedAccess&gt;]
+<a id="L458"></a> 458  type StripShown =
+<a id="L459"></a> 459    | Strip
+<a id="L460"></a> 460    | Marker
+<a id="L461"></a> 461  
+<a id="L462"></a> 462  let stripShown (state: PersistenceState) : StripShown =
+<a id="L463"></a> 463    match state with
+<a id="L464"></a> 464    | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt -&gt; StripShown.Marker
+<a id="L465"></a> 465    | PersistenceState.InSource _
+<a id="L466"></a> 466    | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown _)
+<a id="L467"></a> 467    | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile _)
+<a id="L468"></a> 468    | PersistenceState.Held
+<a id="L469"></a> 469    | PersistenceState.Derived _
+<a id="L470"></a> 470    | PersistenceState.Ambiguous _
+<a id="L471"></a> 471    | PersistenceState.Tweaked _
+<a id="L472"></a> 472    | PersistenceState.Evolved _
+<a id="L473"></a> 473    | PersistenceState.DiffersFromFile _
+<a id="L474"></a> 474    | PersistenceState.StaleAddress _
+<a id="L475"></a> 475    | PersistenceState.Refused _
+<a id="L476"></a> 476    | PersistenceState.Writing _ -&gt; StripShown.Strip
+<a id="L477"></a> 477  
+<a id="L478"></a> 478  /// Where a row&#39;s badge is drawn. A row whose strip is drawn carries its badge in the strip. A row whose strip is only a marker draws
+<a id="L479"></a> 479  /// no strip text at all, so its badge goes on the row&#39;s own line: every row the chip in the title bar counts shows the badge the
+<a id="L480"></a> 480  /// chip is talking about, and the badge costs no line of its own.
+<a id="L481"></a> 481  [&lt;RequireQualifiedAccess&gt;]
+<a id="L482"></a> 482  type BadgePlace =
+<a id="L483"></a> 483    | InTheStrip
+<a id="L484"></a> 484    | OnTheRow
+<a id="L485"></a> 485  
+<a id="L486"></a> 486  let badgePlace (state: PersistenceState) : BadgePlace =
+<a id="L487"></a> 487    match stripShown state with
+<a id="L488"></a> 488    | StripShown.Strip -&gt; BadgePlace.InTheStrip
+<a id="L489"></a> 489    | StripShown.Marker -&gt; BadgePlace.OnTheRow
+<a id="L490"></a> 490  
+<a id="L491"></a> 491  /// The title a badge carries: what the badge means in plain words, and for a state whose sentence is not drawn on the row, that
+<a id="L492"></a> 492  /// sentence too, so the row&#39;s own facts stay one hover away.
+<a id="L493"></a> 493  let badgeTitle (state: PersistenceState) : string =
+<a id="L494"></a> 494    let meaning = tagMeaning (StateTag.ofState state)
+<a id="L495"></a> 495    match detailShown state with
+<a id="L496"></a> 496    | DetailShown.OnTheRow -&gt; meaning
+<a id="L497"></a> 497    | DetailShown.InTheTooltipOnly -&gt; sprintf &quot;%s %s&quot; meaning (describe state).Detail
+<a id="L498"></a> 498  
+<a id="L499"></a> 499  [&lt;RequireQualifiedAccess&gt;]
+<a id="L500"></a> 500  type ReloadLine =
+<a id="L501"></a> 501    | NoLine
+<a id="L502"></a> 502    /// The line, its tone, and the longer text for the tooltip (the worker&#39;s own wording of what happened and what to do).
+<a id="L503"></a> 503    | Line of text: string * Tone * more: string
+<a id="L504"></a> 504  
+<a id="L505"></a> 505  /// What a reload verdict comes to for the one value that was written, as a person would tell it. Two verdicts that a person cannot
+<a id="L506"></a> 506  /// tell apart are one situation with one sentence: a patch that is applied and has not been seen running yet (`PatchPending`) and
+<a id="L507"></a> 507  /// one that is applied and never ran (`NeverEntered`) both leave the app showing the old value, and the verdict&#39;s own name is the
+<a id="L508"></a> 508  /// tooltip. Every situation speaks about the running app, never about the session&#39;s build, which the header speaks for.
+<a id="L509"></a> 509  [&lt;RequireQualifiedAccess&gt;]
+<a id="L510"></a> 510  type ReloadSituation =
+<a id="L511"></a> 511    | AppRunsIt
+<a id="L512"></a> 512    | PatchedNotRun
+<a id="L513"></a> 513    | AppRestarted
+<a id="L514"></a> 514    | NothingChanged
+<a id="L515"></a> 515    | NeedsRestart
+<a id="L516"></a> 516    | DidNotCompile
+<a id="L517"></a> 517    | EvalDidNotFinish
+<a id="L518"></a> 518    | LiveValueKept
+<a id="L519"></a> 519  
+<a id="L520"></a> 520  module ReloadSituation =
+<a id="L521"></a> 521    let ofCase (case: ReloadCase) : ReloadSituation =
+<a id="L522"></a> 522      match case with
+<a id="L523"></a> 523      | ReloadCase.Patched -&gt; ReloadSituation.AppRunsIt
+<a id="L524"></a> 524      | ReloadCase.PatchPending
+<a id="L525"></a> 525      | ReloadCase.NeverEntered -&gt; ReloadSituation.PatchedNotRun
+<a id="L526"></a> 526      | ReloadCase.Restarted -&gt; ReloadSituation.AppRestarted
+<a id="L527"></a> 527      | ReloadCase.NoEffect -&gt; ReloadSituation.NothingChanged
+<a id="L528"></a> 528      | ReloadCase.RestartRequired -&gt; ReloadSituation.NeedsRestart
+<a id="L529"></a> 529      | ReloadCase.CompileFailed -&gt; ReloadSituation.DidNotCompile
+<a id="L530"></a> 530      | ReloadCase.EvalFailed -&gt; ReloadSituation.EvalDidNotFinish
+<a id="L531"></a> 531      | ReloadCase.KeptLiveState -&gt; ReloadSituation.LiveValueKept
+<a id="L532"></a> 532  
+<a id="L533"></a> 533    /// The one sentence for a situation, and its tone. Each begins with what the write did (it is in the file), then what hot reload did
+<a id="L534"></a> 534    /// with it in the running app, and ends with what to do when something has to be done.
+<a id="L535"></a> 535    let sentence (situation: ReloadSituation) : string * Tone =
+<a id="L536"></a> 536      match situation with
+<a id="L537"></a> 537      | ReloadSituation.AppRunsIt -&gt; &quot;Saved to the file, and the running app is using the change.&quot;, Tone.Good
+<a id="L538"></a> 538      | ReloadSituation.PatchedNotRun -&gt;
+<a id="L539"></a> 539        &quot;Saved to the file. Hot reload patched the app, but the patched code has not run yet, so the app still shows the old value.&quot;, Tone.Notice
+<a id="L540"></a> 540      | ReloadSituation.AppRestarted -&gt; &quot;Saved to the file. Hot reload restarted the app to take it.&quot;, Tone.Notice
+<a id="L541"></a> 541      | ReloadSituation.NothingChanged -&gt; &quot;Saved to the file. Hot reload found nothing in the running app to change.&quot;, Tone.Quiet
+<a id="L542"></a> 542      | ReloadSituation.NeedsRestart -&gt; &quot;Saved to the file, but the app has to be restarted to take it. Restart the app.&quot;, Tone.Bad
+<a id="L543"></a> 543      | ReloadSituation.DidNotCompile -&gt; &quot;Saved to the file, but it did not compile, so the app keeps its last working code. Fix the file or undo the write.&quot;, Tone.Bad
+<a id="L544"></a> 544      | ReloadSituation.EvalDidNotFinish -&gt;
+<a id="L545"></a> 545        &quot;Saved to the file, but evaluating it did not finish, so the app keeps its last working code. Fix the file or undo the write.&quot;, Tone.Bad
+<a id="L546"></a> 546      | ReloadSituation.LiveValueKept -&gt; &quot;Saved to the file. A live value was kept instead of being reset.&quot;, Tone.Notice
+<a id="L547"></a> 547  
+<a id="L548"></a> 548  /// What a reload verdict means for the one value that was written, as a sentence a person reads without knowing the verdict&#39;s name.
+<a id="L549"></a> 549  let reloadMeaning (case: ReloadCase) : string * Tone = ReloadSituation.sentence (ReloadSituation.ofCase case)
+<a id="L550"></a> 550  
+<a id="L551"></a> 551  /// What the app did with the row&#39;s write, in words. The sentence says what happened and never names the verdict&#39;s case; the case, the
+<a id="L552"></a> 552  /// declarations a patch named and the worker&#39;s own longer wording are the tooltip.
+<a id="L553"></a> 553  let describeReload (reload: RowReload) : ReloadLine =
+<a id="L554"></a> 554    match reload with
+<a id="L555"></a> 555    | RowReload.NoWriteYet -&gt; ReloadLine.NoLine
+<a id="L556"></a> 556    | RowReload.Watching(_, ReloadWatch.AwaitingReload) -&gt; ReloadLine.Line(&quot;Saved to the file. Waiting for the app to take it.&quot;, Tone.Quiet, &quot;&quot;)
+<a id="L557"></a> 557    | RowReload.Watching(_, ReloadWatch.Compiling) -&gt; ReloadLine.Line(&quot;Saved to the file. Hot reload is compiling it.&quot;, Tone.Notice, &quot;&quot;)
+<a id="L558"></a> 558    | RowReload.Watching(_, ReloadWatch.NoNewReport) -&gt;
+<a id="L559"></a> 559      ReloadLine.Line(
+<a id="L560"></a> 560        &quot;Saved to the file. Hot reload has not said whether the app took it.&quot;,
+<a id="L561"></a> 561        Tone.Quiet,
+<a id="L562"></a> 562        &quot;Hot reload may not be running, or its verdict is the same as the last one&#39;s, which cannot be told apart from no verdict.&quot;
+<a id="L563"></a> 563      )
+<a id="L564"></a> 564    | RowReload.Watching(_, ReloadWatch.Reported facts) -&gt;
+<a id="L565"></a> 565      let named =
+<a id="L566"></a> 566        match facts.Declarations with
+<a id="L567"></a> 567        | [] -&gt; &quot;&quot;
+<a id="L568"></a> 568        | declarations -&gt; sprintf &quot;Changed: %s. &quot; (String.concat &quot;, &quot; (declarations |&gt; List.truncate 3))
+<a id="L569"></a> 569      let meaning, tone = reloadMeaning facts.Case
+<a id="L570"></a> 570      ReloadLine.Line(meaning, tone, sprintf &quot;%s: %s%s %s&quot; (ReloadCase.token facts.Case) named facts.Message facts.SuggestedAction)
+<a id="L571"></a> 571  
+<a id="L572"></a> 572  // ── script text ──
+<a id="L573"></a> 573  
+<a id="L574"></a> 574  /// The inside of a single-quoted JS string literal for text that came from a file or a person. A newline, a quote, a backslash and
+<a id="L575"></a> 575  /// the two line separators JS treats as line ends are all escaped, so the literal is always one line and always the same text.
+<a id="L576"></a> 576  let jsInner (text: string) : string = Encode.jsInner text
+<a id="L577"></a> 577  
+<a id="L578"></a> 578  /// A single-quoted JS string literal for that text.
+<a id="L579"></a> 579  let jsText (text: string) : string = Encode.jsString text
+<a id="L580"></a> 580  
+<a id="L581"></a> 581  /// A signal&#39;s initial value from text that came from a file or a person: `Sink.signal`, escaped once for the script and once
+<a id="L582"></a> 582  /// for the attribute.
+<a id="L583"></a> 583  let signalFromText (name: string) (text: string) : XmlAttribute = Sink.signal name (UserText.ofString text)
+<a id="L584"></a> 584  
+<a id="L585"></a> 585  // ── the controls ──
+<a id="L586"></a> 586  
+<a id="L587"></a> 587  [&lt;RequireQualifiedAccess&gt;]
+<a id="L588"></a> 588  type Placement =
+<a id="L589"></a> 589    /// A row with no parts: the controls can be clicked.
+<a id="L590"></a> 590    | OnLeafRow
+<a id="L591"></a> 591    /// Inside a `&lt;summary&gt;`: a click there toggles the details, so the state is said and nothing is offered.
+<a id="L592"></a> 592    | InsideSummary
+<a id="L593"></a> 593  
+<a id="L594"></a> 594  let invariant (value: float) : string = value.ToString(&quot;R&quot;, CultureInfo.InvariantCulture)
+<a id="L595"></a> 595  
+<a id="L596"></a> 596  /// What a staged post says: the verb, and a JS expression for its value. A record, so the two cannot be swapped by mistake.
+<a id="L597"></a> 597  type Staged = { Verb: string; ValueJs: string }
+<a id="L598"></a> 598  
+<a id="L599"></a> 599  /// The script that stages a row&#39;s request in the page&#39;s signals and posts it to `endpoint`.
+<a id="L600"></a> 600  let stagePostTo (endpoint: string) (key: RowKey) (place: SourceRef) (staged: Staged) : string =
+<a id="L601"></a> 601    sprintf
+<a id="L602"></a> 602      &quot;$%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; %s&quot;
+<a id="L603"></a> 603      TweakSignals.Row (jsText (RowKey.text key))
+<a id="L604"></a> 604      TweakSignals.File (jsText place.File)
+<a id="L605"></a> 605      TweakSignals.Address (jsText (SourceRef.addressText place))
+<a id="L606"></a> 606      TweakSignals.Seen (jsText place.Hash)
+<a id="L607"></a> 607      TweakSignals.SeenText (jsText place.Text)
+<a id="L608"></a> 608      TweakSignals.Verb (jsText staged.Verb)
+<a id="L609"></a> 609      TweakSignals.Value staged.ValueJs
+<a id="L610"></a> 610      (Sink.post endpoint)
+<a id="L611"></a> 611  
+<a id="L612"></a> 612  /// The script for the knob&#39;s own route.
+<a id="L613"></a> 613  let stagePostJs : RowKey -&gt; SourceRef -&gt; Staged -&gt; string = stagePostTo TweakSignals.Endpoint
+<a id="L614"></a> 614  
+<a id="L615"></a> 615  /// The same, for a handler: the `Sink` it goes through escapes it for the attribute.
+<a id="L616"></a> 616  let stageAndPost (key: RowKey) (place: SourceRef) (staged: Staged) : string =
+<a id="L617"></a> 617    stagePostJs key place staged
+<a id="L618"></a> 618  
+<a id="L619"></a> 619  /// One write per settle: the handler runs once, a moment after the last change event, not on every one. Datastar&#39;s own modifier
+<a id="L620"></a> 620  /// (`data-on:change__debounce.300ms`), written by the typed helper. The pause is the one the as-you-type typecheck waits after
+<a id="L621"></a> 621  /// the last keystroke (`Timeouts.liveTestFcsDebounce`): short enough to feel direct, long enough that five quick presses are one write.
+<a id="L622"></a> 622  let settled : OnEventModifier list =
+<a id="L623"></a> 623    [ OnEventModifier.Debounce { TimeSpan = Timeouts.liveTestFcsDebounce; Leading = false; NoTrailing = false } ]
+<a id="L624"></a> 624  
+<a id="L625"></a> 625  /// How many steps a side of the handle holds, whether or not something stops it there.
+<a id="L626"></a> 626  let private stepsOf (run: Run) : int =
+<a id="L627"></a> 627    match run with
+<a id="L628"></a> 628    | Run.Ends(steps, _)
+<a id="L629"></a> 629    | Run.Open steps -&gt; steps
+<a id="L630"></a> 630  
+<a id="L631"></a> 631  [&lt;RequireQualifiedAccess&gt;]
+<a id="L632"></a> 632  type StepDirection =
+<a id="L633"></a> 633    | Down
+<a id="L634"></a> 634    | Up
+<a id="L635"></a> 635  
+<a id="L636"></a> 636  /// A step button. At the end of the handle&#39;s reach it is disabled: it cannot go further, and a button that does nothing says so.
+<a id="L637"></a> 637  let stepButton (key: RowKey) (glyph: string) (label: string) (testName: string) (reach: Reach) (direction: StepDirection) (landing: string) : XmlNode =
+<a id="L638"></a> 638    let steps = TweakSignals.stepsOf key
+<a id="L639"></a> 639    let below = stepsOf reach.Below
+<a id="L640"></a> 640    let above = stepsOf reach.Above
+<a id="L641"></a> 641    let delta = match direction with StepDirection.Down -&gt; -1 | StepDirection.Up -&gt; 1
+<a id="L642"></a> 642    let atTheEnd =
+<a id="L643"></a> 643      match direction with
+<a id="L644"></a> 644      | StepDirection.Down -&gt; sprintf &quot;Number($%s || 0) &lt;= %d&quot; steps (-below)
+<a id="L645"></a> 645      | StepDirection.Up -&gt; sprintf &quot;Number($%s || 0) &gt;= %d&quot; steps above
+<a id="L646"></a> 646    Elem.button
+<a id="L647"></a> 647      [ Attr.class&#39; &quot;session-btn live-step&quot;
+<a id="L648"></a> 648        Attr.type&#39; &quot;button&quot;
+<a id="L649"></a> 649        testid testName
+<a id="L650"></a> 650        Sink.attr &quot;aria-label&quot; (UserText.ofString label)
+<a id="L651"></a> 651        Attr.title (attrEnc label)
+<a id="L652"></a> 652        Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s || %s&quot; (TweakSignals.busyOf key) atTheEnd)
+<a id="L653"></a> 653        Sink.onClick (
+<a id="L654"></a> 654          (
+<a id="L655"></a> 655            sprintf
+<a id="L656"></a> 656              &quot;$%s = Math.max(%d, Math.min(%d, Number($%s || 0) + (%d))); document.getElementById(%s).value = %s; document.getElementById(%s).dispatchEvent(new Event(&#39;change&#39;))&quot;
+<a id="L657"></a> 657              steps (-below) above steps delta
+<a id="L658"></a> 658              (jsText (TweakSignals.readoutId key)) landing
+<a id="L659"></a> 659              (jsText (TweakSignals.sliderId key))
+<a id="L660"></a> 660          )
+<a id="L661"></a> 661        ) ]
+<a id="L662"></a> 662      [ Text.raw glyph ]
+<a id="L663"></a> 663  
+<a id="L664"></a> 664  /// The size of one step, written the way a person writes it (`0.1`, `5`).
+<a id="L665"></a> 665  let private sizeText (size: float) : string = size.ToString(&quot;0.###############&quot;, CultureInfo.InvariantCulture)
+<a id="L666"></a> 666  
+<a id="L667"></a> 667  /// What the ends of the handle stand for, under the track: the lowest number, the step, the highest. An end that nothing stops is
+<a id="L668"></a> 668  /// said to have none, and the title says what that means.
+<a id="L669"></a> 669  let rangeCaption (chosen: bool) (reach: Reach) : XmlNode =
+<a id="L670"></a> 670    let endText (run: Run) : string =
+<a id="L671"></a> 671      match run with
+<a id="L672"></a> 672      | Run.Ends(_, at) -&gt; at.ToString(&quot;F&quot; + string reach.Places, CultureInfo.InvariantCulture)
+<a id="L673"></a> 673      | Run.Open _ -&gt; &quot;&quot;
+<a id="L674"></a> 674    let openSide =
+<a id="L675"></a> 675      match reach.Below, reach.Above with
+<a id="L676"></a> 676      | Run.Open _, _
+<a id="L677"></a> 677      | _, Run.Open _ -&gt; &quot; A side marked &#39;no end&#39; has no range set: the handle covers 100 steps that way. Choose a range to give it one.&quot;
+<a id="L678"></a> 678      | Run.Ends _, Run.Ends _ -&gt; &quot;&quot;
+<a id="L679"></a> 679    Elem.span
+<a id="L680"></a> 680      [ Attr.class&#39; &quot;live-range&quot;
+<a id="L681"></a> 681        testid &quot;tweak-range&quot;
+<a id="L682"></a> 682        Attr.title (attrEnc (sprintf &quot;The handle&#39;s two ends: the lowest and the highest this number can take. One step moves it %s.%s&quot; (sizeText reach.Size) openSide)) ]
+<a id="L683"></a> 683      [ Elem.span [ Attr.class&#39; &quot;live-range-lo&quot; ] [ textEnc (endText reach.Below) ]
+<a id="L684"></a> 684        // With no range chosen the caption says how to choose one, in words: the caption is the control that opens the editor.
+<a id="L685"></a> 685        Elem.span
+<a id="L686"></a> 686          [ Attr.class&#39; &quot;live-range-step&quot; ]
+<a id="L687"></a> 687          (match chosen with
+<a id="L688"></a> 688           | true -&gt; [ textEnc (sprintf &quot;step %s&quot; (sizeText reach.Size)) ]
+<a id="L689"></a> 689           // Two short lines, so the caption never leaves one word alone on a second line: the step, then the way to choose a range.
+<a id="L690"></a> 690           | false -&gt;
+<a id="L691"></a> 691             [ Elem.span [ Attr.class&#39; &quot;live-range-line&quot; ] [ textEnc (sprintf &quot;step %s&quot; (sizeText reach.Size)) ]
+<a id="L692"></a> 692               Elem.span [ Attr.class&#39; &quot;live-range-line live-range-action&quot; ] [ textEnc &quot;set a range&quot; ] ])
+<a id="L693"></a> 693        Elem.span [ Attr.class&#39; &quot;live-range-hi&quot; ] [ textEnc (endText reach.Above) ] ]
+<a id="L694"></a> 694  
+<a id="L695"></a> 695  /// A number: a drag handle that counts steps from where the row stands, the two step buttons, and a readout that shows where the
+<a id="L696"></a> 696  /// count would land. The handle&#39;s two ends are the lowest and highest the number may take, so where it sits is where the number sits
+<a id="L697"></a> 697  /// in its range. The arrow keys are the range input&#39;s own. One write per settle.
+<a id="L698"></a> 698  let stepper (key: RowKey) (place: SourceRef) (reach: Reach) (editor: XmlNode) (current: string) (landing: string) (label: string) : XmlNode =
+<a id="L699"></a> 699    let steps = TweakSignals.stepsOf key
+<a id="L700"></a> 700    let below = stepsOf reach.Below
+<a id="L701"></a> 701    let above = stepsOf reach.Above
+<a id="L702"></a> 702    let size = sizeText reach.Size
+<a id="L703"></a> 703    // With neither end stopping the handle, where the thumb sits means nothing: the page draws the track out of sight (still reachable
+<a id="L704"></a> 704    // by keyboard) and the row reads as `- value +`. One end chosen gives the track a meaning, so it stays.
+<a id="L705"></a> 705    let ranged =
+<a id="L706"></a> 706      match reach.Below, reach.Above with
+<a id="L707"></a> 707      | Run.Open _, Run.Open _ -&gt; &quot;false&quot;
+<a id="L708"></a> 708      | Run.Ends _, _
+<a id="L709"></a> 709      | _, Run.Ends _ -&gt; &quot;true&quot;
+<a id="L710"></a> 710    Elem.span
+<a id="L711"></a> 711      [ Attr.class&#39; &quot;live-knob&quot;
+<a id="L712"></a> 712        Sink.attr &quot;data-ranged&quot; (UserText.ofString ranged)
+<a id="L713"></a> 713        Attr.create &quot;role&quot; &quot;group&quot;
+<a id="L714"></a> 714        Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Change %s&quot; label))
+<a id="L715"></a> 715        Ds.signal (steps, 0) ]
+<a id="L716"></a> 716      [ stepButton key &quot;−&quot; (sprintf &quot;Step %s down by %s&quot; label size) &quot;tweak-step-down&quot; reach StepDirection.Down landing
+<a id="L717"></a> 717        Elem.span [ Attr.class&#39; &quot;live-slider-wrap&quot; ] [
+<a id="L718"></a> 718          Elem.input
+<a id="L719"></a> 719            [ Attr.id (TweakSignals.sliderId key)
+<a id="L720"></a> 720              Attr.class&#39; &quot;live-slider&quot;
+<a id="L721"></a> 721              Attr.type&#39; &quot;range&quot;
+<a id="L722"></a> 722              Sink.attr &quot;min&quot; (UserText.ofString (string (-below)))
+<a id="L723"></a> 723              Sink.attr &quot;max&quot; (UserText.ofString (string above))
+<a id="L724"></a> 724              Attr.create &quot;step&quot; &quot;1&quot;
+<a id="L725"></a> 725              testid &quot;tweak-slider&quot;
+<a id="L726"></a> 726              Attr.title (attrEnc (sprintf &quot;Drag to change %s by steps of %s. The two ends are the lowest and highest it can take.&quot; label size))
+<a id="L727"></a> 727              Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Drag to change %s. Arrow keys step it by %s. It is written when you let go.&quot; label size))
+<a id="L728"></a> 728              Sink.attr &quot;aria-valuetext&quot; (UserText.ofString (sprintf &quot;%s steps from %s&quot; label current))
+<a id="L729"></a> 729              Ds.bind steps
+<a id="L730"></a> 730              Ds.indicator (TweakSignals.busyOf key)
+<a id="L731"></a> 731              Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L732"></a> 732              // While the handle moves the box reads where it would land: set here, from the handle&#39;s own value, so no reactive effect
+<a id="L733"></a> 733              // is involved (an effect that wrote the box overflowed the stack in the browser).
+<a id="L734"></a> 734              Sink.onEvent (DomEvent.Input, (sprintf &quot;$%s = Number(event.target.value); document.getElementById(%s).value = %s&quot; steps (jsText (TweakSignals.readoutId key)) landing))
+<a id="L735"></a> 735              Sink.onEventWith (DomEvent.Change, stageAndPost key place { Verb = &quot;steps&quot;; ValueJs = sprintf &quot;String(Number($%s || 0))&quot; steps }, settled) ]
+<a id="L736"></a> 736          // Under the track: the lowest, the step and the highest. It is also the button that opens the range editor.
+<a id="L737"></a> 737          editor ]
+<a id="L738"></a> 738        // The value is a box: type a number and press Enter to write it, Escape to put back what the file holds. The step buttons and the
+<a id="L739"></a> 739        // handle write the same box from their own handlers, so it reads where a step would land. The door holds a typed number to the same range
+<a id="L740"></a> 740        // and the same type as a step, and says why on the row when it refuses one.
+<a id="L741"></a> 741        Elem.input
+<a id="L742"></a> 742          [ Attr.id (TweakSignals.readoutId key)
+<a id="L743"></a> 743            Attr.class&#39; &quot;live-readout&quot;
+<a id="L744"></a> 744            Attr.type&#39; &quot;text&quot;
+<a id="L745"></a> 745            Attr.create &quot;inputmode&quot; &quot;decimal&quot;
+<a id="L746"></a> 746            Attr.create &quot;autocomplete&quot; &quot;off&quot;
+<a id="L747"></a> 747            Attr.create &quot;spellcheck&quot; &quot;false&quot;
+<a id="L748"></a> 748            Attr.value (attrEnc current)
+<a id="L749"></a> 749            Attr.title &quot;The value in the file. Type a number and press Enter to write it.&quot;
+<a id="L750"></a> 750            testid &quot;tweak-readout&quot;
+<a id="L751"></a> 751            Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;%s value. Type a number and press Enter to write it to the file, Escape puts back what the file holds.&quot; label))
+<a id="L752"></a> 752            Ds.indicator (TweakSignals.busyOf key)
+<a id="L753"></a> 753            Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L754"></a> 754            Sink.onEvent (
+<a id="L755"></a> 755              DomEvent.KeyDown,
+<a id="L756"></a> 756              (
+<a id="L757"></a> 757                sprintf
+<a id="L758"></a> 758                  &quot;if (event.key === &#39;Enter&#39;) { event.preventDefault(); %s } else if (event.key === &#39;Escape&#39;) { event.target.value = %s; $%s = 0; event.target.blur() }&quot;
+<a id="L759"></a> 759                  (stagePostJs key place { Verb = &quot;set&quot;; ValueJs = &quot;event.target.value&quot; })
+<a id="L760"></a> 760                  (jsText current) steps
+<a id="L761"></a> 761              )
+<a id="L762"></a> 762            ) ]
+<a id="L763"></a> 763        stepButton key &quot;+&quot; (sprintf &quot;Step %s up by %s&quot; label size) &quot;tweak-step-up&quot; reach StepDirection.Up landing ]
+<a id="L764"></a> 764  
+<a id="L765"></a> 765  /// Choose a number&#39;s range and step. A small popover under the row: three boxes (lowest, highest, step), Save and Clear. It posts the
+<a id="L766"></a> 766  /// three texts, and the route answers with a note when they cannot be used. Empty means none chosen.
+<a id="L767"></a> 767  let limitsEditor (key: RowKey) (limits: NumberLimits) (reach: Reach) : XmlNode =
+<a id="L768"></a> 768    let low = TweakSignals.limLowOf key
+<a id="L769"></a> 769    let high = TweakSignals.limHighOf key
+<a id="L770"></a> 770    let step = TweakSignals.limStepOf key
+<a id="L771"></a> 771    let note = TweakSignals.limNoteOf key
+<a id="L772"></a> 772    let stage (lowJs: string) (highJs: string) (stepJs: string) : string =
+<a id="L773"></a> 773      sprintf &quot;$%s = %s; $%s = %s; $%s = %s; $%s = %s; %s&quot;
+<a id="L774"></a> 774        TweakSignals.Row (jsText (RowKey.text key))
+<a id="L775"></a> 775        TweakSignals.LimLow lowJs
+<a id="L776"></a> 776        TweakSignals.LimHigh highJs
+<a id="L777"></a> 777        TweakSignals.LimStep stepJs
+<a id="L778"></a> 778        (Sink.post TweakSignals.LimitsEndpoint)
+<a id="L779"></a> 779    // The button says only &quot;range&quot;: the handle&#39;s ends already show the numbers, and a button wide enough to repeat them squeezed the
+<a id="L780"></a> 780    // slider. A chosen range fills it, so a row with one reads differently from one without.
+<a id="L781"></a> 781    let chosen = match NumberLimits.isUnlimited limits with | true -&gt; &quot;false&quot; | false -&gt; &quot;true&quot;
+<a id="L782"></a> 782    let box (label: string) (signal: string) (testName: string) (placeholder: string) : XmlNode =
+<a id="L783"></a> 783      Elem.label [ Attr.class&#39; &quot;live-limits-field&quot; ] [
+<a id="L784"></a> 784        Elem.span [] [ textEnc label ]
+<a id="L785"></a> 785        Elem.input
+<a id="L786"></a> 786          [ Attr.class&#39; &quot;live-limits-input&quot;
+<a id="L787"></a> 787            Attr.type&#39; &quot;text&quot;
+<a id="L788"></a> 788            Attr.create &quot;inputmode&quot; &quot;decimal&quot;
+<a id="L789"></a> 789            Attr.create &quot;autocomplete&quot; &quot;off&quot;
+<a id="L790"></a> 790            Attr.create &quot;spellcheck&quot; &quot;false&quot;
+<a id="L791"></a> 791            Sink.attr &quot;placeholder&quot; (UserText.ofString placeholder)
+<a id="L792"></a> 792            testid testName
+<a id="L793"></a> 793            Ds.bind signal ] ]
+<a id="L794"></a> 794    Elem.details
+<a id="L795"></a> 795      [ Attr.id (TweakSignals.limitsId key)
+<a id="L796"></a> 796        Attr.class&#39; &quot;live-limits&quot;
+<a id="L797"></a> 797        Attr.create &quot;data-preserve-attr&quot; &quot;open&quot;
+<a id="L798"></a> 798        Sink.attr &quot;data-chosen&quot; (UserText.ofString chosen)
+<a id="L799"></a> 799        testid &quot;tweak-limits&quot;
+<a id="L800"></a> 800        signalFromText low (NumberLimits.edgeText limits.Lowest)
+<a id="L801"></a> 801        signalFromText high (NumberLimits.edgeText limits.Highest)
+<a id="L802"></a> 802        signalFromText step (NumberLimits.stepText limits.Step)
+<a id="L803"></a> 803        signalFromText note &quot;&quot; ]
+<a id="L804"></a> 804      [ Elem.summary
+<a id="L805"></a> 805          [ Attr.class&#39; &quot;live-limits-summary&quot;
+<a id="L806"></a> 806            Attr.title &quot;Choose the lowest and highest this number may take, and how far one step moves it. It is kept in .SageFs/tweak-limits.json, beside the project.&quot; ]
+<a id="L807"></a> 807          [ rangeCaption (chosen = &quot;true&quot;) reach ]
+<a id="L808"></a> 808        Elem.div [ Attr.class&#39; &quot;live-limits-body&quot; ] [
+<a id="L809"></a> 809          box &quot;Lowest&quot; low &quot;tweak-limit-low&quot; &quot;none&quot;
+<a id="L810"></a> 810          box &quot;Highest&quot; high &quot;tweak-limit-high&quot; &quot;none&quot;
+<a id="L811"></a> 811          box &quot;Step&quot; step &quot;tweak-limit-step&quot; (sizeText reach.Size)
+<a id="L812"></a> 812          Elem.div [ Attr.class&#39; &quot;live-limits-actions&quot; ] [
+<a id="L813"></a> 813            Elem.button
+<a id="L814"></a> 814              [ Attr.class&#39; &quot;session-btn session-btn-labeled live-limits-save&quot;
+<a id="L815"></a> 815                Attr.type&#39; &quot;button&quot;
+<a id="L816"></a> 816                testid &quot;tweak-limits-save&quot;
+<a id="L817"></a> 817                Sink.onClick (stage (sprintf &quot;$%s&quot; low) (sprintf &quot;$%s&quot; high) (sprintf &quot;$%s&quot; step)) ]
+<a id="L818"></a> 818              [ Text.raw &quot;Save&quot; ]
+<a id="L819"></a> 819            Elem.button
+<a id="L820"></a> 820              [ Attr.class&#39; &quot;session-btn session-btn-labeled live-limits-clear&quot;
+<a id="L821"></a> 821                Attr.type&#39; &quot;button&quot;
+<a id="L822"></a> 822                testid &quot;tweak-limits-clear&quot;
+<a id="L823"></a> 823                Sink.onClick (sprintf &quot;$%s = &#39;&#39;; $%s = &#39;&#39;; $%s = &#39;&#39;; %s&quot; low high step (stage &quot;&#39;&#39;&quot; &quot;&#39;&#39;&quot; &quot;&#39;&#39;&quot;)) ]
+<a id="L824"></a> 824              [ Text.raw &quot;Clear&quot; ] ]
+<a id="L825"></a> 825          Elem.span [ Attr.class&#39; &quot;live-limits-note&quot;; testid &quot;tweak-limits-note&quot;; Ds.text (sprintf &quot;$%s&quot; note) ] []
+<a id="L826"></a> 826          Elem.span [ Attr.class&#39; &quot;live-limits-hint&quot; ] [
+<a id="L827"></a> 827            Text.raw &quot;Empty means none. The ends are the lowest and highest this number may take; a number is never written outside them or outside its own type.&quot; ] ] ]
+<a id="L828"></a> 828  
+<a id="L829"></a> 829  /// The word a switch shows for a value. The file spells a bool `true` or `false`, so the switch says the same.
+<a id="L830"></a> 830  let switchWord (value: bool) : string =
+<a id="L831"></a> 831    match value with
+<a id="L832"></a> 832    | true -&gt; &quot;true&quot;
+<a id="L833"></a> 833    | false -&gt; &quot;false&quot;
+<a id="L834"></a> 834  
+<a id="L835"></a> 835  /// A switch: the checkbox and, beside it, the word for where it stands, so on and off are told apart by reading and not by the shade of
+<a id="L836"></a> 836  /// a box. The word and `aria-checked` follow the row&#39;s own signal, so they change the moment it is switched; the server&#39;s next push
+<a id="L837"></a> 837  /// sets the signal to what the file holds.
+<a id="L838"></a> 838  let toggle (key: RowKey) (place: SourceRef) (value: bool) (label: string) : XmlNode =
+<a id="L839"></a> 839    let signal = TweakSignals.fieldOf key
+<a id="L840"></a> 840    let wordExpr = sprintf &quot;$%s ? &#39;true&#39; : &#39;false&#39;&quot; signal
+<a id="L841"></a> 841    Elem.label [ Attr.class&#39; &quot;live-knob live-switch&quot;; Sink.signalFlag signal value ] [
+<a id="L842"></a> 842      Elem.input
+<a id="L843"></a> 843        ([ Attr.id (TweakSignals.sliderId key)
+<a id="L844"></a> 844           Attr.class&#39; &quot;live-toggle&quot;
+<a id="L845"></a> 845           Attr.type&#39; &quot;checkbox&quot;
+<a id="L846"></a> 846           Attr.create &quot;role&quot; &quot;switch&quot;
+<a id="L847"></a> 847           Sink.attr &quot;aria-checked&quot; (UserText.ofString (switchWord value))
+<a id="L848"></a> 848           Ds.attr&#39; (&quot;aria-checked&quot;, wordExpr)
+<a id="L849"></a> 849           testid &quot;tweak-toggle&quot;
+<a id="L850"></a> 850           Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Switch %s&quot; label))
+<a id="L851"></a> 851           Ds.bind signal
+<a id="L852"></a> 852           Ds.indicator (TweakSignals.busyOf key)
+<a id="L853"></a> 853           Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L854"></a> 854           Sink.onEvent (DomEvent.Change, stageAndPost key place { Verb = &quot;set&quot;; ValueJs = &quot;event.target.checked ? &#39;true&#39; : &#39;false&#39;&quot; }) ]
+<a id="L855"></a> 855         @ (match value with
+<a id="L856"></a> 856            | true -&gt; [ Attr.create &quot;checked&quot; &quot;&quot; ]
+<a id="L857"></a> 857            | false -&gt; []))
+<a id="L858"></a> 858      Elem.span [ Attr.class&#39; &quot;live-switch-word&quot;; testid &quot;tweak-toggle-word&quot;; Ds.text wordExpr ] [ textEnc (switchWord value) ]
+<a id="L859"></a> 859    ]
+<a id="L860"></a> 860  
+<a id="L861"></a> 861  /// A field for a string, a character, a union case or an expression. Enter applies, Escape puts back what the file holds, and a hint
+<a id="L862"></a> 862  /// shows while what is typed differs from it.
+<a id="L863"></a> 863  let field (key: RowKey) (place: SourceRef) (value: string) (verb: string) (testName: string) (label: string) : XmlNode =
+<a id="L864"></a> 864    let signal = TweakSignals.fieldOf key
+<a id="L865"></a> 865    let hint = sprintf &quot;%s-hint&quot; (TweakSignals.sliderId key)
+<a id="L866"></a> 866    Elem.span [ Attr.class&#39; &quot;live-knob live-field-wrap&quot; ] [
+<a id="L867"></a> 867      Elem.input
+<a id="L868"></a> 868        [ Attr.id (TweakSignals.sliderId key)
+<a id="L869"></a> 869          Attr.class&#39; &quot;live-field&quot;
+<a id="L870"></a> 870          Attr.type&#39; &quot;text&quot;
+<a id="L871"></a> 871          Attr.create &quot;spellcheck&quot; &quot;false&quot;
+<a id="L872"></a> 872          Attr.create &quot;autocomplete&quot; &quot;off&quot;
+<a id="L873"></a> 873          testid testName
+<a id="L874"></a> 874          Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;%s. Enter saves it to the file, Escape puts back what the file holds.&quot; label))
+<a id="L875"></a> 875          signalFromText signal value
+<a id="L876"></a> 876          Ds.bind signal
+<a id="L877"></a> 877          Ds.indicator (TweakSignals.busyOf key)
+<a id="L878"></a> 878          Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L879"></a> 879          Sink.onEvent (
+<a id="L880"></a> 880            DomEvent.KeyDown,
+<a id="L881"></a> 881            (
+<a id="L882"></a> 882              sprintf
+<a id="L883"></a> 883                &quot;if (event.key === &#39;Enter&#39;) { event.preventDefault(); %s } else if (event.key === &#39;Escape&#39;) { $%s = %s; event.target.blur() }&quot;
+<a id="L884"></a> 884                (stagePostJs key place { Verb = verb; ValueJs = sprintf &quot;$%s&quot; signal })
+<a id="L885"></a> 885                signal (jsText value)
+<a id="L886"></a> 886            )
+<a id="L887"></a> 887          ) ]
+<a id="L888"></a> 888      Elem.span
+<a id="L889"></a> 889        [ Attr.id hint
+<a id="L890"></a> 890          Attr.class&#39; &quot;live-field-hint&quot;
+<a id="L891"></a> 891          Attr.style &quot;display:none&quot;
+<a id="L892"></a> 892          Ds.preserveAttr &quot;style&quot;
+<a id="L893"></a> 893          Sink.show ((sprintf &quot;$%s !== %s&quot; signal (jsText value))) ]
+<a id="L894"></a> 894        [ Text.raw &quot;Enter saves to the file, Escape cancels&quot; ]
+<a id="L895"></a> 895    ]
+<a id="L896"></a> 896  
+<a id="L897"></a> 897  /// The word on an undo or redo button, from the verb the button posts: `undo` is shown `Undo`.
+<a id="L898"></a> 898  let historyWord (verb: string) : string =
+<a id="L899"></a> 899    match verb with
+<a id="L900"></a> 900    | &quot;&quot; -&gt; verb
+<a id="L901"></a> 901    | word -&gt; string (Char.ToUpperInvariant word.[0]) + word.Substring 1
+<a id="L902"></a> 902  
+<a id="L903"></a> 903  /// Why an undo or redo is not available, in words that stay on screen. A step that can be taken has no reason.
+<a id="L904"></a> 904  let historyWhy (verb: string) (step: HistoryStep) : string option =
+<a id="L905"></a> 905    match step with
+<a id="L906"></a> 906    | HistoryStep.StepAvailable -&gt; None
+<a id="L907"></a> 907    | HistoryStep.OtherRowFirst address -&gt;
+<a id="L908"></a> 908      Some(sprintf &quot;%s waits: the newest write in this file is to %s, so that one comes first.&quot; (historyWord verb) address)
+<a id="L909"></a> 909    // No write in the history means no button at all (`historyNodes`), so there is nothing to explain.
+<a id="L910"></a> 910    | HistoryStep.NothingToStep -&gt; None
+<a id="L911"></a> 911  
+<a id="L912"></a> 912  /// An undo or redo button with its word on it. A button that a later write blocks keeps its word and its reason is written next to it
+<a id="L913"></a> 913  /// (`historyReason`), because a title shows only to a pointer.
+<a id="L914"></a> 914  let historyButton (key: RowKey) (place: SourceRef) (glyph: string) (verb: string) (testName: string) (step: HistoryStep) : XmlNode =
+<a id="L915"></a> 915    let common =
+<a id="L916"></a> 916      [ Attr.class&#39; &quot;session-btn session-btn-labeled live-history&quot;
+<a id="L917"></a> 917        Attr.type&#39; &quot;button&quot;
+<a id="L918"></a> 918        testid testName ]
+<a id="L919"></a> 919    let content = [ Text.raw glyph; Elem.span [ Attr.class&#39; &quot;session-btn-label&quot; ] [ textEnc (historyWord verb) ] ]
+<a id="L920"></a> 920    match step with
+<a id="L921"></a> 921    | HistoryStep.StepAvailable -&gt;
+<a id="L922"></a> 922      Elem.button
+<a id="L923"></a> 923        (common
+<a id="L924"></a> 924         @ [ Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;%s the last write to this value&quot; (historyWord verb)))
+<a id="L925"></a> 925             Attr.title (attrEnc (sprintf &quot;%s the last write to this value&quot; (historyWord verb)))
+<a id="L926"></a> 926             Ds.indicator (TweakSignals.busyOf key)
+<a id="L927"></a> 927             Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L928"></a> 928             Sink.onClick (stageAndPost key place { Verb = verb; ValueJs = &quot;&#39;&#39;&quot; }) ])
+<a id="L929"></a> 929        content
+<a id="L930"></a> 930    | HistoryStep.OtherRowFirst _
+<a id="L931"></a> 931    | HistoryStep.NothingToStep -&gt;
+<a id="L932"></a> 932      Elem.button
+<a id="L933"></a> 933        (common
+<a id="L934"></a> 934         @ [ Attr.create &quot;disabled&quot; &quot;&quot;
+<a id="L935"></a> 935             Attr.title (attrEnc (historyWhy verb step |&gt; Option.defaultValue &quot;&quot;)) ])
+<a id="L936"></a> 936        content
+<a id="L937"></a> 937  
+<a id="L938"></a> 938  /// The reason a history button cannot be pressed, as text beside the buttons. Nothing when the step is available.
+<a id="L939"></a> 939  let historyReason (verb: string) (step: HistoryStep) : XmlNode list =
+<a id="L940"></a> 940    match historyWhy verb step with
+<a id="L941"></a> 941    | Some why -&gt; [ Elem.span [ Attr.class&#39; &quot;live-history-why live-tone-quiet&quot;; testid (sprintf &quot;tweak-%s-why&quot; verb) ] [ textEnc why ] ]
+<a id="L942"></a> 942    | None -&gt; []
+<a id="L943"></a> 943  
+<a id="L944"></a> 944  let controlNodes (key: RowKey) (view: RowView) : XmlNode list =
+<a id="L945"></a> 945    match view.Place with
+<a id="L946"></a> 946    | PlaceOf.NotPlaced -&gt; []
+<a id="L947"></a> 947    | PlaceOf.Placed place -&gt;
+<a id="L948"></a> 948      let label = RowKey.text key
+<a id="L949"></a> 949      match view.Control with
+<a id="L950"></a> 950      | Control.RealStepper _
+<a id="L951"></a> 951      | Control.IntegerStepper _ -&gt;
+<a id="L952"></a> 952        match Stepping.reachOf (typeRangeOfText place.Text) view.Limits view.Control with
+<a id="L953"></a> 953        | Dial.NoDial -&gt; []
+<a id="L954"></a> 954        | Dial.Dial reach -&gt;
+<a id="L955"></a> 955          let steps = TweakSignals.stepsOf key
+<a id="L956"></a> 956          let size = invariant reach.Size
+<a id="L957"></a> 957          match view.Control with
+<a id="L958"></a> 958          | Control.RealStepper _ -&gt;
+<a id="L959"></a> 959            // A real is shown with at least one decimal, the way F# spells it (`80.0`), so the box agrees with the value text in the row.
+<a id="L960"></a> 960            let places = max 1 reach.Places
+<a id="L961"></a> 961            let landing = sprintf &quot;(%s + Number($%s || 0) * %s).toFixed(%d)&quot; (invariant reach.Value) steps size places
+<a id="L962"></a> 962            [ stepper key place reach (limitsEditor key view.Limits reach) (reach.Value.ToString(&quot;F&quot; + string places, CultureInfo.InvariantCulture)) landing label ]
+<a id="L963"></a> 963          | Control.IntegerStepper _
+<a id="L964"></a> 964          | Control.Toggle _
+<a id="L965"></a> 965          | Control.LiteralField _
+<a id="L966"></a> 966          | Control.ExpressionField _
+<a id="L967"></a> 967          | Control.NoControl -&gt;
+<a id="L968"></a> 968            let landing = sprintf &quot;String(%s + Number($%s || 0) * %s)&quot; (invariant reach.Value) steps size
+<a id="L969"></a> 969            [ stepper key place reach (limitsEditor key view.Limits reach) (invariant reach.Value) landing label ]
+<a id="L970"></a> 970      | Control.Toggle value -&gt; [ toggle key place value label ]
+<a id="L971"></a> 971      | Control.LiteralField(_, value) -&gt; [ field key place value &quot;set&quot; &quot;tweak-field&quot; (sprintf &quot;New value for %s&quot; label) ]
+<a id="L972"></a> 972      | Control.ExpressionField text -&gt; [ field key place text &quot;expression&quot; &quot;tweak-expression&quot; (sprintf &quot;Expression for %s&quot; label) ]
+<a id="L973"></a> 973      | Control.NoControl -&gt; []
+<a id="L974"></a> 974  
+<a id="L975"></a> 975  /// Undo and redo appear only where there is something for them to act on, and the same way on every row: a row with no write in its
+<a id="L976"></a> 976  /// history has neither, a row with a write to take back has Undo, and a row with an undone write has Redo. A step that a later write
+<a id="L977"></a> 977  /// blocks keeps its button and says why in text, and no step says &quot;nothing to do&quot; beside a button that was never needed.
+<a id="L978"></a> 978  let historyNodes (key: RowKey) (view: RowView) : XmlNode list =
+<a id="L979"></a> 979    match view.Place with
+<a id="L980"></a> 980    | PlaceOf.NotPlaced -&gt; []
+<a id="L981"></a> 981    | PlaceOf.Placed place -&gt;
+<a id="L982"></a> 982      [ match view.Undo with
+<a id="L983"></a> 983        | HistoryStep.NothingToStep -&gt; ()
+<a id="L984"></a> 984        | undo -&gt;
+<a id="L985"></a> 985          yield historyButton key place &quot;↶&quot; &quot;undo&quot; &quot;tweak-undo&quot; undo
+<a id="L986"></a> 986          yield! historyReason &quot;undo&quot; undo
+<a id="L987"></a> 987        match view.Redo with
+<a id="L988"></a> 988        | HistoryStep.NothingToStep -&gt; ()
+<a id="L989"></a> 989        | redo -&gt;
+<a id="L990"></a> 990          yield historyButton key place &quot;↷&quot; &quot;redo&quot; &quot;tweak-redo&quot; redo
+<a id="L991"></a> 991          yield! historyReason &quot;redo&quot; redo ]
+<a id="L992"></a> 992  
+<a id="L993"></a> 993  /// The button that applies the file&#39;s value to the session, where the row offers it. It evaluates code in the session and changes
+<a id="L994"></a> 994  /// nothing in the file, and its title says both.
+<a id="L995"></a> 995  let applyNodes (key: RowKey) (view: RowView) : XmlNode list =
+<a id="L996"></a> 996    match view.Place, ApplyToSession.offerFor key view with
+<a id="L997"></a> 997    | PlaceOf.Placed place, ApplyOffer.Offered code -&gt;
+<a id="L998"></a> 998      [ Elem.button
+<a id="L999"></a> 999          [ Attr.class&#39; &quot;session-btn session-btn-labeled live-history live-apply&quot;
+<a id="L1000"></a>1000            Attr.type&#39; &quot;button&quot;
+<a id="L1001"></a>1001            testid &quot;tweak-apply&quot;
+<a id="L1002"></a>1002            Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;%s: evaluates %s in the session&quot; ApplyToSession.words code))
+<a id="L1003"></a>1003            Attr.title (attrEnc (sprintf &quot;Evaluates %s in the running session. The file is not changed.&quot; code))
+<a id="L1004"></a>1004            Ds.indicator (TweakSignals.busyOf key)
+<a id="L1005"></a>1005            Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L1006"></a>1006            Sink.onClick ((stagePostTo ApplyToSession.Endpoint key place { Verb = &quot;apply&quot;; ValueJs = &quot;&#39;&#39;&quot; })) ]
+<a id="L1007"></a>1007          [ Text.raw &quot;▶&quot;; Elem.span [ Attr.class&#39; &quot;session-btn-label&quot; ] [ textEnc ApplyToSession.words ] ] ]
+<a id="L1008"></a>1008    | PlaceOf.Placed _, ApplyOffer.NotOffered
+<a id="L1009"></a>1009    | PlaceOf.NotPlaced, _ -&gt; []
+<a id="L1010"></a>1010  
+<a id="L1011"></a>1011  // ── trying a value, saving a tweak, resetting a value the program moved ──
+<a id="L1012"></a>1012  
+<a id="L1013"></a>1013  /// What a request to the push route does: try a typed value in the session, or put the file&#39;s value back. Neither writes the file.
+<a id="L1014"></a>1014  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1015"></a>1015  type PushVerb =
+<a id="L1016"></a>1016    | Push
+<a id="L1017"></a>1017    | Revert
+<a id="L1018"></a>1018  
+<a id="L1019"></a>1019  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1020"></a>1020  module PushVerb =
+<a id="L1021"></a>1021    let [&lt;Literal&gt;] PushToken = &quot;push&quot;
+<a id="L1022"></a>1022    let [&lt;Literal&gt;] RevertToken = &quot;revert&quot;
+<a id="L1023"></a>1023  
+<a id="L1024"></a>1024    let token (verb: PushVerb) : string =
+<a id="L1025"></a>1025      match verb with
+<a id="L1026"></a>1026      | PushVerb.Push -&gt; PushToken
+<a id="L1027"></a>1027      | PushVerb.Revert -&gt; RevertToken
+<a id="L1028"></a>1028  
+<a id="L1029"></a>1029    let ofToken (text: string) : Result&lt;PushVerb, ConfigError&gt; =
+<a id="L1030"></a>1030      match text with
+<a id="L1031"></a>1031      | PushToken -&gt; Ok PushVerb.Push
+<a id="L1032"></a>1032      | RevertToken -&gt; Ok PushVerb.Revert
+<a id="L1033"></a>1033      | other -&gt; Error(NotAMember(other, [ PushToken; RevertToken ]))
+<a id="L1034"></a>1034  
+<a id="L1035"></a>1035  /// The words on the buttons that act on a value the session holds and the file does not. Each says what it writes and where, so a
+<a id="L1036"></a>1036  /// button never reads as &quot;Save&quot; with the person left to guess what to what.
+<a id="L1037"></a>1037  module TweakWords =
+<a id="L1038"></a>1038    let tryWord : string = &quot;Try&quot;
+<a id="L1039"></a>1039    let tryTitle : string = &quot;Put the number in the box into the running session. The file is not changed, and the row says tweaked until you save it.&quot;
+<a id="L1040"></a>1040  
+<a id="L1041"></a>1041    /// &quot;Save 9.5 to Tuning.fs:5&quot;: the value and the line it goes to.
+<a id="L1042"></a>1042    let save (live: string) (place: SourceRef) : string = sprintf &quot;Save %s to %s&quot; live (whereOf place)
+<a id="L1043"></a>1043  
+<a id="L1044"></a>1044    /// What puts the file&#39;s own value back into the session.
+<a id="L1045"></a>1045    let revert (place: SourceRef) : string = sprintf &quot;Revert to %s&quot; place.Text
+<a id="L1046"></a>1046  
+<a id="L1047"></a>1047    /// The same act on a value the program moved: back to the value it started with.
+<a id="L1048"></a>1048    let reset (place: SourceRef) : string = sprintf &quot;Reset to %s&quot; place.Text
+<a id="L1049"></a>1049  
+<a id="L1050"></a>1050    /// The one that writes what the program holds into the file, as the value it starts with.
+<a id="L1051"></a>1051    let adopt (live: string) : string = sprintf &quot;Use %s as the initial value&quot; live
+<a id="L1052"></a>1052  
+<a id="L1053"></a>1053    let adoptConfirm : string = &quot;Write it&quot;
+<a id="L1054"></a>1054    let adoptCancel : string = &quot;Leave the file as it is&quot;
+<a id="L1055"></a>1055  
+<a id="L1056"></a>1056  /// What writing a value the program changed into the file means, said before it is done. It names the line, the function when the
+<a id="L1057"></a>1057  /// literal is in one, the callers that share it, and that the code that moved the value still runs.
+<a id="L1058"></a>1058  let adoptConfirmation (key: RowKey) (live: string) (place: SourceRef) (through: ThroughCall) : string =
+<a id="L1059"></a>1059    let valueName =
+<a id="L1060"></a>1060      match List.tryLast key.Labels with
+<a id="L1061"></a>1061      | Some label -&gt; label
+<a id="L1062"></a>1062      | None -&gt; key.Binding
+<a id="L1063"></a>1063    let inFunction, callers =
+<a id="L1064"></a>1064      match through with
+<a id="L1065"></a>1065      | ThroughCall.Through followed -&gt;
+<a id="L1066"></a>1066        let shared =
+<a id="L1067"></a>1067          match followed.Callers with
+<a id="L1068"></a>1068          | CallerCount.Counted n when n &gt; 1 -&gt; sprintf &quot; %d callers use this literal.&quot; n
+<a id="L1069"></a>1069          | CallerCount.Counted _
+<a id="L1070"></a>1070          | CallerCount.NotCounted _ -&gt; &quot;&quot;
+<a id="L1071"></a>1071        sprintf &quot; in %s&quot; followed.Callee, shared
+<a id="L1072"></a>1072      | ThroughCall.NoCall
+<a id="L1073"></a>1073      | ThroughCall.CouldNotFollow _ -&gt; &quot;&quot;, &quot;&quot;
+<a id="L1074"></a>1074    sprintf &quot;Write %s%s so the program starts with %s = %s? The code that changed it still runs, so it can move again.%s&quot; (whereOf place) inFunction valueName live callers
+<a id="L1075"></a>1075  
+<a id="L1076"></a>1076  /// The script that stages a push (or a revert) of a row and posts it to the route that evaluates it in the session.
+<a id="L1077"></a>1077  let pushScript (key: RowKey) (place: SourceRef) (via: PushVia) (verb: string) (valueJs: string) : string =
+<a id="L1078"></a>1078    sprintf &quot;$%s = %s; %s&quot; TweakSignals.Via (jsText (PushVia.token via)) (stagePostTo TweakSignals.PushEndpoint key place { Verb = verb; ValueJs = valueJs })
+<a id="L1079"></a>1079  
+<a id="L1080"></a>1080  /// Where a row&#39;s typed value lives in the page, as a script: the number&#39;s box, or the text field&#39;s signal.
+<a id="L1081"></a>1081  let typedValueJs (key: RowKey) (control: Control) : string option =
+<a id="L1082"></a>1082    match control with
+<a id="L1083"></a>1083    | Control.RealStepper _
+<a id="L1084"></a>1084    | Control.IntegerStepper _ -&gt; Some(sprintf &quot;document.getElementById(%s).value&quot; (jsText (TweakSignals.readoutId key)))
+<a id="L1085"></a>1085    | Control.LiteralField _ -&gt; Some(sprintf &quot;$%s&quot; (TweakSignals.fieldOf key))
+<a id="L1086"></a>1086    | Control.Toggle _
+<a id="L1087"></a>1087    | Control.ExpressionField _
+<a id="L1088"></a>1088    | Control.NoControl -&gt; None
+<a id="L1089"></a>1089  
+<a id="L1090"></a>1090  let private wordButton (testName: string) (title: string) (key: RowKey) (word: string) (onClick: string) : XmlNode =
+<a id="L1091"></a>1091    Elem.button
+<a id="L1092"></a>1092      [ Attr.class&#39; &quot;session-btn session-btn-labeled live-history live-act&quot;
+<a id="L1093"></a>1093        Attr.type&#39; &quot;button&quot;
+<a id="L1094"></a>1094        testid testName
+<a id="L1095"></a>1095        Attr.title (attrEnc title)
+<a id="L1096"></a>1096        Ds.indicator (TweakSignals.busyOf key)
+<a id="L1097"></a>1097        Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; (TweakSignals.busyOf key))
+<a id="L1098"></a>1098        Sink.onClick (onClick) ]
+<a id="L1099"></a>1099      [ Elem.span [ Attr.class&#39; &quot;session-btn-label&quot; ] [ textEnc word ] ]
+<a id="L1100"></a>1100  
+<a id="L1101"></a>1101  /// The button that tries the typed value in the session, where the row offers it. It changes nothing in the file.
+<a id="L1102"></a>1102  let tryNodes (key: RowKey) (view: RowView) : XmlNode list =
+<a id="L1103"></a>1103    match view.Place, view.Push, typedValueJs key view.Control with
+<a id="L1104"></a>1104    | PlaceOf.Placed place, PushOffer.Offered, Some valueJs -&gt;
+<a id="L1105"></a>1105      [ wordButton &quot;tweak-try&quot; TweakWords.tryTitle key TweakWords.tryWord (pushScript key place view.Via PushVerb.PushToken valueJs) ]
+<a id="L1106"></a>1106    | PlaceOf.Placed _, _, _
+<a id="L1107"></a>1107    | PlaceOf.NotPlaced, _, _ -&gt; []
+<a id="L1108"></a>1108  
+<a id="L1109"></a>1109  /// What a row offers for a value the session holds that the file does not. A tweak is saved by name and reverted; a value the program
+<a id="L1110"></a>1110  /// moved is never saved plainly: it is reset, or adopted after the person has read what that writes.
+<a id="L1111"></a>1111  let savingNodes (key: RowKey) (view: RowView) : XmlNode list =
+<a id="L1112"></a>1112    match view.Place with
+<a id="L1113"></a>1113    | PlaceOf.NotPlaced -&gt; []
+<a id="L1114"></a>1114    | PlaceOf.Placed place -&gt;
+<a id="L1115"></a>1115      match SaveOffer.ofState view.State with
+<a id="L1116"></a>1116      | SaveOffer.WriteTweak(live, tweakPlace) -&gt;
+<a id="L1117"></a>1117        [ wordButton
+<a id="L1118"></a>1118            &quot;tweak-save&quot;
+<a id="L1119"></a>1119            (sprintf &quot;Write %s into %s. The file changes and the running session keeps the value.&quot; live (whereInWords tweakPlace))
+<a id="L1120"></a>1120            key
+<a id="L1121"></a>1121            (TweakWords.save live tweakPlace)
+<a id="L1122"></a>1122            (stagePostJs key place { Verb = &quot;set&quot;; ValueJs = jsText (PushCode.doorText place.Text live) })
+<a id="L1123"></a>1123          wordButton &quot;tweak-revert&quot; &quot;Put the file&#39;s value back into the running session.&quot; key (TweakWords.revert place) (pushScript key place view.Via PushVerb.RevertToken &quot;&#39;&#39;&quot;) ]
+<a id="L1124"></a>1124      | SaveOffer.ResetOrAdopt(live, evolvedPlace) -&gt;
+<a id="L1125"></a>1125        let rowText = RowKey.text key
+<a id="L1126"></a>1126        let waiting = sprintf &quot;$%s === %s&quot; TweakSignals.Adopt (jsText rowText)
+<a id="L1127"></a>1127        [ wordButton &quot;tweak-reset&quot; &quot;Put the value the program started with back into the running session.&quot; key (TweakWords.reset place) (pushScript key place view.Via PushVerb.RevertToken &quot;&#39;&#39;&quot;)
+<a id="L1128"></a>1128          wordButton
+<a id="L1129"></a>1129            &quot;tweak-adopt&quot;
+<a id="L1130"></a>1130            &quot;Write the value the program holds into the file as the value it starts with. This asks first.&quot;
+<a id="L1131"></a>1131            key
+<a id="L1132"></a>1132            (TweakWords.adopt live)
+<a id="L1133"></a>1133            (sprintf &quot;$%s = %s&quot; TweakSignals.Adopt (jsText rowText))
+<a id="L1134"></a>1134          Elem.div
+<a id="L1135"></a>1135            [ Attr.id (TweakSignals.adoptQuestionId key)
+<a id="L1136"></a>1136              Attr.class&#39; &quot;live-detail live-tone-notice live-adopt&quot;
+<a id="L1137"></a>1137              testid &quot;tweak-adopt-confirm&quot;
+<a id="L1138"></a>1138              Attr.style &quot;display:none&quot;
+<a id="L1139"></a>1139              Ds.preserveAttr &quot;style&quot;
+<a id="L1140"></a>1140              Sink.show (waiting) ]
+<a id="L1141"></a>1141            [ Elem.span [ testid &quot;tweak-adopt-sentence&quot; ] [ textEnc (adoptConfirmation key live evolvedPlace view.Through) ]
+<a id="L1142"></a>1142              wordButton
+<a id="L1143"></a>1143                &quot;tweak-adopt-yes&quot;
+<a id="L1144"></a>1144                &quot;Write it into the file.&quot;
+<a id="L1145"></a>1145                key
+<a id="L1146"></a>1146                TweakWords.adoptConfirm
+<a id="L1147"></a>1147                (sprintf &quot;$%s = &#39;&#39;; %s&quot; TweakSignals.Adopt (stagePostJs key place { Verb = &quot;set&quot;; ValueJs = jsText (PushCode.doorText place.Text live) }))
+<a id="L1148"></a>1148              wordButton &quot;tweak-adopt-no&quot; &quot;Close this question and change nothing.&quot; key TweakWords.adoptCancel (sprintf &quot;$%s = &#39;&#39;&quot; TweakSignals.Adopt) ] ]
+<a id="L1149"></a>1149      | SaveOffer.NothingToSave
+<a id="L1150"></a>1150      | SaveOffer.EditFormula _
+<a id="L1151"></a>1151      | SaveOffer.NoSave -&gt; []
+<a id="L1152"></a>1152  
+<a id="L1153"></a>1153  // ── the changes strip ──
+<a id="L1154"></a>1154  
+<a id="L1155"></a>1155  /// The strip above the tree. Nothing when there is nothing to say, because a strip that says &quot;0&quot; on every page is noise. Save all and
+<a id="L1156"></a>1156  /// Revert all are drawn only when there are tweaks, and act on those alone.
+<a id="L1157"></a>1157  let changesStrip (changes: ChangesStrip.Changes) : XmlNode list =
+<a id="L1158"></a>1158    match ChangesStrip.Changes.isEmpty changes with
+<a id="L1159"></a>1159    | true -&gt; []
+<a id="L1160"></a>1160    | false -&gt;
+<a id="L1161"></a>1161      let batchButton (testName: string) (title: string) (word: string) (items: ChangesStrip.BatchItem list) : XmlNode =
+<a id="L1162"></a>1162        let json = Json.serialize Json.camelCase items
+<a id="L1163"></a>1163        Elem.button
+<a id="L1164"></a>1164          [ Attr.class&#39; &quot;session-btn session-btn-labeled live-history live-act&quot;
+<a id="L1165"></a>1165            Attr.type&#39; &quot;button&quot;
+<a id="L1166"></a>1166            testid testName
+<a id="L1167"></a>1167            Attr.title (attrEnc title)
+<a id="L1168"></a>1168            Sink.onClick ((sprintf &quot;$%s = %s; %s&quot; TweakSignals.Batch (jsText json) (Sink.post TweakSignals.BatchEndpoint))) ]
+<a id="L1169"></a>1169          [ Elem.span [ Attr.class&#39; &quot;session-btn-label&quot; ] [ textEnc word ] ]
+<a id="L1170"></a>1170      let tweakLines =
+<a id="L1171"></a>1171        ChangesStrip.Changes.byFile changes.Tweaks
+<a id="L1172"></a>1172        |&gt; List.map (fun (file, tweaks) -&gt;
+<a id="L1173"></a>1173          Elem.div
+<a id="L1174"></a>1174            [ Attr.class&#39; &quot;live-changes-file&quot;; testid &quot;live-changes-file&quot; ]
+<a id="L1175"></a>1175            [ Elem.span [ Attr.class&#39; &quot;live-changes-name&quot;; Attr.title (attrEnc file) ] [ textEnc (Path.GetFileName file) ]
+<a id="L1176"></a>1176              Elem.ul
+<a id="L1177"></a>1177                [ Attr.class&#39; &quot;live-changes-list&quot; ]
+<a id="L1178"></a>1178                [ for tweak in tweaks -&gt;
+<a id="L1179"></a>1179                    Elem.li
+<a id="L1180"></a>1180                      [ testid &quot;live-changes-tweak&quot; ]
+<a id="L1181"></a>1181                      [ textEnc (sprintf &quot;%s: %s → %s&quot; (RowKey.text tweak.Row) tweak.Before tweak.After) ] ] ])
+<a id="L1182"></a>1182      let evolvedLines =
+<a id="L1183"></a>1183        match changes.Evolved with
+<a id="L1184"></a>1184        | [] -&gt; []
+<a id="L1185"></a>1185        | evolved -&gt;
+<a id="L1186"></a>1186          [ Elem.div
+<a id="L1187"></a>1187              [ Attr.class&#39; &quot;live-changes-file&quot;; testid &quot;live-changes-evolved&quot; ]
+<a id="L1188"></a>1188              [ Elem.span [ Attr.class&#39; &quot;live-changes-name&quot; ] [ textEnc &quot;Changed by the program&quot; ]
+<a id="L1189"></a>1189                Elem.ul
+<a id="L1190"></a>1190                  [ Attr.class&#39; &quot;live-changes-list&quot; ]
+<a id="L1191"></a>1191                  [ for change in evolved -&gt;
+<a id="L1192"></a>1192                      Elem.li [] [ textEnc (sprintf &quot;%s: %s → %s&quot; (RowKey.text change.Row) change.Initial change.Now) ] ] ] ]
+<a id="L1193"></a>1193      let actions =
+<a id="L1194"></a>1194        match changes.Tweaks with
+<a id="L1195"></a>1195        | [] -&gt; []
+<a id="L1196"></a>1196        | _ -&gt;
+<a id="L1197"></a>1197          [ batchButton &quot;live-changes-save-all&quot; &quot;Write every tweak into its file. A value the program changed is not included.&quot; &quot;Save all&quot; (ChangesStrip.Batch.saveAll changes)
+<a id="L1198"></a>1198            batchButton &quot;live-changes-revert-all&quot; &quot;Put the file&#39;s value back for every tweak. A value the program changed is not included.&quot; &quot;Revert all&quot; (ChangesStrip.Batch.revertAll changes) ]
+<a id="L1199"></a>1199      [ Elem.div
+<a id="L1200"></a>1200          [ Attr.class&#39; &quot;live-changes&quot;; testid &quot;live-changes&quot; ]
+<a id="L1201"></a>1201          [ Elem.span [ Attr.class&#39; &quot;live-changes-count&quot;; testid &quot;live-changes-count&quot; ] [ textEnc (ChangesStrip.summary changes) ]
+<a id="L1202"></a>1202            yield! actions
+<a id="L1203"></a>1203            yield! tweakLines
+<a id="L1204"></a>1204            yield! evolvedLines ] ]
+<a id="L1205"></a>1205  
+<a id="L1206"></a>1206  /// The two numbers of a row whose file and running program disagree. A record, so the two cannot be swapped by mistake.
+<a id="L1207"></a>1207  type ValuesDiffer = { RunningValue: string; SavedValue: string }
+<a id="L1208"></a>1208  
+<a id="L1209"></a>1209  /// Whether a row&#39;s value exists only in the session, so the one way to change it is to evaluate new code there. A value that no
+<a id="L1210"></a>1210  /// file binds says so; a part the file does not spell, or a file list that is not known, is the state&#39;s job to explain.
+<a id="L1211"></a>1211  let changesOnlyByEvaluating (state: PersistenceState) : bool =
+<a id="L1212"></a>1212    match state with
+<a id="L1213"></a>1213    | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt -&gt; true
+<a id="L1214"></a>1214    | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown _)
+<a id="L1215"></a>1215    | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile _)
+<a id="L1216"></a>1216    | PersistenceState.Held
+<a id="L1217"></a>1217    | PersistenceState.InSource _
+<a id="L1218"></a>1218    | PersistenceState.Derived _
+<a id="L1219"></a>1219    | PersistenceState.Ambiguous _
+<a id="L1220"></a>1220    | PersistenceState.Tweaked _
+<a id="L1221"></a>1221    | PersistenceState.Evolved _
+<a id="L1222"></a>1222    | PersistenceState.DiffersFromFile _
+<a id="L1223"></a>1223    | PersistenceState.StaleAddress _
+<a id="L1224"></a>1224    | PersistenceState.Refused _
+<a id="L1225"></a>1225    | PersistenceState.Writing _ -&gt; false
+<a id="L1226"></a>1226  
+<a id="L1227"></a>1227  /// The way to change a value no file holds: a button that opens the Evaluate box and puts the cursor in it. The page said &quot;Change it
+<a id="L1228"></a>1228  /// with Evaluate, top of Output&quot; in words, and every reviewer asked where; this is that place. Inside a summary a click would fold the
+<a id="L1229"></a>1229  /// row, so it stops the click from reaching it.
+<a id="L1230"></a>1230  let evaluateLink : XmlNode =
+<a id="L1231"></a>1231    Elem.button
+<a id="L1232"></a>1232      [ Attr.class&#39; &quot;session-btn session-btn-labeled live-evaluate-link&quot;
+<a id="L1233"></a>1233        Attr.type&#39; &quot;button&quot;
+<a id="L1234"></a>1234        testid &quot;tweak-evaluate-link&quot;
+<a id="L1235"></a>1235        Attr.title &quot;No file holds this value, so it changes only when you evaluate new code in this session. This opens the Evaluate box.&quot;
+<a id="L1236"></a>1236        Sink.onClick (&quot;event.preventDefault(); event.stopPropagation(); var d = document.getElementById(&#39;evaluate-section&#39;); if (d) { d.open = true; var t = d.querySelector(&#39;textarea&#39;); if (t) { t.focus() } }&quot;) ]
+<a id="L1237"></a>1237      [ Text.raw &quot;λ Edit in Evaluate&quot; ]
+<a id="L1238"></a>1238  
+<a id="L1239"></a>1239  /// What a row that was written to a file nothing is watching says. Only a row that was written says it: said under every row of the
+<a id="L1240"></a>1240  /// file before any write, it was ten copies of one sentence. The pane says the same fact once, ahead of any edit, in its caption
+<a id="L1241"></a>1241  /// (`PaneNote.ChangesGoToAnUnwatchedFile`).
+<a id="L1242"></a>1242  let notWatchedSentence (values: ValuesDiffer) : string =
+<a id="L1243"></a>1243    // The pane&#39;s caption names the changed bindings and both remedies once; the row says only its own two numbers.
+<a id="L1244"></a>1244    sprintf &quot;Saved as %s. The session still runs %s.&quot; values.SavedValue values.RunningValue
+<a id="L1245"></a>1245  
+<a id="L1246"></a>1246  /// The running value and the file&#39;s, while the two differ. The sentence names both numbers, because a row that shows 9.8 in its
+<a id="L1247"></a>1247  /// heading and 9.9 at its slider left three reviewers asking which was live.
+<a id="L1248"></a>1248  let differingValues (state: PersistenceState) : (string * string) option =
+<a id="L1249"></a>1249    match state with
+<a id="L1250"></a>1250    | PersistenceState.DiffersFromFile(running, file) -&gt; Some(running, file.Text)
+<a id="L1251"></a>1251    | PersistenceState.InSource _
+<a id="L1252"></a>1252    | PersistenceState.NotInAFile _
+<a id="L1253"></a>1253    | PersistenceState.Held
+<a id="L1254"></a>1254    | PersistenceState.Derived _
+<a id="L1255"></a>1255    | PersistenceState.Ambiguous _
+<a id="L1256"></a>1256    | PersistenceState.Tweaked _
+<a id="L1257"></a>1257    | PersistenceState.Evolved _
+<a id="L1258"></a>1258    | PersistenceState.StaleAddress _
+<a id="L1259"></a>1259    | PersistenceState.Refused _
+<a id="L1260"></a>1260    | PersistenceState.Writing _ -&gt; None
+<a id="L1261"></a>1261  
+<a id="L1262"></a>1262  /// The whole bindings that have a change saved to a file nothing watches and not run by the session. The pane&#39;s caption names them.
+<a id="L1263"></a>1263  let pendingChanges (view: TweakView) : string list =
+<a id="L1264"></a>1264    view.Rows
+<a id="L1265"></a>1265    |&gt; Map.toList
+<a id="L1266"></a>1266    |&gt; List.choose (fun (key, row) -&gt;
+<a id="L1267"></a>1267      match differingValues row.State, row.Watching with
+<a id="L1268"></a>1268      | Some _, WatchStatus.NotWatched when List.isEmpty key.Labels -&gt; Some key.Binding
+<a id="L1269"></a>1269      | Some _, WatchStatus.NotWatched
+<a id="L1270"></a>1270      | Some _, WatchStatus.Watched
+<a id="L1271"></a>1271      | None, _ -&gt; None)
+<a id="L1272"></a>1272  
+<a id="L1273"></a>1273  let reloadNodes (view: RowView) : XmlNode list =
+<a id="L1274"></a>1274    let watching : XmlNode list =
+<a id="L1275"></a>1275      match view.Watching, view.Place, differingValues view.State with
+<a id="L1276"></a>1276      | WatchStatus.NotWatched, PlaceOf.Placed _, Some(running, inFile) -&gt;
+<a id="L1277"></a>1277        [ Elem.span [ Attr.class&#39; &quot;live-reload live-tone-notice&quot;; testid &quot;tweak-watching&quot; ] [ textEnc (notWatchedSentence { RunningValue = running; SavedValue = inFile }) ] ]
+<a id="L1278"></a>1278      | WatchStatus.NotWatched, PlaceOf.Placed _, None
+<a id="L1279"></a>1279      | WatchStatus.NotWatched, PlaceOf.NotPlaced, _
+<a id="L1280"></a>1280      | WatchStatus.Watched, _, _ -&gt; []
+<a id="L1281"></a>1281    let line =
+<a id="L1282"></a>1282      match describeReload view.Reload with
+<a id="L1283"></a>1283      | ReloadLine.NoLine -&gt; []
+<a id="L1284"></a>1284      | ReloadLine.Line(text, tone, more) -&gt;
+<a id="L1285"></a>1285        [ Elem.span
+<a id="L1286"></a>1286            [ Attr.class&#39; (sprintf &quot;live-reload %s&quot; (Tone.cssClass tone))
+<a id="L1287"></a>1287              testid &quot;tweak-reload&quot;
+<a id="L1288"></a>1288              Attr.title (attrEnc more) ]
+<a id="L1289"></a>1289            [ textEnc text ] ]
+<a id="L1290"></a>1290    match view.Watching, view.Reload with
+<a id="L1291"></a>1291    // A row nobody has written to says nothing, watched or not: the pane&#39;s caption says a file is not watched, once.
+<a id="L1292"></a>1292    | WatchStatus.NotWatched, RowReload.NoWriteYet -&gt; []
+<a id="L1293"></a>1293    // Written, and nothing is watching the file: no verdict from hot reload can be about this file, so none is shown. One sentence says
+<a id="L1294"></a>1294    // the file is ahead, for as long as it is. When the session holds the file&#39;s value (an Apply, or the person evaluated it), &quot;the
+<a id="L1295"></a>1295    // running session still has the old value&quot; would be false, and nothing is said.
+<a id="L1296"></a>1296    | WatchStatus.NotWatched, RowReload.Watching _ -&gt;
+<a id="L1297"></a>1297      match NumberLabels.ofState view.State with
+<a id="L1298"></a>1298      | NumberLabels.RunningAndFile -&gt; watching
+<a id="L1299"></a>1299      | NumberLabels.OneNumber -&gt; []
+<a id="L1300"></a>1300    | WatchStatus.Watched, (RowReload.NoWriteYet | RowReload.Watching _) -&gt; line
+<a id="L1301"></a>1301  
+<a id="L1302"></a>1302  /// Whether a formula reads a name: the whole word, so `antigravity` and `world.gravity` are other things. Written and checked in a
+<a id="L1303"></a>1303  /// SageFs session on real strings before it went into this file.
+<a id="L1304"></a>1304  let mentions (row: RowKey) (expression: string) : bool =
+<a id="L1305"></a>1305    Text.RegularExpressions.Regex.IsMatch(expression, sprintf @&quot;(?&lt;![\w.])%s(?!\w)&quot; (Text.RegularExpressions.Regex.Escape row.Binding))
+<a id="L1306"></a>1306  
+<a id="L1307"></a>1307  /// The formula a row is, when it is one the file works out from other values.
+<a id="L1308"></a>1308  let formulaOf (state: PersistenceState) : string option =
+<a id="L1309"></a>1309    match state with
+<a id="L1310"></a>1310    | PersistenceState.Derived(place, DerivedWhy.AFormula) -&gt; Some place.Text
+<a id="L1311"></a>1311    | PersistenceState.Derived(_, DerivedWhy.AContainer)
+<a id="L1312"></a>1312    | PersistenceState.InSource _
+<a id="L1313"></a>1313    | PersistenceState.NotInAFile _
+<a id="L1314"></a>1314    | PersistenceState.Held
+<a id="L1315"></a>1315    | PersistenceState.Ambiguous _
+<a id="L1316"></a>1316    | PersistenceState.DiffersFromFile _
+<a id="L1317"></a>1317    | PersistenceState.Tweaked _
+<a id="L1318"></a>1318    | PersistenceState.Evolved _
+<a id="L1319"></a>1319    | PersistenceState.StaleAddress _
+<a id="L1320"></a>1320    | PersistenceState.Refused _
+<a id="L1321"></a>1321    | PersistenceState.Writing _ -&gt; None
+<a id="L1322"></a>1322  
+<a id="L1323"></a>1323  /// The whole bindings a row&#39;s formula reads that have a change saved and not yet applied. After a nudge, `jump = gravity * 2.0` kept
+<a id="L1324"></a>1324  /// showing 19.6 beside a gravity that was about to be 9.9, with nothing to say so.
+<a id="L1325"></a>1325  let pendingDependencies (view: TweakView) (key: RowKey) : string list =
+<a id="L1326"></a>1326    match Map.tryFind key view.Rows |&gt; Option.bind (fun row -&gt; formulaOf row.State) with
+<a id="L1327"></a>1327    | None -&gt; []
+<a id="L1328"></a>1328    | Some formula -&gt;
+<a id="L1329"></a>1329      view.Rows
+<a id="L1330"></a>1330      |&gt; Map.toList
+<a id="L1331"></a>1331      |&gt; List.choose (fun (other, row) -&gt;
+<a id="L1332"></a>1332        match differingValues row.State with
+<a id="L1333"></a>1333        | Some _ when other &lt;&gt; key &amp;&amp; List.isEmpty other.Labels &amp;&amp; mentions other formula -&gt; Some other.Binding
+<a id="L1334"></a>1334        | Some _
+<a id="L1335"></a>1335        | None -&gt; None)
+<a id="L1336"></a>1336  
+<a id="L1337"></a>1337  /// The note under a formula that reads a binding with a change waiting.
+<a id="L1338"></a>1338  let dependencyNotes (view: TweakView) (key: RowKey) : XmlNode list =
+<a id="L1339"></a>1339    match pendingDependencies view key with
+<a id="L1340"></a>1340    | [] -&gt; []
+<a id="L1341"></a>1341    | names -&gt;
+<a id="L1342"></a>1342      [ Elem.div
+<a id="L1343"></a>1343          [ Attr.class&#39; &quot;live-detail live-tone-notice&quot;; testid &quot;tweak-depends&quot; ]
+<a id="L1344"></a>1344          [ textEnc (sprintf &quot;Reads %s, which has a saved change that is not live yet. This value changes when that change goes live.&quot; (String.concat &quot;, &quot; names)) ] ]
+<a id="L1345"></a>1345  
+<a id="L1346"></a>1346  /// The strip under a row: the state as a chip and a sentence, the knob where the state allows one, the row&#39;s undo and redo, and what
+<a id="L1347"></a>1347  /// the app did with its last write. Every row the pane has something to say about gets one, so no row is silent about its file.
+<a id="L1348"></a>1348  /// `notes` are extra sentences the caller knows and the row alone cannot (what else it depends on).
+<a id="L1349"></a>1349  let renderStripWith (notes: XmlNode list) (key: RowKey) (view: RowView) (placement: Placement) : XmlNode =
+<a id="L1350"></a>1350    let described = describe view.State
+<a id="L1351"></a>1351    let whereChip =
+<a id="L1352"></a>1352      match view.Place with
+<a id="L1353"></a>1353      | PlaceOf.Placed place -&gt; [ Elem.span [ Attr.class&#39; &quot;live-where&quot;; Attr.title (attrEnc place.File) ] [ textEnc (whereOf place) ] ]
+<a id="L1354"></a>1354      // No file holds this value, so the Source cell says &quot;n/a&quot; and not nothing: an empty cell reads as a missing answer.
+<a id="L1355"></a>1355      | PlaceOf.NotPlaced -&gt; [ Elem.span [ Attr.class&#39; &quot;live-where&quot;; Attr.title &quot;No file holds this value, so there is no source line.&quot; ] [ textEnc &quot;n/a&quot; ] ]
+<a id="L1356"></a>1356    let controls =
+<a id="L1357"></a>1357      match placement with
+<a id="L1358"></a>1358      | Placement.OnLeafRow -&gt;
+<a id="L1359"></a>1359        let knob = controlNodes key view
+<a id="L1360"></a>1360        // While the file and the running program disagree, the knob&#39;s number is the file&#39;s, and it says so.
+<a id="L1361"></a>1361        let fileTag =
+<a id="L1362"></a>1362          match NumberLabels.ofState view.State, knob with
+<a id="L1363"></a>1363          | NumberLabels.RunningAndFile, _ :: _ -&gt;
+<a id="L1364"></a>1364            [ Elem.span [ Attr.class&#39; &quot;live-number-tag&quot;; Attr.title NumberLabels.fileMeaning; testid &quot;tweak-file-tag&quot; ] [ textEnc NumberLabels.fileWord ] ]
+<a id="L1365"></a>1365          | NumberLabels.RunningAndFile, []
+<a id="L1366"></a>1366          | NumberLabels.OneNumber, _ -&gt; []
+<a id="L1367"></a>1367        // Undo, redo and Apply are one group, so on the wide layout they take one cell under the slider.
+<a id="L1368"></a>1368        let actions =
+<a id="L1369"></a>1369          match historyNodes key view @ applyNodes key view @ tryNodes key view @ savingNodes key view with
+<a id="L1370"></a>1370          | [] -&gt; []
+<a id="L1371"></a>1371          | nodes -&gt; [ Elem.span [ Attr.class&#39; &quot;live-actions&quot; ] nodes ]
+<a id="L1372"></a>1372        fileTag @ knob @ actions
+<a id="L1373"></a>1373      | Placement.InsideSummary -&gt; []
+<a id="L1374"></a>1374    let reload =
+<a id="L1375"></a>1375      match placement with
+<a id="L1376"></a>1376      | Placement.OnLeafRow -&gt; reloadNodes view
+<a id="L1377"></a>1377      | Placement.InsideSummary -&gt; []
+<a id="L1378"></a>1378    let shown = stripShown view.State
+<a id="L1379"></a>1379    Elem.div
+<a id="L1380"></a>1380      [ Attr.id (TweakSignals.stripId key)
+<a id="L1381"></a>1381        Attr.class&#39; (match shown with StripShown.Strip -&gt; &quot;live-tweak&quot; | StripShown.Marker -&gt; &quot;live-tweak live-tweak-marker&quot;)
+<a id="L1382"></a>1382        testid &quot;tweak-row&quot;
+<a id="L1383"></a>1383        Sink.attr &quot;data-state&quot; (UserText.ofString (PersistenceState.token view.State))
+<a id="L1384"></a>1384        Sink.attr &quot;data-row&quot; (UserText.ofString (RowKey.text key)) ]
+<a id="L1385"></a>1385      (match shown with
+<a id="L1386"></a>1386       // A marker row has no strip, but its Source cell says &quot;n/a&quot; when no file holds the value, so the column has an answer in every row.
+<a id="L1387"></a>1387       | StripShown.Marker -&gt;
+<a id="L1388"></a>1388         (match view.Place with
+<a id="L1389"></a>1389          | PlaceOf.NotPlaced -&gt; whereChip
+<a id="L1390"></a>1390          | PlaceOf.Placed _ -&gt; [])
+<a id="L1391"></a>1391       | StripShown.Strip -&gt;
+<a id="L1392"></a>1392         [ yield
+<a id="L1393"></a>1393             Elem.span
+<a id="L1394"></a>1394               [ Attr.class&#39; (sprintf &quot;live-state %s&quot; (Tone.cssClass described.Tone))
+<a id="L1395"></a>1395                 testid &quot;tweak-state&quot;
+<a id="L1396"></a>1396                 // The label as data, so the stylesheet can give &quot;has parts&quot; and &quot;formula&quot; marks of their own.
+<a id="L1397"></a>1397                 Sink.attr &quot;data-label&quot; (UserText.ofString described.Label)
+<a id="L1398"></a>1398                 Attr.title (attrEnc (badgeTitle view.State)) ]
+<a id="L1399"></a>1399               [ textEnc described.Label ]
+<a id="L1400"></a>1400           yield! whereChip
+<a id="L1401"></a>1401           yield! controls
+<a id="L1402"></a>1402           yield! reload
+<a id="L1403"></a>1403           match detailShown view.State with
+<a id="L1404"></a>1404           | DetailShown.OnTheRow -&gt; yield Elem.div [ Attr.class&#39; &quot;live-detail&quot;; testid &quot;tweak-detail&quot; ] [ textEnc described.Detail ]
+<a id="L1405"></a>1405           | DetailShown.InTheTooltipOnly -&gt; ()
+<a id="L1406"></a>1406           match NextStep.ofRow view, ApplyToSession.offerFor key view with
+<a id="L1407"></a>1407           | NextStep.NoNextStep, _ -&gt; ()
+<a id="L1408"></a>1408           // The button is the next step and says so in its own words, so no second sentence repeats it: a reviewer counted the row&#39;s
+<a id="L1409"></a>1409           // story four times (tag, sentence, &quot;Press Apply…&quot;, button).
+<a id="L1410"></a>1410           | _, ApplyOffer.Offered _ -&gt; ()
+<a id="L1411"></a>1411           | step, ApplyOffer.NotOffered -&gt; yield Elem.div [ Attr.class&#39; &quot;live-detail&quot;; testid &quot;tweak-next&quot; ] [ textEnc (NextStep.sentence step) ]
+<a id="L1412"></a>1412           match describeThrough view.Through with
+<a id="L1413"></a>1413           | Some through -&gt; yield Elem.div [ Attr.class&#39; (sprintf &quot;live-detail %s&quot; (Tone.cssClass through.Tone)); testid &quot;tweak-through&quot; ] [ textEnc through.Detail ]
+<a id="L1414"></a>1414           | None -&gt; ()
+<a id="L1415"></a>1415           yield! notes ])
+<a id="L1416"></a>1416  
+<a id="L1417"></a>1417  let renderStrip (key: RowKey) (view: RowView) (placement: Placement) : XmlNode = renderStripWith [] key view placement
+<a id="L1418"></a>1418  
+</pre></body></html>

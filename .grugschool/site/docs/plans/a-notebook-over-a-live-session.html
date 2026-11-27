@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A notebook that is a window onto a live session</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-notebook-that-is-a-window-onto-a-live-session">A notebook that is a window onto a live session</h1>
+<p>Roadmap item: <code>a-notebook-over-a-live-session</code> (Exploring, REPL). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read at that commit. The plan below is sound; this section pins it to the tree and fixes two stale locations.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Open the dashboard on a session, pick an <code>.fsx</code>, and see its cells as rows: source, a status chip (never run, fresh, edited since it ran, upstream edited, running, failed with the reason, session reset), the last output, and a value tree for each name the cell bound. Edit the file in any editor and the chips move without a reload; run a cell from the editor or from an agent and its tree updates in place, because it is one session. Slice 1 has no browser editing and no auto-run. Gate: a Playwright.NET journey <code>SageFs.Tests/DashboardNotebookBrowserTests.fs</code> over {editor buffer edit, save on disk, agent <code>send_fsharp_code</code>} x {the cell, a dependent, an unrelated cell} x {Ready, restarted mid-way}, zero console or Datastar errors, no cell skipped. It registers the way <code>DashboardLiveBindingsDockBrowserTests.fs:632</code> does: <code>Integration.register (Integration.Dedicated &quot;--integration-browser&quot;)</code>. Headless Chromium on Linux is the only proven browser; nothing else is claimed.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Cells are evals, with no file position. <code>SageFs.Core/Features/CellDependencyGraph.fs:5-17</code> (<code>CellId = int</code>, <code>CellInfo</code>, <code>CellGraph</code>), <code>producedNames</code> at 41, identifier matching through <code>IdentifierScan</code> at 21. <code>SageFs.Core/Features/EvalStore.fs</code>: an entry has <code>Code</code> (47) and <code>Timestamp</code> (50), <code>StoredCell</code> 108, <code>Store</code> 138, <code>materializeGraph</code> 425. No file path anywhere in it.</li>
+<li>Staleness: <code>EvalProvenance.fs:8-10</code> (<code>Fresh | StaleUpstream</code>), computed by <code>Diagnostician.fs:69-77</code> and 201-215.</li>
+<li>MCP: <code>SageFs/McpTools.fs:2178</code> (<code>plan_ripple</code>), 2230 (<code>suggest_next_cell</code>), 2268 (<code>export_notebook</code>), 2481 (<code>get_cell_dependencies</code>); answers in <code>SageFs/McpAnalysis.fs:486-495</code>. SSE <code>cell_dependencies</code> at <code>SageFs.Core/SseWriter.fs:500</code>.</li>
+<li>A file position exists for one call: <code>/exec</code> at <code>SageFs/McpServer.fs:2756</code>, <code>block_start_line</code> read at 2773, stored in <code>LastEvalContext</code> at 2784 (type at 2531).</li>
+<li>New since the plan was written: <code>SageFs.Core/Features/Tweak/EvalWriteBack.fs</code>. Its <code>decide</code> maps <code>file_path</code> plus <code>block_start_line</code> to the declaration in the file that contains that line and writes the eval back (<code>McpTools.fs:789-791</code> documents the rule). That is a second, tested locator from a line to a declaration. The cell model should reuse it rather than add a third.</li>
+<li>Unsaved buffers reach the daemon: route <code>SageFs.Core/EndpointContracts.fs:57</code>, handler <code>McpServer.fs:3970</code>, dispatch at 3991, message <code>SageFs/SageFsApp.fs:191</code>, handled at 2121 (live testing only today).</li>
+<li>Value tree: <code>SageFs.Core/Features/LiveValueTree.fs</code> <code>WalkMode</code> 20, <code>LiveValueNode</code> 77, <code>LiveBindingValue</code> 91, <code>LiveValueSnapshot</code> 98, <code>MaxDepth = 6</code> 108, <code>MaxChildren = 50</code> 109, <code>MaxNodes = 10000</code> 117. Pushed as <code>live_bindings</code> by <code>SseWriter.fs:421-432</code>. <code>SageFs.Core/Features/LiveBindingsPane.fs</code> (new) holds the pane's walk-mode state. The dashboard renders in <code>SageFs/LiveBindingsDock.fs</code>.</li>
+<li>Panes: <code>SageFs/DockPanes.fs:15-17</code> (<code>LiveBindings | AppOutput</code>). <code>renderMainContent</code> is <code>SageFs/DashboardFragments.fs:2775</code> and <code>renderMainContentIn</code> 2539; the plan said <code>Dashboard.fs</code>, which only calls them.</li>
+<li>Cell boundaries, three client rules now: <code>sagefs-vscode/src/CodeBlocks.fs:17</code> (<code>getBlockBounds</code>), <code>sagefs.nvim/lua/sagefs/cells.lua:8</code> (<code>is_boundary_line</code>), and <code>sagefs.nvim/lua/sagefs/treesitter_cells.lua</code> (AST-based, new). Markers: <code>NotebookExport.fs:13,22</code> and <code>sagefs.nvim/lua/sagefs/notebook.lua:29</code>, different layouts.</li>
+<li><code>samples/from-jupyter/notebook.fsx:22-23</code> still promises a pre-warmed swap and a 200 ms reset. Both are false (<code>docs/plans/README.md:190</code> lists it).</li>
+<li>Tests that exist: <code>EvalStoreTests.fs</code>, <code>LiveValueTreeTests.fs</code>, <code>DockPanesTests.fs</code>, <code>NotebookExportTests.fs</code>, <code>DiagnosticianTests.fs</code>, <code>EvalProvenanceTests.fs</code> (fsproj lines 652, 665, 1132, 644).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>The order in &ldquo;Steps&rdquo; below holds. Registration, so nobody has to guess:</p>
+<ol>
+<li><code>SageFs.Tests/LiveNotebookTests.fs</code>, listed in <code>SageFs.Tests/SageFs.Tests.fsproj</code> right after <code>NotebookExportTests.fs</code> (line 644). RED: <code>CellSplitter.split</code> on <code>;;</code> and blank-line files, with fixtures in <code>SageFs.Tests/fixtures/notebook-cells/</code>. Then <code>SageFs.Core/Features/LiveNotebook.fs</code>, listed in <code>SageFs.Core/SageFs.Core.fsproj</code> right after <code>CellDependencyGraph.fs</code>. Domain. DECISION: one rule for cells. Options: (a) <code>;;</code> if present, else blank lines, the rule <code>CodeBlocks.fs</code> and <code>cells.lua</code> share; (b) the tree-sitter rule <code>treesitter_cells.lua</code> uses. Recommend (a) for slice 1, because the daemon has no parser for (b) and the fixtures make a later switch safe.</li>
+<li><code>CellAlign</code> properties. Same files. Domain.</li>
+<li><code>update</code> and <code>CellState</code>. Same files. Domain. Reuse <code>EvalWriteBack</code>'s locator for &ldquo;which cell does <code>block_start_line</code> fall in&rdquo;.</li>
+<li>Sim <code>SageFs.Simulation/LiveNotebookSim.fs</code> in <code>SageFs.Simulation.fsproj</code>, <code>SageFs.Tests/LiveNotebookSimTests.fs</code>. Domain.</li>
+<li>Edge: <code>SageFs/LiveNotebookWiring.fs</code> subscribing to <code>BufferContentChanged</code> (<code>SageFsApp.fs:2121</code>), <code>/exec</code> completion (<code>McpServer.fs:2784</code>) and the <code>live_bindings</code> push; one call in the Elm loop.</li>
+<li>Pane <code>SageFs/LiveNotebookPane.fs</code>, one line in <code>renderMainContent</code> (<code>DashboardFragments.fs:2775</code>). DECISION 2 below (main-area tab; recommended).</li>
+<li>Browser journey, <code>--integration-browser</code>.</li>
+<li>Docs and the sample fix (<code>notebook.fsx:22-23</code>).</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code>; eval the splitter on <code>samples/from-jupyter/notebook.fsx</code>, <code>samples/getting-started.fsx</code> and <code>samples/from-koans/*.fsx</code> (that is the first &ldquo;Measure first&rdquo; row, and it runs the moment step 1 compiles).</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;LiveNotebook&quot;</code>.</li>
+<li>Acceptance: the unfiltered <code>--summary</code> (pure and sim), then <code>--integration-browser --summary</code> for step 7. Headless only; never a headed browser on this desktop.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Falco.Markup and Falco.Datastar builders only in the pane, no attribute strings; one <code>#main</code> morph (the dashboard taste notes in <code>CLAUDE.md</code>).</li>
+<li><code>DashboardTypes.fs</code> is on the <code>Plugin:</code> trailer list. Slice 1 adds no wire, so keep the model in new files and leave that file alone.</li>
+<li>No new MCP tool (<code>RatchetBudgets.toolList</code>, <code>SageFs.Tests/RatchetBudgets.fs:462</code>). If an agent should read the notebook, extend <code>get_cell_dependencies</code>.</li>
+<li>Durations: a debounce for re-splitting goes in <code>Timeouts</code> with a name, never a literal (<code>TimeoutLiteralsTests</code>).</li>
+<li>Relative units in the pane CSS (<code>DashboardTypeScaleTests</code>); monochrome glyphs only (<code>DashboardGlyphTests</code>).</li>
+<li>The browser tier is heavy: run it alone, check free memory first.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>M for slice 1, two to three weeks for one person. Steps 1 to 3 are serial and small (a day or two together). Step 4 and steps 5 to 6 run in parallel once step 3's types are fixed. First commit: step 1, <code>feat(notebook): CellSplitter splits an .fsx into cells the way the editors do, with fixtures</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Editor chips (<code>cell_status</code> SSE) and the Jupyter view: wire work that waits for slice 1 to be accepted; the plugin goes first when it comes.</li>
+<li>Auto-run of stale cells: slice 2, Off by default.</li>
+<li>Replacing the clients' cell rules with the daemon's: only after the fixtures run in all three repos.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L, M for the first slice</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: <code>CellSplitter.split</code> on <code>;;</code> and blank-line files. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Open the dashboard on a session, pick an <code>.fsx</code> file, and see its cells as a list. Each cell shows its source, a status (never run, fresh, edited since it ran, upstream cell edited, running, failed with the reason), its last output as text, and a value tree for each name it bound. Edit the file in any editor and the statuses change as you type (unsaved buffers count) without a reload. Run a cell from the page or from the editor or from an agent and the tree for that cell updates in place, because all of them are one session. The first slice stops there: no editing in the browser, no auto-run.</p>
+<p>Outcome gate: a Playwright.NET journey in the dashboard browser tier (Expecto, <code>DashboardLiveBindingsDockBrowserTests.fs</code> is the model) across a matrix of who edits and who runs: {editor buffer edit, file save on disk, agent <code>send_fsharp_code</code>} x {the cell itself, a cell it depends on, an unrelated cell} x {session Ready, session restarted mid-way}. Every cell asserts the chip text and the tree rows on the page and zero Datastar or console errors. No cell is skipped.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>The pieces exist separately. What is missing is the thing that ties a cell to a place in a file.</p>
+<ul>
+<li>A cell in the daemon is an eval, not a file range. <code>SageFs.Core/Features/CellDependencyGraph.fs</code> defines <code>CellInfo { Id: CellId (int); Source; Produces; Consumes }</code>, built from eval history (<code>EvalStore.materializeGraph</code>). <code>EvalStore.fs</code> records code and output and keeps no file path or line (I grepped it for <code>FilePath</code>: no match). <code>producedNames</code> reads the <code>val</code> lines of FSI output.</li>
+<li>Staleness exists for eval cells: <code>EvalProvenance.Staleness = Fresh | StaleUpstream of CellId list</code> (<code>Features/EvalProvenance.fs</code>), computed by <code>Diagnostician</code> (<code>Diagnostician.fs:76, 204</code>) from the graph and a set of changed cells. <code>EvalRipple.RipplePlan</code> orders a cascade re-eval. MCP exposes them as <code>get_cell_dependencies</code>, <code>plan_ripple</code>, <code>suggest_next_cell</code>, <code>export_notebook</code> (<code>SageFs/McpTools.fs:2178-2481</code> at 8975e898); the <code>cell_dependencies</code> SSE event carries the graph.</li>
+<li>A place in a file is known only for a moment: <code>/exec</code> accepts <code>file_path</code> and <code>block_start_line</code> (<code>McpServer.fs:2756</code>, read at 2773), emits <code>eval_started</code> / <code>eval_result</code> SSE with them, stores them in <code>rctx.LastEvalContext</code>, and nothing keeps them afterwards.</li>
+<li>Cell boundaries are decided twice by clients, never by the daemon: <code>sagefs-vscode/src/CodeBlocks.fs</code> (<code>getBlockBounds</code>: <code>;;</code> delimiters if the file has any, else blank-line blocks) and <code>sagefs.nvim/lua/sagefs/cells.lua</code> (<code>is_boundary_line</code> and friends). <code>NotebookExport.fs</code> (F#) and <code>sagefs.nvim/lua/sagefs/notebook.lua</code> both read and write <code>(* @sagefs-cell[...] *)</code> markers, with different layouts (<code>@sagefs-cell[0] label:x deps:1</code> against <code>@sagefs-cell[1]: duration_ms=..</code>). I did not test whether one parses the other's output.</li>
+<li>Unsaved edits reach the daemon: <code>POST /api/sessions/{sid}/buffer-changed</code> dispatches <code>SageFsMsg.BufferContentChanged (Some sid, filePath, content)</code> into the Elm loop (<code>McpServer.fs:3970-3991</code>). VS Code and Neovim post it for live testing as you type.</li>
+<li>The value tree: <code>Features/LiveValueTree.fs</code> (<code>LiveValueSnapshot</code>, <code>LiveBindingValue</code>, <code>LiveValueNode</code>, walk modes Safe / Everything / Off, caps <code>MaxDepth</code> 6, <code>MaxChildren</code> 50, <code>MaxNodes</code> 10000) pushed as the <code>live_bindings</code> SSE event after every eval; there is no GET. The dashboard renders it in <code>SageFs/LiveBindingsDock.fs</code> (pinning, filter by name, a flash on the value that changed, click-to-run for held getters). VS Code consumes the event (<code>LiveTestingListener.fs:626</code>), Neovim renders it in <code>bindings_view.lua</code>. Jupyter does not.</li>
+<li>Panes: <code>SageFs/DockPanes.fs</code> has <code>DockPane = LiveBindings | AppOutput</code> with a pure decision; the dashboard has a single <code>#main</code> morph (AGENTS taste: every state is a full <code>renderMainContent</code>).</li>
+<li><code>samples/from-jupyter/notebook.fsx</code> says a crashed session swaps for &ldquo;a pre-warmed one&rdquo;. The standby pool was removed (<code>docs/decisions.md</code>, &ldquo;No standby worker pool&rdquo;), so that sample line is false and <code>hard_reset_fsi_session in 200ms</code> is unmeasured. Fix the sample when this ships its own copy of the pitch.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>What it builds on. Three candidates, one choice.</p>
+<table>
+<thead>
+<tr>
+<th>Base</th>
+<th>Cells come from</th>
+<th>Value tree</th>
+<th>Live update</th>
+<th>Cost / problem</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Jupyter kernel (<code>jupyter-kernel-that-works</code> Phase B)</td>
+<td>the <code>.ipynb</code> the frontend owns</td>
+<td><code>application/json</code> MIME</td>
+<td><code>update_display_data</code></td>
+<td>Source of truth becomes an <code>.ipynb</code>, the thing <code>coming-from-jupyter.md</code> argues against; edits made in a normal editor are invisible; needs a JS renderer in VS Code if it lacks a JSON tree</td>
+</tr>
+<tr>
+<td>Neovim buffer (<code>cells.lua</code>, <code>bindings_view.lua</code>, <code>cell_highlight.lua</code>)</td>
+<td>the <code>.fsx</code></td>
+<td>existing pane</td>
+<td>existing SSE</td>
+<td>Neovim only, and it already half exists</td>
+</tr>
+<tr>
+<td>Dashboard pane over the <code>.fsx</code></td>
+<td>the <code>.fsx</code>, read by the daemon</td>
+<td>reuse <code>LiveBindingsDock</code> rows</td>
+<td>the SSE morph</td>
+<td>New daemon-side cell model; every editor and the agent get it for free because it is a page</td>
+</tr>
+</tbody>
+</table>
+<p>Choice: the dashboard, as the first slice. The <code>.fsx</code> stays the notebook (what the Jupyter guide promises), the daemon owns cell identity once instead of three clients owning it separately, F# and the Playwright.NET suite cover it, and an agent's eval shows up in it because it is the same session. The Jupyter kernel is a second view of the same model later, and Neovim and VS Code can show the chips once the model exists (that is wire work, deliberately not in slice 1).</p>
+<p>Types, in a new vertical slice <code>SageFs.Core/Features/LiveNotebook.fs</code> (pure, no Falco):</p>
+<pre><code class="language-fsharp">type Cell =
+  { Index: int; StartLine: int; EndLine: int; Source: string; Hash: SourceHash }
+
+type CellMatch =            // result of aligning the file's cells before and after an edit
+  | Same of Cell
+  | Edited of before: Cell * after: Cell
+  | Added of Cell
+  | Removed of Cell
+
+type CellState =
+  | NeverRun
+  | Running
+  | Fresh of EvalReceipt              // output text, duration, names produced, the generation it ran in
+  | EditedSinceRun of EvalReceipt
+  | UpstreamEdited of EvalReceipt * upstream: SourceHash list
+  | Failed of reason: string          // the text a user can act on, never an empty string
+  | SessionReset of EvalReceipt       // the session restarted; the receipt is history
+
+type NotebookMsg =
+  | FileText of path: string * text: string * origin: TextOrigin   // TextOrigin = Disk | EditorBuffer
+  | CellStarted of SourceHash
+  | CellFinished of SourceHash * Result&lt;EvalReceipt, string&gt;
+  | BindingsPushed of LiveValueSnapshot
+  | SessionRestarted
+</code></pre>
+<p><code>CellSplitter.split : string -&gt; Cell list</code> applies the same rule as the two clients. <code>CellAlign.align : Cell list -&gt; Cell list -&gt; CellMatch list</code> matches cells by hash first (an unchanged cell keeps its identity when lines are inserted above it) and by position second (a changed cell in the same slot is <code>Edited</code>). <code>LiveNotebook.update : Model -&gt; NotebookMsg -&gt; Model</code> is a total fold; upstream edits use <code>CellDependencyGraph.analyzeCell</code> on cell source against names produced by earlier cells.</p>
+<p>Edge. A small subscriber in the daemon (the Elm loop already receives <code>BufferContentChanged</code>; a <code>.fsx</code> watcher is the same <code>FileWatcher</code> the hot reload path uses) turns buffer and file events into <code>FileText</code>, <code>/exec</code> completions into <code>CellFinished</code> (the call already knows <code>file_path</code> and <code>block_start_line</code>, which map to a cell by the line), and the <code>live_bindings</code> push into <code>BindingsPushed</code>. The dashboard fragment is <code>SageFs/LiveNotebookPane.fs</code>: Falco.Markup plus Falco.Datastar builders only (no hand-written attribute strings), rows rendered by the existing <code>LiveBindingsDock</code> row function filtered to the names a cell produced, the selected file held in a Datastar signal like the other panes. One morph, one <code>#main</code>: the pane is part of <code>renderMainContent</code>, never a second render path. <code>DockPanes.DockPane</code> gets a case only if the notebook sits in the dock; otherwise it is a main-area view and <code>DockPanes.fs</code> is untouched. Decide in step 6 by looking at both (see Decisions).</p>
+<p>Wire and clients. Slice 1 adds no HTTP route, MCP tool or SSE event: the model is daemon state drawn by the dashboard. <code>apiVersion</code> stays 4 and no <code>Plugin:</code> trailer is needed unless a commit touches <code>DashboardTypes.fs</code> (it is on the trailer list; use a new file instead). The follow-up that sends <code>cell_status</code> to editors is an additive SSE event: <code>sagefs.nvim</code> first (it has <code>cell_highlight.lua</code>), then <code>sagefs-vscode</code> (it has CodeLens and decorations). Do not start it before slice 1 is accepted. Token cost: no MCP tool is added; if an agent should read the notebook, extend <code>get_cell_dependencies</code> with the file range rather than adding a tool.</p>
+<p>Persistence. None in slice 1: the model is rebuilt from the file and the eval history. A restarted daemon shows every cell as <code>SessionReset</code> or <code>NeverRun</code>, which is the truth.</p>
+<h2 id="tests">Tests</h2>
+<p>RED tests, in order.</p>
+<ol>
+<li><code>LiveNotebookTests.fs</code> (new): <code>CellSplitter.split</code> on a file with <code>;;</code> delimiters gives cells with the right <code>StartLine</code>/<code>EndLine</code>; on a file with none, blank lines split; a <code>;;</code> inside a string or comment does not split (the rule <code>cells.lua</code> implements with a quote count). Compile-red until the module exists.</li>
+<li>Same file: properties with FsCheck. <code>align xs xs</code> is all <code>Same</code>; inserting a cell at any index leaves every other cell <code>Same</code>; editing one cell's text gives exactly one <code>Edited</code>; <code>Added</code> plus <code>Removed</code> plus matched cover both inputs exactly once.</li>
+<li><code>update</code>: &ldquo;editing a cell marks it EditedSinceRun and its dependents UpstreamEdited&rdquo;; &ldquo;running it again makes it Fresh and dependents still UpstreamEdited until they run&rdquo;; &ldquo;SessionRestarted turns every Fresh into SessionReset&rdquo;; &ldquo;a result for a cell that no longer exists changes nothing&rdquo;.</li>
+<li>Conformance fixtures: put 6 to 10 <code>.fsx</code> files with expected cell ranges in <code>SageFs.Tests/fixtures/notebook-cells/</code> and read them from the F# splitter test now. The Lua and Fable clients run the same fixtures in their own repos in a follow-up, so three implementations of one rule stop drifting. (A busted spec belongs in <code>sagefs.nvim</code>, not here.)</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/LiveNotebookSim.fs</code> plus Generators and Invariants, same shape as <code>FileReloadRoutingSim</code>). Pool: one file of 1..12 cells with a dependency graph; ops as seeded data: EditCell, InsertCell, DeleteCell, RunCell, RunAll, RestartSession, BufferVsDisk (the same text arrives from both origins, in either order), late result (a <code>CellFinished</code> for an old hash). Faults from <code>FaultInjection.fs</code>: drop, duplicate and reorder messages. Invariants: (N1) a cell is <code>Fresh</code> only if its current hash equals the hash it ran with and no upstream hash changed since; (N2) no message ever produces two cells with one index; (N3) a late result for a stale hash never makes a current cell <code>Fresh</code>; (N4) after <code>RunAll</code> in dependency order with no edits, every cell is <code>Fresh</code> or <code>Failed</code>; (N5) buffer text newer than disk wins, and the same text from both origins is idempotent. Twin: a model that keys state by line number instead of hash (inserting above shifts every status) must violate N1 or N2 so the invariants show teeth.</p>
+<p>Outcome gate: the browser journey above, in <code>SageFs.Tests/DashboardNotebookBrowserTests.fs</code>, registered as a Dedicated browser-tier suite next to <code>DashboardLiveBindingsDockBrowserTests.fs</code> (read how that file registers with <code>Integration.register (Dedicated ...)</code> before writing). The page must also be correct with no file picked: a first-class empty state that says what to do (pick a file, or run a block from your editor), never a blank (the &ldquo;optional parameter must not break the page&rdquo; rule). Waiting: assertions wait on the SSE-driven DOM change (<code>WaitForSelector</code> on the chip text), never on a sleep.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li><code>CellSplitter</code> with RED test 1 and fixtures (test 4). Owns <code>Features/LiveNotebook.fs</code> (splitter part) and the tests file.</li>
+<li><code>CellAlign</code> with the properties of test 2. Same files; serial after 1.</li>
+<li><code>update</code> and <code>CellState</code> with test 3. Same files; serial after 2.</li>
+<li>Sim files (<code>SageFs.Simulation/LiveNotebook*.fs</code>, registered in <code>SageFs.Simulation.fsproj</code>) and <code>LiveNotebookSimTests.fs</code>. File-disjoint from 5 and 6; can start once step 3's types are fixed.</li>
+<li>The edge: subscribe to <code>BufferContentChanged</code>, <code>.fsx</code> file changes, <code>/exec</code> completion and <code>live_bindings</code> pushes. Owns the daemon wiring file (new, <code>SageFs/LiveNotebookWiring.fs</code>) and the one call site in the Elm loop. Needs 3.</li>
+<li>The pane <code>LiveNotebookPane.fs</code> and its registration in <code>renderMainContent</code>. Owns the pane file and one edit in <code>DashboardFragments.fs</code>. Needs 5 for live data; can be built against a fake model in parallel with 5.</li>
+<li>Browser journey. Needs 5 and 6.</li>
+<li>Docs: <code>docs/coming-from-jupyter.md</code> gets a short section and a screenshot recorded the way <code>scripts/record-demos.fsx</code> does; fix the false &ldquo;pre-warmed&rdquo; line in <code>samples/from-jupyter/notebook.fsx</code>.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Is the cell the right grain? Take <code>samples/from-jupyter/notebook.fsx</code>, <code>samples/getting-started.fsx</code> and three of the <code>samples/from-koans</code> files and run <code>CellSplitter</code> over them by hand (a REPL session, no build). Count cells, count cells per <code>val</code> produced. If most cells bind nothing (they are expressions), the value tree is mostly empty and the default output must be the printed value, with the tree for bindings only.</li>
+<li>Cost of the tree per eval. <code>LiveValueTree</code> has a one-second walk budget; time the push on <code>SageFs.Core</code>'s session with 200 bindings (<code>MaxBindings</code>). If it exceeds a few hundred milliseconds the pane must show the last snapshot and say so rather than block the chip updates. I have no number; the budget in the code is the only figure.</li>
+<li>Does <code>BufferContentChanged</code> fire often enough to feel live without a rate limit, and does re-splitting a 2,000-line file per keystroke show up in the Elm loop's <code>update_ms</code> meter (<code>Instrumentation.fs</code>)? If so, debounce at the subscriber, with the debounce a <code>Timeouts</code> constant named for what it waits for.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Three-way drift of the cell rule until the fixtures run in all three repos. Slice 1 reduces it to two; the follow-up closes it.</li>
+<li>Cell identity by hash breaks when two cells have identical text; <code>Index</code> breaks the tie and N2 pins it.</li>
+<li>Dependency detection is textual (<code>IdentifierScan</code>), so a shadowed name can give a wrong <code>UpstreamEdited</code>. It errs toward marking stale, which is the safe side.</li>
+<li>The dashboard is edited by several workstreams (<code>move-and-dock-dashboard-panes</code>, <code>command-palette-and-one-timeline</code>). Keep the pane in its own file and the <code>DashboardFragments.fs</code> edit to one line.</li>
+<li>Depends on nothing for slice 1. The Jupyter view depends on <code>jupyter-kernel-that-works</code> Phase B. Editor chips depend on this model and need a wire change landed in <code>sagefs.nvim</code> first.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>L overall, M for slice 1 (two to three weeks): a new pure model with a sim, a daemon subscriber, a dashboard pane and a browser journey are four separate pieces, each small, none of them borrowed whole.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Dashboard first, or Neovim first? Recommendation: dashboard. It serves every editor and the agent, and it is F# with an existing browser tier. Neovim has <code>cells.lua</code> already and is where you work; if you would rather see it there first, the same pure model still comes first and the Lua side only adds a renderer.</li>
+<li>Main-area view or a dock pane? Recommendation: main-area tab beside the session output. A cell list is tall and wide; the dock's ceiling is short, and the bindings dock stays where it is.</li>
+<li>Auto-run of stale cells is slice 2. Policy options: Off, Dependents, All. Recommendation: Off by default, per-file switch, because a cell that deletes a table must never re-run on an edit.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Troubleshooting: things that bite, busy versus broken</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="troubleshooting-things-that-bite-busy-versus-broken">Troubleshooting: things that bite, busy versus broken</h1>
+<p>Read this when a SageFs tool errors, an eval gives a result that disagrees with the code in front of you, a lease or build is refused or delayed, or the REPL feels like it is fighting you.</p>
+<h2 id="session-not-found-read-this-first-it-is-not-what-it-looks-like">&ldquo;404 Session not found&rdquo;: read this FIRST, it is not what it looks like</h2>
+<p><strong>Your client is not broken. The connection is LIVE and pointing at a session that
+no longer exists.</strong></p>
+<p>The MCP session lives in the DAEMON'S MEMORY. The SDK mints an
+<code>Mcp-Session-Id</code> when a client sends <code>initialize</code>, and the daemon holds it in
+its process. When the daemon is RESTARTED, which SageFs does on purpose every
+time a new build is installed, so you get the new code, the new daemon has never
+heard of that id, and every request the client makes is refused. Measured, same id
+and same port either side of a restart:</p>
+<pre><code>held session id, before restart:  200
+held session id, after  restart:   404
+</code></pre>
+<p>This is not a stale daemon, not a broken config and not your fault, so do NOT
+spend this session rebuilding your MCP setup. Check the version first (the next
+section) and then do this:</p>
+<pre><code>dotnet fsi scripts/reconnect-mcp.fsx
+</code></pre>
+<p>It re-runs <code>initialize</code> and PROVES the result: it first sends a deliberately
+never-minted id and requires it to be REJECTED, so a later success cannot mean
+merely &ldquo;the endpoint answers&rdquo;. Exit 0 with <code>OK</code> and the session is live. Run it
+from the SageFs repo (it takes an optional port, default 37749).</p>
+<p><strong>Why you will keep hitting this.</strong> A client on Streamable HTTP sends
+<code>initialize</code> ONCE, at connect, and keeps the id. Nothing tells it to initialize
+again after the daemon changes, and the protocol cannot recover an id in place.
+So the same failure returns every time a build is installed, until someone
+reloads the client by hand.</p>
+<p><strong>The durable answer, and what to tell your user.</strong> SageFs ships a stdio bridge,
+<code>sagefs mcp</code>, which owns the handshake itself: it captures <code>Mcp-Session-Id</code> from
+the response headers so YOUR CLIENT NEVER SEES ONE. Register the bridge instead of
+a URL:</p>
+<pre><code>claude mcp add sagefs -- sagefs mcp
+</code></pre>
+<p>or in raw JSON:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p>That works for any client that spawns a command, not just Claude Code. See
+&ldquo;Connect&rdquo; in <code>docs/mcp-tools.md</code>, which covers this in full for a human.</p>
+<p><strong>Need the tools right now?</strong> <code>sagefs call --list</code> lists them and <code>sagefs call &lt;tool&gt; --&lt;parameter&gt; &lt;value&gt;</code> calls
+one, from a shell, with no client in between. Give it a member token (<code>--token-file &lt;path&gt;</code>, or <code>SAGEFS_MEMBER_TOKEN</code> from
+<code>sagefs member mint --print-env</code>) so each call is the same member: every call is a new connection, and a session
+one call made is refused to the next with &ldquo;made by another member&rdquo; when there is no token. A daemon
+that is not running gets the words <code>sagefs status</code> uses.</p>
+<p><strong>Say which side the fix is on.</strong> Reconnecting is something to RUN. Whether the
+client heals ITSELF is a change to that client's MCP transport, not to this
+repo, so if the user wants it automatic, tell them it is their side rather than
+implying the command closes it.</p>
+<h2 id="things-that-will-bite-you">Things that will bite you</h2>
+<ul>
+<li><p><strong>A tool call through the <code>sagefs mcp</code> bridge gets NO answer at all, and the ones that hang
+are the ones whose argument string ends in a newline.</strong> JSON forbids a literal newline inside a
+string, and a client that writes one anyway sends a message the bridge cannot parse. Before
+0.6.916 the bridge could only log that to stderr, so the call hung for good and the only thing
+the caller saw was silence. Since 0.6.916 the bridge digs the request id out of the text and
+answers it with the daemon's own refusal, which names what it choked on. If you are on an older
+build, send the newline escaped (<code>\n</code>) or the code from a file.</p>
+</li>
+<li><p><strong>A cohort tool (<code>acquire_claim</code>, <code>release_claim</code>, <code>request_landing</code>) says you have not
+joined, or refuses you after a successful <code>join_cohort</code>.</strong> Cohorts are per repository.
+Pass the SAME <code>working_directory</code> (the repository you are working in) to <code>join_cohort</code>
+and to every later cohort tool. A call that names no directory acts in the cohort of the
+repository the daemon was started in, and there you are a stranger. Check with
+<code>get_cohort_status</code> and that directory: you should be listed as present. If a daemon up
+to 0.6.891 told you &ldquo;your role is Working: that needs the Working role&rdquo; after you joined
+as Implementer in a repository that is not the daemon's own, that was a daemon bug, fixed
+after 0.6.891 (docs/mcp-tools.md, &ldquo;If a cohort tool says you have not joined&rdquo;).</p>
+</li>
+<li><p><strong><code>sagefs member mint --scope a/,b/</code> (or <code>mint_member</code> with a list) is refused: &ldquo;a comma is not a path
+separator&rdquo;.</strong> A token's scope is one directory prefix, so a list could never cover a path.
+Pass one prefix (<code>--scope src/Foo/</code>), or leave <code>--scope</code> out for the whole repo. Before
+2026-11-08 the mint succeeded and every <code>acquire_claim</code> by the token was refused with
+&quot;confined to &lsquo;a/,b&rsquo;&quot;; a token minted that way has to be revoked and minted again.</p>
+</li>
+<li><p><strong>A conductor-only tool is refused because the conductor is a member whose connection is
+gone.</strong> <code>get_cohort_status</code> says so on its <code>Conductor:</code> line (<code>held by X, silent for N min, lapses at T</code>). No tool can move the seat: the person who runs the daemon replaces the holder
+with <code>sagefs cohort seat &lt;member id&gt; --replace &lt;holder id&gt;</code>, which names the holder so it
+cannot move a seat that changed. Do not wait the 30 minutes and do not try to seat yourself;
+tell the person the command (docs/mcp-tools.md, &ldquo;Replace a conductor whose connection is
+gone&rdquo;).</p>
+</li>
+<li><p><strong>A call is refused with &quot;This member token is bound to ...&quot;.</strong> Your token routes to ONE
+session or ONE checkout, and the call named another session or another directory. The
+refusal says what the token is bound to and what to pass instead. It is not a role
+problem and it is not a stale daemon: asking for another session needs a new token from
+the conductor (<code>mint_member</code> with that <code>session_id</code> or <code>working_directory</code>). Two cases
+look odd. A cohort tool or <code>get_available_projects</code> that names no <code>working_directory</code> is
+refused, because left out it would act in the daemon's own repository, so pass the
+checkout's directory. And a session outside your route is not listed at all, so
+<code>list_sessions</code> shows only yours and a status call for another says it is outside your
+token's route. Details in docs/mcp-tools.md, &ldquo;Route&rdquo;.</p>
+</li>
+<li><p><strong>&ldquo;Operation could not be completed due to earlier error&rdquo;</strong> means a previous
+statement failed. Read the diagnostics and fix that statement. The session is
+fine, so don't reset it.</p>
+</li>
+<li><p><strong>A bare <code>Error</code> or <code>Ok</code> that resolves to the wrong type.</strong> If a match on a
+<code>Result</code> fails with &ldquo;This union case does not take arguments&rdquo; or names some
+other type, a union case in scope is shadowing <code>Result.Error</code> / <code>Result.Ok</code>.
+Write <code>Result.Error</code> / <code>Result.Ok</code>. SageFs's own types can't do this anymore:
+no SageFs union has a case named <code>Ok</code>, <code>Error</code>, <code>Some</code> or <code>None</code>, and a test
+enforces that. A library you open still might.</p>
+</li>
+<li><p><strong>Never <code>#r</code> a DLL the session already loaded from the project.</strong> It creates a
+second copy of every type (&ldquo;type X is not compatible with type X&rdquo;). <code>#r</code> also
+locks the DLL, so a later rebuild can't overwrite it.</p>
+</li>
+<li><p><strong>A stale daemon is the most expensive failure here, because it looks like
+every other failure.</strong> A daemon that has been running since before your code
+changed keeps serving the assemblies it started with. Nothing warns you. It
+wears at least three disguises:</p>
+<ul>
+<li><code>&quot;type not found, Version=...&quot;</code> or a Core version mismatch.</li>
+<li><code>Could not load file or assembly 'System.Runtime, Version=N.0.0.0'</code> in
+worker stderr, on a project that builds fine on its own. That one means the
+daemon's worker is on an older .NET than your project targets, it starts
+fine and then chokes the moment it loads your DLLs.</li>
+<li>No error at all: evals that quietly disagree with the code in front of you.</li>
+</ul>
+<p><strong>Check the daemon's version before you believe anything else.</strong>
+<code>get_daemon_status</code> or <code>get_session_status</code>, <code>sagefs status</code>, or
+<code>/health</code>. If the daemon is behind the code
+you're working on, say so and ask the user to restart it, that is the fix,
+and no amount of <code>hard_reset_fsi_session</code> will substitute for it, because the
+daemon process itself is the stale thing. Don't restart it yourself; it's
+theirs and other agents may be on it.</p>
+<p>An agent lost an entire session to this: it read the load error as &ldquo;SageFs is
+broken&rdquo;, spent hours working around it with <code>dotnet</code>, and the daemon was
+simply old. Checking the version first would have cost one tool call.</p>
+</li>
+<li><p><strong>A rebuild or a pack dies with <code>MSB4223</code> under load.</strong> An MSBuild node left running by
+an earlier build was picked up by this one and fell over. The daemon's session rebuilds
+and the FSI host build, <code>ship.fsx</code> and <code>install-local.fsx</code> all set
+<code>MSBUILDDISABLENODEREUSE=1</code> themselves now, so on a daemon built after that change there
+is nothing to do. On an older one, <code>export MSBUILDDISABLENODEREUSE=1</code> in the shell that starts the daemon (the
+daemon passes it down) and run the step again. For a <code>dotnet build</code> you start yourself the
+same variable applies, and <code>dotnet build-server shutdown</code> clears nodes already running.</p>
+</li>
+<li><p><strong>A filtered test run is never the acceptance check.</strong> A filter that matches
+nothing prints <code>0 failed</code> and exits 0 in plain Expecto. SageFs's trust line
+says <code>NothingRan</code> or <code>NarrowedRun</code>. Only an unfiltered run counts.</p>
+</li>
+<li><p><strong>A call that waits a minute and then says &ldquo;needs a person to confirm&rdquo;.</strong> Only
+<code>manage_local_data</code> asks (clearing the local stores that belong to no session).
+<code>stop_session</code>, <code>reset_fsi_session</code>, <code>hard_reset_fsi_session</code>, <code>switch_workflow</code> and
+<code>stop_app</code> never ask, for any session. A call on a session another member made is
+refused with a message that names the maker and what to do next (ask the maker, the
+cohort conductor or the operator), which is a different thing from a prompt. If local
+data must be cleared with nobody to answer, ask the person who runs the daemon to run
+<code>sagefs data clear</code> from a shell: no route skips the prompt for an agent. The list is
+in <code>docs/mcp-tools.md</code>.</p>
+</li>
+<li><p><strong>Clean up.</strong> <code>stop_session</code> on every session you created; it does not ask.
+Kill only processes you started, by exact PID, never by name.</p>
+</li>
+</ul>
+<h2 id="busy-versus-broken-the-distinction-that-matters-most">Busy versus broken: the distinction that matters most</h2>
+<p>When SageFs refuses or delays something, figure out which of these you're in
+before you do anything else. Getting this backwards is exactly how the
+incident in leases.md happened: every agent read &ldquo;the REPL is fighting me&rdquo; and
+reached for <code>dotnet</code>, when the REPL wasn't broken, the daemon was busy, and
+<code>dotnet</code> spent the same memory anyway, outside its accounting, at the exact
+moment it was trying to shed load.</p>
+<ul>
+<li><strong>BROKEN</strong>: a real bug, a version skew, a tool erroring for reasons that
+aren't your code, the REPL genuinely not doing what it says. The escape
+hatch below is correct: use <code>dotnet</code> for that one step, and report it,
+because the report is how it gets fixed.</li>
+<li><strong>BUSY</strong>: SageFs (or the <code>sagefs-repl-guard</code> hook, if it's installed) tells
+you pressure is <code>tight</code> or <code>critical</code>, a lease request came back <code>wait</code> or
+<code>refused</code>, or a declared final-gate <code>dotnet build</code>/<code>test</code>/<code>run</code> gets denied
+with a message that says &ldquo;BUSY, not broken.&rdquo; The escape hatch is exactly
+the WRONG move here. <strong>Wait the time it names, then retry the identical
+command or lease request.</strong> Shelling out anyway, or spinning up your own
+daemon to get around a busy one, spends the exact memory SageFs is trying
+to reclaim, invisibly to it. That is the whole mechanism of the incident
+this section exists to prevent.</li>
+</ul>
+<p>If you genuinely cannot tell which one you're in, that itself is a bug: report
+it exactly like a BROKEN case (tool, input, full error) rather than guessing.</p>
+<h2 id="when-the-repl-fights-you-this-means-broken-not-busy">When the REPL fights you (this means BROKEN, not busy)</h2>
+<p>Sometimes it will. A version skew, a load error, a tool that errors for reasons
+that aren't your code, this is the BROKEN case above, not the BUSY one. When
+that happens:</p>
+<ol>
+<li><strong>Don't fall back silently.</strong> Write down exactly what broke: the tool, the
+input, the full error.</li>
+<li>Try the obvious fix once: build first, qualify <code>Result.Ok</code>, create the
+session in the right worktree, check the daemon version.</li>
+<li>If it still fights you, use <code>dotnet</code> for <strong>that one step only</strong>, after
+taking a lease for it if SageFs is up (see leases.md), and say so in your
+report with the error from step 1. That report is how SageFs gets fixed.
+Silent fallbacks are how it stays broken. (If the <code>sagefs-repl-guard</code> hook is
+installed it also tells the daemon about every <code>dotnet build</code>, <code>test</code>, <code>run</code>
+or <code>fsi</code> it lets through, and <code>get_daemon_status</code> counts them under <code>hatch</code>.
+When your directory's session is Faulted the hook hands you the session's own
+fault reason, which for a missing build names the command to run. That count
+does not replace your report: it says how often, not why.) <strong>In the SageFs repo itself this
+is different:</strong> a session that will not load there (for example &ldquo;Not all DLLs
+are found&rdquo; in a fresh worktree) is a defect in the code you are working on,
+so fix it or file it with the exact paths before you carry on, instead of
+routing around it. On 2026-10-18 about twenty agents did route around exactly
+that, and each one's fallback was &ldquo;correct&rdquo; by this section; the escape hatch
+had quietly become the normal path.</li>
+<li><strong>Never spin up your own daemon to get around a busy one.</strong> A second
+daemon spends the same machine memory the first one is trying to protect,
+completely outside anyone's accounting. Only spawn a second daemon when
+you are testing daemon code itself that the running daemon predates, see
+AGENTS.md's multi-agent section, and give it an explicit owner/TTL.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

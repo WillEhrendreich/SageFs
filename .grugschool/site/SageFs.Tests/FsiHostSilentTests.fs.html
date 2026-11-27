@@ -1,0 +1,167 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/FsiHostSilentTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/FsiHostSilentTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// What the client side of the FSI host does when the host is alive and answers nothing.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Found by hand on 2026-11-09: with `dotnet-debug attach &lt;pid&gt;` on the host (or after the debugger was killed), a release sent to
+<a id="L4"></a>   4  /// the daemon never answered, because `AgentDebugContinue` waited on the host with no bound, and the session read Ready the whole
+<a id="L5"></a>   5  /// time. These cases drive a real FsiHostSession against a host that is only a socket and a gate: while the gate is shut the host
+<a id="L6"></a>   6  /// has read a request and answers nothing, as a host whose runtime is stopped does, and when it opens the host answers what it
+<a id="L7"></a>   7  /// had been sent, in order.
+<a id="L8"></a>   8  module SageFs.Tests.FsiHostSilentTests
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  open System
+<a id="L11"></a>  11  open System.IO
+<a id="L12"></a>  12  open System.Net
+<a id="L13"></a>  13  open System.Net.Sockets
+<a id="L14"></a>  14  open System.Text
+<a id="L15"></a>  15  open System.Threading
+<a id="L16"></a>  16  open System.Threading.Tasks
+<a id="L17"></a>  17  open Expecto
+<a id="L18"></a>  18  open Expecto.Flip
+<a id="L19"></a>  19  open SageFs
+<a id="L20"></a>  20  open SageFs.FsiHost.FsiProtocol
+<a id="L21"></a>  21  open SageFs.FsiHostClient
+<a id="L22"></a>  22  open SageFs.HostAgent.TestDebug
+<a id="L23"></a>  23  open SageFs.Tests
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  /// The pid the fake host says it has.
+<a id="L26"></a>  26  let private hostPid = 4242
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  let private ticket = DebugTicket &quot;debug-4242-1&quot;
+<a id="L29"></a>  29  
+<a id="L30"></a>  30  type private FakeHost =
+<a id="L31"></a>  31    { Session: FsiHostSession
+<a id="L32"></a>  32      /// Shut: the host answers nothing. Open: it answers what it has read.
+<a id="L33"></a>  33      Gate: ManualResetEventSlim
+<a id="L34"></a>  34      /// The tickets of the continues the host read, in order.
+<a id="L35"></a>  35      Continues: ResizeArray&lt;DebugTicket&gt;
+<a id="L36"></a>  36      Exit: TaskCompletionSource&lt;int&gt; }
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  let private startSilent (frozen: bool) : FakeHost =
+<a id="L39"></a>  39    let listener = new TcpListener(IPAddress.Loopback, 0)
+<a id="L40"></a>  40    listener.Start()
+<a id="L41"></a>  41    let port = (listener.LocalEndpoint :?&gt; IPEndPoint).Port
+<a id="L42"></a>  42    let client = new TcpClient()
+<a id="L43"></a>  43    client.Connect(IPAddress.Loopback, port)
+<a id="L44"></a>  44    let wire = listener.AcceptTcpClient()
+<a id="L45"></a>  45    listener.Stop()
+<a id="L46"></a>  46    let exit = TaskCompletionSource&lt;int&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L47"></a>  47    let gate = new ManualResetEventSlim(not frozen)
+<a id="L48"></a>  48    let continues = ResizeArray&lt;DebugTicket&gt;()
+<a id="L49"></a>  49    let hostReader = new StreamReader(wire.GetStream(), UTF8Encoding false)
+<a id="L50"></a>  50    let hostWriter = new StreamWriter(wire.GetStream(), UTF8Encoding false, AutoFlush = true)
+<a id="L51"></a>  51    let serve () =
+<a id="L52"></a>  52      try
+<a id="L53"></a>  53        let mutable go = true
+<a id="L54"></a>  54        while go do
+<a id="L55"></a>  55          match hostReader.ReadLine() with
+<a id="L56"></a>  56          | null -&gt; go &lt;- false
+<a id="L57"></a>  57          | line -&gt;
+<a id="L58"></a>  58            // The line is read and the host then does nothing until the gate opens: a stopped runtime holds what it was sent.
+<a id="L59"></a>  59            gate.WaitHandle.WaitOne() |&gt; ignore
+<a id="L60"></a>  60            match decodeRequest line with
+<a id="L61"></a>  61            | Result.Ok(AgentDebugContinue(id, held, _)) -&gt;
+<a id="L62"></a>  62              lock continues (fun () -&gt; continues.Add held)
+<a id="L63"></a>  63              hostWriter.WriteLine(encodeResponse (AgentDebugContinueResult(id, DebugProgress.StillRunning)))
+<a id="L64"></a>  64            | Result.Ok(AgentDebugBegin(id, _)) -&gt;
+<a id="L65"></a>  65              hostWriter.WriteLine(
+<a id="L66"></a>  66                encodeResponse (AgentDebugBeginResult(id, DebugBegin.Unsupported(UnsupportedReason.HoldAlreadyOpen ticket)))
+<a id="L67"></a>  67              )
+<a id="L68"></a>  68            | Result.Ok Shutdown -&gt;
+<a id="L69"></a>  69              exit.TrySetResult 0 |&gt; ignore
+<a id="L70"></a>  70              wire.Close()
+<a id="L71"></a>  71              go &lt;- false
+<a id="L72"></a>  72            | _ -&gt; ()
+<a id="L73"></a>  73      with _ -&gt; ()
+<a id="L74"></a>  74    TestInfrastructure.DedicatedThread.run &quot;silent-fsi-host&quot; serve |&gt; ignore
+<a id="L75"></a>  75    let proc : HostProcess = { Id = hostPid; Exit = exit.Task; Kill = fun () -&gt; exit.TrySetResult -9 |&gt; ignore }
+<a id="L76"></a>  76    let reader = new StreamReader(client.GetStream(), UTF8Encoding false)
+<a id="L77"></a>  77    let session = new FsiHostSession(proc, client, reader, &quot;.NET fake&quot;, &quot;0.0&quot;, &quot;&quot;, (fun _ _ -&gt; ()), ignore, HostOutputTail())
+<a id="L78"></a>  78    { Session = session; Gate = gate; Continues = continues; Exit = exit }
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  let private stop (host: FakeHost) =
+<a id="L81"></a>  81    host.Gate.Set()
+<a id="L82"></a>  82    (host.Session :&gt; IDisposable).Dispose()
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  /// What the caller waits for a continue to take at the most: the host&#39;s ceiling, and then the time a test gives anything to
+<a id="L85"></a>  85  /// finish once that has passed.
+<a id="L86"></a>  86  let private deadlineFor (park: TimeSpan) : TimeSpan =
+<a id="L87"></a>  87    SilentHost.Wait.ceilingFor park Timeouts.debugHostAnswerGrace + TestTimeouts.patienceBrief
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  let private within (bound: TimeSpan) (pending: Task&lt;&#39;a&gt;) : Task&lt;&#39;a&gt; =
+<a id="L90"></a>  90    task {
+<a id="L91"></a>  91      let! first = Task.WhenAny(pending :&gt; Task, Task.Delay bound)
+<a id="L92"></a>  92      match obj.ReferenceEquals(first, pending) with
+<a id="L93"></a>  93      | true -&gt; return! pending
+<a id="L94"></a>  94      | false -&gt; return failtestf &quot;did not answer within %A: a call on a silent host must end at its ceiling&quot; bound
+<a id="L95"></a>  95    }
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  let private park = TestTimeouts.settle
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  let private aTest : SageFs.Features.LiveTesting.TestCase =
+<a id="L100"></a> 100    { Id = SageFs.Features.LiveTesting.TestId.create &quot;suite/adds&quot; SageFs.Features.LiveTesting.TestFramework.Expecto
+<a id="L101"></a> 101      FullName = &quot;suite/adds&quot;
+<a id="L102"></a> 102      DisplayName = &quot;suite/adds&quot;
+<a id="L103"></a> 103      NamePath = []
+<a id="L104"></a> 104      Origin = SageFs.Features.LiveTesting.TestOrigin.ReflectionOnly
+<a id="L105"></a> 105      Labels = []
+<a id="L106"></a> 106      Framework = SageFs.Features.LiveTesting.TestFramework.Expecto
+<a id="L107"></a> 107      Category = SageFs.Features.LiveTesting.TestCategory.Unit }
+<a id="L108"></a> 108  
+<a id="L109"></a> 109  [&lt;Tests&gt;]
+<a id="L110"></a> 110  let tests =
+<a id="L111"></a> 111    testList &quot;FsiHostSession: a host that is alive and answers nothing&quot; [
+<a id="L112"></a> 112  
+<a id="L113"></a> 113      testTask &quot;WHY: a host that answers inside the ceiling is believed, and the pulse stays responsive&quot; {
+<a id="L114"></a> 114        let host = startSilent false
+<a id="L115"></a> 115        let! answer = within (deadlineFor park) (Started.asTask (host.Session.AgentDebugContinue(ticket, park)))
+<a id="L116"></a> 116        stop host
+<a id="L117"></a> 117        answer |&gt; Expect.equal &quot;the host&#39;s own answer&quot; (Answered DebugProgress.StillRunning)
+<a id="L118"></a> 118        host.Session.Pulse |&gt; Expect.equal &quot;responsive&quot; SilentHost.Pulse.Responsive
+<a id="L119"></a> 119      }
+<a id="L120"></a> 120  
+<a id="L121"></a> 121      testTask &quot;WHY: a frozen host gets a named answer at the ceiling, and the pulse says it is silent&quot; {
+<a id="L122"></a> 122        let host = startSilent true
+<a id="L123"></a> 123        let ceiling = SilentHost.Wait.ceilingFor park Timeouts.debugHostAnswerGrace
+<a id="L124"></a> 124        let! answer = within (deadlineFor park) (Started.asTask (host.Session.AgentDebugContinue(ticket, park)))
+<a id="L125"></a> 125        match answer with
+<a id="L126"></a> 126        | Answered(DebugProgress.HostSilent silence) -&gt;
+<a id="L127"></a> 127          silence.HostPid |&gt; Expect.equal &quot;the host&#39;s pid&quot; hostPid
+<a id="L128"></a> 128          silence.Waited |&gt; Expect.equal &quot;how long the host was given&quot; ceiling
+<a id="L129"></a> 129          host.Session.Pulse |&gt; Expect.equal &quot;silent, with the same account&quot; (SilentHost.Pulse.Silent silence)
+<a id="L130"></a> 130        | other -&gt; failtestf &quot;expected the host to be called silent, got %A&quot; other
+<a id="L131"></a> 131        stop host
+<a id="L132"></a> 132      }
+<a id="L133"></a> 133  
+<a id="L134"></a> 134      testTask &quot;WHY: after the host thaws the same ticket still works, and the pulse goes back to responsive&quot; {
+<a id="L135"></a> 135        let host = startSilent true
+<a id="L136"></a> 136        let! first = within (deadlineFor park) (Started.asTask (host.Session.AgentDebugContinue(ticket, park)))
+<a id="L137"></a> 137        let wasSilent =
+<a id="L138"></a> 138          match first with
+<a id="L139"></a> 139          | Answered(DebugProgress.HostSilent _) -&gt; true
+<a id="L140"></a> 140          | _ -&gt; false
+<a id="L141"></a> 141        wasSilent |&gt; Expect.isTrue (sprintf &quot;expected silence first, got %A&quot; first)
+<a id="L142"></a> 142        host.Gate.Set()
+<a id="L143"></a> 143        let! second = within (deadlineFor park) (Started.asTask (host.Session.AgentDebugContinue(ticket, park)))
+<a id="L144"></a> 144        second |&gt; Expect.equal &quot;the host&#39;s real answer, not another refusal&quot; (Answered DebugProgress.StillRunning)
+<a id="L145"></a> 145        host.Session.Pulse |&gt; Expect.equal &quot;the host spoke, so it is responsive&quot; SilentHost.Pulse.Responsive
+<a id="L146"></a> 146        lock host.Continues (fun () -&gt; host.Continues |&gt; Seq.toList)
+<a id="L147"></a> 147        |&gt; Expect.equal &quot;the host read the first release too, with the same ticket&quot; [ ticket; ticket ]
+<a id="L148"></a> 148        stop host
+<a id="L149"></a> 149      }
+<a id="L150"></a> 150  
+<a id="L151"></a> 151      testTask &quot;WHY: a begin on a frozen host says the host is unavailable and why, instead of waiting&quot; {
+<a id="L152"></a> 152        let host = startSilent true
+<a id="L153"></a> 153        let! answer = within (deadlineFor TimeSpan.Zero) (Started.asTask (host.Session.AgentDebugBegin aTest))
+<a id="L154"></a> 154        stop host
+<a id="L155"></a> 155        match answer with
+<a id="L156"></a> 156        | Answered(DebugBegin.Unsupported(UnsupportedReason.HostUnavailable reason)) -&gt;
+<a id="L157"></a> 157          reason |&gt; Expect.stringContains &quot;names the host&quot; (string hostPid)
+<a id="L158"></a> 158          reason |&gt; Expect.stringContains &quot;says what to do&quot; &quot;ask again&quot;
+<a id="L159"></a> 159        | other -&gt; failtestf &quot;expected HostUnavailable, got %A&quot; other
+<a id="L160"></a> 160      }
+<a id="L161"></a> 161    ]
+<a id="L162"></a> 162  
+</pre></body></html>

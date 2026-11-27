@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>fsi warmup</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><blockquote>
+<p><strong>Where this stands on 2026-10-01.</strong> This page is an early analysis of warmup that I kept as written. I checked each of its ranked ideas against the tree, and the order below no longer describes the work.</p>
+<ul>
+<li><strong>Batched namespace opens (idea 3 and step 1): done.</strong> <code>WarmUp.openWithRetryRichBatched</code> opens names in batches, 8 at a time by default (<code>DefaultOpenBatchSize</code> in <code>SageFs.Core/WarmUp.fs</code>), so the loop is no longer one eval per name.</li>
+<li><strong>Eager daemon pre-warming (idea 1 and step 2): partly, by another route.</strong> The daemon starts bare, so a new session is still created on demand. It does resume the sessions recorded by the last run when it starts (<code>--no-resume</code> skips that), so those begin warming before a client connects. The standby worker pool that was meant to prewarm was removed (see &ldquo;No standby worker pool&rdquo; in <a href="decisions.html#no-standby-worker-pool">decisions.md</a>).</li>
+<li><strong>ReadyToRun (idea 4 and step 3): not tried.</strong> No project file in the repo sets <code>PublishReadyToRun</code>. <a href="warmup-design-next.md">warmup-design-next.md</a> has a measurement plan.</li>
+<li><strong>A warmup replay cache (idea 6 and step 4): done, under another name.</strong> It is <code>.SageFs/warmup-replay-cache.json</code>, keyed by a fingerprint of file stamps and project-file content hashes, in <code>SageFs.Core/WarmupReplayCache.fs</code>. The file this page proposed was <code>.sagefs/warmup-cache.json</code>.</li>
+<li><strong>A pre-compiled warmup assembly (idea 2 and step 5): not built.</strong></li>
+<li>The &ldquo;120s to under 30s&rdquo; estimate at the bottom, and every &ldquo;estimated gain&rdquo;, are guesses from when I wrote this page. I haven't measured any of them.</li>
+</ul>
+<p>The first line of the original, a chat opener, is gone.</p>
+</blockquote>
+<hr />
+<h2 id="understanding-the-problem-first">Understanding the Problem First</h2>
+<p>The warmup pipeline has <strong>4 distinct phases</strong> with very different cost profiles:</p>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>What Actually Happens</th>
+<th>Cacheable?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>creating_fsi</code></td>
+<td>Spawns <code>FsiEvaluationSession.Create(...)</code>. JIT-compiles the F# compiler itself</td>
+<td>⚠️ Hard</td>
+</tr>
+<tr>
+<td><code>scanning_sources</code></td>
+<td>Reads <code>.fs</code> files, extracts <code>open</code> statements</td>
+<td>✅ Easy</td>
+</tr>
+<tr>
+<td><code>loading_assemblies</code></td>
+<td><code>#r</code> loads NuGet/project DLLs into the process</td>
+<td>⚠️ Hard</td>
+</tr>
+<tr>
+<td><code>opening_namespaces</code></td>
+<td><code>EvalInteractionNonThrowing(&quot;open X.Y;;&quot;)</code> for each namespace, <strong>this is the slowest part on large projects</strong></td>
+<td>✅ Feasible</td>
+</tr>
+</tbody>
+</table>
+<p>The bottleneck is almost certainly a combination of (1) the F# compiler initialization inside <code>FsiEvaluationSession.Create</code> and (2) the per-namespace <code>EvalInteractionNonThrowing</code> loop. Let's look at each strategy:</p>
+<hr />
+<h2 id="strategy-options-ranked-by-feasibility">Strategy Options, Ranked by Feasibility</h2>
+<h3 id="daemon-pre-warming-eager-session-startup-best-near-term-roi">🥇 1. <strong>Daemon Pre-warming / Eager Session Startup</strong> <em>(Best near-term ROI)</em></h3>
+<p>The daemon currently starts the FSI session <strong>on demand</strong>, when you first request it. The fix: <strong>start warming up the FSI session immediately when the daemon launches</strong>, before any client connects. By the time the editor extension connects (~1-2s), the session is already N seconds into warmup.</p>
+<p>This is a <strong>pure scheduling win</strong>, zero architectural change, just move <code>createFsiSession</code> to happen concurrently with daemon HTTP startup instead of waiting for a client request. The user still waits the same total time, but the clock starts ticking earlier, effectively from when they open the project, not from when they first interact.</p>
+<p><strong>Estimated gain:</strong> 5–15s on a typical connection latency.</p>
+<hr />
+<h3 id="startup-profile-session-script-pre-compilation-good-medium-term">🥈 2. <strong>Startup Profile / Session Script Pre-compilation</strong> <em>(Good medium-term)</em></h3>
+<p>The <code>StartupProfile</code> / <code>discoverInitScript</code> mechanism already exists, it loads a <code>.sagefs/init.fsx</code> after warmup. This could be inverted: <strong>cache the compiled form of the warmup <code>#load</code> and <code>open</code> script</strong> so FSI gets a pre-baked <code>.dll</code> to reference rather than re-evaluating each <code>open X;;</code> interaction.</p>
+<p>Concretely: after a successful warmup, serialize the FSI <code>#load</code>/<code>open</code> sequence into a script file and <strong>pre-compile it to a <code>.dll</code> using <code>fsc</code></strong>. On next startup, instead of N <code>EvalInteractionNonThrowing</code> calls, do a single <code>#r &quot;cached-warmup.dll&quot;</code>. This is the &ldquo;cached hot state&rdquo; idea, not a memory snapshot, but a pre-baked assembly.</p>
+<p><strong>Estimated gain:</strong> Could cut the <code>opening_namespaces</code> phase from 60–90% of warmup time down to near-zero. Invalidated when project file changes.</p>
+<hr />
+<h3 id="parallel-namespace-opening-quick-win-but-limited">🥉 3. <strong>Parallel Namespace Opening</strong> <em>(Quick win, but limited)</em></h3>
+<p>The namespace opening loop is currently sequential (<code>EvalInteractionNonThrowing</code> one at a time). Namespaces that don't depend on each other could be opened in parallel batches. However, FSI is fundamentally single-threaded in its evaluation, so this would require queueing a batch script like:</p>
+<pre><code class="language-fsharp">open System
+open System.IO
+open MyProject.Domain
+;;
+</code></pre>
+<p>...as a <strong>single</strong> <code>EvalInteraction</code> call instead of N individual calls. This is a low-risk change that could cut the <code>opening_namespaces</code> phase by 50–70%.</p>
+<p><strong>Estimated gain:</strong> 10–30s on large projects. Already partially addressed yesterday with the parallel <em>scan</em>, but the <em>eval</em> loop is still sequential.</p>
+<hr />
+<h3 id="readytorun-nativeaot-pre-compilation-of-the-daemon-high-impact-high-effort">4. <strong>ReadyToRun / NativeAOT Pre-compilation of the Daemon</strong> <em>(High impact, high effort)</em></h3>
+<p>The F# compiler itself (which FSI embeds) has enormous JIT startup cost. Publishing the SageFs daemon with <code>PublishReadyToRun=true</code> (R2R) means the compiler's IL is pre-JIT'd at publish time. This doesn't require any code changes, just a project file flag:</p>
+<pre><code class="language-xml">&lt;PublishReadyToRun&gt;true&lt;/PublishReadyToRun&gt;
+</code></pre>
+<p>This can cut <strong>process startup and first-JIT costs</strong> significantly. NativeAOT is too aggressive for a tool that embeds an interpreter, but R2R is safe and well-supported for .NET 10 tools.</p>
+<p><strong>Estimated gain:</strong> 5–20s, especially on first run.</p>
+<hr />
+<h3 id="fsi-session-snapshot-process-fork-the-copy-hot-state-idea-very-hard">5. <strong>FSI Session Snapshot / Process Fork</strong> <em>(The &ldquo;copy hot state&rdquo; idea: very hard)</em></h3>
+<p>This is what you're describing with &ldquo;copy a cached hot state.&rdquo; The concept: <strong>serialize an FSI session to disk and restore it</strong> rather than re-warming. Unfortunately, <code>FsiEvaluationSession</code> is a live .NET object graph (with JIT'd code, AppDomain state, loaded assemblies mapped into memory), it's fundamentally not serializable. You can't checkpoint it the way you can with Python's <code>pickle</code> or a Jupyter kernel.</p>
+<p>The closest achievable thing is <strong>process forking</strong> (the technique <code>fork(2)</code> uses on Linux): warm up a &ldquo;golden&rdquo; FSI process once, then <code>fork()</code> it to get instant copies. This is what some Jupyter kernels and Clojure's <code>clj</code> tool use. However:</p>
+<ul>
+<li><code>fork()</code> is Linux-only (not Windows)</li>
+<li>.NET's GC and thread state make forking after warmup fragile</li>
+<li>Not supported in .NET's process model</li>
+</ul>
+<p><strong>Verdict: Not feasible without a fundamental redesign.</strong></p>
+<hr />
+<h3 id="per-project-warmup-cache-file.sagefm-extension-best-long-term">6. <strong>Per-Project Warmup Cache File (<code>.sagefm</code> extension)</strong> <em>(Best long-term)</em></h3>
+<p>SageFs already has a binary format (<code>.sagefm</code>, <code>.sagetc</code> files). The natural extension: <strong>serialize the warmup result</strong>, the exact list of assembly paths, namespace open order, and FSI args, to a project-keyed cache file. On next startup, <strong>skip the scanning and reflection phases entirely</strong> and just replay the known-good load sequence. Invalidate when <code>.fsproj</code> or <code>packages.lock.json</code> changes.</p>
+<p>This is essentially the same as strategy 2 but more general, it caches the <em>inputs</em> to warmup rather than the <em>output</em>. The scanning phase (which is already fast after yesterday's parallel scan) becomes a hash-check rather than a full scan.</p>
+<p><strong>Estimated gain:</strong> Eliminates the <code>scanning_sources</code> + <code>loading_assemblies</code> phases (~20–40% of warmup). Doesn't help <code>creating_fsi</code> or <code>opening_namespaces</code>.</p>
+<hr />
+<h2 id="recommended-attack-order">Recommended Attack Order</h2>
+<p>Given the code as it stands, the highest-value/lowest-risk sequence would be:</p>
+<ol>
+<li><strong>Parallel namespace opening</strong>: batch all <code>open X;;</code> into a single <code>EvalInteraction</code> call. Low risk, potentially huge gain.</li>
+<li><strong>Eager daemon pre-warming</strong>: start the session the moment the daemon boots, not when the first client connects.</li>
+<li><strong><code>PublishReadyToRun</code></strong>, flip a project file flag, zero code change.</li>
+<li><strong>Warmup replay cache</strong>: persist the successful warmup sequence to a <code>.sagefs/warmup-cache.json</code> (keyed by <code>.fsproj</code> hash), skip scanning on subsequent starts.</li>
+<li><strong>Pre-compiled warmup assembly</strong>: the &ldquo;cached hot state&rdquo; closest to what's actually achievable: compile the warmup namespace opens to a DLL once, <code>#r</code> it on subsequent starts.</li>
+</ol>
+<p>The memory snapshot / process fork idea is unfortunately not achievable in .NET without heroic effort. The good news is that strategies 1–3 alone could likely cut cold-start from 120s to under 30s for most projects.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

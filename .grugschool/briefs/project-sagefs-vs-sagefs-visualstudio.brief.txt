@@ -1,0 +1,2806 @@
+GRUG SCHOOL BRIEF: sagefs-vs/SageFs.VisualStudio
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (sagefs-vs/SageFs.VisualStudio) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Aim for two to five topic files, each at .grugschool/topics/<name>.md. Each topic teaches one idea a reader needs before
+changing this code, says why the code is that way, and says what goes wrong if the reader ignores it. Do not restate the
+file list. <name> is lowercase letters, digits and dashes, and does not start with project- (the chapter pages use that
+prefix). Do not write .grugschool/start.md: the entrance page is the owner's voice.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys are tier, concepts
+and requires, and any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  concepts: slug-a, slug-b     optional. The ideas this topic teaches, as comma separated slugs. Every concept listed needs a
+                               quiz question and a cold row behind it, and the gate names each one that is missing, so leave
+                               this key out unless you also write those
+  requires: slug-c             optional. Concepts a reader must know first, taught by a topic of a lower tier
+
+After the frontmatter, a heading line, then the body.
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Every path:line in the text, such as src/Core/Run.fs:42, must land on a file of this repository and on a non-empty
+   line of it. Copy citations from the numbered source below.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script. Example:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedges such as probably, likely, maybe, not sure or did not run. Settle the claim by running it, or drop it
+- no marketing words, no stock openers, no stock closers
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path> ===
+
+<name> is the topic's file name without .md. <path> is the one source file of this project that the topic explains, copied
+from the file list below. One topic explains one file, and no file is explained twice. After the header, write the whole file,
+frontmatter first. Do not wrap a file in a code fence and write nothing between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: C#
+source files: 39
+lines of code: 4079
+project file: SageFs.VisualStudio.csproj
+entry files (a program starts here): none
+references these projects of the repository:
+  sagefs-vs/SageFs.VisualStudio.Core
+  sagefs-vs/SageFs.VisualStudio.Editor
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  Commands: 15 files, 1919 lines
+  ToolWindows: 12 files, 1065 lines
+  Services: 7 files, 594 lines
+  StatusBar: 2 files, 333 lines
+  .: 1 files, 85 lines
+  Options: 2 files, 83 lines
+files past a demon-watch limit:
+  sagefs-vs/SageFs.VisualStudio/Commands/CellNavigationCommands.cs: file run 438 lines, and grug get wary past 300; 25 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio/Commands/FailingTestNavigationCommands.cs: file run 338 lines, and grug get wary past 300
+  sagefs-vs/SageFs.VisualStudio/StatusBar/StatusBarManager.cs: file run 424 lines, and grug get wary past 300; 45 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/HotReloadData.cs: 17 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/LiveTestingData.cs: file run 339 lines, and grug get wary past 300; 40 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/SessionContextData.cs: 31 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/TypeExplorerData.cs: 25 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+
+files in path order:
+  sagefs-vs/SageFs.VisualStudio/Commands/CancelEvalCommand.cs (24 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/CellNavigationCommands.cs (350 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/DaemonCommands.cs (119 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/EvalBlockCommand.cs (84 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/EvalFileCommand.cs (86 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/EvalRangeCommand.cs (78 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/EvalSelectionCommand.cs (83 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/FailingTestNavigationCommands.cs (249 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/HotReloadCommands.cs (212 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/LiveTestingCommands.cs (153 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/LoadScriptCommand.cs (59 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/RunTestAtCursorCommand.cs (77 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/SessionCommands.cs (245 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/ToggleDensityModeCommand.cs (52 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Commands/ToggleErrorListCommand.cs (48 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Options/OptionsApplier.cs (37 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Options/SageFsOptions.cs (46 lines of code)
+  sagefs-vs/SageFs.VisualStudio/SageFsExtension.cs (85 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/ErrorListBridge.cs (91 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/EvalCodeLensProvider.cs (127 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/FSharpBufferChangedListener.cs (67 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/InfoBarService.cs (105 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/SolutionDirectory.cs (27 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/TestCodeLensProvider.cs (88 lines of code)
+  sagefs-vs/SageFs.VisualStudio/Services/TestDiagnosticsBridge.cs (89 lines of code)
+  sagefs-vs/SageFs.VisualStudio/StatusBar/StatusBarBridge.cs (6 lines of code)
+  sagefs-vs/SageFs.VisualStudio/StatusBar/StatusBarManager.cs (327 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/HotReloadControl.cs (10 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/HotReloadData.cs (148 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/HotReloadWindow.cs (44 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/LiveTestingControl.cs (10 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/LiveTestingData.cs (297 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/LiveTestingWindow.cs (46 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/SessionContextControl.cs (10 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/SessionContextData.cs (227 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/SessionContextWindow.cs (46 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/TypeExplorerControl.cs (10 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/TypeExplorerData.cs (171 lines of code)
+  sagefs-vs/SageFs.VisualStudio/ToolWindows/TypeExplorerWindow.cs (46 lines of code)
+
+SOURCE: 12 of 39 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/CellNavigationCommands.cs (439 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System;
+   4| using System.Threading;
+   5| using System.Threading.Tasks;
+   6| using Microsoft.VisualStudio.Extensibility;
+   7| using Microsoft.VisualStudio.Extensibility.Commands;
+   8| using Microsoft.VisualStudio.Extensibility.Documents;
+   9| using Microsoft.VisualStudio.Extensibility.Editor;
+  10| 
+  11| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  12| 
+  13| // ── Block detection mode ──────────────────────────────────────────────────────
+  14| 
+  15| internal enum BlockMode { SemicolonMode, BlankLineMode }
+  16| 
+  17| // ── Shared block helpers ──────────────────────────────────────────────────────
+  18| 
+  19| internal static class BlockHelpers
+  20| {
+  21|     /// <summary>
+  22|     /// Returns <see cref="BlockMode.SemicolonMode"/> if the text contains any <c>;;</c>,
+  23|     /// otherwise <see cref="BlockMode.BlankLineMode"/>.
+  24|     /// </summary>
+  25|     public static BlockMode DetectBlockMode(string text)
+  26|     {
+  27|         for (var i = 0; i < text.Length - 1; i++)
+  28|         {
+  29|             if (text[i] == ';' && text[i + 1] == ';')
+  30|                 return BlockMode.SemicolonMode;
+  31|         }
+  32|         return BlockMode.BlankLineMode;
+  33|     }
+  34| 
+  35|     /// <summary>
+  36|     /// Finds the code block surrounding <paramref name="cursorOffset"/>, respecting
+  37|     /// the detected <see cref="BlockMode"/> of the file.
+  38|     /// </summary>
+  39|     public static string FindBlockAroundCursor(string text, int cursorOffset)
+  40|     {
+  41|         if (string.IsNullOrEmpty(text)) return "";
+  42|         return DetectBlockMode(text) switch
+  43|         {
+  44|             BlockMode.SemicolonMode => FindBlockBySemicolon(text, cursorOffset),
+  45|             _                       => FindBlockByBlankLines(text, cursorOffset),
+  46|         };
+  47|     }
+  48| 
+  49|     private static string FindBlockBySemicolon(string text, int cursorOffset)
+  50|     {
+  51|         var blockStart = 0;
+  52|         for (var i = Math.Min(cursorOffset, text.Length - 1); i >= 1; i--)
+  53|         {
+  54|             if (text[i] == ';' && text[i - 1] == ';')
+  55|             {
+  56|                 blockStart = i + 1;
+  57|                 while (blockStart < text.Length && (text[blockStart] == '\r' || text[blockStart] == '\n'))
+  58|                     blockStart++;
+  59|                 break;
+  60|             }
+  61|         }
+  62|         var blockEnd = text.Length;
+  63|         for (var i = cursorOffset; i < text.Length - 1; i++)
+  64|         {
+  65|             if (text[i] == ';' && text[i + 1] == ';') { blockEnd = i + 2; break; }
+  66|         }
+  67|         if (blockStart >= blockEnd) return "";
+  68|         return text[blockStart..blockEnd].Trim();
+  69|     }
+  70| 
+  71|     private static string FindBlockByBlankLines(string text, int cursorOffset)
+  72|     {
+  73|         // Scan backward: stop at a blank line (two consecutive newlines) or start of file
+  74|         var blockStart = 0;
+  75|         for (var i = Math.Min(cursorOffset, text.Length - 1); i >= 1; i--)
+  76|         {
+  77|             if (IsBlankLineBoundary(text, i))
+  78|             {
+  79|                 blockStart = i + 1;
+  80|                 while (blockStart < text.Length && (text[blockStart] == '\r' || text[blockStart] == '\n'))
+  81|                     blockStart++;
+  82|                 break;
+  83|             }
+  84|         }
+  85| 
+  86|         // Scan forward: stop at a blank line or end of file
+  87|         var blockEnd = text.Length;
+  88|         for (var i = cursorOffset; i < text.Length - 1; i++)
+  89|         {
+  90|             if (IsBlankLineBoundary(text, i)) { blockEnd = i; break; }
+  91|         }
+  92| 
+  93|         if (blockStart >= blockEnd) return "";
+  94|         return text[blockStart..blockEnd].Trim();
+  95|     }
+  96| 
+  97|     /// <summary>
+  98|     /// Returns all non-empty blocks in document order, for both semicolon mode
+  99|     /// and blank-line mode. Empty and whitespace-only blocks are filtered out.
+ 100|     /// </summary>
+ 101|     public static System.Collections.Generic.List<string> FindAllBlocks(string text)
+ 102|     {
+ 103|         var result = new System.Collections.Generic.List<string>();
+ 104|         if (string.IsNullOrEmpty(text)) return result;
+ 105| 
+ 106|         if (DetectBlockMode(text) == BlockMode.SemicolonMode)
+ 107|             CollectSemicolonBlocks(text, result);
+ 108|         else
+ 109|             CollectBlankLineBlocks(text, result);
+ 110| 
+ 111|         return result;
+ 112|     }
+ 113| 
+ 114|     private static void CollectSemicolonBlocks(string text, System.Collections.Generic.List<string> result)
+ 115|     {
+ 116|         var pos = 0;
+ 117|         while (pos < text.Length)
+ 118|         {
+ 119|             var endSemi = -1;
+ 120|             for (var i = pos; i < text.Length - 1; i++)
+ 121|             {
+ 122|                 if (text[i] == ';' && text[i + 1] == ';') { endSemi = i; break; }
+ 123|             }
+ 124| 
+ 125|             string block;
+ 126|             int nextPos;
+ 127|             if (endSemi >= 0)
+ 128|             {
+ 129|                 block   = text[pos..(endSemi + 2)].Trim();
+ 130|                 nextPos = endSemi + 2;
+ 131|             }
+ 132|             else
+ 133|             {
+ 134|                 block   = text[pos..].Trim();
+ 135|                 nextPos = text.Length;
+ 136|             }
+ 137| 
+ 138|             var stripped = block.TrimEnd(';').Trim();
+ 139|             if (!string.IsNullOrWhiteSpace(stripped))
+ 140|                 result.Add(block);
+ 141| 
+ 142|             pos = nextPos;
+ 143|             while (pos < text.Length && (text[pos] == '\r' || text[pos] == '\n'))
+ 144|                 pos++;
+ 145|         }
+ 146|     }
+ 147| 
+ 148|     private static void CollectBlankLineBlocks(string text, System.Collections.Generic.List<string> result)
+ 149|     {
+ 150|         var pos = 0;
+ 151|         while (pos < text.Length)
+ 152|         {
+ 153|             var end = text.Length;
+ 154|             for (var i = pos; i < text.Length - 1; i++)
+ 155|             {
+ 156|                 if (IsBlankLineBoundary(text, i)) { end = i; break; }
+ 157|             }
+ 158| 
+ 159|             var block = text[pos..end].Trim();
+ 160|             if (!string.IsNullOrWhiteSpace(block))
+ 161|                 result.Add(block);
+ 162| 
+ 163|             pos = end + 1;
+ 164|             while (pos < text.Length && (text[pos] == '\r' || text[pos] == '\n'))
+ 165|                 pos++;
+ 166|         }
+ 167|     }
+ 168| 
+ 169|     private static bool IsBlankLineBoundary(string text, int pos)
+ 170|     {
+ 171|         if (pos >= text.Length || text[pos] != '\n') return false;
+ 172|         var next = pos + 1;
+ 173|         if (next < text.Length && text[next] == '\r') next++;
+ 174|         return next < text.Length && text[next] == '\n';
+ 175|     }
+ 176| }
+ 177| 
+ 178| /// <summary>
+ 179| /// Evaluates the next ;; delimited block after the cursor and reports the result.
+ 180| /// Use repeatedly to step through an .fsx file block-by-block (Ctrl+Alt+]).
+ 181| /// This is the VS equivalent of the SageFs TUI/Neovim Ctrl+] cell advance workflow.
+ 182| /// </summary>
+ 183| [VisualStudioContribution]
+ 184| internal class NextBlockCommand : Command
+ 185| {
+ 186|   private readonly Core.SageFsClient client;
+ 187|   private readonly Core.EvalCancellation cancellation;
+ 188|   private OutputChannel? output;
+ 189| 
+ 190|   public NextBlockCommand(Core.SageFsClient client, Core.EvalCancellation cancellation)
+ 191|   {
+ 192|     this.client = client;
+ 193|     this.cancellation = cancellation;
+ 194|   }
+ 195| 
+ 196|   public override CommandConfiguration CommandConfiguration => new("%SageFs.NextBlock.DisplayName%")
+ 197|   {
+ 198|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 199|     Icon = new(ImageMoniker.KnownValues.GoToNext, IconSettings.IconAndText),
+ 200|     Shortcuts = [new CommandShortcutConfiguration(ModifierKey.ControlLeftAlt, Key.VK_OEM_6)],
+ 201|     VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
+ 202|   };
+ 203| 
+ 204|   public override async Task InitializeAsync(CancellationToken ct)
+ 205|   {
+ 206|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 207|     await base.InitializeAsync(ct);
+ 208|   }
+ 209| 
+ 210|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 211|   {
+ 212|     using var textView = await context.GetActiveTextViewAsync(ct);
+ 213|     if (textView is null) return;
+ 214| 
+ 215|     var text = textView.Document.Text.CopyToString();
+ 216|     var cursorOffset = textView.Selection.Extent.Start.Offset;
+ 217|     var (nextCode, nextLine) = FindNextBlock(text, cursorOffset);
+ 218|     if (nextCode is null)
+ 219|     {
+ 220|       if (output is not null) await output.WriteLineAsync("○ No next block found");
+ 221|       return;
+ 222|     }
+ 223| 
+ 224|     var filePath = textView.Document.Uri.LocalPath;
+ 225|     using var linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(
+ 226|       ct, cancellation.StartNew());
+ 227|     try
+ 228|     {
+ 229|       var result = await client.EvalWithContextAsync(nextCode, filePath, "block", nextLine, linked.Token);
+ 230|       if (output is not null)
+ 231|       {
+ 232|         var icon = result.ExitCode == 0 ? "✓" : "✗";
+ 233|         await output.WriteLineAsync($"{icon} [line {nextLine}] {result.Output.Trim()}");
+ 234|       }
+ 235|     }
+ 236|     catch (OperationCanceledException)
+ 237|     {
+ 238|       if (output is not null) await output.WriteLineAsync("⊘ Cancelled");
+ 239|     }
+ 240|     finally { cancellation.Done(); }
+ 241|   }
+ 242| 
+ 243|   private static (string? code, int lineNumber) FindNextBlock(string text, int fromOffset)
+ 244|   {
+ 245|     for (var i = fromOffset; i < text.Length - 1; i++)
+ 246|     {
+ 247|       if (text[i] == ';' && text[i + 1] == ';')
+ 248|       {
+ 249|         var start = i + 2;
+ 250|         while (start < text.Length && (text[start] == '\r' || text[start] == '\n')) start++;
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/DaemonCommands.cs (145 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System.IO;
+   4| using System.Threading;
+   5| using System.Threading.Tasks;
+   6| using Microsoft.VisualStudio.Extensibility;
+   7| using Microsoft.VisualStudio.Extensibility.Commands;
+   8| using Microsoft.VisualStudio.Extensibility.Documents;
+   9| using Microsoft.VisualStudio.Extensibility.Shell;
+  10| using SageFs.VisualStudio.Services;
+  11| 
+  12| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  13| 
+  14| [VisualStudioContribution]
+  15| internal class StartDaemonCommand : Command
+  16| {
+  17|   private readonly Core.SageFsClient client;
+  18|   private OutputChannel? output;
+  19| 
+  20|   public StartDaemonCommand(Core.SageFsClient client) => this.client = client;
+  21| 
+  22|   public override CommandConfiguration CommandConfiguration => new("%SageFs.StartDaemon.DisplayName%")
+  23|   {
+  24|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  25|     Icon = new(ImageMoniker.KnownValues.Play, IconSettings.IconAndText),
+  26|   };
+  27| 
+  28|   public override async Task InitializeAsync(CancellationToken ct)
+  29|   {
+  30|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  31|     await base.InitializeAsync(ct);
+  32|   }
+  33| 
+  34|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  35|   {
+  36|     // Check if daemon is already running
+  37|     var alive = await client.PingAsync(ct);
+  38|     if (alive)
+  39|     {
+  40|       if (output is not null)
+  41|         await output.WriteLineAsync("✓ SageFs daemon is already running.");
+  42|       return;
+  43|     }
+  44| 
+  45|     var solutionDir = await SolutionDirectory.GetAsync(Extensibility, ct);
+  46|     if (solutionDir is null)
+  47|     {
+  48|       if (output is not null)
+  49|         await output.WriteLineAsync("✗ No solution is open. Open a solution first, then start the daemon.");
+  50|       return;
+  51|     }
+  52| 
+  53|     var scanResult = Core.DaemonTargetFinder.findTargetWithCandidates(solutionDir);
+  54| 
+  55|     string target;
+  56|     if (scanResult.IsNoTargets)
+  57|     {
+  58|       var noTargets = (Core.DaemonTargetFinder.TargetScanResult.NoTargets)scanResult;
+  59|       if (output is not null)
+  60|         await output.WriteLineAsync($"✗ {noTargets.message}");
+  61|       return;
+  62|     }
+  63|     else if (scanResult.IsSingleTarget)
+  64|     {
+  65|       target = ((Core.DaemonTargetFinder.TargetScanResult.SingleTarget)scanResult).Item;
+  66|     }
+  67|     else
+  68|     {
+  69|       // Multiple targets found — prompt user to confirm default choice
+  70|       var multi = (Core.DaemonTargetFinder.TargetScanResult.MultipleTargets)scanResult;
+  71|       var chosen = multi.chosen;
+  72|       var all = multi.all;
+  73| 
+  74|       if (output is not null)
+  75|       {
+  76|         await output.WriteLineAsync($"Multiple F# projects found ({all.Length}):");
+  77|         for (int i = 0; i < all.Length; i++)
+  78|           await output.WriteLineAsync($"  [{i + 1}] {Path.GetFileName(all[i])}");
+  79|       }
+  80| 
+  81|       var defaultName = Path.GetFileName(chosen);
+  82|       var confirmed = await Extensibility.Shell().ShowPromptAsync(
+  83|         $"Multiple projects found. Start SageFs with {defaultName}?",
+  84|         PromptOptions.OKCancel, ct);
+  85|       if (!confirmed) return;
+  86|       target = chosen;
+  87|     }
+  88| 
+  89|     if (output is not null)
+  90|       await output.WriteLineAsync($"▶ Starting SageFs with: {Path.GetFileName(target)}");
+  91| 
+  92|     var result = Core.DaemonManager.startDaemon(target);
+  93|     if (result.IsOk)
+  94|     {
+  95|       var proc = result.ResultValue;
+  96|       if (output is not null)
+  97|         await output.WriteLineAsync($"✓ SageFs daemon started (PID: {proc.Id})");
+  98|     }
+  99|     else
+ 100|     {
+ 101|       if (output is not null)
+ 102|         await output.WriteLineAsync($"✗ Failed to start daemon: {result.ErrorValue}");
+ 103|     }
+ 104|   }
+ 105| }
+ 106| 
+ 107| [VisualStudioContribution]
+ 108| internal class StopDaemonCommand : Command
+ 109| {
+ 110|   private readonly Core.SageFsClient client;
+ 111|   public StopDaemonCommand(Core.SageFsClient client) => this.client = client;
+ 112| 
+ 113|   public override CommandConfiguration CommandConfiguration => new("%SageFs.StopDaemon.DisplayName%")
+ 114|   {
+ 115|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 116|     Icon = new(ImageMoniker.KnownValues.Stop, IconSettings.IconAndText),
+ 117|   };
+ 118| 
+ 119|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 120|   {
+ 121|     await client.StopDaemonAsync(ct);
+ 122|   }
+ 123| }
+ 124| 
+ 125| [VisualStudioContribution]
+ 126| internal class OpenDashboardCommand : Command
+ 127| {
+ 128|   private readonly Core.SageFsClient client;
+ 129|   public OpenDashboardCommand(Core.SageFsClient client) => this.client = client;
+ 130| 
+ 131|   public override CommandConfiguration CommandConfiguration => new("%SageFs.OpenDashboard.DisplayName%")
+ 132|   {
+ 133|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 134|     Icon = new(ImageMoniker.KnownValues.Web, IconSettings.IconAndText),
+ 135|   };
+ 136| 
+ 137|   public override Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 138|   {
+ 139|     Core.DaemonManager.openDashboard(client.DashboardPort);
+ 140|     return Task.CompletedTask;
+ 141|   }
+ 142| }
+ 143| 
+ 144| #pragma warning restore VSEXTPREVIEW_OUTPUTWINDOW
+ 145| 
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/FailingTestNavigationCommands.cs (339 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System;
+   4| using System.Collections.Generic;
+   5| using System.IO;
+   6| using System.Linq;
+   7| using System.Threading;
+   8| using System.Threading.Tasks;
+   9| using Microsoft.VisualStudio.Extensibility;
+  10| using Microsoft.VisualStudio.Extensibility.Commands;
+  11| using Microsoft.VisualStudio.Extensibility.Documents;
+  12| 
+  13| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  14| 
+  15| // ── Shared navigation state ──────────────────────────────────────────────────
+  16| 
+  17| /// <summary>
+  18| /// Shared state for cycling through failed tests across Next/Prev commands.
+  19| /// Resets the navigation index when the set of failed tests changes (count mismatch).
+  20| /// </summary>
+  21| internal static class FailingTestNavigator
+  22| {
+  23|     private static int currentIndex = -1;
+  24|     private static int lastFailedCount = -1;
+  25| 
+  26|     /// <summary>
+  27|     /// Collects all failed/errored tests from the live subscriber state,
+  28|     /// sorted by file path then line number for stable iteration order.
+  29|     /// </summary>
+  30|     public static List<(Core.TestInfo Info, Core.TestResult Result)> GetFailedTests(
+  31|         Core.LiveTestingSubscriber subscriber)
+  32|     {
+  33|         var state = subscriber.CurrentState;
+  34|         var failed = new List<(Core.TestInfo Info, Core.TestResult Result)>();
+  35| 
+  36|         foreach (var kv in state.Tests)
+  37|         {
+  38|             var info = kv.Value;
+  39|             var resultOpt = subscriber.ResultFor(info.Id);
+  40|             if (resultOpt is null) continue;
+  41| 
+  42|             var result = resultOpt.Value;
+  43|             if (result.Outcome.IsFailed || result.Outcome.IsErrored)
+  44|                 failed.Add((info, result));
+  45|         }
+  46| 
+  47|         failed.Sort((a, b) =>
+  48|         {
+  49|             var fileA = a.Info.FilePath is not null ? a.Info.FilePath.Value : "";
+  50|             var fileB = b.Info.FilePath is not null ? b.Info.FilePath.Value : "";
+  51|             var cmp = string.Compare(fileA, fileB, StringComparison.OrdinalIgnoreCase);
+  52|             if (cmp != 0) return cmp;
+  53|             var lineA = a.Info.Line is not null ? a.Info.Line.Value : 0;
+  54|             var lineB = b.Info.Line is not null ? b.Info.Line.Value : 0;
+  55|             return lineA.CompareTo(lineB);
+  56|         });
+  57| 
+  58|         return failed;
+  59|     }
+  60| 
+  61|     public static int NavigateNext(int failedCount)
+  62|     {
+  63|         if (failedCount != lastFailedCount)
+  64|         {
+  65|             currentIndex = -1;
+  66|             lastFailedCount = failedCount;
+  67|         }
+  68|         currentIndex = (currentIndex + 1) % failedCount;
+  69|         return currentIndex;
+  70|     }
+  71| 
+  72|     public static int NavigatePrev(int failedCount)
+  73|     {
+  74|         if (failedCount != lastFailedCount)
+  75|         {
+  76|             currentIndex = 0;
+  77|             lastFailedCount = failedCount;
+  78|         }
+  79|         currentIndex = (currentIndex - 1 + failedCount) % failedCount;
+  80|         return currentIndex;
+  81|     }
+  82| }
+  83| 
+  84| // ── Next Failing Test ─────────────────────────────────────────────────────────
+  85| 
+  86| /// <summary>
+  87| /// Cycles forward through failed tests and navigates to their source location.
+  88| /// Keybinding: <b>Shift+Alt+]</b>.
+  89| ///
+  90| /// <para>Failed tests are collected from the <see cref="Core.LiveTestingSubscriber"/>
+  91| /// SSE state. Source locations come from <see cref="Core.TestInfo.FilePath"/> and
+  92| /// <see cref="Core.TestInfo.Line"/>, enriched by <see cref="Core.TestSourceLocation"/>
+  93| /// when available.</para>
+  94| ///
+  95| /// <para>The navigation index is shared with <see cref="PrevFailingTestCommand"/>
+  96| /// and resets when the set of failing tests changes.</para>
+  97| /// </summary>
+  98| [VisualStudioContribution]
+  99| internal class NextFailingTestCommand : Command
+ 100| {
+ 101|     private readonly Core.LiveTestingSubscriber subscriber;
+ 102|     private OutputChannel? output;
+ 103| 
+ 104|     public NextFailingTestCommand(Core.LiveTestingSubscriber subscriber)
+ 105|     {
+ 106|         this.subscriber = subscriber;
+ 107|     }
+ 108| 
+ 109|     public override CommandConfiguration CommandConfiguration =>
+ 110|         new("%SageFs.NextFailingTest.DisplayName%")
+ 111|     {
+ 112|         Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 113|         Icon = new(ImageMoniker.KnownValues.StatusError, IconSettings.IconAndText),
+ 114|         Shortcuts = [new CommandShortcutConfiguration(ModifierKey.ShiftLeftAlt, Key.VK_OEM_6)],
+ 115|     };
+ 116| 
+ 117|     public override async Task InitializeAsync(CancellationToken ct)
+ 118|     {
+ 119|         output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 120|         await base.InitializeAsync(ct);
+ 121|     }
+ 122| 
+ 123|     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 124|     {
+ 125|         var failed = FailingTestNavigator.GetFailedTests(subscriber);
+ 126|         if (failed.Count == 0)
+ 127|         {
+ 128|             if (output is not null)
+ 129|                 await output.WriteLineAsync("✓ No failing tests.");
+ 130|             return;
+ 131|         }
+ 132| 
+ 133|         var index = FailingTestNavigator.NavigateNext(failed.Count);
+ 134|         var target = failed[index];
+ 135| 
+ 136|         await NavigateToFailedTestAsync(context, target.Info, target.Result, index, failed.Count, ct);
+ 137|     }
+ 138| 
+ 139|     private async Task NavigateToFailedTestAsync(
+ 140|         IClientContext context,
+ 141|         Core.TestInfo info,
+ 142|         Core.TestResult result,
+ 143|         int index,
+ 144|         int total,
+ 145|         CancellationToken ct)
+ 146|     {
+ 147|         var (filePath, line) = ResolveSourceLocation(info);
+ 148| 
+ 149|         if (filePath is null)
+ 150|         {
+ 151|             if (output is not null)
+ 152|                 await output.WriteLineAsync(
+ 153|                     $"✗ [{index + 1}/{total}] {info.DisplayName} — no source location available");
+ 154|             return;
+ 155|         }
+ 156| 
+ 157|         // Open the file in the editor
+ 158|         var opened = await TryOpenDocumentAsync(filePath, ct);
+ 159| 
+ 160|         // Format the failure message
+ 161|         var fileName = Path.GetFileName(filePath);
+ 162|         var lineInfo = line.HasValue ? $":{line.Value}" : "";
+ 163|         var failMsg = FormatFailureMessage(result);
+ 164| 
+ 165|         if (output is not null)
+ 166|         {
+ 167|             var openStatus = opened ? "" : " (could not open file)";
+ 168|             await output.WriteLineAsync(
+ 169|                 $"✗ [{index + 1}/{total}] {info.DisplayName} — {fileName}{lineInfo}{openStatus}");
+ 170|             if (!string.IsNullOrEmpty(failMsg))
+ 171|                 await output.WriteLineAsync($"  {failMsg}");
+ 172|         }
+ 173|     }
+ 174| 
+ 175|     private (string? filePath, int? line) ResolveSourceLocation(Core.TestInfo info)
+ 176|     {
+ 177|         var state = subscriber.CurrentState;
+ 178| 
+ 179|         // Prefer TestSourceLocation (has precise start/end lines) over TestInfo
+ 180|         foreach (var kv in state.SourceLocations)
+ 181|         {
+ 182|             if (kv.Key == info.FullName)
+ 183|                 return (kv.Value.FilePath, kv.Value.StartLine);
+ 184|         }
+ 185| 
+ 186|         // Fall back to TestInfo.FilePath / TestInfo.Line (FSharpOption<T>)
+ 187|         string? filePath = info.FilePath is not null ? info.FilePath.Value : null;
+ 188|         int? line = info.Line is not null ? (int?)info.Line.Value : null;
+ 189|         return (filePath, line);
+ 190|     }
+ 191| 
+ 192|     /// <summary>
+ 193|     /// Best-effort document opening. The VS Extensibility SDK's out-of-process model
+ 194|     /// may not support opening arbitrary documents in all versions. Returns true if
+ 195|     /// the open succeeded.
+ 196|     /// </summary>
+ 197|     private async Task<bool> TryOpenDocumentAsync(string filePath, CancellationToken ct)
+ 198|     {
+ 199|         try
+ 200|         {
+ 201|             var uri = new Uri(filePath);
+ 202|             await Extensibility.Documents().OpenTextDocumentAsync(uri, ct);
+ 203|             return true;
+ 204|         }
+ 205|         catch
+ 206|         {
+ 207|             return false;
+ 208|         }
+ 209|     }
+ 210| 
+ 211|     internal static string FormatFailureMessage(Core.TestResult result)
+ 212|     {
+ 213|         if (result.Outcome is Core.TestOutcome.Failed failed)
+ 214|             return Truncate(failed.message, 120);
+ 215|         if (result.Outcome is Core.TestOutcome.Errored errored)
+ 216|             return Truncate(errored.message, 120);
+ 217|         return "";
+ 218|     }
+ 219| 
+ 220|     private static string Truncate(string s, int maxLen) =>
+ 221|         s.Length <= maxLen ? s : s[..maxLen] + "…";
+ 222| }
+ 223| 
+ 224| // ── Prev Failing Test ─────────────────────────────────────────────────────────
+ 225| 
+ 226| /// <summary>
+ 227| /// Cycles backward through failed tests and navigates to their source location.
+ 228| /// Keybinding: <b>Shift+Alt+[</b>.
+ 229| ///
+ 230| /// <para>Shares navigation state with <see cref="NextFailingTestCommand"/>.
+ 231| /// See that command's doc comment for the full algorithm description.</para>
+ 232| /// </summary>
+ 233| [VisualStudioContribution]
+ 234| internal class PrevFailingTestCommand : Command
+ 235| {
+ 236|     private readonly Core.LiveTestingSubscriber subscriber;
+ 237|     private OutputChannel? output;
+ 238| 
+ 239|     public PrevFailingTestCommand(Core.LiveTestingSubscriber subscriber)
+ 240|     {
+ 241|         this.subscriber = subscriber;
+ 242|     }
+ 243| 
+ 244|     public override CommandConfiguration CommandConfiguration =>
+ 245|         new("%SageFs.PrevFailingTest.DisplayName%")
+ 246|     {
+ 247|         Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 248|         Icon = new(ImageMoniker.KnownValues.StatusError, IconSettings.IconAndText),
+ 249|         Shortcuts = [new CommandShortcutConfiguration(ModifierKey.ShiftLeftAlt, Key.VK_OEM_4)],
+ 250|     };
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/HotReloadCommands.cs (258 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System.IO;
+   4| using System.Linq;
+   5| using System.Threading;
+   6| using System.Threading.Tasks;
+   7| using Microsoft.VisualStudio.Extensibility;
+   8| using Microsoft.VisualStudio.Extensibility.Commands;
+   9| using Microsoft.VisualStudio.Extensibility.Documents;
+  10| using Microsoft.VisualStudio.Extensibility.Editor;
+  11| using Microsoft.VisualStudio.Extensibility.Shell;
+  12| 
+  13| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  14| 
+  15| [VisualStudioContribution]
+  16| internal class HotReloadToggleFileCommand : Command
+  17| {
+  18|   private readonly Core.SageFsClient client;
+  19|   private OutputChannel? output;
+  20| 
+  21|   public HotReloadToggleFileCommand(Core.SageFsClient client) => this.client = client;
+  22| 
+  23|   public override CommandConfiguration CommandConfiguration => new("%SageFs.HotReloadToggle.DisplayName%")
+  24|   {
+  25|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  26|     Icon = new(ImageMoniker.KnownValues.FileSystemWatcher, IconSettings.IconAndText),
+  27|     VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
+  28|   };
+  29| 
+  30|   public override async Task InitializeAsync(CancellationToken ct)
+  31|   {
+  32|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  33|     await base.InitializeAsync(ct);
+  34|   }
+  35| 
+  36|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  37|   {
+  38|     using var textView = await context.GetActiveTextViewAsync(ct);
+  39|     if (textView is null) return;
+  40| 
+  41|     var filePath = textView.Document.Uri.LocalPath;
+  42|     if (string.IsNullOrEmpty(filePath) || !filePath.EndsWith(".fs"))
+  43|     {
+  44|       if (output is not null)
+  45|         await output.WriteLineAsync("⚠ Hot reload only works with .fs files");
+  46|       return;
+  47|     }
+  48| 
+  49|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+  50|     if (sessions.Count == 0)
+  51|     {
+  52|       if (output is not null)
+  53|         await output.WriteLineAsync("⚠ No active session");
+  54|       return;
+  55|     }
+  56| 
+  57|     // Document-owning session selection: use the session whose working dir
+  58|     // contains the active file — not sessions[0] (the multi-session defect).
+  59|     var sessionId = Core.BufferChangeRequestInterop.ResolveSessionId(sessions, filePath);
+  60|     if (sessionId is null)
+  61|     {
+  62|       if (output is not null)
+  63|         await output.WriteLineAsync("⚠ No session owns this file");
+  64|       return;
+  65|     }
+  66| 
+  67|     var ok = await client.ToggleHotReloadAsync(sessionId, filePath, ct);
+  68|     if (output is not null)
+  69|       await output.WriteLineAsync(
+  70|         ok
+  71|           ? $"↻ Toggled hot reload for {Path.GetFileName(filePath)}"
+  72|           : $"✗ Failed to toggle hot reload for {Path.GetFileName(filePath)} — is the daemon running?");
+  73|   }
+  74| }
+  75| 
+  76| [VisualStudioContribution]
+  77| internal class HotReloadWatchAllCommand : Command
+  78| {
+  79|   private readonly Core.SageFsClient client;
+  80|   private OutputChannel? output;
+  81| 
+  82|   public HotReloadWatchAllCommand(Core.SageFsClient client) => this.client = client;
+  83| 
+  84|   public override CommandConfiguration CommandConfiguration => new("%SageFs.HotReloadWatchAll.DisplayName%")
+  85|   {
+  86|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  87|     Icon = new(ImageMoniker.KnownValues.Watch, IconSettings.IconAndText),
+  88|   };
+  89| 
+  90|   public override async Task InitializeAsync(CancellationToken ct)
+  91|   {
+  92|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  93|     await base.InitializeAsync(ct);
+  94|   }
+  95| 
+  96|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  97|   {
+  98|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+  99|     if (sessions.Count == 0)
+ 100|     {
+ 101|       if (output is not null)
+ 102|         await output.WriteLineAsync("⚠ No active session");
+ 103|       return;
+ 104|     }
+ 105| 
+ 106|     var ok = await client.WatchAllAsync(sessions[0].Id, ct);
+ 107|     if (output is not null)
+ 108|       await output.WriteLineAsync(
+ 109|         ok
+ 110|           ? "● Watch All — all F# files now watched for hot reload"
+ 111|           : "✗ Failed to watch all files — is the daemon running?");
+ 112|   }
+ 113| }
+ 114| 
+ 115| [VisualStudioContribution]
+ 116| internal class HotReloadUnwatchAllCommand : Command
+ 117| {
+ 118|   private readonly Core.SageFsClient client;
+ 119|   private OutputChannel? output;
+ 120| 
+ 121|   public HotReloadUnwatchAllCommand(Core.SageFsClient client) => this.client = client;
+ 122| 
+ 123|   public override CommandConfiguration CommandConfiguration => new("%SageFs.HotReloadUnwatchAll.DisplayName%")
+ 124|   {
+ 125|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 126|     Icon = new(ImageMoniker.KnownValues.StopFilter, IconSettings.IconAndText),
+ 127|   };
+ 128| 
+ 129|   public override async Task InitializeAsync(CancellationToken ct)
+ 130|   {
+ 131|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 132|     await base.InitializeAsync(ct);
+ 133|   }
+ 134| 
+ 135|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 136|   {
+ 137|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 138|     if (sessions.Count == 0)
+ 139|     {
+ 140|       if (output is not null)
+ 141|         await output.WriteLineAsync("⚠ No active session");
+ 142|       return;
+ 143|     }
+ 144| 
+ 145|     var ok = await client.UnwatchAllAsync(sessions[0].Id, ct);
+ 146|     if (output is not null)
+ 147|       await output.WriteLineAsync(
+ 148|         ok
+ 149|           ? "○ Unwatch All — hot reload stopped for all files"
+ 150|           : "✗ Failed to unwatch all files — is the daemon running?");
+ 151|   }
+ 152| }
+ 153| 
+ 154| [VisualStudioContribution]
+ 155| internal class HotReloadRefreshCommand : Command
+ 156| {
+ 157|   private readonly Core.SageFsClient client;
+ 158|   private OutputChannel? output;
+ 159| 
+ 160|   public HotReloadRefreshCommand(Core.SageFsClient client) => this.client = client;
+ 161| 
+ 162|   public override CommandConfiguration CommandConfiguration => new("%SageFs.HotReloadRefresh.DisplayName%")
+ 163|   {
+ 164|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 165|     Icon = new(ImageMoniker.KnownValues.Refresh, IconSettings.IconAndText),
+ 166|   };
+ 167| 
+ 168|   public override async Task InitializeAsync(CancellationToken ct)
+ 169|   {
+ 170|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 171|     await base.InitializeAsync(ct);
+ 172|   }
+ 173| 
+ 174|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 175|   {
+ 176|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 177|     if (sessions.Count == 0)
+ 178|     {
+ 179|       if (output is not null)
+ 180|         await output.WriteLineAsync("⚠ No active session");
+ 181|       return;
+ 182|     }
+ 183| 
+ 184|     var ok = await client.RefreshHotReloadAsync(sessions[0].Id, ct);
+ 185|     if (output is not null)
+ 186|       await output.WriteLineAsync(
+ 187|         ok
+ 188|           ? "↻ Hot reload refreshed — re-evaluating watched files"
+ 189|           : "✗ Failed to refresh hot reload — is the daemon running?");
+ 190|   }
+ 191| }
+ 192| 
+ 193| [VisualStudioContribution]
+ 194| internal class HotReloadToggleDirectoryCommand : Command
+ 195| {
+ 196|   private readonly Core.SageFsClient client;
+ 197|   private OutputChannel? output;
+ 198| 
+ 199|   public HotReloadToggleDirectoryCommand(Core.SageFsClient client) => this.client = client;
+ 200| 
+ 201|   public override CommandConfiguration CommandConfiguration => new("%SageFs.HotReloadToggleDirectory.DisplayName%")
+ 202|   {
+ 203|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 204|     Icon = new(ImageMoniker.KnownValues.FolderOpened, IconSettings.IconAndText),
+ 205|     VisibleWhen = ActivationConstraint.ClientContext(ClientContextKey.Shell.ActiveEditorContentType, ".+"),
+ 206|   };
+ 207| 
+ 208|   public override async Task InitializeAsync(CancellationToken ct)
+ 209|   {
+ 210|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 211|     await base.InitializeAsync(ct);
+ 212|   }
+ 213| 
+ 214|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 215|   {
+ 216|     using var textView = await context.GetActiveTextViewAsync(ct);
+ 217|     if (textView is null) return;
+ 218| 
+ 219|     var filePath = textView.Document.Uri.LocalPath;
+ 220|     var directory = Path.GetDirectoryName(filePath);
+ 221|     if (string.IsNullOrEmpty(directory))
+ 222|     {
+ 223|       if (output is not null)
+ 224|         await output.WriteLineAsync("⚠ Could not determine directory");
+ 225|       return;
+ 226|     }
+ 227| 
+ 228|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 229|     if (sessions.Count == 0)
+ 230|     {
+ 231|       if (output is not null)
+ 232|         await output.WriteLineAsync("⚠ No active session");
+ 233|       return;
+ 234|     }
+ 235| 
+ 236|     var sessionId = Core.BufferChangeRequestInterop.ResolveSessionId(sessions, filePath);
+ 237|     if (sessionId is null)
+ 238|     {
+ 239|       if (output is not null)
+ 240|         await output.WriteLineAsync("⚠ No session owns this directory");
+ 241|       return;
+ 242|     }
+ 243| 
+ 244|     // Real toggle: unwatch when already watched, watch otherwise.
+ 245|     // bool? — true = watching, false = unwatched, null = failure.
+ 246|     var result = await client.ToggleDirectoryWatchAsync(sessionId, directory, ct);
+ 247|     if (output is not null)
+ 248|       await output.WriteLineAsync(
+ 249|         result is null
+ 250|           ? $"✗ Failed to toggle hot reload for directory: {directory} — is the daemon running?"
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/LiveTestingCommands.cs (194 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System;
+   4| using System.Linq;
+   5| using System.Threading;
+   6| using System.Threading.Tasks;
+   7| using Microsoft.VisualStudio.Extensibility;
+   8| using Microsoft.VisualStudio.Extensibility.Commands;
+   9| using Microsoft.VisualStudio.Extensibility.Documents;
+  10| using Microsoft.VisualStudio.Extensibility.Shell;
+  11| 
+  12| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  13| 
+  14| [VisualStudioContribution]
+  15| internal class LiveTestingCommand : Command
+  16| {
+  17|   private readonly Core.SageFsClient client;
+  18|   private readonly Core.LiveTestingSubscriber subscriber;
+  19|   private OutputChannel? output;
+  20| 
+  21|   public LiveTestingCommand(Core.SageFsClient client, Core.LiveTestingSubscriber subscriber)
+  22|   {
+  23|     this.client = client;
+  24|     this.subscriber = subscriber;
+  25|   }
+  26| 
+  27|   public override CommandConfiguration CommandConfiguration => new("%SageFs.LiveTesting.DisplayName%")
+  28|   {
+  29|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  30|     Icon = new(ImageMoniker.KnownValues.TestRun, IconSettings.IconAndText),
+  31|   };
+  32| 
+  33|   public override async Task InitializeAsync(CancellationToken ct)
+  34|   {
+  35|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  36|     await base.InitializeAsync(ct);
+  37|   }
+  38| 
+  39|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  40|   {
+  41|     bool wasEnabled = subscriber.CurrentState.Enabled.IsOn;
+  42|     bool enabled;
+  43|     if (wasEnabled)
+  44|       enabled = await client.DisableLiveTestingAsync(ct);
+  45|     else
+  46|       enabled = await client.EnableLiveTestingAsync(ct);
+  47|     if (output is not null)
+  48|       await output.WriteLineAsync(enabled ? "✓ Live testing enabled" : "○ Live testing disabled");
+  49|   }
+  50| }
+  51| 
+  52| [VisualStudioContribution]
+  53| internal class RunTestsCommand : Command
+  54| {
+  55|   private readonly Core.SageFsClient client;
+  56|   private OutputChannel? output;
+  57| 
+  58|   public RunTestsCommand(Core.SageFsClient client) => this.client = client;
+  59| 
+  60|   public override CommandConfiguration CommandConfiguration => new("%SageFs.RunTests.DisplayName%")
+  61|   {
+  62|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  63|     Icon = new(ImageMoniker.KnownValues.RunAll, IconSettings.IconAndText),
+  64|   };
+  65| 
+  66|   public override async Task InitializeAsync(CancellationToken ct)
+  67|   {
+  68|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  69|     await base.InitializeAsync(ct);
+  70|   }
+  71| 
+  72|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  73|   {
+  74|     var ok = await client.RunTestsAsync("", ct);
+  75|     if (output is not null)
+  76|       await output.WriteLineAsync(
+  77|         ok
+  78|           ? "▶ Running all tests..."
+  79|           : "✗ Failed to start test run — is the daemon running?");
+  80|   }
+  81| }
+  82| 
+  83| [VisualStudioContribution]
+  84| internal class ShowRecentEventsCommand : Command
+  85| {
+  86|   private readonly Core.SageFsClient client;
+  87|   private OutputChannel? output;
+  88| 
+  89|   public ShowRecentEventsCommand(Core.SageFsClient client) => this.client = client;
+  90| 
+  91|   public override CommandConfiguration CommandConfiguration => new("%SageFs.ShowRecentEvents.DisplayName%")
+  92|   {
+  93|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  94|     Icon = new(ImageMoniker.KnownValues.History, IconSettings.IconAndText),
+  95|   };
+  96| 
+  97|   public override async Task InitializeAsync(CancellationToken ct)
+  98|   {
+  99|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 100|     await base.InitializeAsync(ct);
+ 101|   }
+ 102| 
+ 103|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 104|   {
+ 105|     var events = await client.GetRecentEventsAsync(30, ct);
+ 106|     if (output is not null)
+ 107|     {
+ 108|       await output.WriteLineAsync("── Recent Events ──");
+ 109|       await output.WriteLineAsync(events);
+ 110|     }
+ 111|   }
+ 112| }
+ 113| 
+ 114| [VisualStudioContribution]
+ 115| internal class SetRunPolicyCommand : Command
+ 116| {
+ 117|   private readonly Core.SageFsClient client;
+ 118|   private readonly Core.LiveTestingSubscriber subscriber;
+ 119|   private OutputChannel? output;
+ 120| 
+ 121|   private static readonly Core.RunPolicy[] Cycle =
+ 122|     [Core.RunPolicy.EveryKeystroke, Core.RunPolicy.OnSave, Core.RunPolicy.OnDemand, Core.RunPolicy.Disabled];
+ 123|   private static readonly string[] PolicyLabels =
+ 124|     Core.RunPolicy.All.Select(p => Core.RunPolicy.DisplayName(p)).ToArray();
+ 125|   private static readonly string[] CategoryLabels =
+ 126|     Core.TestCategory.All.Select(c => Core.TestCategory.DisplayName(c)).ToArray();
+ 127| 
+ 128|   public SetRunPolicyCommand(Core.SageFsClient client, Core.LiveTestingSubscriber subscriber)
+ 129|   {
+ 130|     this.client = client;
+ 131|     this.subscriber = subscriber;
+ 132|   }
+ 133| 
+ 134|   public override CommandConfiguration CommandConfiguration => new("%SageFs.SetRunPolicy.DisplayName%")
+ 135|   {
+ 136|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 137|     Icon = new(ImageMoniker.KnownValues.Settings, IconSettings.IconAndText),
+ 138|   };
+ 139| 
+ 140|   public override async Task InitializeAsync(CancellationToken ct)
+ 141|   {
+ 142|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 143|     await base.InitializeAsync(ct);
+ 144|   }
+ 145| 
+ 146|   /// <summary>
+ 147|   /// Cycles ALL test categories to the next run policy in order:
+ 148|   /// every → save → demand → disabled → every …
+ 149|   ///
+ 150|   /// The current policy is read from the live subscriber state so the first
+ 151|   /// click always advances from wherever the daemon actually is.
+ 152|   /// </summary>
+ 153|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 154|   {
+ 155|     // Determine the "representative" current policy (most common across categories).
+ 156|     var policies = subscriber.CurrentState.Policies;
+ 157|     Core.RunPolicy currentPolicy;
+ 158|     if (policies.IsEmpty)
+ 159|     {
+ 160|       currentPolicy = Core.RunPolicy.EveryKeystroke;
+ 161|     }
+ 162|     else
+ 163|     {
+ 164|       // Pick the most-common policy; tie-break by cycle order (first wins).
+ 165|       currentPolicy = policies
+ 166|         .Select(kv => kv.Value)
+ 167|         .GroupBy(p => p)
+ 168|         .OrderByDescending(g => g.Count())
+ 169|         .ThenBy(g => Array.IndexOf(Cycle, g.Key))
+ 170|         .First()
+ 171|         .Key;
+ 172|     }
+ 173| 
+ 174|     // Advance to next policy in the cycle.
+ 175|     int idx = Array.IndexOf(Cycle, currentPolicy);
+ 176|     var nextPolicy = Cycle[(idx + 1) % Cycle.Length];
+ 177|     string nextLabel = Core.RunPolicy.DisplayName(nextPolicy);
+ 178| 
+ 179|     // Apply to all categories.
+ 180|     var categories = Core.TestCategory.All;
+ 181|     var tasks = categories.Select(cat => client.SetRunPolicyAsync(cat, nextPolicy, ct));
+ 182|     await Task.WhenAll(tasks);
+ 183| 
+ 184|     if (output is not null)
+ 185|     {
+ 186|       await output.WriteLineAsync($"⚙ All test categories → {nextLabel}");
+ 187|       await output.WriteLineAsync("   (unit · integration · browser · benchmark · architecture · property)");
+ 188|       await output.WriteLineAsync("   Open the Live Testing window to fine-tune per-category policies.");
+ 189|     }
+ 190|   }
+ 191| }
+ 192| 
+ 193| #pragma warning restore VSEXTPREVIEW_OUTPUTWINDOW
+ 194| 
+
+=== sagefs-vs/SageFs.VisualStudio/Commands/SessionCommands.cs (295 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Commands;
+   2| 
+   3| using System;
+   4| using System.Diagnostics;
+   5| using System.IO;
+   6| using System.Linq;
+   7| using System.Threading;
+   8| using System.Threading.Tasks;
+   9| using Microsoft.VisualStudio.Extensibility;
+  10| using Microsoft.VisualStudio.Extensibility.Commands;
+  11| using Microsoft.VisualStudio.Extensibility.Documents;
+  12| using Microsoft.VisualStudio.Extensibility.Shell;
+  13| using SageFs.VisualStudio.Services;
+  14| 
+  15| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  16| 
+  17| [Flags]
+  18| internal enum WarmupAutoOpenConfigStatus
+  19| {
+  20|   Created = 1,
+  21|   AlreadyDisabled = 2,
+  22|   RequiresManualEdit = 4,
+  23| }
+  24| 
+  25| internal static class WarmupAutoOpenConfig
+  26| {
+  27|   private const string Template = "{ DirectoryConfig.empty with\n  AutoOpenNamespaces = false\n}\n";
+  28| 
+  29|   public static (WarmupAutoOpenConfigStatus Status, string Path) Ensure(string workingDir)
+  30|   {
+  31|     var path = Path.Combine(workingDir, ".SageFs", "config.fsx");
+  32|     if (!File.Exists(path))
+  33|     {
+  34|       Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+  35|       File.WriteAllText(path, Template);
+  36|       return (WarmupAutoOpenConfigStatus.Created, path);
+  37|     }
+  38| 
+  39|     var content = File.ReadAllText(path);
+  40|     return content.Contains("AutoOpenNamespaces = false", StringComparison.Ordinal)
+  41|       || content.Contains("AutoOpenNamespaces=false", StringComparison.Ordinal)
+  42|       ? (WarmupAutoOpenConfigStatus.AlreadyDisabled, path)
+  43|       : (WarmupAutoOpenConfigStatus.RequiresManualEdit, path);
+  44|   }
+  45| 
+  46|   public static void TryOpen(string path)
+  47|   {
+  48|     try
+  49|     {
+  50|       Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+  51|     }
+  52|     catch
+  53|     {
+  54|       // Best-effort: still show the path in the prompt below.
+  55|     }
+  56|   }
+  57| }
+  58| 
+  59| [VisualStudioContribution]
+  60| internal class CreateSessionCommand : Command
+  61| {
+  62|   private readonly Core.SageFsClient client;
+  63|   private OutputChannel? output;
+  64| 
+  65|   public CreateSessionCommand(Core.SageFsClient client) => this.client = client;
+  66| 
+  67|   public override CommandConfiguration CommandConfiguration => new("%SageFs.CreateSession.DisplayName%")
+  68|   {
+  69|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  70|     Icon = new(ImageMoniker.KnownValues.AddItem, IconSettings.IconAndText),
+  71|   };
+  72| 
+  73|   public override async Task InitializeAsync(CancellationToken ct)
+  74|   {
+  75|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  76|     await base.InitializeAsync(ct);
+  77|   }
+  78| 
+  79|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+  80|   {
+  81|     await client.CreateSessionAsync(ct);
+  82|     if (output is not null)
+  83|       await output.WriteLineAsync("✓ Session created.");
+  84|   }
+  85| }
+  86| 
+  87| [VisualStudioContribution]
+  88| internal class ConfigureWarmupAutoOpenCommand : Command
+  89| {
+  90|   private OutputChannel? output;
+  91| 
+  92|   public override CommandConfiguration CommandConfiguration => new("%SageFs.ConfigureWarmupAutoOpen.DisplayName%")
+  93|   {
+  94|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+  95|     Icon = new(ImageMoniker.KnownValues.AddItem, IconSettings.IconAndText),
+  96|   };
+  97| 
+  98|   public override async Task InitializeAsync(CancellationToken ct)
+  99|   {
+ 100|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 101|     await base.InitializeAsync(ct);
+ 102|   }
+ 103| 
+ 104|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 105|   {
+ 106|     var workingDir = await SolutionDirectory.GetAsync(Extensibility, ct);
+ 107|     if (workingDir is null)
+ 108|     {
+ 109|       if (output is not null)
+ 110|         await output.WriteLineAsync("✗ No solution is open. Open a solution first.");
+ 111|       return;
+ 112|     }
+ 113| 
+ 114|     var (status, path) = WarmupAutoOpenConfig.Ensure(workingDir);
+ 115|     WarmupAutoOpenConfig.TryOpen(path);
+ 116| 
+ 117|     var message = status switch
+ 118|     {
+ 119|       WarmupAutoOpenConfigStatus.Created =>
+ 120|         $"✓ Created {path} — AutoOpenNamespaces = false",
+ 121|       WarmupAutoOpenConfigStatus.AlreadyDisabled =>
+ 122|         $"○ Warmup auto-open already disabled in {path}",
+ 123|       _ =>
+ 124|         $"↗ Opened {path} — set AutoOpenNamespaces = false to disable (file not overwritten)",
+ 125|     };
+ 126| 
+ 127|     if (output is not null)
+ 128|       await output.WriteLineAsync(message);
+ 129|   }
+ 130| }
+ 131| 
+ 132| [VisualStudioContribution]
+ 133| internal class SwitchSessionCommand : Command
+ 134| {
+ 135|   private readonly Core.SageFsClient client;
+ 136|   private OutputChannel? output;
+ 137| 
+ 138|   public SwitchSessionCommand(Core.SageFsClient client) => this.client = client;
+ 139| 
+ 140|   public override CommandConfiguration CommandConfiguration => new("%SageFs.SwitchSession.DisplayName%")
+ 141|   {
+ 142|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 143|     Icon = new(ImageMoniker.KnownValues.SwitchSourceOrTarget, IconSettings.IconAndText),
+ 144|   };
+ 145| 
+ 146|   public override async Task InitializeAsync(CancellationToken ct)
+ 147|   {
+ 148|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 149|     await base.InitializeAsync(ct);
+ 150|   }
+ 151| 
+ 152|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 153|   {
+ 154|     var choices = await client.GetSessionChoicesAsync(ct);
+ 155|     var choicesList = choices.ToList();
+ 156|     if (choicesList.Count == 0)
+ 157|     {
+ 158|       if (output is not null)
+ 159|         await output.WriteLineAsync("○ No sessions available. Start SageFs first.");
+ 160|       return;
+ 161|     }
+ 162| 
+ 163|     if (choicesList.Count == 1)
+ 164|     {
+ 165|       if (output is not null)
+ 166|         await output.WriteLineAsync($"Only one session active: {choicesList[0].Item1}");
+ 167|       return;
+ 168|     }
+ 169| 
+ 170|     // Show session list in output window and ask for confirmation
+ 171|     if (output is not null)
+ 172|     {
+ 173|       await output.WriteLineAsync("Available sessions:");
+ 174|       for (int i = 0; i < choicesList.Count; i++)
+ 175|         await output.WriteLineAsync($"  [{i + 1}] {choicesList[i].Item1}");
+ 176|     }
+ 177| 
+ 178|     // Use simple OK/Cancel to switch to the second session (most common case)
+ 179|     var switchTo = choicesList.Count > 1 ? choicesList[1] : choicesList[0];
+ 180|     var confirmed = await Extensibility.Shell().ShowPromptAsync(
+ 181|       $"Switch to session: {switchTo.Item1}?",
+ 182|       PromptOptions.OKCancel, ct);
+ 183| 
+ 184|     if (confirmed)
+ 185|     {
+ 186|       var ok = await client.SwitchToSessionAsync(switchTo.Item2, ct);
+ 187|       if (output is not null)
+ 188|         await output.WriteLineAsync(ok ? $"✓ Switched to {switchTo.Item1}" : "✗ Failed to switch session.");
+ 189|     }
+ 190|   }
+ 191| }
+ 192| 
+ 193| [VisualStudioContribution]
+ 194| internal class ResetSessionCommand : Command
+ 195| {
+ 196|   private readonly Core.SageFsClient client;
+ 197|   public ResetSessionCommand(Core.SageFsClient client) => this.client = client;
+ 198| 
+ 199|   public override CommandConfiguration CommandConfiguration => new("%SageFs.ResetSession.DisplayName%")
+ 200|   {
+ 201|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 202|     Icon = new(ImageMoniker.KnownValues.Restart, IconSettings.IconAndText),
+ 203|   };
+ 204| 
+ 205|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 206|   {
+ 207|     var confirmed = await Extensibility.Shell().ShowPromptAsync(
+ 208|       "Reset the active FSI session? All definitions will be lost.",
+ 209|       PromptOptions.OKCancel, ct);
+ 210|     if (confirmed)
+ 211|     {
+ 212|       await client.ResetSessionAsync(false, ct);
+ 213|     }
+ 214|   }
+ 215| }
+ 216| 
+ 217| [VisualStudioContribution]
+ 218| internal class StopSessionCommand : Command
+ 219| {
+ 220|   private readonly Core.SageFsClient client;
+ 221|   private OutputChannel? output;
+ 222| 
+ 223|   public StopSessionCommand(Core.SageFsClient client) => this.client = client;
+ 224| 
+ 225|   public override CommandConfiguration CommandConfiguration => new("%SageFs.StopSession.DisplayName%")
+ 226|   {
+ 227|     Placements = [CommandPlacement.KnownPlacements.ExtensionsMenu],
+ 228|     Icon = new(ImageMoniker.KnownValues.Stop, IconSettings.IconAndText),
+ 229|   };
+ 230| 
+ 231|   public override async Task InitializeAsync(CancellationToken ct)
+ 232|   {
+ 233|     output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+ 234|     await base.InitializeAsync(ct);
+ 235|   }
+ 236| 
+ 237|   public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken ct)
+ 238|   {
+ 239|     var choices = await client.GetSessionChoicesAsync(ct);
+ 240|     var choicesList = choices.ToList();
+ 241|     if (choicesList.Count == 0)
+ 242|     {
+ 243|       if (output is not null)
+ 244|         await output.WriteLineAsync("○ No sessions available.");
+ 245|       return;
+ 246|     }
+ 247| 
+ 248|     if (output is not null)
+ 249|     {
+ 250|       await output.WriteLineAsync("Sessions:");
+
+=== sagefs-vs/SageFs.VisualStudio/Services/EvalCodeLensProvider.cs (170 lines)
+   1| namespace SageFs.VisualStudio.Services;
+   2| 
+   3| using System.Threading;
+   4| using System.Threading.Tasks;
+   5| using Microsoft.VisualStudio.Extensibility;
+   6| using Microsoft.VisualStudio.Extensibility.Editor;
+   7| using Microsoft.Extensions.DependencyInjection;
+   8| 
+   9| #pragma warning disable VSEXTPREVIEW_CODELENS
+  10| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  11| 
+  12| /// <summary>
+  13| /// Provides "▶ Eval" CodeLens on F# functions and methods.
+  14| /// Clicking evaluates the code element's body via the injected SageFsClient singleton.
+  15| /// The client is registered as a singleton in SageFsExtension.cs — this provider never
+  16| /// creates its own HttpClient, avoiding socket exhaustion under heavy editing.
+  17| /// </summary>
+  18| [VisualStudioContribution]
+  19| internal class EvalCodeLensProvider : ExtensionPart, ICodeLensProvider
+  20| {
+  21|   private readonly Core.SageFsClient client;
+  22|   private readonly Core.EvalCancellation cancellation;
+  23| 
+  24|   public EvalCodeLensProvider(Core.SageFsClient client, Core.EvalCancellation cancellation)
+  25|   {
+  26|     this.client = client;
+  27|     this.cancellation = cancellation;
+  28|   }
+  29| 
+  30|   public TextViewExtensionConfiguration TextViewExtensionConfiguration => new()
+  31|   {
+  32|     AppliesTo =
+  33|     [
+  34|       DocumentFilter.FromGlobPattern("**/*.fs", true),
+  35|       DocumentFilter.FromGlobPattern("**/*.fsx", true),
+  36|     ],
+  37|   };
+  38| 
+  39|   public CodeLensProviderConfiguration CodeLensProviderConfiguration =>
+  40|     new("%SageFs.CodeLens.DisplayName%")
+  41|     {
+  42|       Priority = 200,
+  43|     };
+  44| 
+  45|   public Task<CodeLens?> TryCreateCodeLensAsync(
+  46|     CodeElement codeElement,
+  47|     CodeElementContext codeElementContext,
+  48|     CancellationToken token)
+  49|   {
+  50|     if (codeElement.Kind == CodeElementKind.KnownValues.Function
+  51|         || codeElement.Kind == CodeElementKind.KnownValues.Method
+  52|         || codeElement.Kind == CodeElementKind.KnownValues.Type
+  53|         || codeElement.Kind == CodeElementKind.KnownValues.Module)
+  54|     {
+  55|       var isTest = IsTestElement(codeElement);
+  56|       return Task.FromResult<CodeLens?>(
+  57|         new EvalCodeLens(codeElement, client, cancellation, isTest));
+  58|     }
+  59| 
+  60|     return Task.FromResult<CodeLens?>(null);
+  61|   }
+  62| 
+  63|   /// <summary>
+  64|   /// Returns true if this code element looks like a test function, triggering the
+  65|   /// "▶ Run Test" label instead of "▶ Eval". Checks element kind and description text
+  66|   /// for common F# test patterns (Expecto testCase/testList, xUnit [Fact]/[Theory]).
+  67|   /// </summary>
+  68|   private static bool IsTestElement(CodeElement el)
+  69|   {
+  70|     if (el.Kind != CodeElementKind.KnownValues.Function &&
+  71|         el.Kind != CodeElementKind.KnownValues.Method)
+  72|       return false;
+  73| 
+  74|     var desc = el.Description ?? "";
+  75|     return desc.Contains("testCase ")
+  76|         || desc.Contains("testProperty ")
+  77|         || desc.Contains("testList ")
+  78|         || desc.Contains("[Fact]")
+  79|         || desc.Contains("[Test]")
+  80|         || desc.Contains("[Theory]")
+  81|         || desc.Contains("[Property]");
+  82|   }
+  83| }
+  84| 
+  85| /// <summary>
+  86| /// An invokable CodeLens that evaluates the code element in SageFs.
+  87| /// Uses the shared SageFsClient singleton and EvalCancellation for cooperative cancellation.
+  88| /// </summary>
+  89| internal class EvalCodeLens : InvokableCodeLens
+  90| {
+  91|   private readonly CodeElement codeElement;
+  92|   private readonly Core.SageFsClient client;
+  93|   private readonly Core.EvalCancellation cancellation;
+  94|   private readonly bool isTest;
+  95|   private string lastResult = "";
+  96|   private bool isRunning = false;
+  97| 
+  98|   public EvalCodeLens(
+  99|     CodeElement codeElement,
+ 100|     Core.SageFsClient client,
+ 101|     Core.EvalCancellation cancellation,
+ 102|     bool isTest = false)
+ 103|   {
+ 104|     this.codeElement  = codeElement;
+ 105|     this.client       = client;
+ 106|     this.cancellation = cancellation;
+ 107|     this.isTest       = isTest;
+ 108|   }
+ 109| 
+ 110|   public override void Dispose() { }
+ 111| 
+ 112|   public override Task<CodeLensLabel> GetLabelAsync(
+ 113|     CodeElementContext codeElementContext, CancellationToken token)
+ 114|   {
+ 115|     var actionLabel = isTest ? "▶ Run Test" : "▶ Eval";
+ 116|     var text = isRunning
+ 117|       ? $"⟳ Evaluating {codeElement.Description}…"
+ 118|       : string.IsNullOrEmpty(lastResult)
+ 119|         ? $"{actionLabel} {codeElement.Description}"
+ 120|         : $"✓ {lastResult}";
+ 121| 
+ 122|     var tooltip = isRunning
+ 123|       ? "Evaluating — press Ctrl+Alt+C to cancel"
+ 124|       : "Evaluate this code element in SageFs (Ctrl+Alt+Enter for block eval)";
+ 125| 
+ 126|     return Task.FromResult(new CodeLensLabel { Text = text, Tooltip = tooltip });
+ 127|   }
+ 128| 
+ 129|   public override async Task ExecuteAsync(
+ 130|     CodeElementContext codeElementContext,
+ 131|     IClientContext clientContext,
+ 132|     CancellationToken cancelToken)
+ 133|   {
+ 134|     var range = codeElementContext.Range;
+ 135|     var code = range.CopyToString();
+ 136|     if (string.IsNullOrWhiteSpace(code)) return;
+ 137| 
+ 138|     if (!code.TrimEnd().EndsWith(";;"))
+ 139|       code += ";;";
+ 140| 
+ 141|     // Register with the shared cancellation so Ctrl+Alt+C can abort this eval.
+ 142|     // Also link to the VS-provided cancelToken so VS can cancel us on shutdown.
+ 143|     using var linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(
+ 144|       cancelToken, cancellation.StartNew());
+ 145| 
+ 146|     isRunning = true;
+ 147|     Invalidate();
+ 148|     try
+ 149|     {
+ 150|       var result = await client.EvalAsync(code, linked.Token);
+ 151|       lastResult = result.ExitCode == 0
+ 152|         ? (result.Output.Length > 60 ? result.Output[..60] + "…" : result.Output)
+ 153|         : $"✗ Exit {result.ExitCode}";
+ 154|     }
+ 155|     catch (System.OperationCanceledException)
+ 156|     {
+ 157|       lastResult = "⊘ Cancelled";
+ 158|     }
+ 159|     finally
+ 160|     {
+ 161|       isRunning = false;
+ 162|       cancellation.Done();
+ 163|       Invalidate();
+ 164|     }
+ 165|   }
+ 166| }
+ 167| 
+ 168| #pragma warning restore VSEXTPREVIEW_OUTPUTWINDOW
+ 169| #pragma warning restore VSEXTPREVIEW_CODELENS
+ 170| 
+
+=== sagefs-vs/SageFs.VisualStudio/StatusBar/StatusBarManager.cs (425 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.StatusBar;
+   2| 
+   3| using System;
+   4| using System.IO;
+   5| using System.Linq;
+   6| using System.Threading;
+   7| using System.Threading.Tasks;
+   8| using Microsoft.VisualStudio.Extensibility;
+   9| using Microsoft.VisualStudio.Extensibility.Documents;
+  10| using SageFs.VisualStudio.Services;
+  11| 
+  12| #pragma warning disable VSEXTPREVIEW_OUTPUTWINDOW
+  13| 
+  14| /// <summary>
+  15| /// Subscribes to daemon connection state and formats status bar text using
+  16| /// <see cref="FormatStatusBarText"/>. The same pure formatting logic exists in
+  17| /// <c>SageFs.VisualStudio.Editor.StatusBarText</c> (net472) for unit-test coverage.
+  18| /// On initialization, performs a one-time daemon health check and auto-starts the
+  19| /// daemon if it is not running. Also subscribes to SSE events for session vitals
+  20| /// and test summary updates in the status bar.
+  21| /// </summary>
+  22| [VisualStudioContribution]
+  23| internal class StatusBarManager : ExtensionPart
+  24| {
+  25|   private readonly Core.SageFsClient _client;
+  26|   private readonly Core.LiveTestingSubscriber _testSubscriber;
+  27|   private readonly Core.SessionSubscriber _sessionSubscriber;
+  28|   private readonly Core.EvalCancellation _evalCancellation;
+  29|   private bool _connected;
+  30|   private int _passingTests;
+  31|   private int _failedTests;
+  32|   private int _sessionCount;
+  33|   private string _daemonStatus = "Stopped";
+  34|   private string _workflowLabel = "REPL";
+  35|   private string? _warmupMessage;
+  36|   private OutputChannel? _output;
+  37|   private InfoBarService? _infoBar;
+  38|   private Timer? _vitalsTimer;
+  39| 
+  40|   public StatusBarManager(
+  41|     Core.SageFsClient client,
+  42|     Core.LiveTestingSubscriber testSubscriber,
+  43|     Core.SessionSubscriber sessionSubscriber,
+  44|     Core.EvalCancellation evalCancellation)
+  45|   {
+  46|     _client = client;
+  47|     _testSubscriber = testSubscriber;
+  48|     _sessionSubscriber = sessionSubscriber;
+  49|     _evalCancellation = evalCancellation;
+  50|   }
+  51| 
+  52|   protected override async Task InitializeAsync(CancellationToken ct)
+  53|   {
+  54|     _output = await Extensibility.Views().Output.CreateOutputChannelAsync("SageFs", ct);
+  55|     _infoBar = new InfoBarService(Extensibility);
+  56|     await base.InitializeAsync(ct);
+  57| 
+  58|     // Subscribe to SSE events for live status bar updates
+  59|     _testSubscriber.SummaryChanged += OnTestSummaryChanged;
+  60|     _sessionSubscriber.StateChanged += OnSessionStateChanged;
+  61| 
+  62|     // Subscribe to eval watchdog — fires when SSE disconnects during in-flight eval
+  63|     _evalCancellation.EvalInterrupted += OnEvalInterrupted;
+  64| 
+  65|     // Periodic vitals refresh (session count requires an API call)
+  66|     _vitalsTimer = new Timer(_ => _ = RefreshVitalsAsync(), null,
+  67|       TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30));
+  68| 
+  69|     // Fire-and-forget: wait for VS to settle, then report daemon status and auto-start if needed.
+  70|     _ = Task.Run(() => RunStartupHealthCheckAsync(), CancellationToken.None);
+  71|   }
+  72| 
+  73|   // ── SSE event handlers ──────────────────────────────────────────────────
+  74| 
+  75|   private void OnTestSummaryChanged(object? sender, Core.TestSummary summary)
+  76|   {
+  77|     _passingTests = summary.Passed;
+  78|     _failedTests = summary.Failed;
+  79|     PushStatusBar();
+  80|   }
+  81| 
+  82|   private void OnEvalInterrupted(object? sender, Microsoft.FSharp.Core.Unit args)
+  83|   {
+  84|     _ = _infoBar?.ShowEvalInterruptedAsync();
+  85|     _daemonStatus = "Stopped";
+  86|     PushStatusBar();
+  87|   }
+  88| 
+  89|   private void OnSessionStateChanged(object? sender, Core.SessionStreamState state)
+  90|   {
+  91|     _workflowLabel = state.WorkflowLabel;
+  92|     if (state.IsFaulted)
+  93|     {
+  94|       _daemonStatus = "Faulted";
+  95|       _warmupMessage = null;
+  96|       var sessionName = Microsoft.FSharp.Core.OptionModule.DefaultValue("unknown", state.ActiveSessionId);
+  97|       _ = ShowFaultedWithTypedErrorAsync(sessionName);
+  98|     }
+  99|     else if (state.IsReady)
+ 100|     {
+ 101|       _daemonStatus = "Running";
+ 102|       _warmupMessage = null;
+ 103|       _connected = true;
+ 104|     }
+ 105|     else if (state.WarmupProgress is not null)
+ 106|     {
+ 107|       _daemonStatus = "Connecting";
+ 108|       var wp = state.WarmupProgress.Value;
+ 109|       _warmupMessage = wp.Total <= 5
+ 110|         ? wp.Step switch
+ 111|           {
+ 112|             1 => "Creating FSI...",
+ 113|             2 => "Scanning sources...",
+ 114|             3 => "Loading assemblies...",
+ 115|             _ => "Finalizing...",
+ 116|           }
+ 117|         : $"Opening namespaces ({wp.Step}/{wp.Total})...";
+ 118|     }
+ 119|     else
+ 120|     {
+ 121|       _daemonStatus = "Connecting";
+ 122|     }
+ 123|     PushStatusBar();
+ 124|   }
+ 125| 
+ 126|   /// Fetch typed error from /health and show it, falling back to generic warmup-failed message.
+ 127|   private async Task ShowFaultedWithTypedErrorAsync(string sessionName)
+ 128|   {
+ 129|     try
+ 130|     {
+ 131|       using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+ 132|       var healthError = await _client.GetHealthErrorAsync(cts.Token).ConfigureAwait(false);
+ 133|       if (healthError != null)
+ 134|       {
+ 135|         var err = healthError.Value;
+ 136|         _ = _infoBar?.ShowTypedErrorAsync(err.Case, err.Message, err.SuggestedAction);
+ 137|       }
+ 138|       else
+ 139|       {
+ 140|         _ = _infoBar?.ShowWarmupFailedAsync(sessionName);
+ 141|       }
+ 142|     }
+ 143|     catch
+ 144|     {
+ 145|       _ = _infoBar?.ShowWarmupFailedAsync(sessionName);
+ 146|     }
+ 147|   }
+ 148| 
+ 149|   // ── Periodic vitals refresh ─────────────────────────────────────────────
+ 150| 
+ 151|   private async Task RefreshVitalsAsync()
+ 152|   {
+ 153|     try
+ 154|     {
+ 155|       using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+ 156|       var alive = await _client.PingAsync(cts.Token).ConfigureAwait(false);
+ 157|       var wasConnected = _connected;
+ 158|       _connected = alive;
+ 159|       _daemonStatus = alive ? "Running" : "Stopped";
+ 160| 
+ 161|       if (alive)
+ 162|       {
+ 163|         var sessions = (await _client.GetSessionsAsync(cts.Token).ConfigureAwait(false)).ToList();
+ 164|         _sessionCount = sessions.Count;
+ 165|       }
+ 166|       else
+ 167|       {
+ 168|         _sessionCount = 0;
+ 169|         if (wasConnected)
+ 170|         {
+ 171|           if (_evalCancellation.IsEvaluating)
+ 172|             _ = _infoBar?.ShowEvalInterruptedAsync();
+ 173|           else
+ 174|             _ = _infoBar?.ShowDaemonDisconnectedAsync();
+ 175|         }
+ 176|       }
+ 177| 
+ 178|       PushStatusBar();
+ 179|     }
+ 180|     catch (Exception ex)
+ 181|     {
+ 182|       System.Diagnostics.Debug.WriteLine(
+ 183|         $"[SageFs] {nameof(StatusBarManager)}.RefreshVitals: {ex.GetType().Name}: {ex.Message}");
+ 184|     }
+ 185|   }
+ 186| 
+ 187|   // ── Startup health check ────────────────────────────────────────────────
+ 188| 
+ 189|   private async Task RunStartupHealthCheckAsync()
+ 190|   {
+ 191|     try
+ 192|     {
+ 193|       // Check for first-run experience
+ 194|       await ShowWelcomeIfFirstRunAsync().ConfigureAwait(false);
+ 195| 
+ 196|       await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+ 197|       var alive = await _client.PingAsync(CancellationToken.None).ConfigureAwait(false);
+ 198|         if (alive)
+ 199|         {
+ 200|           _connected = true;
+ 201|           _daemonStatus = "Running";
+ 202|           PushStatusBar();
+ 203| 
+ 204|         var output = _output;
+ 205|         if (output is not null)
+ 206|           await output.WriteLineAsync("✓ SageFs daemon connected.");
+ 207|         var versionResult = await _client.CheckVersionAsync(CancellationToken.None).ConfigureAwait(false);
+ 208|         if (versionResult.IsError && output is not null)
+ 209|           await output.WriteLineAsync($"⚠ {versionResult.ErrorValue}");
+ 210| 
+ 211|         // Fetch initial session count
+ 212|         try
+ 213|         {
+ 214|           using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+ 215|           var sessions = (await _client.GetSessionsAsync(cts.Token).ConfigureAwait(false)).ToList();
+ 216|           _sessionCount = sessions.Count;
+ 217|           PushStatusBar();
+ 218|         }
+ 219|         catch { /* non-critical */ }
+ 220|         return;
+ 221|       }
+ 222| 
+ 223|       _daemonStatus = "Stopped";
+ 224|       PushStatusBar();
+ 225| 
+ 226|       // Daemon is down — notify and attempt auto-start.
+ 227|       if (_infoBar is not null)
+ 228|         await _infoBar.ShowDaemonNotRunningAsync();
+ 229| 
+ 230|       if (_output is not null)
+ 231|         await _output.WriteLineAsync("⏳ SageFs daemon not running — attempting auto-start...");
+ 232| 
+ 233|       var solutionDir = await SolutionDirectory.GetAsync(Extensibility, CancellationToken.None).ConfigureAwait(false);
+ 234|       if (solutionDir is null)
+ 235|       {
+ 236|         if (_output is not null)
+ 237|           await _output.WriteLineAsync("⚠ Auto-start skipped: no solution is open.");
+ 238|         return;
+ 239|       }
+ 240| 
+ 241|       var targetResult = Core.DaemonTargetFinder.findTarget(solutionDir);
+ 242| 
+ 243|       if (!targetResult.IsOk)
+ 244|       {
+ 245|         if (_output is not null)
+ 246|           await _output.WriteLineAsync($"⚠ Auto-start failed: {targetResult.ErrorValue}. Use Extensions → SageFs → Start Daemon.");
+ 247|         return;
+ 248|       }
+ 249| 
+ 250|       var startResult = Core.DaemonManager.startDaemon(targetResult.ResultValue);
+
+=== sagefs-vs/SageFs.VisualStudio/ToolWindows/HotReloadData.cs (165 lines)
+   1| namespace SageFs.VisualStudio.ToolWindows;
+   2| 
+   3| using System;
+   4| using System.Linq;
+   5| using System.Runtime.Serialization;
+   6| using System.Threading;
+   7| using System.Threading.Tasks;
+   8| using Microsoft.VisualStudio.Extensibility;
+   9| using Microsoft.VisualStudio.Extensibility.UI;
+  10| 
+  11| [DataContract]
+  12| internal class HotReloadData : NotifyPropertyChangedObject
+  13| {
+  14|   private readonly VisualStudioExtensibility extensibility;
+  15|   private readonly Core.SageFsClient client;
+  16| 
+  17|   private string filesText = "Loading...";
+  18|   private string summaryText = "";
+  19| 
+  20|   public HotReloadData(VisualStudioExtensibility extensibility, Core.SageFsClient client)
+  21|   {
+  22|     this.extensibility = extensibility;
+  23|     this.client = client;
+  24|     this.RefreshCommand = new AsyncCommand(this.RefreshAsync);
+  25|     this.WatchAllCommand = new AsyncCommand(this.WatchAllAsync);
+  26|     this.UnwatchAllCommand = new AsyncCommand(this.UnwatchAllAsync);
+  27|     this.ReloadCommand = new AsyncCommand(this.ReloadAsync);
+  28| 
+  29|     _ = RefreshAsync(null, CancellationToken.None);
+  30|   }
+  31| 
+  32|   [DataMember] public IAsyncCommand RefreshCommand { get; }
+  33|   [DataMember] public IAsyncCommand WatchAllCommand { get; }
+  34|   [DataMember] public IAsyncCommand UnwatchAllCommand { get; }
+  35|   [DataMember] public IAsyncCommand ReloadCommand { get; }
+  36| 
+  37|   [DataMember]
+  38|   public string FilesText
+  39|   {
+  40|     get => filesText;
+  41|     set => SetProperty(ref filesText, value);
+  42|   }
+  43| 
+  44|   [DataMember]
+  45|   public string SummaryText
+  46|   {
+  47|     get => summaryText;
+  48|     set => SetProperty(ref summaryText, value);
+  49|   }
+  50| 
+  51|   private async Task<string?> GetFirstSessionIdAsync(CancellationToken ct)
+  52|   {
+  53|     var sessions = (await client.GetSessionsAsync(ct)).ToList();
+  54|     return sessions.Count > 0 ? sessions[0].Id : null;
+  55|   }
+  56| 
+  57|   private async Task RefreshAsync(object? parameter, CancellationToken ct)
+  58|   {
+  59|     try
+  60|     {
+  61|       var sessionId = await GetFirstSessionIdAsync(ct);
+  62|       if (sessionId == null)
+  63|       {
+  64|         FilesText = "No active sessions.";
+  65|         SummaryText = "";
+  66|         return;
+  67|       }
+  68| 
+  69|       var state = await client.GetHotReloadStateAsync(sessionId, ct);
+  70|       if (state == null)
+  71|       {
+  72|         FilesText = "Hot reload state not available.";
+  73|         return;
+  74|       }
+  75| 
+  76|       var s = state.Value;
+  77|       SummaryText = $"👁 {s.WatchedCount} watched of {s.Files.Length} total files";
+  78| 
+  79|       var lines = s.Files
+  80|         .OrderBy(f => f.Path)
+  81|         .Select(f =>
+  82|         {
+  83|           var icon = f.Watched ? "👁" : "  ";
+  84|           var name = System.IO.Path.GetFileName(f.Path);
+  85|           return $"  {icon} {name}";
+  86|         })
+  87|         .ToArray();
+  88|       FilesText = lines.Length > 0
+  89|         ? string.Join("\n", lines)
+  90|         : "No files tracked.";
+  91|     }
+  92|     catch (Exception ex)
+  93|     {
+  94|       System.Diagnostics.Debug.WriteLine(
+  95|         $"[SageFs] {nameof(HotReloadData)}.Refresh: {ex.GetType().Name}: {ex.Message}");
+  96|       FilesText = "⚠ Unable to load hot reload state.";
+  97|       SummaryText = "Click '↻' to retry, or check that the SageFs daemon is running.";
+  98|     }
+  99|   }
+ 100| 
+ 101|   private async Task WatchAllAsync(object? parameter, CancellationToken ct)
+ 102|   {
+ 103|     try
+ 104|     {
+ 105|       var sessionId = await GetFirstSessionIdAsync(ct);
+ 106|       if (sessionId == null) return;
+ 107|       var ok = await client.WatchAllAsync(sessionId, ct);
+ 108|       if (!ok)
+ 109|       {
+ 110|         FilesText = "✗ Failed to watch all files — is the daemon running?";
+ 111|         return;
+ 112|       }
+ 113|       await RefreshAsync(null, ct);
+ 114|     }
+ 115|     catch (Exception ex)
+ 116|     {
+ 117|       System.Diagnostics.Debug.WriteLine(
+ 118|         $"[SageFs] {nameof(HotReloadData)}.WatchAll: {ex.GetType().Name}: {ex.Message}");
+ 119|     }
+ 120|   }
+ 121| 
+ 122|   private async Task UnwatchAllAsync(object? parameter, CancellationToken ct)
+ 123|   {
+ 124|     try
+ 125|     {
+ 126|       var sessionId = await GetFirstSessionIdAsync(ct);
+ 127|       if (sessionId == null) return;
+ 128|       var ok = await client.UnwatchAllAsync(sessionId, ct);
+ 129|       if (!ok)
+ 130|       {
+ 131|         FilesText = "✗ Failed to unwatch all files — is the daemon running?";
+ 132|         return;
+ 133|       }
+ 134|       await RefreshAsync(null, ct);
+ 135|     }
+ 136|     catch (Exception ex)
+ 137|     {
+ 138|       System.Diagnostics.Debug.WriteLine(
+ 139|         $"[SageFs] {nameof(HotReloadData)}.UnwatchAll: {ex.GetType().Name}: {ex.Message}");
+ 140|     }
+ 141|   }
+ 142| 
+ 143|   private async Task ReloadAsync(object? parameter, CancellationToken ct)
+ 144|   {
+ 145|     try
+ 146|     {
+ 147|       var sessionId = await GetFirstSessionIdAsync(ct);
+ 148|       if (sessionId == null) return;
+ 149|       SummaryText = "⟳ Refreshing...";
+ 150|       var ok = await client.RefreshHotReloadAsync(sessionId, ct);
+ 151|       if (!ok)
+ 152|       {
+ 153|         SummaryText = "✗ Failed to refresh hot reload — is the daemon running?";
+ 154|         return;
+ 155|       }
+ 156|       await RefreshAsync(null, ct);
+ 157|     }
+ 158|     catch (Exception ex)
+ 159|     {
+ 160|       System.Diagnostics.Debug.WriteLine(
+ 161|         $"[SageFs] {nameof(HotReloadData)}.Reload: {ex.GetType().Name}: {ex.Message}");
+ 162|     }
+ 163|   }
+ 164| }
+ 165| 
+
+=== sagefs-vs/SageFs.VisualStudio/ToolWindows/LiveTestingData.cs (340 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.ToolWindows;
+   2| 
+   3| using System;
+   4| using System.Linq;
+   5| using System.Runtime.Serialization;
+   6| using System.Threading;
+   7| using System.Threading.Tasks;
+   8| using Microsoft.VisualStudio.Extensibility;
+   9| using Microsoft.VisualStudio.Extensibility.UI;
+  10| 
+  11| [DataContract]
+  12| internal class LiveTestingData : NotifyPropertyChangedObject, IDisposable
+  13| {
+  14|   private readonly VisualStudioExtensibility extensibility;
+  15|   private readonly Core.SageFsClient client;
+  16|   private readonly Core.LiveTestingSubscriber subscriber;
+  17| 
+  18|   private string enabledStatus = "⟳ Checking...";
+  19|   private string connectionStatus = "⟳ Connecting to daemon...";
+  20|   private bool connectionStatusReceived;
+  21|   private string summaryText = "";
+  22|   private string testResultsText = "";
+  23|   private string recentEventsText = "";
+  24|   private string filterLabel = "All";
+  25|   private bool isEnabled;
+  26|   private Core.TestStatusFilter currentFilter = Core.TestStatusFilter.All;
+  27|   private string searchQuery = "";
+  28| 
+  29|   // Run policy section
+  30|   private string selectedCategory = "Unit";
+  31|   private string selectedPolicy = "On every change";
+  32|   private bool runPolicySectionVisible;
+  33|   private string currentPoliciesText = "";
+  34| 
+  35|   public LiveTestingData(
+  36|     VisualStudioExtensibility extensibility,
+  37|     Core.SageFsClient client,
+  38|     Core.LiveTestingSubscriber subscriber)
+  39|   {
+  40|     this.extensibility = extensibility;
+  41|     this.client = client;
+  42|     this.subscriber = subscriber;
+  43|     this.RefreshCommand = new AsyncCommand(this.RefreshAsync);
+  44|     this.ToggleCommand = new AsyncCommand(this.ToggleAsync);
+  45|     this.RunAllCommand = new AsyncCommand(this.RunAllAsync);
+  46|     this.CycleFilterCommand = new AsyncCommand(this.CycleFilterAsync);
+  47|     this.ClearSearchCommand = new AsyncCommand(this.ClearSearchAsync);
+  48|     this.ApplyRunPolicyCommand = new AsyncCommand(this.ApplyRunPolicyAsync);
+  49|     this.ToggleRunPolicySectionCommand = new AsyncCommand(this.ToggleRunPolicySectionAsync);
+  50| 
+  51|     subscriber.StateChanged += OnStateChanged;
+  52|     subscriber.SummaryChanged += OnSummaryChanged;
+  53| 
+  54|     _ = RefreshAsync(null, CancellationToken.None);
+  55|   }
+  56| 
+  57|   [DataMember] public IAsyncCommand RefreshCommand { get; }
+  58|   [DataMember] public IAsyncCommand ToggleCommand { get; }
+  59|   [DataMember] public IAsyncCommand RunAllCommand { get; }
+  60|   [DataMember] public IAsyncCommand CycleFilterCommand { get; }
+  61|   [DataMember] public IAsyncCommand ClearSearchCommand { get; }
+  62|   [DataMember] public IAsyncCommand ApplyRunPolicyCommand { get; }
+  63|   [DataMember] public IAsyncCommand ToggleRunPolicySectionCommand { get; }
+  64| 
+  65|   // Category and policy display lists (labels shown in ComboBoxes)
+  66|   [DataMember] public string[] CategoryLabels { get; } =
+  67|     Core.TestCategory.All.Select(c => Core.TestCategory.DisplayName(c)).ToArray();
+  68|   [DataMember] public string[] PolicyLabels { get; } =
+  69|     Core.RunPolicy.All.Select(p => Core.RunPolicy.DisplayName(p)).ToArray();
+  70| 
+  71|   [DataMember]
+  72|   public string ConnectionStatus
+  73|   {
+  74|     get => connectionStatus;
+  75|     set => SetProperty(ref connectionStatus, value);
+  76|   }
+  77| 
+  78|   [DataMember]
+  79|   public string EnabledStatus
+  80|   {
+  81|     get => enabledStatus;
+  82|     set => SetProperty(ref enabledStatus, value);
+  83|   }
+  84| 
+  85|   [DataMember]
+  86|   public string SummaryText
+  87|   {
+  88|     get => summaryText;
+  89|     set => SetProperty(ref summaryText, value);
+  90|   }
+  91| 
+  92|   [DataMember]
+  93|   public string TestResultsText
+  94|   {
+  95|     get => testResultsText;
+  96|     set => SetProperty(ref testResultsText, value);
+  97|   }
+  98| 
+  99|   [DataMember]
+ 100|   public string RecentEventsText
+ 101|   {
+ 102|     get => recentEventsText;
+ 103|     set => SetProperty(ref recentEventsText, value);
+ 104|   }
+ 105| 
+ 106|   [DataMember]
+ 107|   public bool IsEnabled
+ 108|   {
+ 109|     get => isEnabled;
+ 110|     set => SetProperty(ref isEnabled, value);
+ 111|   }
+ 112| 
+ 113|   [DataMember]
+ 114|   public string FilterLabel
+ 115|   {
+ 116|     get => filterLabel;
+ 117|     set => SetProperty(ref filterLabel, value);
+ 118|   }
+ 119| 
+ 120|   [DataMember]
+ 121|   public string SearchQuery
+ 122|   {
+ 123|     get => searchQuery;
+ 124|     set
+ 125|     {
+ 126|       if (SetProperty(ref searchQuery, value))
+ 127|         UpdateTestResults();
+ 128|     }
+ 129|   }
+ 130| 
+ 131|   [DataMember]
+ 132|   public string CurrentPoliciesText
+ 133|   {
+ 134|     get => currentPoliciesText;
+ 135|     set => SetProperty(ref currentPoliciesText, value);
+ 136|   }
+ 137| 
+ 138|   [DataMember]
+ 139|   public string SelectedCategory
+ 140|   {
+ 141|     get => selectedCategory;
+ 142|     set
+ 143|     {
+ 144|       if (SetProperty(ref selectedCategory, value))
+ 145|         SyncSelectedPolicyFromState();
+ 146|     }
+ 147|   }
+ 148| 
+ 149|   [DataMember]
+ 150|   public string SelectedPolicy
+ 151|   {
+ 152|     get => selectedPolicy;
+ 153|     set => SetProperty(ref selectedPolicy, value);
+ 154|   }
+ 155| 
+ 156|   [DataMember]
+ 157|   public bool RunPolicySectionVisible
+ 158|   {
+ 159|     get => runPolicySectionVisible;
+ 160|     set => SetProperty(ref runPolicySectionVisible, value);
+ 161|   }
+ 162| 
+ 163|   private void OnStateChanged(object? sender, Core.LiveTestState state)
+ 164|   {
+ 165|     if (!connectionStatusReceived)
+ 166|     {
+ 167|       connectionStatusReceived = true;
+ 168|       ConnectionStatus = "● Daemon connected";
+ 169|     }
+ 170|     UpdateFromState(state);
+ 171|   }
+ 172| 
+ 173|   private void OnSummaryChanged(object? sender, Core.TestSummary summary)
+ 174|   {
+ 175|     var icon = summary.Failed > 0 ? "✗" : "✓";
+ 176|     SummaryText = $"{icon} {summary.Passed}/{summary.Total} passed, {summary.Failed} failed";
+ 177|     if (summary.Running > 0)
+ 178|       SummaryText += $", {summary.Running} running";
+ 179|     if (summary.Stale > 0)
+ 180|       SummaryText += $", {summary.Stale} stale";
+ 181|   }
+ 182| 
+ 183|   private Core.LiveTestState? lastState;
+ 184| 
+ 185|   private void UpdateFromState(Core.LiveTestState state)
+ 186|   {
+ 187|     lastState = state;
+ 188|     IsEnabled = state.Enabled.IsOn;
+ 189|     EnabledStatus = IsEnabled ? "● Live Testing ON" : "○ Live Testing OFF";
+ 190| 
+ 191|     if (state.LastSummary != null)
+ 192|       OnSummaryChanged(null, state.LastSummary.Value);
+ 193| 
+ 194|     UpdatePoliciesFromState(state);
+ 195|     UpdateTestResults();
+ 196|   }
+ 197| 
+ 198|   private void UpdateTestResults()
+ 199|   {
+ 200|     if (lastState == null) return;
+ 201|     TestResultsText = Core.TestTreeViewModel.formatGroupedOutput(
+ 202|       currentFilter, searchQuery, lastState);
+ 203|   }
+ 204| 
+ 205|   private void SyncSelectedPolicyFromState()
+ 206|   {
+ 207|     if (lastState == null) return;
+ 208|     var catDu = Core.TestCategory.All
+ 209|       .FirstOrDefault(c => Core.TestCategory.DisplayName(c) == selectedCategory);
+ 210|     var policy = lastState.Policies.TryFind(catDu);
+ 211|     if (Microsoft.FSharp.Core.OptionModule.IsSome(policy))
+ 212|       SelectedPolicy = Core.RunPolicy.DisplayName(policy.Value);
+ 213|   }
+ 214| 
+ 215|   private void UpdatePoliciesFromState(Core.LiveTestState state)
+ 216|   {
+ 217|     if (state.Policies.IsEmpty) return;
+ 218|     var lines = Core.TestCategory.All
+ 219|       .Select(cat =>
+ 220|       {
+ 221|         var pol = state.Policies.TryFind(cat);
+ 222|         var polLabel = Microsoft.FSharp.Core.OptionModule.IsSome(pol)
+ 223|           ? Core.RunPolicy.DisplayName(pol.Value)
+ 224|           : "—";
+ 225|         return $"  {Core.TestCategory.DisplayName(cat),-16}: {polLabel}";
+ 226|       });
+ 227|     CurrentPoliciesText = string.Join("\n", lines);
+ 228|     SyncSelectedPolicyFromState();
+ 229|   }
+ 230| 
+ 231|   private async Task RefreshAsync(object? parameter, CancellationToken ct)
+ 232|   {
+ 233|     try
+ 234|     {
+ 235|       var state = subscriber.CurrentState;
+ 236|       IsEnabled = state.Enabled.IsOn;
+ 237|       EnabledStatus = IsEnabled ? "● Live Testing ON" : "○ Live Testing OFF";
+ 238|       if (state.LastSummary != null)
+ 239|         OnSummaryChanged(null, state.LastSummary.Value);
+ 240| 
+ 241|       var eventsJson = await client.GetRecentEventsAsync(10, ct);
+ 242|       if (!string.IsNullOrEmpty(eventsJson) && eventsJson != "[]")
+ 243|       {
+ 244|         var truncated = eventsJson.Length > 500 ? eventsJson[..500] + "..." : eventsJson;
+ 245|         RecentEventsText = $"Recent Events:\n  {truncated}";
+ 246|       }
+ 247|       else
+ 248|       {
+ 249|         RecentEventsText = "No recent events.";
+ 250|       }
+
+=== sagefs-vs/SageFs.VisualStudio/ToolWindows/SessionContextData.cs (259 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.ToolWindows;
+   2| 
+   3| using System;
+   4| using System.Linq;
+   5| using System.Runtime.Serialization;
+   6| using System.Threading;
+   7| using System.Threading.Tasks;
+   8| using Microsoft.VisualStudio.Extensibility;
+   9| using Microsoft.VisualStudio.Extensibility.UI;
+  10| 
+  11| [DataContract]
+  12| internal class SessionContextData : NotifyPropertyChangedObject, IDisposable
+  13| {
+  14|   private readonly VisualStudioExtensibility extensibility;
+  15|   private readonly Core.SageFsClient client;
+  16|   private readonly Core.SessionSubscriber subscriber;
+  17|   private Timer? pingTimer;
+  18| 
+  19|   private string connectionStatus = "⟳ Checking...";
+  20|   private string sessionInfo = "Loading...";
+  21|   private string assembliesInfo = "";
+  22|   private string namespacesInfo = "";
+  23|   private string failedOpensInfo = "";
+  24|   private string hotReloadInfo = "";
+  25|   private bool isLoading;
+  26| 
+  27|   public SessionContextData(
+  28|     VisualStudioExtensibility extensibility,
+  29|     Core.SageFsClient client,
+  30|     Core.SessionSubscriber subscriber)
+  31|   {
+  32|     this.extensibility = extensibility;
+  33|     this.client = client;
+  34|     this.subscriber = subscriber;
+  35|     this.RefreshCommand = new AsyncCommand(this.RefreshAsync);
+  36| 
+  37|     subscriber.StateChanged += OnSessionStateChanged;
+  38|     subscriber.EventReceived += OnEventReceived;
+  39| 
+  40|     _ = RefreshAsync(null, CancellationToken.None);
+  41|     // Ping-only timer — session data arrives via SSE
+  42|     pingTimer = new Timer(_ => _ = PingAsync(CancellationToken.None),
+  43|       null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+  44|   }
+  45| 
+  46|   [DataMember] public IAsyncCommand RefreshCommand { get; }
+  47| 
+  48|   [DataMember]
+  49|   public string ConnectionStatus
+  50|   {
+  51|     get => connectionStatus;
+  52|     set => SetProperty(ref connectionStatus, value);
+  53|   }
+  54| 
+  55|   [DataMember]
+  56|   public string SessionInfo
+  57|   {
+  58|     get => sessionInfo;
+  59|     set => SetProperty(ref sessionInfo, value);
+  60|   }
+  61| 
+  62|   [DataMember]
+  63|   public string AssembliesInfo
+  64|   {
+  65|     get => assembliesInfo;
+  66|     set => SetProperty(ref assembliesInfo, value);
+  67|   }
+  68| 
+  69|   [DataMember]
+  70|   public string NamespacesInfo
+  71|   {
+  72|     get => namespacesInfo;
+  73|     set => SetProperty(ref namespacesInfo, value);
+  74|   }
+  75| 
+  76|   [DataMember]
+  77|   public string FailedOpensInfo
+  78|   {
+  79|     get => failedOpensInfo;
+  80|     set => SetProperty(ref failedOpensInfo, value);
+  81|   }
+  82| 
+  83|   [DataMember]
+  84|   public string HotReloadInfo
+  85|   {
+  86|     get => hotReloadInfo;
+  87|     set => SetProperty(ref hotReloadInfo, value);
+  88|   }
+  89| 
+  90|   [DataMember]
+  91|   public bool IsLoading
+  92|   {
+  93|     get => isLoading;
+  94|     set => SetProperty(ref isLoading, value);
+  95|   }
+  96| 
+  97|   private async Task RefreshAsync(object? parameter, CancellationToken ct)
+  98|   {
+  99|     IsLoading = true;
+ 100|     try
+ 101|     {
+ 102|       var alive = await client.PingAsync(ct);
+ 103|       ConnectionStatus = alive ? "● Connected" : "○ Offline";
+ 104| 
+ 105|       if (!alive)
+ 106|       {
+ 107|         SessionInfo = "Daemon not running. Use 'SageFs: Start Daemon' to begin.";
+ 108|         AssembliesInfo = "";
+ 109|         NamespacesInfo = "";
+ 110|         FailedOpensInfo = "";
+ 111|         HotReloadInfo = "";
+ 112|         return;
+ 113|       }
+ 114| 
+ 115|       var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 116|       if (sessions.Count == 0)
+ 117|       {
+ 118|         SessionInfo = "No sessions active. Create a session to begin.";
+ 119|         AssembliesInfo = "";
+ 120|         NamespacesInfo = "";
+ 121|         FailedOpensInfo = "";
+ 122|         HotReloadInfo = "";
+ 123|         return;
+ 124|       }
+ 125| 
+ 126|       var active = sessions[0];
+ 127|       await FetchSessionDetailsAsync(active.Id, ct);
+ 128|     }
+ 129|     catch (Exception ex)
+ 130|     {
+ 131|       System.Diagnostics.Debug.WriteLine(
+ 132|         $"[SageFs] {nameof(SessionContextData)}.Refresh: {ex.GetType().Name}: {ex.Message}");
+ 133|       ConnectionStatus = "✗ Error";
+ 134|       SessionInfo = "⚠ Unable to load session information.\nClick '↻ Refresh' to retry, or check that the SageFs daemon is running.";
+ 135|     }
+ 136|     finally
+ 137|     {
+ 138|       IsLoading = false;
+ 139|     }
+ 140|   }
+ 141| 
+ 142|   private async Task PingAsync(CancellationToken ct)
+ 143|   {
+ 144|     try
+ 145|     {
+ 146|       var alive = await client.PingAsync(ct);
+ 147|       ConnectionStatus = alive ? "● Connected" : "○ Offline";
+ 148|     }
+ 149|     catch (Exception ex)
+ 150|     {
+ 151|       System.Diagnostics.Debug.WriteLine(
+ 152|         $"[SageFs] {nameof(SessionContextData)}.Ping: {ex.GetType().Name}: {ex.Message}");
+ 153|     }
+ 154|   }
+ 155| 
+ 156|   private void OnSessionStateChanged(object? sender, Core.SessionStreamState s)
+ 157|   {
+ 158|     ConnectionStatus = s.IsFaulted ? "✗ Faulted"
+ 159|       : s.IsReady ? "● Connected"
+ 160|       : "⟳ Connecting...";
+ 161| 
+ 162|     var sessionId = s.ActiveSessionId?.Value ?? "unknown";
+ 163|     var faultMsg = s.FaultMessage?.Value ?? "Unknown error";
+ 164| 
+ 165|     SessionInfo = s.IsFaulted
+ 166|       ? $"Session: {sessionId}\nStatus: FAULTED\nError: {faultMsg}"
+ 167|       : s.WarmupProgress != null
+ 168|         ? $"Session: {sessionId}\nStatus: Warming Up ({s.WarmupProgress.Value.Step}/{s.WarmupProgress.Value.Total})\n{s.WarmupProgress.Value.Message}"
+ 169|         : s.IsReady
+ 170|           ? $"Session: {sessionId}\nStatus: Ready\nLast Event: {FormatEvent(s.LastEvent?.Value)} at {s.LastEventAt:HH:mm:ss}"
+ 171|           : $"Session: {sessionId}\nStatus: Initializing";
+ 172| 
+ 173|     if (s.IsReady && s.ActiveSessionId != null)
+ 174|       _ = FetchSessionDetailsAsync(s.ActiveSessionId.Value, CancellationToken.None);
+ 175|   }
+ 176| 
+ 177|   private void OnEventReceived(object? sender, Core.SessionEvent evt)
+ 178|   {
+ 179|     var current = SessionInfo;
+ 180|     var lastLine = $"Last Event: {FormatEvent(evt)} at {DateTimeOffset.Now:HH:mm:ss}";
+ 181|     var idx = current.IndexOf("\nLast Event:", StringComparison.Ordinal);
+ 182|     SessionInfo = idx >= 0
+ 183|       ? current[..idx] + "\n" + lastLine
+ 184|       : current + "\n" + lastLine;
+ 185|   }
+ 186| 
+ 187|   private static string FormatEvent(Core.SessionEvent? evt)
+ 188|   {
+ 189|     if (evt == null) return "none";
+ 190|     if (evt.IsSessionStarted) return "session_started";
+ 191|     if (evt.IsSessionWarmupCompleted) return "session_warmup_completed";
+ 192|     if (evt.IsSessionWarmupProgress) return "session_warmup_progress";
+ 193|     if (evt.IsSessionReady) return "session_ready";
+ 194|     if (evt.IsSessionFaulted) return "session_faulted";
+ 195|     if (evt.IsSessionReset) return "session_reset";
+ 196|     if (evt.IsSessionHardReset) return "session_hard_reset";
+ 197|     if (evt.IsDaemonSessionCreated) return "daemon_session_created";
+ 198|     if (evt.IsDaemonSessionStopped) return "daemon_session_stopped";
+ 199|     if (evt.IsDaemonSessionSwitched) return "daemon_session_switched";
+ 200|     return "unknown";
+ 201|   }
+ 202| 
+ 203|   private async Task FetchSessionDetailsAsync(string sessionId, CancellationToken ct)
+ 204|   {
+ 205|     try
+ 206|     {
+ 207|       var warmup = await client.GetWarmupContextAsync(sessionId, ct);
+ 208|       if (warmup != null)
+ 209|       {
+ 210|         var w = warmup.Value;
+ 211|         var asmList = w.AssembliesLoaded.ToList();
+ 212|         AssembliesInfo = $"Assemblies ({asmList.Count} loaded, {w.WarmupDurationMs}ms warmup):\n" +
+ 213|           string.Join("\n", asmList.Select(a => $"  {a.Name} ({a.NamespaceCount} ns, {a.ModuleCount} mod)"));
+ 214| 
+ 215|         var nsList = w.NamespacesOpened.ToList();
+ 216|         NamespacesInfo = $"Namespaces ({nsList.Count} opened):\n" +
+ 217|           string.Join("\n", nsList.Select(n => $"  {n.Name} ({(n.IsModule ? "module" : "namespace")} via {n.Source})"));
+ 218| 
+ 219|         var failedList = w.FailedOpens.ToList();
+ 220|         FailedOpensInfo = failedList.Count > 0
+ 221|           ? $"Failed Opens ({failedList.Count}):\n" + string.Join("\n", failedList.Select(f => "  ✗ " + string.Join(" → ", f)))
+ 222|           : "No failed opens ✓";
+ 223|       }
+ 224|       else
+ 225|       {
+ 226|         AssembliesInfo = "Warmup context not available";
+ 227|         NamespacesInfo = "";
+ 228|         FailedOpensInfo = "";
+ 229|       }
+ 230| 
+ 231|       var hotReload = await client.GetHotReloadStateAsync(sessionId, ct);
+ 232|       if (hotReload != null)
+ 233|       {
+ 234|         var hr = hotReload.Value;
+ 235|         var fileList = hr.Files.ToList();
+ 236|         HotReloadInfo = $"Hot Reload ({hr.WatchedCount}/{fileList.Count} watched):\n" +
+ 237|           string.Join("\n", fileList.Select(f => $"  {(f.Watched ? "●" : "○")} {f.Path}"));
+ 238|       }
+ 239|       else
+ 240|       {
+ 241|         HotReloadInfo = "Hot reload not available";
+ 242|       }
+ 243|     }
+ 244|     catch (Exception ex)
+ 245|     {
+ 246|       System.Diagnostics.Debug.WriteLine(
+ 247|         $"[SageFs] {nameof(SessionContextData)}.FetchSessionDetails: {ex.GetType().Name}: {ex.Message}");
+ 248|     }
+ 249|   }
+ 250| 
+
+=== sagefs-vs/SageFs.VisualStudio/ToolWindows/TypeExplorerData.cs (213 lines)
+   1| namespace SageFs.VisualStudio.ToolWindows;
+   2| 
+   3| using System;
+   4| using System.Linq;
+   5| using System.Runtime.Serialization;
+   6| using System.Threading;
+   7| using System.Threading.Tasks;
+   8| using Microsoft.VisualStudio.Extensibility;
+   9| using Microsoft.VisualStudio.Extensibility.UI;
+  10| 
+  11| [DataContract]
+  12| internal class TypeExplorerData : NotifyPropertyChangedObject, IDisposable
+  13| {
+  14|   private readonly VisualStudioExtensibility extensibility;
+  15|   private readonly Core.SageFsClient client;
+  16|   private readonly Core.LiveTestingSubscriber? subscriber;
+  17| 
+  18|   private string namespacesText = "Loading...";
+  19|   private string typesText = "";
+  20|   private string searchQuery = "";
+  21|   private string statusMessage = "";
+  22| 
+  23|   public TypeExplorerData(VisualStudioExtensibility extensibility, Core.SageFsClient client,
+  24|     Core.LiveTestingSubscriber? subscriber = null)
+  25|   {
+  26|     this.extensibility = extensibility;
+  27|     this.client = client;
+  28|     this.subscriber = subscriber;
+  29|     this.RefreshCommand = new AsyncCommand(this.RefreshAsync);
+  30|     this.SearchCommand = new AsyncCommand(this.SearchAsync);
+  31| 
+  32|     if (subscriber != null)
+  33|       subscriber.FeatureReceived += OnFeatureReceived;
+  34| 
+  35|     _ = RefreshAsync(null, CancellationToken.None);
+  36|   }
+  37| 
+  38|   [DataMember] public IAsyncCommand RefreshCommand { get; }
+  39|   [DataMember] public IAsyncCommand SearchCommand { get; }
+  40| 
+  41|   [DataMember]
+  42|   public string NamespacesText
+  43|   {
+  44|     get => namespacesText;
+  45|     set => SetProperty(ref namespacesText, value);
+  46|   }
+  47| 
+  48|   [DataMember]
+  49|   public string TypesText
+  50|   {
+  51|     get => typesText;
+  52|     set => SetProperty(ref typesText, value);
+  53|   }
+  54| 
+  55|   [DataMember]
+  56|   public string SearchQuery
+  57|   {
+  58|     get => searchQuery;
+  59|     set => SetProperty(ref searchQuery, value);
+  60|   }
+  61| 
+  62|   [DataMember]
+  63|   public string StatusMessage
+  64|   {
+  65|     get => statusMessage;
+  66|     set => SetProperty(ref statusMessage, value);
+  67|   }
+  68| 
+  69|   // ── Daemon guard ──────────────────────────────────────────────────────────
+  70| 
+  71|   /// <summary>
+  72|   /// Returns true when the refresh should be skipped because the daemon is unreachable.
+  73|   /// Exposed as a pure static method for testability.
+  74|   /// </summary>
+  75|   internal static bool ShouldSkipRefresh(bool daemonReachable) => !daemonReachable;
+  76| 
+  77|   // ── SSE subscription ──────────────────────────────────────────────────────
+  78| 
+  79|   /// <summary>
+  80|   /// Returns true when the given SSE event type should trigger a TypeExplorer refresh.
+  81|   /// Exposed as a pure static method for testability.
+  82|   /// </summary>
+  83|   internal static bool ShouldRefreshOnEvent(string? eventType) =>
+  84|     eventType == "warmup_context_snapshot";
+  85| 
+  86|   private void OnFeatureReceived(object? sender, Core.FeatureEvent featureEvent)
+  87|   {
+  88|     if (featureEvent.IsWarmupContextSnapshot)
+  89|       _ = RefreshAsync(null, CancellationToken.None);
+  90|   }
+  91| 
+  92|   public void Dispose()
+  93|   {
+  94|     if (subscriber != null)
+  95|       subscriber.FeatureReceived -= OnFeatureReceived;
+  96|   }
+  97| 
+  98|   private async Task RefreshAsync(object? parameter, CancellationToken ct)
+  99|   {
+ 100|     try
+ 101|     {
+ 102|       using var pingSts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+ 103|       pingSts.CancelAfter(TimeSpan.FromSeconds(2));
+ 104|       var reachable = await client.PingAsync(pingSts.Token);
+ 105|       if (ShouldSkipRefresh(reachable))
+ 106|       {
+ 107|         StatusMessage = "⚠ SageFs daemon not running";
+ 108|         NamespacesText = "";
+ 109|         TypesText = "";
+ 110|         return;
+ 111|       }
+ 112|       StatusMessage = "";
+ 113| 
+ 114|       var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 115|       if (sessions.Count == 0)
+ 116|       {
+ 117|         NamespacesText = "No active sessions.";
+ 118|         TypesText = "";
+ 119|         return;
+ 120|       }
+ 121| 
+ 122|       var warmup = await client.GetWarmupContextAsync(sessions[0].Id, ct);
+ 123|       if (warmup == null)
+ 124|       {
+ 125|         NamespacesText = "Warmup context not available.";
+ 126|         return;
+ 127|       }
+ 128| 
+ 129|       var w = warmup.Value;
+ 130|       var nsList = w.NamespacesOpened.ToList();
+ 131|       var nsLines = nsList
+ 132|         .OrderBy(n => n.Name)
+ 133|         .Select(n => $"  {(n.IsModule ? "📦" : "📁")} {n.Name}")
+ 134|         .ToArray();
+ 135|       NamespacesText = $"Namespaces ({nsList.Count}):\n" + string.Join("\n", nsLines);
+ 136| 
+ 137|       var asmList = w.AssembliesLoaded.ToList();
+ 138|       var asmLines = asmList
+ 139|         .OrderBy(a => a.Name)
+ 140|         .Select(a => $"  📋 {a.Name} — {a.NamespaceCount} ns, {a.ModuleCount} mod")
+ 141|         .ToArray();
+ 142|       TypesText = $"Assemblies ({asmList.Count}):\n" + string.Join("\n", asmLines);
+ 143|     }
+ 144|     catch (Exception ex)
+ 145|     {
+ 146|       System.Diagnostics.Debug.WriteLine(
+ 147|         $"[SageFs] {nameof(TypeExplorerData)}.Refresh: {ex.GetType().Name}: {ex.Message}");
+ 148|       NamespacesText = "⚠ Unable to load type information.";
+ 149|       StatusMessage = "Could not reach the SageFs daemon. Click '↻' to retry, or check that the daemon is running.";
+ 150|     }
+ 151|   }
+ 152| 
+ 153|   private async Task SearchAsync(object? parameter, CancellationToken ct)
+ 154|   {
+ 155|     if (string.IsNullOrWhiteSpace(SearchQuery))
+ 156|     {
+ 157|       await RefreshAsync(null, ct);
+ 158|       return;
+ 159|     }
+ 160| 
+ 161|     try
+ 162|     {
+ 163|       using var pingSts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+ 164|       pingSts.CancelAfter(TimeSpan.FromSeconds(2));
+ 165|       var reachable = await client.PingAsync(pingSts.Token);
+ 166|       if (ShouldSkipRefresh(reachable))
+ 167|       {
+ 168|         StatusMessage = "⚠ SageFs daemon not running";
+ 169|         return;
+ 170|       }
+ 171|       StatusMessage = "";
+ 172| 
+ 173|       var sessions = (await client.GetSessionsAsync(ct)).ToList();
+ 174|       if (sessions.Count == 0)
+ 175|       {
+ 176|         NamespacesText = "No active sessions.";
+ 177|         return;
+ 178|       }
+ 179| 
+ 180|       var warmup = await client.GetWarmupContextAsync(sessions[0].Id, ct);
+ 181|       if (warmup == null) return;
+ 182| 
+ 183|       var w = warmup.Value;
+ 184|       var query = SearchQuery.ToLowerInvariant();
+ 185| 
+ 186|       var matchedNs = w.NamespacesOpened
+ 187|         .Where(n => n.Name.ToLowerInvariant().Contains(query))
+ 188|         .Select(n => $"  {(n.IsModule ? "📦" : "📁")} {n.Name}")
+ 189|         .ToArray();
+ 190| 
+ 191|       var matchedAsm = w.AssembliesLoaded
+ 192|         .Where(a => a.Name.ToLowerInvariant().Contains(query))
+ 193|         .Select(a => $"  📋 {a.Name}")
+ 194|         .ToArray();
+ 195| 
+ 196|       NamespacesText = matchedNs.Length > 0
+ 197|         ? $"Matching Namespaces ({matchedNs.Length}):\n" + string.Join("\n", matchedNs)
+ 198|         : "No matching namespaces.";
+ 199| 
+ 200|       TypesText = matchedAsm.Length > 0
+ 201|         ? $"Matching Assemblies ({matchedAsm.Length}):\n" + string.Join("\n", matchedAsm)
+ 202|         : "No matching assemblies.";
+ 203|     }
+ 204|     catch (Exception ex)
+ 205|     {
+ 206|       System.Diagnostics.Debug.WriteLine(
+ 207|         $"[SageFs] {nameof(TypeExplorerData)}.Search: {ex.GetType().Name}: {ex.Message}");
+ 208|       NamespacesText = "⚠ Search failed.";
+ 209|       StatusMessage = "Could not reach the SageFs daemon. Click '↻' to retry, or check that the daemon is running.";
+ 210|     }
+ 211|   }
+ 212| }
+ 213| 

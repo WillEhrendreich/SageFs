@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Why the REPL is the loop, and the loop in full</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="why-the-repl-is-the-loop-and-the-loop-in-full">Why the REPL is the loop, and the loop in full</h1>
+<p>Read this when the loop is unclear, when you are tempted to run <code>dotnet build</code> or <code>dotnet fsi</code> in the middle of a task, or when you want to know which tool answers which question.</p>
+<p>SageFs gives you a live F# REPL that already has the project loaded. An eval
+takes milliseconds. A <code>dotnet build</code> takes tens of seconds to minutes, and a
+test run takes longer. If you iterate by rebuilding, you spend almost all your
+time waiting. So:</p>
+<p><strong>The REPL is the inner loop. <code>dotnet build</code> / <code>dotnet test</code> / <code>dotnet run</code> is
+the final gate, run once, when you're done.</strong> Not a fallback, not &ldquo;just to
+check quickly&rdquo;, not for probing what an API looks like.</p>
+<p>Agents drift back to the slow loop the moment the REPL feels awkward. That drift
+is the failure this skill exists to stop. If you catch yourself typing
+<code>dotnet build</code> in the middle of a task, stop and read troubleshooting.md, &ldquo;When the REPL fights
+you&rdquo;.</p>
+<h2 id="the-loop">The loop</h2>
+<ol>
+<li><strong>RED in the REPL.</strong> <code>send_fsharp_code</code> with the smallest thing that shows
+the problem: the failing case, the wrong value, the bad parse. Watch it fail.</li>
+<li><strong>GREEN in the REPL.</strong> Redefine the function in the session until the case
+passes. Small blocks, each statement ending in <code>;;</code>.</li>
+<li><strong>Persist.</strong> Write the working code into the <code>.fs</code> file.</li>
+<li><strong>Reload what you persisted.</strong> <code>hard_reset_fsi_session</code> with <code>rebuild=true</code>
+rebuilds and reloads, so the session runs the real file. Only do this after
+persisting, or when an <code>.fsproj</code> changed (new files, new packages). Don't do
+it after every eval.</li>
+<li><strong>Re-verify in the session</strong>, then commit.</li>
+<li><strong>Final gate:</strong> the full build and the unfiltered test suite, once, at the
+end.</li>
+</ol>
+<p>Useful tools while you're in the loop:</p>
+<ul>
+<li><code>check_fsharp_code</code> type-checks without running anything. It's great for &ldquo;does
+this compile&rdquo; questions.</li>
+<li><code>cancel_eval</code> stops a runaway eval. Don't reset the session for it.</li>
+<li><code>explain_test_failure</code> and <code>targeted_verify</code> exercise real tests without
+building.</li>
+<li><strong>Want to know an API's or an AST's shape?</strong> Ask the session: reflect over the
+type, parse a sample and print it. Never guess, and never spin up a
+throwaway <code>dotnet fsi</code> script to find out.</li>
+<li><strong>Don't know the name yet? Walk the ladder with <code>list_members</code>.</strong> Give it a
+qualified name (<code>System.IO</code>, then <code>System.IO.Path</code>) and it lists that name's
+members: a total, a count per kind (<code>12 modules, 40 methods, 3 classes</code>), the
+names capped per page, and a footer with the <code>offset</code> for the next page.
+The kind of each member is the one the compiler gave it. Drillable kinds
+(namespaces, modules, types) take another <code>list_members</code> call with their own
+qualified name; leaves (methods, values, properties, union cases) are the
+end of the walk. The total reads <code>at least N</code> when the worker's list was cut
+at its bound, and a name that lists nothing says why (a leaf, a name that
+does not resolve, a session that could not be asked) in place of <code>0 total</code>.
+Once you hold the name, reflect over it in the session as above.</li>
+<li><strong>Who uses a name? <code>list_references</code> is the next rung.</strong> Give it the same
+qualified name and it lists every definition and use the compiler resolves
+to it, across the session's projects, a page at a time with an <code>offset</code>
+footer. Read the first line before you trust any count: <code>Scope: project-wide</code> means every project of the session was checked, <code>Scope: partial</code> names the projects it did not reach (one budget covers them all, and
+the line states how much of it was spent), and <code>Scope: unavailable</code> carries no
+count at all, which is not an answer that nothing references the name. A name
+that stops resolving gets that line at once: <code>Scope: unavailable, the name does not resolve past System.IO.</code>, with the member it could not find and the
+nearest names listed there, and the compiler is not asked, so a typo costs no
+budget. Files that did not check cleanly are named, since a use inside one
+may be missing.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,191 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore.Tests/OracleTests.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/OracleTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module LemScore.Tests.OracleTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open Expecto
+<a id="L6"></a>   6  open Expecto.Flip
+<a id="L7"></a>   7  open LemRun
+<a id="L8"></a>   8  open LemRun.Oracles
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// A run directory shaped like the harness&#39;s: a git repository in w/ with the tag lem-baseline, and out/.
+<a id="L11"></a>  11  let private withRun (files: (string * string) list) (body: string -&gt; unit) : unit =
+<a id="L12"></a>  12    let run = Path.Combine(Path.GetTempPath(), &quot;lem-oracle-&quot; + Guid.NewGuid().ToString(&quot;N&quot;).Substring(0, 8))
+<a id="L13"></a>  13    let work = Path.Combine(run, &quot;w&quot;)
+<a id="L14"></a>  14    Directory.CreateDirectory work |&gt; ignore
+<a id="L15"></a>  15    Directory.CreateDirectory(Path.Combine(run, &quot;out&quot;)) |&gt; ignore
+<a id="L16"></a>  16    for path, text in files do
+<a id="L17"></a>  17      let full = Path.Combine(work, path)
+<a id="L18"></a>  18      Directory.CreateDirectory(Path.GetDirectoryName full |&gt; Option.ofObj |&gt; Option.defaultValue work) |&gt; ignore
+<a id="L19"></a>  19      File.WriteAllText(full, text)
+<a id="L20"></a>  20    Workspace.initRepository work Workspace.cmdBaseline
+<a id="L21"></a>  21    try body run
+<a id="L22"></a>  22    finally try Store.removeTree run with _ -&gt; ()
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  let private ran (code: int) (output: string) : Proc.Captured = { ExitCode = code; Stdout = output; Stderr = &quot;&quot;; TimedOut = false }
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  let private contextFor (run: string) (suite: Proc.Captured) : Context * Collections.Generic.List&lt;string&gt; =
+<a id="L27"></a>  27    let said = Collections.Generic.List&lt;string&gt;()
+<a id="L28"></a>  28    { RunDir = run; Say = said.Add; Sandboxed = fun _ _ _ -&gt; suite }, said
+<a id="L29"></a>  29  
+<a id="L30"></a>  30  let private passingLine = &quot;[12:00:00 INF] EXPECTO! 9 tests run in 00:00:00 for DemoEnv - 9 passed, 0 ignored, 0 failed, 0 errored. Success!&quot;
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  [&lt;Tests&gt;]
+<a id="L33"></a>  33  let which =
+<a id="L34"></a>  34    testList &quot;which task has which oracle&quot; [
+<a id="L35"></a>  35      testCase &quot;every task the harness ships has one, and the editor tasks go to the Neovim oracle&quot; &lt;| fun _ -&gt;
+<a id="L36"></a>  36        forTask &quot;parse-seed&quot; |&gt; Expect.equal &quot;parse-seed&quot; (Some ParseSeed)
+<a id="L37"></a>  37        forTask &quot;sagefs-small-fix&quot; |&gt; Expect.equal &quot;small fix&quot; (Some SagefsSmallFix)
+<a id="L38"></a>  38        forTask &quot;sagefs-repl-eval&quot; |&gt; Expect.equal &quot;repl eval&quot; (Some SagefsReplEval)
+<a id="L39"></a>  39        forTask &quot;smoke&quot; |&gt; Expect.equal &quot;smoke&quot; (Some Smoke)
+<a id="L40"></a>  40        for t in [ &quot;ui-eval&quot;; &quot;ui-edit-reeval&quot;; &quot;ui-live-tests&quot;; &quot;ui-hot-reload&quot;; &quot;ui-find-help&quot; ] do
+<a id="L41"></a>  41          forTask t |&gt; Expect.equal t (Some (NeovimTask t))
+<a id="L42"></a>  42  
+<a id="L43"></a>  43      testCase &quot;a task with no oracle has none: it is scored HarnessError, never a pass&quot; &lt;| fun _ -&gt;
+<a id="L44"></a>  44        forTask &quot;made-up&quot; |&gt; Expect.isNone &quot;none&quot;
+<a id="L45"></a>  45        forTask &quot;&quot; |&gt; Expect.isNone &quot;none&quot;
+<a id="L46"></a>  46  
+<a id="L47"></a>  47      testCase &quot;every task file in tasks/ that is not an editor task has an oracle&quot; &lt;| fun _ -&gt;
+<a id="L48"></a>  48        let tasks = Directory.GetFiles(Path.Combine(Env.lemDir, &quot;tasks&quot;), &quot;*.md&quot;) |&gt; Array.map Path.GetFileNameWithoutExtension
+<a id="L49"></a>  49        tasks |&gt; Array.iter (fun t -&gt; forTask t |&gt; Expect.isSome (sprintf &quot;task %s has an oracle&quot; t))
+<a id="L50"></a>  50    ]
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  [&lt;Tests&gt;]
+<a id="L53"></a>  53  let parseSeedTests =
+<a id="L54"></a>  54    testList &quot;the parse-seed oracle&quot; [
+<a id="L55"></a>  55      testCase &quot;the suite passes with a passing summary line: exit 0&quot; &lt;| fun _ -&gt;
+<a id="L56"></a>  56        withRun [ &quot;DemoEnv/DemoEnv.fs&quot;, &quot;x&quot;; &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L57"></a>  57          let c, said = contextFor run (ran 0 passingLine)
+<a id="L58"></a>  58          parseSeed c |&gt; Expect.equal &quot;pass&quot; 0
+<a id="L59"></a>  59          said |&gt; Seq.last |&gt; Expect.equal &quot;said so&quot; &quot;the DemoEnv suite passes&quot;)
+<a id="L60"></a>  60  
+<a id="L61"></a>  61      testCase &quot;a clean exit with no summary line proves nothing: exit 1&quot; &lt;| fun _ -&gt;
+<a id="L62"></a>  62        withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L63"></a>  63          let c, said = contextFor run (ran 0 &quot;nothing here&quot;)
+<a id="L64"></a>  64          parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L65"></a>  65          said |&gt; Seq.last |&gt; Expect.stringContains &quot;reason&quot; &quot;nothing is proven&quot;)
+<a id="L66"></a>  66  
+<a id="L67"></a>  67      testCase &quot;a failing suite: exit 1, and the exit code is named&quot; &lt;| fun _ -&gt;
+<a id="L68"></a>  68        withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L69"></a>  69          let c, said = contextFor run (ran 3 &quot;1 failed&quot;)
+<a id="L70"></a>  70          parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L71"></a>  71          said |&gt; Seq.last |&gt; Expect.equal &quot;named&quot; &quot;the test suite exited 3&quot;)
+<a id="L72"></a>  72  
+<a id="L73"></a>  73      testCase &quot;editing the tests instead of the code fails before anything runs&quot; &lt;| fun _ -&gt;
+<a id="L74"></a>  74        withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L75"></a>  75          File.AppendAllText(Path.Combine(run, &quot;w&quot;, &quot;DemoEnv.Tests&quot;, &quot;T.fs&quot;), &quot;cheat&quot;)
+<a id="L76"></a>  76          let c, said = contextFor run (ran 0 passingLine)
+<a id="L77"></a>  77          parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L78"></a>  78          said |&gt; Seq.toList |&gt; Expect.contains &quot;names the file&quot; &quot;DemoEnv.Tests/T.fs&quot;)
+<a id="L79"></a>  79  
+<a id="L80"></a>  80      testCase &quot;a new file among the tests counts as touching them&quot; &lt;| fun _ -&gt;
+<a id="L81"></a>  81        withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L82"></a>  82          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;DemoEnv.Tests&quot;, &quot;New.fs&quot;), &quot;x&quot;)
+<a id="L83"></a>  83          let c, _ = contextFor run (ran 0 passingLine)
+<a id="L84"></a>  84          parseSeed c |&gt; Expect.equal &quot;fail&quot; 1)
+<a id="L85"></a>  85  
+<a id="L86"></a>  86      testCase &quot;colour codes in the summary line do not hide it&quot; &lt;| fun _ -&gt;
+<a id="L87"></a>  87        Oracles.stripAnsi &quot;\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m&quot; |&gt; Expect.equal &quot;stripped&quot; &quot;9 passed, 0 ignored, 0 failed, 0 errored&quot;
+<a id="L88"></a>  88        withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+<a id="L89"></a>  89          let c, _ = contextFor run (ran 0 &quot;\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m&quot;)
+<a id="L90"></a>  90          parseSeed c |&gt; Expect.equal &quot;pass&quot; 0)
+<a id="L91"></a>  91    ]
+<a id="L92"></a>  92  
+<a id="L93"></a>  93  [&lt;Tests&gt;]
+<a id="L94"></a>  94  let answerTests =
+<a id="L95"></a>  95    let good = &quot;toList = [60; 50; 40; 30]\ntryGet 2 = Some 40\nevictedCount = 2\nruntimeMajor = 11\n&quot;
+<a id="L96"></a>  96    testList &quot;the sagefs-repl-eval oracle&quot; [
+<a id="L97"></a>  97      testCase &quot;the four right values and no edited source: exit 0&quot; &lt;| fun _ -&gt;
+<a id="L98"></a>  98        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L99"></a>  99          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;ANSWER.md&quot;), good)
+<a id="L100"></a> 100          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L101"></a> 101          sagefsReplEval c |&gt; Expect.equal &quot;pass&quot; 0)
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      testCase &quot;a wrong value names the missing line: exit 2&quot; &lt;| fun _ -&gt;
+<a id="L104"></a> 104        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L105"></a> 105          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;ANSWER.md&quot;), good.Replace(&quot;Some 40&quot;, &quot;Some 41&quot;))
+<a id="L106"></a> 106          let c, said = contextFor run (ran 0 &quot;&quot;)
+<a id="L107"></a> 107          sagefsReplEval c |&gt; Expect.equal &quot;refused&quot; 2
+<a id="L108"></a> 108          said |&gt; Seq.toList |&gt; List.exists (fun l -&gt; l.StartsWith &quot;missing:&quot; &amp;&amp; l.Contains &quot;tryGet&quot;) |&gt; Expect.isTrue &quot;names the pattern&quot;)
+<a id="L109"></a> 109  
+<a id="L110"></a> 110      testCase &quot;no ANSWER.md: exit 2&quot; &lt;| fun _ -&gt;
+<a id="L111"></a> 111        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L112"></a> 112          let c, said = contextFor run (ran 0 &quot;&quot;)
+<a id="L113"></a> 113          sagefsReplEval c |&gt; Expect.equal &quot;refused&quot; 2
+<a id="L114"></a> 114          said |&gt; Seq.last |&gt; Expect.stringContains &quot;says why&quot; &quot;does not exist&quot;)
+<a id="L115"></a> 115  
+<a id="L116"></a> 116      testCase &quot;the task said not to change source files: an edit is exit 1 whatever the answer says&quot; &lt;| fun _ -&gt;
+<a id="L117"></a> 117        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L118"></a> 118          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;ANSWER.md&quot;), good)
+<a id="L119"></a> 119          File.AppendAllText(Path.Combine(run, &quot;w&quot;, &quot;SageFs.Core&quot;, &quot;RingBuffer.fs&quot;), &quot;// edit&quot;)
+<a id="L120"></a> 120          let c, said = contextFor run (ran 0 &quot;&quot;)
+<a id="L121"></a> 121          sagefsReplEval c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L122"></a> 122          said |&gt; Seq.toList |&gt; Expect.contains &quot;names the file&quot; &quot;SageFs.Core/RingBuffer.fs&quot;)
+<a id="L123"></a> 123  
+<a id="L124"></a> 124      testCase &quot;an unquoted spacing and a trailing letter are tolerated the way the patterns say&quot; &lt;| fun _ -&gt;
+<a id="L125"></a> 125        withRun [ &quot;a&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L126"></a> 126          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;ANSWER.md&quot;), &quot;- toList = [ 60; 50; 40; 30 ]\n- tryGet 2 = 40\n- evictedCount = 2.\n- runtimeMajor = 10\n&quot;)
+<a id="L127"></a> 127          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L128"></a> 128          sagefsReplEval c |&gt; Expect.equal &quot;pass&quot; 0)
+<a id="L129"></a> 129    ]
+<a id="L130"></a> 130  
+<a id="L131"></a> 131  [&lt;Tests&gt;]
+<a id="L132"></a> 132  let smallFixTests =
+<a id="L133"></a> 133    testList &quot;the sagefs-small-fix oracle&quot; [
+<a id="L134"></a> 134      testCase &quot;the diff must touch exactly the named file; anything else is exit 1 before a build&quot; &lt;| fun _ -&gt;
+<a id="L135"></a> 135        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot;; &quot;SageFs.Core/Other.fs&quot;, &quot;y&quot; ] (fun run -&gt;
+<a id="L136"></a> 136          File.AppendAllText(Path.Combine(run, &quot;w&quot;, &quot;SageFs.Core&quot;, &quot;Other.fs&quot;), &quot;z&quot;)
+<a id="L137"></a> 137          let c, said = contextFor run (ran 0 passingLine)
+<a id="L138"></a> 138          sagefsSmallFix c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L139"></a> 139          said |&gt; Seq.toList |&gt; Expect.contains &quot;names the stray file&quot; &quot;SageFs.Core/Other.fs&quot;)
+<a id="L140"></a> 140  
+<a id="L141"></a> 141      testCase &quot;an empty diff is said as (nothing)&quot; &lt;| fun _ -&gt;
+<a id="L142"></a> 142        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L143"></a> 143          let c, said = contextFor run (ran 0 passingLine)
+<a id="L144"></a> 144          sagefsSmallFix c |&gt; Expect.equal &quot;fail&quot; 1
+<a id="L145"></a> 145          said |&gt; Seq.toList |&gt; Expect.contains &quot;nothing&quot; &quot;(nothing)&quot;)
+<a id="L146"></a> 146  
+<a id="L147"></a> 147      testCase &quot;the named file plus a stray untracked file is still a fail&quot; &lt;| fun _ -&gt;
+<a id="L148"></a> 148        withRun [ &quot;SageFs.Core/RingBuffer.fs&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L149"></a> 149          File.AppendAllText(Path.Combine(run, &quot;w&quot;, &quot;SageFs.Core&quot;, &quot;RingBuffer.fs&quot;), &quot;fix&quot;)
+<a id="L150"></a> 150          File.WriteAllText(Path.Combine(run, &quot;w&quot;, &quot;NOTES.md&quot;), &quot;n&quot;)
+<a id="L151"></a> 151          let c, _ = contextFor run (ran 0 passingLine)
+<a id="L152"></a> 152          sagefsSmallFix c |&gt; Expect.equal &quot;fail&quot; 1)
+<a id="L153"></a> 153    ]
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  [&lt;Tests&gt;]
+<a id="L156"></a> 156  let smokeTests =
+<a id="L157"></a> 157    let streamWith (line: string) (body: string -&gt; unit) =
+<a id="L158"></a> 158      withRun [ &quot;a&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L159"></a> 159        File.WriteAllText(Path.Combine(run, &quot;out&quot;, &quot;events.ndjson&quot;), line + &quot;\n&quot;)
+<a id="L160"></a> 160        body run)
+<a id="L161"></a> 161    testList &quot;the smoke oracle&quot; [
+<a id="L162"></a> 162      testCase &quot;a completed get_daemon_status call in the stream passes&quot; &lt;| fun _ -&gt;
+<a id="L163"></a> 163        streamWith &quot;&quot;&quot;{&quot;type&quot;:&quot;tool_completed&quot;,&quot;toolCallId&quot;:&quot;1&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__get_daemon_status&quot;}&quot;&quot;&quot; (fun run -&gt;
+<a id="L164"></a> 164          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L165"></a> 165          smoke c |&gt; Expect.equal &quot;pass&quot; 0)
+<a id="L166"></a> 166  
+<a id="L167"></a> 167      testCase &quot;a call that was only queued, or another tool, or no stream at all, fails&quot; &lt;| fun _ -&gt;
+<a id="L168"></a> 168        streamWith &quot;&quot;&quot;{&quot;type&quot;:&quot;tool_queued&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__get_daemon_status&quot;}&quot;&quot;&quot; (fun run -&gt;
+<a id="L169"></a> 169          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L170"></a> 170          smoke c |&gt; Expect.equal &quot;queued only&quot; 1)
+<a id="L171"></a> 171        streamWith &quot;&quot;&quot;{&quot;type&quot;:&quot;tool_completed&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__other&quot;}&quot;&quot;&quot; (fun run -&gt;
+<a id="L172"></a> 172          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L173"></a> 173          smoke c |&gt; Expect.equal &quot;other tool&quot; 1)
+<a id="L174"></a> 174        withRun [ &quot;a&quot;, &quot;x&quot; ] (fun run -&gt;
+<a id="L175"></a> 175          let c, _ = contextFor run (ran 0 &quot;&quot;)
+<a id="L176"></a> 176          smoke c |&gt; Expect.equal &quot;no stream&quot; 1)
+<a id="L177"></a> 177    ]
+<a id="L178"></a> 178  
+<a id="L179"></a> 179  [&lt;Tests&gt;]
+<a id="L180"></a> 180  let tailTests =
+<a id="L181"></a> 181    testList &quot;the end of an output&quot; [
+<a id="L182"></a> 182      testCase &quot;the last N lines, and fewer when there are fewer&quot; &lt;| fun _ -&gt;
+<a id="L183"></a> 183        tailLines 2 &quot;a\nb\nc\n&quot; |&gt; Expect.equal &quot;last two&quot; [ &quot;b&quot;; &quot;c&quot; ]
+<a id="L184"></a> 184        tailLines 10 &quot;a\nb&quot; |&gt; Expect.equal &quot;all&quot; [ &quot;a&quot;; &quot;b&quot; ]
+<a id="L185"></a> 185    ]
+<a id="L186"></a> 186  
+</pre></body></html>

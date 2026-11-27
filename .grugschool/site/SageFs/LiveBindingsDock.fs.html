@@ -1,0 +1,1176 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/LiveBindingsDock.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/LiveBindingsDock.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The live bindings, in the dashboard&#39;s bottom dock: a watch window, where the Evaluate box used to be.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// What is on screen is `DockPanes.PaneState.decide`&#39;s answer, drawn. A session with bindings shows the pane. A session with none
+<a id="L4"></a>   4  /// collapses it to ONE line that says why and offers a pin that opens it anyway. No session says that, with no pin to offer.
+<a id="L5"></a>   5  /// The pin is a Datastar signal (`DockSignals.LivePanePinned`): the server renders both answers and the signal picks, so the
+<a id="L6"></a>   6  /// GET render and the SSE stream cannot disagree about it, and a morph cannot undo it.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// The pane is a tree: a record by field, a union by case, a collection by item, bounded in depth and size by the walk itself
+<a id="L9"></a>   9  /// (a row that was cut says so). A change shows as a brief flash on the value that changed, drawn by `dashboard.css` from
+<a id="L10"></a>  10  /// what the SSE morph really rewrote, so only a changed value flashes and nothing polls. Each top-level binding can be pinned to
+<a id="L11"></a>  11  /// the top, and a filter by name hides the rest. Both are signals too, applied with `data-class`, so the one `#main` morph is
+<a id="L12"></a>  12  /// still the only render path and a push never resets what the user chose.
+<a id="L13"></a>  13  ///
+<a id="L14"></a>  14  /// A row the walk listed without reading keeps its click-to-run button, its deadline and its refusals exactly as they were.
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// A row the session&#39;s files have something to say about gets a strip under it (`LiveBindingsTweakView`): where its value lives, and
+<a id="L17"></a>  17  /// the knob the state allows. The pane is handed that as a `TweakView` (`renderDockWith`); one with none draws exactly what it drew
+<a id="L18"></a>  18  /// before, and a row not in the view gets no strip.
+<a id="L19"></a>  19  module SageFs.Server.LiveBindingsDock
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  open System
+<a id="L22"></a>  22  open Falco.Markup
+<a id="L23"></a>  23  open Falco.Datastar
+<a id="L24"></a>  24  open SageFs
+<a id="L25"></a>  25  open SageFs.Features
+<a id="L26"></a>  26  open SageFs.Features.Tweak.BindingTweak
+<a id="L27"></a>  27  open SageFs.Features.Tweak.WatchTabs
+<a id="L28"></a>  28  open SageFs.Server.DashboardTypes
+<a id="L29"></a>  29  open SageFs.Server.DashboardFragments
+<a id="L30"></a>  30  open SageFs.Server.DockPanes
+<a id="L31"></a>  31  open SageFs.Server.LiveBindingsTweakView
+<a id="L32"></a>  32  open SageFs.Server.DashboardSinks
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  /// Client-side state of the dock. All three are plain signals declared once in the page shell.
+<a id="L35"></a>  35  module DockSignals =
+<a id="L36"></a>  36    /// What the filter box holds.
+<a id="L37"></a>  37    let [&lt;Literal&gt;] LiveFilter = &quot;liveFilter&quot;
+<a id="L38"></a>  38    /// The top-level bindings pinned to the top, as a comma-joined list of the names&#39; hex, with a comma on both ends.
+<a id="L39"></a>  39    let [&lt;Literal&gt;] LivePins = &quot;livePins&quot;
+<a id="L40"></a>  40    /// Whether the pane is pinned open even with no bindings.
+<a id="L41"></a>  41    let [&lt;Literal&gt;] LivePanePinned = &quot;livePanePinned&quot;
+<a id="L42"></a>  42    /// Whether the pane&#39;s tree is folded away, so the dock is one row again.
+<a id="L43"></a>  43    let [&lt;Literal&gt;] LivePaneCollapsed = &quot;livePaneCollapsed&quot;
+<a id="L44"></a>  44    /// The open tab (`WatchTab.token`): which of the bindings are listed.
+<a id="L45"></a>  45    let [&lt;Literal&gt;] LiveTab = &quot;liveTab&quot;
+<a id="L46"></a>  46    /// Where a tab click posts, so the server knows which tab the page has open.
+<a id="L47"></a>  47    let [&lt;Literal&gt;] LiveTabEndpoint = &quot;/dashboard/live-tab&quot;
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    /// The initial value of every signal above, for the page shell.
+<a id="L50"></a>  50    let initial : XmlAttribute list =
+<a id="L51"></a>  51      [ Ds.signal (LiveFilter, &quot;&quot;)
+<a id="L52"></a>  52        Sink.signal LiveTab (UserText.ofString (WatchTab.token WatchTab.All))
+<a id="L53"></a>  53        Ds.signal (LivePins, &quot;,&quot;)
+<a id="L54"></a>  54        Ds.signal (LivePanePinned, false)
+<a id="L55"></a>  55        Ds.signal (LivePaneCollapsed, false) ]
+<a id="L56"></a>  56      // What the view panel stages before it posts (LiveBindingsViewPanel): declared once, with the dock&#39;s own.
+<a id="L57"></a>  57      @ LiveBindingsViewPanel.ViewSignals.initial
+<a id="L58"></a>  58      // What a row&#39;s knob stages before it posts (LiveBindingsTweakView): declared once, with the dock&#39;s own.
+<a id="L59"></a>  59      @ TweakSignals.initial
+<a id="L60"></a>  60      // What the Watch tab&#39;s box holds and its last note (LiveBindingsWatch).
+<a id="L61"></a>  61      @ LiveBindingsWatch.WatchSignals.initial
+<a id="L62"></a>  62  
+<a id="L63"></a>  63  module DockIds =
+<a id="L64"></a>  64    let [&lt;Literal&gt;] Dock = &quot;live-dock&quot;
+<a id="L65"></a>  65    let [&lt;Literal&gt;] Pane = &quot;live-pane&quot;
+<a id="L66"></a>  66    let [&lt;Literal&gt;] CollapsedBar = &quot;live-dock-bar&quot;
+<a id="L67"></a>  67    let [&lt;Literal&gt;] Filter = &quot;live-filter&quot;
+<a id="L68"></a>  68    let [&lt;Literal&gt;] Tree = &quot;live-tree&quot;
+<a id="L69"></a>  69    let [&lt;Literal&gt;] BarPin = &quot;live-bar-pin&quot;
+<a id="L70"></a>  70    let [&lt;Literal&gt;] PanePin = &quot;live-pane-pin&quot;
+<a id="L71"></a>  71    let [&lt;Literal&gt;] EmptyState = &quot;live-empty-state&quot;
+<a id="L72"></a>  72    let [&lt;Literal&gt;] NoMatch = &quot;live-nomatch&quot;
+<a id="L73"></a>  73    let [&lt;Literal&gt;] PaneCollapse = &quot;live-pane-collapse&quot;
+<a id="L74"></a>  74    let [&lt;Literal&gt;] ModeLabel = &quot;live-mode-label&quot;
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    /// Every element the morph keeps client-owned attributes on has an id of its own, so the morph matches it by id and never
+<a id="L77"></a>  77    /// by position: matched by position, a preserved `class` would be carried from whatever stood in that slot before.
+<a id="L78"></a>  78    let binding (name: string) : string = sprintf &quot;lb_%s&quot; (Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes name))
+<a id="L79"></a>  79    let bindingPin (name: string) : string = sprintf &quot;lbp_%s&quot; (Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes name))
+<a id="L80"></a>  80  
+<a id="L81"></a>  81  /// What the dock has to show, before it is decided how.
+<a id="L82"></a>  82  type BindingsSource =
+<a id="L83"></a>  83    /// The worker&#39;s walked values: the tree.
+<a id="L84"></a>  84    | WalkedBindings of LiveBindingsPane.PaneView
+<a id="L85"></a>  85    /// No walk has come back (a session that has not answered one yet), but FSI printed bindings: the text panel that always
+<a id="L86"></a>  86    /// listed them, with its shadowed names.
+<a id="L87"></a>  87    | PrintedBindings of BindingExplorer.BindingScopeSnapshot
+<a id="L88"></a>  88    | NothingBound
+<a id="L89"></a>  89  
+<a id="L90"></a>  90  module BindingsSource =
+<a id="L91"></a>  91    let presence (source: BindingsSource) : BindingsPresence =
+<a id="L92"></a>  92      match source with
+<a id="L93"></a>  93      | WalkedBindings view -&gt; BindingsPresence.ofCount view.Snapshot.Bindings.Length
+<a id="L94"></a>  94      | PrintedBindings scope -&gt; BindingsPresence.ofCount scope.ActiveBindings.Count
+<a id="L95"></a>  95      | NothingBound -&gt; NoBindingsYet
+<a id="L96"></a>  96  
+<a id="L97"></a>  97    /// The prefix of the names the tooling binds in every session (`_SageFsHotReload`, `_SageFsCompExpr`). They are not the
+<a id="L98"></a>  98    /// user&#39;s bindings, so they are not on the watch window and not in its count.
+<a id="L99"></a>  99    let [&lt;Literal&gt;] InfrastructurePrefix = &quot;_SageFs&quot;
+<a id="L100"></a> 100  
+<a id="L101"></a> 101    let isInfrastructure (name: string) : bool = name.StartsWith(InfrastructurePrefix, StringComparison.Ordinal)
+<a id="L102"></a> 102  
+<a id="L103"></a> 103    /// The walked values of a session, without the tooling&#39;s own bindings.
+<a id="L104"></a> 104    let ofWalked (view: LiveBindingsPane.PaneView) : BindingsSource =
+<a id="L105"></a> 105      let own = view.Snapshot.Bindings |&gt; List.filter (fun binding -&gt; not (isInfrastructure binding.Name))
+<a id="L106"></a> 106      WalkedBindings { view with Snapshot = { view.Snapshot with Bindings = own } }
+<a id="L107"></a> 107  
+<a id="L108"></a> 108    /// What FSI printed, if it printed any. For a session with no walk yet; the walked values win whenever there are any.
+<a id="L109"></a> 109    let ofPrinted (printed: BindingExplorer.BindingScopeSnapshot option) : BindingsSource =
+<a id="L110"></a> 110      match printed with
+<a id="L111"></a> 111      | Some scope when scope.ActiveBindings.Count &gt; 0 -&gt; PrintedBindings scope
+<a id="L112"></a> 112      | Some _
+<a id="L113"></a> 113      | None -&gt; NothingBound
+<a id="L114"></a> 114  
+<a id="L115"></a> 115  /// How a pane&#39;s visibility follows the pin.
+<a id="L116"></a> 116  type PinDisplay =
+<a id="L117"></a> 117    | ShownAlways
+<a id="L118"></a> 118    | ShownUnlessPinned
+<a id="L119"></a> 119    | ShownOnlyWhilePinned
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  /// What the pane&#39;s kind of value is, in one word. Exhaustive, so a new kind cannot arrive unnamed.
+<a id="L122"></a> 122  let kindLabel (kind: LiveValueTree.NodeKind) : string =
+<a id="L123"></a> 123    match kind with
+<a id="L124"></a> 124    | LiveValueTree.NodeKind.Leaf -&gt; &quot;value&quot;
+<a id="L125"></a> 125    | LiveValueTree.NodeKind.NotEvaluated _ -&gt; &quot;held&quot;
+<a id="L126"></a> 126    | LiveValueTree.NodeKind.Record -&gt; &quot;record&quot;
+<a id="L127"></a> 127    | LiveValueTree.NodeKind.List -&gt; &quot;list&quot;
+<a id="L128"></a> 128    | LiveValueTree.NodeKind.Map -&gt; &quot;map&quot;
+<a id="L129"></a> 129    | LiveValueTree.NodeKind.Option -&gt; &quot;option&quot;
+<a id="L130"></a> 130    | LiveValueTree.NodeKind.Union -&gt; &quot;union&quot;
+<a id="L131"></a> 131    | LiveValueTree.NodeKind.Tuple -&gt; &quot;tuple&quot;
+<a id="L132"></a> 132    | LiveValueTree.NodeKind.Array -&gt; &quot;array&quot;
+<a id="L133"></a> 133    | LiveValueTree.NodeKind.Class -&gt; &quot;class&quot;
+<a id="L134"></a> 134    | LiveValueTree.NodeKind.Closure -&gt; &quot;closure&quot;
+<a id="L135"></a> 135    | LiveValueTree.NodeKind.Cycle -&gt; &quot;cycle&quot;
+<a id="L136"></a> 136    | LiveValueTree.NodeKind.Truncated -&gt; &quot;truncated&quot;
+<a id="L137"></a> 137  
+<a id="L138"></a> 138  /// The .NET names of the types a leaf is drawn as a number for.
+<a id="L139"></a> 139  let numericTypeNames : Set&lt;string&gt; =
+<a id="L140"></a> 140    set [ &quot;Byte&quot;; &quot;SByte&quot;; &quot;Int16&quot;; &quot;UInt16&quot;; &quot;Int32&quot;; &quot;UInt32&quot;; &quot;Int64&quot;; &quot;UInt64&quot;; &quot;Single&quot;; &quot;Double&quot;; &quot;Decimal&quot;; &quot;BigInteger&quot; ]
+<a id="L141"></a> 141  
+<a id="L142"></a> 142  /// What a leaf&#39;s value is, for the colour it is drawn in and the glyph it carries. Anything that is neither text nor a number keeps
+<a id="L143"></a> 143  /// the default colour, so a colour always means something.
+<a id="L144"></a> 144  [&lt;RequireQualifiedAccess&gt;]
+<a id="L145"></a> 145  type ValueTone =
+<a id="L146"></a> 146    | TextTone
+<a id="L147"></a> 147    | NumberTone
+<a id="L148"></a> 148    | PlainTone
+<a id="L149"></a> 149  
+<a id="L150"></a> 150  let valueToneOf (kind: LiveValueTree.NodeKind) (typeName: string) : ValueTone =
+<a id="L151"></a> 151    match kind with
+<a id="L152"></a> 152    | LiveValueTree.NodeKind.Leaf -&gt;
+<a id="L153"></a> 153      match typeName = &quot;String&quot;, numericTypeNames.Contains typeName with
+<a id="L154"></a> 154      | true, _ -&gt; ValueTone.TextTone
+<a id="L155"></a> 155      | false, true -&gt; ValueTone.NumberTone
+<a id="L156"></a> 156      | false, false -&gt; ValueTone.PlainTone
+<a id="L157"></a> 157    | LiveValueTree.NodeKind.NotEvaluated _
+<a id="L158"></a> 158    | LiveValueTree.NodeKind.Record
+<a id="L159"></a> 159    | LiveValueTree.NodeKind.List
+<a id="L160"></a> 160    | LiveValueTree.NodeKind.Map
+<a id="L161"></a> 161    | LiveValueTree.NodeKind.Option
+<a id="L162"></a> 162    | LiveValueTree.NodeKind.Union
+<a id="L163"></a> 163    | LiveValueTree.NodeKind.Tuple
+<a id="L164"></a> 164    | LiveValueTree.NodeKind.Array
+<a id="L165"></a> 165    | LiveValueTree.NodeKind.Class
+<a id="L166"></a> 166    | LiveValueTree.NodeKind.Closure
+<a id="L167"></a> 167    | LiveValueTree.NodeKind.Cycle
+<a id="L168"></a> 168    | LiveValueTree.NodeKind.Truncated -&gt; ValueTone.PlainTone
+<a id="L169"></a> 169  
+<a id="L170"></a> 170  /// The extra class a value is drawn with, from the theme&#39;s syntax tokens (`--syn-string`, `--syn-number`).
+<a id="L171"></a> 171  let valueToneClass (tone: ValueTone) : string =
+<a id="L172"></a> 172    match tone with
+<a id="L173"></a> 173    | ValueTone.TextTone -&gt; &quot; live-v-string&quot;
+<a id="L174"></a> 174    | ValueTone.NumberTone -&gt; &quot; live-v-number&quot;
+<a id="L175"></a> 175    | ValueTone.PlainTone -&gt; &quot;&quot;
+<a id="L176"></a> 176  
+<a id="L177"></a> 177  /// The class a freshness chip is drawn with, one per tone, from the theme&#39;s semantic tokens (pass, info, warn, fail).
+<a id="L178"></a> 178  let freshnessClass (tone: Tweak.LoopFreshness.FreshnessTone) : string =
+<a id="L179"></a> 179    match tone with
+<a id="L180"></a> 180    | Tweak.LoopFreshness.FreshnessTone.Current -&gt; &quot;live-fresh-current&quot;
+<a id="L181"></a> 181    | Tweak.LoopFreshness.FreshnessTone.Moving -&gt; &quot;live-fresh-moving&quot;
+<a id="L182"></a> 182    | Tweak.LoopFreshness.FreshnessTone.Held -&gt; &quot;live-fresh-held&quot;
+<a id="L183"></a> 183    | Tweak.LoopFreshness.FreshnessTone.Failed -&gt; &quot;live-fresh-failed&quot;
+<a id="L184"></a> 184  
+<a id="L185"></a> 185  /// How current the values are, from the test loop: a square dot in the state&#39;s colour and the state in a word, with the sentence as the
+<a id="L186"></a> 186  /// tooltip. The word is markup, so the state is never told by colour alone.
+<a id="L187"></a> 187  let freshnessChip (chip: Tweak.LoopFreshness.Chip) : XmlNode =
+<a id="L188"></a> 188    Elem.span
+<a id="L189"></a> 189      [ Attr.class&#39; (&quot;live-freshness &quot; + freshnessClass chip.Tone)
+<a id="L190"></a> 190        testid &quot;live-freshness&quot;
+<a id="L191"></a> 191        Attr.title (attrEnc chip.Detail) ]
+<a id="L192"></a> 192      [ Elem.span [ Attr.class&#39; &quot;live-freshness-dot&quot;; Attr.create &quot;aria-hidden&quot; &quot;true&quot; ] []
+<a id="L193"></a> 193        textEnc chip.Word ]
+<a id="L194"></a> 194  
+<a id="L195"></a> 195  /// What a glyph stands for. The glyph drawn on a row and the line that explains it in the legend both come from this, so a glyph
+<a id="L196"></a> 196  /// cannot be drawn that the legend does not name.
+<a id="L197"></a> 197  [&lt;RequireQualifiedAccess&gt;]
+<a id="L198"></a> 198  type GlyphKind =
+<a id="L199"></a> 199    | TextValue
+<a id="L200"></a> 200    | NumberValue
+<a id="L201"></a> 201    | PlainValue
+<a id="L202"></a> 202    | RecordValue
+<a id="L203"></a> 203    | ListValue
+<a id="L204"></a> 204    | ArrayValue
+<a id="L205"></a> 205    | MapValue
+<a id="L206"></a> 206    | OptionValue
+<a id="L207"></a> 207    | UnionValue
+<a id="L208"></a> 208    | TupleValue
+<a id="L209"></a> 209    | ClassValue
+<a id="L210"></a> 210    | FunctionValue
+<a id="L211"></a> 211    | SelfReference
+<a id="L212"></a> 212    | CutShort
+<a id="L213"></a> 213    | Unread
+<a id="L214"></a> 214  
+<a id="L215"></a> 215  module GlyphKind =
+<a id="L216"></a> 216    /// Every glyph, in the order the legend lists them.
+<a id="L217"></a> 217    let all : GlyphKind list =
+<a id="L218"></a> 218      [ GlyphKind.TextValue
+<a id="L219"></a> 219        GlyphKind.NumberValue
+<a id="L220"></a> 220        GlyphKind.PlainValue
+<a id="L221"></a> 221        GlyphKind.RecordValue
+<a id="L222"></a> 222        GlyphKind.ListValue
+<a id="L223"></a> 223        GlyphKind.ArrayValue
+<a id="L224"></a> 224        GlyphKind.MapValue
+<a id="L225"></a> 225        GlyphKind.OptionValue
+<a id="L226"></a> 226        GlyphKind.UnionValue
+<a id="L227"></a> 227        GlyphKind.TupleValue
+<a id="L228"></a> 228        GlyphKind.ClassValue
+<a id="L229"></a> 229        GlyphKind.FunctionValue
+<a id="L230"></a> 230        GlyphKind.SelfReference
+<a id="L231"></a> 231        GlyphKind.CutShort
+<a id="L232"></a> 232        GlyphKind.Unread ]
+<a id="L233"></a> 233  
+<a id="L234"></a> 234    let ofNode (kind: LiveValueTree.NodeKind) (typeName: string) : GlyphKind =
+<a id="L235"></a> 235      match kind with
+<a id="L236"></a> 236      | LiveValueTree.NodeKind.Leaf -&gt;
+<a id="L237"></a> 237        match valueToneOf kind typeName with
+<a id="L238"></a> 238        | ValueTone.TextTone -&gt; GlyphKind.TextValue
+<a id="L239"></a> 239        | ValueTone.NumberTone -&gt; GlyphKind.NumberValue
+<a id="L240"></a> 240        | ValueTone.PlainTone -&gt; GlyphKind.PlainValue
+<a id="L241"></a> 241      | LiveValueTree.NodeKind.NotEvaluated _ -&gt; GlyphKind.Unread
+<a id="L242"></a> 242      | LiveValueTree.NodeKind.Record -&gt; GlyphKind.RecordValue
+<a id="L243"></a> 243      | LiveValueTree.NodeKind.List -&gt; GlyphKind.ListValue
+<a id="L244"></a> 244      | LiveValueTree.NodeKind.Map -&gt; GlyphKind.MapValue
+<a id="L245"></a> 245      | LiveValueTree.NodeKind.Option -&gt; GlyphKind.OptionValue
+<a id="L246"></a> 246      | LiveValueTree.NodeKind.Union -&gt; GlyphKind.UnionValue
+<a id="L247"></a> 247      | LiveValueTree.NodeKind.Tuple -&gt; GlyphKind.TupleValue
+<a id="L248"></a> 248      | LiveValueTree.NodeKind.Array -&gt; GlyphKind.ArrayValue
+<a id="L249"></a> 249      | LiveValueTree.NodeKind.Class -&gt; GlyphKind.ClassValue
+<a id="L250"></a> 250      | LiveValueTree.NodeKind.Closure -&gt; GlyphKind.FunctionValue
+<a id="L251"></a> 251      | LiveValueTree.NodeKind.Cycle -&gt; GlyphKind.SelfReference
+<a id="L252"></a> 252      | LiveValueTree.NodeKind.Truncated -&gt; GlyphKind.CutShort
+<a id="L253"></a> 253  
+<a id="L254"></a> 254    /// The one or two characters drawn on a row.
+<a id="L255"></a> 255    let glyph (kind: GlyphKind) : string =
+<a id="L256"></a> 256      match kind with
+<a id="L257"></a> 257      | GlyphKind.TextValue -&gt; &quot;ab&quot;
+<a id="L258"></a> 258      | GlyphKind.NumberValue -&gt; &quot;#&quot;
+<a id="L259"></a> 259      | GlyphKind.PlainValue -&gt; &quot;&#183;&quot;
+<a id="L260"></a> 260      | GlyphKind.RecordValue -&gt; &quot;{}&quot;
+<a id="L261"></a> 261      | GlyphKind.ListValue -&gt; &quot;[]&quot;
+<a id="L262"></a> 262      | GlyphKind.ArrayValue -&gt; &quot;[]&quot;
+<a id="L263"></a> 263      | GlyphKind.MapValue -&gt; &quot;⇄&quot;
+<a id="L264"></a> 264      | GlyphKind.OptionValue -&gt; &quot;?&quot;
+<a id="L265"></a> 265      | GlyphKind.UnionValue -&gt; &quot;∪&quot;
+<a id="L266"></a> 266      | GlyphKind.TupleValue -&gt; &quot;()&quot;
+<a id="L267"></a> 267      | GlyphKind.ClassValue -&gt; &quot;◇&quot;
+<a id="L268"></a> 268      | GlyphKind.FunctionValue -&gt; &quot;ƒ&quot;
+<a id="L269"></a> 269      | GlyphKind.SelfReference -&gt; &quot;↩&quot;
+<a id="L270"></a> 270      | GlyphKind.CutShort -&gt; &quot;…&quot;
+<a id="L271"></a> 271      | GlyphKind.Unread -&gt; &quot;…&quot;
+<a id="L272"></a> 272  
+<a id="L273"></a> 273    /// What a glyph means, in one plain line: its line in the legend.
+<a id="L274"></a> 274    let meaning (kind: GlyphKind) : string =
+<a id="L275"></a> 275      match kind with
+<a id="L276"></a> 276      | GlyphKind.TextValue -&gt; &quot;A text value.&quot;
+<a id="L277"></a> 277      | GlyphKind.NumberValue -&gt; &quot;A number.&quot;
+<a id="L278"></a> 278      | GlyphKind.PlainValue -&gt; &quot;Another plain value, such as true or false.&quot;
+<a id="L279"></a> 279      | GlyphKind.RecordValue -&gt; &quot;A record. Its fields are the rows below it.&quot;
+<a id="L280"></a> 280      | GlyphKind.ListValue -&gt; &quot;A list. Its items are the rows below it.&quot;
+<a id="L281"></a> 281      | GlyphKind.ArrayValue -&gt; &quot;An array. Its items are the rows below it.&quot;
+<a id="L282"></a> 282      | GlyphKind.MapValue -&gt; &quot;A map. Its keys and values are the rows below it.&quot;
+<a id="L283"></a> 283      | GlyphKind.OptionValue -&gt; &quot;An option: a value, or nothing.&quot;
+<a id="L284"></a> 284      | GlyphKind.UnionValue -&gt; &quot;A union: one of several cases.&quot;
+<a id="L285"></a> 285      | GlyphKind.TupleValue -&gt; &quot;A tuple: a few values kept together.&quot;
+<a id="L286"></a> 286      | GlyphKind.ClassValue -&gt; &quot;A class instance.&quot;
+<a id="L287"></a> 287      | GlyphKind.FunctionValue -&gt; &quot;A function, with the values it captured.&quot;
+<a id="L288"></a> 288      | GlyphKind.SelfReference -&gt; &quot;A value that refers back to itself.&quot;
+<a id="L289"></a> 289      | GlyphKind.CutShort -&gt; &quot;Cut short: the pane stops at its depth or size limit.&quot;
+<a id="L290"></a> 290      | GlyphKind.Unread -&gt; &quot;Not read yet: reading it would run your code.&quot;
+<a id="L291"></a> 291  
+<a id="L292"></a> 292  /// A node&#39;s kind as a glyph of one or two characters. The shape says what the node is, the word is on hover and in the accessible
+<a id="L293"></a> 293  /// name (`kindLabel`), and the glyph takes no colour of its own, because every theme has a syntax colour that equals a meaning colour.
+<a id="L294"></a> 294  let kindGlyph (kind: LiveValueTree.NodeKind) (typeName: string) : string = GlyphKind.glyph (GlyphKind.ofNode kind typeName)
+<a id="L295"></a> 295  
+<a id="L296"></a> 296  /// The legend: a closed disclosure with one plain line for each badge a row can carry and each glyph it can wear. Both lists come from
+<a id="L297"></a> 297  /// the closed sets the badges and glyphs come from (`StateTag.all`, `GlyphKind.all`), so a tag cannot be drawn without a line here.
+<a id="L298"></a> 298  let renderLegend : XmlNode =
+<a id="L299"></a> 299    signalDetails &quot;liveLegend&quot; [ Attr.id &quot;live-legend&quot;; Attr.class&#39; &quot;live-help live-legend&quot;; testid &quot;live-legend&quot; ] [
+<a id="L300"></a> 300      Elem.summary [ Attr.class&#39; &quot;live-help-summary&quot; ] [ textEnc (LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.LegendSummary) ]
+<a id="L301"></a> 301      Elem.div [ Attr.class&#39; &quot;live-legend-body&quot; ] [
+<a id="L302"></a> 302        Elem.ul [ Attr.class&#39; &quot;live-legend-list&quot;; testid &quot;live-legend-tags&quot; ] (
+<a id="L303"></a> 303          StateTag.all
+<a id="L304"></a> 304          |&gt; List.map (fun tag -&gt;
+<a id="L305"></a> 305            Elem.li [ testid &quot;live-legend-tag&quot; ] [
+<a id="L306"></a> 306              Elem.span [ Attr.class&#39; &quot;live-state live-tone-quiet&quot; ] [ textEnc (tagLabel tag) ]
+<a id="L307"></a> 307              Text.raw &quot; &quot;
+<a id="L308"></a> 308              textEnc (tagMeaning tag) ]))
+<a id="L309"></a> 309        Elem.ul [ Attr.class&#39; &quot;live-legend-list&quot;; testid &quot;live-legend-glyphs&quot; ] (
+<a id="L310"></a> 310          GlyphKind.all
+<a id="L311"></a> 311          |&gt; List.map (fun kind -&gt;
+<a id="L312"></a> 312            Elem.li [ testid &quot;live-legend-glyph&quot; ] [
+<a id="L313"></a> 313              Elem.span [ Attr.class&#39; &quot;live-glyph&quot; ] [ textEnc (GlyphKind.glyph kind) ]
+<a id="L314"></a> 314              Text.raw &quot; &quot;
+<a id="L315"></a> 315              textEnc (GlyphKind.meaning kind) ])) ] ]
+<a id="L316"></a> 316  
+<a id="L317"></a> 317  /// A pin, drawn in the text&#39;s own colour so a theme and the pressed state reach it.
+<a id="L318"></a> 318  let private pinIcon : XmlNode =
+<a id="L319"></a> 319    Text.raw &quot;&lt;svg viewBox=\&quot;0 0 16 16\&quot; width=\&quot;12\&quot; height=\&quot;12\&quot; aria-hidden=\&quot;true\&quot;&gt;&lt;path d=\&quot;M9.5 1.5l5 5-1.6.6-2.4 2.4.3 3.1-1.1 1.1-2.6-2.6-4 4-.7-.7 4-4L3.8 7.2l1.1-1.1 3.1.3 2.4-2.4z\&quot; fill=\&quot;currentColor\&quot;/&gt;&lt;/svg&gt;&quot;
+<a id="L320"></a> 320  
+<a id="L321"></a> 321  let private hexOf (text: string) : string = Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes text)
+<a id="L322"></a> 322  
+<a id="L323"></a> 323  /// The class the filter and the pins toggle on a top-level binding. Both are written with `Ds.class&#39;`, and the morph is told to
+<a id="L324"></a> 324  /// leave `class` alone on that element, so a push never resets them.
+<a id="L325"></a> 325  let private signalClasses (cls: string) : XmlAttribute list =
+<a id="L326"></a> 326    [ Attr.class&#39; cls
+<a id="L327"></a> 327      Ds.preserveAttr &quot;class&quot; ]
+<a id="L328"></a> 328  
+<a id="L329"></a> 329  let private pinToken (binding: string) : string = sprintf &quot;,%s,&quot; (hexOf binding)
+<a id="L330"></a> 330  
+<a id="L331"></a> 331  let private isPinnedExpr (binding: string) : string =
+<a id="L332"></a> 332    sprintf &quot;$%s.includes(&#39;%s&#39;)&quot; DockSignals.LivePins (pinToken binding)
+<a id="L333"></a> 333  
+<a id="L334"></a> 334  let private togglePinExpr (binding: string) : string =
+<a id="L335"></a> 335    sprintf &quot;$%s = %s ? $%s.replace(&#39;%s&#39;, &#39;,&#39;) : $%s + &#39;%s&#39;&quot; DockSignals.LivePins (isPinnedExpr binding) DockSignals.LivePins (pinToken binding) DockSignals.LivePins (hexOf binding + &quot;,&quot;)
+<a id="L336"></a> 336  
+<a id="L337"></a> 337  /// True while the filter is set and this name does not contain it.
+<a id="L338"></a> 338  let private filteredOutExpr (binding: string) : string =
+<a id="L339"></a> 339    sprintf &quot;$%s !== &#39;&#39; &amp;&amp; !%s.includes($%s.toLowerCase())&quot; DockSignals.LiveFilter (jsStringLiteral (binding.ToLowerInvariant())) DockSignals.LiveFilter
+<a id="L340"></a> 340  
+<a id="L341"></a> 341  /// True while the open tab does not list this binding: `WatchTabs.lists` for each tab that is not All, with the binding&#39;s pin read from
+<a id="L342"></a> 342  /// the signal and whether it holds a change written in by the server (a change is a fact of the rows, which the page does not hold).
+<a id="L343"></a> 343  let private tabHidesExpr (binding: string) (changed: bool) (moved: bool) : string =
+<a id="L344"></a> 344    let open&#39; (tab: WatchTab) = sprintf &quot;$%s === &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token tab)
+<a id="L345"></a> 345    let literal (value: bool) = match value with | true -&gt; &quot;true&quot; | false -&gt; &quot;false&quot;
+<a id="L346"></a> 346    [ WatchTab.Pinned; WatchTab.Changes; WatchTab.SinceGreen; WatchTab.Watch ]
+<a id="L347"></a> 347    |&gt; List.map (fun tab -&gt; sprintf &quot;(%s &amp;&amp; !(%s))&quot; (open&#39; tab) (Tweak.WatchTabs.listsJs tab (isPinnedExpr binding) (literal changed) (literal moved)))
+<a id="L348"></a> 348    |&gt; String.concat &quot; || &quot;
+<a id="L349"></a> 349  
+<a id="L350"></a> 350  /// True while the filter is set and this name does not contain it, or the open tab does not list it.
+<a id="L351"></a> 351  let private hiddenExpr (binding: string) (changed: bool) (moved: bool) : string =
+<a id="L352"></a> 352    sprintf &quot;(%s) || %s&quot; (filteredOutExpr binding) (tabHidesExpr binding changed moved)
+<a id="L353"></a> 353  
+<a id="L354"></a> 354  /// True while the open tab is `tab` and none of the bindings is listed on it.
+<a id="L355"></a> 355  let private tabEmptyExpr (tab: WatchTab) (bindings: string list) (changedNames: Set&lt;string&gt;) (movedNames: Set&lt;string&gt;) : string =
+<a id="L356"></a> 356    let open&#39; = sprintf &quot;$%s === &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token tab)
+<a id="L357"></a> 357    match tab with
+<a id="L358"></a> 358    | WatchTab.All
+<a id="L359"></a> 359    // the Watch tab has its own empty words, drawn with its rows
+<a id="L360"></a> 360    | WatchTab.Watch -&gt; &quot;false&quot;
+<a id="L361"></a> 361    | WatchTab.Changes -&gt;
+<a id="L362"></a> 362      let any = bindings |&gt; List.exists (fun name -&gt; Tweak.WatchTabs.lists tab false (Set.contains name changedNames) false)
+<a id="L363"></a> 363      sprintf &quot;%s &amp;&amp; %s&quot; open&#39; (match any with | true -&gt; &quot;false&quot; | false -&gt; &quot;true&quot;)
+<a id="L364"></a> 364    | WatchTab.SinceGreen -&gt;
+<a id="L365"></a> 365      let any = bindings |&gt; List.exists (fun name -&gt; Tweak.WatchTabs.lists tab false false (Set.contains name movedNames))
+<a id="L366"></a> 366      sprintf &quot;%s &amp;&amp; %s&quot; open&#39; (match any with | true -&gt; &quot;false&quot; | false -&gt; &quot;true&quot;)
+<a id="L367"></a> 367    | WatchTab.Pinned -&gt;
+<a id="L368"></a> 368      let tokens = bindings |&gt; List.map (fun name -&gt; jsStringLiteral (pinToken name)) |&gt; String.concat &quot;, &quot;
+<a id="L369"></a> 369      sprintf &quot;%s &amp;&amp; ![%s].some(t =&gt; $%s.includes(t))&quot; open&#39; tokens DockSignals.LivePins
+<a id="L370"></a> 370  
+<a id="L371"></a> 371  /// True while the filter is set and no binding&#39;s name contains it.
+<a id="L372"></a> 372  let private nothingMatchesExpr (bindings: string list) : string =
+<a id="L373"></a> 373    let names = bindings |&gt; List.map (fun name -&gt; jsStringLiteral (name.ToLowerInvariant())) |&gt; String.concat &quot;, &quot;
+<a id="L374"></a> 374    sprintf &quot;$%s !== &#39;&#39; &amp;&amp; ![%s].some(n =&gt; n.includes($%s.toLowerCase()))&quot; DockSignals.LiveFilter names DockSignals.LiveFilter
+<a id="L375"></a> 375  
+<a id="L376"></a> 376  /// A uniform square button that toggles the pane&#39;s pin. It shows the real state, from the signal, and keeps it across a morph.
+<a id="L377"></a> 377  let private panePinButton (id: string) : XmlNode =
+<a id="L378"></a> 378    Elem.button
+<a id="L379"></a> 379      [ Attr.id id
+<a id="L380"></a> 380        Attr.class&#39; &quot;session-btn live-pane-pin&quot;
+<a id="L381"></a> 381        testid &quot;live-pane-pin&quot;
+<a id="L382"></a> 382        Attr.type&#39; &quot;button&quot;
+<a id="L383"></a> 383        Attr.create &quot;aria-label&quot; &quot;Pin the live bindings open, or let them collapse when there are none&quot;
+<a id="L384"></a> 384        Attr.title &quot;Keep the live bindings panel open, even when the session has no bindings&quot;
+<a id="L385"></a> 385        Attr.create &quot;aria-pressed&quot; &quot;false&quot;
+<a id="L386"></a> 386        Ds.attr&#39; (&quot;aria-pressed&quot;, sprintf &quot;$%s ? &#39;true&#39; : &#39;false&#39;&quot; DockSignals.LivePanePinned)
+<a id="L387"></a> 387        Ds.class&#39; (&quot;session-btn-on&quot;, sprintf &quot;$%s&quot; DockSignals.LivePanePinned)
+<a id="L388"></a> 388        Ds.preserveAttr &quot;class aria-pressed&quot;
+<a id="L389"></a> 389        Sink.onClick (sprintf &quot;$%s = !$%s&quot; DockSignals.LivePanePinned DockSignals.LivePanePinned) ]
+<a id="L390"></a> 390      // The word is in the markup (it was drawn by CSS `::before`, which no one can select, search or translate).
+<a id="L391"></a> 391      [ pinIcon; Elem.span [ Attr.class&#39; &quot;session-btn-word&quot; ] [ Text.raw &quot;Keep open&quot; ] ]
+<a id="L392"></a> 392  
+<a id="L393"></a> 393  /// Fold the pane&#39;s tree away, or open it again.
+<a id="L394"></a> 394  ///
+<a id="L395"></a> 395  /// The dock&#39;s ceiling is a drag handle, and a drag handle is a thin line to find. The tree can
+<a id="L396"></a> 396  /// also be taller than the ceiling and the user is left with a dock that eats the transcript, so
+<a id="L397"></a> 397  /// the pane carries its own fold: one click leaves the header and takes the tree away, and the
+<a id="L398"></a> 398  /// dock is a row again. The state is a client signal, so a push never undoes it.
+<a id="L399"></a> 399  let private collapseButton () : XmlNode =
+<a id="L400"></a> 400    Elem.button
+<a id="L401"></a> 401      [ Attr.id DockIds.PaneCollapse
+<a id="L402"></a> 402        Attr.class&#39; &quot;session-btn live-pane-collapse&quot;
+<a id="L403"></a> 403        Attr.type&#39; &quot;button&quot;
+<a id="L404"></a> 404        Attr.create &quot;aria-label&quot; &quot;Fold the live bindings away, or open them again&quot;
+<a id="L405"></a> 405        Attr.title &quot;Hide the live bindings panel, or show it again&quot;
+<a id="L406"></a> 406        Attr.create &quot;aria-expanded&quot; &quot;true&quot;
+<a id="L407"></a> 407        Ds.attr&#39; (&quot;aria-expanded&quot;, sprintf &quot;!$%s ? &#39;true&#39; : &#39;false&#39;&quot; DockSignals.LivePaneCollapsed)
+<a id="L408"></a> 408        Ds.preserveAttr &quot;aria-expanded&quot;
+<a id="L409"></a> 409        Sink.onClick (sprintf &quot;$%s = !$%s&quot; DockSignals.LivePaneCollapsed DockSignals.LivePaneCollapsed) ]
+<a id="L410"></a> 410      // The word says what a click does now: &quot;Hide panel&quot; while it is open and &quot;Show panel&quot; once it is folded. It read &quot;Hide panel&quot;
+<a id="L411"></a> 411      // in both states.
+<a id="L412"></a> 412      [ Elem.span [ Sink.show (sprintf &quot;!$%s&quot; DockSignals.LivePaneCollapsed) ] [ Text.raw &quot;▼&quot; ]
+<a id="L413"></a> 413        Elem.span [ Sink.show (sprintf &quot;$%s&quot; DockSignals.LivePaneCollapsed) ] [ Text.raw &quot;▲&quot; ]
+<a id="L414"></a> 414        Elem.span [ Attr.class&#39; &quot;session-btn-word&quot;; Ds.text (sprintf &quot;$%s ? &#39;Show panel&#39; : &#39;Hide panel&#39;&quot; DockSignals.LivePaneCollapsed) ] [ Text.raw &quot;Hide panel&quot; ] ]
+<a id="L415"></a> 415  
+<a id="L416"></a> 416  /// Where a pane&#39;s visibility follows the pin: the extra class it is drawn with, and the attributes that keep it in step with the
+<a id="L417"></a> 417  /// signal. Server-rendered in the state the pin starts in, so the first paint is right before Datastar runs.
+<a id="L418"></a> 418  let private followPin (display: PinDisplay) (baseClass: string) : XmlAttribute list =
+<a id="L419"></a> 419    match display with
+<a id="L420"></a> 420    | ShownAlways -&gt; [ Attr.class&#39; baseClass ]
+<a id="L421"></a> 421    | ShownUnlessPinned -&gt;
+<a id="L422"></a> 422      [ Attr.class&#39; baseClass
+<a id="L423"></a> 423        Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s&quot; DockSignals.LivePanePinned)
+<a id="L424"></a> 424        Ds.preserveAttr &quot;class&quot; ]
+<a id="L425"></a> 425    | ShownOnlyWhilePinned -&gt;
+<a id="L426"></a> 426      [ Attr.class&#39; (baseClass + &quot; live-hidden&quot;)
+<a id="L427"></a> 427        Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;!$%s&quot; DockSignals.LivePanePinned)
+<a id="L428"></a> 428        Ds.preserveAttr &quot;class&quot; ]
+<a id="L429"></a> 429  
+<a id="L430"></a> 430  /// The one-line pane: says why there is nothing to show, and offers the pin when a pin can help.
+<a id="L431"></a> 431  let renderCollapsedBar (why: CollapsedBecause) (display: PinDisplay) : XmlNode =
+<a id="L432"></a> 432    Elem.div (Attr.id DockIds.CollapsedBar :: Attr.create &quot;role&quot; &quot;status&quot; :: followPin display &quot;live-dock-bar&quot;) [
+<a id="L433"></a> 433      Elem.span [ Attr.class&#39; &quot;live-pane-title&quot; ] [ Text.raw &quot;Live bindings&quot; ]
+<a id="L434"></a> 434      Elem.span [ Attr.class&#39; &quot;live-dock-reason&quot; ] [ textEnc (CollapsedBecause.text why) ]
+<a id="L435"></a> 435      match CollapsedBecause.pin why with
+<a id="L436"></a> 436      | PinOffered -&gt; panePinButton DockIds.BarPin
+<a id="L437"></a> 437      | PinNotOffered -&gt; ()
+<a id="L438"></a> 438    ]
+<a id="L439"></a> 439  
+<a id="L440"></a> 440  /// The pane&#39;s body when there are no bindings to draw. It says why in the words the collapsed bar uses.
+<a id="L441"></a> 441  let private renderEmptyState : XmlNode =
+<a id="L442"></a> 442    Elem.div [ Attr.id DockIds.EmptyState; Attr.class&#39; &quot;live-empty&quot;; testid &quot;live-bindings-empty&quot; ] [ textEnc (CollapsedBecause.text NothingBoundYet) ]
+<a id="L443"></a> 443  
+<a id="L444"></a> 444  /// The container-query rules that give a column way when the tree is too narrow, one per column a layout can ask for at each width
+<a id="L445"></a> 445  /// (`ViewColumns.containerRules`), written as the stylesheet&#39;s own text. `dashboard.css` holds this text verbatim between its two
+<a id="L446"></a> 446  /// marker comments and a test fails if it does not, so the thresholds in the stylesheet are the pure fit&#39;s numbers and are never
+<a id="L447"></a> 447  /// typed by hand. A State or Source column that gives way hands its job back to the strip under the row, which is drawn either way
+<a id="L448"></a> 448  /// and hidden while the column is showing, so a narrow pane loses the column and not the fact.
+<a id="L449"></a> 449  let columnCss : string =
+<a id="L450"></a> 450    let cellOf (column: OptionalColumn) : string =
+<a id="L451"></a> 451      match column with
+<a id="L452"></a> 452      | OptionalColumn.Type -&gt; &quot;.live-type&quot;
+<a id="L453"></a> 453      | OptionalColumn.Source -&gt; &quot;.live-cell-source&quot;
+<a id="L454"></a> 454      | OptionalColumn.State -&gt; &quot;.live-cell-state&quot;
+<a id="L455"></a> 455    let stripCounterpartOf (column: OptionalColumn) : string option =
+<a id="L456"></a> 456      match column with
+<a id="L457"></a> 457      | OptionalColumn.Type -&gt; None
+<a id="L458"></a> 458      | OptionalColumn.Source -&gt; Some &quot;.live-where&quot;
+<a id="L459"></a> 459      | OptionalColumn.State -&gt; Some &quot;.live-state&quot;
+<a id="L460"></a> 460    let ruleText (rule: ContainerRule) : string =
+<a id="L461"></a> 461      let scope = sprintf &quot;.live-tree[data-values=\&quot;%s\&quot;][data-cols=\&quot;%s\&quot;]&quot; (AxisValue.token (AxisValue.ValueMode rule.Values)) (rule.Requested |&gt; List.map ViewColumns.token |&gt; String.concat &quot; &quot;)
+<a id="L462"></a> 462      let block (target: string) (display: string) = sprintf &quot;  %s %s {\n    display: %s;\n  }&quot; scope target display
+<a id="L463"></a> 463      let blocks =
+<a id="L464"></a> 464        [ yield block (cellOf rule.Hides) &quot;none&quot;
+<a id="L465"></a> 465          match stripCounterpartOf rule.Hides with
+<a id="L466"></a> 466          | Some counterpart -&gt; yield block counterpart &quot;inline&quot;
+<a id="L467"></a> 467          | None -&gt; () ]
+<a id="L468"></a> 468      // The fit measures in pixels at the default font size (the page&#39;s root is 14px); the stylesheet says the same width in rem, so a
+<a id="L469"></a> 469      // larger font moves the point where a column gives way. &quot;At most `Below` px&quot; is &quot;less than one pixel more&quot;, with no gap before a wider one.
+<a id="L470"></a> 470      let defaultRootPx = 14.0
+<a id="L471"></a> 471      let widthRem = Math.Round(float (rule.Below + 1) / defaultRootPx, 3).ToString(&quot;0.###&quot;, Globalization.CultureInfo.InvariantCulture)
+<a id="L472"></a> 472      sprintf &quot;@container (width &lt; %srem) {\n%s\n}&quot; widthRem (String.concat &quot;\n&quot; blocks)
+<a id="L473"></a> 473    String.concat &quot;\n\n&quot; [ yield &quot;/* columns: generated by LiveBindingsDock.columnCss; do not edit by hand */&quot;; yield! ViewColumns.containerRules |&gt; List.map ruleText; yield &quot;/* columns: end */&quot; ]
+<a id="L474"></a> 474  
+<a id="L475"></a> 475  /// The tree, or whatever stands in for it, with the fold on it.
+<a id="L476"></a> 476  ///
+<a id="L477"></a> 477  /// One place, so the fold works for the walked tree and for the printed bindings that stand in
+<a id="L478"></a> 478  /// for it while no walk has come back. The class is preserved, so the morph leaves the fold alone:
+<a id="L479"></a> 479  /// it is the user&#39;s, and a push must not take it back.
+<a id="L480"></a> 480  /// The view&#39;s two row-shaping axes are attributes, not classes: the tree&#39;s `class` is the user&#39;s fold and is preserved across a
+<a id="L481"></a> 481  /// morph, so a class written here would never change once drawn. An attribute is rewritten by every push, which is how a changed
+<a id="L482"></a> 482  /// setting reaches a page that is already open.
+<a id="L483"></a> 483  let private treeElement (look: View) (children: XmlNode list) : XmlNode =
+<a id="L484"></a> 484    Elem.div
+<a id="L485"></a> 485      [ Attr.id DockIds.Tree
+<a id="L486"></a> 486        Attr.class&#39; &quot;live-tree&quot;
+<a id="L487"></a> 487        Sink.attr &quot;data-values&quot; (UserText.ofString (AxisValue.token (AxisValue.ValueMode look.Values)))
+<a id="L488"></a> 488        Sink.attr &quot;data-row&quot; (UserText.ofString (AxisValue.token (AxisValue.RowHeight look.Row)))
+<a id="L489"></a> 489        Sink.attr &quot;data-cols&quot; (UserText.ofString (ViewColumns.requestedToken look.Layout))
+<a id="L490"></a> 490        Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s&quot; DockSignals.LivePaneCollapsed)
+<a id="L491"></a> 491        Ds.preserveAttr &quot;class&quot; ]
+<a id="L492"></a> 492      children
+<a id="L493"></a> 493  
+<a id="L494"></a> 494  /// The names of the columns the rows share. Above 900px the CSS lays each row out in columns (the name, the value and the type; the
+<a id="L495"></a> 495  /// state; the file and line; the knob), and a column nobody names is one a reader has to guess at. It is decoration for the eye, so
+<a id="L496"></a> 496  /// it is hidden from assistive technology: every row carries its own accessible names. The type label follows the Type setting.
+<a id="L497"></a> 497  let private columnHeader (look: View) : XmlNode =
+<a id="L498"></a> 498    Elem.div
+<a id="L499"></a> 499      [ Attr.id &quot;live-cols&quot;
+<a id="L500"></a> 500        Attr.class&#39; &quot;live-cols&quot;
+<a id="L501"></a> 501        Attr.create &quot;aria-hidden&quot; &quot;true&quot;
+<a id="L502"></a> 502        // The Watch tab lists no bindings, so the columns of a binding&#39;s row have nothing under them there.
+<a id="L503"></a> 503        Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s === &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token WatchTab.Watch))
+<a id="L504"></a> 504        Ds.preserveAttr &quot;class&quot; ] [
+<a id="L505"></a> 505      Elem.span [ Attr.class&#39; &quot;live-cols-name&quot; ] [
+<a id="L506"></a> 506        Elem.span [] [ Text.raw &quot;Name &#183; running value&quot; ]
+<a id="L507"></a> 507        match look.Layout.Type with
+<a id="L508"></a> 508        | On -&gt; Elem.span [] [ Text.raw &quot;Type&quot; ]
+<a id="L509"></a> 509        | Off -&gt; ()
+<a id="L510"></a> 510      ]
+<a id="L511"></a> 511      Elem.span [] [ Text.raw &quot;State&quot; ]
+<a id="L512"></a> 512      Elem.span [] [ Text.raw &quot;Source&quot; ]
+<a id="L513"></a> 513      Elem.span [] [ Text.raw &quot;Edit (saves to file)&quot; ]
+<a id="L514"></a> 514      // The pin has a column of its own at the right edge, so the glyph in it has a word over it.
+<a id="L515"></a> 515      Elem.span [ Attr.class&#39; &quot;live-cols-pin&quot; ] [ Text.raw &quot;Pin&quot; ]
+<a id="L516"></a> 516    ]
+<a id="L517"></a> 517  
+<a id="L518"></a> 518  /// The mode buttons and the legend, as rows of the Display panel. Both govern how the bindings are read, and the pane&#39;s own bar had no room
+<a id="L519"></a> 519  /// for them on a phone: they pushed the first value down the screen. The chosen mode carries the same tick the panel&#39;s other choices do.
+<a id="L520"></a> 520  let modeRows (sessionId: string) (current: ValueWalk) : XmlNode list =
+<a id="L521"></a> 521    let modeEndpoint = sprintf &quot;/api/sessions/%s/live-values/mode&quot; (Uri.EscapeDataString sessionId)
+<a id="L522"></a> 522    let walkModeLoading = &quot;liveWalkModeLoading&quot;
+<a id="L523"></a> 523    let modeButton (choice: ValueWalk) =
+<a id="L524"></a> 524      let name = ValueWalk.name choice
+<a id="L525"></a> 525      let pressed, label =
+<a id="L526"></a> 526        match choice = current with
+<a id="L527"></a> 527        | true -&gt; &quot;true&quot;, sprintf &quot;✓ %s&quot; name
+<a id="L528"></a> 528        | false -&gt; &quot;false&quot;, name
+<a id="L529"></a> 529      Elem.button
+<a id="L530"></a> 530        [ Attr.class&#39; &quot;session-btn session-btn-labeled live-view-opt live-mode-btn&quot;
+<a id="L531"></a> 531          Attr.type&#39; &quot;button&quot;
+<a id="L532"></a> 532          Sink.attr &quot;aria-pressed&quot; (UserText.ofString pressed)
+<a id="L533"></a> 533          Attr.title (attrEnc (ValueWalk.consequence choice))
+<a id="L534"></a> 534          Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Walk live values in %s mode. %s&quot; name (ValueWalk.consequence choice)))
+<a id="L535"></a> 535          Ds.indicator walkModeLoading
+<a id="L536"></a> 536          Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; walkModeLoading)
+<a id="L537"></a> 537          Sink.onClick ((sprintf &quot;$mode = %s; &quot; (ValueWalk.name choice |&gt; jsStringLiteral) + Sink.post modeEndpoint)) ]
+<a id="L538"></a> 538        [ textEnc label ]
+<a id="L539"></a> 539    [ Elem.div [ Attr.class&#39; &quot;live-view-row live-mode&quot;; Attr.create &quot;role&quot; &quot;group&quot;; Sink.attr &quot;aria-labelledby&quot; (UserText.ofString DockIds.ModeLabel) ] [
+<a id="L540"></a> 540        Elem.span [ Attr.id DockIds.ModeLabel; Attr.class&#39; &quot;live-view-label live-mode-label&quot;; testid &quot;live-mode-label&quot; ] [
+<a id="L541"></a> 541          textEnc (LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.ModeGoverns) ]
+<a id="L542"></a> 542        yield! ValueWalk.all |&gt; List.map modeButton ]
+<a id="L543"></a> 543      renderLegend ]
+<a id="L544"></a> 544  
+<a id="L545"></a> 545  let private renderTree (look: View) (sessionId: string) (tweaks: TweakView) (formats: Map&lt;string, Tweak.RowFormatting.FormatChoice&gt;) (green: LiveBindingsViewPanel.GreenSaid) (view: LiveBindingsPane.PaneView) (watchTab: XmlNode list) : XmlNode list =
+<a id="L546"></a> 546    // The bindings the Changes tab lists: a fact of the rows, so the server writes it into each binding&#39;s expression.
+<a id="L547"></a> 547    let changedNames = changedBindings (Tweak.ChangesStrip.Changes.ofView tweaks)
+<a id="L548"></a> 548    // What moved since the tests last settled green, by place, and the bindings it belongs to.
+<a id="L549"></a> 549    let moves =
+<a id="L550"></a> 550      match green with
+<a id="L551"></a> 551      | LiveBindingsViewPanel.GreenSaid.Moved moved -&gt; moved
+<a id="L552"></a> 552      | LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet -&gt; Map.empty
+<a id="L553"></a> 553    let movedNames = Tweak.SinceGreen.movedBindings moves
+<a id="L554"></a> 554    let sinceGreenOpen = sprintf &quot;$%s === &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token WatchTab.SinceGreen)
+<a id="L555"></a> 555    let evaluateEndpoint = sprintf &quot;/api/sessions/%s/live-values/evaluate&quot; (Uri.EscapeDataString sessionId)
+<a id="L556"></a> 556    let kindBadge (node: LiveValueTree.LiveValueNode) =
+<a id="L557"></a> 557      match node.Kind with
+<a id="L558"></a> 558      | LiveValueTree.NodeKind.Closure -&gt;
+<a id="L559"></a> 559        [ Elem.span [ Attr.class&#39; &quot;live-closure-badge&quot;; Attr.create &quot;aria-label&quot; &quot;Best-effort expansion of captured values&quot; ] [ Text.raw &quot;~(best-effort)&quot; ] ]
+<a id="L560"></a> 560      | LiveValueTree.NodeKind.Cycle -&gt;
+<a id="L561"></a> 561        [ Elem.span [ Attr.class&#39; &quot;live-cycle&quot; ] [ Text.raw &quot;↩ (cycle)&quot; ] ]
+<a id="L562"></a> 562      | LiveValueTree.NodeKind.Truncated -&gt;
+<a id="L563"></a> 563        [ Elem.span [ Attr.class&#39; &quot;live-truncated&quot; ] [ Text.raw &quot;… (truncated)&quot; ] ]
+<a id="L564"></a> 564      | _ -&gt; []
+<a id="L565"></a> 565    // The click&#39;s payload is staged in the signals the daemon route reads (`$binding`, `$path`), then posted.
+<a id="L566"></a> 566    let evaluateClick (binding: string) (path: string list) =
+<a id="L567"></a> 567      let stagedPath = path |&gt; List.map jsStringLiteral |&gt; String.concat &quot;, &quot;
+<a id="L568"></a> 568      sprintf &quot;$binding = %s; $path = [%s]; &quot; (jsStringLiteral binding) stagedPath + Sink.post evaluateEndpoint
+<a id="L569"></a> 569    let nameCell (node: LiveValueTree.LiveValueNode) = Elem.code [ Attr.class&#39; &quot;live-name&quot; ] [ textEnc node.Label ]
+<a id="L570"></a> 570    let glyphCell (node: LiveValueTree.LiveValueNode) =
+<a id="L571"></a> 571      let word = kindLabel node.Kind
+<a id="L572"></a> 572      Elem.span
+<a id="L573"></a> 573        [ Attr.class&#39; &quot;live-glyph&quot;
+<a id="L574"></a> 574          Sink.attr &quot;title&quot; (UserText.ofString word)
+<a id="L575"></a> 575          Attr.create &quot;role&quot; &quot;img&quot;
+<a id="L576"></a> 576          Sink.attr &quot;aria-label&quot; (UserText.ofString word) ]
+<a id="L577"></a> 577        [ textEnc (kindGlyph node.Kind node.TypeName) ]
+<a id="L578"></a> 578    // The Type column is a view axis: off, the cell is not drawn at all (and is not a hidden node a screen reader would still read).
+<a id="L579"></a> 579    let typeCells (node: LiveValueTree.LiveValueNode) : XmlNode list =
+<a id="L580"></a> 580      match look.Layout.Type with
+<a id="L581"></a> 581      | On -&gt; [ Elem.span [ Attr.class&#39; &quot;live-type&quot;; Attr.title (attrEnc node.TypeName) ] [ textEnc (FSharpTypeName.display node.TypeName) ] ]
+<a id="L582"></a> 582      | Off -&gt; []
+<a id="L583"></a> 583    // The Source and State columns are cells of the row&#39;s own line, drawn from what the pane knows about the row, so a row it has nothing
+<a id="L584"></a> 584    // to say about draws neither (a column is never an empty box). The strip under the row says the same, and CSS shows one of the two.
+<a id="L585"></a> 585    let tweakCells (binding: string) (path: string list) : XmlNode list =
+<a id="L586"></a> 586      match TweakView.tryRow tweaks { Binding = binding; Labels = path } with
+<a id="L587"></a> 587      | None -&gt; []
+<a id="L588"></a> 588      | Some rowView -&gt;
+<a id="L589"></a> 589        [ match look.Layout.Source, rowView.Place with
+<a id="L590"></a> 590          | On, PlaceOf.Placed place -&gt;
+<a id="L591"></a> 591            yield Elem.span [ Attr.class&#39; &quot;live-cell-source&quot;; Attr.title (attrEnc place.File) ] [ textEnc (whereOf place) ]
+<a id="L592"></a> 592          | On, PlaceOf.NotPlaced
+<a id="L593"></a> 593          | Off, _ -&gt; ()
+<a id="L594"></a> 594          let described = describe rowView.State
+<a id="L595"></a> 595          match look.Layout.State with
+<a id="L596"></a> 596          | On -&gt;
+<a id="L597"></a> 597            yield
+<a id="L598"></a> 598              Elem.span
+<a id="L599"></a> 599                [ Attr.class&#39; (sprintf &quot;live-cell-state %s&quot; (Tone.cssClass described.Tone))
+<a id="L600"></a> 600                  testid &quot;tweak-cell-state&quot;
+<a id="L601"></a> 601                  Attr.title (attrEnc (badgeTitle rowView.State)) ]
+<a id="L602"></a> 602                [ textEnc described.Label ]
+<a id="L603"></a> 603          | Off -&gt;
+<a id="L604"></a> 604            // With no State column the badge is in the row&#39;s strip, except for a row whose strip draws nothing: its badge is here.
+<a id="L605"></a> 605            match badgePlace rowView.State with
+<a id="L606"></a> 606            | BadgePlace.OnTheRow -&gt;
+<a id="L607"></a> 607              yield
+<a id="L608"></a> 608                Elem.span
+<a id="L609"></a> 609                  [ Attr.class&#39; (sprintf &quot;live-state %s&quot; (Tone.cssClass described.Tone))
+<a id="L610"></a> 610                    testid &quot;tweak-row-badge&quot;
+<a id="L611"></a> 611                    Sink.attr &quot;data-label&quot; (UserText.ofString described.Label)
+<a id="L612"></a> 612                    Attr.title (attrEnc (badgeTitle rowView.State)) ]
+<a id="L613"></a> 613                  [ textEnc described.Label ]
+<a id="L614"></a> 614            | BadgePlace.InTheStrip -&gt; () ]
+<a id="L615"></a> 615    // While a row&#39;s file and running program disagree, the value in the heading is the running program&#39;s, and it says so: the knob
+<a id="L616"></a> 616    // below carries the file&#39;s number with its own word (`LiveBindingsTweakView.renderStrip`), so no number is left unlabelled.
+<a id="L617"></a> 617    let runningTag (binding: string) (path: string list) : XmlNode list =
+<a id="L618"></a> 618      match TweakView.tryRow tweaks { Binding = binding; Labels = path } with
+<a id="L619"></a> 619      | None -&gt; []
+<a id="L620"></a> 620      | Some rowView -&gt;
+<a id="L621"></a> 621        match NumberLabels.ofState rowView.State with
+<a id="L622"></a> 622        | NumberLabels.RunningAndFile -&gt;
+<a id="L623"></a> 623          [ Elem.span [ Attr.class&#39; &quot;live-number-tag&quot;; Attr.title NumberLabels.runningMeaning; testid &quot;tweak-running-tag&quot; ] [ textEnc NumberLabels.runningWord ] ]
+<a id="L624"></a> 624        | NumberLabels.OneNumber -&gt; []
+<a id="L625"></a> 625    let wasNote (words: string) : XmlNode =
+<a id="L626"></a> 626      Elem.span
+<a id="L627"></a> 627        [ Attr.class&#39; &quot;live-was live-hidden&quot;
+<a id="L628"></a> 628          testid &quot;live-was&quot;
+<a id="L629"></a> 629          Ds.class&#39; (&quot;live-hidden&quot;, attrEnc (sprintf &quot;!(%s)&quot; sinceGreenOpen))
+<a id="L630"></a> 630          Ds.preserveAttr &quot;class&quot; ]
+<a id="L631"></a> 631        [ textEnc words ]
+<a id="L632"></a> 632    let heldRow (binding: string) (path: string list) (node: LiveValueTree.LiveValueNode) (reason: LiveValueTree.NotEvaluatedReason) =
+<a id="L633"></a> 633      let action = LiveBindingsPane.rowActionOf reason
+<a id="L634"></a> 634      let rowClass =
+<a id="L635"></a> 635        match action with
+<a id="L636"></a> 636        | LiveBindingsPane.ClickToRun -&gt; &quot;live-binding-node live-held-row&quot;
+<a id="L637"></a> 637        | LiveBindingsPane.NothingToClick -&gt; &quot;live-binding-node live-held-row&quot;
+<a id="L638"></a> 638        | LiveBindingsPane.ClickFailed -&gt; &quot;live-binding-node live-held-row live-held-unknown&quot;
+<a id="L639"></a> 639      let indicator = liveEvaluatingSignal binding path
+<a id="L640"></a> 640      Elem.div [ Attr.class&#39; rowClass ] [
+<a id="L641"></a> 641        glyphCell node
+<a id="L642"></a> 642        nameCell node
+<a id="L643"></a> 643        // The sentence is chosen by the reason, and says only what is on this row or in the pane&#39;s header: the run button, or the mode.
+<a id="L644"></a> 644        Elem.span [ Attr.class&#39; &quot;live-held-reason&quot; ] [ textEnc (LiveBindingsPane.heldSaying reason) ]
+<a id="L645"></a> 645        match LiveBindingsPane.heldNext reason with
+<a id="L646"></a> 646        | LiveBindingsPane.HeldNext.RunWithButton
+<a id="L647"></a> 647        | LiveBindingsPane.HeldNext.RetryWithButton -&gt;
+<a id="L648"></a> 648          Elem.button
+<a id="L649"></a> 649            [ Attr.class&#39; &quot;session-btn live-held-btn&quot;
+<a id="L650"></a> 650              Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Run %s now: it runs your code under a deadline&quot; node.Label))
+<a id="L651"></a> 651              Sink.attr &quot;title&quot; (UserText.ofString (sprintf &quot;Run %s now. It runs your code, under a deadline and, where the OS allows, a syscall filter.&quot; node.Label))
+<a id="L652"></a> 652              Ds.indicator indicator
+<a id="L653"></a> 653              Ds.attr&#39; (&quot;disabled&quot;, sprintf &quot;$%s&quot; indicator)
+<a id="L654"></a> 654              Sink.onClick (evaluateClick binding path) ]
+<a id="L655"></a> 655            [ Text.raw &quot;▶&quot; ]
+<a id="L656"></a> 656          Elem.span [ Attr.class&#39; &quot;live-held-evaluating&quot;; Sink.show (sprintf &quot;$%s&quot; indicator) ] [ Text.enc (Glyphs.lead Glyph.Busy + &quot;evaluating…&quot;) ]
+<a id="L657"></a> 657        | LiveBindingsPane.HeldNext.SwitchMode _
+<a id="L658"></a> 658        | LiveBindingsPane.HeldNext.NothingOnScreen -&gt; ()
+<a id="L659"></a> 659        yield! typeCells node
+<a id="L660"></a> 660        yield! tweakCells binding path
+<a id="L661"></a> 661      ]
+<a id="L662"></a> 662    // The open state of a node&#39;s &lt;details&gt; is its own signal, named from the binding and every label down to the node, each
+<a id="L663"></a> 663    // written as hex, so two nodes that share a label never share a signal.
+<a id="L664"></a> 664    let nodeSignal (binding: string) (path: string list) : string =
+<a id="L665"></a> 665      let pathToken =
+<a id="L666"></a> 666        match path with
+<a id="L667"></a> 667        | [] -&gt; &quot;r&quot;
+<a id="L668"></a> 668        | labels -&gt; &quot;r_&quot; + (labels |&gt; List.map hexOf |&gt; String.concat &quot;_&quot;)
+<a id="L669"></a> 669      sprintf &quot;open_%s_%s_%s&quot; (signalIdent binding) (hexOf binding) pathToken
+<a id="L670"></a> 670    /// `alreadySaid` is the sentence about a call that the row just before this one (its sibling) said. Rows that owe the same sentence
+<a id="L671"></a> 671    /// (the fields of a record built by one call) say it once, on the first: the repeat read as clutter.
+<a id="L672"></a> 672    let rec renderNode (binding: string) (path: string list) (node: LiveValueTree.LiveValueNode) (alreadySaid: string option) : XmlNode =
+<a id="L673"></a> 673      // How this page shows the value (`LiveBindingsRowFormat`): a whole number carries a picker that moves it through as it is, hex,
+<a id="L674"></a> 674      // binary and colour, and a number with a range of its own can be a bar. Every other node, and a leaf with nothing else to show,
+<a id="L675"></a> 675      // is the cell it always was.
+<a id="L676"></a> 676      let valueClass = &quot;live-preview&quot; + valueToneClass (valueToneOf node.Kind node.TypeName)
+<a id="L677"></a> 677      let asIs =
+<a id="L678"></a> 678        // The whole value is the tooltip: the cell clips a long one to a line with an ellipsis (always at phone width), and the
+<a id="L679"></a> 679        // rest was out of reach. The pane&#39;s own &quot;Long values: Full&quot; setting is the way to see it without hovering.
+<a id="L680"></a> 680        Elem.span [ Attr.class&#39; valueClass; Sink.attr &quot;title&quot; (UserText.ofString node.Preview) ] [ textEnc (sprintf &quot;= %s&quot; node.Preview) ]
+<a id="L681"></a> 681      let shown =
+<a id="L682"></a> 682        match node.Kind with
+<a id="L683"></a> 683        | LiveValueTree.NodeKind.Leaf -&gt;
+<a id="L684"></a> 684          let id = LiveBindingsRowFormat.rowId binding path
+<a id="L685"></a> 685          let range =
+<a id="L686"></a> 686            TweakView.tryRow tweaks { Binding = binding; Labels = path }
+<a id="L687"></a> 687            |&gt; Option.bind (fun rowView -&gt; LiveBindingsRowFormat.rangeOf rowView.Limits)
+<a id="L688"></a> 688          LiveBindingsRowFormat.shownFor formats id node.TypeName range |&gt; Option.map (fun chosen -&gt; id, chosen)
+<a id="L689"></a> 689        | LiveValueTree.NodeKind.NotEvaluated _
+<a id="L690"></a> 690        | LiveValueTree.NodeKind.Record
+<a id="L691"></a> 691        | LiveValueTree.NodeKind.List
+<a id="L692"></a> 692        | LiveValueTree.NodeKind.Map
+<a id="L693"></a> 693        | LiveValueTree.NodeKind.Option
+<a id="L694"></a> 694        | LiveValueTree.NodeKind.Union
+<a id="L695"></a> 695        | LiveValueTree.NodeKind.Tuple
+<a id="L696"></a> 696        | LiveValueTree.NodeKind.Array
+<a id="L697"></a> 697        | LiveValueTree.NodeKind.Class
+<a id="L698"></a> 698        | LiveValueTree.NodeKind.Closure
+<a id="L699"></a> 699        | LiveValueTree.NodeKind.Cycle
+<a id="L700"></a> 700        | LiveValueTree.NodeKind.Truncated -&gt; None
+<a id="L701"></a> 701      let formatAttrs, valueCells =
+<a id="L702"></a> 702        match shown with
+<a id="L703"></a> 703        | None -&gt; [], [ asIs ]
+<a id="L704"></a> 704        | Some(id, chosen) -&gt;
+<a id="L705"></a> 705          let choice = Tweak.RowFormatting.FormatChoice.ofFormat chosen.Current
+<a id="L706"></a> 706          let button = LiveBindingsRowFormat.picker id chosen.Offered choice node.Label
+<a id="L707"></a> 707          let cells =
+<a id="L708"></a> 708            match chosen.Current with
+<a id="L709"></a> 709            | Tweak.RowFormatting.RowFormat.AsIs -&gt; [ asIs ]
+<a id="L710"></a> 710            | Tweak.RowFormatting.RowFormat.Hex
+<a id="L711"></a> 711            | Tweak.RowFormatting.RowFormat.Binary
+<a id="L712"></a> 712            | Tweak.RowFormatting.RowFormat.Colour
+<a id="L713"></a> 713            | Tweak.RowFormatting.RowFormat.Slider _ -&gt; LiveBindingsRowFormat.valueNodes valueClass chosen.Current node.TypeName node.Preview
+<a id="L714"></a> 714          [ Sink.attr &quot;data-format&quot; (UserText.ofString (Tweak.RowFormatting.FormatChoice.token choice)) ], cells @ LiveBindingsRowFormat.stateNote choice @ [ button ]
+<a id="L715"></a> 715      let row =
+<a id="L716"></a> 716        // Text.create escapes: labels, type names and previews are FSI-derived DATA, not trusted markup. A string
+<a id="L717"></a> 717        // preview holding &lt;script&gt; must never inject into the dashboard DOM.
+<a id="L718"></a> 718        Elem.div (Attr.class&#39; &quot;live-binding-node&quot; :: formatAttrs) [
+<a id="L719"></a> 719          glyphCell node
+<a id="L720"></a> 720          nameCell node
+<a id="L721"></a> 721          yield! valueCells
+<a id="L722"></a> 722          // What the value was at the last green settle, on the Since green tab only.
+<a id="L723"></a> 723          match Map.tryFind (Tweak.SinceGreen.pathKey binding path) moves with
+<a id="L724"></a> 724          | Some(Tweak.SinceGreen.Moved.Differs(before, _)) -&gt; wasNote (sprintf &quot;was %s&quot; before)
+<a id="L725"></a> 725          | Some(Tweak.SinceGreen.Moved.Appeared _) -&gt; wasNote &quot;new since green&quot;
+<a id="L726"></a> 726          | Some(Tweak.SinceGreen.Moved.Left _)
+<a id="L727"></a> 727          | None -&gt; ()
+<a id="L728"></a> 728          yield! runningTag binding path
+<a id="L729"></a> 729          yield! typeCells node
+<a id="L730"></a> 730          yield! tweakCells binding path
+<a id="L731"></a> 731          yield! kindBadge node
+<a id="L732"></a> 732        ]
+<a id="L733"></a> 733      // What the files say about this row and what can be done about it (LiveBindingsTweakView): one strip under a row the pane
+<a id="L734"></a> 734      // has something to say about, and nothing at all under one it has not. A strip inside a summary is never interactive, because
+<a id="L735"></a> 735      // a click there would toggle the details.
+<a id="L736"></a> 736      let key : RowKey = { Binding = binding; Labels = path }
+<a id="L737"></a> 737      let stripFor (placement: Placement) : XmlNode list =
+<a id="L738"></a> 738        match TweakView.tryRow tweaks key with
+<a id="L739"></a> 739        | Some view -&gt;
+<a id="L740"></a> 740          let mine = describeThrough view.Through |&gt; Option.map (fun said -&gt; said.Detail)
+<a id="L741"></a> 741          let view&#39; =
+<a id="L742"></a> 742            match mine, alreadySaid with
+<a id="L743"></a> 743            | Some sentence, Some before when sentence = before -&gt; { view with Through = ThroughCall.NoCall }
+<a id="L744"></a> 744            | _ -&gt; view
+<a id="L745"></a> 745          // A value no file holds changes only by evaluating code, so the row carries the button that opens the Evaluate box.
+<a id="L746"></a> 746          let way =
+<a id="L747"></a> 747            match LiveBindingsTweakView.changesOnlyByEvaluating view.State with
+<a id="L748"></a> 748            | true -&gt; [ LiveBindingsTweakView.evaluateLink ]
+<a id="L749"></a> 749            | false -&gt; []
+<a id="L750"></a> 750          renderStripWith (dependencyNotes tweaks key) key view&#39; placement :: way
+<a id="L751"></a> 751        | None -&gt; []
+<a id="L752"></a> 752      let withStrip (rowNode: XmlNode) : XmlNode =
+<a id="L753"></a> 753        match stripFor Placement.OnLeafRow with
+<a id="L754"></a> 754        | [] -&gt; rowNode
+<a id="L755"></a> 755        | strip -&gt; Elem.div [ Attr.class&#39; &quot;live-row&quot; ] (rowNode :: strip)
+<a id="L756"></a> 756      match node.Kind, List.isEmpty node.Children with
+<a id="L757"></a> 757      | LiveValueTree.NodeKind.NotEvaluated reason, _ -&gt; withStrip (heldRow binding path node reason)
+<a id="L758"></a> 758      | _, true -&gt; withStrip row
+<a id="L759"></a> 759      | _, false -&gt;
+<a id="L760"></a> 760        signalDetails (nodeSignal binding path) [ Attr.class&#39; &quot;live-node&quot; ] [
+<a id="L761"></a> 761          Elem.summary [ Attr.class&#39; &quot;live-node-summary&quot; ] [ row; yield! stripFor Placement.InsideSummary ]
+<a id="L762"></a> 762          Elem.div [ Attr.class&#39; &quot;live-children&quot; ] [
+<a id="L763"></a> 763            let sayingOf (child: LiveValueTree.LiveValueNode) : string option =
+<a id="L764"></a> 764              TweakView.tryRow tweaks { Binding = binding; Labels = path @ [ child.Label ] }
+<a id="L765"></a> 765              |&gt; Option.bind (fun view -&gt; describeThrough view.Through)
+<a id="L766"></a> 766              |&gt; Option.map (fun said -&gt; said.Detail)
+<a id="L767"></a> 767            let said = node.Children |&gt; List.map sayingOf
+<a id="L768"></a> 768            // When every field came through the same call, the sentence is said once, above the fields it covers. Under the first
+<a id="L769"></a> 769            // field it read as a note about that field alone (three reviewers).
+<a id="L770"></a> 770            let shared =
+<a id="L771"></a> 771              match said with
+<a id="L772"></a> 772              | (Some first) :: rest when rest |&gt; List.forall (fun s -&gt; s = Some first) -&gt; Some first
+<a id="L773"></a> 773              | _ -&gt; None
+<a id="L774"></a> 774            match shared with
+<a id="L775"></a> 775            | Some sentence -&gt;
+<a id="L776"></a> 776              Elem.div [ Attr.class&#39; &quot;live-shared-note&quot;; testid &quot;live-shared-note&quot; ] [ textEnc (sprintf &quot;Every field below: %s&quot; sentence) ]
+<a id="L777"></a> 777            | None -&gt; ()
+<a id="L778"></a> 778            yield!
+<a id="L779"></a> 779              node.Children
+<a id="L780"></a> 780              |&gt; List.mapi (fun index child -&gt;
+<a id="L781"></a> 781                let before =
+<a id="L782"></a> 782                  match shared, index with
+<a id="L783"></a> 783                  | Some _, _ -&gt; shared
+<a id="L784"></a> 784                  | None, 0 -&gt; None
+<a id="L785"></a> 785                  | None, n -&gt; said.[n - 1]
+<a id="L786"></a> 786                renderNode binding (path @ [ child.Label ]) child before)
+<a id="L787"></a> 787          ]
+<a id="L788"></a> 788        ]
+<a id="L789"></a> 789    let held = LiveBindingsPane.notEvaluatedCount view.Snapshot
+<a id="L790"></a> 790    let names = view.Snapshot.Bindings |&gt; List.map (fun b -&gt; b.Name)
+<a id="L791"></a> 791    [ Elem.div [ Attr.class&#39; &quot;live-pane-head&quot; ] [
+<a id="L792"></a> 792        // Values come first, and the head holds only what the pane says about itself in a sentence: where an edit goes. The mode buttons and
+<a id="L793"></a> 793        // the legend are rows of the Display panel (`modeRows`). The chosen mode&#39;s meaning takes a line here only when the mode is not the
+<a id="L794"></a> 794        // standard one, so a person is never reading values in a mode the head does not name.
+<a id="L795"></a> 795        match TweakView.hasKnob tweaks with
+<a id="L796"></a> 796        | true -&gt;
+<a id="L797"></a> 797          // While a change is saved and not running, the caption is the one place that names it and both remedies; before any change
+<a id="L798"></a> 798          // it is the standing rule; with watched files it is the short one.
+<a id="L799"></a> 799          let caption =
+<a id="L800"></a> 800            match LiveBindingsTweakView.pendingChanges tweaks with
+<a id="L801"></a> 801            | [] -&gt;
+<a id="L802"></a> 802              match TweakView.anyUnwatched tweaks with
+<a id="L803"></a> 803              | true -&gt; LiveBindingsPane.PaneNote.ChangesGoToAnUnwatchedFile
+<a id="L804"></a> 804              | false -&gt; LiveBindingsPane.PaneNote.ChangesGoToTheFile
+<a id="L805"></a> 805            | names -&gt; LiveBindingsPane.PaneNote.PendingChange names
+<a id="L806"></a> 806          // The standing rule is plain text; a pending change is the one loud sentence (`live-writes-pending`).
+<a id="L807"></a> 807          let loud = match LiveBindingsTweakView.pendingChanges tweaks with | [] -&gt; &quot;&quot; | _ -&gt; &quot; live-writes-pending&quot;
+<a id="L808"></a> 808          let captionNode =
+<a id="L809"></a> 809            Elem.span [ Attr.class&#39; (&quot;live-pane-count live-writes-caption&quot; + loud); testid &quot;live-writes-caption&quot; ] [
+<a id="L810"></a> 810              textEnc (LiveBindingsPane.PaneNote.text caption) ]
+<a id="L811"></a> 811          // A pending change is a banner: the sentence and the button that answers it sit together, so nobody hunts for the remedy.
+<a id="L812"></a> 812          match LiveBindingsTweakView.pendingChanges tweaks with
+<a id="L813"></a> 813          | [] -&gt; ()
+<a id="L814"></a> 814          | names -&gt;
+<a id="L815"></a> 815            // The banner names two remedies, so it offers both: the row&#39;s own Apply for each changed binding, and the rebuild.
+<a id="L816"></a> 816            let applyButtons =
+<a id="L817"></a> 817              names
+<a id="L818"></a> 818              |&gt; List.collect (fun name -&gt;
+<a id="L819"></a> 819                let key : RowKey = { Binding = name; Labels = [] }
+<a id="L820"></a> 820                match TweakView.tryRow tweaks key with
+<a id="L821"></a> 821                | Some rowView -&gt; LiveBindingsTweakView.applyNodes key rowView
+<a id="L822"></a> 822                | None -&gt; [])
+<a id="L823"></a> 823            Elem.div [ Attr.class&#39; &quot;live-writes-banner&quot;; testid &quot;live-writes-banner&quot; ] [
+<a id="L824"></a> 824              captionNode
+<a id="L825"></a> 825              yield! applyButtons
+<a id="L826"></a> 826              RebuildRemedy.button RemedyPlace.InPaneBar ]
+<a id="L827"></a> 827        | false -&gt; ()
+<a id="L828"></a> 828        match LiveBindingsPane.ModeCaption.ofMode view.Notes.Mode with
+<a id="L829"></a> 829        | LiveBindingsPane.ModeCaption.Shown chosen -&gt;
+<a id="L830"></a> 830          Elem.div [ Attr.class&#39; &quot;live-containment live-mode-caption&quot;; testid &quot;live-mode-caption&quot; ] [
+<a id="L831"></a> 831            textEnc (LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.ModeMeans chosen)) ]
+<a id="L832"></a> 832        | LiveBindingsPane.ModeCaption.NotShown -&gt; ()
+<a id="L833"></a> 833        match held with
+<a id="L834"></a> 834        | 0 -&gt; ()
+<a id="L835"></a> 835        | n -&gt; Elem.span [ Attr.class&#39; &quot;live-held-count&quot; ] [ textEnc (sprintf &quot;%d not evaluated&quot; n) ]
+<a id="L836"></a> 836        match LiveBindingsPane.containmentLine view.Notes.Click with
+<a id="L837"></a> 837        | LiveBindingsPane.NothingClickedYet -&gt; ()
+<a id="L838"></a> 838        | LiveBindingsPane.LineSays text -&gt; Elem.div [ Attr.class&#39; &quot;live-containment&quot; ] [ textEnc (sprintf &quot;last click: %s&quot; text) ]
+<a id="L839"></a> 839      ]
+<a id="L840"></a> 840      treeElement look [
+<a id="L841"></a> 841        match view.Snapshot.Bindings with
+<a id="L842"></a> 842        | [] -&gt; renderEmptyState
+<a id="L843"></a> 843        | bindings -&gt;
+<a id="L844"></a> 844          yield! [ columnHeader look ]
+<a id="L845"></a> 845          yield!
+<a id="L846"></a> 846            bindings
+<a id="L847"></a> 847            |&gt; List.map (fun b -&gt;
+<a id="L848"></a> 848              Elem.div
+<a id="L849"></a> 849                ( Attr.id (DockIds.binding b.Name) :: signalClasses &quot;live-binding&quot;
+<a id="L850"></a> 850                  @ [ Ds.class&#39; (&quot;live-hidden&quot;, attrEnc (hiddenExpr b.Name (Set.contains b.Name changedNames) (Set.contains b.Name movedNames)))
+<a id="L851"></a> 851                      Ds.class&#39; (&quot;live-pinned&quot;, isPinnedExpr b.Name) ])
+<a id="L852"></a> 852                [ Elem.button
+<a id="L853"></a> 853                    [ Attr.id (DockIds.bindingPin b.Name)
+<a id="L854"></a> 854                      Attr.class&#39; &quot;session-btn live-binding-pin&quot;
+<a id="L855"></a> 855                      Attr.type&#39; &quot;button&quot;
+<a id="L856"></a> 856                      Sink.attr &quot;aria-label&quot; (UserText.ofString (sprintf &quot;Pin %s to the top of the list&quot; b.Name))
+<a id="L857"></a> 857                      Attr.title (attrEnc (sprintf &quot;Pin %s to the top of the list&quot; b.Name))
+<a id="L858"></a> 858                      Attr.create &quot;aria-pressed&quot; &quot;false&quot;
+<a id="L859"></a> 859                      Ds.attr&#39; (&quot;aria-pressed&quot;, sprintf &quot;%s ? &#39;true&#39; : &#39;false&#39;&quot; (isPinnedExpr b.Name))
+<a id="L860"></a> 860                      Ds.class&#39; (&quot;session-btn-on&quot;, isPinnedExpr b.Name)
+<a id="L861"></a> 861                      Ds.preserveAttr &quot;class aria-pressed&quot;
+<a id="L862"></a> 862                      Sink.onClick ((togglePinExpr b.Name)) ]
+<a id="L863"></a> 863                    [ pinIcon ]
+<a id="L864"></a> 864                  Elem.div [ Attr.class&#39; &quot;live-binding-tree&quot; ] [ renderNode b.Name [] b.Root None ] ])
+<a id="L865"></a> 865          Elem.div
+<a id="L866"></a> 866            [ Attr.id DockIds.NoMatch
+<a id="L867"></a> 867              Attr.class&#39; &quot;live-empty live-hidden&quot;
+<a id="L868"></a> 868              Ds.class&#39; (&quot;live-hidden&quot;, attrEnc (sprintf &quot;!(%s) || $%s === &#39;%s&#39;&quot; (nothingMatchesExpr names) DockSignals.LiveTab (WatchTab.token WatchTab.Watch)))
+<a id="L869"></a> 869              Ds.preserveAttr &quot;class&quot; ]
+<a id="L870"></a> 870            [ textEnc (LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.NoNameMatchesFilter) ]
+<a id="L871"></a> 871          // An open tab with nothing on it says so, in words, instead of showing an empty pane.
+<a id="L872"></a> 872          yield!
+<a id="L873"></a> 873            [ WatchTab.Pinned; WatchTab.Changes; WatchTab.SinceGreen ]
+<a id="L874"></a> 874            |&gt; List.map (fun tab -&gt;
+<a id="L875"></a> 875              Elem.div
+<a id="L876"></a> 876                [ Attr.id (sprintf &quot;live-tab-empty-%s&quot; (WatchTab.token tab))
+<a id="L877"></a> 877                  Attr.class&#39; &quot;live-empty live-hidden&quot;
+<a id="L878"></a> 878                  testid (sprintf &quot;live-tab-empty-%s&quot; (WatchTab.token tab))
+<a id="L879"></a> 879                  Ds.class&#39; (&quot;live-hidden&quot;, attrEnc (sprintf &quot;!(%s)&quot; (tabEmptyExpr tab names changedNames movedNames)))
+<a id="L880"></a> 880                  Ds.preserveAttr &quot;class&quot; ]
+<a id="L881"></a> 881                [ textEnc
+<a id="L882"></a> 882                    (match tab, green with
+<a id="L883"></a> 883                     | WatchTab.SinceGreen, LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet -&gt; &quot;The tests have not settled green yet, so there is nothing to compare with.&quot;
+<a id="L884"></a> 884                     | _ -&gt; WatchTab.emptyWords tab) ])
+<a id="L885"></a> 885          // A binding that was there at the last green settle and is not now has no row to show it on, so it is named here.
+<a id="L886"></a> 886          yield!
+<a id="L887"></a> 887            moves
+<a id="L888"></a> 888            |&gt; Map.toList
+<a id="L889"></a> 889            |&gt; List.choose (fun (key, moved) -&gt;
+<a id="L890"></a> 890              match moved with
+<a id="L891"></a> 891              | Tweak.SinceGreen.Moved.Left before when Tweak.SinceGreen.bindingOf key = key -&gt; Some(key, before)
+<a id="L892"></a> 892              | Tweak.SinceGreen.Moved.Left _
+<a id="L893"></a> 893              | Tweak.SinceGreen.Moved.Differs _
+<a id="L894"></a> 894              | Tweak.SinceGreen.Moved.Appeared _ -&gt; None)
+<a id="L895"></a> 895            |&gt; function
+<a id="L896"></a> 896              | [] -&gt; []
+<a id="L897"></a> 897              | gone -&gt;
+<a id="L898"></a> 898                [ Elem.div
+<a id="L899"></a> 899                    [ Attr.id &quot;live-since-green-left&quot;
+<a id="L900"></a> 900                      Attr.class&#39; &quot;live-since-green-left live-hidden&quot;
+<a id="L901"></a> 901                      testid &quot;live-since-green-left&quot;
+<a id="L902"></a> 902                      Ds.class&#39; (&quot;live-hidden&quot;, attrEnc (sprintf &quot;!(%s)&quot; sinceGreenOpen))
+<a id="L903"></a> 903                      Ds.preserveAttr &quot;class&quot; ]
+<a id="L904"></a> 904                    [ textEnc (&quot;No longer bound: &quot; + (gone |&gt; List.map (fun (name, before) -&gt; sprintf &quot;%s (was %s)&quot; name before) |&gt; String.concat &quot;, &quot;)) ] ]
+<a id="L905"></a> 905          match view.Snapshot.Truncated with
+<a id="L906"></a> 906          | true -&gt; Elem.div [ Attr.class&#39; &quot;live-truncated live-truncated-note&quot; ] [ textEnc (LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.ValuesCutShort) ]
+<a id="L907"></a> 907          | false -&gt; ()
+<a id="L908"></a> 908        // The Watch tab&#39;s rows share the tree&#39;s room and its scroll.
+<a id="L909"></a> 909        yield! watchTab
+<a id="L910"></a> 910      ] ]
+<a id="L911"></a> 911  
+<a id="L912"></a> 912  /// How many bindings each counted tab lists. Four counts of the same kind in one record, so the call site names each.
+<a id="L913"></a> 913  type TabCounts =
+<a id="L914"></a> 914    { Bindings: int
+<a id="L915"></a> 915      Changed: int
+<a id="L916"></a> 916      Moved: int
+<a id="L917"></a> 917      Watched: int }
+<a id="L918"></a> 918  
+<a id="L919"></a> 919  /// Which bindings are listed, as ONE picker instead of five buttons. The counts stay in the option labels,
+<a id="L920"></a> 920  /// so the same facts are reachable without five boxes competing with the values for space. The open tab is a
+<a id="L921"></a> 921  /// signal, so a push never changes it, and the post tells the server which view to draw.
+<a id="L922"></a> 922  let tabSelect (counts: TabCounts) : XmlNode =
+<a id="L923"></a> 923    Elem.select
+<a id="L924"></a> 924      [ Attr.class&#39; &quot;live-tab-select&quot;
+<a id="L925"></a> 925        Attr.create &quot;aria-label&quot; &quot;Which bindings to list&quot;
+<a id="L926"></a> 926        Attr.title &quot;Which bindings to list&quot;
+<a id="L927"></a> 927        testid &quot;live-tabs&quot;
+<a id="L928"></a> 928        Ds.bind DockSignals.LiveTab
+<a id="L929"></a> 929        Ds.onEvent (
+<a id="L930"></a> 930          &quot;change&quot;,
+<a id="L931"></a> 931          sprintf &quot;var t=event.target.value; $%s=t; %s&quot; DockSignals.LiveTab (Sink.post DockSignals.LiveTabEndpoint)
+<a id="L932"></a> 932        ) ]
+<a id="L933"></a> 933      [ for tab in WatchTab.all -&gt;
+<a id="L934"></a> 934          let count =
+<a id="L935"></a> 935            match tab with
+<a id="L936"></a> 936            | WatchTab.All -&gt; string counts.Bindings
+<a id="L937"></a> 937            | WatchTab.Changes -&gt; string counts.Changed
+<a id="L938"></a> 938            | WatchTab.SinceGreen -&gt; string counts.Moved
+<a id="L939"></a> 939            | WatchTab.Watch -&gt; string counts.Watched
+<a id="L940"></a> 940            | WatchTab.Pinned -&gt; &quot;0&quot;
+<a id="L941"></a> 941          Elem.option [ Attr.value (attrEnc (WatchTab.token tab)) ] [ textEnc (sprintf &quot;%s (%s)&quot; (WatchTab.label tab) count) ] ]
+<a id="L942"></a> 942  
+<a id="L943"></a> 943  /// The open pane: a header (what opened it, when it was read, a filter, the pin), then the tree.
+<a id="L944"></a> 944  /// What the pane is for, in a sentence: under the title while the dock is tall, and the title&#39;s tooltip and a note in the Display panel
+<a id="L945"></a> 945  /// once the dock is too short for the line.
+<a id="L946"></a> 946  let [&lt;Literal&gt;] PaneSentence = &quot;The values in this session. Edit one: the file changes now, and the row says how the session catches up.&quot;
+<a id="L947"></a> 947  
+<a id="L948"></a> 948  let renderPaneWithRemedy (remedy: XmlNode) (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L949"></a> 949    let stamp =
+<a id="L950"></a> 950      match source with
+<a id="L951"></a> 951      | WalkedBindings view -&gt;
+<a id="L952"></a> 952        // The output panel beside this pane prints the daemon&#39;s UTC clock, so the stamp uses it too and says so: a local time here
+<a id="L953"></a> 953        // read as a different moment under output lines stamped hours apart.
+<a id="L954"></a> 954        LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.ValuesAsOf(view.Snapshot.CapturedAt.UtcDateTime.ToString(&quot;HH:mm:ss &#39;UTC&#39;&quot;)))
+<a id="L955"></a> 955      | PrintedBindings _ -&gt; LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.ReadFromPrinted
+<a id="L956"></a> 956      | NothingBound -&gt; &quot;&quot;
+<a id="L957"></a> 957    // The Watch tab&#39;s expressions are the last thing in the tree, so they scroll with it in the room the tree has.
+<a id="L958"></a> 958    let watchTab : XmlNode list =
+<a id="L959"></a> 959      match controls with
+<a id="L960"></a> 960      | Some viewControls -&gt;
+<a id="L961"></a> 961        [ Elem.div
+<a id="L962"></a> 962            [ Attr.id &quot;live-watch-tab&quot;
+<a id="L963"></a> 963              Attr.class&#39; &quot;live-watch-tab live-hidden&quot;
+<a id="L964"></a> 964              Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s !== &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token WatchTab.Watch))
+<a id="L965"></a> 965              Ds.preserveAttr &quot;class&quot; ]
+<a id="L966"></a> 966            [ viewControls.Watch.Body ] ]
+<a id="L967"></a> 967      | None -&gt; []
+<a id="L968"></a> 968    // What the walked pane says about itself (`live-pane-head`) is chrome, so it goes with the title row; the rest is the tree.
+<a id="L969"></a> 969    let headNodes, body =
+<a id="L970"></a> 970      match source with
+<a id="L971"></a> 971      | WalkedBindings view -&gt;
+<a id="L972"></a> 972        let formats =
+<a id="L973"></a> 973          match controls with
+<a id="L974"></a> 974          | Some viewControls -&gt; viewControls.Formats
+<a id="L975"></a> 975          | None -&gt; Map.empty
+<a id="L976"></a> 976        let green =
+<a id="L977"></a> 977          match controls with
+<a id="L978"></a> 978          | Some viewControls -&gt; viewControls.SinceGreen
+<a id="L979"></a> 979          | None -&gt; LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet
+<a id="L980"></a> 980        match renderTree look sessionId tweaks formats green view watchTab with
+<a id="L981"></a> 981        | head :: rest -&gt; [ head ], rest
+<a id="L982"></a> 982        | [] -&gt; [], []
+<a id="L983"></a> 983      | PrintedBindings scope -&gt; [], [ treeElement look [ renderBindingsPanel (Some scope) ] ]
+<a id="L984"></a> 984      | NothingBound -&gt; [], [ treeElement look [ renderEmptyState ] ]
+<a id="L985"></a> 985    // The text panel carries `bindings-panel` itself, so the wrapper must not repeat it.
+<a id="L986"></a> 986    let paneId =
+<a id="L987"></a> 987      match source with
+<a id="L988"></a> 988      | PrintedBindings _ -&gt; DockIds.Pane
+<a id="L989"></a> 989      | WalkedBindings _
+<a id="L990"></a> 990      | NothingBound -&gt; DomIds.BindingsPanel
+<a id="L991"></a> 991    // The count, reading time and &quot;not in a file&quot; note all describe the pane, not controls. They live in the
+<a id="L992"></a> 992    // title&#39;s tooltip now: the dock shows values, and a hover still tells you what the values mean.
+<a id="L993"></a> 993    let replOnlyCount =
+<a id="L994"></a> 994      match source with
+<a id="L995"></a> 995      | WalkedBindings view -&gt; TweakView.replOnlyCount tweaks (view.Snapshot.Bindings |&gt; List.map (fun b -&gt; b.Name))
+<a id="L996"></a> 996      | PrintedBindings _
+<a id="L997"></a> 997      | NothingBound -&gt; 0
+<a id="L998"></a> 998    let titleTip =
+<a id="L999"></a> 999      [ PaneSentence
+<a id="L1000"></a>1000        OpenBecause.text because
+<a id="L1001"></a>1001        stamp
+<a id="L1002"></a>1002        if replOnlyCount &gt; 0 then LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.NotInAnyFile replOnlyCount) else &quot;&quot; ]
+<a id="L1003"></a>1003      |&gt; String.concat &quot;\n&quot;
+<a id="L1004"></a>1004    Elem.div (Attr.id paneId :: followPin display &quot;panel live-pane&quot;) [
+<a id="L1005"></a>1005     // Everything above the tree, in one box that is never more than a share of the dock (`DockCompaction.ChromeSharePercent`) and scrolls
+<a id="L1006"></a>1006     // on its own if it must, so the tree always has the rest of the dock.
+<a id="L1007"></a>1007     Elem.div [ Attr.id &quot;live-pane-chrome&quot;; Attr.class&#39; &quot;live-pane-chrome&quot;; testid &quot;live-pane-chrome&quot; ] [
+<a id="L1008"></a>1008      Elem.div [ Attr.class&#39; &quot;live-pane-bar&quot; ] [
+<a id="L1009"></a>1009        Elem.span [ Attr.class&#39; &quot;live-pane-title&quot;; Attr.title (attrEnc titleTip) ] [ Text.raw &quot;Live bindings&quot; ]
+<a id="L1010"></a>1010        match controls |&gt; Option.map (fun viewControls -&gt; viewControls.Freshness) with
+<a id="L1011"></a>1011        | Some(LiveBindingsViewPanel.LoopSaid.Said chip) -&gt; freshnessChip chip
+<a id="L1012"></a>1012        | Some LiveBindingsViewPanel.LoopSaid.NothingSaid
+<a id="L1013"></a>1013        | None -&gt; ()
+<a id="L1014"></a>1014        // When the session runs older code than its files say: what is wrong, and the button that fixes it (empty otherwise).
+<a id="L1015"></a>1015        remedy
+<a id="L1016"></a>1016        Elem.input
+<a id="L1017"></a>1017          [ Attr.id DockIds.Filter
+<a id="L1018"></a>1018            Attr.class&#39; &quot;live-filter&quot;
+<a id="L1019"></a>1019            Attr.type&#39; &quot;search&quot;
+<a id="L1020"></a>1020            Attr.create &quot;placeholder&quot; &quot;filter by name&quot;
+<a id="L1021"></a>1021            Attr.create &quot;aria-label&quot; &quot;Filter the live bindings by name&quot;
+<a id="L1022"></a>1022            Attr.create &quot;autocomplete&quot; &quot;off&quot;
+<a id="L1023"></a>1023            Attr.create &quot;spellcheck&quot; &quot;false&quot;
+<a id="L1024"></a>1024            Ds.bind DockSignals.LiveFilter ]
+<a id="L1025"></a>1025        collapseButton ()
+<a id="L1026"></a>1026        match controls with
+<a id="L1027"></a>1027        | Some viewControls -&gt; viewControls.Button
+<a id="L1028"></a>1028        | None -&gt; ()
+<a id="L1029"></a>1029        panePinButton DockIds.PanePin
+<a id="L1030"></a>1030      ]
+<a id="L1031"></a>1031      // On a phone the page is one column and Output and Sessions sit below the bindings. These say so, and take you there.
+<a id="L1032"></a>1032      Elem.nav [ Attr.class&#39; &quot;live-jump&quot;; testid &quot;live-jump&quot;; Attr.create &quot;aria-label&quot; &quot;Jump to another part of the page&quot; ] [
+<a id="L1033"></a>1033        Elem.a [ Attr.href &quot;#output-section&quot; ] [ Text.raw &quot;Output ↓&quot; ]
+<a id="L1034"></a>1034        Elem.a [ Attr.href &quot;#sidebar&quot; ] [ Text.raw &quot;Sessions ↓&quot; ] ]
+<a id="L1035"></a>1035      // What the session holds that the files do not, and what the program changed: above the tree so it stays in view.
+<a id="L1036"></a>1036      match look.Changes with
+<a id="L1037"></a>1037      | On -&gt; yield! changesStrip (Tweak.ChangesStrip.Changes.ofView tweaks)
+<a id="L1038"></a>1038      | Off -&gt; ()
+<a id="L1039"></a>1039      match source with
+<a id="L1040"></a>1040      | WalkedBindings view -&gt;
+<a id="L1041"></a>1041        let watchCount = match controls with | Some c -&gt; c.Watch.Count | None -&gt; 0
+<a id="L1042"></a>1042        let movedCount =
+<a id="L1043"></a>1043          match controls with
+<a id="L1044"></a>1044          | Some c -&gt;
+<a id="L1045"></a>1045            match c.SinceGreen with
+<a id="L1046"></a>1046            | LiveBindingsViewPanel.GreenSaid.Moved moved -&gt; (Tweak.SinceGreen.movedBindings moved).Count
+<a id="L1047"></a>1047            | LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet -&gt; 0
+<a id="L1048"></a>1048          | None -&gt; 0
+<a id="L1049"></a>1049        tabSelect
+<a id="L1050"></a>1050          { Bindings = view.Snapshot.Bindings.Length
+<a id="L1051"></a>1051            Changed = (changedBindings (Tweak.ChangesStrip.Changes.ofView tweaks)).Count
+<a id="L1052"></a>1052            Moved = movedCount
+<a id="L1053"></a>1053            Watched = watchCount }
+<a id="L1054"></a>1054      | PrintedBindings _
+<a id="L1055"></a>1055      | NothingBound -&gt; ()
+<a id="L1056"></a>1056      yield! headNodes
+<a id="L1057"></a>1057     ]
+<a id="L1058"></a>1058     // The Display panel carries the mode buttons and the legend when there are walked values to read in a mode. It sits between the chrome
+<a id="L1059"></a>1059     // and the tree: a popover over the tree in a tall dock, and in the tree&#39;s place in a short one (`DockCompaction.PanelPlacement`).
+<a id="L1060"></a>1060     match controls with
+<a id="L1061"></a>1061     | Some viewControls -&gt;
+<a id="L1062"></a>1062       match source with
+<a id="L1063"></a>1063       | WalkedBindings view -&gt;
+<a id="L1064"></a>1064         viewControls.PanelWith (modeRows sessionId view.Notes.Mode @ [ Elem.div [ Attr.class&#39; &quot;live-view-note&quot; ] [ textEnc PaneSentence ] ])
+<a id="L1065"></a>1065       | PrintedBindings _
+<a id="L1066"></a>1066       | NothingBound -&gt; viewControls.Panel
+<a id="L1067"></a>1067     | None -&gt; ()
+<a id="L1068"></a>1068     yield! body
+<a id="L1069"></a>1069    ]
+<a id="L1070"></a>1070  
+<a id="L1071"></a>1071  /// The open pane with no remedy note in its bar.
+<a id="L1072"></a>1072  let renderPaneWith (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L1073"></a>1073    renderPaneWithRemedy (Text.raw &quot;&quot;) look controls tweaks sessionId source because display
+<a id="L1074"></a>1074  
+<a id="L1075"></a>1075  /// The open pane with no knob, in the REPL workflow&#39;s recommended view: what a session whose files have not been asked about shows.
+<a id="L1076"></a>1076  let renderPane (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L1077"></a>1077    renderPaneWith (View.recommended ViewWorkflow.Repl) None TweakView.none sessionId source because display
+<a id="L1078"></a>1078  
+<a id="L1079"></a>1079  /// The dock, decided and drawn. Both answers of the pin are rendered when the pin can matter (the signal picks between them);
+<a id="L1080"></a>1080  /// when a session has bindings, or there is no session to pin on, only the one answer exists. `tweaks` is what the session&#39;s files
+<a id="L1081"></a>1081  /// say about each row (the persistence state and the knob): rows it has nothing for are drawn as they always were. `look` is the
+<a id="L1082"></a>1082  /// view the session&#39;s workflow and app resolved to (`SettingsCatalog.viewFor`): which columns a row has, how much of a value
+<a id="L1083"></a>1083  /// prints, how tall a row is. `controls` is the pane bar&#39;s view button and the panel it opens; a page with no session to choose a view
+<a id="L1084"></a>1084  /// for has none.
+<a id="L1085"></a>1085  let renderDockWithRemedy
+<a id="L1086"></a>1086    (remedy: XmlNode)
+<a id="L1087"></a>1087    (look: View)
+<a id="L1088"></a>1088    (controls: LiveBindingsViewPanel.ViewControls option)
+<a id="L1089"></a>1089    (tweaks: TweakView)
+<a id="L1090"></a>1090    (session: SessionInView)
+<a id="L1091"></a>1091    (sessionId: string)
+<a id="L1092"></a>1092    (source: BindingsSource)
+<a id="L1093"></a>1093    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
+<a id="L1094"></a>1094    : XmlNode =
+<a id="L1095"></a>1095    // The app-output pane&#39;s fact comes from the buffer it is handed, not from a separate count: two
+<a id="L1096"></a>1096    // sources for one decision is how a pane opens on output the drawer cannot find.
+<a id="L1097"></a>1097    let appPresence =
+<a id="L1098"></a>1098      match appOutput with
+<a id="L1099"></a>1099      | Some pane -&gt; AppOutputPresence.ofCount (SageFs.Server.AppOutputPane.AppOutputBuffer.count pane.Buffer)
+<a id="L1100"></a>1100      | None -&gt; AppOutputPresence.NoAppOutput
+<a id="L1101"></a>1101  
+<a id="L1102"></a>1102    let facts : PaneFacts =
+<a id="L1103"></a>1103      { Session = session
+<a id="L1104"></a>1104        Bindings = BindingsSource.presence source
+<a id="L1105"></a>1105        AppOutput = appPresence
+<a id="L1106"></a>1106        Pin = Unpinned }
+<a id="L1107"></a>1107  
+<a id="L1108"></a>1108    let shell (children: XmlNode list) = Elem.div [ Attr.id DockIds.Dock; Attr.class&#39; &quot;live-dock&quot; ] children
+<a id="L1109"></a>1109  
+<a id="L1110"></a>1110    let liveBindings =
+<a id="L1111"></a>1111      match PaneState.decide facts DockPane.LiveBindings with
+<a id="L1112"></a>1112      | PaneOpen because -&gt; [ renderPaneWithRemedy remedy look controls tweaks sessionId source because ShownAlways ]
+<a id="L1113"></a>1113      | PaneCollapsed why -&gt;
+<a id="L1114"></a>1114        match CollapsedBecause.pin why with
+<a id="L1115"></a>1115        | PinNotOffered -&gt; [ renderCollapsedBar why ShownAlways ]
+<a id="L1116"></a>1116        | PinOffered -&gt;
+<a id="L1117"></a>1117          match PaneState.decide { facts with Pin = Pinned } DockPane.LiveBindings with
+<a id="L1118"></a>1118          | PaneOpen pinnedBecause -&gt;
+<a id="L1119"></a>1119            [ renderCollapsedBar why ShownUnlessPinned; renderPaneWithRemedy remedy look controls tweaks sessionId source pinnedBecause ShownOnlyWhilePinned ]
+<a id="L1120"></a>1120          | PaneCollapsed _ -&gt; [ renderCollapsedBar why ShownAlways ]
+<a id="L1121"></a>1121  
+<a id="L1122"></a>1122    // Qualified rather than `open`: AppOutputView has its own `renderCollapsedBar`, and opening it here
+<a id="L1123"></a>1123    // would make this file&#39;s own one silently resolve to the other pane&#39;s.
+<a id="L1124"></a>1124    let appOutputPane =
+<a id="L1125"></a>1125      let pane = Option.defaultValue SageFs.Server.AppOutputPane.AppOutputPane.create appOutput
+<a id="L1126"></a>1126      [ SageFs.Server.AppOutputView.render (PaneState.decide facts DockPane.AppOutput) pane ]
+<a id="L1127"></a>1127  
+<a id="L1128"></a>1128    shell (liveBindings @ appOutputPane)
+<a id="L1129"></a>1129  
+<a id="L1130"></a>1130  /// The dock with no remedy note in the pane bar.
+<a id="L1131"></a>1131  let renderDockWith
+<a id="L1132"></a>1132    (look: View)
+<a id="L1133"></a>1133    (controls: LiveBindingsViewPanel.ViewControls option)
+<a id="L1134"></a>1134    (tweaks: TweakView)
+<a id="L1135"></a>1135    (session: SessionInView)
+<a id="L1136"></a>1136    (sessionId: string)
+<a id="L1137"></a>1137    (source: BindingsSource)
+<a id="L1138"></a>1138    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
+<a id="L1139"></a>1139    : XmlNode =
+<a id="L1140"></a>1140    renderDockWithRemedy (Text.raw &quot;&quot;) look controls tweaks session sessionId source appOutput
+<a id="L1141"></a>1141  
+<a id="L1142"></a>1142  /// The dock with no knob (a session whose files have not been asked about, and the no-session page).
+<a id="L1143"></a>1143  let renderDock (session: SessionInView) (sessionId: string) (source: BindingsSource) : XmlNode =
+<a id="L1144"></a>1144    renderDockWith (View.recommended ViewWorkflow.Repl) None TweakView.none session sessionId source None
+<a id="L1145"></a>1145  
+<a id="L1146"></a>1146  /// A brief highlight on a value that changed. It is drawn from what the SSE morph really rewrote, so only a changed value
+<a id="L1147"></a>1147  /// flashes and nothing polls: the browser&#39;s own mutation record says a `.live-preview` text node was replaced, and that cell
+<a id="L1148"></a>1148  /// gets an underline in the accent colour that fades. An underline and no background fill: a fill of the accent colour put the value&#39;s
+<a id="L1149"></a>1149  /// own colours (and the dim words beside it) on a light band, where they could not be read. It uses the Web Animations API, not a class, because the morph owns `class` and
+<a id="L1150"></a>1150  /// would cut a class-driven animation short. A value that is merely added (a new row) does not flash, and a reload does not
+<a id="L1151"></a>1151  /// replay old changes.
+<a id="L1152"></a>1152  let flashScript () : XmlNode =
+<a id="L1153"></a>1153    Elem.script [] [ Text.raw (sprintf &quot;&quot;&quot;
+<a id="L1154"></a>1154      (function() {
+<a id="L1155"></a>1155        var dock = &#39;#%s&#39;;
+<a id="L1156"></a>1156        var cell = &#39;.live-preview&#39;;
+<a id="L1157"></a>1157        new MutationObserver(function(records) {
+<a id="L1158"></a>1158          records.forEach(function(record) {
+<a id="L1159"></a>1159            var node = record.type === &#39;characterData&#39; ? record.target.parentElement : record.target;
+<a id="L1160"></a>1160            var replaced = record.type === &#39;characterData&#39; || (record.removedNodes.length &gt; 0 &amp;&amp; record.addedNodes.length &gt; 0);
+<a id="L1161"></a>1161            if (!replaced || !node || !node.closest || !node.closest(dock)) return;
+<a id="L1162"></a>1162            var preview = node.closest(cell);
+<a id="L1163"></a>1163            if (!preview || !preview.animate) return;
+<a id="L1164"></a>1164            var accent = getComputedStyle(document.documentElement).getPropertyValue(&#39;--color-info&#39;) || &#39;#7fb4ca&#39;;
+<a id="L1165"></a>1165            preview.getAnimations().forEach(function(running) { running.cancel(); });
+<a id="L1166"></a>1166            preview.animate([{ boxShadow: &#39;inset 0 -0.2em 0 0 &#39; + accent }, { boxShadow: &#39;inset 0 -0.2em 0 0 transparent&#39; }], { duration: 1000, easing: &#39;ease-out&#39; });
+<a id="L1167"></a>1167          });
+<a id="L1168"></a>1168        }).observe(document.body, { subtree: true, childList: true, characterData: true });
+<a id="L1169"></a>1169      })();
+<a id="L1170"></a>1170    &quot;&quot;&quot; DockIds.Dock) ]
+<a id="L1171"></a>1171  
+</pre></body></html>

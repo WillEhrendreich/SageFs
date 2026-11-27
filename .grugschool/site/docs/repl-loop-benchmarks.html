@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>The REPL loop, measured</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="the-repl-loop-measured">The REPL loop, measured</h1>
+<p>What an edit costs here, next to what the same edit costs the old way. Three projects,
+from a sample you can read in one sitting to the engine underneath everything else,
+measured on one machine with other work already running. A benchmark taken on an idle
+box is a number about a machine nobody actually owns.</p>
+<h2 id="the-numbers">The numbers</h2>
+<table>
+<thead>
+<tr>
+<th>Project</th>
+<th style="text-align: right;">F# lines</th>
+<th style="text-align: right;">Check in a warm session</th>
+<th style="text-align: right;"><code>dotnet build</code></th>
+<th style="text-align: right;">Filtered tests</th>
+<th style="text-align: right;">Build + tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>samples/counter</code></td>
+<td style="text-align: right;">306</td>
+<td style="text-align: right;"><strong>0.025 s</strong></td>
+<td style="text-align: right;">2.085 s</td>
+<td style="text-align: right;">6.292 s</td>
+<td style="text-align: right;">8.377 s</td>
+</tr>
+<tr>
+<td><code>SageFs.Simulation</code></td>
+<td style="text-align: right;">22,601</td>
+<td style="text-align: right;"><strong>0.024 s</strong></td>
+<td style="text-align: right;">52.106 s</td>
+<td style="text-align: right;">6.719 s</td>
+<td style="text-align: right;">58.825 s</td>
+</tr>
+<tr>
+<td><code>SageFs.Core</code></td>
+<td style="text-align: right;">86,019</td>
+<td style="text-align: right;"><strong>0.021 s</strong></td>
+<td style="text-align: right;">48.824 s</td>
+<td style="text-align: right;">5.469 s</td>
+<td style="text-align: right;">54.293 s</td>
+</tr>
+</tbody>
+</table>
+<p>The check column is <code>check_fsharp_code</code> answered by a session that has already loaded
+the project. Note what it does <em>not</em> do: it does not care how big the project is. Three
+hundred lines and eighty-six thousand lines land in the same twenty milliseconds,
+because the compiler service is already warm and the work is one snippet, not a
+project-wide rebuild. That is the whole trick. The build, meanwhile, does care, and it
+cares linearly with how much you have.</p>
+<h2 id="what-it-costs-to-start">What it costs to start</h2>
+<p>Nothing above is free of a beginning. Creating a session and waiting for it to reach
+Ready:</p>
+<table>
+<thead>
+<tr>
+<th>Project</th>
+<th style="text-align: right;">Cold warmup, create to Ready</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>samples/counter</code></td>
+<td style="text-align: right;">5.479 s</td>
+</tr>
+<tr>
+<td><code>SageFs.Simulation</code></td>
+<td style="text-align: right;">12.546 s</td>
+</tr>
+<tr>
+<td><code>SageFs.Core</code></td>
+<td style="text-align: right;">12.293 s</td>
+</tr>
+</tbody>
+</table>
+<p>You pay that once per project, then every subsequent check is the twenty milliseconds
+above. Against that, a build is not a one-off either: it is the same fifty seconds
+every time something you touched changes.</p>
+<h2 id="the-check-really-checks">The check really checks</h2>
+<p>A fast number that comes from a function which quietly answers &ldquo;fine, whatever&rdquo; is a
+speedometer disconnected from the wheels. So each measurement pair ran the negative
+control too. Submitting a snippet that cannot type-check:</p>
+<pre><code class="language-fsharp">let bad = 1 + &quot;x&quot;
+</code></pre>
+<pre><code class="language-text">[error] (1,14) The type 'string' does not match the type 'int'
+[error] (1,12) The type 'string' does not match the type 'int'
+</code></pre>
+<p>returned in <strong>0.081 s</strong> and <strong>0.066 s</strong> on two different sessions, against 0.021 to
+0.085 s for the valid snippet. Same speed, and it caught the error.</p>
+<h2 id="the-machine-and-the-load">The machine and the load</h2>
+<ul>
+<li><strong>CPU</strong>: AMD Ryzen 7 5800XT, 8 cores / 16 threads</li>
+<li><strong>RAM</strong>: 62 GiB total, 22 to 37 GiB available during the run</li>
+<li><strong>Load average during the run</strong>: 4.31 to 10.13</li>
+</ul>
+<p>Three <code>linuxvm</code> processes held 60 to 100% CPU throughout, the SageFs daemon sat near
+123%, and the desktop compositor and browser were running. The numbers above were
+measured with all of that going, which is closer to how the loop actually gets used
+than a quiescent machine would be.</p>
+<p>The first call after a session warms is 3 to 4 times the steady figure (JIT and
+connection setup), so the table reports the steady value with the first-call figure
+available in the raw run. Re-running a build that is already up to date lands at
+0.430 s for <code>SageFs.Core</code> and 0.620 s for <code>SageFs.Simulation</code>, so the build column
+spans 0.5 s when nothing moved to 52 s when a target went stale across two
+frameworks. Both ends are real.</p>
+<h2 id="measuring-it-yourself">Measuring it yourself</h2>
+<p>The check side is one MCP call:</p>
+<pre><code class="language-bash">curl -sS -X POST http://localhost:37749/ \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-06-18' \
+  -H &quot;Mcp-Session-Id: $SID&quot; \
+  -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;tools/call&quot;,&quot;params&quot;:{&quot;name&quot;:&quot;check_fsharp_code&quot;,&quot;arguments&quot;:{&quot;code&quot;:&quot;let probe = 1 + 1&quot;,&quot;session_id&quot;:&quot;&lt;session&gt;&quot;}}}'
+</code></pre>
+<p>bracketed by two <code>date +%s.%N</code> calls. The build side needs no trick at all, which is
+rather the point.</p>
+<p>Note that <code>check_fsharp_code</code> reports no duration of its own: <code>evalCount</code>,
+<code>get_eval_timeline</code> and <code>get_message_journal</code> stay empty for it, so the clock has to
+come from outside the daemon.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

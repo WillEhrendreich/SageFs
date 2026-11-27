@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>scripts</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="scripts.html">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<p><a href="index.html">back to the school</a></p>
+<h1>scripts</h1>
+  <p>Files this school ships under this directory:</p>
+  <ul>
+<li><a href="scripts/ReleaseRules.fs">scripts/ReleaseRules.fs</a></li>
+<li><a href="scripts/demos/cohort-orchestrator/Program.fs">scripts/demos/cohort-orchestrator/Program.fs</a></li>
+<li><a href="scripts/demos/cohort-orchestrator/Program.fs.html">scripts/demos/cohort-orchestrator/Program.fs.html</a></li>
+<li><a href="scripts/gen-configuration-doc.fsx">scripts/gen-configuration-doc.fsx</a></li>
+<li><a href="scripts/lemmings/LemRun/Bridge.fs">scripts/lemmings/LemRun/Bridge.fs</a></li>
+<li><a href="scripts/lemmings/LemRun/Bridge.fs.html">scripts/lemmings/LemRun/Bridge.fs.html</a></li>
+<li><a href="scripts/lemmings/LemRun/Env.fs">scripts/lemmings/LemRun/Env.fs</a></li>
+<li><a href="scripts/lemmings/LemRun/Env.fs.html">scripts/lemmings/LemRun/Env.fs.html</a></li>
+<li><a href="scripts/lemmings/LemRun/Oracles.fs">scripts/lemmings/LemRun/Oracles.fs</a></li>
+<li><a href="scripts/lemmings/LemRun/Oracles.fs.html">scripts/lemmings/LemRun/Oracles.fs.html</a></li>
+<li><a href="scripts/lemmings/LemRun/Sandbox.fs">scripts/lemmings/LemRun/Sandbox.fs</a></li>
+<li><a href="scripts/lemmings/LemRun/Sandbox.fs.html">scripts/lemmings/LemRun/Sandbox.fs.html</a></li>
+<li><a href="scripts/lemmings/LemRun/Workspace.fs">scripts/lemmings/LemRun/Workspace.fs</a></li>
+<li><a href="scripts/lemmings/LemRun/Workspace.fs.html">scripts/lemmings/LemRun/Workspace.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/ClassifyTests.fs">scripts/lemmings/LemScore.Tests/ClassifyTests.fs</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/ClassifyTests.fs.html">scripts/lemmings/LemScore.Tests/ClassifyTests.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/OracleTests.fs">scripts/lemmings/LemScore.Tests/OracleTests.fs</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html">scripts/lemmings/LemScore.Tests/OracleTests.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/ProvenanceTests.fs">scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</a></li>
+<li><a href="scripts/lemmings/LemScore.Tests/ProvenanceTests.fs.html">scripts/lemmings/LemScore.Tests/ProvenanceTests.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore/Classify.fs">scripts/lemmings/LemScore/Classify.fs</a></li>
+<li><a href="scripts/lemmings/LemScore/Classify.fs.html">scripts/lemmings/LemScore/Classify.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore/Provenance.fs">scripts/lemmings/LemScore/Provenance.fs</a></li>
+<li><a href="scripts/lemmings/LemScore/Provenance.fs.html">scripts/lemmings/LemScore/Provenance.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore/Summary.fs">scripts/lemmings/LemScore/Summary.fs</a></li>
+<li><a href="scripts/lemmings/LemScore/Summary.fs.html">scripts/lemmings/LemScore/Summary.fs.html</a></li>
+<li><a href="scripts/lemmings/LemScore/Types.fs">scripts/lemmings/LemScore/Types.fs</a></li>
+<li><a href="scripts/lemmings/LemScore/Types.fs.html">scripts/lemmings/LemScore/Types.fs.html</a></li>
+<li><a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs">scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs</a></li>
+<li><a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html">scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html</a></li>
+<li><a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs">scripts/lemmings/oracles/RingBufferOracle/Program.fs</a></li>
+<li><a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html">scripts/lemmings/oracles/RingBufferOracle/Program.fs.html</a></li>
+<li><a href="scripts/pre-push.fsx">scripts/pre-push.fsx</a></li>
+<li><a href="scripts/pre-push.fsx.html">scripts/pre-push.fsx.html</a></li>
+<li><a href="scripts/ship.fsx">scripts/ship.fsx</a></li>
+<li><a href="scripts/ship.fsx.html">scripts/ship.fsx.html</a></li>
+  </ul>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

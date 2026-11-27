@@ -1,0 +1,35 @@
+No topic page changed. The gate named one artefact only: the four rows in the review ledger.
+
+## what the gate actually said
+
+All four findings are the same shape:
+
+```
+topics/demo-cell-pipeline.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+```
+
+Nothing about prose, citations, proofs, concepts, quizzes or manifest rows came back. The brief says do not change what the gate did not name, so rewriting the topic files would add churn and no signal.
+
+## the review I did before recording it
+
+- 33 `path:line#token` citations across the four pages. Each lands on a non-empty line that carries the token.
+- 16 proof fences. Each command printed its expected lines. The `Actor.fs:18` window prints `/// One live actor inside a cell.` above `type LiveActor =`; the gate's `missing` check holds each expected line and tolerates that extra one.
+
+## the file to write
+
+`.grugschool/reviews.tsv` becomes:
+
+```
+# page	state	by	note
+topics/demo-cell-pipeline.md	reviewed	school author	All ten citations land on their lines and the four proofs print their expected lines.
+topics/demo-actor-seam.md	reviewed	school author	All eight citations land on their lines and the three proofs print their expected lines.
+topics/demo-scenario-truth.md	reviewed	school author	All eight citations land on their lines and the four proofs print their expected lines.
+topics/demo-gif-graph.md	reviewed	school author	All seven citations land on their lines and the five proofs print their expected lines.
+```
+
+Two things to know before you apply it:
+
+1. `school author` is the name `pong-odin` uses for the same case. Put your own name there if you want the ledger to name a person.
+2. `grugschool check .` cannot run on this box right now. `.grugschool/engine.tsv` pins minimum source `32b2285`, and every `grugschool` binary here is source `d8b8738`, so the tool refuses with "the content needs source 32b2285... and this engine is source d8b8738" before any half runs. Install the engine this content declares, then check.
+
+Switch me out of plan mode and I will edit `reviews.tsv` and run the gate.

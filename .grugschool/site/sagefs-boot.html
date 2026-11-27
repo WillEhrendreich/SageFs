@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>boot fixes settings and ownership before work starts</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-boot">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> boot fixes settings and ownership before work starts</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> senior grug (level 3 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></li>
+            <li><code>SageFs.Core/DaemonPort.fs:46#Whether</code></li>
+            <li><code>SageFs/Program.fs:203#union</code></li>
+            <li><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></li>
+            <li><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></li>
+            <li><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="boot-fixes-settings-and-ownership-before-work-starts">boot fixes settings and ownership before work starts</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level <code>do</code> in <code>Program.fs</code> runs before <code>main</code>, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read <code>Timeouts</code> before the tier exists (<a href="SageFs/Program.fs.html#L36"><code><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></code></a>).</p>
+<p>The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain <code>sagefs</code> reaches the shared daemon even when <code>SAGEFS_MCP_PORT</code> names its port (<a href="SageFs.Core/DaemonPort.fs.html#L46"><code><code>SageFs.Core/DaemonPort.fs:46#Whether</code></code></a>).</p>
+<p>The command line is a closed set. <code>Verb.all</code> reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (<a href="SageFs/Program.fs.html#L203"><code><code>SageFs/Program.fs:203#union</code></code></a>, <a href="SageFs/Program.fs.html#L205"><code><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></code></a>). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.</p>
+<p>Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (<a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></code></a>, <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L67"><code><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></code></a>). The daemon writes its own marker and runs the sweep at startup and on a timer (<a href="SageFs/DaemonMode.fs.html#L143"><code><code>SageFs/DaemonMode.fs:143#daemon.pid</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A module-level value that reads <code>Timeouts</code> freezes the default tier for the whole process. The settings snapshot arrives later and cannot repair that first read. A slow machine then runs with fast-machine waits.</p>
+<p>A second port resolver lets the bridge, watchdog and daemon disagree. A client reaches one port while the supervisor watches another. A machine-wide port variable also starts a second daemon when plain <code>sagefs</code> treats that variable as a request for a private port.</p>
+<p>A hand-written verb list drifts from the union. A new command disappears from the refusal and a typo loses its suggestion. Reflection keeps the list complete and the exhaustive <code>text</code> function keeps each spelling beside its case.</p>
+<p>A sweep that guesses at ownership can delete a live daemon's data. The safe failure leaves a stale directory on disk. The unsafe failure removes files that a running process still needs.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>.grugschool/start.md</code> first, then <code>SageFs/Program.fs</code> for the top-level <code>do</code>, <code>DaemonPort</code> and <code>Verb</code>. Read <code>SageFs.Core/OrphanTempDirSweep.fs</code> for the ownership proof. This page sits before <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a>, which explains the model and effect edge that boot brings to life. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> later shows how tool calls reach the workers that boot starts.</p>
+<h2 id="try-it">try it</h2>
+<p>Run the first proof from the repository root. The sequence is directory, saved settings, tier, snapshot. The help and version branch returns before the probe.</p>
+<p>the decisive line is <a href="SageFs/Program.fs.html#L36"><code><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></p>
+<p>It prints:</p><pre><code>do
+  let asksForNothing =
+    Environment.GetCommandLineArgs()
+    |&gt; Array.skip 1
+    |&gt; Array.exists (fun a -&gt; a = &quot;--help&quot; || a = &quot;-h&quot; || a = &quot;--version&quot; || a = &quot;-v&quot;)
+  match asksForNothing with
+  | true -&gt; ()
+  | false -&gt;
+    // What the Settings page saved is resolved against the environment (a person&#39;s variable wins), before the tier
+    // is worked out (a saved tier is a person&#39;s choice, like the variable) and before `Timeouts` is first read.
+    // It reads the layer file and nothing else: `SettingsBootstrap` and `EnvBackedSettings` do not touch `Timeouts`.
+    let dataDir = DataDirChoice.dataDirectory ()
+    let saved = SettingsBootstrap.resolveSaved dataDir
+    let forcedTier = SettingsInForce.lookup Environment.GetEnvironmentVariable saved.Snapshot MachineTier.envVar
+    let resolution = MachineStartup.establish dataDir forcedTier
+    let tierName, tierText = MachineStartup.tierEntry resolution
+    match SettingsSnapshot.add tierName tierText saved.Snapshot with
+    | Ok snapshot -&gt; SettingsInForce.establish snapshot |&gt; ignore
+    | Error why -&gt; eprintfn &quot;sagefs: the machine tier could not be added to the settings snapshot: %A&quot; why</code></pre>
+<p>The cited file <code>SageFs/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Program.fs">open SageFs/Program.fs</a>.</p>
+</div>
+<p>The sweep reaches <code>Gone</code> as the only removing answer. <code>Running</code> and <code>Unknown</code> both return false.</p>
+<p>the decisive line is <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></p>
+<p>It prints:</p><pre><code>    match readMarker dir with
+    | None -&gt; false
+    | Some pid -&gt;
+      match liveness pid with
+      | ShadowCopy.OwnerLiveness.Gone -&gt; true
+      | ShadowCopy.OwnerLiveness.Running
+      | ShadowCopy.OwnerLiveness.Unknown -&gt; false)</code></pre>
+<p>The cited file <code>SageFs.Core/OrphanTempDirSweep.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/OrphanTempDirSweep.fs">open SageFs.Core/OrphanTempDirSweep.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><p>goes on to: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a>, <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["measured evidence owns the verdict"]
+  H["you are here: boot fixes settings and ownership before work starts"]
+  B0["the recorder keeps its domain pure and its edges explicit"]
+  B1["a worktree is a session boundary"]
+  A0 --> H
+  H --> B0
+  H --> B1
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-boot" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-settings-before-timeouts" data-q="sagefs-boot/q-settings-before-timeouts" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>grug adds a module-level value that reads Timeouts in an early file. what goes wrong?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">workers inherit the value through the environment</button></li><li><button type="button" class="opt" data-i="2">the daemon refuses to start because no port is known</button></li><li><button type="button" class="opt" data-i="3">help and version start the machine probe before they print the version banner</button></li><li><button type="button" class="opt" data-i="4">the wait is fixed before the machine tier is in the snapshot</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. the wait is fixed before the machine tier is in the snapshot</p><div class="why-answer"><b>why</b><p>Scaled waits are fixed at first read, so the snapshot must exist before any module touches them.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-one-port" data-q="sagefs-boot/q-one-port" data-level="3" data-kind="choice" data-answer="3" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>a machine sets SAGEFS_MCP_PORT and a person runs plain sagefs. what should happen?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a second daemon starts beside the running one on another port</button></li><li><button type="button" class="opt" data-i="2">the command fails because the flag and the variable disagree</button></li><li><button type="button" class="opt" data-i="3">it reaches the shared daemon on the configured port</button></li><li><button type="button" class="opt" data-i="4">it picks a random free port and prints the number</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. it reaches the shared daemon on the configured port</p><div class="why-answer"><b>why</b><p>Three surfaces must agree on one number, so one resolver owns the order and the others call it.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-closed-verbs" data-q="sagefs-boot/q-closed-verbs" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>grug adds a new CLI verb and forgets the refusal's list. what catches it?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">nothing, and the new verb is refused as unknown</button></li><li><button type="button" class="opt" data-i="2">the union cases are read by reflection, so the list includes it</button></li><li><button type="button" class="opt" data-i="3">a test compares the help text with the parser's source text in the same file</button></li><li><button type="button" class="opt" data-i="4">the build fails because the verb has no matching string</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the union cases are read by reflection, so the list includes it</p><div class="why-answer"><b>why</b><p>Reflection reads the union at runtime, so a forgotten case still appears in the refusal list.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-fail-closed-sweeps" data-q="sagefs-boot/q-fail-closed-sweeps" data-level="3" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>a temp directory has no owner marker. what does the startup sweep do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">it asks the next daemon to decide when that daemon starts its own sweep</button></li><li><button type="button" class="opt" data-i="2">it moves the directory under the daemon's own data dir</button></li><li><button type="button" class="opt" data-i="3">it leaves the directory alone because ownership is unknown</button></li><li><button type="button" class="opt" data-i="4">it removes the directory because no owner can be found</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. it leaves the directory alone because ownership is unknown</p><div class="why-answer"><b>why</b><p>Deleting a live directory is worse than leaving a dead one, so an unknown owner means keep.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-boot"><span class="path-position">step 4 of 36</span> <span class="foot-before">before this: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></span> <span class="foot-next">next in the cave: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

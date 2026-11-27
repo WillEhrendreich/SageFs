@@ -1,6 +1,6 @@
 # SageFs and `dotnet watch`
 
-People keep asking how this differs from `dotnet watch`, and "watch mode, but faster" is a fair way to put the question. The short version is that `dotnet watch` rebuilds when you save, and SageFs keeps your project loaded in a session, so it can answer before a build would finish. What follows says where each one wins. Every claim links to the page or the test it comes from.
+People keep asking how this differs from `dotnet watch`, and "watch mode, but faster" is a fair way to put the question. `dotnet watch` rebuilds when you save. SageFs keeps your project loaded in a session, so it can answer before a build would finish. What follows says where each one wins. Every claim links to the page or the test it comes from.
 
 ## Re-running tests
 

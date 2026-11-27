@@ -1,0 +1,1616 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/SessionManager.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/SessionManager.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Diagnostics
+<a id="L5"></a>   5  open System.IO
+<a id="L6"></a>   6  open System.Threading
+<a id="L7"></a>   7  open SageFs.WorkerProtocol
+<a id="L8"></a>   8  open SageFs.Utils
+<a id="L9"></a>   9  open SageFs.ProjectLoading
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  /// ROLE: Erlang-style supervisor for FSI worker sub-processes via MailboxProcessor.
+<a id="L12"></a>  12  ///   SessionCommand DU serializes all mutations through a single agent loop.
+<a id="L13"></a>  13  ///   Immutable QuerySnapshot published after each command for lock-free CQRS reads.
+<a id="L14"></a>  14  /// Weight: Chesterton&#39;s fence — actor serialization prevents FSI worker threading bugs.
+<a id="L15"></a>  15  /// Assumes (2026-03): All write operations go through the MailboxProcessor loop.
+<a id="L16"></a>  16  ///   CQRS snapshot bypass added 2026-01 so reads (dashboard, SSE) never block behind
+<a id="L17"></a>  17  ///   slow writes (dotnet build ~30s). See SessionManagerCqrsTests for the problem demo.
+<a id="L18"></a>  18  /// Invalidates-when: Worker processes become thread-safe, making mailbox serialization
+<a id="L19"></a>  19  ///   unnecessary. Or when read latency &lt; 5ms without CQRS (measure, don&#39;t guess).
+<a id="L20"></a>  20  /// Danger: Adding reads inside the mailbox loop — causes p99 &gt; 200ms during slow writes.
+<a id="L21"></a>  21  ///   Spawning workers outside the agent — races on ManagerState.Sessions map.
+<a id="L22"></a>  22  module SessionManager =
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    type SpawnedWorker = WorkerSpawn.SpawnedWorker
+<a id="L25"></a>  25  
+<a id="L26"></a>  26    type ManagedSession = {
+<a id="L27"></a>  27      Info: SessionInfo
+<a id="L28"></a>  28      Process: Process
+<a id="L29"></a>  29      Proxy: SessionProxy
+<a id="L30"></a>  30      /// Worker HTTP base URL for direct endpoint access.
+<a id="L31"></a>  31      WorkerBaseUrl: string
+<a id="L32"></a>  32      /// Original spawn target — needed for restart. `Bare` is explicit here;
+<a id="L33"></a>  33      /// there is no empty target list meaning discovery.
+<a id="L34"></a>  34      Targets: SessionProjectTarget list
+<a id="L35"></a>  35      WorkingDir: string
+<a id="L36"></a>  36      AutoOpenNamespaces: bool
+<a id="L37"></a>  37      /// Session workflow — preserved across restarts and standby swaps.
+<a id="L38"></a>  38      Workflow: WorkflowTypes.SessionWorkflow
+<a id="L39"></a>  39      /// Per-session restart tracking.
+<a id="L40"></a>  40      RestartState: RestartPolicy.State
+<a id="L41"></a>  41      /// The generation of the Run or Stop that last claimed the session&#39;s app
+<a id="L42"></a>  42      /// (its state is Info.App). This mailbox is the app&#39;s single owner.
+<a id="L43"></a>  43      AppGeneration: AppRun.RunGeneration
+<a id="L44"></a>  44      /// Classification of all projects loaded in this session.
+<a id="L45"></a>  45      ProjectRoles: ClassifiedProject list
+<a id="L46"></a>  46      /// Identity `(assemblyVersion, originalBuildWriteTimeUtc)` of the session
+<a id="L47"></a>  47      /// project&#39;s own SageFs.Core build adopted into this worker at spawn, or
+<a id="L48"></a>  48      /// `None` when the session does not self-host SageFs.Core. Compared against
+<a id="L49"></a>  49      /// the newest build on disk to surface the self-host staleness signal.
+<a id="L50"></a>  50      AdoptedCore: (string * DateTime) option
+<a id="L51"></a>  51    }
+<a id="L52"></a>  52  
+<a id="L53"></a>  53    [&lt;RequireQualifiedAccess&gt;]
+<a id="L54"></a>  54    type SessionCommand =
+<a id="L55"></a>  55      | CreateSession of
+<a id="L56"></a>  56          targets: SessionProjectTarget list *
+<a id="L57"></a>  57          workingDir: string *
+<a id="L58"></a>  58          autoOpenNamespaces: bool *
+<a id="L59"></a>  59          workflow: WorkflowTypes.SessionWorkflow *
+<a id="L60"></a>  60          AsyncReplyChannel&lt;Result&lt;SessionInfo, SageFsError&gt;&gt;
+<a id="L61"></a>  61      /// Answered at once: the session leaves the registry and its workers leave on a side thread (WorkerReaper).
+<a id="L62"></a>  62      | StopSession of
+<a id="L63"></a>  63          SessionId *
+<a id="L64"></a>  64          AsyncReplyChannel&lt;Result&lt;unit, SageFsError&gt;&gt;
+<a id="L65"></a>  65      /// Internal: a stopped session&#39;s worker has been seen leaving, or outliving its kill.
+<a id="L66"></a>  66      | WorkerReaped of SessionId * workerPid: int * WorkerReaper.Fate
+<a id="L67"></a>  67      /// Answered when none of the session&#39;s stopped workers is still exiting (at once if none ever was).
+<a id="L68"></a>  68      | AwaitWorkersGone of SessionId * AsyncReplyChannel&lt;WorkerReaper.Settled&gt;
+<a id="L69"></a>  69      | RestartSession of
+<a id="L70"></a>  70          SessionId *
+<a id="L71"></a>  71          plan: RestartPlan *
+<a id="L72"></a>  72          AsyncReplyChannel&lt;Result&lt;string, SageFsError&gt;&gt;
+<a id="L73"></a>  73      /// Internal: a cold rebuild started off the mailbox loop has finished.
+<a id="L74"></a>  74      /// The carrying reply channel is replied to here so the original caller
+<a id="L75"></a>  75      /// still receives the FINAL restart result (Ok respawn / Error) without
+<a id="L76"></a>  76      /// ever blocking the loop on `dotnet build`.
+<a id="L77"></a>  77      | RebuildCompleted of
+<a id="L78"></a>  78          SessionId *
+<a id="L79"></a>  79          buildResult: Result&lt;string, SageFsError&gt; *
+<a id="L80"></a>  80          AsyncReplyChannel&lt;Result&lt;string, SageFsError&gt;&gt;
+<a id="L81"></a>  81      | GetSession of
+<a id="L82"></a>  82          SessionId *
+<a id="L83"></a>  83          AsyncReplyChannel&lt;ManagedSession option&gt;
+<a id="L84"></a>  84      | ListSessions of
+<a id="L85"></a>  85          AsyncReplyChannel&lt;SessionInfo list&gt;
+<a id="L86"></a>  86      | TouchSession of SessionId
+<a id="L87"></a>  87      | WorkerExited of SessionId * workerPid: int * exitCode: int
+<a id="L88"></a>  88      | WorkerReady of SessionId * workerPid: int * baseUrl: string * SessionProxy
+<a id="L89"></a>  89      | WorkerTestDiscovery of SessionId * TestDiscoveryReport
+<a id="L90"></a>  90      /// Ask the session&#39;s Ready worker for its tests and maps again, without the watchdog. Answered once the asks are sent.
+<a id="L91"></a>  91      | RefetchLiveTestingState of SessionId * AsyncReplyChannel&lt;Result&lt;unit, WorkerPostReady.RefetchRefusal&gt;&gt;
+<a id="L92"></a>  92      /// A refetch&#39;s answer, tagged with the worker asked; dropped unless that worker still serves.
+<a id="L93"></a>  93      | LiveTestingStateRefetched of SessionId * askedWorkerPid: int * WorkerPostReady.RefetchOrigin * WorkerPostReady.RefetchedState
+<a id="L94"></a>  94      /// What came of bringing a worker&#39;s host up to the build on disk: the worker&#39;s answer, and for `Leveled` only once the
+<a id="L95"></a>  95      /// tests and maps were fetched again. Tagged with the worker asked; an answer from one that no longer serves is dropped.
+<a id="L96"></a>  96      | LevelAnswered of SessionId * askedWorkerPid: int * LevelAnswer
+<a id="L97"></a>  97      /// A hard reset of the worker&#39;s own FSI host resolved Ok, whoever asked for it (seen on the session&#39;s proxy).
+<a id="L98"></a>  98      | HostRebuilt of SessionId * workerPid: int
+<a id="L99"></a>  99      | WorkerSpawnFailed of SessionId * workerPid: int * string
+<a id="L100"></a> 100      /// A worker went silent for longer than its attempt was given. Not a crash: the manager decides, by
+<a id="L101"></a> 101      /// `StartEscalation`, whether to start it again with MORE patience or to give up and say what it waited for.
+<a id="L102"></a> 102      /// The string is the tail of the worker&#39;s stderr, kept to explain a give-up.
+<a id="L103"></a> 103      | WorkerStartTimedOut of SessionId * workerPid: int * StartTimeout * stderrTail: string
+<a id="L104"></a> 104      | ScheduleRestart of SessionId
+<a id="L105"></a> 105      | StopAll of AsyncReplyChannel&lt;unit&gt;
+<a id="L106"></a> 106      | WorkerWarmupProgress of SessionId * progress: string
+<a id="L107"></a> 107      /// One APP_OUTPUT= / APP_ERROR= line of a run_app&#39;d app, routed to the session output
+<a id="L108"></a> 108      /// stream so the pane shows a running console/game app (#82), with the stream it came from.
+<a id="L109"></a> 109      | WorkerAppOutput of SessionId * stream: SageFs.AppOutput.Stream * line: string
+<a id="L110"></a> 110      /// The worker said what a save did (its `/__sagefs__/reload` stream), so the
+<a id="L111"></a> 111      /// session records it and every surface reads it from there.
+<a id="L112"></a> 112      | ReloadObserved of SessionId * SessionReload
+<a id="L113"></a> 113      | UpdateSessionStatus of SessionId * WorkerProtocol.SessionLifecycleStatus
+<a id="L114"></a> 114      /// A worker&#39;s ready poll saw Ready; it carries the worker&#39;s pid and its classified projects.
+<a id="L115"></a> 115      | WorkerReportedReady of SessionId * workerPid: int * ClassifiedProject list
+<a id="L116"></a> 116      /// A worker&#39;s ready poll saw it fault during warmup, with the worker&#39;s own reason.
+<a id="L117"></a> 117      | WorkerReportedFaulted of SessionId * workerPid: int * reason: string
+<a id="L118"></a> 118      /// Run App: the owner decides whether the run may begin and how it starts.
+<a id="L119"></a> 119      | ClaimRun of SessionId * project: string * AsyncReplyChannel&lt;Result&lt;AppRun.RunClaim, SageFsError&gt;&gt;
+<a id="L120"></a> 120      /// Stop App: takes a new generation so no earlier run&#39;s step can land after it.
+<a id="L121"></a> 121      | ClaimStop of SessionId * AsyncReplyChannel&lt;Result&lt;AppRun.StopClaim, SageFsError&gt;&gt;
+<a id="L122"></a> 122      /// One step of a run, applied only while its generation owns the app.
+<a id="L123"></a> 123      | AdvanceRun of SessionId * AppRun.RunGeneration * AppRun.AppRunState * AsyncReplyChannel&lt;AppRun.StepOutcome&gt;
+<a id="L124"></a> 124      | EndAppRun of SessionId * AppRun.RunGeneration * runId: string * AppRun.AppRunState * AsyncReplyChannel&lt;AppRun.RunEnd&gt;
+<a id="L125"></a> 125      /// Answered when the session is Ready (or has failed) — parked until then.
+<a id="L126"></a> 126      | AwaitReady of SessionId * AsyncReplyChannel&lt;Result&lt;unit, SageFsError&gt;&gt;
+<a id="L127"></a> 127      | SwitchWorkflow of SessionId * WorkflowTypes.SessionWorkflow * AsyncReplyChannel&lt;Result&lt;string, SageFsError&gt;&gt;
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    type ManagerState = {
+<a id="L130"></a> 130      Sessions: Map&lt;SessionId, ManagedSession&gt;
+<a id="L131"></a> 131      RestartPolicy: RestartPolicy.Policy
+<a id="L132"></a> 132      /// Per-session warmup progress from worker stdout (e.g., &quot;2/4 Scanned 12 files&quot;).
+<a id="L133"></a> 133      /// Cleared when WorkerReady is received or session is removed.
+<a id="L134"></a> 134      WarmupProgress: Map&lt;SessionId, string&gt;
+<a id="L135"></a> 135      /// Sessions with a cold `dotnet build` currently running OFF the mailbox
+<a id="L136"></a> 136      /// loop (started by RestartSession rebuild=true). The owner records the
+<a id="L137"></a> 137      /// original reply channel so the mailbox stays free while the build runs
+<a id="L138"></a> 138      /// and the caller is answered when RebuildCompleted arrives. Rejects a
+<a id="L139"></a> 139      /// second hard reset and suppresses crash-recovery respawns for the same
+<a id="L140"></a> 140      /// session while present.
+<a id="L141"></a> 141      RebuildsInFlight: Map&lt;SessionId, AsyncReplyChannel&lt;Result&lt;string, SageFsError&gt;&gt;&gt;
+<a id="L142"></a> 142      /// Spawn-first restart in progress (rebuild=false): the NEW worker has been
+<a id="L143"></a> 143      /// spawned and is warming up; the OLD worker is still serving and is parked
+<a id="L144"></a> 144      /// here so it can be retired when the new worker reports Ready. The old
+<a id="L145"></a> 145      /// worker&#39;s exit event must be inert against the registered session (its
+<a id="L146"></a> 146      /// pid no longer matches once WorkerReady commits the swap).
+<a id="L147"></a> 147      PendingSwap: Map&lt;SessionId, ManagedSession&gt;
+<a id="L148"></a> 148      /// Callers waiting for a session to become Ready, settled after every step.
+<a id="L149"></a> 149      ReadyWaiters: Map&lt;SessionId, AsyncReplyChannel&lt;Result&lt;unit, SageFsError&gt;&gt; list&gt;
+<a id="L150"></a> 150      /// Stopped sessions whose workers are still leaving. Not in `Sessions` (a stopped session is not listed); a pid stays
+<a id="L151"></a> 151      /// here until its process is seen gone.
+<a id="L152"></a> 152      Reaping: WorkerReaper.Book&lt;AsyncReplyChannel&lt;WorkerReaper.Settled&gt;&gt;
+<a id="L153"></a> 153      /// Replacements held back until their old worker is gone: a session whose startup profile runs at load (#179).
+<a id="L154"></a> 154      Respawns: RespawnAfterReap.Book&lt;ManagedSession&gt;
+<a id="L155"></a> 155      /// Sessions with a level, or the fetch after a rebuilt host, out to the worker of this pid. Keyed by the pid so that a
+<a id="L156"></a> 156      /// replaced worker&#39;s entry never counts against its successor.
+<a id="L157"></a> 157      Levels: Map&lt;SessionId, int&gt;
+<a id="L158"></a> 158    }
+<a id="L159"></a> 159  
+<a id="L160"></a> 160    module ManagerState =
+<a id="L161"></a> 161      let empty = {
+<a id="L162"></a> 162        Sessions = Map.empty
+<a id="L163"></a> 163        RestartPolicy = RestartPolicy.defaultPolicy
+<a id="L164"></a> 164        WarmupProgress = Map.empty
+<a id="L165"></a> 165        RebuildsInFlight = Map.empty
+<a id="L166"></a> 166        PendingSwap = Map.empty
+<a id="L167"></a> 167        ReadyWaiters = Map.empty
+<a id="L168"></a> 168        Reaping = WorkerReaper.empty
+<a id="L169"></a> 169        Respawns = RespawnAfterReap.empty
+<a id="L170"></a> 170        Levels = Map.empty
+<a id="L171"></a> 171      }
+<a id="L172"></a> 172  
+<a id="L173"></a> 173      let addSession id session state =
+<a id="L174"></a> 174        { state with Sessions = Map.add id session state.Sessions }
+<a id="L175"></a> 175  
+<a id="L176"></a> 176      let removeSession id state =
+<a id="L177"></a> 177        { state with
+<a id="L178"></a> 178            Sessions = Map.remove id state.Sessions
+<a id="L179"></a> 179            WarmupProgress = Map.remove id state.WarmupProgress
+<a id="L180"></a> 180            RebuildsInFlight = Map.remove id state.RebuildsInFlight
+<a id="L181"></a> 181            PendingSwap = Map.remove id state.PendingSwap
+<a id="L182"></a> 182            Respawns = RespawnAfterReap.drop id state.Respawns }
+<a id="L183"></a> 183  
+<a id="L184"></a> 184      let tryGetSession id state =
+<a id="L185"></a> 185        Map.tryFind id state.Sessions
+<a id="L186"></a> 186  
+<a id="L187"></a> 187      let allInfos state =
+<a id="L188"></a> 188        state.Sessions
+<a id="L189"></a> 189        |&gt; Map.toList
+<a id="L190"></a> 190        |&gt; List.map (fun (_, s) -&gt; s.Info)
+<a id="L191"></a> 191  
+<a id="L192"></a> 192      let tryGetRebuildChannel id state =
+<a id="L193"></a> 193        Map.tryFind id state.RebuildsInFlight
+<a id="L194"></a> 194  
+<a id="L195"></a> 195      let setRebuildInFlight id reply state =
+<a id="L196"></a> 196        { state with RebuildsInFlight = Map.add id reply state.RebuildsInFlight }
+<a id="L197"></a> 197  
+<a id="L198"></a> 198      let clearRebuildInFlight id state =
+<a id="L199"></a> 199        { state with RebuildsInFlight = Map.remove id state.RebuildsInFlight }
+<a id="L200"></a> 200  
+<a id="L201"></a> 201      /// Record what a rebuild did on the session itself, so every reader sees it.
+<a id="L202"></a> 202      let recordRebuild id (outcome: RebuildOutcome) state =
+<a id="L203"></a> 203        match tryGetSession id state with
+<a id="L204"></a> 204        | Some session -&gt; addSession id { session with Info = { session.Info with Rebuild = LastRebuild.Latest outcome } } state
+<a id="L205"></a> 205        | None -&gt; state
+<a id="L206"></a> 206  
+<a id="L207"></a> 207      let setPendingSwap id oldSession state =
+<a id="L208"></a> 208        { state with PendingSwap = Map.add id oldSession state.PendingSwap }
+<a id="L209"></a> 209  
+<a id="L210"></a> 210      let clearPendingSwap id state =
+<a id="L211"></a> 211        { state with PendingSwap = Map.remove id state.PendingSwap }
+<a id="L212"></a> 212  
+<a id="L213"></a> 213      let tryGetPendingSwap id state =
+<a id="L214"></a> 214        Map.tryFind id state.PendingSwap
+<a id="L215"></a> 215  
+<a id="L216"></a> 216      /// Find an existing session with the same working directory and project
+<a id="L217"></a> 217      /// set. Uniqueness is enforced HERE at the single owner (the mailbox) —
+<a id="L218"></a> 218      /// the CQRS advisory guard in Mcp.fs is check-then-act and cannot prevent
+<a id="L219"></a> 219      /// two concurrent create_session calls from both passing it.
+<a id="L220"></a> 220      let tryFindDuplicate (targets: SessionProjectTarget list) (workingDir: string) state =
+<a id="L221"></a> 221        state.Sessions
+<a id="L222"></a> 222        |&gt; Map.toList
+<a id="L223"></a> 223        |&gt; List.tryFind (fun (_, s) -&gt;
+<a id="L224"></a> 224          let sameDir =
+<a id="L225"></a> 225            String.Equals(s.Info.WorkingDirectory, workingDir, StringComparison.OrdinalIgnoreCase)
+<a id="L226"></a> 226          sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets)
+<a id="L227"></a> 227        |&gt; Option.map fst
+<a id="L228"></a> 228  
+<a id="L229"></a> 229    /// Immutable snapshot of ManagerState for lock-free CQRS reads.
+<a id="L230"></a> 230    /// Published after every command — reads go here, never to the mailbox.
+<a id="L231"></a> 231    type QuerySnapshot = {
+<a id="L232"></a> 232      Sessions: Map&lt;SessionId, SessionInfo&gt;
+<a id="L233"></a> 233      /// Per-session warmup progress (e.g., &quot;2/4 Scanned 12 files&quot;).
+<a id="L234"></a> 234      WarmupProgress: Map&lt;SessionId, string&gt;
+<a id="L235"></a> 235      /// Per-session worker HTTP base URLs (for hot-reload proxy, etc.).
+<a id="L236"></a> 236      WorkerBaseUrls: Map&lt;SessionId, string&gt;
+<a id="L237"></a> 237      /// Per-session identity `(assemblyVersion, originalBuildWriteTimeUtc)` of
+<a id="L238"></a> 238      /// the SageFs.Core build adopted into the worker at spawn — present only
+<a id="L239"></a> 239      /// for sessions that self-host SageFs.Core. Compared against the newest
+<a id="L240"></a> 240      /// build on disk to surface the self-host staleness affordance.
+<a id="L241"></a> 241      AdoptedCore: Map&lt;SessionId, string * DateTime&gt;
+<a id="L242"></a> 242      /// The manager&#39;s own health (a wedged or restarting loop), for the
+<a id="L243"></a> 243      /// daemon-level health surface. Healthy unless the supervisor said otherwise.
+<a id="L244"></a> 244      SupervisorHealth: SupervisorHealth
+<a id="L245"></a> 245    }
+<a id="L246"></a> 246  
+<a id="L247"></a> 247    module QuerySnapshot =
+<a id="L248"></a> 248      let fromState (state: ManagerState) : QuerySnapshot =
+<a id="L249"></a> 249        let sessions =
+<a id="L250"></a> 250          state.Sessions
+<a id="L251"></a> 251          |&gt; Map.map (fun _id ms -&gt; ms.Info)
+<a id="L252"></a> 252        let workerUrls =
+<a id="L253"></a> 253          state.Sessions
+<a id="L254"></a> 254          |&gt; Map.fold (fun acc id ms -&gt;
+<a id="L255"></a> 255            match ms.WorkerBaseUrl.Length &gt; 0 with
+<a id="L256"></a> 256            | true -&gt; Map.add id ms.WorkerBaseUrl acc
+<a id="L257"></a> 257            | false -&gt; acc) Map.empty
+<a id="L258"></a> 258        let adoptedCore =
+<a id="L259"></a> 259          state.Sessions
+<a id="L260"></a> 260          |&gt; Map.fold (fun acc id ms -&gt;
+<a id="L261"></a> 261            match ms.AdoptedCore with
+<a id="L262"></a> 262            | Some identity -&gt; Map.add id identity acc
+<a id="L263"></a> 263            | None -&gt; acc) Map.empty
+<a id="L264"></a> 264        { Sessions = sessions; WarmupProgress = state.WarmupProgress; WorkerBaseUrls = workerUrls; AdoptedCore = adoptedCore
+<a id="L265"></a> 265          SupervisorHealth = SupervisorHealth.Healthy }
+<a id="L266"></a> 266  
+<a id="L267"></a> 267      let tryGetSession (id: SessionId) (snap: QuerySnapshot) : SessionInfo option =
+<a id="L268"></a> 268        snap.Sessions |&gt; Map.tryFind id
+<a id="L269"></a> 269  
+<a id="L270"></a> 270      let allSessions (snap: QuerySnapshot) : SessionInfo list =
+<a id="L271"></a> 271        snap.Sessions |&gt; Map.toList |&gt; List.map snd
+<a id="L272"></a> 272  
+<a id="L273"></a> 273      let empty = { Sessions = Map.empty; WarmupProgress = Map.empty; WorkerBaseUrls = Map.empty; AdoptedCore = Map.empty; SupervisorHealth = SupervisorHealth.Healthy }
+<a id="L274"></a> 274  
+<a id="L275"></a> 275    type SessionManagerRuntime = {
+<a id="L276"></a> 276      StartWorkerProcess: SessionId -&gt; SessionProjectTarget list -&gt; string -&gt; bool -&gt; WorkflowTypes.SessionWorkflow -&gt; (int -&gt; int -&gt; unit) -&gt; Result&lt;SpawnedWorker, SageFsError&gt;
+<a id="L277"></a> 277      AwaitWorkerPort: SessionId -&gt; Process -&gt; MailboxProcessor&lt;SessionCommand&gt; -&gt; CancellationToken -&gt; StartBudget -&gt; unit
+<a id="L278"></a> 278      StopWorker: ManagedSession -&gt; Async&lt;unit&gt;
+<a id="L279"></a> 279      RunBuildAsync: string list -&gt; string -&gt; Async&lt;Result&lt;string, SageFsError&gt;&gt;
+<a id="L280"></a> 280      /// What this machine has taught SageFs about how long a start takes: read for the first attempt&#39;s
+<a id="L281"></a> 281      /// patience, written when a start finishes. `StartLedger.closed` knows nothing and writes nothing.
+<a id="L282"></a> 282      Ledger: Ledger
+<a id="L283"></a> 283    }
+<a id="L284"></a> 284  
+<a id="L285"></a> 285    /// A proxy that rejects calls while the worker is still starting up.
+<a id="L286"></a> 286    let pendingProxy : SessionProxy =
+<a id="L287"></a> 287      fun _msg -&gt; async {
+<a id="L288"></a> 288        return WorkerResponse.WorkerError (SageFsError.WorkerSpawnFailed &quot;Session is still starting up&quot;)
+<a id="L289"></a> 289      }
+<a id="L290"></a> 290  
+<a id="L291"></a> 291    let startWorkerProcess = WorkerSpawn.startWorkerProcess
+<a id="L292"></a> 292  
+<a id="L293"></a> 293    let private runOnDedicatedThread = WorkerSpawn.runOnDedicatedThread
+<a id="L294"></a> 294  
+<a id="L295"></a> 295    /// Watch a starting worker (WorkerStartup.await does the reading and the timing) and post what it
+<a id="L296"></a> 296    /// reports back to the agent: progress, a port (WorkerReady), a spawn failure, or a START TIMEOUT, which
+<a id="L297"></a> 297    /// the agent retries with more patience instead of the restart policy repeating it identically.
+<a id="L298"></a> 298    /// Runs completely off the agent loop: it never blocks the MailboxProcessor.
+<a id="L299"></a> 299    let awaitWorkerPort
+<a id="L300"></a> 300      (ledger: Ledger)
+<a id="L301"></a> 301      (sessionId: SessionId)
+<a id="L302"></a> 302      (proc: Process)
+<a id="L303"></a> 303      (inbox: MailboxProcessor&lt;SessionCommand&gt;)
+<a id="L304"></a> 304      (ct: CancellationToken)
+<a id="L305"></a> 305      (budget: StartBudget)
+<a id="L306"></a> 306      =
+<a id="L307"></a> 307      WorkerStartup.await ledger proc ct budget
+<a id="L308"></a> 308        { OnProgress = fun payload -&gt; inbox.Post(SessionCommand.WorkerWarmupProgress(sessionId, payload))
+<a id="L309"></a> 309          OnReady = fun workerPid baseUrl -&gt; inbox.Post(SessionCommand.WorkerReady(sessionId, workerPid, baseUrl, HttpWorkerClient.httpProxy baseUrl))
+<a id="L310"></a> 310          OnSpawnFailed = fun workerPid reason -&gt; inbox.Post(SessionCommand.WorkerSpawnFailed(sessionId, workerPid, reason))
+<a id="L311"></a> 311          OnStartTimedOut = fun workerPid timeout tail -&gt; inbox.Post(SessionCommand.WorkerStartTimedOut(sessionId, workerPid, timeout, tail))
+<a id="L312"></a> 312          OnAppOutput = fun stream line -&gt; inbox.Post(SessionCommand.WorkerAppOutput(sessionId, stream, line)) }
+<a id="L313"></a> 313  
+<a id="L314"></a> 314    /// Stop a worker: Shutdown with a bounded wait, then kill the process tree (see WorkerStop.stopProcess).
+<a id="L315"></a> 315    let stopWorker (session: ManagedSession) = WorkerStop.stopProcess session.Process session.Proxy
+<a id="L316"></a> 316  
+<a id="L317"></a> 317    let killWorkerPids = WorkerSpawn.killWorkerPids
+<a id="L318"></a> 318  
+<a id="L319"></a> 319    let private appSlotOf (session: ManagedSession) : AppRun.AppSlot =
+<a id="L320"></a> 320      { Generation = session.AppGeneration; State = session.Info.App }
+<a id="L321"></a> 321  
+<a id="L322"></a> 322    let private withAppSlot (slot: AppRun.AppSlot) (session: ManagedSession) : ManagedSession =
+<a id="L323"></a> 323      { session with AppGeneration = slot.Generation; Info = { session.Info with App = slot.State } }
+<a id="L324"></a> 324  
+<a id="L325"></a> 325    let private faultedTombstoneWith (reason: FaultReason) (session: ManagedSession) =
+<a id="L326"></a> 326      { session with
+<a id="L327"></a> 327          Proxy = pendingProxy
+<a id="L328"></a> 328          WorkerBaseUrl = &quot;&quot;
+<a id="L329"></a> 329          Info =
+<a id="L330"></a> 330            { session.Info with
+<a id="L331"></a> 331                Status = SessionLifecycleStatus.Faulted reason
+<a id="L332"></a> 332                LastActivity = DateTime.UtcNow } }
+<a id="L333"></a> 333  
+<a id="L334"></a> 334    let private faultedTombstone (message: string) (session: ManagedSession) =
+<a id="L335"></a> 335      faultedTombstoneWith (FaultReason.report message) session
+<a id="L336"></a> 336  
+<a id="L337"></a> 337    /// How WorkerReadyCommit.plan reads and updates a session. A committed swap
+<a id="L338"></a> 338    /// retires the old worker, and any app it hosted with it.
+<a id="L339"></a> 339    let private readyOps : WorkerReadyCommit.SessionOps&lt;ManagedSession&gt; =
+<a id="L340"></a> 340      { WorkerPid = fun s -&gt; SessionLifecycleStatus.workerPid s.Info.Status
+<a id="L341"></a> 341        Install =
+<a id="L342"></a> 342          fun transport s -&gt;
+<a id="L343"></a> 343            let app =
+<a id="L344"></a> 344              match transport.Continuity with
+<a id="L345"></a> 345              | WorkerReadyCommit.WorkerContinuity.ReplacesWorker -&gt; AppRun.acrossWorkerRestart s.Info.App
+<a id="L346"></a> 346              | WorkerReadyCommit.WorkerContinuity.SameWorker -&gt; s.Info.App
+<a id="L347"></a> 347            { s with
+<a id="L348"></a> 348                Proxy = transport.Proxy
+<a id="L349"></a> 349                WorkerBaseUrl = transport.BaseUrl
+<a id="L350"></a> 350                Info =
+<a id="L351"></a> 351                  { s.Info with
+<a id="L352"></a> 352                      Status = SessionLifecycleStatus.Starting { Pid = transport.WorkerPid; Port = transport.Port }
+<a id="L353"></a> 353                      App = app } } }
+<a id="L354"></a> 354  
+<a id="L355"></a> 355    let internal defaultRuntime = {
+<a id="L356"></a> 356      StartWorkerProcess = startWorkerProcess
+<a id="L357"></a> 357      AwaitWorkerPort = awaitWorkerPort StartLedger.shared
+<a id="L358"></a> 358      StopWorker = stopWorker
+<a id="L359"></a> 359      RunBuildAsync = SessionBuild.runBuildAsync
+<a id="L360"></a> 360      Ledger = StartLedger.shared
+<a id="L361"></a> 361    }
+<a id="L362"></a> 362  
+<a id="L363"></a> 363    /// Create the supervisor MailboxProcessor, with an alarm for its own trouble.
+<a id="L364"></a> 364    /// Returns (mailbox, readSnapshot) where readSnapshot is a lock-free CQRS query function.
+<a id="L365"></a> 365    let internal createWithAlarm
+<a id="L366"></a> 366      (runtime: SessionManagerRuntime)
+<a id="L367"></a> 367      (ct: CancellationToken)
+<a id="L368"></a> 368      (callbacks: SessionManagerCallbacks) =
+<a id="L369"></a> 369      let onSessionProgressChanged = callbacks.OnSessionProgressChanged
+<a id="L370"></a> 370      let onTestDiscovery = callbacks.OnTestDiscovery
+<a id="L371"></a> 371      let onInstrumentationMaps = callbacks.OnInstrumentationMaps
+<a id="L372"></a> 372      let onSessionReady = callbacks.OnSessionReady
+<a id="L373"></a> 373      let onWarmupProgress = callbacks.OnWarmupProgress
+<a id="L374"></a> 374      let onSessionFaulted = callbacks.OnSessionFaulted
+<a id="L375"></a> 375      let onAppOutput = callbacks.OnAppOutput
+<a id="L376"></a> 376      let snapshotRef = ref QuerySnapshot.empty
+<a id="L377"></a> 377      // Republish with the new health by compare-and-swap, so the watchdog thread never overwrites a newer loop snapshot.
+<a id="L378"></a> 378      let publishHealth (health: SupervisorHealth) =
+<a id="L379"></a> 379        let rec swap () =
+<a id="L380"></a> 380          let current = snapshotRef.Value
+<a id="L381"></a> 381          match obj.ReferenceEquals(Interlocked.CompareExchange(snapshotRef, { current with SupervisorHealth = health }, current), current) with
+<a id="L382"></a> 382          | true -&gt; ()
+<a id="L383"></a> 383          | false -&gt; swap ()
+<a id="L384"></a> 384        swap ()
+<a id="L385"></a> 385      let beat = SupervisorWatchdog.Beat((fun () -&gt; DateTime.UtcNow), callbacks.Watchdog, callbacks.OnSupervisorAlarm, (fun health -&gt; callbacks.OnSupervisorHealth health; publishHealth health))
+<a id="L386"></a> 386      // default policy: &quot;true iff Restarting&quot;; every other SessionLifecycleStatus
+<a id="L387"></a> 387      // (present or future) is false by definition, so no new case is silently absorbed.
+<a id="L388"></a> 388      let isRestarting = function SessionLifecycleStatus.Restarting _ -&gt; true | _ -&gt; false
+<a id="L389"></a> 389      /// Spawn a cold replacement worker for a session whose old worker was
+<a id="L390"></a> 390      /// already stopped. Used by the plain rebuild=false restart (inline) and by
+<a id="L391"></a> 391      /// the RebuildCompleted handler (off-mailbox build). Returns the next state
+<a id="L392"></a> 392      /// plus the spawn outcome; the caller replies to its own channel (Ok with
+<a id="L393"></a> 393      /// the &quot;Hard reset complete&quot; message, or the raw spawn SageFsError).
+<a id="L394"></a> 394      let spawnColdReplacement
+<a id="L395"></a> 395        (id: SessionId)
+<a id="L396"></a> 396        (session: ManagedSession)
+<a id="L397"></a> 397        (inbox: MailboxProcessor&lt;SessionCommand&gt;)
+<a id="L398"></a> 398        (span: System.Diagnostics.Activity)
+<a id="L399"></a> 399        (state: ManagerState)
+<a id="L400"></a> 400        (budget: StartBudget)
+<a id="L401"></a> 401        : ManagerState * Result&lt;unit, SageFsError&gt; =
+<a id="L402"></a> 402        let onExited workerPid exitCode = inbox.Post(SessionCommand.WorkerExited(id, workerPid, exitCode))
+<a id="L403"></a> 403        let session = { session with Info = { session.Info with Rebuild = ManagerState.tryGetSession id state |&gt; Option.map (fun registered -&gt; registered.Info.Rebuild) |&gt; Option.defaultValue session.Info.Rebuild } } // parked copy&#39;s rebuild is stale (#186); the new session and a tombstone both read it
+<a id="L404"></a> 404        match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces session.Workflow onExited with
+<a id="L405"></a> 405        | Ok spawned -&gt;
+<a id="L406"></a> 406          let proc = spawned.Process
+<a id="L407"></a> 407          let info : SessionInfo = {
+<a id="L408"></a> 408            Id = id
+<a id="L409"></a> 409            Name = session.Info.Name
+<a id="L410"></a> 410            Projects = SessionProjectTarget.paths session.Targets
+<a id="L411"></a> 411            WorkingDirectory = session.WorkingDir
+<a id="L412"></a> 412            SolutionRoot = session.Info.SolutionRoot
+<a id="L413"></a> 413            CreatedAt = session.Info.CreatedAt
+<a id="L414"></a> 414            LastActivity = DateTime.UtcNow
+<a id="L415"></a> 415            Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
+<a id="L416"></a> 416            Workflow = session.Workflow
+<a id="L417"></a> 417            ActiveProject = session.Info.ActiveProject
+<a id="L418"></a> 418            ProjectRoles = session.ProjectRoles
+<a id="L419"></a> 419            App = AppRun.acrossWorkerRestart session.Info.App
+<a id="L420"></a> 420            Rebuild = session.Info.Rebuild
+<a id="L421"></a> 421            Reload = SessionReload.NoReloadYet; Freshness = ReplFreshness.InSync
+<a id="L422"></a> 422          }
+<a id="L423"></a> 423          let restarted = {
+<a id="L424"></a> 424            Info = info
+<a id="L425"></a> 425            Process = proc
+<a id="L426"></a> 426            Proxy = pendingProxy
+<a id="L427"></a> 427            WorkerBaseUrl = &quot;&quot;
+<a id="L428"></a> 428            Targets = session.Targets
+<a id="L429"></a> 429            WorkingDir = session.WorkingDir
+<a id="L430"></a> 430            AutoOpenNamespaces = session.AutoOpenNamespaces
+<a id="L431"></a> 431            Workflow = session.Workflow
+<a id="L432"></a> 432            RestartState = session.RestartState
+<a id="L433"></a> 433            AppGeneration = session.AppGeneration
+<a id="L434"></a> 434            ProjectRoles = session.ProjectRoles
+<a id="L435"></a> 435            AdoptedCore = spawned.AdoptedCore
+<a id="L436"></a> 436          }
+<a id="L437"></a> 437          let newState = ManagerState.addSession id restarted state
+<a id="L438"></a> 438          Instrumentation.sessionsRestarted.Add(1L)
+<a id="L439"></a> 439          Instrumentation.coldRestarts.Add(1L)
+<a id="L440"></a> 440          Instrumentation.succeedSpan span
+<a id="L441"></a> 441          runtime.AwaitWorkerPort id proc inbox ct budget
+<a id="L442"></a> 442          (newState, Ok ())
+<a id="L443"></a> 443        | Error err -&gt;
+<a id="L444"></a> 444          let reason = SageFsError.describe err
+<a id="L445"></a> 445          let tombstone = faultedTombstone reason session
+<a id="L446"></a> 446          let newState = ManagerState.addSession id tombstone state
+<a id="L447"></a> 447          onSessionReady id
+<a id="L448"></a> 448          onSessionFaulted id reason
+<a id="L449"></a> 449          Instrumentation.failSpan span (sprintf &quot;%A&quot; err)
+<a id="L450"></a> 450          (newState, Error err)
+<a id="L451"></a> 451      let mailbox = MailboxProcessor&lt;SessionCommand&gt;.Start((fun inbox -&gt;
+<a id="L452"></a> 452        let publishSnapshot (state: ManagerState) =
+<a id="L453"></a> 453          let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
+<a id="L454"></a> 454          SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
+<a id="L455"></a> 455        // Hand `workers` to the reaper (a dedicated thread each) and note their pids in the book. Nothing here waits for a
+<a id="L456"></a> 456        // worker: the loop returns as soon as the threads are started, and each worker&#39;s fate comes back as WorkerReaped.
+<a id="L457"></a> 457        let reapAside (id: SessionId) (workers: ManagedSession list) (state: ManagerState) : ManagerState =
+<a id="L458"></a> 458          let targets = workers |&gt; List.map (fun w -&gt; WorkerReaper.targetOf w.Process (runtime.StopWorker w))
+<a id="L459"></a> 459          WorkerReaper.reapOnDedicatedThreads id (fun pid fate -&gt; inbox.Post(SessionCommand.WorkerReaped(id, pid, fate))) targets
+<a id="L460"></a> 460          { state with Reaping = WorkerReaper.start id (targets |&gt; List.map (fun t -&gt; t.Pid)) state.Reaping }
+<a id="L461"></a> 461        let workerExited (id: SessionId) workerPid exitCode = inbox.Post(SessionCommand.WorkerExited(id, workerPid, exitCode))
+<a id="L462"></a> 462  
+<a id="L463"></a> 463        /// Single dispatch step of the mailbox loop, wrapped in the supervise step.
+<a id="L464"></a> 464        /// Keeps the giant existing match; callers must end with `return state` for
+<a id="L465"></a> 465        /// the untouched case and `return nextState` after a transition.
+<a id="L466"></a> 466        // Spawn-first restart: start the replacement worker (with `workflow`)
+<a id="L467"></a> 467        // BEFORE stopping the old one, so the old worker keeps serving while the
+<a id="L468"></a> 468        // new one warms up, and a spawn failure leaves the session untouched —
+<a id="L469"></a> 469        // still Ready, old worker serving, its true workflow still recorded. The
+<a id="L470"></a> 470        // old worker is parked in PendingSwap and retired when the new worker
+<a id="L471"></a> 471        // reports Ready (see the WorkerReady commit point).
+<a id="L472"></a> 472        let spawnFirst
+<a id="L473"></a> 473          (state: ManagerState)
+<a id="L474"></a> 474          (id: SessionId)
+<a id="L475"></a> 475          (session: ManagedSession)
+<a id="L476"></a> 476          (workflow: WorkflowTypes.SessionWorkflow)
+<a id="L477"></a> 477          (reply: AsyncReplyChannel&lt;Result&lt;string, SageFsError&gt;&gt;)
+<a id="L478"></a> 478          (acceptedMessage: string)
+<a id="L479"></a> 479          (span: Activity)
+<a id="L480"></a> 480          : ManagerState * Result&lt;unit, SageFsError&gt; =
+<a id="L481"></a> 481          // A startup profile may bind the app&#39;s port at load, so its old worker leaves first and the replacement is
+<a id="L482"></a> 482          // parked until the reaper reports it gone (RespawnAfterReap, #179).
+<a id="L483"></a> 483          match RespawnAfterReap.sequencingFor session.Targets session.WorkingDir session.ProjectRoles with
+<a id="L484"></a> 484          | RespawnAfterReap.Sequencing.ReapThenSpawn script -&gt;
+<a id="L485"></a> 485            Log.info &quot;[SessionManager] session %s runs %s at load: its old worker leaves before the replacement starts&quot; (SessionId.value id) script
+<a id="L486"></a> 486            let restarting =
+<a id="L487"></a> 487              { session with
+<a id="L488"></a> 488                  Proxy = pendingProxy
+<a id="L489"></a> 489                  WorkerBaseUrl = &quot;&quot;
+<a id="L490"></a> 490                  Workflow = workflow
+<a id="L491"></a> 491                  Info = { session.Info with Status = SessionLifecycleStatus.Restarting PreviousWorker.ColdStart; Workflow = workflow; LastActivity = DateTime.UtcNow } }
+<a id="L492"></a> 492            reply.Reply(Ok acceptedMessage)
+<a id="L493"></a> 493            Instrumentation.succeedSpan span
+<a id="L494"></a> 494            let leaving = session :: (ManagerState.tryGetPendingSwap id state |&gt; Option.toList)
+<a id="L495"></a> 495            let parked = reapAside id leaving (ManagerState.clearPendingSwap id state) |&gt; ManagerState.addSession id restarting
+<a id="L496"></a> 496            { parked with WarmupProgress = Map.remove id state.WarmupProgress; Respawns = RespawnAfterReap.park id restarting state.Respawns }, Ok ()
+<a id="L497"></a> 497          | RespawnAfterReap.Sequencing.SpawnFirst -&gt;
+<a id="L498"></a> 498          Instrumentation.tagSpan span [ &quot;restart.decision&quot;, box &quot;spawn_first&quot; ]
+<a id="L499"></a> 499          match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces workflow (workerExited id) with
+<a id="L500"></a> 500          | Error err -&gt;
+<a id="L501"></a> 501            Log.warn &quot;[SessionManager] replacement worker for session %s could not start; the current worker keeps serving: %s&quot; (SessionId.value id) (SageFsError.describe err)
+<a id="L502"></a> 502            reply.Reply(Error err)
+<a id="L503"></a> 503            Instrumentation.failSpan span (SageFsError.describe err)
+<a id="L504"></a> 504            state, Result.Error err
+<a id="L505"></a> 505          | Ok spawned -&gt;
+<a id="L506"></a> 506            let proc = spawned.Process
+<a id="L507"></a> 507            // Registry continuity (P7): the session stays registered for the
+<a id="L508"></a> 508            // whole restart, marked Restarting with a pending proxy. The old
+<a id="L509"></a> 509            // worker&#39;s pid stays on Info.WorkerPid until the swap commits, so
+<a id="L510"></a> 510            // its real exit during warmup is ignored by the stale-pid guard (P2).
+<a id="L511"></a> 511            // The fresh spawn re-adopted the newest SageFs.Core on disk, so the
+<a id="L512"></a> 512            // session&#39;s AdoptedCore is updated now; the WorkerReady commit
+<a id="L513"></a> 513            // (`{ session with ... }`) then inherits this fresh value.
+<a id="L514"></a> 514            //
+<a id="L515"></a> 515            // Process MUST become the fresh spawn here: `session` (this
+<a id="L516"></a> 516            // record&#39;s pre-update value) is what a LATER swap parks in
+<a id="L517"></a> 517            // PendingSwap to retire. Leaving `.Process` stale here made a
+<a id="L518"></a> 518            // second consecutive swap retire an already-dead process and leak
+<a id="L519"></a> 519            // the real outgoing worker.
+<a id="L520"></a> 520            let restarting =
+<a id="L521"></a> 521              { session with
+<a id="L522"></a> 522                  Process = proc
+<a id="L523"></a> 523                  Proxy = pendingProxy
+<a id="L524"></a> 524                  WorkerBaseUrl = &quot;&quot;
+<a id="L525"></a> 525                  Workflow = workflow
+<a id="L526"></a> 526                  AdoptedCore = spawned.AdoptedCore
+<a id="L527"></a> 527                  Info =
+<a id="L528"></a> 528                    { session.Info with
+<a id="L529"></a> 529                        Status = SessionLifecycleStatus.Restarting (PreviousWorker.ofPid (SessionLifecycleStatus.workerPid session.Info.Status))
+<a id="L530"></a> 530                        Workflow = workflow
+<a id="L531"></a> 531                        Reload = SessionReload.afterWorkerSwap session.Info.Reload; Freshness = ReplFreshness.afterWorkerSwap session.Info.Freshness
+<a id="L532"></a> 532                        LastActivity = DateTime.UtcNow } }
+<a id="L533"></a> 533            let newState =
+<a id="L534"></a> 534              ManagerState.setPendingSwap id session
+<a id="L535"></a> 535                { ManagerState.addSession id restarting state with
+<a id="L536"></a> 536                    WarmupProgress = Map.remove id state.WarmupProgress }
+<a id="L537"></a> 537            runtime.AwaitWorkerPort id proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
+<a id="L538"></a> 538            reply.Reply(Ok acceptedMessage)
+<a id="L539"></a> 539            Instrumentation.sessionsRestarted.Add(1L)
+<a id="L540"></a> 540            Instrumentation.succeedSpan span
+<a id="L541"></a> 541            newState, Ok ()
+<a id="L542"></a> 542  
+<a id="L543"></a> 543        // Start the ready-poll watchdog and the two post-ready fetches for a
+<a id="L544"></a> 544        // worker whose transport was just installed (see WorkerPostReady).
+<a id="L545"></a> 545        let postReady (id: SessionId) (workerPid: int) (proxy: SessionProxy) =
+<a id="L546"></a> 546          WorkerPostReady.launch
+<a id="L547"></a> 547            { Outcomes =
+<a id="L548"></a> 548                { OnReady = fun projects -&gt; inbox.Post(SessionCommand.WorkerReportedReady(id, workerPid, projects))
+<a id="L549"></a> 549                  OnFaulted = fun reason -&gt; inbox.Post(SessionCommand.WorkerReportedFaulted(id, workerPid, reason))
+<a id="L550"></a> 550                  OnTimedOut =
+<a id="L551"></a> 551                    fun reason -&gt;
+<a id="L552"></a> 552                      inbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted (FaultReason.report reason)))
+<a id="L553"></a> 553                      onSessionFaulted id reason }
+<a id="L554"></a> 554              Fetches =
+<a id="L555"></a> 555                { Label = SessionId.value id
+<a id="L556"></a> 556                  Proxy = proxy
+<a id="L557"></a> 557                  Cancel = ct
+<a id="L558"></a> 558                  OnDiscoveryResponse = fun resp -&gt; inbox.Post(SessionCommand.WorkerTestDiscovery(id, TestDiscoveryReport.ofResponse resp))
+<a id="L559"></a> 559                  OnDiscoveryFailed = fun msg -&gt; inbox.Post(SessionCommand.WorkerTestDiscovery(id, TestDiscoveryReport.DiscoveryFailed msg))
+<a id="L560"></a> 560                  PublishInstrumentationMaps = onInstrumentationMaps id } }
+<a id="L561"></a> 561  
+<a id="L562"></a> 562        // The same two fetches, on demand and without the watchdog. Answers come back through the mailbox tagged with
+<a id="L563"></a> 563        // the pid asked, so one that outlives its worker is dropped there.
+<a id="L564"></a> 564        let refetch (id: SessionId) (workerPid: int) (proxy: SessionProxy) =
+<a id="L565"></a> 565          WorkerPostReady.launchFetches
+<a id="L566"></a> 566            (WorkerPostReady.Fetches.answeringWith (SessionId.value id) proxy ct (fun answer -&gt; inbox.Post(SessionCommand.LiveTestingStateRefetched(id, workerPid, WorkerPostReady.RefetchOrigin.OfReadyWorker, answer))))
+<a id="L567"></a> 567  
+<a id="L568"></a> 568        // Off the loop: ask the worker to level (or take it that something else just did) and fetch again (`LevelingFlow.work`),
+<a id="L569"></a> 569        // then answer through the mailbox with the pid asked.
+<a id="L570"></a> 570        let startLevelWork (id: SessionId) (workerPid: int) (proxy: SessionProxy) (levelWork: LevelWork) =
+<a id="L571"></a> 571          let onFetched answered = inbox.Post(SessionCommand.LiveTestingStateRefetched(id, workerPid, WorkerPostReady.RefetchOrigin.AfterLevel, answered))
+<a id="L572"></a> 572          let work = LevelingFlow.work (SessionId.value id) proxy levelWork onFetched
+<a id="L573"></a> 573          Async.Start(async { let! answer = work in inbox.Post(SessionCommand.LevelAnswered(id, workerPid, answer)) }, ct)
+<a id="L574"></a> 574  
+<a id="L575"></a> 575        // Move a session&#39;s freshness on, and send a level ask if the new state wants one. The one place that starts a level.
+<a id="L576"></a> 576        let settleLeveling (id: SessionId) (session: ManagedSession) (freshness: ReplFreshness) (state: ManagerState) : ManagerState =
+<a id="L577"></a> 577          let standing = WorkerPostReady.RefetchGate.levelStanding (callbacks.WhoDrives id) session.Info.Status (ManagerState.tryGetPendingSwap id state |&gt; WorkerReadyCommit.ParkedSwap.ofOption)
+<a id="L578"></a> 578          let nextFreshness, start = ReplFreshness.beginLeveling freshness standing (LevelingFlow.flightOf state.Levels id session.Info.Status)
+<a id="L579"></a> 579          let moved = ManagerState.addSession id { session with Info = { session.Info with Freshness = nextFreshness } } state
+<a id="L580"></a> 580          match start with
+<a id="L581"></a> 581          | LevelStart.StartLevel pid -&gt;
+<a id="L582"></a> 582            startLevelWork id pid session.Proxy LevelWork.AskWorker
+<a id="L583"></a> 583            { moved with Levels = Map.add id pid moved.Levels }
+<a id="L584"></a> 584          | LevelStart.NoStart -&gt; moved
+<a id="L585"></a> 585  
+<a id="L586"></a> 586        // Answer callers parked by AwaitReady once their session is Ready or can
+<a id="L587"></a> 587        // no longer become Ready — whichever step caused it.
+<a id="L588"></a> 588        // ReadyWait is the one decision: a session that is Ready while a rebuild runs is not ready for
+<a id="L589"></a> 589        // a caller waiting on that rebuild.
+<a id="L590"></a> 590        // Settled callers are answered through `readyAnswers`, not on the spot: they hear after the snapshot that says why is published.
+<a id="L591"></a> 591        let readyAnswers = ResizeArray&lt;AsyncReplyChannel&lt;Result&lt;unit, SageFsError&gt;&gt; * Result&lt;unit, SageFsError&gt;&gt;()
+<a id="L592"></a> 592        let holdAnswer waiter result = readyAnswers.Add((waiter, result))
+<a id="L593"></a> 593        let settleReadyWaiters (state: ManagerState) : ManagerState =
+<a id="L594"></a> 594          let find id = ManagerState.tryGetSession id state |&gt; Option.map (fun s -&gt; s.Info.Status, s.Info.Rebuild) |&gt; ValueOption.ofOption
+<a id="L595"></a> 595          { state with ReadyWaiters = ReadyWait.settle holdAnswer find state.ReadyWaiters }
+<a id="L596"></a> 596  
+<a id="L597"></a> 597        // The rebuild&#39;s outcome on the session. One that ends badly answers the callers parked through
+<a id="L598"></a> 598        // it with the build&#39;s own error: the old worker keeps serving, so the status alone would read Ready.
+<a id="L599"></a> 599        let endRebuild (id: SessionId) (outcome: RebuildOutcome) (state: ManagerState) : ManagerState =
+<a id="L600"></a> 600          let recorded = ManagerState.recordRebuild id outcome state
+<a id="L601"></a> 601          { recorded with ReadyWaiters = ReadyWait.settleAfterRebuild holdAnswer id outcome recorded.ReadyWaiters }
+<a id="L602"></a> 602  
+<a id="L603"></a> 603        // A swap that was PUT BACK: the old worker resumes serving, the pending entry goes, and the
+<a id="L604"></a> 604        // rebuild ENDS as FailedStillServing. Both revert paths do exactly this, and the outcome is
+<a id="L605"></a> 605        // the whole point of the helper: without it the session keeps reporting `Rebuilding` while
+<a id="L606"></a> 606        // the old worker serves it the whole time, so no later run can ever be certified
+<a id="L607"></a> 607        // (`run_tests` answers `PassedWhileRebuilding` for the rest of the session&#39;s life).
+<a id="L608"></a> 608        let endRevertedSwap (id: SessionId) (error: SageFsError) (oldSession: ManagedSession) (state: ManagerState) : ManagerState =
+<a id="L609"></a> 609          let reverted =
+<a id="L610"></a> 610            endRebuild
+<a id="L611"></a> 611              id
+<a id="L612"></a> 612              (RebuildOutcome.FailedStillServing (error, DateTime.UtcNow))
+<a id="L613"></a> 613              (ManagerState.clearPendingSwap id
+<a id="L614"></a> 614                { ManagerState.addSession id oldSession state with
+<a id="L615"></a> 615                    WarmupProgress = Map.remove id state.WarmupProgress })
+<a id="L616"></a> 616          onSessionReady id
+<a id="L617"></a> 617          reverted
+<a id="L618"></a> 618  
+<a id="L619"></a> 619        let lastGoodState = ref ManagerState.empty
+<a id="L620"></a> 620        // publishSnapshot is a fire-and-forget notification; a throwing snapshot
+<a id="L621"></a> 621        // projection must never take the whole supervisor down with it.
+<a id="L622"></a> 622        let publishSnapshotSafe (state: ManagerState) =
+<a id="L623"></a> 623          try publishSnapshot state
+<a id="L624"></a> 624          with ex -&gt; Log.warn &quot;[SessionManager] publishSnapshot threw (continuing): %s&quot; ex.Message
+<a id="L625"></a> 625        // settleReadyWaiters is a state transform; if it throws, keep the
+<a id="L626"></a> 626        // post-command state rather than letting the loop die.
+<a id="L627"></a> 627        let settleReadyWaitersSafe (state: ManagerState) =
+<a id="L628"></a> 628          try settleReadyWaiters state
+<a id="L629"></a> 629          with ex -&gt;
+<a id="L630"></a> 630            Log.warn &quot;[SessionManager] settleReadyWaiters threw (keeping state&#39;): %s&quot; ex.Message
+<a id="L631"></a> 631            state
+<a id="L632"></a> 632        let rec loop (state: ManagerState) = async {
+<a id="L633"></a> 633          lastGoodState.Value &lt;- state
+<a id="L634"></a> 634          let! cmd = inbox.Receive()
+<a id="L635"></a> 635          readyAnswers.Clear()
+<a id="L636"></a> 636          beat.BeginCommand (cmd.GetType().Name)
+<a id="L637"></a> 637          callbacks.OnCommandStart (cmd.GetType().Name)
+<a id="L638"></a> 638          let! state&#39; = superviseStep state cmd
+<a id="L639"></a> 639          SessionRemoval.report callbacks.OnSessionRemoved state.Sessions state&#39;.Sessions
+<a id="L640"></a> 640          let settled = settleReadyWaitersSafe state&#39;
+<a id="L641"></a> 641          publishSnapshotSafe settled // BEFORE anyone is woken: a caller woken by a failed rebuild must find the failure on the record
+<a id="L642"></a> 642          ReadyWait.deliver readyAnswers (fun waiter result -&gt; waiter.Reply result) (fun ex -&gt; Log.warn &quot;[SessionManager] a parked caller could not be answered (continuing): %s&quot; ex.Message)
+<a id="L643"></a> 643          return! loop settled
+<a id="L644"></a> 644        }
+<a id="L645"></a> 645        and step (state: ManagerState) (cmd: SessionCommand) : Async&lt;ManagerState&gt; = async {
+<a id="L646"></a> 646          match cmd with
+<a id="L647"></a> 647          | SessionCommand.CreateSession(targets, workingDir, autoOpenNamespaces, workflow, reply) -&gt;
+<a id="L648"></a> 648            // Enforce one session per (target, workingDir) AT THE OWNER — the
+<a id="L649"></a> 649            // mailbox is the only place that can make this atomic. Two
+<a id="L650"></a> 650            // concurrent create_session calls both passing the CQRS advisory
+<a id="L651"></a> 651            // guard would otherwise spawn duplicate workers, breaking the
+<a id="L652"></a> 652            // &quot;Multiple sessions match workingDirectory&quot; routing invariant.
+<a id="L653"></a> 653            match SessionProjectTarget.validate targets, ManagerState.tryFindDuplicate targets workingDir state with
+<a id="L654"></a> 654            | Error reason, _ -&gt;
+<a id="L655"></a> 655              reply.Reply(Error (SageFsError.SessionCreationFailed reason))
+<a id="L656"></a> 656              return state
+<a id="L657"></a> 657            | Ok (), Some existingId -&gt;
+<a id="L658"></a> 658              reply.Reply(Error (SageFsError.DuplicateSession (SessionId.value existingId, workingDir)))
+<a id="L659"></a> 659              return state
+<a id="L660"></a> 660            | Ok (), None -&gt;
+<a id="L661"></a> 661              let projects = SessionProjectTarget.paths targets
+<a id="L662"></a> 662              // Refuse a project SageFs&#39;s FSI host cannot load — e.g. .NET
+<a id="L663"></a> 663              // Framework — HERE, at the single owner of session creation, so
+<a id="L664"></a> 664              // every on-ramp (MCP, HTTP, dashboard) inherits the refusal for
+<a id="L665"></a> 665              // free instead of spawning a worker doomed to a misleading
+<a id="L666"></a> 666              // &quot;not built&quot; / &quot;names no framework version&quot; RuntimeCompat error.
+<a id="L667"></a> 667              // Conservative by construction: ProjectCompatibility.findUnhostable
+<a id="L668"></a> 668              // only returns Some for a CONFIDENTLY unhostable project; anything
+<a id="L669"></a> 669              // unreadable or unrecognised is None and falls through unchanged.
+<a id="L670"></a> 670              match ProjectCompatibility.findUnhostable (SessionProjectTarget.projects targets) with
+<a id="L671"></a> 671              | Some(project, targetFrameworks, reason) -&gt;
+<a id="L672"></a> 672                reply.Reply(Error(SageFsError.ProjectFrameworkNotHostable(project, targetFrameworks, reason)))
+<a id="L673"></a> 673                return state
+<a id="L674"></a> 674              | None -&gt;
+<a id="L675"></a> 675                let sessionId = SessionId.newId()
+<a id="L676"></a> 676                let span = Instrumentation.startSpan Instrumentation.sessionSource &quot;session.create&quot;
+<a id="L677"></a> 677                             [(&quot;session.id&quot;, box sessionId); (&quot;session.projects&quot;, box (String.concat &quot;,&quot; projects)); (&quot;session.working_dir&quot;, box workingDir)]
+<a id="L678"></a> 678                match runtime.StartWorkerProcess sessionId targets workingDir autoOpenNamespaces workflow (workerExited sessionId) with
+<a id="L679"></a> 679                | Ok spawned -&gt;
+<a id="L680"></a> 680                  let proc = spawned.Process
+<a id="L681"></a> 681                  // Register session immediately with pending proxy — don&#39;t block
+<a id="L682"></a> 682                  let info : SessionInfo = {
+<a id="L683"></a> 683                    Id = sessionId
+<a id="L684"></a> 684                    Name = None
+<a id="L685"></a> 685                    Projects = projects
+<a id="L686"></a> 686                    WorkingDirectory = workingDir
+<a id="L687"></a> 687                    SolutionRoot = SessionInfo.findSolutionRoot workingDir
+<a id="L688"></a> 688                    CreatedAt = DateTime.UtcNow
+<a id="L689"></a> 689                    LastActivity = DateTime.UtcNow
+<a id="L690"></a> 690                    Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
+<a id="L691"></a> 691                    Workflow = workflow
+<a id="L692"></a> 692                    ActiveProject = None
+<a id="L693"></a> 693                    ProjectRoles = []
+<a id="L694"></a> 694                    App = AppRun.AppRunState.NotRunning
+<a id="L695"></a> 695                    Rebuild = LastRebuild.NeverRebuilt
+<a id="L696"></a> 696                    Reload = SessionReload.NoReloadYet; Freshness = ReplFreshness.InSync
+<a id="L697"></a> 697                  }
+<a id="L698"></a> 698                  let managed = {
+<a id="L699"></a> 699                    Info = info
+<a id="L700"></a> 700                    Process = proc
+<a id="L701"></a> 701                    Proxy = pendingProxy
+<a id="L702"></a> 702                    WorkerBaseUrl = &quot;&quot;
+<a id="L703"></a> 703                    Targets = targets
+<a id="L704"></a> 704                    WorkingDir = workingDir
+<a id="L705"></a> 705                    AutoOpenNamespaces = autoOpenNamespaces
+<a id="L706"></a> 706                    Workflow = workflow
+<a id="L707"></a> 707                    RestartState = RestartPolicy.emptyState
+<a id="L708"></a> 708                    AppGeneration = AppRun.AppSlot.initial.Generation
+<a id="L709"></a> 709                    ProjectRoles = []
+<a id="L710"></a> 710                    AdoptedCore = spawned.AdoptedCore
+<a id="L711"></a> 711                  }
+<a id="L712"></a> 712                  let newState = ManagerState.addSession sessionId managed state
+<a id="L713"></a> 713                  reply.Reply(Ok info)
+<a id="L714"></a> 714                  Instrumentation.sessionsCreated.Add(1L)
+<a id="L715"></a> 715                  Instrumentation.activeSessions.Add(1L)
+<a id="L716"></a> 716                  Instrumentation.succeedSpan span
+<a id="L717"></a> 717                  // Port discovery runs off the agent loop
+<a id="L718"></a> 718                  runtime.AwaitWorkerPort sessionId proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
+<a id="L719"></a> 719                  // On a machine that starts slowly, say so now, so the wait is expected and has a size.
+<a id="L720"></a> 720                  match StartTimeoutDecision.noticeProgress 1 (StartEscalation.notice Timeouts.machineTier (runtime.Ledger.History StartStage.WorkerPort)) with
+<a id="L721"></a> 721                  | &quot;&quot; -&gt; return newState
+<a id="L722"></a> 722                  | payload -&gt;
+<a id="L723"></a> 723                    onWarmupProgress sessionId payload
+<a id="L724"></a> 724                    return { newState with WarmupProgress = Map.add sessionId payload newState.WarmupProgress }
+<a id="L725"></a> 725                | Error err -&gt;
+<a id="L726"></a> 726                  reply.Reply(Error err)
+<a id="L727"></a> 727                  Instrumentation.failSpan span (sprintf &quot;%A&quot; err)
+<a id="L728"></a> 728                  return state
+<a id="L729"></a> 729  
+<a id="L730"></a> 730          | SessionCommand.StopSession(id, reply) -&gt;
+<a id="L731"></a> 731            let span = Instrumentation.startSpan Instrumentation.sessionSource &quot;session.stop&quot; [(&quot;session.id&quot;, box id)]
+<a id="L732"></a> 732            match ManagerState.tryGetSession id state with
+<a id="L733"></a> 733            | Some session -&gt;
+<a id="L734"></a> 734              // &quot;Stopped&quot; is the registry no longer listing the session, and that is what the caller is told. &quot;Worker gone&quot;
+<a id="L735"></a> 735              // is the book no longer holding its pid. The workers (the current one and a parked replacement) leave on side
+<a id="L736"></a> 736              // threads, so a 5 s stop never holds this loop; a caller that needs them gone parks on AwaitWorkersGone.
+<a id="L737"></a> 737              let workers = session :: (ManagerState.tryGetPendingSwap id state |&gt; Option.toList)
+<a id="L738"></a> 738              let newState = reapAside id workers (ManagerState.removeSession id state)
+<a id="L739"></a> 739              reply.Reply(Ok(SessionOptionsRegistry.release id)) // the options the session started with go with it
+<a id="L740"></a> 740              Instrumentation.sessionsStopped.Add(1L)
+<a id="L741"></a> 741              Instrumentation.activeSessions.Add(-1L)
+<a id="L742"></a> 742              Instrumentation.succeedSpan span
+<a id="L743"></a> 743              return newState
+<a id="L744"></a> 744            | None -&gt;
+<a id="L745"></a> 745              reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
+<a id="L746"></a> 746              Instrumentation.failSpan span (sprintf &quot;Session %s not found&quot; (SessionId.value id))
+<a id="L747"></a> 747              return state
+<a id="L748"></a> 748  
+<a id="L749"></a> 749          | SessionCommand.WorkerReaped(id, workerPid, fate) -&gt;
+<a id="L750"></a> 750            let reaping, answers = WorkerReaper.finish id workerPid fate state.Reaping
+<a id="L751"></a> 751            WorkerReaper.answerAll answers
+<a id="L752"></a> 752            let reaped = { state with Reaping = reaping }
+<a id="L753"></a> 753            // The last old worker of a session whose replacement is parked has left: the replacement starts now.
+<a id="L754"></a> 754            let respawn (session: ManagedSession) (book: RespawnAfterReap.Book&lt;ManagedSession&gt;) =
+<a id="L755"></a> 755              fst (spawnColdReplacement id session inbox (Instrumentation.startSpan Instrumentation.sessionSource &quot;session.respawn_after_reap&quot; [(&quot;session.id&quot;, box id)]) { reaped with Respawns = book } (StartTimeoutDecision.firstStartBudget runtime.Ledger))
+<a id="L756"></a> 756            match RespawnAfterReap.verdict id (WorkerReaper.standing id reaping) reaped.Respawns with
+<a id="L757"></a> 757            | RespawnAfterReap.Verdict.NothingParked, _
+<a id="L758"></a> 758            | RespawnAfterReap.Verdict.StillWaiting _, _ -&gt; return reaped
+<a id="L759"></a> 759            | RespawnAfterReap.Verdict.SpawnNow session, book -&gt; return respawn session book
+<a id="L760"></a> 760            | RespawnAfterReap.Verdict.SpawnDespiteSurvivors (session, pids), book -&gt;
+<a id="L761"></a> 761              Log.warn &quot;[SessionManager] session %s: old worker pid%s %A outlived its kill and may still hold the app&#39;s port; starting the replacement anyway&quot; (SessionId.value id) (match pids with [ _ ] -&gt; &quot;&quot; | _ -&gt; &quot;s&quot;) pids
+<a id="L762"></a> 762              return respawn session book
+<a id="L763"></a> 763  
+<a id="L764"></a> 764          | SessionCommand.AwaitWorkersGone(id, reply) -&gt;
+<a id="L765"></a> 765            let reaping, standing = WorkerReaper.await id reply state.Reaping
+<a id="L766"></a> 766            WorkerReaper.answerIfSettled reply standing
+<a id="L767"></a> 767            return { state with Reaping = reaping }
+<a id="L768"></a> 768  
+<a id="L769"></a> 769          | SessionCommand.RestartSession(id, plan, reply) -&gt;
+<a id="L770"></a> 770            let span = Instrumentation.startSpan Instrumentation.sessionSource &quot;session.restart&quot;
+<a id="L771"></a> 771                         [(&quot;session.id&quot;, box id); (&quot;restart.plan&quot;, box plan)]
+<a id="L772"></a> 772            match ManagerState.tryGetSession id state with
+<a id="L773"></a> 773            | Some session when ManagerState.tryGetRebuildChannel id state |&gt; Option.isSome || RespawnAfterReap.isParked id state.Respawns -&gt;
+<a id="L774"></a> 774              // Reject another hard reset while a cold rebuild of this session is
+<a id="L775"></a> 775              // still in flight (started by a previous RestartSession). The
+<a id="L776"></a> 776              // RebuildCompleted handler is the single respawn point, so an
+<a id="L777"></a> 777              // accepted second reset would otherwise double-spawn the worker.
+<a id="L778"></a> 778              reply.Reply(Error (SageFsError.HardResetFailed RestartRefusal.alreadyInProgress))
+<a id="L779"></a> 779              Instrumentation.failSpan span RestartRefusal.alreadyInProgress
+<a id="L780"></a> 780              return state
+<a id="L781"></a> 781            | Some session -&gt;
+<a id="L782"></a> 782              // A unit scope still rebuilds — SageFs rebuilds a PROJECT, so there
+<a id="L783"></a> 783              // is no narrower build today. `Migrate` respawns too, and stays
+<a id="L784"></a> 784              // distinct because it keeps live state. See `RestartPlan.Migrate`.
+<a id="L785"></a> 785              let rebuild =
+<a id="L786"></a> 786                match plan with
+<a id="L787"></a> 787                | SageFs.RestartPlan.Rebuild _ -&gt; true
+<a id="L788"></a> 788                | SageFs.RestartPlan.RespawnOnly
+<a id="L789"></a> 789                | SageFs.RestartPlan.Migrate _ -&gt; false
+<a id="L790"></a> 790  
+<a id="L791"></a> 791              match rebuild with
+<a id="L792"></a> 792              | false -&gt;
+<a id="L793"></a> 793                return fst (spawnFirst state id session session.Workflow reply &quot;Hard reset accepted — replacement worker spawning.&quot; span)
+<a id="L794"></a> 794              | true -&gt;
+<a id="L795"></a> 795                // rebuild=true runs `dotnet build` OFF the mailbox loop so other
+<a id="L796"></a> 796                // session operations (list/create/stop) stay responsive for the
+<a id="L797"></a> 797                // whole build. The caller&#39;s reply channel is parked in state and
+<a id="L798"></a> 798                // NOT answered yet — the FINAL Ok/Error is delivered when
+<a id="L799"></a> 799                // RebuildCompleted is processed (the mailbox is the single respawn
+<a id="L800"></a> 800                // point).
+<a id="L801"></a> 801                let buildInBackground stateInFlight =
+<a id="L802"></a> 802                  Async.Start(async {
+<a id="L803"></a> 803                    let! buildResult = SessionBuild.answeringAlways (fun () -&gt; runtime.RunBuildAsync (SessionProjectTarget.paths session.Targets) session.WorkingDir)
+<a id="L804"></a> 804                    inbox.Post(SessionCommand.RebuildCompleted(id, buildResult, reply))
+<a id="L805"></a> 805                  }, ct)
+<a id="L806"></a> 806                  stateInFlight
+<a id="L807"></a> 807                match SessionLifecycleStatus.workerPid session.Info.Status with
+<a id="L808"></a> 808                | Some _ -&gt;
+<a id="L809"></a> 809                  // Build first: the live worker keeps serving the last good build
+<a id="L810"></a> 810                  // for the whole build, so a build that fails (a typo mid-edit)
+<a id="L811"></a> 811                  // never costs the user a working session. Only a good build swaps
+<a id="L812"></a> 812                  // in the replacement, spawn-first. The worker loads shadow
+<a id="L813"></a> 813                  // copies, so the build never fights it for file locks.
+<a id="L814"></a> 814                  Instrumentation.tagSpan span [ &quot;restart.decision&quot;, box &quot;build_first&quot; ]
+<a id="L815"></a> 815                  Instrumentation.succeedSpan span
+<a id="L816"></a> 816                  return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply state))
+<a id="L817"></a> 817                | None -&gt;
+<a id="L818"></a> 818                // No live worker (faulted or stopped): nothing to keep serving.
+<a id="L819"></a> 819                Instrumentation.tagSpan span [ &quot;restart.decision&quot;, box &quot;cold_restart&quot; ]
+<a id="L820"></a> 820                // The old worker leaves on a side thread while the build runs: nothing here waits for it.
+<a id="L821"></a> 821                // INVARIANT (registry preservation): a session undergoing a hard reset
+<a id="L822"></a> 822                // stays registered for the whole restart, marked `Restarting`, so no
+<a id="L823"></a> 823                // reader can observe a missing session mid-restart — that previously
+<a id="L824"></a> 824                // produced &quot;Session is no longer running. Use create_session&quot; guidance
+<a id="L825"></a> 825                // and duplicate-session churn. WorkerPid is cleared so the old worker&#39;s
+<a id="L826"></a> 826                // real exit event is ignored by the WorkerExited stale-pid guard.
+<a id="L827"></a> 827                // Mirrors the crash-recovery path (ExitOutcome.RestartAfter → Restarting).
+<a id="L828"></a> 828                let stateAfterStop =
+<a id="L829"></a> 829                  let restarting =
+<a id="L830"></a> 830                    { session with
+<a id="L831"></a> 831                        Info = { session.Info with Status = SessionLifecycleStatus.Restarting PreviousWorker.ColdStart }
+<a id="L832"></a> 832                        Proxy = pendingProxy
+<a id="L833"></a> 833                        WorkerBaseUrl = &quot;&quot; }
+<a id="L834"></a> 834                  let afterMark = ManagerState.addSession id restarting (reapAside id [ session ] state)
+<a id="L835"></a> 835                  { afterMark with
+<a id="L836"></a> 836                      WarmupProgress = Map.remove id afterMark.WarmupProgress }
+<a id="L837"></a> 837                Instrumentation.succeedSpan span
+<a id="L838"></a> 838                return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply stateAfterStop))
+<a id="L839"></a> 839            | None -&gt;
+<a id="L840"></a> 840              reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
+<a id="L841"></a> 841              Instrumentation.failSpan span (sprintf &quot;Session %s not found&quot; (SessionId.value id))
+<a id="L842"></a> 842              return state
+<a id="L843"></a> 843  
+<a id="L844"></a> 844          | SessionCommand.RebuildCompleted(id, buildResult, reply) -&gt;
+<a id="L845"></a> 845            // Single respawn point for an off-mailbox cold rebuild. The session is
+<a id="L846"></a> 846            // still registered as Restarting (registry-preservation invariant) with
+<a id="L847"></a> 847            // the rebuild flag cleared and the original caller&#39;s channel parked.
+<a id="L848"></a> 848            let rebuildSpan =
+<a id="L849"></a> 849              Instrumentation.startSpan Instrumentation.sessionSource &quot;session.rebuild_completed&quot;
+<a id="L850"></a> 850                [(&quot;session.id&quot;, box id)]
+<a id="L851"></a> 851            match ManagerState.tryGetSession id state with
+<a id="L852"></a> 852            | Some session -&gt;
+<a id="L853"></a> 853              let stateCleared = ManagerState.clearRebuildInFlight id state
+<a id="L854"></a> 854              match buildResult, SessionLifecycleStatus.workerPid session.Info.Status with
+<a id="L855"></a> 855              | Error err, Some _ -&gt;
+<a id="L856"></a> 856                // The live worker still serves the last good build: the failure is
+<a id="L857"></a> 857                // the caller&#39;s to show, not a reason to kill a working session.
+<a id="L858"></a> 858                let msg = SageFsError.describe err
+<a id="L859"></a> 859                Log.warn &quot;[SessionManager] rebuild for session %s failed; the previous build keeps serving: %s&quot; (SessionId.value id) msg
+<a id="L860"></a> 860                reply.Reply(Error err)
+<a id="L861"></a> 861                Instrumentation.failSpan rebuildSpan msg
+<a id="L862"></a> 862                return endRebuild id (RebuildOutcome.FailedStillServing (err, DateTime.UtcNow)) stateCleared
+<a id="L863"></a> 863              | Ok _buildMsg, Some _ -&gt;
+<a id="L864"></a> 864                // The build is good; whether the replacement starts decides the outcome.
+<a id="L865"></a> 865                let swapped, spawn = spawnFirst stateCleared id session session.Workflow reply &quot;Hard reset complete — worker respawning with fresh assemblies.&quot; rebuildSpan
+<a id="L866"></a> 866                match spawn with
+<a id="L867"></a> 867                | Ok () -&gt; return endRebuild id (RebuildOutcome.Succeeded DateTime.UtcNow) swapped
+<a id="L868"></a> 868                | Error spawnErr -&gt; return endRebuild id (RebuildOutcome.FailedStillServing (spawnErr, DateTime.UtcNow)) swapped
+<a id="L869"></a> 869              | Error err, None -&gt;
+<a id="L870"></a> 870                // No worker to fall back to → faulted tombstone that says why.
+<a id="L871"></a> 871                let msg = SageFsError.describe err
+<a id="L872"></a> 872                Log.warn &quot;[SessionManager] rebuild for session %s failed and no worker is serving it: %s&quot; (SessionId.value id) msg
+<a id="L873"></a> 873                let tombstone = faultedTombstone msg session
+<a id="L874"></a> 874                let newState = endRebuild id (RebuildOutcome.FailedNotServing (err, DateTime.UtcNow)) (ManagerState.addSession id tombstone stateCleared)
+<a id="L875"></a> 875                reply.Reply(Error err)
+<a id="L876"></a> 876                onSessionReady id
+<a id="L877"></a> 877                onSessionFaulted id msg
+<a id="L878"></a> 878                Instrumentation.failSpan rebuildSpan msg
+<a id="L879"></a> 879                return newState
+<a id="L880"></a> 880              | Ok _buildMsg, None -&gt;
+<a id="L881"></a> 881                let newState, spawnResult = spawnColdReplacement id session inbox rebuildSpan stateCleared (StartTimeoutDecision.firstStartBudget runtime.Ledger)
+<a id="L882"></a> 882                match spawnResult with
+<a id="L883"></a> 883                | Ok () -&gt;
+<a id="L884"></a> 884                  reply.Reply(Ok &quot;Hard reset complete — worker respawning with fresh assemblies.&quot;)
+<a id="L885"></a> 885                  return endRebuild id (RebuildOutcome.Succeeded DateTime.UtcNow) newState
+<a id="L886"></a> 886                | Error err -&gt;
+<a id="L887"></a> 887                  reply.Reply(Error err)
+<a id="L888"></a> 888                  return endRebuild id (RebuildOutcome.FailedNotServing (err, DateTime.UtcNow)) newState
+<a id="L889"></a> 889            | None -&gt;
+<a id="L890"></a> 890              // Session was stopped while the build ran (StopSession/StopAll
+<a id="L891"></a> 891              // removed it and cleared the in-flight flag). Answer the carried
+<a id="L892"></a> 892              // channel so the caller never hangs, then leave state untouched.
+<a id="L893"></a> 893              reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
+<a id="L894"></a> 894              Instrumentation.failSpan rebuildSpan (sprintf &quot;Session %s no longer registered&quot; (SessionId.value id))
+<a id="L895"></a> 895              return state
+<a id="L896"></a> 896  
+<a id="L897"></a> 897          | SessionCommand.GetSession(id, reply) -&gt;
+<a id="L898"></a> 898            reply.Reply(ManagerState.tryGetSession id state)
+<a id="L899"></a> 899            return state
+<a id="L900"></a> 900  
+<a id="L901"></a> 901          | SessionCommand.ListSessions reply -&gt;
+<a id="L902"></a> 902            // Return CQRS snapshot directly — no live HTTP calls inside the mailbox.
+<a id="L903"></a> 903            // Status is kept current by the poll-until-Ready loop on WorkerReady.
+<a id="L904"></a> 904            // Danger: Adding reads inside the mailbox loop causes p99 &gt; 200ms during slow writes.
+<a id="L905"></a> 905            reply.Reply(ManagerState.allInfos state)
+<a id="L906"></a> 906            return state
+<a id="L907"></a> 907  
+<a id="L908"></a> 908          | SessionCommand.TouchSession id -&gt;
+<a id="L909"></a> 909            match ManagerState.tryGetSession id state with
+<a id="L910"></a> 910            | Some session -&gt;
+<a id="L911"></a> 911              let updated =
+<a id="L912"></a> 912                { session with
+<a id="L913"></a> 913                    Info =
+<a id="L914"></a> 914                      { session.Info with
+<a id="L915"></a> 915                          LastActivity = DateTime.UtcNow } }
+<a id="L916"></a> 916              let newState = ManagerState.addSession id updated state
+<a id="L917"></a> 917              return newState
+<a id="L918"></a> 918            | None -&gt;
+<a id="L919"></a> 919              return state
+<a id="L920"></a> 920  
+<a id="L921"></a> 921          | SessionCommand.WorkerReady(id, workerPid, baseUrl, proxy) -&gt;
+<a id="L922"></a> 922            match ManagerState.tryGetSession id state with
+<a id="L923"></a> 923            | Some session -&gt;
+<a id="L924"></a> 924              // The decision (pid guard, then transport, then retirement, in that
+<a id="L925"></a> 925              // order) is WorkerReadyCommit.plan; this arm only applies it.
+<a id="L926"></a> 926              let withoutWarmup (s: ManagerState) = { s with WarmupProgress = Map.remove id s.WarmupProgress }
+<a id="L927"></a> 927              match WorkerReadyCommit.plan readyOps session (ManagerState.tryGetPendingSwap id state |&gt; WorkerReadyCommit.ParkedSwap.ofOption) baseUrl proxy workerPid with
+<a id="L928"></a> 928              | WorkerReadyCommit.Plan.IgnoreStale -&gt;
+<a id="L929"></a> 929                Log.warn &quot;[SessionManager] Ignoring stale WorkerReady for session %s (event pid %d != current pid)&quot; (SessionId.value id) workerPid
+<a id="L930"></a> 930                return state
+<a id="L931"></a> 931              | WorkerReadyCommit.Plan.RejectTransport(msg, rejected) -&gt;
+<a id="L932"></a> 932                // `session` is the replacement, so this reaps the bad worker.
+<a id="L933"></a> 933                do! runtime.StopWorker session
+<a id="L934"></a> 934                match rejected with
+<a id="L935"></a> 935                | WorkerReadyCommit.Rejected.RestoreOld oldSession -&gt;
+<a id="L936"></a> 936                  // Same contract as RevertSwap: the old worker keeps serving. A
+<a id="L937"></a> 937                  // tombstone here would orphan it and swallow its crash.
+<a id="L938"></a> 938                  Log.warn &quot;[SessionManager] Replacement worker for session %s reported an unusable transport; reverting to the still-serving old worker: %s&quot; (SessionId.value id) msg
+<a id="L939"></a> 939                  let newState = ManagerState.clearPendingSwap id (withoutWarmup (ManagerState.addSession id oldSession state))
+<a id="L940"></a> 940                  onSessionReady id
+<a id="L941"></a> 941                  return newState
+<a id="L942"></a> 942                | WorkerReadyCommit.Rejected.NoSwapParked -&gt;
+<a id="L943"></a> 943                  let newState = withoutWarmup (ManagerState.addSession id (faultedTombstone msg session) state)
+<a id="L944"></a> 944                  onSessionReady id
+<a id="L945"></a> 945                  onSessionFaulted id msg
+<a id="L946"></a> 946                  return newState
+<a id="L947"></a> 947              | WorkerReadyCommit.Plan.Commit committed -&gt;
+<a id="L948"></a> 948                  // Commit point: the registry points at the NEW pid before the old
+<a id="L949"></a> 949                  // worker is retired, so the old worker&#39;s exit is stale/inert (P2).
+<a id="L950"></a> 950                  // Whoever resets this worker&#39;s FSI host in place, the manager hears of it: a rebuilt host is a level one.
+<a id="L951"></a> 951                  let installed = { committed.Updated with Proxy = SessionProxy.observingHostRebuilds (fun () -&gt; inbox.Post(SessionCommand.HostRebuilt(id, workerPid))) proxy }
+<a id="L952"></a> 952                  let stateAfterInstall = withoutWarmup (ManagerState.addSession id installed state)
+<a id="L953"></a> 953                  let newState =
+<a id="L954"></a> 954                    match committed.RetireOld with
+<a id="L955"></a> 955                    | WorkerReadyCommit.RetireOld.Retire oldSession -&gt;
+<a id="L956"></a> 956                      WorkerReadyCommit.retireOnDedicatedThread runtime.StopWorker id oldSession
+<a id="L957"></a> 957                      ManagerState.clearPendingSwap id stateAfterInstall
+<a id="L958"></a> 958                    | WorkerReadyCommit.RetireOld.NothingParked -&gt; stateAfterInstall
+<a id="L959"></a> 959                  onSessionReady id
+<a id="L960"></a> 960                  postReady id workerPid proxy
+<a id="L961"></a> 961                  return newState
+<a id="L962"></a> 962            | None -&gt;
+<a id="L963"></a> 963              // Session was stopped before port discovery completed — ignore
+<a id="L964"></a> 964              return state
+<a id="L965"></a> 965  
+<a id="L966"></a> 966          | SessionCommand.WorkerTestDiscovery(id, report) -&gt;
+<a id="L967"></a> 967            onTestDiscovery id report
+<a id="L968"></a> 968            return state
+<a id="L969"></a> 969          | SessionCommand.RefetchLiveTestingState(id, reply) -&gt;
+<a id="L970"></a> 970            match ManagerState.tryGetSession id state with
+<a id="L971"></a> 971            | None -&gt; reply.Reply(Error WorkerPostReady.RefetchRefusal.NoSuchSession)
+<a id="L972"></a> 972            | Some session -&gt;
+<a id="L973"></a> 973              match WorkerPostReady.RefetchGate.decide session.Info.Status (ManagerState.tryGetPendingSwap id state |&gt; WorkerReadyCommit.ParkedSwap.ofOption) with
+<a id="L974"></a> 974              | Ok handle -&gt;
+<a id="L975"></a> 975                refetch id handle.Pid session.Proxy
+<a id="L976"></a> 976                reply.Reply(Ok ())
+<a id="L977"></a> 977              | Error refusal -&gt;
+<a id="L978"></a> 978                Log.warn &quot;[SessionManager] Not refetching live-testing state for session %s: %s&quot; (SessionId.value id) (WorkerPostReady.RefetchRefusal.describe refusal)
+<a id="L979"></a> 979                reply.Reply(Error refusal)
+<a id="L980"></a> 980            return state
+<a id="L981"></a> 981          | SessionCommand.LiveTestingStateRefetched(id, askedWorkerPid, origin, fetched) -&gt;
+<a id="L982"></a> 982            let serving = ManagerState.tryGetSession id state |&gt; Option.map (fun s -&gt; s.Info.Status, ManagerState.tryGetPendingSwap id state |&gt; WorkerReadyCommit.ParkedSwap.ofOption)
+<a id="L983"></a> 983            match WorkerPostReady.RefetchGate.judgeRefetch origin askedWorkerPid serving, fetched with
+<a id="L984"></a> 984            | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.Discovery response -&gt; onTestDiscovery id (TestDiscoveryReport.ofResponse response)
+<a id="L985"></a> 985            | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.DiscoveryFailed reason -&gt; onTestDiscovery id (TestDiscoveryReport.DiscoveryFailed reason)
+<a id="L986"></a> 986            | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.InstrumentationMaps maps -&gt; onInstrumentationMaps id maps
+<a id="L987"></a> 987            | WorkerPostReady.ReplyFate.Stale, _ -&gt;
+<a id="L988"></a> 988              Log.warn &quot;[SessionManager] Dropping a refetched answer (%A) from worker pid %d for session %s: it is no longer the session&#39;s serving worker&quot; origin askedWorkerPid (SessionId.value id)
+<a id="L989"></a> 989            return state
+<a id="L990"></a> 990  
+<a id="L991"></a> 991          | SessionCommand.WorkerSpawnFailed(id, workerPid, msg) -&gt;
+<a id="L992"></a> 992            match ManagerState.tryGetSession id state with
+<a id="L993"></a> 993            | Some session -&gt;
+<a id="L994"></a> 994              // The pid decision is the single source of truth in WorkerEventGuard,
+<a id="L995"></a> 995              // shared with WorkerReady/WorkerExited. RevertSwap: a spawn-first
+<a id="L996"></a> 996              // restart is in progress and the failure is for the NEW (pending)
+<a id="L997"></a> 997              // worker — its pid differs from the registered session&#39;s pid (still
+<a id="L998"></a> 998              // the OLD, still-serving worker) — so fail-closed (P3/P4) by reverting
+<a id="L999"></a> 999              // the swap: restore the old session and clear the pending entry.
+<a id="L1000"></a>1000              // IgnoreStale: a straggler spawn-failure from a replaced worker (a
+<a id="L1001"></a>1001              // hard reset killed the old process while its awaitWorkerPort task was
+<a id="L1002"></a>1002              // still reading stdout; on EOF it posts WorkerSpawnFailed, which would
+<a id="L1003"></a>1003              // tombstone the FRESH worker). Fault: the current worker failed.
+<a id="L1004"></a>1004              let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
+<a id="L1005"></a>1005              let pendingSwapPid =
+<a id="L1006"></a>1006                ManagerState.tryGetPendingSwap id state
+<a id="L1007"></a>1007                |&gt; Option.bind (fun oldSession -&gt; SessionLifecycleStatus.workerPid oldSession.Info.Status)
+<a id="L1008"></a>1008              match WorkerEventGuard.classifySpawnFailed currentPid pendingSwapPid workerPid with
+<a id="L1009"></a>1009              | WorkerEventGuard.SpawnFailedDecision.RevertSwap -&gt;
+<a id="L1010"></a>1010                match ManagerState.tryGetPendingSwap id state with
+<a id="L1011"></a>1011                | Some oldSession -&gt;
+<a id="L1012"></a>1012                  Log.warn &quot;[SessionManager] Replacement worker spawn failed for session %s; reverting to the still-serving old worker: %s&quot; (SessionId.value id) msg
+<a id="L1013"></a>1013                  return endRevertedSwap id (SageFsError.WorkerSpawnFailed msg) oldSession state
+<a id="L1014"></a>1014                | None -&gt;
+<a id="L1015"></a>1015                  // Unreachable: RevertSwap is only returned when a swap is pending.
+<a id="L1016"></a>1016                  Log.warn &quot;[SessionManager] Worker spawn failed for session %s: %s&quot; (SessionId.value id) msg
+<a id="L1017"></a>1017                  let updated = faultedTombstone msg session
+<a id="L1018"></a>1018                  let newState = ManagerState.addSession id updated state
+<a id="L1019"></a>1019                  onSessionReady id
+<a id="L1020"></a>1020                  onSessionFaulted id msg
+<a id="L1021"></a>1021                  return newState
+<a id="L1022"></a>1022              | WorkerEventGuard.SpawnFailedDecision.IgnoreStale -&gt;
+<a id="L1023"></a>1023                Log.warn &quot;[SessionManager] Ignoring stale WorkerSpawnFailed for session %s (event pid %d != current pid %A)&quot; (SessionId.value id) workerPid currentPid
+<a id="L1024"></a>1024                return state
+<a id="L1025"></a>1025              | WorkerEventGuard.SpawnFailedDecision.Fault -&gt;
+<a id="L1026"></a>1026                Log.warn &quot;[SessionManager] Worker spawn failed for session %s: %s&quot; (SessionId.value id) msg
+<a id="L1027"></a>1027                let updated = faultedTombstone msg session
+<a id="L1028"></a>1028                let newState = ManagerState.addSession id updated state
+<a id="L1029"></a>1029                onSessionReady id  // notify clients of Faulted state change
+<a id="L1030"></a>1030                onSessionFaulted id msg
+<a id="L1031"></a>1031                return newState
+<a id="L1032"></a>1032            | None -&gt;
+<a id="L1033"></a>1033              return state
+<a id="L1034"></a>1034  
+<a id="L1035"></a>1035          | SessionCommand.WorkerStartTimedOut(id, workerPid, timeout, stderrTail) -&gt;
+<a id="L1036"></a>1036            match ManagerState.tryGetSession id state with
+<a id="L1037"></a>1037            | Some session -&gt;
+<a id="L1038"></a>1038              let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
+<a id="L1039"></a>1039              let pendingSwapPid =
+<a id="L1040"></a>1040                ManagerState.tryGetPendingSwap id state
+<a id="L1041"></a>1041                |&gt; Option.bind (fun oldSession -&gt; SessionLifecycleStatus.workerPid oldSession.Info.Status)
+<a id="L1042"></a>1042              // The same pid guard as WorkerSpawnFailed: only the worker the session is waiting on may decide
+<a id="L1043"></a>1043              // anything about it. What to do is StartTimeoutDecision&#39;s; this only carries it out.
+<a id="L1044"></a>1044              let guard = WorkerEventGuard.classifySpawnFailed currentPid pendingSwapPid workerPid
+<a id="L1045"></a>1045              match StartTimeoutDecision.decide Timeouts.machineTier (runtime.Ledger.History timeout.Stage) guard timeout stderrTail with
+<a id="L1046"></a>1046              | StartTimeoutDecision.Decision.Ignore -&gt;
+<a id="L1047"></a>1047                Log.warn &quot;[SessionManager] Ignoring stale start timeout for session %s (event pid %d != current pid %A)&quot; (SessionId.value id) workerPid currentPid
+<a id="L1048"></a>1048                return state
+<a id="L1049"></a>1049              | StartTimeoutDecision.Decision.RevertSwap -&gt;
+<a id="L1050"></a>1050                match ManagerState.tryGetPendingSwap id state with
+<a id="L1051"></a>1051                | Some oldSession -&gt;
+<a id="L1052"></a>1052                  Log.warn &quot;[SessionManager] Replacement worker for session %s was silent for %.0fs; reverting to the still-serving old worker&quot; (SessionId.value id) timeout.Budget.Inactivity.TotalSeconds
+<a id="L1053"></a>1053                  // The live case this helper exists for: under load a replacement stayed silent for
+<a id="L1054"></a>1054                  // its whole allowance, the swap went back, and the session reported `Rebuilding`
+<a id="L1055"></a>1055                  // for the rest of its life because nothing ended the rebuild.
+<a id="L1056"></a>1056                  return
+<a id="L1057"></a>1057                    endRevertedSwap
+<a id="L1058"></a>1058                      id
+<a id="L1059"></a>1059                      (SageFsError.WorkerTimeout(
+<a id="L1060"></a>1060                        SessionId.value id,
+<a id="L1061"></a>1061                        StartStage.describe timeout.Stage,
+<a id="L1062"></a>1062                        timeout.Budget.Inactivity.TotalSeconds
+<a id="L1063"></a>1063                      ))
+<a id="L1064"></a>1064                      oldSession
+<a id="L1065"></a>1065                      state
+<a id="L1066"></a>1066                | None -&gt; return state
+<a id="L1067"></a>1067              | StartTimeoutDecision.Decision.Retry (budget, progress) -&gt;
+<a id="L1068"></a>1068                Log.warn &quot;[SessionManager] Session %s: the worker was silent for %.0fs, %.0fs in all (attempt %d of %d); starting it again and allowing %.0fs of silence&quot; (SessionId.value id) timeout.Budget.Inactivity.TotalSeconds timeout.Waited.TotalSeconds timeout.Budget.Attempt StartEscalation.MaxAttempts budget.Inactivity.TotalSeconds
+<a id="L1069"></a>1069                let retried, spawned = spawnColdReplacement id session inbox (Instrumentation.startSpan Instrumentation.sessionSource &quot;session.start_retry&quot; [(&quot;session.id&quot;, box id)]) state budget
+<a id="L1070"></a>1070                match spawned with
+<a id="L1071"></a>1071                | Ok () -&gt;
+<a id="L1072"></a>1072                  onWarmupProgress id progress
+<a id="L1073"></a>1073                  return { retried with WarmupProgress = Map.add id progress retried.WarmupProgress }
+<a id="L1074"></a>1074                | Error _ -&gt; return retried // spawnColdReplacement already recorded the failure and told the callbacks
+<a id="L1075"></a>1075              | StartTimeoutDecision.Decision.GiveUp (reason, message) -&gt;
+<a id="L1076"></a>1076                Log.warn &quot;[SessionManager] Session %s could not start: %s&quot; (SessionId.value id) message
+<a id="L1077"></a>1077                onSessionReady id
+<a id="L1078"></a>1078                onSessionFaulted id message
+<a id="L1079"></a>1079                return ManagerState.addSession id (faultedTombstoneWith reason session) state
+<a id="L1080"></a>1080            | None -&gt; return state
+<a id="L1081"></a>1081  
+<a id="L1082"></a>1082          | SessionCommand.WorkerExited(id, workerPid, exitCode) -&gt;
+<a id="L1083"></a>1083            let span = Instrumentation.startSpan Instrumentation.sessionSource &quot;worker.exited&quot;
+<a id="L1084"></a>1084                         [(&quot;session.id&quot;, box id); (&quot;worker.pid&quot;, box workerPid); (&quot;exit_code&quot;, box exitCode)]
+<a id="L1085"></a>1085            match ManagerState.tryGetSession id state with
+<a id="L1086"></a>1086            | Some session -&gt;
+<a id="L1087"></a>1087              // During a spawn-first restart (pending swap), the OLD worker&#39;s exit
+<a id="L1088"></a>1088              // is expected — it is being retired once the new worker reports
+<a id="L1089"></a>1089              // Ready (or the swap reverts). Treat its exit as inert so it can
+<a id="L1090"></a>1090              // never be mistaken for a real crash of the registered session.
+<a id="L1091"></a>1091              // Stale exits from an already-replaced worker (e.g. after
+<a id="L1092"></a>1092              // RestartSession) and synthetic NotifyWorkerDied events (workerPid
+<a id="L1093"></a>1093              // = -1) are inert too. The pid decision is the single source of
+<a id="L1094"></a>1094              // truth in WorkerEventGuard, shared with WorkerReady/WorkerSpawnFailed.
+<a id="L1095"></a>1095              let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
+<a id="L1096"></a>1096              let pendingSwapPid =
+<a id="L1097"></a>1097                ManagerState.tryGetPendingSwap id state
+<a id="L1098"></a>1098                |&gt; Option.bind (fun oldSession -&gt; SessionLifecycleStatus.workerPid oldSession.Info.Status)
+<a id="L1099"></a>1099              let markStaleSpan () =
+<a id="L1100"></a>1100                Instrumentation.tagSpan span [ &quot;stale_event&quot;, box true ]
+<a id="L1101"></a>1101                Instrumentation.succeedSpan span
+<a id="L1102"></a>1102              match WorkerEventGuard.classifyExited currentPid pendingSwapPid workerPid with
+<a id="L1103"></a>1103              | WorkerEventGuard.ExitDecision.IgnoreRetired -&gt;
+<a id="L1104"></a>1104                Log.warn &quot;[SessionManager] Ignoring retired worker exit for session %s during spawn-first restart (pid %d)&quot; (SessionId.value id) workerPid
+<a id="L1105"></a>1105                markStaleSpan ()
+<a id="L1106"></a>1106                return state
+<a id="L1107"></a>1107              | WorkerEventGuard.ExitDecision.IgnoreStale -&gt;
+<a id="L1108"></a>1108                markStaleSpan ()
+<a id="L1109"></a>1109                return state
+<a id="L1110"></a>1110              | WorkerEventGuard.ExitDecision.Apply -&gt;
+<a id="L1111"></a>1111              let outcome =
+<a id="L1112"></a>1112                SessionLifecycle.onWorkerExitedJittered
+<a id="L1113"></a>1113                  (SessionLifecycle.jitterSeedFor (SessionId.value id) DateTime.UtcNow)
+<a id="L1114"></a>1114                  state.RestartPolicy
+<a id="L1115"></a>1115                  session.RestartState
+<a id="L1116"></a>1116                  exitCode
+<a id="L1117"></a>1117                  DateTime.UtcNow
+<a id="L1118"></a>1118              let newStatus = SessionLifecycle.statusAfterExit (Some workerPid) outcome
+<a id="L1119"></a>1119              match outcome with
+<a id="L1120"></a>1120              | SessionLifecycle.ExitOutcome.Graceful -&gt;
+<a id="L1121"></a>1121                Instrumentation.tagSpan span [ &quot;outcome&quot;, box &quot;graceful&quot; ]
+<a id="L1122"></a>1122                Instrumentation.activeSessions.Add(-1L)
+<a id="L1123"></a>1123                Instrumentation.succeedSpan span
+<a id="L1124"></a>1124                let newState = ManagerState.removeSession id state
+<a id="L1125"></a>1125                return newState
+<a id="L1126"></a>1126              | SessionLifecycle.ExitOutcome.Abandoned _ -&gt;
+<a id="L1127"></a>1127                Instrumentation.tagSpan span [ &quot;outcome&quot;, box &quot;abandoned&quot; ]
+<a id="L1128"></a>1128                Instrumentation.activeSessions.Add(-1L)
+<a id="L1129"></a>1129                Instrumentation.succeedSpan span
+<a id="L1130"></a>1130                let reason = sprintf &quot;Worker process exited with code %d (abandoned after max retries)&quot; exitCode
+<a id="L1131"></a>1131                let tombstone = faultedTombstone reason session
+<a id="L1132"></a>1132                let newState = ManagerState.addSession id tombstone state
+<a id="L1133"></a>1133                onSessionReady id
+<a id="L1134"></a>1134                onSessionFaulted id reason
+<a id="L1135"></a>1135                return newState
+<a id="L1136"></a>1136              | SessionLifecycle.ExitOutcome.RestartAfter(delay, newRestartState) -&gt;
+<a id="L1137"></a>1137                Instrumentation.tagSpan span [ &quot;outcome&quot;, box &quot;restart_scheduled&quot;; &quot;restart.delay_ms&quot;, box delay.TotalMilliseconds ]
+<a id="L1138"></a>1138                Instrumentation.succeedSpan span
+<a id="L1139"></a>1139                let updated =
+<a id="L1140"></a>1140                  { session with
+<a id="L1141"></a>1141                      Proxy = pendingProxy
+<a id="L1142"></a>1142                      WorkerBaseUrl = &quot;&quot;
+<a id="L1143"></a>1143                      RestartState = newRestartState
+<a id="L1144"></a>1144                      Info = { session.Info with Status = newStatus } }
+<a id="L1145"></a>1145                let newState = ManagerState.addSession id updated state
+<a id="L1146"></a>1146                Async.Start(async {
+<a id="L1147"></a>1147                  do! Async.Sleep(int delay.TotalMilliseconds)
+<a id="L1148"></a>1148                  inbox.Post(SessionCommand.ScheduleRestart id)
+<a id="L1149"></a>1149                }, ct)
+<a id="L1150"></a>1150                return newState
+<a id="L1151"></a>1151            | None -&gt;
+<a id="L1152"></a>1152              Instrumentation.succeedSpan span
+<a id="L1153"></a>1153              return state
+<a id="L1154"></a>1154  
+<a id="L1155"></a>1155          | SessionCommand.ScheduleRestart id -&gt;
+<a id="L1156"></a>1156            let recoverySpan =
+<a id="L1157"></a>1157              Instrumentation.startSpan Instrumentation.sessionSource &quot;session.crash_recovery&quot;
+<a id="L1158"></a>1158                [(&quot;session.id&quot;, box id)]
+<a id="L1159"></a>1159            match ManagerState.tryGetSession id state with
+<a id="L1160"></a>1160            // Crash-recovery must NOT respawn while a cold rebuild of the same
+<a id="L1161"></a>1161            // session is in flight — the RebuildCompleted handler is the single
+<a id="L1162"></a>1162            // respawn point, and a worker spawned here would be orphaned/raced by
+<a id="L1163"></a>1163            // the rebuild&#39;s own replacement.
+<a id="L1164"></a>1164            | Some session when isRestarting session.Info.Status
+<a id="L1165"></a>1165                                &amp;&amp; (ManagerState.tryGetRebuildChannel id state |&gt; Option.isSome || RespawnAfterReap.isParked id state.Respawns) -&gt;
+<a id="L1166"></a>1166              // Rebuild in flight: do nothing. The off-mailbox build completion
+<a id="L1167"></a>1167              // owns the respawn. The timer that fired us will not re-fire (the
+<a id="L1168"></a>1168              // WorkerExited that scheduled it belonged to the pre-rebuild worker).
+<a id="L1169"></a>1169              Instrumentation.tagSpan recoverySpan [ &quot;recovery.outcome&quot;, box &quot;deferred_to_rebuild&quot; ]
+<a id="L1170"></a>1170              Instrumentation.succeedSpan recoverySpan
+<a id="L1171"></a>1171              return state
+<a id="L1172"></a>1172            | Some session when isRestarting session.Info.Status -&gt;
+<a id="L1173"></a>1173              match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces session.Workflow (workerExited id) with
+<a id="L1174"></a>1174              | Ok spawned -&gt;
+<a id="L1175"></a>1175                let proc = spawned.Process
+<a id="L1176"></a>1176                let restarted =
+<a id="L1177"></a>1177                  { session with
+<a id="L1178"></a>1178                      Process = proc
+<a id="L1179"></a>1179                      Proxy = pendingProxy
+<a id="L1180"></a>1180                      WorkerBaseUrl = &quot;&quot;
+<a id="L1181"></a>1181                      AdoptedCore = spawned.AdoptedCore
+<a id="L1182"></a>1182                      Info =
+<a id="L1183"></a>1183                        { session.Info with
+<a id="L1184"></a>1184                            Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
+<a id="L1185"></a>1185                            LastActivity = DateTime.UtcNow } }
+<a id="L1186"></a>1186                let newState = ManagerState.addSession id restarted state
+<a id="L1187"></a>1187                runtime.AwaitWorkerPort id proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
+<a id="L1188"></a>1188                Instrumentation.tagSpan recoverySpan [ &quot;recovery.outcome&quot;, box &quot;restarted&quot; ]
+<a id="L1189"></a>1189                Instrumentation.succeedSpan recoverySpan
+<a id="L1190"></a>1190                return newState
+<a id="L1191"></a>1191              | Error err -&gt;
+<a id="L1192"></a>1192                // Spawn failed — treat as another crash
+<a id="L1193"></a>1193                let outcome =
+<a id="L1194"></a>1194                  SessionLifecycle.onWorkerExitedJittered
+<a id="L1195"></a>1195                    (SessionLifecycle.jitterSeedFor (SessionId.value id) DateTime.UtcNow)
+<a id="L1196"></a>1196                    state.RestartPolicy
+<a id="L1197"></a>1197                    session.RestartState
+<a id="L1198"></a>1198                    1
+<a id="L1199"></a>1199                    DateTime.UtcNow
+<a id="L1200"></a>1200                match outcome with
+<a id="L1201"></a>1201                | SessionLifecycle.ExitOutcome.Abandoned _ -&gt;
+<a id="L1202"></a>1202                  Instrumentation.tagSpan recoverySpan [ &quot;recovery.outcome&quot;, box &quot;abandoned&quot; ]
+<a id="L1203"></a>1203                  Instrumentation.succeedSpan recoverySpan
+<a id="L1204"></a>1204                  let reason = SageFsError.describe err
+<a id="L1205"></a>1205                  let tombstone = faultedTombstone reason session
+<a id="L1206"></a>1206                  let newState = ManagerState.addSession id tombstone state
+<a id="L1207"></a>1207                  onSessionReady id
+<a id="L1208"></a>1208                  onSessionFaulted id reason
+<a id="L1209"></a>1209                  return newState
+<a id="L1210"></a>1210                | SessionLifecycle.ExitOutcome.Graceful -&gt;
+<a id="L1211"></a>1211                  Instrumentation.tagSpan recoverySpan [ &quot;recovery.outcome&quot;, box &quot;graceful&quot; ]
+<a id="L1212"></a>1212                  Instrumentation.succeedSpan recoverySpan
+<a id="L1213"></a>1213                  let newState = ManagerState.removeSession id state
+<a id="L1214"></a>1214                  return newState
+<a id="L1215"></a>1215                | SessionLifecycle.ExitOutcome.RestartAfter(delay, newRestartState) -&gt;
+<a id="L1216"></a>1216                  Instrumentation.tagSpan recoverySpan [ &quot;recovery.outcome&quot;, box &quot;retry_scheduled&quot;; &quot;recovery.retry_delay_ms&quot;, box delay.TotalMilliseconds ]
+<a id="L1217"></a>1217                  Instrumentation.succeedSpan recoverySpan
+<a id="L1218"></a>1218                  let updated =
+<a id="L1219"></a>1219                    { session with
+<a id="L1220"></a>1220                        Proxy = pendingProxy
+<a id="L1221"></a>1221                        WorkerBaseUrl = &quot;&quot;
+<a id="L1222"></a>1222                        RestartState = newRestartState }
+<a id="L1223"></a>1223                  let newState = ManagerState.addSession id updated state
+<a id="L1224"></a>1224                  Async.Start(async {
+<a id="L1225"></a>1225                    do! Async.Sleep(int delay.TotalMilliseconds)
+<a id="L1226"></a>1226                    inbox.Post(SessionCommand.ScheduleRestart id)
+<a id="L1227"></a>1227                  }, ct)
+<a id="L1228"></a>1228                  return newState
+<a id="L1229"></a>1229            | _ -&gt;
+<a id="L1230"></a>1230              Instrumentation.succeedSpan recoverySpan
+<a id="L1231"></a>1231              return state
+<a id="L1232"></a>1232  
+<a id="L1233"></a>1233          | SessionCommand.StopAll reply -&gt;
+<a id="L1234"></a>1234            // Graceful shutdown of all sessions — run in parallel to avoid N&#215;5s
+<a id="L1235"></a>1235            // sequential timeout during shutdown.
+<a id="L1236"></a>1236            let sessionTasks =
+<a id="L1237"></a>1237              [ for KeyValue(_, session) in state.Sessions -&gt; runtime.StopWorker session
+<a id="L1238"></a>1238                for KeyValue(_, session) in state.PendingSwap -&gt; runtime.StopWorker session ]
+<a id="L1239"></a>1239            do! sessionTasks |&gt; Async.Parallel |&gt; Async.Ignore
+<a id="L1240"></a>1240            reply.Reply(())
+<a id="L1241"></a>1241            return ManagerState.empty
+<a id="L1242"></a>1242  
+<a id="L1243"></a>1243          | SessionCommand.WorkerWarmupProgress(id, progress) -&gt;
+<a id="L1244"></a>1244            let newState =
+<a id="L1245"></a>1245              { state with WarmupProgress = Map.add id progress state.WarmupProgress }
+<a id="L1246"></a>1246            onSessionProgressChanged ()
+<a id="L1247"></a>1247            onWarmupProgress id progress
+<a id="L1248"></a>1248            return newState
+<a id="L1249"></a>1249  
+<a id="L1250"></a>1250          | SessionCommand.WorkerAppOutput(id, stream, line) -&gt;
+<a id="L1251"></a>1251            onAppOutput id stream line  // route a running app&#39;s stdout/stderr to session output (#82)
+<a id="L1252"></a>1252            return state
+<a id="L1253"></a>1253  
+<a id="L1254"></a>1254          | SessionCommand.ReloadObserved(id, reload) -&gt;
+<a id="L1255"></a>1255            match ManagerState.tryGetSession id state with
+<a id="L1256"></a>1256            | Some session -&gt;
+<a id="L1257"></a>1257              // A save that puts the REPL behind its app also starts bringing it level, when that loses nothing.
+<a id="L1258"></a>1258              let observed = { session with Info = { session.Info with Reload = reload } }
+<a id="L1259"></a>1259              return settleLeveling id observed (ReplFreshness.observe session.Info.Freshness reload) state
+<a id="L1260"></a>1260            | None -&gt; return state
+<a id="L1261"></a>1261  
+<a id="L1262"></a>1262          | SessionCommand.LevelAnswered(id, askedPid, answer) -&gt;
+<a id="L1263"></a>1263            match ManagerState.tryGetSession id state with
+<a id="L1264"></a>1264            | None -&gt; return state
+<a id="L1265"></a>1265            | Some session -&gt;
+<a id="L1266"></a>1266              let withoutFlight = { state with Levels = LevelingFlow.landed state.Levels id askedPid }
+<a id="L1267"></a>1267              match LevelingFlow.onAnswer askedPid session.Info.Status session.Info.Freshness answer with
+<a id="L1268"></a>1268              | LevelingFlow.AnswerStep.Drop -&gt;
+<a id="L1269"></a>1269                Log.warn &quot;[SessionManager] Dropping a level answer from worker pid %d for session %s: it is no longer the session&#39;s worker&quot; askedPid (SessionId.value id)
+<a id="L1270"></a>1270                return withoutFlight
+<a id="L1271"></a>1271              | LevelingFlow.AnswerStep.Settle answered -&gt;
+<a id="L1272"></a>1272                Log.info &quot;[SessionManager] Level answer for session %s: %A, the REPL is now %s&quot; (SessionId.value id) answer (ReplFreshness.describe answered)
+<a id="L1273"></a>1273                // A save that landed while this ran reopened the gap, and asks again.
+<a id="L1274"></a>1274                let settled = settleLeveling id session answered withoutFlight
+<a id="L1275"></a>1275                onSessionProgressChanged ()
+<a id="L1276"></a>1276                return settled
+<a id="L1277"></a>1277  
+<a id="L1278"></a>1278          | SessionCommand.HostRebuilt(id, workerPid) -&gt;
+<a id="L1279"></a>1279            match ManagerState.tryGetSession id state with
+<a id="L1280"></a>1280            | Some session when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid &amp;&amp; ReplFreshness.afterHostRebuilt session.Info.Freshness &lt;&gt; session.Info.Freshness -&gt;
+<a id="L1281"></a>1281              // The host is new and the daemon does not hold its tests and maps yet: fetch them, and say level when they are here.
+<a id="L1282"></a>1282              startLevelWork id workerPid session.Proxy LevelWork.WorkerRebuiltItself
+<a id="L1283"></a>1283              let moved = ManagerState.addSession id { session with Info = { session.Info with Freshness = ReplFreshness.afterHostRebuilt session.Info.Freshness } } state
+<a id="L1284"></a>1284              return { moved with Levels = Map.add id workerPid moved.Levels }
+<a id="L1285"></a>1285            | Some _
+<a id="L1286"></a>1286            | None -&gt; return state
+<a id="L1287"></a>1287  
+<a id="L1288"></a>1288          | SessionCommand.UpdateSessionStatus(id, newStatus) -&gt;
+<a id="L1289"></a>1289            match ManagerState.tryGetSession id state with
+<a id="L1290"></a>1290            | Some session -&gt;
+<a id="L1291"></a>1291              // An Unexplained fault says nothing about why, so it must not replace a
+<a id="L1292"></a>1292              // reason the session already carries. With none to keep it stands as
+<a id="L1293"></a>1293              // given: the fault is real, the cause unknown, and nobody guesses one.
+<a id="L1294"></a>1294              let resolvedStatus =
+<a id="L1295"></a>1295                match newStatus, SessionLifecycleStatus.faultReason session.Info.Status with
+<a id="L1296"></a>1296                | SessionLifecycleStatus.Faulted (FaultReason.Unexplained _), Some ((FaultReason.Reported _ | FaultReason.StartTimedOut _) as kept) -&gt;
+<a id="L1297"></a>1297                  SessionLifecycleStatus.Faulted kept
+<a id="L1298"></a>1298                // default policy: every other SessionLifecycleStatus is used
+<a id="L1299"></a>1299                // verbatim — the only special case this command handles is a
+<a id="L1300"></a>1300                // fault that gives no reason while one is already on record; any
+<a id="L1301"></a>1301                // other status (present or future) is a plain pass-through by
+<a id="L1302"></a>1302                // definition, never a decision that needs re-review.
+<a id="L1303"></a>1303                | _ -&gt; newStatus
+<a id="L1304"></a>1304              let updated =
+<a id="L1305"></a>1305                { session with Info = { session.Info with Status = resolvedStatus } }
+<a id="L1306"></a>1306              let newState = ManagerState.addSession id updated state
+<a id="L1307"></a>1307              onSessionProgressChanged ()
+<a id="L1308"></a>1308              return newState
+<a id="L1309"></a>1309            | None -&gt;
+<a id="L1310"></a>1310              return state
+<a id="L1311"></a>1311          | SessionCommand.WorkerReportedFaulted(id, workerPid, reason) -&gt;
+<a id="L1312"></a>1312            // Only the session&#39;s current worker may fault it (see WorkerReportedReady).
+<a id="L1313"></a>1313            match ManagerState.tryGetSession id state, ManagerState.tryGetPendingSwap id state with
+<a id="L1314"></a>1314            | Some session, None when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid -&gt;
+<a id="L1315"></a>1315              Log.warn &quot;[SessionManager] Worker for session %s faulted during warmup: %s&quot; (SessionId.value id) reason
+<a id="L1316"></a>1316              let newState = ManagerState.addSession id (faultedTombstone reason session) state
+<a id="L1317"></a>1317              onSessionFaulted id reason
+<a id="L1318"></a>1318              onSessionProgressChanged ()
+<a id="L1319"></a>1319              return newState
+<a id="L1320"></a>1320            | _ -&gt;
+<a id="L1321"></a>1321              Log.warn &quot;[SessionManager] Ignoring a fault from worker pid %d for session %s: it is no longer the session&#39;s worker&quot; workerPid (SessionId.value id)
+<a id="L1322"></a>1322              return state
+<a id="L1323"></a>1323          | SessionCommand.WorkerReportedReady(id, workerPid, roles) -&gt;
+<a id="L1324"></a>1324            // Only the session&#39;s current worker may declare it Ready: a ready poll
+<a id="L1325"></a>1325            // that outlives a spawn-first swap is reporting for the retired worker,
+<a id="L1326"></a>1326            // and its Ready would release AwaitReady into a session with no worker.
+<a id="L1327"></a>1327            let current =
+<a id="L1328"></a>1328              match ManagerState.tryGetSession id state, ManagerState.tryGetPendingSwap id state with
+<a id="L1329"></a>1329              | Some session, None when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid -&gt; Some session
+<a id="L1330"></a>1330              | _ -&gt; None
+<a id="L1331"></a>1331            // Earned Ready: a named target must actually resolve; Bare is
+<a id="L1332"></a>1332            // intentionally empty. `SessionProjectTarget` makes the old
+<a id="L1333"></a>1333            // empty-list ambiguity unrepresentable at the create boundary.
+<a id="L1334"></a>1334            match current with
+<a id="L1335"></a>1335            | None -&gt;
+<a id="L1336"></a>1336              Log.warn &quot;[SessionManager] Ignoring Ready from worker pid %d for session %s: it is no longer the session&#39;s worker&quot; workerPid (SessionId.value id)
+<a id="L1337"></a>1337              return state
+<a id="L1338"></a>1338            | Some session -&gt;
+<a id="L1339"></a>1339            match ProjectResolution.classify session.Targets roles.Length with
+<a id="L1340"></a>1340            | ProjectResolution.RequestedButUnresolved requested -&gt;
+<a id="L1341"></a>1341              let reason = ProjectResolution.unresolvedReason requested
+<a id="L1342"></a>1342              Log.warn &quot;[SessionManager] Session %s reported Ready but resolved none of its requested projects: %s&quot; (SessionId.value id) reason
+<a id="L1343"></a>1343              let newState = ManagerState.addSession id (faultedTombstone reason session) state
+<a id="L1344"></a>1344              onSessionFaulted id reason
+<a id="L1345"></a>1345              onSessionProgressChanged ()
+<a id="L1346"></a>1346              return newState
+<a id="L1347"></a>1347            | ProjectResolution.NoneRequested
+<a id="L1348"></a>1348            | ProjectResolution.Resolved -&gt;
+<a id="L1349"></a>1349              let handle : WorkerHandle = { Pid = workerPid; Port = SessionLifecycleStatus.workerPort session.Info.Status }
+<a id="L1350"></a>1350              // What this machine takes from spawning a worker to a session that can evaluate. A process that
+<a id="L1351"></a>1351              // has already gone has no start time to read; then there is nothing to learn.
+<a id="L1352"></a>1352              StartLedger.recordReady runtime.Ledger session.Process
+<a id="L1353"></a>1353              let updated =
+<a id="L1354"></a>1354                { session with
+<a id="L1355"></a>1355                    ProjectRoles = roles
+<a id="L1356"></a>1356                    Info = { session.Info with Status = SessionLifecycleStatus.Ready handle; ProjectRoles = roles } }
+<a id="L1357"></a>1357              let newState = ManagerState.addSession id updated state
+<a id="L1358"></a>1358              onSessionProgressChanged ()
+<a id="L1359"></a>1359              WorkerPostReady.startHealthProbe
+<a id="L1360"></a>1360                (SessionId.value id)
+<a id="L1361"></a>1361                workerPid
+<a id="L1362"></a>1362                session.Proxy
+<a id="L1363"></a>1363                (fun () -&gt; Map.tryFind id snapshotRef.Value.Sessions |&gt; Option.map (fun info -&gt; info.Status))
+<a id="L1364"></a>1364                (fun status -&gt; inbox.Post(SessionCommand.UpdateSessionStatus(id, status)))
+<a id="L1365"></a>1365                (fun () -&gt; inbox.Post(SessionCommand.WorkerExited(id, -1, -1)))
+<a id="L1366"></a>1366                ct
+<a id="L1367"></a>1367              return newState
+<a id="L1368"></a>1368          // The app&#39;s single owner: every Run, Stop and run step is decided here,
+<a id="L1369"></a>1369          // against the state and generation this mailbox holds (AppRun.AppSlot).
+<a id="L1370"></a>1370          | SessionCommand.ClaimRun(id, project, reply) -&gt;
+<a id="L1371"></a>1371            match ManagerState.tryGetSession id state with
+<a id="L1372"></a>1372            | Some session -&gt;
+<a id="L1373"></a>1373              let phase = AppRunOrchestration.startPhaseFor session.Info.Status session.Workflow
+<a id="L1374"></a>1374              let claim, slot = AppRun.AppSlot.claimRun project phase DateTime.UtcNow (appSlotOf session)
+<a id="L1375"></a>1375              reply.Reply(Ok claim)
+<a id="L1376"></a>1376              onSessionProgressChanged ()
+<a id="L1377"></a>1377              return ManagerState.addSession id (withAppSlot slot session) state
+<a id="L1378"></a>1378            | None -&gt;
+<a id="L1379"></a>1379              reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
+<a id="L1380"></a>1380              return state
+<a id="L1381"></a>1381          | SessionCommand.ClaimStop(id, reply) -&gt;
+<a id="L1382"></a>1382            match ManagerState.tryGetSession id state with
+<a id="L1383"></a>1383            | Some session -&gt;
+<a id="L1384"></a>1384              let claim, slot = AppRun.AppSlot.claimStop (appSlotOf session)
+<a id="L1385"></a>1385              reply.Reply(Ok claim)
+<a id="L1386"></a>1386              onSessionProgressChanged ()
+<a id="L1387"></a>1387              return ManagerState.addSession id (withAppSlot slot session) state
+<a id="L1388"></a>1388            | None -&gt;
+<a id="L1389"></a>1389              reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
+<a id="L1390"></a>1390              return state
+<a id="L1391"></a>1391          | SessionCommand.AdvanceRun(id, generation, next, reply) -&gt;
+<a id="L1392"></a>1392            match ManagerState.tryGetSession id state with
+<a id="L1393"></a>1393            | Some session -&gt;
+<a id="L1394"></a>1394              let outcome, slot = AppRun.AppSlot.advance generation next (appSlotOf session)
+<a id="L1395"></a>1395              reply.Reply outcome
+<a id="L1396"></a>1396              match outcome with
+<a id="L1397"></a>1397              | AppRun.StepOutcome.Applied -&gt;
+<a id="L1398"></a>1398                // The project that last ran is the one Run picks next time.
+<a id="L1399"></a>1399                // default policy: ActiveProject only moves when the app is
+<a id="L1400"></a>1400                // actually Running — AppRunState is a 9-case DU (NotRunning/
+<a id="L1401"></a>1401                // Starting/Exited/Crashed/CouldNotStart/RestartRequired/
+<a id="L1402"></a>1402                // BuildFailed/LostTrack besides Running) and every one of them
+<a id="L1403"></a>1403                // means &quot;nothing new is running,&quot; so keeping the existing
+<a id="L1404"></a>1404                // ActiveProject is the correct default for any of them,
+<a id="L1405"></a>1405                // present or future.
+<a id="L1406"></a>1406                let activeProject =
+<a id="L1407"></a>1407                  match next with
+<a id="L1408"></a>1408                  | AppRun.AppRunState.Running app -&gt; Some app.Project
+<a id="L1409"></a>1409                  | _ -&gt; session.Info.ActiveProject
+<a id="L1410"></a>1410                let updated = withAppSlot slot session
+<a id="L1411"></a>1411                onSessionProgressChanged ()
+<a id="L1412"></a>1412                return ManagerState.addSession id { updated with Info = { updated.Info with ActiveProject = activeProject } } state
+<a id="L1413"></a>1413              | AppRun.StepOutcome.Stale _ -&gt; return state
+<a id="L1414"></a>1414            | None -&gt;
+<a id="L1415"></a>1415              reply.Reply(AppRun.StepOutcome.Stale AppRun.AppRunState.NotRunning)
+<a id="L1416"></a>1416              return state
+<a id="L1417"></a>1417          | SessionCommand.EndAppRun(id, generation, runId, final, reply) -&gt;
+<a id="L1418"></a>1418            match ManagerState.tryGetSession id state with
+<a id="L1419"></a>1419            | Some session -&gt;
+<a id="L1420"></a>1420              let ended, slot = AppRun.AppSlot.endRun generation runId final (appSlotOf session)
+<a id="L1421"></a>1421              reply.Reply ended
+<a id="L1422"></a>1422              onSessionProgressChanged ()
+<a id="L1423"></a>1423              return ManagerState.addSession id (withAppSlot slot session) state
+<a id="L1424"></a>1424            | None -&gt;
+<a id="L1425"></a>1425              reply.Reply AppRun.RunEnd.NotCurrent
+<a id="L1426"></a>1426              return state
+<a id="L1427"></a>1427          | SessionCommand.AwaitReady(id, reply) -&gt;
+<a id="L1428"></a>1428            // Parked here and settled after every step (settleReadyWaiters), so
+<a id="L1429"></a>1429            // any path that makes the session Ready or fails it answers the caller.
+<a id="L1430"></a>1430            let waiting = state.ReadyWaiters |&gt; Map.tryFind id |&gt; Option.defaultValue []
+<a id="L1431"></a>1431            return { state with ReadyWaiters = Map.add id (reply :: waiting) state.ReadyWaiters }
+<a id="L1432"></a>1432          | SessionCommand.SwitchWorkflow(id, workflow, reply) -&gt;
+<a id="L1433"></a>1433            match ManagerState.tryGetSession id state with
+<a id="L1434"></a>1434            | Some session when session.Workflow = workflow -&gt;
+<a id="L1435"></a>1435              reply.Reply(Ok (sprintf &quot;Session is already in %A mode&quot; workflow))
+<a id="L1436"></a>1436              return state
+<a id="L1437"></a>1437            | Some _ when ManagerState.tryGetRebuildChannel id state |&gt; Option.isSome -&gt;
+<a id="L1438"></a>1438              reply.Reply(Error (SageFsError.HardResetFailed &quot;A rebuild is in progress for this session. → Switch the workflow after it finishes.&quot;))
+<a id="L1439"></a>1439              return state
+<a id="L1440"></a>1440            | Some session -&gt;
+<a id="L1441"></a>1441              // The workflow only takes effect in a fresh worker (hot reload
+<a id="L1442"></a>1442              // installs at worker start): restart spawn-first INTO it. The new
+<a id="L1443"></a>1443              // workflow is recorded only if that spawn succeeds, so a failed
+<a id="L1444"></a>1444              // switch never claims a workflow the serving worker does not have.
+<a id="L1445"></a>1445              let span =
+<a id="L1446"></a>1446                Instrumentation.startSpan Instrumentation.sessionSource &quot;session.switch_workflow&quot; [(&quot;session.id&quot;, box id)]
+<a id="L1447"></a>1447              let newState, _ = spawnFirst state id session workflow reply &quot;Hard reset accepted — replacement worker spawning.&quot; span
+<a id="L1448"></a>1448              onSessionProgressChanged ()
+<a id="L1449"></a>1449              return newState
+<a id="L1450"></a>1450            | None -&gt;
+<a id="L1451"></a>1451              reply.Reply(Error (SageFsError.SessionNotFound (WorkerProtocol.SessionId.value id)))
+<a id="L1452"></a>1452              return state
+<a id="L1453"></a>1453        }
+<a id="L1454"></a>1454        /// Supervision wrapper: an UNEXPECTED exception escaping a handler must
+<a id="L1455"></a>1455        /// not kill the mailbox (that would orphan every session — no snapshot
+<a id="L1456"></a>1456        /// updates, no stops, no restarts). Handlers that legitimately report
+<a id="L1457"></a>1457        /// failure do so through reply.Reply(Error ...) (the fail-closed path);
+<a id="L1458"></a>1458        /// this wrapper is only the backstop for bugs/transient faults. The loop
+<a id="L1459"></a>1459        /// continues with the last known good state so the CQRS snapshot stays
+<a id="L1460"></a>1460        /// consistent and nothing is silently orphaned.
+<a id="L1461"></a>1461        and superviseStep (state: ManagerState) (cmd: SessionCommand) : Async&lt;ManagerState&gt; = async {
+<a id="L1462"></a>1462          try
+<a id="L1463"></a>1463            let! next = step state cmd
+<a id="L1464"></a>1464            beat.CommandSucceeded()
+<a id="L1465"></a>1465            return next
+<a id="L1466"></a>1466          with
+<a id="L1467"></a>1467          | :? OperationCanceledException -&gt; return! raise (OperationCanceledException())
+<a id="L1468"></a>1468          | ex -&gt;
+<a id="L1469"></a>1469            Log.error &quot;[SessionManager] Unhandled exception processing command %A, continuing with previous state: %s\n%s&quot;
+<a id="L1470"></a>1470              (cmd.GetType().Name) ex.Message (if isNull ex.StackTrace then &quot;&quot; else ex.StackTrace)
+<a id="L1471"></a>1471            Instrumentation.actorErrors.Add(
+<a id="L1472"></a>1472              1L,
+<a id="L1473"></a>1473              System.Collections.Generic.KeyValuePair(&quot;actor.name&quot;, &quot;session-manager&quot; :&gt; obj))
+<a id="L1474"></a>1474            beat.CommandFailed (cmd.GetType().Name)
+<a id="L1475"></a>1475            // Fail-closed: if the crashing handler owned a reply channel, answer
+<a id="L1476"></a>1476            // it with a SageFsError so the caller never hangs forever waiting on
+<a id="L1477"></a>1477            // a mailbox that has moved on. Each reply is guarded: a handler that
+<a id="L1478"></a>1478            // already replied before throwing must not let the guard reply throw
+<a id="L1479"></a>1479            // (that would kill the mailbox, defeating the supervision).
+<a id="L1480"></a>1480            let tryReply (ch: AsyncReplyChannel&lt;_&gt;) (value: _) =
+<a id="L1481"></a>1481              try ch.Reply(value) with _ -&gt; ()
+<a id="L1482"></a>1482            match cmd with
+<a id="L1483"></a>1483            | SessionCommand.StopSession(id, reply) -&gt;
+<a id="L1484"></a>1484              tryReply reply (Error (SageFsError.SessionStopFailed (SessionId.value id, ex.Message)))
+<a id="L1485"></a>1485            | SessionCommand.AwaitWorkersGone(_, reply) -&gt;
+<a id="L1486"></a>1486              tryReply reply (WorkerReaper.Settled.Unknown ex.Message)
+<a id="L1487"></a>1487            | SessionCommand.RestartSession(id, _, reply) -&gt;
+<a id="L1488"></a>1488              tryReply reply (Error (SageFsError.HardResetFailed (sprintf &quot;Hard reset failed: %s&quot; ex.Message)))
+<a id="L1489"></a>1489            | SessionCommand.CreateSession(_, _, _, _, reply) -&gt;
+<a id="L1490"></a>1490              tryReply reply (Error (SageFsError.SessionCreationFailed ex.Message))
+<a id="L1491"></a>1491            | SessionCommand.RebuildCompleted(id, _, reply) -&gt;
+<a id="L1492"></a>1492              // The parked channel and the carried channel are the same object in
+<a id="L1493"></a>1493              // the normal flow; answer whichever is still unresolved, exactly once.
+<a id="L1494"></a>1494              match ManagerState.tryGetRebuildChannel id state with
+<a id="L1495"></a>1495              | Some parked -&gt; tryReply parked (Error (SageFsError.HardResetFailed (sprintf &quot;Hard reset failed: %s&quot; ex.Message)))
+<a id="L1496"></a>1496              | None -&gt; tryReply reply (Error (SageFsError.HardResetFailed (sprintf &quot;Hard reset failed: %s&quot; ex.Message)))
+<a id="L1497"></a>1497            | SessionCommand.GetSession(id, reply) -&gt;
+<a id="L1498"></a>1498              tryReply reply (ManagerState.tryGetSession id state)
+<a id="L1499"></a>1499            | SessionCommand.ListSessions reply -&gt;
+<a id="L1500"></a>1500              tryReply reply (ManagerState.allInfos state)
+<a id="L1501"></a>1501            | SessionCommand.StopAll reply -&gt;
+<a id="L1502"></a>1502              tryReply reply ()
+<a id="L1503"></a>1503            | SessionCommand.AwaitReady(_, reply) -&gt;
+<a id="L1504"></a>1504              tryReply reply (Error (SageFsError.Unexpected ex))
+<a id="L1505"></a>1505            | SessionCommand.RefetchLiveTestingState(_, reply) -&gt;
+<a id="L1506"></a>1506              tryReply reply (Error (WorkerPostReady.RefetchRefusal.WorkerNotReady (SessionLifecycleStatus.Faulted (FaultReason.report ex.Message))))
+<a id="L1507"></a>1507            | SessionCommand.ClaimRun(_, _, reply) -&gt;
+<a id="L1508"></a>1508              tryReply reply (Error (SageFsError.Unexpected ex))
+<a id="L1509"></a>1509            | SessionCommand.ClaimStop(_, reply) -&gt;
+<a id="L1510"></a>1510              tryReply reply (Error (SageFsError.Unexpected ex))
+<a id="L1511"></a>1511            | SessionCommand.AdvanceRun(id, _, _, reply) -&gt;
+<a id="L1512"></a>1512              let current =
+<a id="L1513"></a>1513                ManagerState.tryGetSession id state
+<a id="L1514"></a>1514                |&gt; Option.map (fun s -&gt; s.Info.App)
+<a id="L1515"></a>1515                |&gt; Option.defaultValue AppRun.AppRunState.NotRunning
+<a id="L1516"></a>1516              tryReply reply (AppRun.StepOutcome.Stale current)
+<a id="L1517"></a>1517            | SessionCommand.EndAppRun(_, _, _, _, reply) -&gt;
+<a id="L1518"></a>1518              tryReply reply AppRun.RunEnd.NotCurrent
+<a id="L1519"></a>1519            // SwitchWorkflow carries a reply channel (AsyncReplyChannel&lt;Result&lt;
+<a id="L1520"></a>1520            // string, SageFsError&gt;&gt;) and MUST be answered on a crash — an
+<a id="L1521"></a>1521            // exception in its handler (it spawn-first restarts the worker into
+<a id="L1522"></a>1522            // the new workflow) otherwise left the caller hanging forever, unlike
+<a id="L1523"></a>1523            // every other reply-carrying command above. Fail closed with the same
+<a id="L1524"></a>1524            // HardResetFailed shape the handler&#39;s own error paths use, since a
+<a id="L1525"></a>1525            // workflow switch IS a restart (roast-7 &#167;5 follow-up).
+<a id="L1526"></a>1526            | SessionCommand.SwitchWorkflow(_, _, reply) -&gt;
+<a id="L1527"></a>1527              tryReply reply (Error (SageFsError.HardResetFailed (sprintf &quot;Workflow switch failed: %s&quot; ex.Message)))
+<a id="L1528"></a>1528            // Every command below carries no reply channel to guard.
+<a id="L1529"></a>1529            | SessionCommand.TouchSession _
+<a id="L1530"></a>1530            | SessionCommand.WorkerReaped _
+<a id="L1531"></a>1531            | SessionCommand.WorkerExited _
+<a id="L1532"></a>1532            | SessionCommand.WorkerReady _
+<a id="L1533"></a>1533            | SessionCommand.WorkerTestDiscovery _
+<a id="L1534"></a>1534            | SessionCommand.LiveTestingStateRefetched _
+<a id="L1535"></a>1535            | SessionCommand.WorkerSpawnFailed _
+<a id="L1536"></a>1536            | SessionCommand.WorkerStartTimedOut _
+<a id="L1537"></a>1537            | SessionCommand.ScheduleRestart _
+<a id="L1538"></a>1538            | SessionCommand.WorkerWarmupProgress _
+<a id="L1539"></a>1539            | SessionCommand.WorkerAppOutput _
+<a id="L1540"></a>1540            | SessionCommand.ReloadObserved _
+<a id="L1541"></a>1541            | SessionCommand.LevelAnswered _
+<a id="L1542"></a>1542            | SessionCommand.HostRebuilt _
+<a id="L1543"></a>1543            | SessionCommand.UpdateSessionStatus _
+<a id="L1544"></a>1544            | SessionCommand.WorkerReportedReady _
+<a id="L1545"></a>1545            | SessionCommand.WorkerReportedFaulted _ -&gt; ()
+<a id="L1546"></a>1546            return state
+<a id="L1547"></a>1547        }
+<a id="L1548"></a>1548        // Supervise the supervisor: per-message superviseStep + the guarded
+<a id="L1549"></a>1549        // scaffolding above mean the loop should only ever exit on cancellation.
+<a id="L1550"></a>1550        // But if anything unforeseen still escapes, restart from the last-good
+<a id="L1551"></a>1551        // state (sessions preserved) rather than orphaning every session forever.
+<a id="L1552"></a>1552        let rec supervise () = async {
+<a id="L1553"></a>1553          try
+<a id="L1554"></a>1554            return! loop lastGoodState.Value
+<a id="L1555"></a>1555          with
+<a id="L1556"></a>1556          | :? OperationCanceledException -&gt; ()  // cancellation stops the supervisor, as intended
+<a id="L1557"></a>1557          | ex -&gt;
+<a id="L1558"></a>1558            Log.error &quot;[SessionManager] Mailbox loop threw unexpectedly; restarting from last-good state (sessions preserved): %s\n%s&quot; ex.Message (if isNull ex.StackTrace then &quot;&quot; else ex.StackTrace)
+<a id="L1559"></a>1559            Instrumentation.actorErrors.Add(1L, System.Collections.Generic.KeyValuePair(&quot;actor.name&quot;, &quot;session-manager-loop&quot; :&gt; obj))
+<a id="L1560"></a>1560            beat.LoopRestarted()
+<a id="L1561"></a>1561            return! supervise ()
+<a id="L1562"></a>1562        }
+<a id="L1563"></a>1563        beat.Run ct
+<a id="L1564"></a>1564        supervise ()
+<a id="L1565"></a>1565      ), cancellationToken = ct)
+<a id="L1566"></a>1566      (mailbox, fun () -&gt; snapshotRef.Value)
+<a id="L1567"></a>1567  
+<a id="L1568"></a>1568    let internal createWith
+<a id="L1569"></a>1569      (runtime: SessionManagerRuntime)
+<a id="L1570"></a>1570      (ct: CancellationToken)
+<a id="L1571"></a>1571      (onSessionProgressChanged: unit -&gt; unit)
+<a id="L1572"></a>1572      (onTestDiscovery: SessionId -&gt; TestDiscoveryReport -&gt; unit)
+<a id="L1573"></a>1573      (onInstrumentationMaps: SessionId -&gt; Features.LiveTesting.InstrumentationMap array -&gt; unit)
+<a id="L1574"></a>1574      (onSessionReady: SessionId -&gt; unit)
+<a id="L1575"></a>1575      (onWarmupProgress: SessionId -&gt; string -&gt; unit)
+<a id="L1576"></a>1576      (onSessionFaulted: SessionId -&gt; string -&gt; unit)
+<a id="L1577"></a>1577      (onAppOutput: SessionId -&gt; SageFs.AppOutput.Stream -&gt; string -&gt; unit) =
+<a id="L1578"></a>1578      createWithAlarm runtime ct
+<a id="L1579"></a>1579        { SessionManagerCallbacks.silent with
+<a id="L1580"></a>1580            OnSessionProgressChanged = onSessionProgressChanged
+<a id="L1581"></a>1581            OnTestDiscovery = onTestDiscovery
+<a id="L1582"></a>1582            OnInstrumentationMaps = onInstrumentationMaps
+<a id="L1583"></a>1583            OnSessionReady = onSessionReady
+<a id="L1584"></a>1584            OnWarmupProgress = onWarmupProgress
+<a id="L1585"></a>1585            OnSessionFaulted = onSessionFaulted
+<a id="L1586"></a>1586            OnAppOutput = onAppOutput }
+<a id="L1587"></a>1587  
+<a id="L1588"></a>1588    let create
+<a id="L1589"></a>1589      (ct: CancellationToken)
+<a id="L1590"></a>1590      (onSessionProgressChanged: unit -&gt; unit)
+<a id="L1591"></a>1591      (onTestDiscovery: SessionId -&gt; TestDiscoveryReport -&gt; unit)
+<a id="L1592"></a>1592      (onInstrumentationMaps: SessionId -&gt; Features.LiveTesting.InstrumentationMap array -&gt; unit)
+<a id="L1593"></a>1593      (onSessionReady: SessionId -&gt; unit)
+<a id="L1594"></a>1594      (onWarmupProgress: SessionId -&gt; string -&gt; unit)
+<a id="L1595"></a>1595      (onSessionFaulted: SessionId -&gt; string -&gt; unit)
+<a id="L1596"></a>1596      (onAppOutput: SessionId -&gt; SageFs.AppOutput.Stream -&gt; string -&gt; unit) =
+<a id="L1597"></a>1597      createWith
+<a id="L1598"></a>1598        defaultRuntime
+<a id="L1599"></a>1599        ct
+<a id="L1600"></a>1600        onSessionProgressChanged
+<a id="L1601"></a>1601        onTestDiscovery
+<a id="L1602"></a>1602        onInstrumentationMaps
+<a id="L1603"></a>1603        onSessionReady
+<a id="L1604"></a>1604        onWarmupProgress
+<a id="L1605"></a>1605        onSessionFaulted
+<a id="L1606"></a>1606        onAppOutput
+<a id="L1607"></a>1607  
+<a id="L1608"></a>1608    /// The daemon entry point that also wants the supervisor&#39;s alarms.
+<a id="L1609"></a>1609    let createMonitored (ct: CancellationToken) (callbacks: SessionManagerCallbacks) =
+<a id="L1610"></a>1610      createWithAlarm defaultRuntime ct callbacks
+<a id="L1611"></a>1611  
+</pre></body></html>

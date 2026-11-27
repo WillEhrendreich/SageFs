@@ -1,0 +1,454 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/FsiHostBuild.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/FsiHostBuild.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Builds the isolated FSI host (SageFs.FsiHost/) with the PROJECT&#39;S OWN SDK and caches the result.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// The host is compiled by that SDK&#39;s fsc against that SDK&#39;s FSharp.Compiler.Service and FSharp.Core, so the
+<a id="L4"></a>   4  /// FSI session that runs a user&#39;s code is exactly the SDK&#39;s FSI and shares no assembly with SageFs. A host is
+<a id="L5"></a>   5  /// built once per (SDK version, exact host sources) and cached under `&lt;cacheRoot&gt;/&lt;key&gt;/`; building took
+<a id="L6"></a>   6  /// 7 to 11 seconds on one development machine. The sources are embedded in this assembly, so there is no path to find or package.
+<a id="L7"></a>   7  module SageFs.FsiHostBuild
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  open System
+<a id="L10"></a>  10  open System.Diagnostics
+<a id="L11"></a>  11  open System.IO
+<a id="L12"></a>  12  open System.Reflection
+<a id="L13"></a>  13  open System.Security.Cryptography
+<a id="L14"></a>  14  open System.Text
+<a id="L15"></a>  15  open System.Threading
+<a id="L16"></a>  16  open SageFs.ProcessEnvironment
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  /// The files that make up the host project, in the order they are written.
+<a id="L19"></a>  19  let hostSourceNames =
+<a id="L20"></a>  20    [ &quot;FsiHost.fsproj&quot;
+<a id="L21"></a>  21      &quot;Measures.fs&quot;
+<a id="L22"></a>  22      &quot;Utils.fs&quot;
+<a id="L23"></a>  23      &quot;FsiNaming.fs&quot;
+<a id="L24"></a>  24      &quot;SettingsSnapshot.fs&quot;
+<a id="L25"></a>  25      &quot;MachineTier.fs&quot;
+<a id="L26"></a>  26      &quot;Timeouts.fs&quot;
+<a id="L27"></a>  27      &quot;EvalCost.fs&quot;
+<a id="L28"></a>  28      &quot;PrintLimits.fs&quot;
+<a id="L29"></a>  29      &quot;FsiPrintConfig.fs&quot;
+<a id="L30"></a>  30      &quot;DevReloadMode.fs&quot;
+<a id="L31"></a>  31      &quot;EditorLink.fs&quot;
+<a id="L32"></a>  32      &quot;NativeResolution.fs&quot;
+<a id="L33"></a>  33      &quot;Instrumentation.fs&quot;
+<a id="L34"></a>  34      &quot;FSharpSpelling.fs&quot;
+<a id="L35"></a>  35      &quot;LiveValueTree.fs&quot;
+<a id="L36"></a>  36      &quot;DirectoryConfigTypes.fs&quot;
+<a id="L37"></a>  37      &quot;ConfigDsl.fs&quot;
+<a id="L38"></a>  38      &quot;ThreadSandbox.fs&quot;
+<a id="L39"></a>  39      &quot;GuardCoverage.fs&quot;
+<a id="L40"></a>  40      &quot;GuardRuntime.fs&quot;
+<a id="L41"></a>  41      &quot;GuardIl.fs&quot;
+<a id="L42"></a>  42      &quot;DetourLedger.fs&quot;
+<a id="L43"></a>  43      &quot;GuardReachability.fs&quot;
+<a id="L44"></a>  44      &quot;GuardPatcher.fs&quot;
+<a id="L45"></a>  45      &quot;ClickLifecycle.fs&quot;
+<a id="L46"></a>  46      &quot;MemberEvaluation.fs&quot;
+<a id="L47"></a>  47      &quot;TestProviderTypes.fs&quot;
+<a id="L48"></a>  48      &quot;LiveTestingTypes.fs&quot;
+<a id="L49"></a>  49      &quot;LiveTestingRequests.fs&quot;
+<a id="L50"></a>  50      &quot;LiveTestingCategories.fs&quot;
+<a id="L51"></a>  51      &quot;CoverageProbes.fs&quot;
+<a id="L52"></a>  52      &quot;LiveTestingInstrumentation.fs&quot;
+<a id="L53"></a>  53      &quot;ReflectionDiscovery.fs&quot;
+<a id="L54"></a>  54      &quot;LiveTestingExecutors.fs&quot;
+<a id="L55"></a>  55      &quot;DevReload.fs&quot;
+<a id="L56"></a>  56      &quot;EntryProbes.fs&quot;
+<a id="L57"></a>  57      &quot;ValueReads.fs&quot;
+<a id="L58"></a>  58      &quot;GenericReload.fs&quot;
+<a id="L59"></a>  59      &quot;ValueReadTracking.fs&quot;
+<a id="L60"></a>  60      &quot;QualifiedNameMatch.fs&quot;
+<a id="L61"></a>  61      &quot;HotReloadCore.fs&quot;
+<a id="L62"></a>  62      &quot;DevReloadMiddleware.fs&quot;
+<a id="L63"></a>  63      &quot;DevReloadInjector.fs&quot;
+<a id="L64"></a>  64      &quot;devreload.js&quot;
+<a id="L65"></a>  65      &quot;HostAgent.fs&quot;
+<a id="L66"></a>  66      &quot;FsiProtocol.fs&quot;
+<a id="L67"></a>  67      &quot;FcsQueries.fs&quot;
+<a id="L68"></a>  68      &quot;Program.fs&quot; ]
+<a id="L69"></a>  69  
+<a id="L70"></a>  70  /// Whether a host had to be built now or was already in the cache. The path is the host&#39;s entry assembly.
+<a id="L71"></a>  71  type HostBuild =
+<a id="L72"></a>  72    | Built of dll: string
+<a id="L73"></a>  73    | Reused of dll: string
+<a id="L74"></a>  74  
+<a id="L75"></a>  75  /// Why running an external process failed.
+<a id="L76"></a>  76  type ProcessFailure =
+<a id="L77"></a>  77    | CouldNotStart of file: string * detail: string
+<a id="L78"></a>  78    | TimedOut of command: string * timeoutMs: int
+<a id="L79"></a>  79    | ExitedWith of command: string * exitCode: int * output: string
+<a id="L80"></a>  80  
+<a id="L81"></a>  81  let describeProcessFailure (failure: ProcessFailure) : string =
+<a id="L82"></a>  82    match failure with
+<a id="L83"></a>  83    | CouldNotStart(file, detail) -&gt; sprintf &quot;could not run `%s`: %s&quot; file detail
+<a id="L84"></a>  84    | TimedOut(command, timeoutMs) -&gt; sprintf &quot;`%s` did not finish within %d ms&quot; command timeoutMs
+<a id="L85"></a>  85    | ExitedWith(command, exitCode, output) -&gt; sprintf &quot;`%s` exited with %d:\n%s&quot; command exitCode output
+<a id="L86"></a>  86  
+<a id="L87"></a>  87  /// Why a host could not be built or found.
+<a id="L88"></a>  88  type HostBuildError =
+<a id="L89"></a>  89    | EmbeddedSourceMissing of name: string
+<a id="L90"></a>  90    | SdkUnavailable of workingDir: string * failure: ProcessFailure
+<a id="L91"></a>  91    | BuildLockUnavailable of path: string * detail: string
+<a id="L92"></a>  92    | BuildFailed of sdkVersion: string * failure: ProcessFailure
+<a id="L93"></a>  93    | BuildOutputMissing of dll: string
+<a id="L94"></a>  94    | HarmonyUnavailable of path: string * detail: string
+<a id="L95"></a>  95    | FSharpCoreVariantUnavailable of fsharpCore: string * detail: string
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  /// The one place a build error becomes text; every case says what to do about it where the user can act.
+<a id="L98"></a>  98  let describeBuildError (error: HostBuildError) : string =
+<a id="L99"></a>  99    match error with
+<a id="L100"></a> 100    | EmbeddedSourceMissing name -&gt; sprintf &quot;the FSI host source &#39;%s&#39; is not embedded in SageFs.Core (a broken SageFs build)&quot; name
+<a id="L101"></a> 101    | SdkUnavailable(workingDir, failure) -&gt;
+<a id="L102"></a> 102      sprintf
+<a id="L103"></a> 103        &quot;Could not determine the .NET SDK for %s: %s\nInstall the .NET SDK from https://dotnet.microsoft.com/download or fix the SDK version in global.json.&quot;
+<a id="L104"></a> 104        workingDir
+<a id="L105"></a> 105        (describeProcessFailure failure)
+<a id="L106"></a> 106    | BuildLockUnavailable(path, detail) -&gt; sprintf &quot;could not take the FSI host build lock %s: %s&quot; path detail
+<a id="L107"></a> 107    | BuildFailed(sdkVersion, failure) -&gt;
+<a id="L108"></a> 108      sprintf &quot;Building the FSI host with .NET SDK %s failed. Make sure that SDK is installed.\n%s&quot; sdkVersion (describeProcessFailure failure)
+<a id="L109"></a> 109    | BuildOutputMissing dll -&gt; sprintf &quot;the FSI host build succeeded but %s is missing&quot; dll
+<a id="L110"></a> 110    | HarmonyUnavailable(path, detail) -&gt;
+<a id="L111"></a> 111      sprintf &quot;the FSI host&#39;s agent needs SageFs&#39;s Harmony (%s), which could not be prepared: %s (a broken SageFs install: reinstall the tool)&quot; path detail
+<a id="L112"></a> 112    | FSharpCoreVariantUnavailable(fsharpCore, detail) -&gt;
+<a id="L113"></a> 113      sprintf
+<a id="L114"></a> 114        &quot;this project pins a newer FSharp.Core (%s) than the host&#39;s, and the host could not be prepared to run on it: %s. Check that the SageFs host cache folder is writable and has room.&quot;
+<a id="L115"></a> 115        fsharpCore
+<a id="L116"></a> 116        detail
+<a id="L117"></a> 117  
+<a id="L118"></a> 118  /// Pure: the cache directory name for an SDK version and the exact host sources. Any change to either changes it.
+<a id="L119"></a> 119  let cacheKey (sdkVersion: string) (sources: (string * string) list) : string =
+<a id="L120"></a> 120    let material =
+<a id="L121"></a> 121      sources
+<a id="L122"></a> 122      |&gt; List.sortBy fst
+<a id="L123"></a> 123      |&gt; List.map (fun (name, content) -&gt; name + &quot;\n&quot; + content)
+<a id="L124"></a> 124      |&gt; String.concat &quot;\u0000&quot;
+<a id="L125"></a> 125    let hash = SHA256.HashData(Encoding.UTF8.GetBytes(sdkVersion + &quot;\u0001&quot; + material))
+<a id="L126"></a> 126    sprintf &quot;sdk-%s-%s&quot; sdkVersion (Convert.ToHexString(hash).Substring(0, 12).ToLowerInvariant())
+<a id="L127"></a> 127  
+<a id="L128"></a> 128  /// Pure: the global.json that pins the build to exactly one SDK (no roll-forward, previews allowed).
+<a id="L129"></a> 129  let globalJson (sdkVersion: string) : string =
+<a id="L130"></a> 130    sprintf &quot;&quot;&quot;{&quot;sdk&quot;:{&quot;version&quot;:&quot;%s&quot;,&quot;rollForward&quot;:&quot;disable&quot;,&quot;allowPrerelease&quot;:true}}&quot;&quot;&quot; sdkVersion
+<a id="L131"></a> 131  
+<a id="L132"></a> 132  /// Runtime tiering knobs for the build&#39;s own processes (MSBuild and fsc), on top of what they inherit. Tiered PGO instruments first-tier
+<a id="L133"></a> 133  /// code and recompiles from the profile; a build that lives ten seconds never earns that back. Measured on a cold host build: 15% less CPU and
+<a id="L134"></a> 134  /// 19% less wall time. These change how fast the compiler runs and never what it emits, so they are not part of the cache key.
+<a id="L135"></a> 135  let hostBuildRuntimeEnvironment : (string * string) list = [ &quot;DOTNET_TieredPGO&quot;, &quot;0&quot; ]
+<a id="L136"></a> 136  
+<a id="L137"></a> 137  /// The assembly identity the host&#39;s Harmony carries. It is NOT `0Harmony`: a project that references Lib.Harmony must never
+<a id="L138"></a> 138  /// collide with the agent&#39;s own copy, so the agent&#39;s is a differently-named assembly of the same build.
+<a id="L139"></a> 139  [&lt;Literal&gt;]
+<a id="L140"></a> 140  let HostHarmonyName = &quot;SageFs.HostHarmony&quot;
+<a id="L141"></a> 141  
+<a id="L142"></a> 142  /// Pure over bytes: the same assembly under another simple name. Types and namespaces are untouched (`HarmonyLib.*`), so
+<a id="L143"></a> 143  /// source compiled against it is identical; only the identity the loader binds by changes.
+<a id="L144"></a> 144  let renameAssembly (newName: string) (source: byte[]) : byte[] =
+<a id="L145"></a> 145    use input = new MemoryStream(source)
+<a id="L146"></a> 146    use assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly input
+<a id="L147"></a> 147    assembly.Name.Name &lt;- newName
+<a id="L148"></a> 148    assembly.MainModule.Name &lt;- newName + &quot;.dll&quot;
+<a id="L149"></a> 149    use output = new MemoryStream()
+<a id="L150"></a> 150    assembly.Write output
+<a id="L151"></a> 151    output.ToArray()
+<a id="L152"></a> 152  
+<a id="L153"></a> 153  /// SageFs&#39;s Harmony, renamed for the host: (its bytes, a hash that identifies them for the cache key).
+<a id="L154"></a> 154  let hostHarmony () : Result&lt;byte[] * string, HostBuildError&gt; =
+<a id="L155"></a> 155    let path = typeof&lt;HarmonyLib.Harmony&gt;.Assembly.Location
+<a id="L156"></a> 156    try
+<a id="L157"></a> 157      let renamed = renameAssembly HostHarmonyName (File.ReadAllBytes path)
+<a id="L158"></a> 158      Ok(renamed, Convert.ToHexString(SHA256.HashData renamed).ToLowerInvariant())
+<a id="L159"></a> 159    with ex -&gt;
+<a id="L160"></a> 160      Error(HarmonyUnavailable(path, ex.Message))
+<a id="L161"></a> 161  
+<a id="L162"></a> 162  let private readEmbedded (name: string) : Result&lt;string, HostBuildError&gt; =
+<a id="L163"></a> 163    match Assembly.GetExecutingAssembly().GetManifestResourceStream(&quot;FsiHost/&quot; + name) with
+<a id="L164"></a> 164    | null -&gt; Error(EmbeddedSourceMissing name)
+<a id="L165"></a> 165    | stream -&gt;
+<a id="L166"></a> 166      use stream = stream
+<a id="L167"></a> 167      use reader = new StreamReader(stream, Encoding.UTF8)
+<a id="L168"></a> 168      Ok(reader.ReadToEnd())
+<a id="L169"></a> 169  
+<a id="L170"></a> 170  /// The embedded host sources as (file name, content).
+<a id="L171"></a> 171  let embeddedSources () : Result&lt;(string * string) list, HostBuildError&gt; =
+<a id="L172"></a> 172    hostSourceNames
+<a id="L173"></a> 173    |&gt; List.fold
+<a id="L174"></a> 174         (fun acc name -&gt;
+<a id="L175"></a> 175           acc |&gt; Result.bind (fun sources -&gt; readEmbedded name |&gt; Result.map (fun content -&gt; (name, content) :: sources)))
+<a id="L176"></a> 176         (Ok [])
+<a id="L177"></a> 177    |&gt; Result.map List.rev
+<a id="L178"></a> 178  
+<a id="L179"></a> 179  let private runCaptureWith
+<a id="L180"></a> 180    (environment: (string * string) list)
+<a id="L181"></a> 181    (file: string)
+<a id="L182"></a> 182    (arguments: string list)
+<a id="L183"></a> 183    (workingDir: string)
+<a id="L184"></a> 184    (timeoutMs: int)
+<a id="L185"></a> 185    : Result&lt;string, ProcessFailure&gt; =
+<a id="L186"></a> 186    let command = file + &quot; &quot; + String.concat &quot; &quot; arguments
+<a id="L187"></a> 187    let psi = ProcessStartInfo(file)
+<a id="L188"></a> 188    for argument in arguments do
+<a id="L189"></a> 189      psi.ArgumentList.Add argument
+<a id="L190"></a> 190    psi.WorkingDirectory &lt;- workingDir
+<a id="L191"></a> 191    psi.RedirectStandardOutput &lt;- true
+<a id="L192"></a> 192    psi.RedirectStandardError &lt;- true
+<a id="L193"></a> 193    psi.UseShellExecute &lt;- false
+<a id="L194"></a> 194    psi.CreateNoWindow &lt;- true
+<a id="L195"></a> 195    // See SageFs.ProcessEnvironment for why this scrub exists and what it strips
+<a id="L196"></a> 196    // (Ionide.ProjInfo pins MSBuild&#39;s own resolution variables on this process;
+<a id="L197"></a> 197    // every child would otherwise inherit them and load the wrong SDK&#39;s MSBuild).
+<a id="L198"></a> 198    applyTo psi ((&quot;DOTNET_NOLOGO&quot;, &quot;1&quot;) :: (&quot;DOTNET_CLI_TELEMETRY_OPTOUT&quot;, &quot;1&quot;) :: environment)
+<a id="L199"></a> 199    try
+<a id="L200"></a> 200      use proc = Process.Start psi
+<a id="L201"></a> 201      // Drain both pipes concurrently or a chatty child deadlocks before it exits.
+<a id="L202"></a> 202      let stdout&#39; = proc.StandardOutput.ReadToEndAsync()
+<a id="L203"></a> 203      let stderr&#39; = proc.StandardError.ReadToEndAsync()
+<a id="L204"></a> 204      match proc.WaitForExit timeoutMs with
+<a id="L205"></a> 205      | false -&gt;
+<a id="L206"></a> 206        (try proc.Kill true with _ -&gt; ())
+<a id="L207"></a> 207        Error(TimedOut(command, timeoutMs))
+<a id="L208"></a> 208      | true -&gt;
+<a id="L209"></a> 209        let output = stdout&#39;.Result + stderr&#39;.Result
+<a id="L210"></a> 210        match proc.ExitCode with
+<a id="L211"></a> 211        | 0 -&gt; Ok output
+<a id="L212"></a> 212        | code -&gt; Error(ExitedWith(command, code, output))
+<a id="L213"></a> 213    with ex -&gt;
+<a id="L214"></a> 214      Error(CouldNotStart(file, ex.Message))
+<a id="L215"></a> 215  
+<a id="L216"></a> 216  /// The same, with nothing added to the environment.
+<a id="L217"></a> 217  let private runCapture (file: string) (arguments: string list) (workingDir: string) (timeoutMs: int) : Result&lt;string, ProcessFailure&gt; =
+<a id="L218"></a> 218    runCaptureWith [] file arguments workingDir timeoutMs
+<a id="L219"></a> 219  
+<a id="L220"></a> 220  /// Which SDK builds the host, and which dotnet owns it. They are not always the
+<a id="L221"></a> 221  /// same install: an Arcade repo (dotnet/fsharp, dotnet/runtime, most of
+<a id="L222"></a> 222  /// dotnet/*) ships its SDK inside the checkout and points global.json at it
+<a id="L223"></a> 223  /// with `&quot;paths&quot;: [&quot;.dotnet&quot;, &quot;$host$&quot;]`. Resolving the version from the
+<a id="L224"></a> 224  /// project&#39;s directory finds that SDK, but the host is built somewhere else,
+<a id="L225"></a> 225  /// where the repo&#39;s .dotnet isn&#39;t on the search path. Carrying the root along
+<a id="L226"></a> 226  /// is what makes the build use the SDK the project actually asked for.
+<a id="L227"></a> 227  type SdkSelection = { Version: string; DotnetRoot: string option }
+<a id="L228"></a> 228  
+<a id="L229"></a> 229  module SdkSelection =
+<a id="L230"></a> 230    /// The muxer to build with: the SDK&#39;s own, when it lives outside the default
+<a id="L231"></a> 231    /// install, and the one we already have otherwise.
+<a id="L232"></a> 232    let muxer (fallback: string) (selection: SdkSelection) : string =
+<a id="L233"></a> 233      match selection.DotnetRoot with
+<a id="L234"></a> 234      | None -&gt; fallback
+<a id="L235"></a> 235      | Some root -&gt;
+<a id="L236"></a> 236        let candidates = [ Path.Combine(root, &quot;dotnet.exe&quot;); Path.Combine(root, &quot;dotnet&quot;) ]
+<a id="L237"></a> 237        match candidates |&gt; List.tryFind File.Exists with
+<a id="L238"></a> 238        | Some muxer -&gt; muxer
+<a id="L239"></a> 239        | None -&gt; fallback
+<a id="L240"></a> 240  
+<a id="L241"></a> 241  /// Pure: the dotnet root that owns `version`, from `dotnet --list-sdks` output
+<a id="L242"></a> 242  /// (&quot;11.0.100 [/path/to/.dotnet/sdk]&quot;). The root is the sdk directory&#39;s parent.
+<a id="L243"></a> 243  let sdkRootOf (version: string) (listSdksOutput: string) : string option =
+<a id="L244"></a> 244    listSdksOutput.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries)
+<a id="L245"></a> 245    |&gt; Array.tryPick (fun line -&gt;
+<a id="L246"></a> 246      let line = line.Trim()
+<a id="L247"></a> 247      let openAt = line.IndexOf &#39;[&#39;
+<a id="L248"></a> 248      let closeAt = line.LastIndexOf &#39;]&#39;
+<a id="L249"></a> 249      match openAt &gt; 0 &amp;&amp; closeAt &gt; openAt with
+<a id="L250"></a> 250      | false -&gt; None
+<a id="L251"></a> 251      | true -&gt;
+<a id="L252"></a> 252        match line.Substring(0, openAt).Trim() = version with
+<a id="L253"></a> 253        | false -&gt; None
+<a id="L254"></a> 254        | true -&gt; line.Substring(openAt + 1, closeAt - openAt - 1).Trim() |&gt; Path.GetDirectoryName |&gt; Option.ofObj)
+<a id="L255"></a> 255  
+<a id="L256"></a> 256  /// The SDK version `dotnet` would use in `workingDir` (honouring global.json).
+<a id="L257"></a> 257  let resolveSdkVersion (dotnet: string) (workingDir: string) : Result&lt;string, HostBuildError&gt; =
+<a id="L258"></a> 258    runCapture dotnet [ &quot;--version&quot; ] workingDir (int Timeouts.dotnetSdkQuery.TotalMilliseconds)
+<a id="L259"></a> 259    |&gt; Result.map (fun output -&gt; output.Trim())
+<a id="L260"></a> 260    |&gt; Result.mapError (fun failure -&gt; SdkUnavailable(workingDir, failure))
+<a id="L261"></a> 261  
+<a id="L262"></a> 262  /// The SDK for `workingDir`, and where it lives. Listing from the project&#39;s own
+<a id="L263"></a> 263  /// directory is what makes a repo-local SDK visible at all.
+<a id="L264"></a> 264  let resolveSdk (dotnet: string) (workingDir: string) : Result&lt;SdkSelection, HostBuildError&gt; =
+<a id="L265"></a> 265    resolveSdkVersion dotnet workingDir
+<a id="L266"></a> 266    |&gt; Result.map (fun version -&gt;
+<a id="L267"></a> 267      let root =
+<a id="L268"></a> 268        runCapture dotnet [ &quot;--list-sdks&quot; ] workingDir (int Timeouts.dotnetSdkQuery.TotalMilliseconds)
+<a id="L269"></a> 269        |&gt; Result.toOption
+<a id="L270"></a> 270        |&gt; Option.bind (sdkRootOf version)
+<a id="L271"></a> 271      { Version = version; DotnetRoot = root })
+<a id="L272"></a> 272  
+<a id="L273"></a> 273  /// Pure: the SDK versions in `dotnet --list-sdks` output (&quot;10.0.401 [~/.dotnet/sdk]&quot; per line).
+<a id="L274"></a> 274  let parseSdkList (output: string) : string list =
+<a id="L275"></a> 275    output.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries)
+<a id="L276"></a> 276    |&gt; Array.choose (fun line -&gt;
+<a id="L277"></a> 277      let version = line.Trim().Split(&#39; &#39;).[0]
+<a id="L278"></a> 278      match version.Length &gt; 0 &amp;&amp; Char.IsDigit version.[0] with
+<a id="L279"></a> 279      | true -&gt; Some version
+<a id="L280"></a> 280      | false -&gt; None)
+<a id="L281"></a> 281    |&gt; Array.toList
+<a id="L282"></a> 282  
+<a id="L283"></a> 283  /// Every SDK installed on this machine. The host must build with each of them: FCS&#39;s API differs between SDKs.
+<a id="L284"></a> 284  let installedSdkVersions (dotnet: string) : Result&lt;string list, HostBuildError&gt; =
+<a id="L285"></a> 285    runCapture dotnet [ &quot;--list-sdks&quot; ] (Path.GetTempPath()) (int Timeouts.dotnetSdkQuery.TotalMilliseconds)
+<a id="L286"></a> 286    |&gt; Result.map parseSdkList
+<a id="L287"></a> 287    |&gt; Result.mapError (fun failure -&gt; SdkUnavailable(Path.GetTempPath(), failure))
+<a id="L288"></a> 288  
+<a id="L289"></a> 289  /// Cross-process lock so two sessions starting together build a given host once. Held for the whole build.
+<a id="L290"></a> 290  let private withBuildLock (lockPath: string) (timeoutMs: int) (work: unit -&gt; Result&lt;&#39;a, HostBuildError&gt;) : Result&lt;&#39;a, HostBuildError&gt; =
+<a id="L291"></a> 291    let deadline = DateTime.UtcNow.AddMilliseconds(float timeoutMs)
+<a id="L292"></a> 292    let rec acquire () =
+<a id="L293"></a> 293      try
+<a id="L294"></a> 294        Ok(new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+<a id="L295"></a> 295      with
+<a id="L296"></a> 296      | :? IOException when DateTime.UtcNow &lt; deadline -&gt;
+<a id="L297"></a> 297        // `ensureBuiltWith` is a whole synchronous build that its async callers hand to `Task.Run`, so this poll parks the
+<a id="L298"></a> 298        // thread that is already doing the build, and it gives up at `hostBuildLockWait`.
+<a id="L299"></a> 299        Thread.Sleep Timeouts.hostBuildLockPoll
+<a id="L300"></a> 300        acquire ()
+<a id="L301"></a> 301      | ex -&gt; Error(BuildLockUnavailable(lockPath, ex.Message))
+<a id="L302"></a> 302    match acquire () with
+<a id="L303"></a> 303    | Error reason -&gt; Error reason
+<a id="L304"></a> 304    | Ok handle -&gt;
+<a id="L305"></a> 305      use _ = handle
+<a id="L306"></a> 306      work ()
+<a id="L307"></a> 307  
+<a id="L308"></a> 308  /// Record that a session is about to run this host, so the cache can tell one in use from one nobody has used
+<a id="L309"></a> 309  /// for a month (workspace hygiene prunes by that age). Best effort: a host that cannot be marked is only judged
+<a id="L310"></a> 310  /// by its directory&#39;s own time, which is the safe direction for a host that was just built.
+<a id="L311"></a> 311  [&lt;Literal&gt;]
+<a id="L312"></a> 312  let HostLastUsedMarker = &quot;.last-used&quot;
+<a id="L313"></a> 313  
+<a id="L314"></a> 314  let private markUsed (directory: string) : unit =
+<a id="L315"></a> 315    try File.WriteAllText(Path.Combine(directory, HostLastUsedMarker), DateTime.UtcNow.ToString &quot;o&quot;)
+<a id="L316"></a> 316    with _ -&gt; ()
+<a id="L317"></a> 317  
+<a id="L318"></a> 318  /// The environment the host&#39;s `dotnet build` runs in: what every SageFs build gets, the tiering knobs, and the
+<a id="L319"></a> 319  /// SDK root when the project pinned a repo-local SDK. DOTNET_ROOT is inherited, and it points at whichever
+<a id="L320"></a> 320  /// install started us. A repo-local SDK loses to it: the muxer runs, then MSBuild loads its targets from the
+<a id="L321"></a> 321  /// inherited root instead. Point the whole build at the SDK the project asked for.
+<a id="L322"></a> 322  let hostBuildEnvironment (dotnet: string) (selection: SdkSelection) : (string * string) list =
+<a id="L323"></a> 323    ProcessEnvironment.buildEnvironment
+<a id="L324"></a> 324    @ hostBuildRuntimeEnvironment
+<a id="L325"></a> 325    @ (match selection.DotnetRoot with
+<a id="L326"></a> 326       | None -&gt; []
+<a id="L327"></a> 327       | Some root -&gt; [ &quot;DOTNET_ROOT&quot;, root; &quot;DOTNET_HOST_PATH&quot;, SdkSelection.muxer dotnet selection ])
+<a id="L328"></a> 328  
+<a id="L329"></a> 329  /// Ensure a host built by `selection`&#39;s SDK exists under `cacheRoot`, building it if not.
+<a id="L330"></a> 330  let ensureBuiltWith (dotnet: string) (selection: SdkSelection) (cacheRoot: string) : Result&lt;HostBuild, HostBuildError&gt; =
+<a id="L331"></a> 331    let sdkVersion = selection.Version
+<a id="L332"></a> 332    let dotnet = SdkSelection.muxer dotnet selection
+<a id="L333"></a> 333    embeddedSources ()
+<a id="L334"></a> 334    |&gt; Result.bind (fun sources -&gt;
+<a id="L335"></a> 335      hostHarmony ()
+<a id="L336"></a> 336      |&gt; Result.bind (fun (harmonyBytes, harmonyHash) -&gt;
+<a id="L337"></a> 337      // The renamed Harmony is part of what the host is built from, so it is part of the key.
+<a id="L338"></a> 338      let directory = Path.Combine(cacheRoot, cacheKey sdkVersion ((HostHarmonyName + &quot;.dll&quot;, harmonyHash) :: sources))
+<a id="L339"></a> 339      let dll = Path.Combine(directory, &quot;bin&quot;, &quot;FsiHost.dll&quot;)
+<a id="L340"></a> 340      let stamp = Path.Combine(directory, &quot;.built&quot;)
+<a id="L341"></a> 341      let isBuilt () = File.Exists stamp &amp;&amp; File.Exists dll
+<a id="L342"></a> 342      match isBuilt () with
+<a id="L343"></a> 343      | true -&gt;
+<a id="L344"></a> 344        markUsed directory
+<a id="L345"></a> 345        Ok(Reused dll)
+<a id="L346"></a> 346      | false -&gt;
+<a id="L347"></a> 347        Directory.CreateDirectory directory |&gt; ignore
+<a id="L348"></a> 348        withBuildLock (Path.Combine(directory, &quot;.lock&quot;)) (int Timeouts.hostBuildLockWait.TotalMilliseconds) (fun () -&gt;
+<a id="L349"></a> 349          // Another session may have finished the build while we waited for the lock.
+<a id="L350"></a> 350          match isBuilt () with
+<a id="L351"></a> 351          | true -&gt;
+<a id="L352"></a> 352            markUsed directory
+<a id="L353"></a> 353            Ok(Reused dll)
+<a id="L354"></a> 354          | false -&gt;
+<a id="L355"></a> 355            let source = Path.Combine(directory, &quot;src&quot;)
+<a id="L356"></a> 356            Directory.CreateDirectory source |&gt; ignore
+<a id="L357"></a> 357            for name, content in sources do
+<a id="L358"></a> 358              File.WriteAllText(Path.Combine(source, name), content)
+<a id="L359"></a> 359            File.WriteAllBytes(Path.Combine(source, HostHarmonyName + &quot;.dll&quot;), harmonyBytes)
+<a id="L360"></a> 360            File.WriteAllText(Path.Combine(source, &quot;global.json&quot;), globalJson sdkVersion)
+<a id="L361"></a> 361            runCaptureWith
+<a id="L362"></a> 362              (hostBuildEnvironment dotnet selection)
+<a id="L363"></a> 363              dotnet
+<a id="L364"></a> 364              [ &quot;build&quot;; &quot;FsiHost.fsproj&quot;; &quot;-c&quot;; &quot;Release&quot;; &quot;-o&quot;; Path.Combine(directory, &quot;bin&quot;); &quot;--nologo&quot;; &quot;-v&quot;; &quot;q&quot; ]
+<a id="L365"></a> 365              source
+<a id="L366"></a> 366              (int Timeouts.hostBuildRun.TotalMilliseconds)
+<a id="L367"></a> 367            |&gt; Result.mapError (fun failure -&gt; BuildFailed(sdkVersion, failure))
+<a id="L368"></a> 368            |&gt; Result.bind (fun _ -&gt;
+<a id="L369"></a> 369              match File.Exists dll with
+<a id="L370"></a> 370              | false -&gt; Error(BuildOutputMissing dll)
+<a id="L371"></a> 371              | true -&gt;
+<a id="L372"></a> 372                File.WriteAllText(stamp, sdkVersion)
+<a id="L373"></a> 373                markUsed directory
+<a id="L374"></a> 374                Ok(Built dll)))))
+<a id="L375"></a> 375  
+<a id="L376"></a> 376  /// The files of a built host that must be real copies in a variant. The runtime resolves the app&#39;s folder
+<a id="L377"></a> 377  /// from the host dll&#39;s real path, so a symlinked FsiHost.dll would run beside the ORIGINAL FSharp.Core.
+<a id="L378"></a> 378  let private variantCopies = [ &quot;FsiHost.dll&quot;; &quot;FsiHost.pdb&quot;; &quot;FsiHost.deps.json&quot;; &quot;FsiHost.runtimeconfig.json&quot;; &quot;FsiHost&quot;; &quot;FsiHost.exe&quot; ]
+<a id="L379"></a> 379  
+<a id="L380"></a> 380  /// What the variant&#39;s FSharp.Core replaces. Its xml docs and satellite resources belong to the host&#39;s build.
+<a id="L381"></a> 381  [&lt;Literal&gt;]
+<a id="L382"></a> 382  let private FSharpCoreFile = &quot;FSharp.Core.dll&quot;
+<a id="L383"></a> 383  
+<a id="L384"></a> 384  let private linkOrCopyFile (source: string) (destination: string) : unit =
+<a id="L385"></a> 385    try File.CreateSymbolicLink(destination, source) |&gt; ignore
+<a id="L386"></a> 386    with _ -&gt; File.Copy(source, destination)
+<a id="L387"></a> 387  
+<a id="L388"></a> 388  let rec private linkOrCopyDirectory (source: string) (destination: string) : unit =
+<a id="L389"></a> 389    try Directory.CreateSymbolicLink(destination, source) |&gt; ignore
+<a id="L390"></a> 390    with _ -&gt;
+<a id="L391"></a> 391      Directory.CreateDirectory destination |&gt; ignore
+<a id="L392"></a> 392      for file in Directory.GetFiles source do
+<a id="L393"></a> 393        File.Copy(file, Path.Combine(destination, Path.GetFileName file))
+<a id="L394"></a> 394      for directory in Directory.GetDirectories source do
+<a id="L395"></a> 395        linkOrCopyDirectory directory (Path.Combine(destination, Path.GetFileName directory))
+<a id="L396"></a> 396  
+<a id="L397"></a> 397  /// A copy of the built host at `hostDll` that runs on `fsharpCore` instead of the SDK&#39;s own FSharp.Core.
+<a id="L398"></a> 398  ///
+<a id="L399"></a> 399  /// This is how a project that pins a NEWER FSharp.Core gets it in the host. The runtime will not take a
+<a id="L400"></a> 400  /// newer copy of an app-local assembly from an extra dependency manifest (the host&#39;s own FSharp.Core is
+<a id="L401"></a> 401  /// listed in its manifest, and the app wins), and a default-context load of a second FSharp.Core is
+<a id="L402"></a> 402  /// refused. What does work is a host whose FSharp.Core IS the project&#39;s. FSharp.Core is backward
+<a id="L403"></a> 403  /// compatible, so the host&#39;s compiler service, compiled against the SDK&#39;s, runs on the newer one.
+<a id="L404"></a> 404  ///
+<a id="L405"></a> 405  /// The variant is content-addressed (host folder + the SHA-256 of the FSharp.Core), built once behind a
+<a id="L406"></a> 406  /// cross-process lock, and cheap: only the files that must be real are copied; the rest are symbolic
+<a id="L407"></a> 407  /// links to the original host (copies on a platform that refuses links).
+<a id="L408"></a> 408  let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;string, HostBuildError&gt; =
+<a id="L409"></a> 409    let fail (detail: string) = Error(FSharpCoreVariantUnavailable(fsharpCore, detail))
+<a id="L410"></a> 410    try
+<a id="L411"></a> 411      let hostBin = Path.GetDirectoryName(hostDll: string)
+<a id="L412"></a> 412      let hostRoot = Path.GetDirectoryName(hostBin: string)
+<a id="L413"></a> 413      let hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes fsharpCore)).Substring(0, 12).ToLowerInvariant()
+<a id="L414"></a> 414      let variantRoot = hostRoot + &quot;+fsharp-core-&quot; + hash
+<a id="L415"></a> 415      let variantBin = Path.Combine(variantRoot, &quot;bin&quot;)
+<a id="L416"></a> 416      let variantDll = Path.Combine(variantBin, &quot;FsiHost.dll&quot;)
+<a id="L417"></a> 417      let stamp = Path.Combine(variantRoot, &quot;.built&quot;)
+<a id="L418"></a> 418      let isBuilt () = File.Exists stamp &amp;&amp; File.Exists variantDll
+<a id="L419"></a> 419      match isBuilt () with
+<a id="L420"></a> 420      | true -&gt; Ok variantDll
+<a id="L421"></a> 421      | false -&gt;
+<a id="L422"></a> 422        Directory.CreateDirectory variantRoot |&gt; ignore
+<a id="L423"></a> 423        withBuildLock (Path.Combine(variantRoot, &quot;.lock&quot;)) (int Timeouts.hostBuildLockWait.TotalMilliseconds) (fun () -&gt;
+<a id="L424"></a> 424          match isBuilt () with
+<a id="L425"></a> 425          | true -&gt; Ok variantDll
+<a id="L426"></a> 426          | false -&gt;
+<a id="L427"></a> 427            // A half-built folder from a crash is not a variant.
+<a id="L428"></a> 428            (match Directory.Exists variantBin with
+<a id="L429"></a> 429             | true -&gt; Directory.Delete(variantBin, true)
+<a id="L430"></a> 430             | false -&gt; ())
+<a id="L431"></a> 431            Directory.CreateDirectory variantBin |&gt; ignore
+<a id="L432"></a> 432            for file in Directory.GetFiles hostBin do
+<a id="L433"></a> 433              let name = Path.GetFileName file
+<a id="L434"></a> 434              let destination = Path.Combine(variantBin, name)
+<a id="L435"></a> 435              match name with
+<a id="L436"></a> 436              | FSharpCoreFile -&gt; File.Copy(fsharpCore, destination)
+<a id="L437"></a> 437              | &quot;FSharp.Core.xml&quot; -&gt; ()
+<a id="L438"></a> 438              | _ when List.contains name variantCopies -&gt; File.Copy(file, destination)
+<a id="L439"></a> 439              | _ -&gt; linkOrCopyFile file destination
+<a id="L440"></a> 440            for directory in Directory.GetDirectories hostBin do
+<a id="L441"></a> 441              linkOrCopyDirectory directory (Path.Combine(variantBin, Path.GetFileName directory))
+<a id="L442"></a> 442            File.WriteAllText(stamp, fsharpCore)
+<a id="L443"></a> 443            Ok variantDll)
+<a id="L444"></a> 444    with ex -&gt; fail ex.Message
+<a id="L445"></a> 445  
+<a id="L446"></a> 446  /// Kept for callers that already know the version and nothing about where it lives.
+<a id="L447"></a> 447  let ensureBuilt (dotnet: string) (sdkVersion: string) (cacheRoot: string) : Result&lt;HostBuild, HostBuildError&gt; =
+<a id="L448"></a> 448    ensureBuiltWith dotnet { Version = sdkVersion; DotnetRoot = None } cacheRoot
+<a id="L449"></a> 449  
+</pre></body></html>

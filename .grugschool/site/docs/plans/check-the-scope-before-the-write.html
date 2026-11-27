@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Check the scope before the write, not after</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="check-the-scope-before-the-write-not-after">Check the scope before the write, not after</h1>
+<p>Roadmap item: <code>check-the-scope-before-the-write</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today a member token's scope and another member's claim are checked when a claim is made, an eval is routed or a landing is requested. A write with the agent's own file tool (Claude Code <code>Write</code>/<code>Edit</code>) is never checked, and the docs say so (<code>SageFs.Core/Capability.fs:33</code>, <code>docs/mcp-tools.md:1019</code>). After this item, an agent in Claude Code that writes outside its checkout, outside its token's scope prefix, or onto a file another present member has claimed, gets its write refused before it happens, with the holder named and the next action (<code>acquire_claim</code>, a wider scope, or another path). A write onto an unclaimed in-scope file is allowed with a one-line reminder.</p>
+<p>Outcome gate: a Claude Code <code>PreToolUse</code> hook, run with recorded stdin JSON for each cell of the matrix (target: claimed by me, unclaimed in scope, claimed by another, outside scope, outside checkout, through a symlink that leaves the checkout, new file in a new directory) x (token present, absent) x (mode Enforcing, Advising), asserting the hook's JSON decision and reason text, and, for the real-host cells, that the file's bytes on disk are unchanged after a refused write. Linux only. The symlink and case-sensitivity cells are unproven on Windows and macOS (<code>PathContainment.PathCase</code>, <code>SageFs.Core/PathContainment.fs:28</code>). Hosts other than Claude Code are unproven and stay out of this item until <code>repl-guard-for-other-agents</code> records their hook formats.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>Verified by reading on 2026-11-11.</p>
+<ul>
+<li>The pure path pieces exist and need no new arithmetic: <code>Cohort.ClaimPath.tryCanonical</code> (<code>SageFs.Core/Cohort.fs:121</code>), <code>PathRefusal</code> (<code>:103</code>, <code>EscapesRoot</code> at <code>:107</code>), <code>ClaimScope</code> (<code>:97</code>) and <code>ClaimScope.overlaps</code> (<code>:175</code>); <code>Capability.ScopePrefix</code> (<code>SageFs.Core/Capability.fs:46</code>) with <code>isWithin</code> (<code>:78</code>) and <code>covers</code> (<code>:89</code>); <code>Capability.admitClaim</code> (<code>:898</code>); <code>CheckoutRoot</code> (<code>:300</code>); <code>RouteBinding</code> (<code>:332</code>); <code>Grant</code> (<code>:619</code>); <code>PathContainment.isWithinCanonical</code> (<code>SageFs.Core/PathContainment.fs:63</code>).</li>
+<li>Claims are read wait-free from <code>CohortOwner.Handle.ReadFrame()</code> (<code>SageFs.Core/Features/CohortOwner.fs:440</code>). The per-repository owner is found with <code>cohortOwnerFor ctx workingDirectory</code> (used at <code>SageFs/McpCapability.fs:115</code>, <code>SageFs/McpCohortIntegration.fs:433</code>; the resolution is <code>SageFs/CohortOwnerResolution.fs:63</code>).</li>
+<li>A token reaches the daemon as the <code>X-SageFs-Member-Token</code> header, <code>_meta[&quot;sagefs/memberToken&quot;]</code>, or <code>SAGEFS_MEMBER_TOKEN</code> for the stdio bridge (<code>Capability.CapabilityTransport</code>, <code>Capability.fs:1004-1010</code>). It is resolved by <code>Capability.resolve</code> (<code>:807</code>) and, at the edge, <code>McpCapability.presentToken</code> (used in <code>SageFs/McpHttpAccess.fs</code>).</li>
+<li>New since the plan: a token can be minted without an MCP seat. <code>POST /api/members/mint</code> is operator-only (<code>SageFs.Core/EndpointContracts.fs:77</code>, <code>SageFs/McpMintRoute.fs</code>) and <code>sagefs member mint --role R --dir D --print-env SAGEFS_MEMBER_TOKEN</code> (<code>SageFs/MemberMintCommand.fs:16</code>) puts the token in a launcher's environment. That closes most of the &ldquo;identity gap&rdquo; below for a launcher that mints per agent; the hook then reads the same variable the stdio bridge reads.</li>
+<li>Routes carry an access level: <code>EdgeCredential.EdgeAccess = Open | OperatorOnly</code> (<code>SageFs.Core/EdgeCredential.fs:106</code>), <code>Endpoint.createOperatorOnly</code> in <code>EndpointContracts.fs</code>.</li>
+<li>No write is checked after the fact either: <code>LandingBlocker</code> leaves <code>OutsideClaims</code> and <code>ClaimOverlap</code> out until a git diff's file list exists (<code>Cohort.fs:384</code>).</li>
+<li>The hook project is <code>tools/agent-hooks/</code> (<code>Hook.fs</code>, <code>ReplGuard.fs</code>, <code>Verdict.fs</code>, <code>SageFs.AgentHooks.fsproj</code>), Claude Code only, Bash tool only. It links a pure Core file by path (<code>&lt;Compile Include=&quot;../../SageFs.Core/HatchUse.fs&quot; Link=&quot;HatchUse.fs&quot; /&gt;</code>, fsproj line 25), and the test project links <code>ReplGuard.fs</code> the same way (<code>SageFs.Tests/SageFs.Tests.fsproj:1082</code>; tests <code>ReplGuardTests.fs</code>, <code>ReplGuardConfigTests.fs</code>). Its config pattern is <code>GuardMode</code> (<code>ReplGuard.fs:146</code>), <code>ConfigFileName = &quot;repl-guard.json&quot;</code> (<code>:187</code>), <code>Policy = { Mode; Allow; Problems }</code> (<code>:192</code>).</li>
+<li><code>HostAdapter</code> does not exist anywhere in the tree (grep over <code>*.fs</code>). <code>scripts/capture-host-hooks.fsx</code> does not exist. Both are planned in <code>repl-guard-for-other-agents.md</code>, status Not started. So the &ldquo;thin per-host shells&rdquo; in the design below have nothing to hang on yet; this item builds the Claude shell inside <code>Hook.fs</code> and the others wait.</li>
+<li><code>SafeDirectoryWalk.fs</code> exists in <code>SageFs.Core</code> (the symlink-cycle fix).</li>
+<li>Host-hook facts in &ldquo;What exists today&rdquo; are still from docs read 2026-10-26, unverified by running.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>Measure (no code, one hour). Count how many writes a real day of Claude Code sessions makes outside the checkout. Transcripts are under <code>~/.claude/projects/&lt;slug&gt;/*.jsonl</code>, one JSON object per line, with <code>tool_use</code> entries carrying <code>name</code> and <code>input.file_path</code> [format not verified in this session; open one file first]. If more than a few percent of writes are outside the checkout and not under a scratch dir, the extra-roots list is the first design question, and <code>Advising</code> is the only safe default.</li>
+<li>RED, pure. <code>SageFs.Tests/WriteScopeTests.fs</code>, test list <code>WriteScope</code>: &ldquo;WHY - a write onto a file another member claimed is refused and names the holder&rdquo; and &ldquo;WHY - a write outside the checkout is refused with or without a token&rdquo;. Register with <code>&lt;Compile Include=&quot;WriteScopeTests.fs&quot; /&gt;</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code> next to <code>CapabilityTests.fs</code> (line 1105), before <code>Program.fs</code>. Fails to compile. Commit red.</li>
+<li>GREEN, pure. <code>SageFs.Core/WriteScope.fs</code> with <code>WriteVerdict</code>, <code>WriteContext</code>, <code>decide</code>, as in Design. Add <code>&lt;Compile Include=&quot;WriteScope.fs&quot; /&gt;</code> to <code>SageFs.Core/SageFs.Core.fsproj</code> after <code>Capability.fs</code> (line 73). Then the FsCheck property (test 3 under Tests) with <code>ClaimScope.overlaps</code> as the oracle.</li>
+<li>RED then GREEN, edge. <code>SageFs/WriteScopeEdge.fs</code>: <code>resolve : (string -&gt; ResolvedSegment) -&gt; string -&gt; Result&lt;string, PathRefusal&gt;</code> with the filesystem injected; tests 4 to 6 in <code>WriteScopeEdgeTests.fs</code> (same registration pattern). A real-filesystem symlink case runs in a temp dir on Linux.</li>
+<li>Edge. Route <code>POST /api/scope/check</code> body <code>{ cwd, path }</code>, token from the header. Add the endpoint to a new <code>scopeEndpoints</code> list in <code>EndpointContracts.fs</code> (included in <code>all</code>), register it in <code>McpServer.fs</code> with a literal path (the route scan at <code>EndpointContractTests.fs:152</code> reads registrations from source). Reply: the verdict as a DU-named JSON case plus one sentence. Commit trailer <code>Plugin: n/a, a route for agent hooks</code>. DECISION below on access level.</li>
+<li>Edge, Claude shell. Extend <code>tools/agent-hooks/Hook.fs</code> with a second matcher path: when stdin <code>tool_name</code> is <code>Write</code>, <code>Edit</code>, <code>MultiEdit</code> or <code>NotebookEdit</code>, read <code>tool_input.file_path</code> (or <code>notebook_path</code>), call the route with the hook's existing 800 ms limit, and emit <code>permissionDecision: deny</code> with the sentence, or allow. With no daemon answer: the local boundary check only (<code>PathContainment</code> against the git root the hook already finds), and never allow an outside-checkout path. Tests: recorded stdin JSON fixtures per cell under <code>SageFs.Tests/fixtures/hooks/claude/</code>, asserted through the linked pure code the way <code>ReplGuardTests.fs</code> does.</li>
+<li>Config and docs. <code>.SageFs/write-scope.json</code> (extra roots, mode) parsed like <code>ReplGuard</code> config with a typed problem list; <code>SAGEFS_WRITE_GUARD</code> for the mode; <code>docs/agents.md</code> section; <code>docs/mcp-tools.md:1019</code> gets the new exact limit sentence (&ldquo;checked at write time in Claude Code's file tools; a shell command is the sandbox's job&rdquo;).</li>
+<li>Simulation <code>SageFs.Simulation/WriteScopeSim.fs</code> and its DST test file, registered in <code>SageFs.Simulation/SageFs.Simulation.fsproj</code> and <code>SageFs.Tests.fsproj</code>, with the four twins named under Tests, item 8.</li>
+<li>Outcome gate: an <code>Integration.hostList &quot;write scope hook&quot;</code> case that starts an isolated daemon (<code>CohortMcpToolsIntegrationTests.startIsolatedDaemonWith</code>, as <code>CapabilityHttpIntegrationTests.fs:172</code> does), mints two members, claims a file as one, runs the published hook binary as the other with each fixture, and asserts the decision and the file bytes. One real <code>claude -p</code> run per cell is a manual check, written up in the plan's Surprises.</li>
+</ol>
+<p>DECISION: route access. Options: <code>Open</code> (any local caller can learn who holds which file; <code>get_cohort_status</code> already tells any caller that) or <code>OperatorOnly</code> (the hook must also carry <code>SAGEFS_OPERATOR_TOKEN</code>). Recommendation: <code>Open</code>, and move it with the rest when <code>a-token-for-every-daemon-call</code> moves routes.
+DECISION: default mode for an unclaimed in-scope write: Advising (recommended) or Enforcing.
+DECISION: static <code>permissions.deny</code> entries for the data dir and <code>.git/hooks/**</code> from <code>sagefs hooks install --write-scope</code>: yes as opt-in (recommended) or not at all.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code> (<code>create_project_session</code>), <code>send_fsharp_code</code> the <code>decide</code> cases before writing the file; <code>hard_reset_fsi_session rebuild=true</code> after persisting.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;WriteScope&quot;</code>.</li>
+<li>Acceptance: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary</code> (TRUST line <code>Trusted</code>) and <code>--integration-host --summary</code> for the hook case.</li>
+<li>Hook binary: <code>dotnet fsi tools/agent-hooks/publish.fsx</code>, then <code>echo '&lt;fixture json&gt;' | tools/agent-hooks/sagefs-repl-guard/&lt;binary&gt;</code> by hand against a running daemon.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>SAGE-005: <code>decide</code> must not take two <code>string</code> paths side by side. Take <code>CheckoutRoot</code> and a single-case <code>WritePath</code>.</li>
+<li>Analyzer budgets (<code>RatchetBudgets.analyzerFindings</code>): no <code>raise</code>, no <code>try</code>/<code>with</code> beside a <code>Result</code>, no <code>let mutable</code> in <code>WriteScope.fs</code>. The resolver's exceptions are caught at the edge and become <code>PathUnresolvable</code>.</li>
+<li><code>EndpointContractTests</code> has a count test per contract; the new route goes in <code>all</code>, in no editor contract.</li>
+<li>The hook fsproj links Core files by path, so anything linked into it may depend on FSharp.Core only. <code>WriteScope.fs</code> depends on <code>Capability</code> and <code>Cohort</code>, so the hook calls the route and links only a small local boundary check.</li>
+<li>No timing-sensitive tests: the daemon-down case is a fake <code>PostJson</code>, never a timeout.</li>
+<li><code>.fsproj</code> files are committed whole, with the test file.</li>
+<li><code>EndpointContracts.fs</code> is on the wire-surface list: the commit carries a <code>Plugin:</code> trailer.</li>
+<li>Linux-only machine: <code>PathCase</code> is chosen per platform, so the case-insensitive branch gets a unit test with the case forced, never a real run.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 2 to 5: two to three days for one person. Step 6 and 9: two days. Steps 7 and 8: two days. Total about a week and a half. 2 and 3 first; 4 and 8 can run in parallel with 5 once the <code>WriteVerdict</code> type is committed. First commit: <code>test(write-scope): RED a write onto another member's claim is refused naming the holder</code> carrying <code>WriteScopeTests.fs</code> and the fsproj line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Other hosts (Codex <code>apply_patch</code>, Cursor, Copilot, OpenCode): wait for <code>repl-guard-for-other-agents</code> to record their hook JSON. Nothing here should guess a format.</li>
+<li>A landing-time check of files written outside the author's claims (<code>LandingBlocker.OutsideClaims</code>): a separate item; it needs the git diff file list in <code>LandingEffect.ComputeAffected</code>.</li>
+<li>Sub-agent identity (<code>agent_id</code> to token table): <code>a-token-per-subagent-in-claude-code</code>, in progress.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M, L with four hosts</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a write onto another member's claim is refused naming the holder. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>When an agent in a supported host uses its own file tool (Write, Edit, apply_patch and the like) on a path, the write is checked before it happens against four things: the checkout the agent works in, the scope prefix of its member token, the claims other members hold, and a short list of extra roots the repo allows (a scratch directory). A write outside the checkout, outside the token's scope, or onto a file another member has claimed is refused with the reason, the holder where there is one, and what to do (<code>acquire_claim</code>, ask the conductor for a wider scope, or write elsewhere). A write onto an unclaimed file inside scope is allowed, or allowed with a reminder to claim it, by a mode setting. The boundary covers the host's file tools. It does not cover a shell command that writes, and the docs say so in that sentence, because the sandbox is the boundary for shell. The outcome gate drives each installed host for real over the matrix: write target (inside scope and claimed by me, inside scope and unclaimed, claimed by another, outside scope, outside the checkout, through a symlink out of the checkout, a new file in a new directory) by identity (token present, token absent) by mode (enforce, advise), and asserts the file on disk afterwards is or is not changed and that the refusal text reached the agent.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>A claim is policy. <code>docs/mcp-tools.md</code> (&ldquo;Scope&rdquo;): &ldquo;This is policy, not a sandbox: it refuses claims, and it does not stop a process from writing a file.&rdquo; <code>Capability.fs:33</code> says the same. The roadmap summary quotes it.</li>
+<li>The pure pieces for a path check exist:
+<ul>
+<li><code>Cohort.ClaimPath.tryCanonical</code> (<code>SageFs.Core/Cohort.fs:121</code>): one canonical spelling of a repo-relative path, <code>..</code> resolved lexically, a path that climbs out is <code>PathRefusal.EscapesRoot</code>, a rooted path is <code>PathRefusal.Absolute</code>.</li>
+<li><code>Cohort.ClaimScope</code> (<code>File of path | Project of fsprojPath</code>) with <code>ClaimScope.overlaps</code> (<code>:175</code>; path arithmetic: a <code>File</code> overlaps a <code>Project</code> iff the file is under the project's directory).</li>
+<li><code>Capability.ScopePrefix</code> with <code>covers</code>, <code>isWithin</code>, and <code>Capability.admitClaim : Grant -&gt; ClaimScope -&gt; Result&lt;unit, ScopeRefusal&gt;</code> (<code>Capability.fs:898</code>).</li>
+<li><code>PathContainment.isWithinCanonical</code> (<code>SageFs.Core/PathContainment.fs:63</code>), case sensitivity chosen per platform (<code>PathCase</code>, <code>:28</code>).</li>
+<li><code>CheckoutRoot</code> and <code>RouteBinding</code> (<code>Capability.fs:300</code>, <code>:332</code>): where a token may act.</li>
+</ul>
+</li>
+<li>Claims live in the cohort state: <code>CohortState.Claims: Map&lt;ClaimId, Claim&lt;'m&gt;&gt;</code>, read wait-free through <code>CohortOwner.Handle.ReadFrame()</code> (<code>SageFs.Core/Features/CohortOwner.fs:440</code>). Each owner is per repository (<code>cohortOwnerFor ctx workingDirectory</code>, resolved in <code>SageFs/CohortOwnerResolution.fs</code>).</li>
+<li>The only check that happens after a write is not built either. <code>LandingBlocker</code> in <code>Cohort.fs:384</code> has a comment that <code>OutsideClaims</code> and <code>ClaimOverlap</code> &ldquo;need a git diff's file list&rdquo; and were left out until a command can construct them. I could not find a landing-time check for a file written outside its author's claims. So &ldquo;after&rdquo; today means nothing: a stray write is found by a human.</li>
+<li>Symlinks are a known hazard in this repo: <code>SafeDirectoryWalk.walkFiles</code> exists because a symlink cycle ate the daemon's memory (decisions and <code>RatchetBudgets</code> comment). A lexical check on <code>src/link/x.fs</code> cannot see that <code>link</code> points outside the repo.</li>
+<li>Host facts (docs read 2026-10-26; summaries, confirm by running):
+<ul>
+<li>Claude Code: <code>PreToolUse</code> for file tools carries <code>tool_input.file_path</code> (the <code>Edit</code>/<code>Write</code> rules in <code>permissions</code> use the same tool names, and &ldquo;Read and Edit deny rules apply to Claude's built-in file tools, to file commands Claude Code recognizes in Bash, such as <code>cat</code>, <code>head</code>, <code>tail</code>, <code>sed</code>, and <code>tee</code>, and to the targets of Bash redirections&rdquo;). Deny and ask rules take path patterns: <code>Edit(//tmp/scratch.txt)</code>, <code>Edit(src/**)</code>. A deny rule cannot carve an exception out of an allow, and there is no negation, so &ldquo;everything except <code>src/Foo/</code>&rdquo; cannot be written as static rules. The docs point to sandboxing for enforcement independent of command text.</li>
+<li>Codex: <code>PreToolUse</code> supports <code>apply_patch</code> and matchers <code>Edit|Write</code>; deny works, ask does not.</li>
+<li>Cursor: no dedicated before-write hook is documented (<code>afterFileEdit</code> is observational, <code>beforeReadFile</code> is read-only); <code>preToolUse</code> with a <code>Write</code> matcher is the closest, inferred, not stated.</li>
+<li>OpenCode: <code>tool.execute.before</code> shows <code>output.args.filePath</code> for the read tool in its own example; the write tool's argument names were not read.</li>
+<li>Copilot CLI: <code>preToolUse</code> with <code>toolName</code>/<code>toolArgs</code>; the edit tool's argument names were not read.</li>
+</ul>
+</li>
+<li>The hook project (<code>tools/agent-hooks/</code>) is where the shells live. The <code>HostAdapter</code> layer is planned in <code>repl-guard-for-other-agents</code> and does not exist yet (checked 2026-11-11). Latency matters: a hook runs on every edit.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>One pure decision in <code>SageFs.Core</code>, a daemon route that answers it, and thin per-host shells, the same shape as <code>confirmation-gates-in-every-agent-host</code>.</p>
+<pre><code class="language-fsharp">// SageFs.Core/WriteScope.fs  (pure, no IO)
+[&lt;RequireQualifiedAccess&gt;]
+type WriteVerdict =
+  | Allowed
+  | AllowedUnclaimed of path: string                 // inside scope, nobody holds it
+  | OutsideCheckout of path: string * checkout: string
+  | OutsideScope of path: string * prefix: ScopePrefix
+  | ClaimedByAnother of path: string * holder: MemberId * claim: ClaimId
+  | PathUnresolvable of path: string * why: PathRefusal   // escapes root, rooted in a bad way
+  | IdentityUnknown of boundaryOnly: WriteVerdict         // no token: only the boundary was checked
+</code></pre>
+<p><code>WriteScope.decide : WriteContext -&gt; string -&gt; WriteVerdict</code>, where <code>WriteContext</code> carries the checkout root, the extra allowed roots, the caller's <code>Grant</code> option as a closed type (<code>Bound of Grant | NoToken</code>), the caller's <code>MemberId</code>, and the claims from a frame. It reuses <code>ClaimPath.tryCanonical</code>, <code>ScopePrefix.covers</code>, <code>ClaimScope.overlaps</code> and <code>PathContainment</code>; it adds no new path arithmetic.</p>
+<p>Symlinks and new files live at the edge, not in the pure function. The shell (or the route, for a path it was handed) resolves the real path of the nearest existing ancestor with the OS (<code>realpath</code> semantics: <code>Directory.ResolveLinkTarget(path, true)</code> on each existing segment), appends the remaining segments, and only then passes the repo-relative result to <code>decide</code>. A new file in a new directory resolves through the first ancestor that exists. A path whose resolution fails is <code>PathUnresolvable</code>, which refuses. Resolution is a function parameter of the edge so a test injects a fake filesystem with links.</p>
+<p>Route: <code>POST /api/scope/check { cwd, path, token? }</code> on the MCP port. It resolves the cohort by <code>cwd</code> the way <code>McpTools.cohortOwnerFor</code> does, reads the frame, finds the token's grant through <code>CapabilityStore.Present</code>, and replies with the verdict as JSON and the sentence an agent reads (what failed, why, what to do). A new HTTP route in <code>EndpointContracts.fs</code>; <code>apiVersion</code> does not move for an added route. Once <code>a-token-for-every-daemon-call</code> ships the route requires the operator credential, because it reveals who holds which file.</p>
+<p>Identity is the weak point and the plan says so. The host's hook sees a file path. It does not see which MCP connection the agent is. With a token in the hook's environment (<code>SAGEFS_MEMBER_TOKEN</code>, as the stdio bridge already reads) the daemon knows the member; without it the answer is <code>IdentityUnknown</code> with only the checkout boundary and a note naming the claim holder if there is one. A sub-agent that has its own token through <code>a-token-per-subagent-in-claude-code</code> has that token in its own MCP server config, not in the hook's environment, and the hook input carries <code>agent_id</code> and <code>agent_type</code>; mapping <code>agent_id</code> to a token needs a small launcher-written table (<code>&lt;data dir&gt;/agent-tokens/&lt;agent_id&gt;</code> readable only by the user). That is item 4's phase 2 and this item's identity-aware cells depend on it. Until then the guaranteed part is the boundary.</p>
+<p>Modes, a closed DU like <code>GuardMode</code>: <code>Enforcing</code> (refuse), <code>Advising</code> (allow with the reminder as context). Default <code>Advising</code> for the unclaimed-in-scope case and <code>Enforcing</code> for outside-checkout and claimed-by-another; one setting <code>SAGEFS_WRITE_GUARD</code> and a repo file <code>.SageFs/write-scope.json</code> (extra roots, mode), parsed by a pure function with a typed problem list as <code>ReplGuard.parseConfig</code> does.</p>
+<p>For Claude Code only, a second, static layer: <code>sagefs hooks install --host claude --write-scope</code> also prints <code>permissions.deny</code> entries for the paths that are fixed and known up front (the data dir, <code>~/.ssh</code>, <code>.git/hooks/**</code> of the checkout), because a static deny covers Bash redirections and <code>sed -i</code> on those paths as well, which the hook route cannot. It does not try to express a token scope.</p>
+<p>What this does not stop, in the words the docs get: a shell command that writes, a subprocess a tool starts, <code>send_fsharp_code</code> (which runs F# as the user), and any host with no hook. The roadmap's own phrase &ldquo;the difference between a claim and a boundary&rdquo; is true only for the host's own file tools.</p>
+<p>Wire and client impact: one HTTP route and the hook shells. <code>sagefs.nvim</code> and <code>sagefs-vscode</code> unchanged (<code>Plugin: n/a, a route for agent hooks</code>). Persistence: none. No MCP tool, no catalog cost. The <code>acquire_claim</code> tool description gains a sentence saying a claim is now checked at write time in supported hosts.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>SageFs.Tests/WriteScopeTests.fs</code> (new): <code>WHY - a write onto a file another member claimed is refused and names the holder</code>. Builds a <code>CohortFrame</code> with one claim by member B, calls <code>decide</code> as member A. Fails to compile today.</li>
+<li><code>WHY - a write outside the checkout is refused with or without a token</code>.</li>
+<li>Property (FsCheck): for any generated repo-relative path, scope prefix and set of claims, <code>decide</code> returns <code>Allowed</code> only if the canonical path is within the checkout, within the prefix, and overlaps no claim held by another member. Draw paths with <code>..</code>, <code>.</code>, empty segments, mixed separators and case variants, and use <code>ClaimScope.overlaps</code> as an independent oracle in the property.</li>
+<li><code>WHY - a symlink inside the checkout that points outside it is OutsideCheckout</code>: the edge resolver with a fake filesystem (link <code>src/out -&gt; /etc</code>) and a real-filesystem variant on Linux in a temp directory.</li>
+<li><code>WHY - a new file under a new directory resolves through its first existing ancestor</code>.</li>
+<li>Fail-closed: a resolver that throws gives <code>PathUnresolvable</code>, never <code>Allowed</code>; the daemon not answering gives the shell's <code>Advising</code> or <code>Enforcing</code> reply for the boundary cells only (a local path check against the checkout root the shell can do itself without the daemon), and never allows an outside-checkout path.</li>
+<li>Adapter fixtures per host: recorded file-tool inputs (from the capture step in <code>repl-guard-for-other-agents</code>) parse to the target path set. Codex's <code>apply_patch</code> carries several paths in one patch text; the adapter returns a list and the verdict is the worst of them. A property: for any patch with N paths, one refused path refuses the call and names that path.</li>
+<li>Simulation <code>SageFs.Simulation/WriteScopeSim.fs</code>, in the style of <code>CohortSpec.fs</code>: seeded ops <code>Claim</code>, <code>Release</code>, <code>Reassign</code>, <code>Depart</code>, <code>Write</code>, <code>Rename</code>, <code>Restart</code> by three members over a small tree, folded through the real cohort <code>decide</code> and <code>WriteScope.decide</code>. Invariants: a write is never allowed onto a file held by another present member; a departed member's orphaned claim (<code>reassign_claim</code> pending) is reported as such, not as free; a write is never allowed after the claim holder's fence moved on without the writer re-claiming. Twins: <code>LexicalOnlyTwin</code> (skips resolution, so the symlink case passes), <code>IgnoresOrphanedTwin</code> (treats an orphaned claim as free), <code>PrefixStartsWithTwin</code> (the <code>StartsWith</code> check the claim-path work removed), <code>TrustsClaimerNameTwin</code> (uses the <code>agentName</code> the call passes instead of the bound identity). Each must trip an invariant.</li>
+<li>Outcome gate, local <code>--integration-hosts</code> tier (shared with the other two host items): the matrix above, per installed host, with the file's bytes and mtime read after the run. A cell that cannot be exercised on a host (it has no file-tool hook) is reported as <code>NotEnforceable</code> in a printed table and fails the tier unless the host is on an explicit documented-uncovered list in the repo, so uncoverage is a decision made in a file and not a skip.</li>
+</ol>
+<p>No wall-clock waits.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Test 1 to 3 and <code>WriteScope.fs</code> (pure). Owns <code>SageFs.Core/WriteScope.fs</code>, its test file, <code>SageFs.Core.fsproj</code>.</li>
+<li>Tests 4 to 6 and the edge resolver (<code>SageFs/WriteScopeEdge.fs</code>) with an injected filesystem. Parallel with 1 after the types exist.</li>
+<li>The simulation (test 8). Owns <code>SageFs.Simulation/WriteScopeSim.fs</code>. Parallel with 2.</li>
+<li>The route and <code>EndpointContracts.fs</code> entry; the daemon-side wiring that reads the frame and grant. Owns the route region in <code>McpServer.fs</code>.</li>
+<li>The Claude Code shell via the <code>HostAdapter</code> layer, then Codex (<code>apply_patch</code> list case), then the others as the capture step allows. File-disjoint per host.</li>
+<li><code>.SageFs/write-scope.json</code>, the mode setting, install flags, docs (<code>docs/agents.md</code>, <code>docs/mcp-tools.md</code> Scope section: the &ldquo;policy, not a sandbox&rdquo; sentence gets its new exact limit).</li>
+<li>Test 9.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Does a PreToolUse hook run for every file tool in each host, including MultiEdit and NotebookEdit, and for sub-agents (the Claude docs say hooks run inside sub-agents, with <code>agent_id</code>)? The capture step records it.</li>
+<li>Hook cost on a burst of edits (an agent can write 50 files in a minute). One local HTTP call per edit should be about a millisecond; confirm, and if not, have the shell cache the frame for a few hundred milliseconds keyed by the frame's own version.</li>
+<li>How often an agent legitimately writes outside the checkout (a scratch dir, <code>/tmp</code>, a sibling worktree). Count in a day of real sessions from the host transcripts. The extra-roots list has to cover them or the guard trains people to turn it off.</li>
+<li>How many writes today would have been refused (replay a week of transcripts' file tool calls through <code>decide</code>). That number is the real argument for or against the feature; it can be measured with no product code once the pure function exists.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>False refusals are costly: a guard that blocks legitimate writes gets disabled. <code>Advising</code> for the unclaimed case and a replay measurement before enforcement are the mitigation.</li>
+<li>The identity gap above. Without per-sub-agent tokens most multi-agent runs get only the boundary and the claim-holder note.</li>
+<li>Hosts that fail open on a hook timeout (Copilot's command hooks do) make this advisory there.</li>
+<li>Depends on <code>repl-guard-for-other-agents</code> (adapters, capture), <code>a-token-per-subagent-in-claude-code</code> and <code>a-token-for-every-daemon-call</code> (identity and route authentication). Feeds <code>claim-an-interface</code> (a <code>.fsi</code> claim is checked by the same path function) and <code>drive-real-agents-as-members</code>, whose driver could answer the host's permission request with this verdict.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>M for the pure decision, resolver, route and Claude shell. L with four hosts and the simulation.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Ship the boundary (outside the checkout) first and the claim check later? Recommendation: yes. The boundary needs no identity, and the replay number tells you whether the claim check is worth turning on.</li>
+<li>Default mode for a write onto an unclaimed in-scope file: advise or refuse? Recommendation: advise, with a one-line reminder to <code>acquire_claim</code>.</li>
+<li>Static Claude <code>permissions.deny</code> for the data dir and <code>.git/hooks</code>: include in the installer? Recommendation: yes, opt-in flag, because it also covers shell redirections.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

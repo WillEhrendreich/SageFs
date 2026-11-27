@@ -1,0 +1,170 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/OperatorStore.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/OperatorStore.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Runtime.InteropServices
+<a id="L6"></a>   6  open System.Security.Cryptography
+<a id="L7"></a>   7  open SageFs.EdgeCredential
+<a id="L8"></a>   8  open SageFs.OperatorFile
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// The shell around `OperatorFile`: `operator.token` in the data directory, made on first need and read back on
+<a id="L11"></a>  11  /// every later start. The decisions are in SageFs.Core/OperatorFile.fs; this module does the file work for each
+<a id="L12"></a>  12  /// effect it asks for. Only the credential&#39;s SHA-256 is held in memory by the daemon. The person&#39;s own tools read
+<a id="L13"></a>  13  /// the file (`sagefs member mint`), and so does anything else running as the same user, which the docs say.
+<a id="L14"></a>  14  module OperatorStore =
+<a id="L15"></a>  15  
+<a id="L16"></a>  16    /// The credential file&#39;s name inside the data directory.
+<a id="L17"></a>  17    [&lt;Literal&gt;]
+<a id="L18"></a>  18    let FileName = &quot;operator.token&quot;
+<a id="L19"></a>  19  
+<a id="L20"></a>  20    let pathIn (dataDir: string) : string = Path.Combine(dataDir, FileName)
+<a id="L21"></a>  21  
+<a id="L22"></a>  22    let ownerOnlyUnixMode : UnixFileMode = UnixFileMode.UserRead ||| UnixFileMode.UserWrite
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    let octalOf (mode: UnixFileMode) : string = Convert.ToString(int mode, 8)
+<a id="L25"></a>  25  
+<a id="L26"></a>  26    /// What a file&#39;s mode says about who can read it. On Windows the file is given an ACL for the current user alone
+<a id="L27"></a>  27    /// when it is made, and that is not read back here: nothing in this repo can run that case, so it is unverified.
+<a id="L28"></a>  28    let modeOf (path: string) : FileMode =
+<a id="L29"></a>  29      match OperatingSystem.IsWindows() with
+<a id="L30"></a>  30      | true -&gt; FileMode.OwnerOnly
+<a id="L31"></a>  31      | false -&gt;
+<a id="L32"></a>  32        match File.GetUnixFileMode path with
+<a id="L33"></a>  33        | mode when mode = ownerOnlyUnixMode -&gt; FileMode.OwnerOnly
+<a id="L34"></a>  34        | mode -&gt; FileMode.TooWide(octalOf mode)
+<a id="L35"></a>  35  
+<a id="L36"></a>  36    /// Windows: only the current user, nothing inherited.
+<a id="L37"></a>  37    let restrictToCurrentUser (path: string) : unit =
+<a id="L38"></a>  38      match OperatingSystem.IsWindows() with
+<a id="L39"></a>  39      | false -&gt; ()
+<a id="L40"></a>  40      | true -&gt;
+<a id="L41"></a>  41        let info = FileInfo path
+<a id="L42"></a>  42        let security = System.IO.FileSystemAclExtensions.GetAccessControl info
+<a id="L43"></a>  43        security.SetAccessRuleProtection(true, false)
+<a id="L44"></a>  44        let user = System.Security.Principal.WindowsIdentity.GetCurrent().User
+<a id="L45"></a>  45        security.AddAccessRule(
+<a id="L46"></a>  46          System.Security.AccessControl.FileSystemAccessRule(user, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow))
+<a id="L47"></a>  47        System.IO.FileSystemAclExtensions.SetAccessControl(info, security)
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    /// Created with owner-only mode in the same call that creates it, so there is no moment it is wider.
+<a id="L50"></a>  50    let writeOwnerOnly (FilePath path) (text: string) : unit =
+<a id="L51"></a>  51      let options = FileStreamOptions(Mode = System.IO.FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None)
+<a id="L52"></a>  52      match OperatingSystem.IsWindows() with
+<a id="L53"></a>  53      | true -&gt; ()
+<a id="L54"></a>  54      | false -&gt; options.UnixCreateMode &lt;- ownerOnlyUnixMode
+<a id="L55"></a>  55      use stream = new FileStream(path, options)
+<a id="L56"></a>  56      use writer = new StreamWriter(stream)
+<a id="L57"></a>  57      writer.Write text
+<a id="L58"></a>  58      writer.Flush()
+<a id="L59"></a>  59      stream.Flush true
+<a id="L60"></a>  60      restrictToCurrentUser path
+<a id="L61"></a>  61  
+<a id="L62"></a>  62    /// link(2): a new name for a file, failing if the name is taken. The one atomic &quot;create only if absent&quot; that
+<a id="L63"></a>  63    /// publishes a whole file. File.Move without overwrite is not it: measured on this runtime, eight threads moving
+<a id="L64"></a>  64    /// to one target had several succeed in the same run, each replacing the last winner.
+<a id="L65"></a>  65    module Native =
+<a id="L66"></a>  66      [&lt;DllImport(&quot;libc&quot;, EntryPoint = &quot;link&quot;, SetLastError = true)&gt;]
+<a id="L67"></a>  67      extern int unixLink(string existing, string created)
+<a id="L68"></a>  68  
+<a id="L69"></a>  69    /// Move `temp` to `target` only if `target` does not exist, atomically. On Published `temp` is gone; on any other
+<a id="L70"></a>  70    /// answer it is still there, and the machine discards it.
+<a id="L71"></a>  71    let publishExclusive (FilePath temp) (FilePath target) : Answer =
+<a id="L72"></a>  72      match OperatingSystem.IsWindows() with
+<a id="L73"></a>  73      | true -&gt;
+<a id="L74"></a>  74        // MoveFileEx without MOVEFILE_REPLACE_EXISTING fails when the target exists, atomically.
+<a id="L75"></a>  75        try
+<a id="L76"></a>  76          File.Move(temp, target, false)
+<a id="L77"></a>  77          Answer.Published
+<a id="L78"></a>  78        with :? IOException when File.Exists target -&gt; Answer.TargetAlreadyExists
+<a id="L79"></a>  79      | false -&gt;
+<a id="L80"></a>  80        match Native.unixLink(temp, target) with
+<a id="L81"></a>  81        | 0 -&gt;
+<a id="L82"></a>  82          File.Delete temp
+<a id="L83"></a>  83          Answer.Published
+<a id="L84"></a>  84        | _ when File.Exists target -&gt; Answer.TargetAlreadyExists
+<a id="L85"></a>  85        | _ -&gt; Answer.Failed &quot;link(2) refused to publish operator.token and nothing is at that name&quot;
+<a id="L86"></a>  86  
+<a id="L87"></a>  87    /// The files one run of the machine uses, named so two daemons never share a temporary file.
+<a id="L88"></a>  88    type World(dataDir: string) =
+<a id="L89"></a>  89      let target = pathIn dataDir
+<a id="L90"></a>  90      let temp = Path.Combine(dataDir, sprintf &quot;%s.%d.%s.tmp&quot; FileName Environment.ProcessId (Guid.NewGuid().ToString &quot;N&quot;))
+<a id="L91"></a>  91  
+<a id="L92"></a>  92      member _.Target : string = target
+<a id="L93"></a>  93  
+<a id="L94"></a>  94      member _.Run(effect: Effect) : Answer =
+<a id="L95"></a>  95        try
+<a id="L96"></a>  96          match effect with
+<a id="L97"></a>  97          | Effect.ReadTarget -&gt;
+<a id="L98"></a>  98            match File.Exists target with
+<a id="L99"></a>  99            | false -&gt; Answer.Observed Observation.Missing
+<a id="L100"></a> 100            | true -&gt; Answer.Observed(Observation.Present(File.ReadAllText target, modeOf target))
+<a id="L101"></a> 101          | Effect.WriteTemp credential -&gt;
+<a id="L102"></a> 102            Directory.CreateDirectory dataDir |&gt; ignore
+<a id="L103"></a> 103            writeOwnerOnly (FilePath temp) credential
+<a id="L104"></a> 104            Answer.TempWritten
+<a id="L105"></a> 105          | Effect.ReadTempMode -&gt; Answer.TempModeIs(modeOf temp)
+<a id="L106"></a> 106          | Effect.PublishExclusive -&gt; publishExclusive (FilePath temp) (FilePath target)
+<a id="L107"></a> 107          | Effect.DiscardTemp -&gt;
+<a id="L108"></a> 108            File.Delete temp
+<a id="L109"></a> 109            Answer.Discarded
+<a id="L110"></a> 110        with
+<a id="L111"></a> 111        | :? IOException as ex -&gt; Answer.Failed ex.Message
+<a id="L112"></a> 112        | :? UnauthorizedAccessException as ex -&gt; Answer.Failed ex.Message
+<a id="L113"></a> 113        | :? NotSupportedException as ex -&gt; Answer.Failed ex.Message
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    /// Run the machine to its end against the real files: the credential&#39;s hash, or the refusal and so the fix.
+<a id="L116"></a> 116    let load (dataDir: string) : Result&lt;OperatorHash, Refusal&gt; =
+<a id="L117"></a> 117      let world = World dataDir
+<a id="L118"></a> 118      let rec drive (state: State, effect: Effect option) =
+<a id="L119"></a> 119        match state, effect with
+<a id="L120"></a> 120        | State.Finished result, _ -&gt; result
+<a id="L121"></a> 121        | _, None -&gt; Error(Refusal.Io &quot;the machine stopped without finishing&quot;)
+<a id="L122"></a> 122        | _, Some pending -&gt; drive (next (RandomNumberGenerator.GetBytes OperatorCredential.entropyBytes) state (world.Run pending))
+<a id="L123"></a> 123      drive start
+<a id="L124"></a> 124  
+<a id="L125"></a> 125    /// What the daemon holds after it tried to make the credential: its hash, or why it has none. A daemon with none
+<a id="L126"></a> 126    /// still answers the routes that need it, with the fix, and every other route is unaffected.
+<a id="L127"></a> 127    [&lt;RequireQualifiedAccess&gt;]
+<a id="L128"></a> 128    type OperatorAccess =
+<a id="L129"></a> 129      | Ready of OperatorHash
+<a id="L130"></a> 130      | Unavailable of Refusal
+<a id="L131"></a> 131  
+<a id="L132"></a> 132    let accessOf (result: Result&lt;OperatorHash, Refusal&gt;) : OperatorAccess =
+<a id="L133"></a> 133      match result with
+<a id="L134"></a> 134      | Ok hash -&gt; OperatorAccess.Ready hash
+<a id="L135"></a> 135      | Error refusal -&gt; OperatorAccess.Unavailable refusal
+<a id="L136"></a> 136  
+<a id="L137"></a> 137    /// Why the person&#39;s own tools cannot get the credential.
+<a id="L138"></a> 138    [&lt;RequireQualifiedAccess&gt;]
+<a id="L139"></a> 139    type ReadRefusal =
+<a id="L140"></a> 140      | NoFile of path: string
+<a id="L141"></a> 141      | NotACredential of path: string
+<a id="L142"></a> 142      | Unreadable of path: string * reason: string
+<a id="L143"></a> 143  
+<a id="L144"></a> 144    module ReadRefusal =
+<a id="L145"></a> 145      let describe (refusal: ReadRefusal) : string =
+<a id="L146"></a> 146        match refusal with
+<a id="L147"></a> 147        | ReadRefusal.NoFile path -&gt; sprintf &quot;There is no operator credential at %s. Start the daemon once, with the same SAGEFS_DATA_DIR, and it makes one.&quot; path
+<a id="L148"></a> 148        | ReadRefusal.NotACredential path -&gt; sprintf &quot;%s does not hold an operator credential. Delete it and restart the daemon to make a new one.&quot; path
+<a id="L149"></a> 149        | ReadRefusal.Unreadable(path, reason) -&gt; sprintf &quot;%s could not be read: %s&quot; path reason
+<a id="L150"></a> 150  
+<a id="L151"></a> 151    /// The credential text, for a launcher or a CLI verb that runs as the person who owns the data directory.
+<a id="L152"></a> 152    let readCredential (dataDir: string) : Result&lt;string, ReadRefusal&gt; =
+<a id="L153"></a> 153      let path = pathIn dataDir
+<a id="L154"></a> 154      try
+<a id="L155"></a> 155        match File.Exists path with
+<a id="L156"></a> 156        | false -&gt; Error(ReadRefusal.NoFile path)
+<a id="L157"></a> 157        | true -&gt;
+<a id="L158"></a> 158          let credential = (File.ReadAllText path).Trim()
+<a id="L159"></a> 159          match OperatorCredential.isWellFormed credential with
+<a id="L160"></a> 160          | true -&gt; Ok credential
+<a id="L161"></a> 161          | false -&gt; Error(ReadRefusal.NotACredential path)
+<a id="L162"></a> 162      with
+<a id="L163"></a> 163      | :? IOException as ex -&gt; Error(ReadRefusal.Unreadable(path, ex.Message))
+<a id="L164"></a> 164      | :? UnauthorizedAccessException as ex -&gt; Error(ReadRefusal.Unreadable(path, ex.Message))
+<a id="L165"></a> 165  
+</pre></body></html>

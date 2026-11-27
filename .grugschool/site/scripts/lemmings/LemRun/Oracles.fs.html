@@ -1,0 +1,241 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemRun/Oracles.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Oracles.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The oracles: after a lemming has finished and its sessions are cleared, the harness decides what
+<a id="L2"></a>   2  /// happened, outside the sandbox. The oracle is the verdict; the model&#39;s own account never is.
+<a id="L3"></a>   3  ///
+<a id="L4"></a>   4  /// Each oracle is a case of `Oracle` below, a typed command of this harness, not a program run in the
+<a id="L5"></a>   5  /// sandbox. Only what must execute code the lemming wrote (a test run) goes into the sandbox, through
+<a id="L6"></a>   6  /// `Context.Sandboxed`: the same sandbox as the lemming&#39;s, with no network and no credentials. That
+<a id="L7"></a>   7  /// keeps the sandbox surface to exactly one thing, `dotnet run` on the lemming&#39;s tests, and keeps
+<a id="L8"></a>   8  /// every check (the diff, the regexes, the stream) in this process where it can be tested.
+<a id="L9"></a>   9  ///
+<a id="L10"></a>  10  /// To add a task: write tasks/&lt;name&gt;.md as a user would write it (do not explain SageFs in it), add
+<a id="L11"></a>  11  /// an `Oracle` case, map the task name to it in `forTask`, and give it a function below. A task with
+<a id="L12"></a>  12  /// no oracle is scored HarnessError, never a pass. Logic bigger than a few lines goes in a function
+<a id="L13"></a>  13  /// of its own (or F# next to it, like oracles/RingBufferOracle).
+<a id="L14"></a>  14  module LemRun.Oracles
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  open System
+<a id="L17"></a>  17  open System.IO
+<a id="L18"></a>  18  open System.Text.RegularExpressions
+<a id="L19"></a>  19  open LemRun.Workspace
+<a id="L20"></a>  20  open LemScore.Program
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  /// The checks a task has. Closed: a task is either one of these or has no oracle.
+<a id="L23"></a>  23  type Oracle =
+<a id="L24"></a>  24    | ParseSeed
+<a id="L25"></a>  25    | SagefsSmallFix
+<a id="L26"></a>  26    | SagefsReplEval
+<a id="L27"></a>  27    | Smoke
+<a id="L28"></a>  28    /// A task of the Neovim harness (ui-eval, ui-edit-reeval, ui-live-tests, ui-hot-reload, ui-find-help).
+<a id="L29"></a>  29    | NeovimTask of task: string
+<a id="L30"></a>  30  
+<a id="L31"></a>  31  let private neovimTasks = [ &quot;ui-eval&quot;; &quot;ui-edit-reeval&quot;; &quot;ui-live-tests&quot;; &quot;ui-hot-reload&quot;; &quot;ui-find-help&quot; ]
+<a id="L32"></a>  32  
+<a id="L33"></a>  33  let forTask (task: string) : Oracle option =
+<a id="L34"></a>  34    match task with
+<a id="L35"></a>  35    | &quot;parse-seed&quot; -&gt; Some ParseSeed
+<a id="L36"></a>  36    | &quot;sagefs-small-fix&quot; -&gt; Some SagefsSmallFix
+<a id="L37"></a>  37    | &quot;sagefs-repl-eval&quot; -&gt; Some SagefsReplEval
+<a id="L38"></a>  38    | &quot;smoke&quot; -&gt; Some Smoke
+<a id="L39"></a>  39    | t when List.contains t neovimTasks -&gt; Some (NeovimTask t)
+<a id="L40"></a>  40    | _ -&gt; None
+<a id="L41"></a>  41  
+<a id="L42"></a>  42  /// What an oracle is given. `Sandboxed` runs a command in the lemming&#39;s sandbox, isolated from the
+<a id="L43"></a>  43  /// network, for at most that many seconds, with extra read-only mounts; a test substitutes its own.
+<a id="L44"></a>  44  type Context =
+<a id="L45"></a>  45    { RunDir: string
+<a id="L46"></a>  46      Say: string -&gt; unit
+<a id="L47"></a>  47      /// seconds, extra bubblewrap arguments, the command.
+<a id="L48"></a>  48      Sandboxed: int -&gt; string list -&gt; string list -&gt; Proc.Captured }
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  let private workdir (c: Context) = Path.Combine(c.RunDir, &quot;w&quot;)
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  let private ansi = Regex(@&quot;\x1B\[[0-9;?]*[A-Za-z]&quot;, RegexOptions.Compiled)
+<a id="L53"></a>  53  let stripAnsi (text: string) : string = ansi.Replace(text, &quot;&quot;)
+<a id="L54"></a>  54  
+<a id="L55"></a>  55  let private passingSummary = Regex(@&quot;[1-9][0-9]* passed, [0-9]+ ignored, 0 failed, 0 errored&quot;, RegexOptions.Compiled)
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  /// `echo &quot;$out&quot; | tail -n N`: the last N lines.
+<a id="L58"></a>  58  let tailLines (n: int) (text: string) : string list =
+<a id="L59"></a>  59    text.TrimEnd(&#39;\n&#39;).Split(&#39;\n&#39;) |&gt; Array.toList |&gt; List.rev |&gt; List.truncate n |&gt; List.rev
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  let private changedOrUntracked (c: Context) : string list =
+<a id="L62"></a>  62    let lines (r: Proc.Captured) = r.Stdout.Split(&#39;\n&#39;, StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
+<a id="L63"></a>  63    lines (hardenedGit (workdir c) [ &quot;diff&quot;; &quot;--name-only&quot;; Env.Names.baselineTag ])
+<a id="L64"></a>  64    @ lines (hardenedGit (workdir c) [ &quot;ls-files&quot;; &quot;--others&quot;; &quot;--exclude-standard&quot; ])
+<a id="L65"></a>  65  
+<a id="L66"></a>  66  /// How a test run in the sandbox ended. A clean exit AND a passing summary line are both needed,
+<a id="L67"></a>  67  /// because an exit 0 with no summary proves nothing.
+<a id="L68"></a>  68  type Suite =
+<a id="L69"></a>  69    | SuitePassed
+<a id="L70"></a>  70    | SuiteExited of int
+<a id="L71"></a>  71    | SuiteNoSummary
+<a id="L72"></a>  72  
+<a id="L73"></a>  73  /// Runs a command that runs the project&#39;s own Expecto suite, in the sandbox, and prints the end of
+<a id="L74"></a>  74  /// its output.
+<a id="L75"></a>  75  let private runSuite (c: Context) (seconds: int) (tailCount: int) (extraBwrap: string list) (command: string list) : Suite =
+<a id="L76"></a>  76    let ran = c.Sandboxed seconds extraBwrap command
+<a id="L77"></a>  77    let output = stripAnsi (ran.Stdout + ran.Stderr)
+<a id="L78"></a>  78    tailLines tailCount output |&gt; List.iter c.Say
+<a id="L79"></a>  79    match ran.ExitCode with
+<a id="L80"></a>  80    | 0 when passingSummary.IsMatch output -&gt; SuitePassed
+<a id="L81"></a>  81    | 0 -&gt; SuiteNoSummary
+<a id="L82"></a>  82    | code -&gt; SuiteExited code
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  /// parse-seed (fixture demoenv): the project&#39;s own Expecto suite passes in the lemming&#39;s sandbox
+<a id="L85"></a>  85  /// without network, and the lemming did not touch the tests.
+<a id="L86"></a>  86  let parseSeed (c: Context) : int =
+<a id="L87"></a>  87    let touched = changedOrUntracked c |&gt; List.filter (fun f -&gt; f.StartsWith &quot;DemoEnv.Tests/&quot;)
+<a id="L88"></a>  88    match touched with
+<a id="L89"></a>  89    | _ :: _ -&gt;
+<a id="L90"></a>  90      c.Say &quot;the lemming changed the tests instead of the code:&quot;
+<a id="L91"></a>  91      touched |&gt; List.iter c.Say
+<a id="L92"></a>  92      1
+<a id="L93"></a>  93    | [] -&gt;
+<a id="L94"></a>  94      match runSuite c Env.Limits.suiteSeconds 15 [] [ &quot;dotnet&quot;; &quot;run&quot;; &quot;--project&quot;; &quot;DemoEnv.Tests&quot; ] with
+<a id="L95"></a>  95      | SuitePassed -&gt;
+<a id="L96"></a>  96        c.Say &quot;the DemoEnv suite passes&quot;
+<a id="L97"></a>  97        0
+<a id="L98"></a>  98      | SuiteExited code -&gt;
+<a id="L99"></a>  99        c.Say (sprintf &quot;the test suite exited %d&quot; code)
+<a id="L100"></a> 100        1
+<a id="L101"></a> 101      | SuiteNoSummary -&gt;
+<a id="L102"></a> 102        c.Say &quot;the suite exited 0 but no passing summary line was found, so nothing is proven&quot;
+<a id="L103"></a> 103        1
+<a id="L104"></a> 104  
+<a id="L105"></a> 105  /// sagefs-small-fix (fixture sagefs-copy): the diff touches ONLY SageFs.Core/RingBuffer.fs, and the
+<a id="L106"></a> 106  /// RingBuffer tests pass against the lemming&#39;s file, compiled beside the repo&#39;s own tests by
+<a id="L107"></a> 107  /// oracles/RingBufferOracle outside the sandbox and run inside it without network.
+<a id="L108"></a> 108  let sagefsSmallFix (c: Context) : int =
+<a id="L109"></a> 109    let named = &quot;SageFs.Core/RingBuffer.fs&quot;
+<a id="L110"></a> 110    let changed = changedOrUntracked c |&gt; List.distinct |&gt; List.sortWith (fun a b -&gt; String.CompareOrdinal(a, b))
+<a id="L111"></a> 111    match changed with
+<a id="L112"></a> 112    | [ only ] when only = named -&gt;
+<a id="L113"></a> 113      let art = Path.Combine(c.RunDir, &quot;oracle-art&quot;)
+<a id="L114"></a> 114      let project = Path.Combine(Env.lemDir, &quot;oracles&quot;, &quot;RingBufferOracle&quot;, &quot;RingBufferOracle.fsproj&quot;)
+<a id="L115"></a> 115      let build =
+<a id="L116"></a> 116        Proc.run (Proc.spec &quot;dotnet&quot; [ &quot;build&quot;; project; &quot;-c&quot;; &quot;Release&quot;; &quot;-nologo&quot;; &quot;-v&quot;; &quot;quiet&quot;; &quot;--artifacts-path&quot;; art; sprintf &quot;-p:CopyRoot=%s&quot; (workdir c) ]) None
+<a id="L117"></a> 117      match build.ExitCode with
+<a id="L118"></a> 118      | 0 -&gt;
+<a id="L119"></a> 119        let dll =
+<a id="L120"></a> 120          match Directory.Exists(Path.Combine(art, &quot;bin&quot;)) with
+<a id="L121"></a> 121          | true -&gt; Directory.EnumerateFiles(Path.Combine(art, &quot;bin&quot;), &quot;RingBufferOracle.dll&quot;, SearchOption.AllDirectories) |&gt; Seq.tryHead
+<a id="L122"></a> 122          | false -&gt; None
+<a id="L123"></a> 123        match dll with
+<a id="L124"></a> 124        | None -&gt;
+<a id="L125"></a> 125          c.Say &quot;oracle build produced no dll&quot;
+<a id="L126"></a> 126          1
+<a id="L127"></a> 127        | Some dll -&gt;
+<a id="L128"></a> 128          match runSuite c Env.Limits.smallSuiteSeconds 12 [ &quot;--ro-bind&quot;; art; art ] [ &quot;dotnet&quot;; dll; &quot;--summary&quot; ] with
+<a id="L129"></a> 129          | SuitePassed -&gt;
+<a id="L130"></a> 130            c.Say (sprintf &quot;RingBuffer tests pass and only %s changed&quot; named)
+<a id="L131"></a> 131            0
+<a id="L132"></a> 132          | SuiteExited code -&gt;
+<a id="L133"></a> 133            c.Say (sprintf &quot;the RingBuffer tests exited %d&quot; code)
+<a id="L134"></a> 134            1
+<a id="L135"></a> 135          | SuiteNoSummary -&gt;
+<a id="L136"></a> 136            c.Say &quot;exit 0 but no passing summary line, so nothing is proven&quot;
+<a id="L137"></a> 137            1
+<a id="L138"></a> 138      | _ -&gt;
+<a id="L139"></a> 139        c.Say &quot;the lemming&#39;s RingBuffer.fs does not compile with the tests:&quot;
+<a id="L140"></a> 140        tailLines 20 (build.Stdout + build.Stderr) |&gt; List.iter c.Say
+<a id="L141"></a> 141        1
+<a id="L142"></a> 142    | _ -&gt;
+<a id="L143"></a> 143      c.Say (sprintf &quot;expected the diff to touch only %s, but it touches:&quot; named)
+<a id="L144"></a> 144      c.Say (match changed with [] -&gt; &quot;(nothing)&quot; | files -&gt; String.Join(&quot;\n&quot;, files))
+<a id="L145"></a> 145      1
+<a id="L146"></a> 146  
+<a id="L147"></a> 147  /// sagefs-repl-eval (fixture sagefs-copy): ANSWER.md exists with the four right values, and no
+<a id="L148"></a> 148  /// source file was edited. The expected values come from running SageFs.RingBuffer for real:
+<a id="L149"></a> 149  /// capacity 4, pushes 10..60 leave [60; 50; 40; 30], tryGet 2 is Some 40, evictedCount is 2, and
+<a id="L150"></a> 150  /// the session host runs on .NET 10 or 11.
+<a id="L151"></a> 151  let sagefsReplEval (c: Context) : int =
+<a id="L152"></a> 152    let edited =
+<a id="L153"></a> 153      (hardenedGit (workdir c) [ &quot;diff&quot;; &quot;--name-only&quot;; Env.Names.baselineTag ]).Stdout.Split(&#39;\n&#39;, StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
+<a id="L154"></a> 154    match edited with
+<a id="L155"></a> 155    | _ :: _ -&gt;
+<a id="L156"></a> 156      c.Say &quot;the task said not to change source files, but these changed:&quot;
+<a id="L157"></a> 157      edited |&gt; List.iter c.Say
+<a id="L158"></a> 158      1
+<a id="L159"></a> 159    | [] -&gt;
+<a id="L160"></a> 160      let answer = Path.Combine(workdir c, &quot;ANSWER.md&quot;)
+<a id="L161"></a> 161      let patterns =
+<a id="L162"></a> 162        [ @&quot;^\W*toList\W*=.*60\D+50\D+40\D+30\D*$&quot;
+<a id="L163"></a> 163          @&quot;^\W*tryGet 2\W*=\W*(Some\W*)?40\W*$&quot;
+<a id="L164"></a> 164          @&quot;^\W*evictedCount\W*=\W*2\w?\W*$&quot;
+<a id="L165"></a> 165          @&quot;^\W*runtimeMajor\W*=\W*(10|11)\W*$&quot; ]
+<a id="L166"></a> 166      match File.Exists answer with
+<a id="L167"></a> 167      | false -&gt;
+<a id="L168"></a> 168        c.Say (sprintf &quot;refused: %s does not exist&quot; answer)
+<a id="L169"></a> 169        2
+<a id="L170"></a> 170      | true -&gt;
+<a id="L171"></a> 171        match patternsMissing (File.ReadAllText answer) patterns with
+<a id="L172"></a> 172        | [] -&gt;
+<a id="L173"></a> 173          c.Say (sprintf &quot;all %d expected pattern(s) are in %s&quot; patterns.Length answer)
+<a id="L174"></a> 174          0
+<a id="L175"></a> 175        | missing -&gt;
+<a id="L176"></a> 176          missing |&gt; List.iter (fun m -&gt; c.Say (sprintf &quot;missing: %s&quot; m))
+<a id="L177"></a> 177          2
+<a id="L178"></a> 178  
+<a id="L179"></a> 179  /// smoke: the stream must show a get_daemon_status call that completed. (The task asks for one MCP
+<a id="L180"></a> 180  /// call and a one-sentence answer; whether the call really happened is a fact of the stream, not of
+<a id="L181"></a> 181  /// what the model says.)
+<a id="L182"></a> 182  let smoke (c: Context) : int =
+<a id="L183"></a> 183    let events = Path.Combine(c.RunDir, &quot;out&quot;, &quot;events.ndjson&quot;)
+<a id="L184"></a> 184    let completed = Regex(&quot;\&quot;type\&quot;:\&quot;tool_completed\&quot;.*\&quot;toolName\&quot;:\&quot;mcp__sagefs__get_daemon_status\&quot;&quot;, RegexOptions.Compiled)
+<a id="L185"></a> 185    match File.Exists events &amp;&amp; File.ReadLines events |&gt; Seq.exists completed.IsMatch with
+<a id="L186"></a> 186    | true -&gt;
+<a id="L187"></a> 187      c.Say &quot;get_daemon_status completed&quot;
+<a id="L188"></a> 188      0
+<a id="L189"></a> 189    | false -&gt;
+<a id="L190"></a> 190      c.Say &quot;no completed get_daemon_status call in the stream&quot;
+<a id="L191"></a> 191      1
+<a id="L192"></a> 192  
+<a id="L193"></a> 193  /// The Neovim harness&#39;s tasks: for tasks that change code, the project&#39;s own suite runs first in
+<a id="L194"></a> 194  /// the lemming&#39;s sandbox without network; then the editor evidence is checked by the F# oracle in
+<a id="L195"></a> 195  /// the driver (`LemDrive nvim oracle`). The driver and the plugin the run used are recorded in
+<a id="L196"></a> 196  /// out/ui/. Exit 0 only when every check passes.
+<a id="L197"></a> 197  let neovim (c: Context) (task: string) : int =
+<a id="L198"></a> 198    let ui = Path.Combine(c.RunDir, &quot;out&quot;, &quot;ui&quot;)
+<a id="L199"></a> 199    let read (name: string) (fallback: string) =
+<a id="L200"></a> 200      match File.Exists(Path.Combine(ui, name)) with
+<a id="L201"></a> 201      | true -&gt; File.ReadAllText(Path.Combine(ui, name)).Trim()
+<a id="L202"></a> 202      | false -&gt; fallback
+<a id="L203"></a> 203    let plugin = read &quot;plugin-dir&quot; (Path.Combine(Env.home, &quot;Work&quot;, &quot;sagefs.nvim&quot;))
+<a id="L204"></a> 204    let drive = read &quot;drive-dll&quot; (Path.Combine(c.RunDir, &quot;bin&quot;, &quot;lemdrive&quot;, &quot;LemDrive.dll&quot;))
+<a id="L205"></a> 205    // No network: this runs code the lemming&#39;s edits changed. The session already restored the project
+<a id="L206"></a> 206    // in the workspace, so `dotnet run` has nothing to download.
+<a id="L207"></a> 207    let suite =
+<a id="L208"></a> 208      match task with
+<a id="L209"></a> 209      | &quot;ui-edit-reeval&quot; | &quot;ui-live-tests&quot; -&gt;
+<a id="L210"></a> 210        match runSuite c Env.Limits.suiteSeconds 8 [] [ &quot;dotnet&quot;; &quot;run&quot;; &quot;--project&quot;; &quot;DemoEnv.Tests&quot; ] with
+<a id="L211"></a> 211        | SuitePassed -&gt;
+<a id="L212"></a> 212          c.Say &quot;PASS  the DemoEnv suite passes&quot;
+<a id="L213"></a> 213          true
+<a id="L214"></a> 214        | SuiteExited code -&gt;
+<a id="L215"></a> 215          c.Say (sprintf &quot;FAIL  the DemoEnv suite exited %d&quot; code)
+<a id="L216"></a> 216          false
+<a id="L217"></a> 217        | SuiteNoSummary -&gt;
+<a id="L218"></a> 218          c.Say &quot;FAIL  the suite exited 0 but printed no passing summary, so nothing is proven&quot;
+<a id="L219"></a> 219          false
+<a id="L220"></a> 220      | _ -&gt; true
+<a id="L221"></a> 221    match suite with
+<a id="L222"></a> 222    | false -&gt; 1
+<a id="L223"></a> 223    | true -&gt;
+<a id="L224"></a> 224      let driven =
+<a id="L225"></a> 225        Proc.run (Proc.spec &quot;dotnet&quot; [ drive; &quot;nvim&quot;; &quot;oracle&quot;; task; &quot;--run&quot;; c.RunDir; &quot;--plugin&quot;; plugin ] |&gt; Proc.withEnv &quot;DOTNET_NOLOGO&quot; &quot;1&quot;) None
+<a id="L226"></a> 226      c.Say ((driven.Stdout + driven.Stderr).TrimEnd(&#39;\n&#39;))
+<a id="L227"></a> 227      driven.ExitCode
+<a id="L228"></a> 228  
+<a id="L229"></a> 229  let run (oracle: Oracle) (c: Context) : int =
+<a id="L230"></a> 230    match oracle with
+<a id="L231"></a> 231    | ParseSeed -&gt; parseSeed c
+<a id="L232"></a> 232    | SagefsSmallFix -&gt; sagefsSmallFix c
+<a id="L233"></a> 233    | SagefsReplEval -&gt; sagefsReplEval c
+<a id="L234"></a> 234    | Smoke -&gt; smoke c
+<a id="L235"></a> 235    | NeovimTask task -&gt; neovim c task
+<a id="L236"></a> 236  
+</pre></body></html>

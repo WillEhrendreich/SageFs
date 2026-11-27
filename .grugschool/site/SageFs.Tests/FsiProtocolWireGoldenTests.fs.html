@@ -1,0 +1,376 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/FsiProtocolWireGoldenTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/FsiProtocolWireGoldenTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.FsiProtocolWireGoldenTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// The FSI host protocol&#39;s wire bytes, pinned. The codec in SageFs.FsiHost/FsiProtocol.fs is generic over the
+<a id="L4"></a>   4  /// protocol&#39;s own F# types, and it is the hot path of every eval and every live-testing cycle, so it gets
+<a id="L5"></a>   5  /// rewritten for speed. This file is what makes &quot;the wire did not change&quot; a test instead of a hope.
+<a id="L6"></a>   6  ///
+<a id="L7"></a>   7  /// Two golden files, both produced by the codec itself:
+<a id="L8"></a>   8  ///   * `wire-golden.tsv`   : one line per sample value, `name&lt;TAB&gt;json`. The samples are built from the types by
+<a id="L9"></a>   9  ///                           reflection (every case of `Request` and `Response`, with every case of every union they
+<a id="L10"></a>  10  ///                           carry reached), so a new case or field is covered without touching this file. Each
+<a id="L11"></a>  11  ///                           line pins the ENCODING (byte for byte) and the DECODING (the json reads back as the
+<a id="L12"></a>  12  ///                           value).
+<a id="L13"></a>  13  ///   * `errors-golden.tsv` : one line per malformed or odd input, `kind&lt;TAB&gt;input&lt;TAB&gt;result`. Pins which error comes
+<a id="L14"></a>  14  ///                           back for which input, and which odd-but-valid inputs are still accepted.
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// A deliberate protocol change (a field or case added) changes the encoding of the samples that mention it, and
+<a id="L17"></a>  17  /// the failure says which line. Re-pin with `SAGEFS_UPDATE_FSI_WIRE_GOLDEN=1`, run this list once, and review the diff.
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  open System
+<a id="L20"></a>  20  open System.Collections.Generic
+<a id="L21"></a>  21  open System.IO
+<a id="L22"></a>  22  open Expecto
+<a id="L23"></a>  23  open Expecto.Flip
+<a id="L24"></a>  24  open Microsoft.FSharp.Reflection
+<a id="L25"></a>  25  open SageFs.FsiHost.FsiProtocol
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  let private repoRoot = RepoPaths.repoPathFull [||]
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  let private goldenDir = Path.Combine(repoRoot, &quot;SageFs.Tests&quot;, &quot;fixtures&quot;, &quot;FsiProtocol&quot;)
+<a id="L30"></a>  30  
+<a id="L31"></a>  31  [&lt;Literal&gt;]
+<a id="L32"></a>  32  let private UpdateVariable = &quot;SAGEFS_UPDATE_FSI_WIRE_GOLDEN&quot;
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  let private updateRequested () =
+<a id="L35"></a>  35    match Environment.GetEnvironmentVariable UpdateVariable with
+<a id="L36"></a>  36    | null -&gt; false
+<a id="L37"></a>  37    | value -&gt; value = &quot;1&quot; || value.Equals(&quot;true&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  let private texts =
+<a id="L40"></a>  40    [| &quot;plain&quot;
+<a id="L41"></a>  41       &quot;line1\nline2\r\nline3&quot;
+<a id="L42"></a>  42       &quot;quote \&quot; backslash \\ slash /&quot;
+<a id="L43"></a>  43       &quot;\u0000\u0001\u001f control&quot;
+<a id="L44"></a>  44       &quot;日本語 &#128640; &#233;moji&quot;
+<a id="L45"></a>  45       &quot;&lt;tag a=&#39;b&#39;&gt; &amp; &lt;/tag&gt;&quot;
+<a id="L46"></a>  46       &quot;&quot;
+<a id="L47"></a>  47       &quot;{\&quot;case\&quot;:\&quot;Shutdown\&quot;}&quot;
+<a id="L48"></a>  48       &quot;tab\there&quot; |]
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  let private ints = [| 0; 1; -1; 42; Int32.MaxValue; Int32.MinValue; 7 |]
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  let private int64s = [| 0L; 1L; -1L; 9007199254740993L; Int64.MaxValue; Int64.MinValue; 123456789012L |]
+<a id="L53"></a>  53  
+<a id="L54"></a>  54  let private moments =
+<a id="L55"></a>  55    [| DateTimeOffset(2026, 10, 17, 12, 30, 45, TimeSpan(2, 0, 0)).AddTicks 1234L
+<a id="L56"></a>  56       DateTimeOffset.UnixEpoch
+<a id="L57"></a>  57       DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan(-5, -30, 0)) |]
+<a id="L58"></a>  58  
+<a id="L59"></a>  59  let private durations = [| TimeSpan.Zero; TimeSpan.FromTicks 15000000L; TimeSpan.FromTicks -1L; TimeSpan.FromTicks 123456789L |]
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  /// The lengths lists and arrays are given, in turn.
+<a id="L62"></a>  62  let private listLengths = [| 2; 1; 3; 0; 2 |]
+<a id="L63"></a>  63  
+<a id="L64"></a>  64  /// How deep a list or array is still filled; below it they are empty, so a recursive type ends.
+<a id="L65"></a>  65  let private fillDepth = 5
+<a id="L66"></a>  66  
+<a id="L67"></a>  67  /// How deep a union still picks by rarity; below it, the case with the fewest fields, so a recursive union ends.
+<a id="L68"></a>  68  let private unionDepth = 12
+<a id="L69"></a>  69  
+<a id="L70"></a>  70  /// Builds sample values from types. Deterministic: every leaf cycles through a fixed table, and a union picks the case
+<a id="L71"></a>  71  /// it has produced FEWEST times (ties to the lowest tag), so across enough samples every case of every union is reached.
+<a id="L72"></a>  72  type private Sampler() =
+<a id="L73"></a>  73    let visited = Dictionary&lt;string, int&gt;()
+<a id="L74"></a>  74    let mutable textCounter = 0
+<a id="L75"></a>  75    let mutable intCounter = 0
+<a id="L76"></a>  76    let mutable int64Counter = 0
+<a id="L77"></a>  77    let mutable boolCounter = 0
+<a id="L78"></a>  78    let mutable listCounter = 0
+<a id="L79"></a>  79    let mutable momentCounter = 0
+<a id="L80"></a>  80    let mutable durationCounter = 0
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    member _.Visited = visited
+<a id="L83"></a>  83  
+<a id="L84"></a>  84    /// Each variant starts at a different point in the length cycle. The cycle&#39;s zero slot
+<a id="L85"></a>  85    /// can otherwise lock a rare list (like DetourReport.Refusals) to empty in every variant
+<a id="L86"></a>  86    /// of one top-level case, so the cases inside it are never sampled and the coverage
+<a id="L87"></a>  87    /// promise below fails no matter how many samples are built.
+<a id="L88"></a>  88    member _.ShiftListCycle() = listCounter &lt;- listCounter + 1
+<a id="L89"></a>  89  
+<a id="L90"></a>  90    member this.Sample(depth: int, t: Type) : obj =
+<a id="L91"></a>  91      if t = typeof&lt;string&gt; then
+<a id="L92"></a>  92        textCounter &lt;- textCounter + 1
+<a id="L93"></a>  93        box texts.[textCounter % texts.Length]
+<a id="L94"></a>  94      elif t = typeof&lt;int&gt; then
+<a id="L95"></a>  95        intCounter &lt;- intCounter + 1
+<a id="L96"></a>  96        box ints.[intCounter % ints.Length]
+<a id="L97"></a>  97      elif t = typeof&lt;int64&gt; then
+<a id="L98"></a>  98        int64Counter &lt;- int64Counter + 1
+<a id="L99"></a>  99        box int64s.[int64Counter % int64s.Length]
+<a id="L100"></a> 100      elif t = typeof&lt;bool&gt; then
+<a id="L101"></a> 101        boolCounter &lt;- boolCounter + 1
+<a id="L102"></a> 102        box (boolCounter % 2 = 0)
+<a id="L103"></a> 103      elif t = typeof&lt;DateTimeOffset&gt; then
+<a id="L104"></a> 104        momentCounter &lt;- momentCounter + 1
+<a id="L105"></a> 105        box moments.[momentCounter % moments.Length]
+<a id="L106"></a> 106      elif t = typeof&lt;TimeSpan&gt; then
+<a id="L107"></a> 107        durationCounter &lt;- durationCounter + 1
+<a id="L108"></a> 108        box durations.[durationCounter % durations.Length]
+<a id="L109"></a> 109      elif t.IsGenericType &amp;&amp; t.GetGenericTypeDefinition() = typedefof&lt;list&lt;_&gt;&gt; then
+<a id="L110"></a> 110        let elementType = t.GetGenericArguments().[0]
+<a id="L111"></a> 111        let items = this.Items(depth, elementType)
+<a id="L112"></a> 112        let listType = typedefof&lt;list&lt;_&gt;&gt;.MakeGenericType elementType
+<a id="L113"></a> 113        let cons = listType.GetMethod(&quot;Cons&quot;)
+<a id="L114"></a> 114        let empty = listType.GetProperty(&quot;Empty&quot;).GetValue null
+<a id="L115"></a> 115        Array.foldBack (fun item tail -&gt; cons.Invoke(null, [| item; tail |])) items empty
+<a id="L116"></a> 116      elif t.IsArray then
+<a id="L117"></a> 117        let elementType = t.GetElementType()
+<a id="L118"></a> 118        let items = this.Items(depth, elementType)
+<a id="L119"></a> 119        let array = Array.CreateInstance(elementType, items.Length)
+<a id="L120"></a> 120        items |&gt; Array.iteri (fun index item -&gt; array.SetValue(item, index))
+<a id="L121"></a> 121        box array
+<a id="L122"></a> 122      elif FSharpType.IsRecord t then
+<a id="L123"></a> 123        let values = FSharpType.GetRecordFields t |&gt; Array.map (fun field -&gt; this.Sample(depth + 1, field.PropertyType))
+<a id="L124"></a> 124        FSharpValue.MakeRecord(t, values)
+<a id="L125"></a> 125      elif FSharpType.IsUnion t then
+<a id="L126"></a> 126        let cases = FSharpType.GetUnionCases t
+<a id="L127"></a> 127        let key (case: UnionCaseInfo) = t.FullName + &quot;.&quot; + case.Name
+<a id="L128"></a> 128        let count case =
+<a id="L129"></a> 129          match visited.TryGetValue(key case) with
+<a id="L130"></a> 130          | true, n -&gt; n
+<a id="L131"></a> 131          | false, _ -&gt; 0
+<a id="L132"></a> 132        let chosen =
+<a id="L133"></a> 133          match depth &gt; unionDepth with
+<a id="L134"></a> 134          | true -&gt; cases |&gt; Array.minBy (fun case -&gt; case.GetFields().Length)
+<a id="L135"></a> 135          | false -&gt; cases |&gt; Array.minBy count
+<a id="L136"></a> 136        this.OfCase(depth, t, chosen)
+<a id="L137"></a> 137      else
+<a id="L138"></a> 138        invalidOp (sprintf &quot;no sample for %s&quot; t.FullName)
+<a id="L139"></a> 139  
+<a id="L140"></a> 140    member this.OfCase(depth: int, t: Type, case: UnionCaseInfo) : obj =
+<a id="L141"></a> 141      let key = t.FullName + &quot;.&quot; + case.Name
+<a id="L142"></a> 142      visited.[key] &lt;- (match visited.TryGetValue key with | true, n -&gt; n + 1 | false, _ -&gt; 1)
+<a id="L143"></a> 143      let values = case.GetFields() |&gt; Array.map (fun field -&gt; this.Sample(depth + 1, field.PropertyType))
+<a id="L144"></a> 144      FSharpValue.MakeUnion(case, values)
+<a id="L145"></a> 145  
+<a id="L146"></a> 146    /// Some elements, in a cycle of lengths that includes empty, so empty and non-empty both occur; none below the fill depth.
+<a id="L147"></a> 147    member this.Items(depth: int, elementType: Type) : obj[] =
+<a id="L148"></a> 148      match depth &gt; fillDepth with
+<a id="L149"></a> 149      | true -&gt; [||]
+<a id="L150"></a> 150      | false -&gt;
+<a id="L151"></a> 151        listCounter &lt;- listCounter + 1
+<a id="L152"></a> 152        let count = listLengths.[listCounter % listLengths.Length]
+<a id="L153"></a> 153        Array.init count (fun _ -&gt; this.Sample(depth + 1, elementType))
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  type private Sample =
+<a id="L156"></a> 156    | RequestSample of name: string * Request
+<a id="L157"></a> 157    | ResponseSample of name: string * Response
+<a id="L158"></a> 158  
+<a id="L159"></a> 159  /// Every union type reachable from `types` (through lists, arrays, records and union cases), themselves included.
+<a id="L160"></a> 160  let private unionsReachableFrom (types: Type list) : Type list =
+<a id="L161"></a> 161    let seen = HashSet&lt;Type&gt;()
+<a id="L162"></a> 162    let unions = ResizeArray&lt;Type&gt;()
+<a id="L163"></a> 163    let rec walk (t: Type) =
+<a id="L164"></a> 164      if seen.Add t then
+<a id="L165"></a> 165        if t.IsGenericType &amp;&amp; t.GetGenericTypeDefinition() = typedefof&lt;list&lt;_&gt;&gt; then walk (t.GetGenericArguments().[0])
+<a id="L166"></a> 166        elif t.IsArray then walk (t.GetElementType())
+<a id="L167"></a> 167        elif FSharpType.IsRecord t then FSharpType.GetRecordFields t |&gt; Array.iter (fun field -&gt; walk field.PropertyType)
+<a id="L168"></a> 168        elif FSharpType.IsUnion t then
+<a id="L169"></a> 169          unions.Add t
+<a id="L170"></a> 170          FSharpType.GetUnionCases t |&gt; Array.iter (fun case -&gt; case.GetFields() |&gt; Array.iter (fun field -&gt; walk field.PropertyType))
+<a id="L171"></a> 171    types |&gt; List.iter walk
+<a id="L172"></a> 172    List.ofSeq unions
+<a id="L173"></a> 173  
+<a id="L174"></a> 174  /// The fewest and most samples of one top-level case. A case is sampled until every case of every union its fields
+<a id="L175"></a> 175  /// reach has been produced somewhere (and at least the minimum, so it also appears with different leaf values).
+<a id="L176"></a> 176  let private fewestSamples = 2
+<a id="L177"></a> 177  let private mostSamples = 60
+<a id="L178"></a> 178  
+<a id="L179"></a> 179  let private build () : Sampler * Sample list =
+<a id="L180"></a> 180    let sampler = Sampler()
+<a id="L181"></a> 181    let isCovered (union: Type) =
+<a id="L182"></a> 182      FSharpType.GetUnionCases union |&gt; Array.forall (fun case -&gt; sampler.Visited.ContainsKey(union.FullName + &quot;.&quot; + case.Name))
+<a id="L183"></a> 183    let sampleCase (topLevel: Type) (case: UnionCaseInfo) (make: string -&gt; obj -&gt; Sample) : Sample list =
+<a id="L184"></a> 184      let reach = unionsReachableFrom (case.GetFields() |&gt; Array.map (fun field -&gt; field.PropertyType) |&gt; List.ofArray)
+<a id="L185"></a> 185      let rec loop (variant: int) (acc: Sample list) =
+<a id="L186"></a> 186        sampler.ShiftListCycle()
+<a id="L187"></a> 187        let value = sampler.OfCase(0, topLevel, case)
+<a id="L188"></a> 188        let acc = make (sprintf &quot;%s.%s#%d&quot; topLevel.Name case.Name variant) value :: acc
+<a id="L189"></a> 189        match variant + 1 &gt;= mostSamples || (variant + 1 &gt;= fewestSamples &amp;&amp; List.forall isCovered reach) with
+<a id="L190"></a> 190        | true -&gt; List.rev acc
+<a id="L191"></a> 191        | false -&gt; loop (variant + 1) acc
+<a id="L192"></a> 192      loop 0 []
+<a id="L193"></a> 193    let samples =
+<a id="L194"></a> 194      [ for case in FSharpType.GetUnionCases typeof&lt;Request&gt; do
+<a id="L195"></a> 195          yield! sampleCase typeof&lt;Request&gt; case (fun name value -&gt; RequestSample(name, value :?&gt; Request))
+<a id="L196"></a> 196        for case in FSharpType.GetUnionCases typeof&lt;Response&gt; do
+<a id="L197"></a> 197          yield! sampleCase typeof&lt;Response&gt; case (fun name value -&gt; ResponseSample(name, value :?&gt; Response)) ]
+<a id="L198"></a> 198    sampler, samples
+<a id="L199"></a> 199  
+<a id="L200"></a> 200  let private nameOf sample =
+<a id="L201"></a> 201    match sample with
+<a id="L202"></a> 202    | RequestSample(name, _)
+<a id="L203"></a> 203    | ResponseSample(name, _) -&gt; name
+<a id="L204"></a> 204  
+<a id="L205"></a> 205  let private encodeSample sample =
+<a id="L206"></a> 206    match sample with
+<a id="L207"></a> 207    | RequestSample(_, request) -&gt; encodeRequest request
+<a id="L208"></a> 208    | ResponseSample(_, response) -&gt; encodeResponse response
+<a id="L209"></a> 209  
+<a id="L210"></a> 210  /// True when `json` decodes back to exactly the sample&#39;s value.
+<a id="L211"></a> 211  let private readsBackAs sample (json: string) =
+<a id="L212"></a> 212    match sample with
+<a id="L213"></a> 213    | RequestSample(_, request) -&gt; decodeRequest json = Result.Ok request
+<a id="L214"></a> 214    | ResponseSample(_, response) -&gt; decodeResponse json = Result.Ok response
+<a id="L215"></a> 215  
+<a id="L216"></a> 216  /// Every union type the protocol carries, found from the types, so the coverage check has nothing to keep in step.
+<a id="L217"></a> 217  let private reachableUnions () : Type list = unionsReachableFrom [ typeof&lt;Request&gt;; typeof&lt;Response&gt; ]
+<a id="L218"></a> 218  
+<a id="L219"></a> 219  let private readGolden (file: string) : string list =
+<a id="L220"></a> 220    let path = Path.Combine(goldenDir, file)
+<a id="L221"></a> 221    File.Exists path
+<a id="L222"></a> 222    |&gt; Expect.isTrue (sprintf &quot;golden file &#39;%s&#39; should exist; run with %s=1 to create it&quot; file UpdateVariable)
+<a id="L223"></a> 223    File.ReadAllLines path |&gt; List.ofArray
+<a id="L224"></a> 224  
+<a id="L225"></a> 225  let private writeGolden (file: string) (lines: string list) =
+<a id="L226"></a> 226    Directory.CreateDirectory goldenDir |&gt; ignore
+<a id="L227"></a> 227    File.WriteAllLines(Path.Combine(goldenDir, file), lines)
+<a id="L228"></a> 228  
+<a id="L229"></a> 229  let private wireFile = &quot;wire-golden.tsv&quot;
+<a id="L230"></a> 230  let private errorsFile = &quot;errors-golden.tsv&quot;
+<a id="L231"></a> 231  
+<a id="L232"></a> 232  // ---- malformed and odd inputs ---------------------------------------------------------------
+<a id="L233"></a> 233  
+<a id="L234"></a> 234  type private Decoder =
+<a id="L235"></a> 235    | AsRequest
+<a id="L236"></a> 236    | AsResponse
+<a id="L237"></a> 237  
+<a id="L238"></a> 238  /// One input, shown as the codec answers it. NotJson shows only its tag: the parser&#39;s wording is the runtime&#39;s.
+<a id="L239"></a> 239  let private describeAnswer (result: Result&lt;&#39;a, ProtocolError&gt;) : string =
+<a id="L240"></a> 240    match result with
+<a id="L241"></a> 241    | Result.Ok value -&gt; sprintf &quot;Ok %A&quot; value |&gt; fun text -&gt; text.Replace(&quot;\r&quot;, &quot;&quot;).Replace(&quot;\n&quot;, &quot; &quot;)
+<a id="L242"></a> 242    | Result.Error(NotJson _) -&gt; &quot;Error NotJson&quot;
+<a id="L243"></a> 243    | Result.Error error -&gt; sprintf &quot;Error %A | %s&quot; error (describeError error)
+<a id="L244"></a> 244  
+<a id="L245"></a> 245  let private answer (decoder: Decoder) (input: string) : string =
+<a id="L246"></a> 246    match decoder with
+<a id="L247"></a> 247    | AsRequest -&gt; describeAnswer (decodeRequest input)
+<a id="L248"></a> 248    | AsResponse -&gt; describeAnswer (decodeResponse input)
+<a id="L249"></a> 249  
+<a id="L250"></a> 250  let private requestInputs =
+<a id="L251"></a> 251    [ &quot;null&quot;; &quot;123&quot;; &quot;\&quot;str\&quot;&quot;; &quot;[1,2,3]&quot;; &quot;{}&quot;; &quot;true&quot;; &quot;&quot;; &quot;   &quot;; &quot;{nope&quot;; &quot;{\&quot;case\&quot;:&quot;
+<a id="L252"></a> 252      &quot;&quot;&quot;{&quot;case&quot;:42}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:null}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:[&quot;Eval&quot;]}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;eval&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;dance&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;&quot;}&quot;&quot;&quot;
+<a id="L253"></a> 253      &quot;&quot;&quot;{&quot;Case&quot;:&quot;Interrupt&quot;}&quot;&quot;&quot;
+<a id="L254"></a> 254      // an Interrupt names the request it is for; without the id it is refused, and extras are ignored
+<a id="L255"></a> 255      &quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:7}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:7,&quot;extra&quot;:1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;7&quot;}}&quot;&quot;&quot;
+<a id="L256"></a> 256      &quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;fields&quot;:5}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;other&quot;:[1,{&quot;a&quot;:null}]}&quot;&quot;&quot;
+<a id="L257"></a> 257      // an escaped property name is the same name
+<a id="L258"></a> 258      &quot;{\&quot;c\\u0061se\&quot;:\&quot;Interrupt\&quot;}&quot;; &quot;{\&quot;case\&quot;:\&quot;Interr\\u0075pt\&quot;}&quot;
+<a id="L259"></a> 259      // duplicate properties
+<a id="L260"></a> 260      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;case&quot;:&quot;Shutdown&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;case&quot;:&quot;Eval&quot;}&quot;&quot;&quot;
+<a id="L261"></a> 261      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;id&quot;:2,&quot;code&quot;:&quot;a&quot;,&quot;code&quot;:&quot;b&quot;}}&quot;&quot;&quot;
+<a id="L262"></a> 262      // fields: missing, wrong kind, wrong content
+<a id="L263"></a> 263      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:null}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:5}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:[1,&quot;a&quot;]}&quot;&quot;&quot;
+<a id="L264"></a> 264      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;
+<a id="L265"></a> 265      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;x&quot;,&quot;code&quot;:1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:null}}&quot;&quot;&quot;
+<a id="L266"></a> 266      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:&quot;a&quot;,&quot;extra&quot;:true}}&quot;&quot;&quot;
+<a id="L267"></a> 267      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:-9223372036854775808,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:9223372036854775808,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;
+<a id="L268"></a> 268      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1.5,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1e3,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1.0,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;
+<a id="L269"></a> 269      &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:-0,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;1&quot;,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:true,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;
+<a id="L270"></a> 270      // int and int64 limits
+<a id="L271"></a> 271      &quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:2147483647}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:2147483648}}&quot;&quot;&quot;
+<a id="L272"></a> 272      &quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:-2147483648}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:1.5}}&quot;&quot;&quot;
+<a id="L273"></a> 273      &quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:&quot;2&quot;}}&quot;&quot;&quot;
+<a id="L274"></a> 274      // a list of strings: elements, order of errors
+<a id="L275"></a> 275      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[&quot;x&quot;,&quot;y&quot;]}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[]}}&quot;&quot;&quot;
+<a id="L276"></a> 276      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:&quot;x&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[&quot;x&quot;,2,3]}}&quot;&quot;&quot;
+<a id="L277"></a> 277      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:null}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:{}}}&quot;&quot;&quot;
+<a id="L278"></a> 278      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:5,&quot;path&quot;:[7]}}&quot;&quot;&quot;
+<a id="L279"></a> 279      // a list of int64
+<a id="L280"></a> 280      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[1,2,3],&quot;bound&quot;:600000000}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[1,&quot;2&quot;],&quot;bound&quot;:600000000}}&quot;&quot;&quot;
+<a id="L281"></a> 281      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:&quot;x&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:1.5}}&quot;&quot;&quot;
+<a id="L282"></a> 282      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:-1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:null}}&quot;&quot;&quot;
+<a id="L283"></a> 283      // a nested union
+<a id="L284"></a> 284      &quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{&quot;case&quot;:&quot;Safe&quot;}}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{&quot;case&quot;:&quot;Nope&quot;}}}&quot;&quot;&quot;
+<a id="L285"></a> 285      &quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:&quot;Safe&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{}}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot; ]
+<a id="L286"></a> 286  
+<a id="L287"></a> 287  let private responseInputs =
+<a id="L288"></a> 288    [ &quot;null&quot;; &quot;{}&quot;; &quot;[]&quot;; &quot;{nope&quot;
+<a id="L289"></a> 289      &quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:&quot;r&quot;,&quot;fsharpCore&quot;:&quot;f&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:&quot;r&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:1,&quot;fsharpCore&quot;:&quot;f&quot;}}&quot;&quot;&quot;
+<a id="L290"></a> 290      &quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdOut&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdErr&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;
+<a id="L291"></a> 291      &quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdAll&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:&quot;StdOut&quot;,&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;
+<a id="L292"></a> 292      // a record list: elements, order of errors, empty
+<a id="L293"></a> 293      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[]}}&quot;&quot;&quot;
+<a id="L294"></a> 294      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;}]}}&quot;&quot;&quot;
+<a id="L295"></a> 295      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;},{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;}]}}&quot;&quot;&quot;
+<a id="L296"></a> 296      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;},{&quot;DisplayText&quot;:1,&quot;ReplacementText&quot;:2}]}}&quot;&quot;&quot;
+<a id="L297"></a> 297      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[null]}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[[]]}}&quot;&quot;&quot;
+<a id="L298"></a> 298      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:{}}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:&quot;x&quot;}}&quot;&quot;&quot;
+<a id="L299"></a> 299      &quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;,&quot;More&quot;:1}]}}&quot;&quot;&quot;
+<a id="L300"></a> 300      // diagnostics: a record with ints and a union
+<a id="L301"></a> 301      &quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagError&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;
+<a id="L302"></a> 302      &quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagBoom&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;
+<a id="L303"></a> 303      &quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagInfo&quot;},&quot;ErrorNumber&quot;:&quot;1&quot;,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;
+<a id="L304"></a> 304      &quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagInfo&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3}]}}&quot;&quot;&quot;
+<a id="L305"></a> 305      // a union case carrying fields, reached through another union
+<a id="L306"></a> 306      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{&quot;message&quot;:&quot;bad&quot;}},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L307"></a> 307      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L308"></a> 308      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{}},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L309"></a> 309      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalSucceeded&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L310"></a> 310      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalInterrupted&quot;,&quot;fields&quot;:3},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L311"></a> 311      // a reply with no cost at all: the cost is a field of the protocol, not an optional extra
+<a id="L312"></a> 312      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalSucceeded&quot;},&quot;diagnostics&quot;:[]}}&quot;&quot;&quot;
+<a id="L313"></a> 313      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalNeverRan&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;
+<a id="L314"></a> 314      &quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{&quot;message&quot;:&quot;bad&quot;}}}}&quot;&quot;&quot;
+<a id="L315"></a> 315      // an odd nesting: a bool, a struct union, a tuple-like record, a timespan and a moment
+<a id="L316"></a> 316      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:true}}}}&quot;&quot;&quot;
+<a id="L317"></a> 317      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:&quot;true&quot;}}}}&quot;&quot;&quot;
+<a id="L318"></a> 318      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:1}}}}&quot;&quot;&quot;
+<a id="L319"></a> 319      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:null}}}}&quot;&quot;&quot;
+<a id="L320"></a> 320      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasUnbound&quot;}}}&quot;&quot;&quot;
+<a id="L321"></a> 321      &quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasNotBool&quot;,&quot;fields&quot;:{&quot;typeName&quot;:&quot;T&quot;}}}}&quot;&quot;&quot;
+<a id="L322"></a> 322      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentRefused&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reason&quot;:&quot;nope&quot;}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentRefused&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reason&quot;:null}}&quot;&quot;&quot;
+<a id="L323"></a> 323      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,&quot;b&quot;]}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,null]}}&quot;&quot;&quot;
+<a id="L324"></a> 324      &quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,{&quot;x&quot;:1}]}}&quot;&quot;&quot; ]
+<a id="L325"></a> 325  
+<a id="L326"></a> 326  let private errorLines () : string list =
+<a id="L327"></a> 327    [ for input in requestInputs -&gt; sprintf &quot;request\t%s\t%s&quot; (input.Replace(&quot;\t&quot;, &quot;\\t&quot;)) (answer AsRequest input)
+<a id="L328"></a> 328      for input in responseInputs -&gt; sprintf &quot;response\t%s\t%s&quot; (input.Replace(&quot;\t&quot;, &quot;\\t&quot;)) (answer AsResponse input) ]
+<a id="L329"></a> 329  
+<a id="L330"></a> 330  [&lt;Tests&gt;]
+<a id="L331"></a> 331  let tests =
+<a id="L332"></a> 332    testList &quot;FsiProtocol wire golden&quot; [
+<a id="L333"></a> 333      testCase &quot;the samples reach every case of every union the protocol carries&quot; &lt;| fun _ -&gt;
+<a id="L334"></a> 334        let sampler, _ = build ()
+<a id="L335"></a> 335        let missing =
+<a id="L336"></a> 336          [ for union in reachableUnions () do
+<a id="L337"></a> 337              for case in FSharpType.GetUnionCases union do
+<a id="L338"></a> 338                match sampler.Visited.ContainsKey(union.FullName + &quot;.&quot; + case.Name) with
+<a id="L339"></a> 339                | true -&gt; ()
+<a id="L340"></a> 340                | false -&gt; yield union.FullName + &quot;.&quot; + case.Name ]
+<a id="L341"></a> 341        Expect.equal &quot;every union case is sampled&quot; [] missing
+<a id="L342"></a> 342  
+<a id="L343"></a> 343      testCase &quot;every sample encodes to exactly the pinned wire text and reads back as itself&quot; &lt;| fun _ -&gt;
+<a id="L344"></a> 344        let _, samples = build ()
+<a id="L345"></a> 345        let lines = samples |&gt; List.map (fun sample -&gt; sprintf &quot;%s\t%s&quot; (nameOf sample) (encodeSample sample))
+<a id="L346"></a> 346        match updateRequested () with
+<a id="L347"></a> 347        | true -&gt;
+<a id="L348"></a> 348          writeGolden wireFile lines
+<a id="L349"></a> 349          printfn &quot;%s=1: wrote %d wire samples to %s&quot; UpdateVariable lines.Length wireFile
+<a id="L350"></a> 350        | false -&gt;
+<a id="L351"></a> 351          let pinned = readGolden wireFile
+<a id="L352"></a> 352          Expect.equal &quot;same number of samples&quot; pinned.Length lines.Length
+<a id="L353"></a> 353          List.zip3 pinned lines samples
+<a id="L354"></a> 354          |&gt; List.iter (fun (pin, now, sample) -&gt;
+<a id="L355"></a> 355            Expect.equal (sprintf &quot;the wire text of %s&quot; (nameOf sample)) pin now
+<a id="L356"></a> 356            let json = pin.Substring(pin.IndexOf &#39;\t&#39; + 1)
+<a id="L357"></a> 357            readsBackAs sample json |&gt; Expect.isTrue (sprintf &quot;the pinned text of %s reads back as the sample&quot; (nameOf sample)))
+<a id="L358"></a> 358  
+<a id="L359"></a> 359      testCase &quot;every malformed or odd input gets exactly the pinned answer&quot; &lt;| fun _ -&gt;
+<a id="L360"></a> 360        let lines = errorLines ()
+<a id="L361"></a> 361        match updateRequested () with
+<a id="L362"></a> 362        | true -&gt;
+<a id="L363"></a> 363          writeGolden errorsFile lines
+<a id="L364"></a> 364          printfn &quot;%s=1: wrote %d answers to %s&quot; UpdateVariable lines.Length errorsFile
+<a id="L365"></a> 365        | false -&gt;
+<a id="L366"></a> 366          let pinned = readGolden errorsFile
+<a id="L367"></a> 367          Expect.equal &quot;same number of inputs&quot; pinned.Length lines.Length
+<a id="L368"></a> 368          List.zip pinned lines
+<a id="L369"></a> 369          |&gt; List.iter (fun (pin, now) -&gt; Expect.equal (sprintf &quot;the answer for %s&quot; (pin.Substring(0, min 90 pin.Length))) pin now)
+<a id="L370"></a> 370    ]
+<a id="L371"></a> 371  
+</pre></body></html>

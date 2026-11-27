@@ -1,0 +1,37 @@
+# page	state	by	note
+topics/binary-persistence-contract.md	reviewed	HungerG	persistence sources and proof windows checked
+topics/buffer-vs-disk-freshness.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/cohort-gate-proves-a-negative.md	reviewed	HungerG	checked fixture setup, green baseline, negative assertion and claim evidence
+topics/cohort-state-and-veto-proofs.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/core-adoption-version-gate.md	reviewed	HungerG	Applied the review key and prose corrections.
+topics/daemon-port-ownership-ttl.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/daemon-worker-process-model.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/debug-hold-lifetime.md	reviewed	HungerG	Applied the reviewed quiz keys and ran the proof.
+topics/dock-view-state.md	reviewed	HungerG	source anchors and proof windows checked
+topics/fsharp-core-rewrite.md	reviewed	HungerG	source anchors and proof windows checked
+topics/fsharp-core-variant.md	reviewed	HungerG	source anchors and proof windows checked
+topics/fsharp-values-make-state-explicit.md	reviewed	HungerG	foundational types and proof windows checked
+topics/host-bound-reset.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/host-build-cache.md	reviewed	HungerG	source anchors and proof windows checked
+topics/host-lifecycle.md	reviewed	HungerG	source anchors and proof windows checked
+topics/hygiene-decisions.md	reviewed	HungerG	source anchors and proof windows checked
+topics/mcp-bridge-and-test-contracts.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/oracle-owns-the-verdict.md	reviewed	HungerG	checked task evidence, citations, proof output and quiz mapping
+topics/pure-outcome-scoring.md	reviewed	HungerG	checked outcome branches, eval split, citations and quiz mapping
+topics/recorder-keeps-the-edge-explicit.md	reviewed	HungerG	checked dependency boundary, injected effects, browser evidence, skipped beats and exception path
+topics/repo-root-resolution.md	reviewed	HungerG	source anchors and proof windows checked
+topics/run-app-delta-serialization.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/sagefs-boot.md	reviewed	school author	Checked boot order, port ownership and sweep refusals against source.
+topics/sagefs-cohorts.md	reviewed	school author	Checked seat counts, row caps, owner subscription and stream guards against source.
+topics/sagefs-dashboard.md	reviewed	school author	Checked per-tab state, route refusals, sinks and retarget cleanup against source.
+topics/sagefs-live-tweaks.md	reviewed	school author	Checked dashboard prerequisites, row states, panel presence and grid geometry against source and tests.
+topics/sagefs-loop.md	reviewed	school author	Checked message routing, cycle ownership and result bounds against source and tests.
+topics/sagefs-mcp.md	reviewed	school author	Checked loop prerequisites, worker routing, typed errors, call-time gating, identity and fan-out policy against source.
+topics/sandbox-tripwire-and-version-skew.md	reviewed	HungerG	checked sandbox limits, tripwire scope, version rules and proof output
+topics/seed-before-the-baseline.md	reviewed	HungerG	checked seed order, exact replacement, baseline diff and exclusions
+topics/session-seam.md	reviewed	HungerG	source anchors and proof windows checked
+topics/sse-snapshot-contract.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/suite-proof-needs-a-summary.md	reviewed	HungerG	checked summary requirements, protected tests, unfiltered runner and controls
+topics/watcher-mailbox.md	reviewed	HungerG	Read the source and ran the saved proof.
+topics/wire-contract.md	reviewed	HungerG	source anchors and proof windows checked
+topics/worktree-session-roots.md	reviewed	HungerG	Read the source and ran the saved proof.

@@ -1,0 +1,613 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Instrumentation.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/Instrumentation.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System.Diagnostics
+<a id="L4"></a>   4  open System.Diagnostics.Metrics
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  /// Centralized OTel instrumentation for SageFs.
+<a id="L7"></a>   7  /// SessionManager: session lifecycle spans and counters.
+<a id="L8"></a>   8  /// Test cycle: end-to-end file-change → test-result timing.
+<a id="L9"></a>   9  /// When no collector is attached, StartActivity returns null (~50ns no-op).
+<a id="L10"></a>  10  module Instrumentation =
+<a id="L11"></a>  11  
+<a id="L12"></a>  12    let sessionSource = new ActivitySource(&quot;SageFs.SessionManager&quot;)
+<a id="L13"></a>  13    let testCycleSource = new ActivitySource(&quot;SageFs.TestCycle&quot;)
+<a id="L14"></a>  14    let mcpSource = new ActivitySource(&quot;SageFs.Mcp&quot;)
+<a id="L15"></a>  15    let elmloopSource = new ActivitySource(&quot;SageFs.ElmLoop&quot;)
+<a id="L16"></a>  16    let daemonSource = new ActivitySource(&quot;SageFs.Daemon&quot;)
+<a id="L17"></a>  17  
+<a id="L18"></a>  18    let sessionMeter = new Meter(&quot;SageFs.SessionManager&quot;)
+<a id="L19"></a>  19    let testCycleMeter = new Meter(&quot;SageFs.TestCycle&quot;)
+<a id="L20"></a>  20    let mcpMeter = new Meter(&quot;SageFs.Mcp&quot;)
+<a id="L21"></a>  21    let daemonMeter = new Meter(&quot;SageFs.Daemon&quot;)
+<a id="L22"></a>  22    let renderMeter = new Meter(&quot;SageFs.RenderPipeline&quot;)
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    // Daemon startup timing
+<a id="L25"></a>  25    let startupDurationMs =
+<a id="L26"></a>  26      daemonMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.daemon.startup_duration_ms&quot;, &quot;ms&quot;, &quot;Daemon startup duration to ready state&quot;)
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    let sessionsCreated =
+<a id="L29"></a>  29      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sessions.created_total&quot;, description = &quot;Total sessions created&quot;)
+<a id="L30"></a>  30    let sessionsStopped =
+<a id="L31"></a>  31      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sessions.stopped_total&quot;, description = &quot;Total sessions stopped&quot;)
+<a id="L32"></a>  32    let sessionsRestarted =
+<a id="L33"></a>  33      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sessions.restarted_total&quot;, description = &quot;Total session restarts&quot;)
+<a id="L34"></a>  34    let coldRestarts =
+<a id="L35"></a>  35      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sessions.cold_restarts_total&quot;, description = &quot;Restarts using stop-then-spawn (rebuild=true or spawn-first failure fallback)&quot;)
+<a id="L36"></a>  36    let activeSessions =
+<a id="L37"></a>  37      sessionMeter.CreateUpDownCounter&lt;int64&gt;(&quot;sagefs.sessions.active&quot;, description = &quot;Currently active sessions&quot;)
+<a id="L38"></a>  38  
+<a id="L39"></a>  39    let testCycleEndToEnd =
+<a id="L40"></a>  40      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.test_cycle.end_to_end_ms&quot;, unit = &quot;ms&quot;, description = &quot;Test cycle end-to-end latency&quot;)
+<a id="L41"></a>  41    let fcsTypecheckMs =
+<a id="L42"></a>  42      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.test_cycle.fcs_typecheck_ms&quot;, unit = &quot;ms&quot;, description = &quot;FCS type-check latency&quot;)
+<a id="L43"></a>  43    let treeSitterParseMs =
+<a id="L44"></a>  44      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.test_cycle.treesitter_parse_ms&quot;, unit = &quot;ms&quot;, description = &quot;Tree-sitter parse latency&quot;)
+<a id="L45"></a>  45    let testExecutionMs =
+<a id="L46"></a>  46      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.test_cycle.test_execution_ms&quot;, unit = &quot;ms&quot;, description = &quot;Test execution latency&quot;)
+<a id="L47"></a>  47  
+<a id="L48"></a>  48    let mcpToolInvocations =
+<a id="L49"></a>  49      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.mcp.tool_invocations_total&quot;, description = &quot;Total MCP tool invocations&quot;)
+<a id="L50"></a>  50    let mcpToolSuccesses =
+<a id="L51"></a>  51      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.mcp.tool_successes_total&quot;, description = &quot;Total successful MCP tool invocations&quot;)
+<a id="L52"></a>  52    let mcpToolFailures =
+<a id="L53"></a>  53      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.mcp.tool_failures_total&quot;, description = &quot;Total failed MCP tool invocations&quot;)
+<a id="L54"></a>  54    let fsiEvals =
+<a id="L55"></a>  55      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.fsi.evals_total&quot;, description = &quot;Total FSI eval calls&quot;)
+<a id="L56"></a>  56    let fsiStatements =
+<a id="L57"></a>  57      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.fsi.statements_total&quot;, description = &quot;Total FSI statements evaluated&quot;)
+<a id="L58"></a>  58    let sseConnectionsActive =
+<a id="L59"></a>  59      mcpMeter.CreateUpDownCounter&lt;int64&gt;(&quot;sagefs.sse.connections_active&quot;, description = &quot;Currently active SSE connections&quot;)
+<a id="L60"></a>  60  
+<a id="L61"></a>  61    // File watcher counter
+<a id="L62"></a>  62    let fileWatcherChanges =
+<a id="L63"></a>  63      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.filewatcher.changes_total&quot;, description = &quot;Total file watcher change events&quot;)
+<a id="L64"></a>  64  
+<a id="L65"></a>  65    // P0: EventStore retry envelope metrics
+<a id="L66"></a>  66    let eventstoreAppendRetries =
+<a id="L67"></a>  67      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.eventstore.append_retries_total&quot;, description = &quot;Total event append retries due to version conflicts&quot;)
+<a id="L68"></a>  68    let eventstoreAppendDurationMs =
+<a id="L69"></a>  69      sessionMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.eventstore.append_duration_ms&quot;, &quot;ms&quot;, &quot;Event append duration including retries&quot;)
+<a id="L70"></a>  70    let eventstoreAppendFailures =
+<a id="L71"></a>  71      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.eventstore.append_failures_total&quot;, description = &quot;Total event append failures after retry exhaustion&quot;)
+<a id="L72"></a>  72  
+<a id="L73"></a>  73    // P0: Daemon startup metrics
+<a id="L74"></a>  74    let daemonStartupMs =
+<a id="L75"></a>  75      sessionMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.daemon.startup_ms&quot;, &quot;ms&quot;, &quot;Daemon startup duration&quot;)
+<a id="L76"></a>  76    let daemonReplayEventCount =
+<a id="L77"></a>  77      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.daemon.replay_event_count&quot;, description = &quot;Event count during daemon startup replay&quot;)
+<a id="L78"></a>  78    let daemonSessionsResumed =
+<a id="L79"></a>  79      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.daemon.sessions_resumed_total&quot;, description = &quot;Sessions resumed during daemon startup&quot;)
+<a id="L80"></a>  80    let daemonDuplicatesPruned =
+<a id="L81"></a>  81      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.daemon.duplicates_pruned_total&quot;, description = &quot;Duplicate sessions pruned during startup&quot;)
+<a id="L82"></a>  82  
+<a id="L83"></a>  83    // P1: Elm loop metrics (histograms only — no spans near the lock)
+<a id="L84"></a>  84    let elmloopUpdateMs =
+<a id="L85"></a>  85      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.elmloop.update_ms&quot;, &quot;ms&quot;, &quot;Elm loop Update phase duration&quot;)
+<a id="L86"></a>  86    let elmloopRenderMs =
+<a id="L87"></a>  87      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.elmloop.render_ms&quot;, &quot;ms&quot;, &quot;Elm loop Render phase duration&quot;)
+<a id="L88"></a>  88    let elmloopCallbackMs =
+<a id="L89"></a>  89      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.elmloop.callback_ms&quot;, &quot;ms&quot;, &quot;Elm loop OnModelChanged callback duration&quot;)
+<a id="L90"></a>  90    let elmloopEffectsSpawned =
+<a id="L91"></a>  91      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.elmloop.effects_spawned_total&quot;, description = &quot;Total effects spawned from Elm loop&quot;)
+<a id="L92"></a>  92    let elmloopLockWaitMs =
+<a id="L93"></a>  93      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.elmloop.lock_wait_ms&quot;, &quot;ms&quot;, &quot;Time waiting to acquire Elm loop lock&quot;)
+<a id="L94"></a>  94    let elmloopTotalDispatchMs =
+<a id="L95"></a>  95      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.elmloop.total_dispatch_ms&quot;, &quot;ms&quot;, &quot;Total end-to-end dispatch duration&quot;)
+<a id="L96"></a>  96    let elmloopQueueDepth =
+<a id="L97"></a>  97      testCycleMeter.CreateUpDownCounter&lt;int64&gt;(&quot;sagefs.elmloop.queue_depth&quot;, description = &quot;Number of dispatches waiting for the lock&quot;)
+<a id="L98"></a>  98  
+<a id="L99"></a>  99    // Render pipeline per-stage instrumentation
+<a id="L100"></a> 100    let renderScreenDrawMs =
+<a id="L101"></a> 101      renderMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.render.screen_draw_ms&quot;, &quot;ms&quot;, &quot;Screen.drawWith duration (model → CellGrid)&quot;)
+<a id="L102"></a> 102    let renderEmitMs =
+<a id="L103"></a> 103      renderMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.render.emit_ms&quot;, &quot;ms&quot;, &quot;AnsiEmitter emit/emitDiff duration (CellGrid → escape codes)&quot;)
+<a id="L104"></a> 104    let renderConsoleWriteMs =
+<a id="L105"></a> 105      renderMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.render.console_write_ms&quot;, &quot;ms&quot;, &quot;Console.Write duration (escape codes → terminal)&quot;)
+<a id="L106"></a> 106    let renderFrameTotalMs =
+<a id="L107"></a> 107      renderMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.render.frame_total_ms&quot;, &quot;ms&quot;, &quot;Total frame duration end-to-end&quot;)
+<a id="L108"></a> 108    let renderDiffCellCount =
+<a id="L109"></a> 109      renderMeter.CreateHistogram&lt;int64&gt;(&quot;sagefs.render.diff_cell_count&quot;, description = &quot;Number of cells changed per diff emit frame&quot;)
+<a id="L110"></a> 110    let renderFullEmitCount =
+<a id="L111"></a> 111      renderMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.render.full_emit_total&quot;, description = &quot;Frames that used full emit (no diff)&quot;)
+<a id="L112"></a> 112    let renderDiffEmitCount =
+<a id="L113"></a> 113      renderMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.render.diff_emit_total&quot;, description = &quot;Frames that used diff emit&quot;)
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    // P1: LiveTesting additions
+<a id="L116"></a> 116    let liveTestingDiscoveryMs =
+<a id="L117"></a> 117      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.discovery_ms&quot;, &quot;ms&quot;, &quot;Test discovery duration&quot;)
+<a id="L118"></a> 118    let liveTestingAssemblyLoadErrors =
+<a id="L119"></a> 119      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.live_testing.assembly_load_errors_total&quot;, description = &quot;Total assembly load errors during test discovery&quot;)
+<a id="L120"></a> 120    let liveTestingBufferedMergeMs =
+<a id="L121"></a> 121      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.buffered_merge_ms&quot;, &quot;ms&quot;, &quot;Buffered test-result status merge duration&quot;)
+<a id="L122"></a> 122    let liveTestingBufferedSummaryMs =
+<a id="L123"></a> 123      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.buffered_summary_ms&quot;, &quot;ms&quot;, &quot;Buffered test-result summary refresh duration&quot;)
+<a id="L124"></a> 124    let liveTestingBufferedNarrativesMs =
+<a id="L125"></a> 125      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.buffered_narratives_ms&quot;, &quot;ms&quot;, &quot;Buffered test-result failure narrative refresh duration&quot;)
+<a id="L126"></a> 126    let liveTestingBufferedAnnotationsMs =
+<a id="L127"></a> 127      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.buffered_annotations_ms&quot;, &quot;ms&quot;, &quot;Buffered test-result editor annotation refresh duration&quot;)
+<a id="L128"></a> 128    let liveTestingBufferedApplyMs =
+<a id="L129"></a> 129      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.buffered_apply_ms&quot;, &quot;ms&quot;, &quot;Buffered test-result end-to-end apply duration&quot;)
+<a id="L130"></a> 130    let liveTestingRebuildRestartMs =
+<a id="L131"></a> 131      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.rebuild_restart_ms&quot;, &quot;ms&quot;, &quot;Compiled-project rebuild restart duration&quot;)
+<a id="L132"></a> 132    let liveTestingRebuildReadyWaitMs =
+<a id="L133"></a> 133      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.rebuild_ready_wait_ms&quot;, &quot;ms&quot;, &quot;Time from rebuild restart completion until the session first reports Ready&quot;)
+<a id="L134"></a> 134    let liveTestingRebuildProxyWaitMs =
+<a id="L135"></a> 135      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.rebuild_proxy_wait_ms&quot;, &quot;ms&quot;, &quot;Time from rebuild restart completion until the streaming test proxy is available&quot;)
+<a id="L136"></a> 136    let liveTestingRebuildPipelineMs =
+<a id="L137"></a> 137      testCycleMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.live_testing.rebuild_pipeline_ms&quot;, &quot;ms&quot;, &quot;End-to-end compiled-project rebuild wait duration&quot;)
+<a id="L138"></a> 138  
+<a id="L139"></a> 139    // Coverage instrumentation observability
+<a id="L140"></a> 140    let coverageMapsReceived =
+<a id="L141"></a> 141      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.coverage.maps_received_total&quot;, description = &quot;Total instrumentation map batches received from workers&quot;)
+<a id="L142"></a> 142    let coverageProbesTotal =
+<a id="L143"></a> 143      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.coverage.probes_total&quot;, description = &quot;Total IL probes across received instrumentation maps&quot;)
+<a id="L144"></a> 144    let coverageBitmapsCollected =
+<a id="L145"></a> 145      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.coverage.bitmaps_collected_total&quot;, description = &quot;Total coverage bitmap collections from test runs&quot;)
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    // Daemon blocking diagnostics
+<a id="L148"></a> 148    let threadPoolPending =
+<a id="L149"></a> 149      testCycleMeter.CreateObservableGauge&lt;int64&gt;(
+<a id="L150"></a> 150        &quot;sagefs.threadpool.pending_work_items&quot;,
+<a id="L151"></a> 151        (fun () -&gt; int64 System.Threading.ThreadPool.PendingWorkItemCount),
+<a id="L152"></a> 152        description = &quot;ThreadPool pending work items&quot;)
+<a id="L153"></a> 153    let threadPoolCount =
+<a id="L154"></a> 154      testCycleMeter.CreateObservableGauge&lt;int64&gt;(
+<a id="L155"></a> 155        &quot;sagefs.threadpool.thread_count&quot;,
+<a id="L156"></a> 156        (fun () -&gt; int64 System.Threading.ThreadPool.ThreadCount),
+<a id="L157"></a> 157        description = &quot;ThreadPool active thread count&quot;)
+<a id="L158"></a> 158    let elmDispatchCount =
+<a id="L159"></a> 159      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.elmloop.dispatch_total&quot;, description = &quot;Total Elm dispatch calls&quot;)
+<a id="L160"></a> 160    let elmloopErrors =
+<a id="L161"></a> 161      testCycleMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.elmloop.errors_total&quot;, description = &quot;Total errors in Elm loop phases&quot;)
+<a id="L162"></a> 162    let testResultBatchSize =
+<a id="L163"></a> 163      testCycleMeter.CreateHistogram&lt;int64&gt;(&quot;sagefs.live_testing.result_batch_size&quot;, description = &quot;Number of results per TestResultsBatch dispatch&quot;)
+<a id="L164"></a> 164    let testExecutionActiveCount =
+<a id="L165"></a> 165      testCycleMeter.CreateUpDownCounter&lt;int64&gt;(&quot;sagefs.live_testing.active_executions&quot;, description = &quot;Currently executing test runs&quot;)
+<a id="L166"></a> 166  
+<a id="L167"></a> 167    // Eval actor queue diagnostics (Level 1)
+<a id="L168"></a> 168    let evalQueueWaitMs =
+<a id="L169"></a> 169      mcpMeter.CreateHistogram&lt;float&gt;(
+<a id="L170"></a> 170        &quot;sagefs.evalactor.queue_wait_ms&quot;, unit = &quot;ms&quot;,
+<a id="L171"></a> 171        description = &quot;Time eval requests wait in the actor queue before processing starts&quot;)
+<a id="L172"></a> 172    let evalQueueDepth =
+<a id="L173"></a> 173      mcpMeter.CreateUpDownCounter&lt;int64&gt;(
+<a id="L174"></a> 174        &quot;sagefs.evalactor.queue_depth&quot;,
+<a id="L175"></a> 175        description = &quot;Current eval actor queue depth&quot;)
+<a id="L176"></a> 176    let evalCategoryCount =
+<a id="L177"></a> 177      mcpMeter.CreateCounter&lt;int64&gt;(
+<a id="L178"></a> 178        &quot;sagefs.evalactor.eval_by_category_total&quot;,
+<a id="L179"></a> 179        description = &quot;Eval requests by category (repl/test/hotreload/warmup/check/completion)&quot;)
+<a id="L180"></a> 180  
+<a id="L181"></a> 181    // P2: DevReload connected clients
+<a id="L182"></a> 182    let devReloadConnectedClients =
+<a id="L183"></a> 183      mcpMeter.CreateUpDownCounter&lt;int64&gt;(&quot;sagefs.devreload.connected_clients&quot;, description = &quot;Currently connected SSE reload clients&quot;)
+<a id="L184"></a> 184  
+<a id="L185"></a> 185    // Binary cache persistence
+<a id="L186"></a> 186    let cacheSaveCount =
+<a id="L187"></a> 187      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.cache.periodic_saves_total&quot;, description = &quot;Total periodic test cache saves&quot;)
+<a id="L188"></a> 188    let cacheSaveMs =
+<a id="L189"></a> 189      sessionMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.cache.save_ms&quot;, &quot;ms&quot;, &quot;Periodic test cache save duration&quot;)
+<a id="L190"></a> 190  
+<a id="L191"></a> 191    // P2: RED metric gaps — MCP tool duration
+<a id="L192"></a> 192    let mcpToolDurationMs =
+<a id="L193"></a> 193      mcpMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.mcp.tool_duration_ms&quot;, &quot;ms&quot;, &quot;MCP tool invocation duration&quot;)
+<a id="L194"></a> 194  
+<a id="L195"></a> 195    // P2: RED metric gaps — Worker proxy
+<a id="L196"></a> 196    let workerRequestDurationMs =
+<a id="L197"></a> 197      sessionMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.worker.request_duration_ms&quot;, &quot;ms&quot;, &quot;Daemon→worker proxy request duration&quot;)
+<a id="L198"></a> 198    let workerRequestErrors =
+<a id="L199"></a> 199      sessionMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.worker.request_errors_total&quot;, description = &quot;Total daemon→worker proxy request errors&quot;)
+<a id="L200"></a> 200  
+<a id="L201"></a> 201    // P2: RED metric gaps — SSE
+<a id="L202"></a> 202    let sseWriteErrors =
+<a id="L203"></a> 203      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sse.write_errors_total&quot;, description = &quot;Total SSE write errors&quot;)
+<a id="L204"></a> 204    let sseEventsDropped =
+<a id="L205"></a> 205      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.sse.events_dropped_total&quot;, description = &quot;Total SSE events dropped due to full buffer&quot;)
+<a id="L206"></a> 206    let sseConnectionDurationMs =
+<a id="L207"></a> 207      mcpMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.sse.connection_duration_ms&quot;, &quot;ms&quot;, &quot;SSE connection lifetime duration&quot;)
+<a id="L208"></a> 208    let sseFrameBytes =
+<a id="L209"></a> 209      mcpMeter.CreateHistogram&lt;int64&gt;(&quot;sagefs.sse.frame_bytes&quot;, &quot;B&quot;, &quot;SSE frame size in bytes&quot;)
+<a id="L210"></a> 210  
+<a id="L211"></a> 211    // P2: RED metric gaps — FSI eval
+<a id="L212"></a> 212    let fsiEvalDurationMs =
+<a id="L213"></a> 213      mcpMeter.CreateHistogram&lt;float&gt;(&quot;sagefs.fsi.eval_duration_ms&quot;, &quot;ms&quot;, &quot;FSI eval duration&quot;)
+<a id="L214"></a> 214    let fsiEvalErrors =
+<a id="L215"></a> 215      mcpMeter.CreateCounter&lt;int64&gt;(&quot;sagefs.fsi.eval_errors_total&quot;, description = &quot;Total FSI eval errors&quot;)
+<a id="L216"></a> 216  
+<a id="L217"></a> 217    // P0: Actor loop resilience counters
+<a id="L218"></a> 218    let actorErrors =
+<a id="L219"></a> 219      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L220"></a> 220        &quot;sagefs.actor.errors_total&quot;,
+<a id="L221"></a> 221        description = &quot;Unhandled exceptions caught by ResilientActor wrapLoop&quot;)
+<a id="L222"></a> 222    let fireAndForgetErrors =
+<a id="L223"></a> 223      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L224"></a> 224        &quot;sagefs.fire_and_forget.errors_total&quot;,
+<a id="L225"></a> 225        description = &quot;Unhandled exceptions caught by SafeFireAndForget&quot;)
+<a id="L226"></a> 226  
+<a id="L227"></a> 227    // P5: Background task error visibility (periodic saves, health checks)
+<a id="L228"></a> 228    let periodicTaskErrors =
+<a id="L229"></a> 229      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L230"></a> 230        &quot;sagefs.daemon.periodic_task_errors_total&quot;,
+<a id="L231"></a> 231        description = &quot;Errors in periodic background tasks (cache_save, manifest_save)&quot;)
+<a id="L232"></a> 232  
+<a id="L233"></a> 233    // P5: GC/memory observable gauges (zero per-event cost)
+<a id="L234"></a> 234    let gcHeapBytes =
+<a id="L235"></a> 235      sessionMeter.CreateObservableGauge&lt;int64&gt;(
+<a id="L236"></a> 236        &quot;sagefs.gc.heap_bytes&quot;,
+<a id="L237"></a> 237        (fun () -&gt; System.GC.GetTotalMemory(false)),
+<a id="L238"></a> 238        &quot;bytes&quot;,
+<a id="L239"></a> 239        &quot;GC managed heap size (approximate)&quot;)
+<a id="L240"></a> 240    let gcGen2Collections =
+<a id="L241"></a> 241      sessionMeter.CreateObservableGauge&lt;int64&gt;(
+<a id="L242"></a> 242        &quot;sagefs.gc.collections_gen2&quot;,
+<a id="L243"></a> 243        (fun () -&gt; int64 (System.GC.CollectionCount(2))),
+<a id="L244"></a> 244        description = &quot;Gen2 GC collection count (cumulative)&quot;)
+<a id="L245"></a> 245  
+<a id="L246"></a> 246    // P5: Binary persistence error counters
+<a id="L247"></a> 247    let persistenceSaveErrors =
+<a id="L248"></a> 248      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L249"></a> 249        &quot;sagefs.persistence.save_errors_total&quot;,
+<a id="L250"></a> 250        description = &quot;Binary file save failures (atomic write)&quot;)
+<a id="L251"></a> 251    let persistenceCrcErrors =
+<a id="L252"></a> 252      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L253"></a> 253        &quot;sagefs.persistence.crc_errors_total&quot;,
+<a id="L254"></a> 254        description = &quot;CRC validation failures on binary file reads&quot;)
+<a id="L255"></a> 255    let persistenceOrphanedTmpCleanup =
+<a id="L256"></a> 256      sessionMeter.CreateCounter&lt;int64&gt;(
+<a id="L257"></a> 257        &quot;sagefs.persistence.orphaned_tmp_cleanup_total&quot;,
+<a id="L258"></a> 258        description = &quot;Orphaned .tmp files cleaned up at startup&quot;)
+<a id="L259"></a> 259  
+<a id="L260"></a> 260    /// SSE/long-lived paths to suppress in ASP.NET Core HTTP span instrumentation.
+<a id="L261"></a> 261    let sseFilterPaths =
+<a id="L262"></a> 262      [ &quot;/events&quot;; &quot;/diagnostics&quot;; &quot;/__sagefs__/reload&quot;; &quot;/sse&quot;; &quot;/dashboard/stream&quot;; &quot;/health&quot; ]
+<a id="L263"></a> 263  
+<a id="L264"></a> 264    /// Returns true if the HTTP path should be instrumented (not an SSE long-lived path).
+<a id="L265"></a> 265    let shouldFilterHttpSpan (path: string) =
+<a id="L266"></a> 266      sseFilterPaths |&gt; List.exists (fun p -&gt; path.StartsWith(p)) |&gt; not
+<a id="L267"></a> 267  
+<a id="L268"></a> 268    /// W3C TraceContext traceparent header parsed into fields.
+<a id="L269"></a> 269    type TraceparentHeader = {
+<a id="L270"></a> 270      version: byte
+<a id="L271"></a> 271      traceId: string
+<a id="L272"></a> 272      spanId: string
+<a id="L273"></a> 273      flags: byte
+<a id="L274"></a> 274    }
+<a id="L275"></a> 275  
+<a id="L276"></a> 276    /// Format a TraceparentHeader as a W3C traceparent string: {version}-{traceId}-{spanId}-{flags}
+<a id="L277"></a> 277    let formatTraceparent (h: TraceparentHeader) =
+<a id="L278"></a> 278      sprintf &quot;%02x-%s-%s-%02x&quot; h.version h.traceId h.spanId h.flags
+<a id="L279"></a> 279  
+<a id="L280"></a> 280    /// Parse a W3C traceparent string into a TraceparentHeader.
+<a id="L281"></a> 281    /// Validates: 4 dash-separated segments, traceId=32 hex chars, spanId=16 hex chars, neither all-zero.
+<a id="L282"></a> 282    let parseTraceparent (s: string) : Result&lt;TraceparentHeader, string&gt; =
+<a id="L283"></a> 283      let parts = s.Split(&#39;-&#39;)
+<a id="L284"></a> 284      match parts.Length &gt;= 4 with
+<a id="L285"></a> 285      | false -&gt; Error &quot;expected at least 4 dash-separated segments&quot;
+<a id="L286"></a> 286      | true -&gt;
+<a id="L287"></a> 287        let ver = parts.[0]
+<a id="L288"></a> 288        let tid = parts.[1]
+<a id="L289"></a> 289        let sid = parts.[2]
+<a id="L290"></a> 290        let fl = parts.[3]
+<a id="L291"></a> 291        match tid.Length = 32 with
+<a id="L292"></a> 292        | false -&gt; Error (sprintf &quot;traceId must be 32 hex chars, got %d&quot; tid.Length)
+<a id="L293"></a> 293        | true -&gt;
+<a id="L294"></a> 294          match sid.Length = 16 with
+<a id="L295"></a> 295          | false -&gt; Error (sprintf &quot;spanId must be 16 hex chars, got %d&quot; sid.Length)
+<a id="L296"></a> 296          | true -&gt;
+<a id="L297"></a> 297            match tid = System.String(&#39;0&#39;, 32) with
+<a id="L298"></a> 298            | true -&gt; Error &quot;traceId must not be all-zero&quot;
+<a id="L299"></a> 299            | false -&gt;
+<a id="L300"></a> 300              match sid = System.String(&#39;0&#39;, 16) with
+<a id="L301"></a> 301              | true -&gt; Error &quot;spanId must not be all-zero&quot;
+<a id="L302"></a> 302              | false -&gt;
+<a id="L303"></a> 303                Ok {
+<a id="L304"></a> 304                  version = System.Convert.ToByte(ver, 16)
+<a id="L305"></a> 305                  traceId = tid
+<a id="L306"></a> 306                  spanId = sid
+<a id="L307"></a> 307                  flags = System.Convert.ToByte(fl, 16)
+<a id="L308"></a> 308                }
+<a id="L309"></a> 309  
+<a id="L310"></a> 310    /// Env vars to propagate to worker processes for OTel.
+<a id="L311"></a> 311    /// Always includes service name; includes OTLP endpoint/protocol only if configured.
+<a id="L312"></a> 312    /// Propagates current W3C TraceContext as TRACEPARENT so worker spans link to daemon traces.
+<a id="L313"></a> 313    let workerOtelEnvVars (sessionId: string) : (string * string) list =
+<a id="L314"></a> 314      let base&#39; = [ &quot;OTEL_SERVICE_NAME&quot;, sprintf &quot;sagefs-worker-%s&quot; sessionId ]
+<a id="L315"></a> 315      let endpoint = System.Environment.GetEnvironmentVariable(&quot;OTEL_EXPORTER_OTLP_ENDPOINT&quot;)
+<a id="L316"></a> 316      let protocol = System.Environment.GetEnvironmentVariable(&quot;OTEL_EXPORTER_OTLP_PROTOCOL&quot;)
+<a id="L317"></a> 317      let extras =
+<a id="L318"></a> 318        [ match System.String.IsNullOrEmpty endpoint with
+<a id="L319"></a> 319          | false -&gt; &quot;OTEL_EXPORTER_OTLP_ENDPOINT&quot;, endpoint
+<a id="L320"></a> 320          | true -&gt; ()
+<a id="L321"></a> 321          match System.String.IsNullOrEmpty protocol with
+<a id="L322"></a> 322          | false -&gt; &quot;OTEL_EXPORTER_OTLP_PROTOCOL&quot;, protocol
+<a id="L323"></a> 323          | true -&gt; ()
+<a id="L324"></a> 324          // W3C TraceContext: propagate current Activity as TRACEPARENT
+<a id="L325"></a> 325          match Activity.Current with
+<a id="L326"></a> 326          | null -&gt; ()
+<a id="L327"></a> 327          | a -&gt;
+<a id="L328"></a> 328            let header = {
+<a id="L329"></a> 329              version = 0uy
+<a id="L330"></a> 330              traceId = a.TraceId.ToHexString()
+<a id="L331"></a> 331              spanId = a.SpanId.ToHexString()
+<a id="L332"></a> 332              flags = byte a.ActivityTraceFlags
+<a id="L333"></a> 333            }
+<a id="L334"></a> 334            &quot;TRACEPARENT&quot;, formatTraceparent header ]
+<a id="L335"></a> 335      base&#39; @ extras
+<a id="L336"></a> 336  
+<a id="L337"></a> 337    /// All ActivitySource names for OTel registration in McpServer.
+<a id="L338"></a> 338    let allSources =
+<a id="L339"></a> 339      [ &quot;SageFs.SessionManager&quot;
+<a id="L340"></a> 340        &quot;SageFs.TestCycle&quot;
+<a id="L341"></a> 341        &quot;SageFs.LiveTesting&quot;
+<a id="L342"></a> 342        &quot;SageFs.ElmLoop&quot;
+<a id="L343"></a> 343        &quot;SageFs.Mcp&quot;
+<a id="L344"></a> 344        &quot;SageFs.Daemon&quot; ]
+<a id="L345"></a> 345  
+<a id="L346"></a> 346    /// All Meter names for OTel registration in McpServer.
+<a id="L347"></a> 347    let allMeters =
+<a id="L348"></a> 348      [ &quot;SageFs.SessionManager&quot;
+<a id="L349"></a> 349        &quot;SageFs.TestCycle&quot;
+<a id="L350"></a> 350        &quot;SageFs.LiveTesting&quot;
+<a id="L351"></a> 351        &quot;SageFs.Mcp&quot; ]
+<a id="L352"></a> 352  
+<a id="L353"></a> 353    /// Start an Activity with initial tags. Returns null when no listener attached.
+<a id="L354"></a> 354    let startSpan (source: ActivitySource) (name: string) (tags: (string * obj) list) =
+<a id="L355"></a> 355      let activity = source.StartActivity(name)
+<a id="L356"></a> 356      match isNull activity with
+<a id="L357"></a> 357      | false -&gt;
+<a id="L358"></a> 358        for (k, v) in tags do
+<a id="L359"></a> 359          activity.SetTag(k, v) |&gt; ignore
+<a id="L360"></a> 360      | true -&gt; ()
+<a id="L361"></a> 361      activity
+<a id="L362"></a> 362  
+<a id="L363"></a> 363    /// Start an Activity with a specific ActivityKind and initial tags.
+<a id="L364"></a> 364    let startSpanWithKind (source: ActivitySource) (name: string) (kind: ActivityKind) (tags: (string * obj) list) =
+<a id="L365"></a> 365      let activity = source.StartActivity(name, kind)
+<a id="L366"></a> 366      match isNull activity with
+<a id="L367"></a> 367      | false -&gt;
+<a id="L368"></a> 368        for (k, v) in tags do
+<a id="L369"></a> 369          activity.SetTag(k, v) |&gt; ignore
+<a id="L370"></a> 370      | true -&gt; ()
+<a id="L371"></a> 371      activity
+<a id="L372"></a> 372  
+<a id="L373"></a> 373    /// Add tags to an activity that is still open. A null activity (nobody is listening) takes none.
+<a id="L374"></a> 374    let tagSpan (activity: Activity) (tags: (string * obj) list) =
+<a id="L375"></a> 375      match isNull activity with
+<a id="L376"></a> 376      | false -&gt;
+<a id="L377"></a> 377        for (k, v) in tags do
+<a id="L378"></a> 378          activity.SetTag(k, v) |&gt; ignore
+<a id="L379"></a> 379      | true -&gt; ()
+<a id="L380"></a> 380  
+<a id="L381"></a> 381    /// Stop an activity with success status.
+<a id="L382"></a> 382    let succeedSpan (activity: Activity) =
+<a id="L383"></a> 383      match isNull activity with
+<a id="L384"></a> 384      | false -&gt;
+<a id="L385"></a> 385        activity.Stop()
+<a id="L386"></a> 386        activity.Dispose()
+<a id="L387"></a> 387      | true -&gt; ()
+<a id="L388"></a> 388  
+<a id="L389"></a> 389    /// Stop an activity with error status and message.
+<a id="L390"></a> 390    let failSpan (activity: Activity) (message: string) =
+<a id="L391"></a> 391      match isNull activity with
+<a id="L392"></a> 392      | false -&gt;
+<a id="L393"></a> 393        activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L394"></a> 394        activity.SetTag(&quot;error.message&quot;, message) |&gt; ignore
+<a id="L395"></a> 395        activity.SetStatus(ActivityStatusCode.Error, message) |&gt; ignore
+<a id="L396"></a> 396        activity.Stop()
+<a id="L397"></a> 397        activity.Dispose()
+<a id="L398"></a> 398      | true -&gt; ()
+<a id="L399"></a> 399  
+<a id="L400"></a> 400    /// Wrap a synchronous operation with Activity tracing.
+<a id="L401"></a> 401    /// Tags are set on the activity before it is stopped.
+<a id="L402"></a> 402    /// Uses explicit Stop/Dispose for reliable ActivityStopped callbacks.
+<a id="L403"></a> 403    let traced (source: ActivitySource) (name: string) (tags: (string * obj) list) (f: unit -&gt; &#39;a) =
+<a id="L404"></a> 404      let sw = Stopwatch.StartNew()
+<a id="L405"></a> 405      let activity = source.StartActivity(name)
+<a id="L406"></a> 406      try
+<a id="L407"></a> 407        let result = f ()
+<a id="L408"></a> 408        sw.Stop()
+<a id="L409"></a> 409        match isNull activity with
+<a id="L410"></a> 410        | false -&gt;
+<a id="L411"></a> 411          for (k, v) in tags do
+<a id="L412"></a> 412            activity.SetTag(k, v) |&gt; ignore
+<a id="L413"></a> 413          activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L414"></a> 414          activity.Stop()
+<a id="L415"></a> 415          activity.Dispose()
+<a id="L416"></a> 416        | true -&gt; ()
+<a id="L417"></a> 417        result
+<a id="L418"></a> 418      with ex -&gt;
+<a id="L419"></a> 419        sw.Stop()
+<a id="L420"></a> 420        match isNull activity with
+<a id="L421"></a> 421        | false -&gt;
+<a id="L422"></a> 422          activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L423"></a> 423          activity.SetTag(&quot;error.type&quot;, ex.GetType().Name) |&gt; ignore
+<a id="L424"></a> 424          activity.SetTag(&quot;error.message&quot;, ex.Message) |&gt; ignore
+<a id="L425"></a> 425          activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L426"></a> 426          activity.SetStatus(ActivityStatusCode.Error, ex.Message) |&gt; ignore
+<a id="L427"></a> 427          activity.Stop()
+<a id="L428"></a> 428          activity.Dispose()
+<a id="L429"></a> 429        | true -&gt; ()
+<a id="L430"></a> 430        raise ex
+<a id="L431"></a> 431  
+<a id="L432"></a> 432    /// Wrap an async operation with Activity tracing.
+<a id="L433"></a> 433    let tracedAsync (source: ActivitySource) (name: string) (tags: (string * obj) list) (f: unit -&gt; Async&lt;&#39;a&gt;) =
+<a id="L434"></a> 434      async {
+<a id="L435"></a> 435        let sw = Stopwatch.StartNew()
+<a id="L436"></a> 436        let activity = source.StartActivity(name)
+<a id="L437"></a> 437        try
+<a id="L438"></a> 438          let! result = f ()
+<a id="L439"></a> 439          sw.Stop()
+<a id="L440"></a> 440          match isNull activity with
+<a id="L441"></a> 441          | false -&gt;
+<a id="L442"></a> 442            for (k, v) in tags do
+<a id="L443"></a> 443              activity.SetTag(k, v) |&gt; ignore
+<a id="L444"></a> 444            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L445"></a> 445            activity.Stop()
+<a id="L446"></a> 446            activity.Dispose()
+<a id="L447"></a> 447          | true -&gt; ()
+<a id="L448"></a> 448          return result
+<a id="L449"></a> 449        with ex -&gt;
+<a id="L450"></a> 450          sw.Stop()
+<a id="L451"></a> 451          match isNull activity with
+<a id="L452"></a> 452          | false -&gt;
+<a id="L453"></a> 453            activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L454"></a> 454            activity.SetTag(&quot;error.type&quot;, ex.GetType().Name) |&gt; ignore
+<a id="L455"></a> 455            activity.SetTag(&quot;error.message&quot;, ex.Message) |&gt; ignore
+<a id="L456"></a> 456            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L457"></a> 457            activity.SetStatus(ActivityStatusCode.Error, ex.Message) |&gt; ignore
+<a id="L458"></a> 458            activity.Stop()
+<a id="L459"></a> 459            activity.Dispose()
+<a id="L460"></a> 460          | true -&gt; ()
+<a id="L461"></a> 461          return raise ex
+<a id="L462"></a> 462      }
+<a id="L463"></a> 463  
+<a id="L464"></a> 464    /// Wrap an MCP tool invocation with tracing, RPC semantic conventions, and counting.
+<a id="L465"></a> 465    let tracedMcpTool (toolName: string) (agentName: string) (f: unit -&gt; System.Threading.Tasks.Task&lt;string&gt;) : System.Threading.Tasks.Task&lt;string&gt; =
+<a id="L466"></a> 466      task {
+<a id="L467"></a> 467        mcpToolInvocations.Add(1L)
+<a id="L468"></a> 468        let sw = Stopwatch.StartNew()
+<a id="L469"></a> 469        let activity = mcpSource.StartActivity(&quot;mcp.tool.invoke&quot;, ActivityKind.Server)
+<a id="L470"></a> 470        try
+<a id="L471"></a> 471          match isNull activity with
+<a id="L472"></a> 472          | false -&gt;
+<a id="L473"></a> 473            activity.SetTag(&quot;mcp.tool.name&quot;, toolName) |&gt; ignore
+<a id="L474"></a> 474            activity.SetTag(&quot;mcp.agent.name&quot;, agentName) |&gt; ignore
+<a id="L475"></a> 475            activity.SetTag(&quot;rpc.system&quot;, &quot;mcp&quot;) |&gt; ignore
+<a id="L476"></a> 476            activity.SetTag(&quot;rpc.service&quot;, &quot;sagefs&quot;) |&gt; ignore
+<a id="L477"></a> 477            activity.SetTag(&quot;rpc.method&quot;, toolName) |&gt; ignore
+<a id="L478"></a> 478          | true -&gt; ()
+<a id="L479"></a> 479          let! result = f ()
+<a id="L480"></a> 480          sw.Stop()
+<a id="L481"></a> 481          let tag = System.Collections.Generic.KeyValuePair(&quot;mcp.tool.name&quot;, box toolName)
+<a id="L482"></a> 482          mcpToolSuccesses.Add(1L, tag)
+<a id="L483"></a> 483          mcpToolDurationMs.Record(sw.Elapsed.TotalMilliseconds, tag)
+<a id="L484"></a> 484          match isNull activity with
+<a id="L485"></a> 485          | false -&gt;
+<a id="L486"></a> 486            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L487"></a> 487            activity.Stop()
+<a id="L488"></a> 488            activity.Dispose()
+<a id="L489"></a> 489          | true -&gt; ()
+<a id="L490"></a> 490          return result
+<a id="L491"></a> 491        with ex -&gt;
+<a id="L492"></a> 492          sw.Stop()
+<a id="L493"></a> 493          let tag = System.Collections.Generic.KeyValuePair(&quot;mcp.tool.name&quot;, box toolName)
+<a id="L494"></a> 494          mcpToolFailures.Add(1L, tag)
+<a id="L495"></a> 495          mcpToolDurationMs.Record(sw.Elapsed.TotalMilliseconds, tag)
+<a id="L496"></a> 496          match isNull activity with
+<a id="L497"></a> 497          | false -&gt;
+<a id="L498"></a> 498            activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L499"></a> 499            activity.SetTag(&quot;error.message&quot;, ex.Message) |&gt; ignore
+<a id="L500"></a> 500            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L501"></a> 501            activity.SetStatus(ActivityStatusCode.Error, ex.Message) |&gt; ignore
+<a id="L502"></a> 502            activity.Stop()
+<a id="L503"></a> 503            activity.Dispose()
+<a id="L504"></a> 504          | true -&gt; ()
+<a id="L505"></a> 505          return raise ex
+<a id="L506"></a> 506      }
+<a id="L507"></a> 507  
+<a id="L508"></a> 508    /// Category of eval request for queue diagnostics.
+<a id="L509"></a> 509    type EvalCategory = Repl | Test | HotReload | Warmup | Check | Completion
+<a id="L510"></a> 510  
+<a id="L511"></a> 511    module EvalCategory =
+<a id="L512"></a> 512      let label = function
+<a id="L513"></a> 513        | Repl -&gt; &quot;repl&quot; | Test -&gt; &quot;test&quot; | HotReload -&gt; &quot;hotreload&quot;
+<a id="L514"></a> 514        | Warmup -&gt; &quot;warmup&quot; | Check -&gt; &quot;check&quot; | Completion -&gt; &quot;completion&quot;
+<a id="L515"></a> 515  
+<a id="L516"></a> 516    /// Wrap an actor.PostAndAsyncReply call with queue-wait measurement.
+<a id="L517"></a> 517    let tracedActorPost (category: EvalCategory) (postAndReply: Async&lt;&#39;a&gt;) : Async&lt;&#39;a&gt; =
+<a id="L518"></a> 518      async {
+<a id="L519"></a> 519        let catLabel = EvalCategory.label category
+<a id="L520"></a> 520        let tag = System.Collections.Generic.KeyValuePair(&quot;category&quot;, catLabel :&gt; obj)
+<a id="L521"></a> 521        let enqueuedAt = Stopwatch.GetTimestamp()
+<a id="L522"></a> 522        evalQueueDepth.Add(1L, tag)
+<a id="L523"></a> 523        evalCategoryCount.Add(1L, tag)
+<a id="L524"></a> 524        let! result = postAndReply
+<a id="L525"></a> 525        let dequeuedAt = Stopwatch.GetTimestamp()
+<a id="L526"></a> 526        let waitMs = float (dequeuedAt - enqueuedAt) / float Stopwatch.Frequency * 1000.0
+<a id="L527"></a> 527        evalQueueWaitMs.Record(waitMs, tag)
+<a id="L528"></a> 528        evalQueueDepth.Add(-1L, tag)
+<a id="L529"></a> 529        return result
+<a id="L530"></a> 530      }
+<a id="L531"></a> 531  
+<a id="L532"></a> 532    /// Who an FSI eval is for: the agent that sent it and the session it runs in.
+<a id="L533"></a> 533    type EvalCaller = { AgentName: string; SessionId: string }
+<a id="L534"></a> 534  
+<a id="L535"></a> 535    /// Wrap an FSI eval call with tracing and counting.
+<a id="L536"></a> 536    let tracedFsiEval (caller: EvalCaller) (statementCount: int) (f: unit -&gt; System.Threading.Tasks.Task&lt;string&gt;) : System.Threading.Tasks.Task&lt;string&gt; =
+<a id="L537"></a> 537      let agentName = caller.AgentName
+<a id="L538"></a> 538      let sessionId = caller.SessionId
+<a id="L539"></a> 539      task {
+<a id="L540"></a> 540        fsiEvals.Add(1L)
+<a id="L541"></a> 541        fsiStatements.Add(int64 statementCount)
+<a id="L542"></a> 542        let sw = Stopwatch.StartNew()
+<a id="L543"></a> 543        let activity = mcpSource.StartActivity(&quot;fsi.eval&quot;, ActivityKind.Server)
+<a id="L544"></a> 544        try
+<a id="L545"></a> 545          match isNull activity with
+<a id="L546"></a> 546          | false -&gt;
+<a id="L547"></a> 547            activity.SetTag(&quot;fsi.agent.name&quot;, agentName) |&gt; ignore
+<a id="L548"></a> 548            activity.SetTag(&quot;fsi.statement.count&quot;, statementCount) |&gt; ignore
+<a id="L549"></a> 549            activity.SetTag(&quot;fsi.session.id&quot;, sessionId) |&gt; ignore
+<a id="L550"></a> 550          | true -&gt; ()
+<a id="L551"></a> 551          let! result = f ()
+<a id="L552"></a> 552          sw.Stop()
+<a id="L553"></a> 553          fsiEvalDurationMs.Record(sw.Elapsed.TotalMilliseconds)
+<a id="L554"></a> 554          match isNull activity with
+<a id="L555"></a> 555          | false -&gt;
+<a id="L556"></a> 556            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L557"></a> 557            activity.Stop()
+<a id="L558"></a> 558            activity.Dispose()
+<a id="L559"></a> 559          | true -&gt; ()
+<a id="L560"></a> 560          return result
+<a id="L561"></a> 561        with ex -&gt;
+<a id="L562"></a> 562          sw.Stop()
+<a id="L563"></a> 563          fsiEvalDurationMs.Record(sw.Elapsed.TotalMilliseconds)
+<a id="L564"></a> 564          fsiEvalErrors.Add(1L)
+<a id="L565"></a> 565          match isNull activity with
+<a id="L566"></a> 566          | false -&gt;
+<a id="L567"></a> 567            activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L568"></a> 568            activity.SetTag(&quot;error.message&quot;, ex.Message) |&gt; ignore
+<a id="L569"></a> 569            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L570"></a> 570            activity.SetStatus(ActivityStatusCode.Error, ex.Message) |&gt; ignore
+<a id="L571"></a> 571            activity.Stop()
+<a id="L572"></a> 572            activity.Dispose()
+<a id="L573"></a> 573          | true -&gt; ()
+<a id="L574"></a> 574          return raise ex
+<a id="L575"></a> 575      }
+<a id="L576"></a> 576  
+<a id="L577"></a> 577    /// Wrap a Task-returning operation with Activity tracing.
+<a id="L578"></a> 578    let tracedTask (source: ActivitySource) (name: string) (tags: (string * obj) list) (f: unit -&gt; System.Threading.Tasks.Task&lt;&#39;a&gt;) =
+<a id="L579"></a> 579      task {
+<a id="L580"></a> 580        let sw = Stopwatch.StartNew()
+<a id="L581"></a> 581        let activity = source.StartActivity(name)
+<a id="L582"></a> 582        try
+<a id="L583"></a> 583          let! result = f ()
+<a id="L584"></a> 584          sw.Stop()
+<a id="L585"></a> 585          match isNull activity with
+<a id="L586"></a> 586          | false -&gt;
+<a id="L587"></a> 587            for (k, v) in tags do
+<a id="L588"></a> 588              activity.SetTag(k, v) |&gt; ignore
+<a id="L589"></a> 589            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L590"></a> 590            activity.Stop()
+<a id="L591"></a> 591            activity.Dispose()
+<a id="L592"></a> 592          | true -&gt; ()
+<a id="L593"></a> 593          return result
+<a id="L594"></a> 594        with ex -&gt;
+<a id="L595"></a> 595          sw.Stop()
+<a id="L596"></a> 596          match isNull activity with
+<a id="L597"></a> 597          | false -&gt;
+<a id="L598"></a> 598            activity.SetTag(&quot;error&quot;, true) |&gt; ignore
+<a id="L599"></a> 599            activity.SetTag(&quot;error.type&quot;, ex.GetType().Name) |&gt; ignore
+<a id="L600"></a> 600            activity.SetTag(&quot;error.message&quot;, ex.Message) |&gt; ignore
+<a id="L601"></a> 601            activity.SetTag(&quot;duration_ms&quot;, sw.Elapsed.TotalMilliseconds) |&gt; ignore
+<a id="L602"></a> 602            activity.SetStatus(ActivityStatusCode.Error, ex.Message) |&gt; ignore
+<a id="L603"></a> 603            activity.Stop()
+<a id="L604"></a> 604            activity.Dispose()
+<a id="L605"></a> 605          | true -&gt; ()
+<a id="L606"></a> 606          return raise ex
+<a id="L607"></a> 607      }
+<a id="L608"></a> 608  
+</pre></body></html>

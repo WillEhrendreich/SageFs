@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>name the fields, name the states, carry the failure</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="fsharp-values-make-state-explicit">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> name the fields, name the states, carry the failure</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> junior grug (level 1 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:281#Proves</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:49#EvalInterrupted</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:631#MergeEvidence.MergeNotDecidable</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="name-the-fields-name-the-states-carry-the-failure">name the fields, name the states, carry the failure</h1>
+<p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.FsiHost/FsiProtocol.fs</code>:</p><ul><li>reflection in 16 place(s) (line 274, 275, 276 and 13 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>a record gives related facts one name and one field per fact. FsiDiagnostic holds severity, error number, message and source range together (SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber). a field rename then reaches every construction and read instead of hiding in a string key.</p>
+<p>a closed discriminated union names every state a value can hold. EvalOutcome has success, failure, interruption and the separate state for work cancelled before it ran (SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded). EvalNeverRan is not an interrupted eval, because no code ran.</p>
+<p>the decisive line is SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;47,52p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<p>It prints:</p><pre><code>  | EvalSucceeded
+  | EvalFailed of message: string
+  | EvalInterrupted
+  /// The eval was still queued behind another one when its caller cancelled it: it never ran, nothing was evaluated.
+  | EvalNeverRan</code></pre>
+<p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
+</div>
+<p>an exhaustive match makes a new state visible to the compiler. byGit handles real dirty files first, then unmerged commits, undecidable merge evidence, generated-only changes and a clean merge (SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits). a new MergeEvidence case needs a new answer here before the code compiles.</p>
+<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;630,640p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
+<p>It prints:</p><pre><code>    | MergeEvidence.UnmergedCommits commits -&gt; Standing.CleanButUnmerged commits
+    | MergeEvidence.MergeNotDecidable why -&gt; Standing.Unknown why
+    | MergeEvidence.MergedInto how -&gt;
+      match NonEmpty.tryOfList generated with
+      | Some files -&gt; Standing.DirtyGenerated(files, how)
+      | None -&gt; Standing.Merged how
+/// A merged worktree is not reclaimable until it has been quiet for its grace. The agent that made it may be resumed (the gate
+/// often finds a flake in what an agent wrote), and a resume needs its worktree. A subject says how long by `Retention.KeepFor`
+/// and when it was last in use by `LastTouched`. Only a merged standing can wait: work that exists nowhere else is judged by
+/// what git says, however recently it was used, and a grace never makes anything more reclaimable than it was.</code></pre>
+<p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
+</div>
+<p>Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:281#Proves). the caller can match the error without catching an exception.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>a loose string for an eval outcome lets one caller treat failure as success. a closed union forces each caller to name every outcome, including interruption and the queued cancel where nothing executed (SageFs.FsiHost/FsiProtocol.fs:49#EvalInterrupted).</p>
+<p>a wildcard match hides a new merge state until a worktree gets the wrong standing. the explicit branches turn that omission into a compiler error (SageFs.Core/WorkspaceHygiene.fs:631#MergeEvidence.MergeNotDecidable).</p>
+<p>throwing for an unsupported protocol type makes malformed input escape the decoder. Result keeps NotRepresentable in the same typed channel as NotJson and MissingField (SageFs.FsiHost/FsiProtocol.fs:221#encoded).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read this before the oracle lesson and before any protocol or cleanup page. <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> uses these values on the process boundary. <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> uses the same closed states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>add a hypothetical EvalOutcome case and list every match that would need an answer.</li>
+<li>add a hypothetical MergeEvidence case and find the compiler's stop in byGit.</li>
+<li>run the Result window below. follow the bind from Request to Response, then predict the first error that stops the walk.</li>
+</ol>
+<p>the decisive line is SageFs.FsiHost/FsiProtocol.fs:284#List.fold.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;284,294p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<p>It prints:</p><pre><code>  |&gt; List.fold (fun acc t -&gt; acc |&gt; Result.bind (fun () -&gt; isSupported Set.empty t)) (Result.Ok())
+// ---- the plan for a type: worked out ONCE, then read and written through ---------------------
+//
+// Reflection answers (is this a record? which fields? which union case has this name? how do I build one?) are the
+// same for every value of a type, and a live-testing reply carries hundreds of thousands of values. So each type is
+// examined exactly once into a `Plan`, cached by type, and every later value is read or written through the plan:
+// no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.
+/// What the codec does for one type. The case order is the order the old per-value checks ran in, so a type is
+/// the same kind of thing as before.</code></pre>
+<p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><pre class="mermaid">
+flowchart LR
+  A0["the daemon owns sessions and workers do the work"]
+  H["you are here: name the fields, name the states, carry the failure"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="fsharp-values-make-state-explicit" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-record-fields" data-q="fsharp-values-make-state-explicit/q-record-fields" data-level="1" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q1 · </b>two diagnostics differ only in their start line. what does the record give the caller?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">one named field per fact, so each construction and read names the same value</button></li><li><button type="button" class="opt" data-i="2">one string bag that can swap field order without changing the meaning</button></li><li><button type="button" class="opt" data-i="3">a list of positional values that needs a comment to explain each slot</button></li><li><button type="button" class="opt" data-i="4">a mutable map that accepts any field name at run time</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. one string bag that can swap field order without changing the meaning</p><div class="why-answer"><b>why</b><p>named fields make the shape visible at each use. a rename or missing field becomes a compiler error instead of a quiet positional mix-up.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-closed-union-states" data-q="fsharp-values-make-state-explicit/q-closed-union-states" data-level="1" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q2 · </b>why does EvalNeverRan need its own union case?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the queue can cancel work before it starts, so no code ran</button></li><li><button type="button" class="opt" data-i="2">a cancelled eval and an interrupted eval both mean the same worker state</button></li><li><button type="button" class="opt" data-i="3">every failed compile needs a separate outcome from a failed eval</button></li><li><button type="button" class="opt" data-i="4">the host must report success before it knows whether code executed</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the queue can cancel work before it starts, so no code ran</p><div class="why-answer"><b>why</b><p>queued work has not started. keeping that state separate says no evaluation happened and avoids reporting an interrupt for work that did not execute.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-exhaustive-match-force" data-q="fsharp-values-make-state-explicit/q-exhaustive-match-force" data-level="1" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q3 · </b>grug adds a new MergeEvidence case. what should happen to byGit?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the compiler names the missing branch, so a person must choose its standing</button></li><li><button type="button" class="opt" data-i="2">the wildcard branch keeps the old standing and logs the new case later</button></li><li><button type="button" class="opt" data-i="3">the compiler accepts the new case because records cover every merge</button></li><li><button type="button" class="opt" data-i="4">the new case silently becomes Unknown when the match runs</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the compiler names the missing branch, so a person must choose its standing</p><div class="why-answer"><b>why</b><p>the compiler knows the closed set of merge facts. a new case has no standing until a person adds the matching branch.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-result-carries-failure" data-q="fsharp-values-make-state-explicit/q-result-carries-failure" data-level="1" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q4 · </b>an unsupported protocol type reaches checkSupported. what should the caller receive?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a successful unit value because unsupported types are ignored</button></li><li><button type="button" class="opt" data-i="2">a typed Error that stops the remaining type checks</button></li><li><button type="button" class="opt" data-i="3">a null request that the decoder replaces with an empty message</button></li><li><button type="button" class="opt" data-i="4">an exception that every caller must catch and translate again</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a typed Error that stops the remaining type checks</p><div class="why-answer"><b>why</b><p>the first failed check stops the fold. callers can match the typed reason without an exception control path.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="fsharp-values-make-state-explicit"><span class="path-position">step 2 of 36</span> <span class="foot-before">before this: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></span> <span class="foot-next">next in the cave: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

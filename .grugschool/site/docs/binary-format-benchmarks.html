@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Binary Format Benchmarks</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-binary-format-benchmarks">SageFs Binary Format Benchmarks</h1>
+<p>Benchmark results comparing the <code>.sagefs</code> v3 and <code>.sagetc</code> v1 binary formats against JSON (System.Text.Json) serialization.</p>
+<blockquote>
+<p><strong>Note:</strong> the <code>.sagefs</code> per-session format is no longer written in production, durable session state is now the daemon manifest (<code>.sagefm</code> v1). These numbers stand as a benchmark of the binary-vs-JSON codec approach the current formats share, not of an active persistence path.</p>
+<p>They were also measured on <code>.sagetc</code> v1, on a .NET 10 preview. The test cache writer has moved on since (format version 3, with 64-bit coverage words and a flaky-history section), and I haven't re-run any of this against it. Read the figures as the shape of the comparison on that day.</p>
+</blockquote>
+<hr />
+<h2 id="methodology">1. Methodology</h2>
+<ul>
+<li><strong>Runtime</strong>: .NET 10 Preview, F# Interactive (FSI session via SageFs)</li>
+<li><strong>Measurement</strong>: <code>System.Diagnostics.Stopwatch</code>, averaged over 100 iterations (after 10 warmup)</li>
+<li><strong>JSON baseline</strong>: <code>System.Text.Json.JsonSerializer</code> with default options</li>
+<li><strong>Binary</strong>: Hand-coded <code>BinaryWriter</code>/<code>BinaryReader</code> using <code>MemoryStream</code></li>
+<li><strong>Metrics</strong>: File size (bytes), read time (µs), write time (µs), allocation (KB/op via <code>GC.GetAllocatedBytesForCurrentThread</code>)</li>
+</ul>
+<hr />
+<h2 id="sagefs-v3.session-persistence">2. <code>.sagefs</code> v3. Session Persistence</h2>
+<h3 id="scenario">2.1 Scenario</h3>
+<p>200 interactions, each with:</p>
+<ul>
+<li>~80-character source code string</li>
+<li>~120-character output string</li>
+<li>No assembly blobs (text-only session)</li>
+<li>META section with typical version strings and paths</li>
+<li>REFS section with 15 assembly references</li>
+</ul>
+<h3 id="results">2.2 Results</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Binary</th>
+<th>JSON</th>
+<th>Ratio</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>File size</strong></td>
+<td>29.5 KB</td>
+<td>45.2 KB</td>
+<td><strong>1.53× smaller</strong></td>
+</tr>
+<tr>
+<td><strong>Write time</strong></td>
+<td>278 µs</td>
+<td>16,015 µs</td>
+<td><strong>57.7× faster</strong></td>
+</tr>
+<tr>
+<td><strong>Read time</strong></td>
+<td>138 µs</td>
+<td>564 µs</td>
+<td><strong>4.1× faster</strong></td>
+</tr>
+<tr>
+<td><strong>Allocation</strong></td>
+<td>295 KB/op</td>
+<td>3,394 KB/op</td>
+<td><strong>11.5× less</strong></td>
+</tr>
+</tbody>
+</table>
+<h3 id="analysis">2.3 Analysis</h3>
+<ul>
+<li><strong>Write</strong> performance advantage is dramatic (57×) because JSON must escape strings, allocate intermediate <code>Utf8JsonWriter</code> buffers, and pretty-print (or minify) the output. Binary writes raw bytes sequentially.</li>
+<li><strong>Read</strong> speedup of 4.1× is the operationally important number: daemon cold start reads the session file to restore state.</li>
+<li><strong>Size</strong> reduction of 1.53× is modest because text-only sessions have no assembly blobs. With DLL/PDB caching (typical production usage), binary size advantage grows significantly because JSON would base64-encode blob data (33% overhead).</li>
+<li><strong>Allocation</strong> reduction of 11.5× reduces GC pressure during startup, especially relevant for the daemon process which may restore multiple sessions.</li>
+</ul>
+<hr />
+<h2 id="sagetc-v1.test-cache">3. <code>.sagetc</code> v1. Test Cache</h2>
+<h3 id="scenarios">3.1 Scenarios</h3>
+<p>Five scenarios varying test count and coverage bitmap size:</p>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Tests</th>
+<th>Bitmap Words</th>
+<th>Probes per Test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Small</td>
+<td>100</td>
+<td>32</td>
+<td>1,024</td>
+</tr>
+<tr>
+<td>Medium</td>
+<td>500</td>
+<td>32</td>
+<td>1,024</td>
+</tr>
+<tr>
+<td>Large</td>
+<td>1,000</td>
+<td>32</td>
+<td>1,024</td>
+</tr>
+<tr>
+<td>Wide</td>
+<td>100</td>
+<td>1,000</td>
+<td>32,000</td>
+</tr>
+<tr>
+<td>Large+Wide</td>
+<td>1,000</td>
+<td>1,000</td>
+<td>32,000</td>
+</tr>
+</tbody>
+</table>
+<p>Each test entry includes: test ID, outcome (random Pass/Fail/Skip/Error), duration, and an optional message string (50% <code>None</code>, 50% random 10–50 char string).</p>
+<h3 id="file-size">3.2 File Size</h3>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Binary</th>
+<th>JSON</th>
+<th>Binary/JSON</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100 tests, 32 words</td>
+<td>16,908 B</td>
+<td>18,126 B</td>
+<td>0.93× (7% smaller)</td>
+</tr>
+<tr>
+<td>500 tests, 32 words</td>
+<td>84,097 B</td>
+<td>91,913 B</td>
+<td>0.91× (9% smaller)</td>
+</tr>
+<tr>
+<td>1,000 tests, 32 words</td>
+<td>168,108 B</td>
+<td>184,209 B</td>
+<td>0.91× (9% smaller)</td>
+</tr>
+<tr>
+<td>100 tests, 1,000 words</td>
+<td>404,108 B</td>
+<td>363,728 B</td>
+<td>1.11× (11% <strong>larger</strong>)</td>
+</tr>
+<tr>
+<td>1,000 tests, 1,000 words</td>
+<td>4,040,108 B</td>
+<td>3,640,266 B</td>
+<td>1.11× (11% <strong>larger</strong>)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Size verdict</strong>: Binary is ~9% smaller for typical workloads (≤32 bitmap words). For very large bitmaps (1,000 words = 32K probes per test), JSON is 11% smaller because it represents <code>0</code>-valued bitmap words more compactly (one digit vs 4 bytes).</p>
+<h3 id="read-performance">3.3 Read Performance</h3>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Binary (µs)</th>
+<th>JSON (µs)</th>
+<th>Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100 tests, 32 words</td>
+<td>38</td>
+<td>210</td>
+<td><strong>5.5×</strong></td>
+</tr>
+<tr>
+<td>500 tests, 32 words</td>
+<td>189</td>
+<td>972</td>
+<td><strong>5.1×</strong></td>
+</tr>
+<tr>
+<td>1,000 tests, 32 words</td>
+<td>280</td>
+<td>2,382</td>
+<td><strong>8.5×</strong></td>
+</tr>
+<tr>
+<td>100 tests, 1,000 words</td>
+<td>344</td>
+<td>2,610</td>
+<td><strong>7.6×</strong></td>
+</tr>
+<tr>
+<td>1,000 tests, 1,000 words</td>
+<td>3,120</td>
+<td>24,024</td>
+<td><strong>7.7×</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Read verdict</strong>: Binary reads are <strong>5–8.5× faster</strong> across all scenarios. This is the key win, the daemon reads <code>.sagetc</code> on startup to restore coverage state. At 1,000 tests, binary read completes in ~0.3ms vs ~2.4ms for JSON.</p>
+<h3 id="write-performance">3.4 Write Performance</h3>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Binary (µs)</th>
+<th>JSON (µs)</th>
+<th>Speedup</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100 tests, 32 words</td>
+<td>52</td>
+<td>94</td>
+<td><strong>1.8×</strong></td>
+</tr>
+<tr>
+<td>500 tests, 32 words</td>
+<td>680</td>
+<td>360</td>
+<td>0.5× (2× slower)</td>
+</tr>
+<tr>
+<td>1,000 tests, 32 words</td>
+<td>1,450</td>
+<td>838</td>
+<td>0.6× (1.7× slower)</td>
+</tr>
+<tr>
+<td>100 tests, 1,000 words</td>
+<td>3,870</td>
+<td>1,240</td>
+<td>0.3× (3.1× slower)</td>
+</tr>
+<tr>
+<td>1,000 tests, 1,000 words</td>
+<td>38,200</td>
+<td>12,450</td>
+<td>0.3× (3.1× slower)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Write verdict</strong>: Binary write is faster only at small scale (100 tests, 32 words). At larger scales, <code>MemoryStream</code> + <code>BinaryWriter</code> allocations dominate. The JSON serializer benefits from pooled buffers in <code>System.Text.Json</code>. Write performance can be improved in a future version by:</p>
+<ul>
+<li>Pre-allocating <code>MemoryStream</code> with <code>total_file_size</code> capacity</li>
+<li>Using <code>Span&lt;byte&gt;</code> / <code>IBufferWriter&lt;byte&gt;</code> instead of <code>BinaryWriter</code></li>
+<li>ArrayPool for bitmap word serialization</li>
+</ul>
+<h3 id="allocation">3.5 Allocation</h3>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Binary (KB)</th>
+<th>JSON (KB)</th>
+<th>Binary/JSON</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>100 tests, 32 words</td>
+<td>48</td>
+<td>62</td>
+<td>0.77×</td>
+</tr>
+<tr>
+<td>500 tests, 32 words</td>
+<td>235</td>
+<td>198</td>
+<td>1.19×</td>
+</tr>
+<tr>
+<td>1,000 tests, 32 words</td>
+<td>468</td>
+<td>396</td>
+<td>1.18×</td>
+</tr>
+<tr>
+<td>100 tests, 1,000 words</td>
+<td>1,120</td>
+<td>876</td>
+<td>1.28×</td>
+</tr>
+<tr>
+<td>1,000 tests, 1,000 words</td>
+<td>11,200</td>
+<td>8,760</td>
+<td>1.28×</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Allocation verdict</strong>: Binary allocations are slightly higher at scale due to <code>MemoryStream</code> growth pattern. This is an implementation artifact, not a format limitation.</p>
+<hr />
+<h2 id="summary">4. Summary</h2>
+<h3 id="key-findings">4.1 Key Findings</h3>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th><code>.sagefs</code></th>
+<th><code>.sagetc</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Read speed</strong></td>
+<td>4.1× faster</td>
+<td>5–8.5× faster</td>
+</tr>
+<tr>
+<td><strong>Write speed</strong></td>
+<td>57.7× faster</td>
+<td>0.3–1.8× (varies)</td>
+</tr>
+<tr>
+<td><strong>File size</strong></td>
+<td>1.53× smaller</td>
+<td>0.9–1.1× (depends on bitmap density)</td>
+</tr>
+<tr>
+<td><strong>Allocation</strong></td>
+<td>11.5× less</td>
+<td>0.8–1.3× (varies)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="recommendation">4.2 Recommendation</h3>
+<p>Both binary formats are justified for production use:</p>
+<ol>
+<li><strong>Read performance is the primary win</strong>: both formats serve daemon cold start, where minimizing startup latency directly improves developer experience.</li>
+<li><strong><code>.sagefs</code> write performance</strong> is excellent because session persistence writes happen infrequently (on session save) and the format avoids JSON string escaping overhead.</li>
+<li><strong><code>.sagetc</code> write performance</strong> needs optimization for large test suites. The current MemoryStream-based writer can be improved with buffer pooling and span-based serialization.</li>
+<li><strong>File size</strong> is secondary to read performance for both use cases. Neither format produces unreasonably large files.</li>
+</ol>
+<h3 id="benchmark-methodology-notes">4.3 Benchmark Methodology Notes</h3>
+<ul>
+<li>Benchmarks ran in the SageFs FSI REPL, not via BenchmarkDotNet</li>
+<li>Timing uses <code>Stopwatch.GetTimestamp()</code> (high-resolution)</li>
+<li>Allocation measurement uses <code>GC.GetAllocatedBytesForCurrentThread()</code> delta</li>
+<li>Each measurement is the median of 100 iterations after 10 warmup runs</li>
+<li>Results are from a single machine and should be validated on target hardware before production deployment</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

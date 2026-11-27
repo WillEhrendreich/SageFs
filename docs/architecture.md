@@ -4,7 +4,7 @@ One SageFs daemon runs per machine. It starts with no project loaded, and create
 want a daemon that assumes it knows what you're working on before you've told it. Each session is a separate OS
 worker process with its own FSI, loaded project assemblies, and file watcher. VS Code, Neovim, the web
 dashboard, and MCP clients all talk to the daemon through session-scoped HTTP and SSE contracts. See the
-[architecture diagram](../Readme.md#-one-daemon-every-client) for how clients connect.
+[architecture diagram](../Readme.md#one-daemon-every-client) for how clients connect.
 
 The daemon listens on port 37749 for MCP (streamable HTTP at `/`, legacy SSE at `/sse`) and the editor state
 stream (`/events`). The web dashboard runs on port 37750 at `/dashboard`. The repo builds for net11.0 by default

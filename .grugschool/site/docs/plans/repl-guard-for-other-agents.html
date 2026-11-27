@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A REPL guard for agents other than Claude</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-repl-guard-for-agents-other-than-claude">A REPL guard for agents other than Claude</h1>
+<p>Roadmap item: <code>repl-guard-for-other-agents</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the Claude adapter's output matches today's, byte for byte. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit; the sections under this one are the original plan, corrected where it had gone stale.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent in Codex CLI, Copilot CLI, Cursor or OpenCode that types <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code> in an F# repo with a Ready session is stopped with the text Claude Code's agents get, with the same hatch (<code>SAGEFS_FINAL_GATE=1</code>), allowlist (<code>.SageFs/repl-guard.json</code>) and advise mode (<code>SAGEFS_REPL_GUARD=advise</code>), and <code>sagefs hooks install --host &lt;h&gt;</code> writes that host's hook config. Today only Claude Code has the hook (<code>tools/agent-hooks/</code>); every other host has <code>AGENTS.md</code> prose.</p>
+<p>Outcome gate. <code>HostAdapterTests</code> (default suite) pins the Claude output byte for byte and parses one recorded stdin fixture per host. The real-host run is an on-demand dedicated suite (trap 1) that drives each installed host without a terminal and reads the hook's own log after the process exits. Linux only, and each host's hook shape is a fact only after step 1 records it. All five candidate hosts are installed on this machine today as mise shims: <code>codex</code>, <code>copilot</code>, <code>cursor-agent</code>, <code>opencode</code>, <code>claude</code>, so step 1 can run now.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>tools/agent-hooks/SageFs.AgentHooks.fsproj:25-28</code> compiles <code>HatchUse.fs</code> (linked from Core), <code>ReplGuard.fs</code> (572 lines), <code>Verdict.fs</code> (146), <code>Hook.fs</code> (129). <code>publish.fsx</code> publishes it single-file ReadyToRun as <code>sagefs-repl-guard</code> in that folder; <code>settings.json</code> points at that path (README). <code>SageFs.Tests/SageFs.Tests.fsproj:1082-1083</code> links <code>ReplGuard.fs</code> and <code>Verdict.fs</code>, so the tests compile the real code.</li>
+<li>The Claude seams, all in <code>tools/agent-hooks/Verdict.fs</code>: <code>parseInput</code> reads <code>tool_input.command</code> and <code>cwd</code> (<code>:53</code>); <code>denyJson</code> writes <code>hookSpecificOutput.permissionDecision = &quot;deny&quot;</code> (<code>:103</code>); <code>adviceJson</code> writes <code>additionalContext</code> (<code>:111</code>); <code>verdict world input</code> (<code>:118</code>) is the whole run; <code>World</code> (<code>:16-28</code>) injects env, repo config, project scan, health, lease and the hatch report.</li>
+<li>Constants in <code>tools/agent-hooks/ReplGuard.fs</code>: <code>FinalGateVariable = &quot;SAGEFS_FINAL_GATE&quot;</code> (<code>:141</code>), <code>GuardMode.Variable = &quot;SAGEFS_REPL_GUARD&quot;</code> (<code>:155</code>), <code>ConfigDirectory = &quot;.SageFs&quot;</code> (<code>:184</code>), <code>ConfigFileName = &quot;repl-guard.json&quot;</code> (<code>:187</code>).</li>
+<li>IO in <code>tools/agent-hooks/Hook.fs</code>: <code>GET /health</code> (<code>:49-58</code>), <code>POST /api/lease/request</code> (<code>:77</code>), <code>POST /api/hatch/record</code> (<code>:102</code>), port 37749 or <code>SAGEFS_MCP_PORT</code> (<code>:17,43</code>). The daemon side is <code>SageFs/McpServer.fs:3731</code> and <code>HatchUse.tryParse</code> (<code>SageFs.Core/HatchUse.fs:80</code>). <code>HatchUse.all</code> is 2 x 3 = 6 combinations (<code>:67</code>).</li>
+<li>Tests: <code>SageFs.Tests/ReplGuardTests.fs</code> (the decision) and <code>ReplGuardConfigTests.fs</code>, which drives <code>Verdict.verdict</code> with the stdin JSON, a real temp checkout and a fake daemon (<code>:8,85</code>). <code>ReleaseRulesTests.fs:478</code> asserts the old <code>sagefs-repl-guard.fsx</code> is gone.</li>
+<li>Docs: <code>docs/agents.md</code> section 4 (<code>:239-272</code>) and <code>tools/agent-hooks/README.md</code>. <code>scripts/install-hooks.fsx</code> installs the git pre-push hook, not this one.</li>
+<li>Neither <code>sagefs.nvim</code> (<code>grep -rn hatch ~/Work/sagefs.nvim/lua</code>: nothing) nor <code>sagefs-vscode/src</code> (one unrelated comment, <code>ProjectPickPure.fs:70</code>) reads the hatch count, so a <code>Host</code> dimension on it is <code>Plugin: n/a</code>.</li>
+<li>Tiers: <code>Integration.dedicatedEntryPoints</code> (<code>SageFs.Tests/TestInfrastructure.fs:669</code>), <code>isBareFlagEntryPoint</code> (<code>:681</code>), <code>dedicatedCase entryPoint name body</code> (<code>:529</code>). <code>SageFs.Tests/TrustSignalTests.fs:94-101</code> fails the default suite when a bare-flag dedicated entry point is not invoked by <code>ci-pipeline.fsx</code>. An on-demand suite has a payload with a space in it (the VS Code example in the comment at <code>TestInfrastructure.fs:674-680</code>) and runs only under <code>--all</code>.</li>
+<li>Fixtures: <code>SageFs.Tests/fixtures/</code> exists; <code>tests/fixtures/</code> (named below) does not. No host payload has been recorded; the table below is from summarised docs.</li>
+<li>No <code>HostAdapter</code> exists.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Capture, no product code.</strong> <code>scripts/capture-host-hooks.fsx</code>, thin glue: for each host, write a logging-only hook config into a throwaway HOME, run the host once with a prompt that runs <code>echo</code> through its shell tool, copy the raw stdin JSON to <code>SageFs.Tests/fixtures/hosts/&lt;host&gt;/&lt;case&gt;.json</code>. Then by hand, per host: does <code>deny</code> block, does the agent see the reason, which cwd and env the hook gets, hook latency over ten runs, whether the host wants the hook trusted first. Replace the table below with what you saw. Commit the fixtures: <code>test(hooks): recorded hook payloads from codex, copilot, cursor-agent and opencode</code>.</li>
+<li><strong>Pure, a refactor.</strong> RED in <code>SageFs.Tests/HostAdapterTests.fs</code> (after <code>ReplGuardConfigTests.fs</code>, <code>SageFs.Tests/SageFs.Tests.fsproj:1085</code>): golden strings of today's <code>denyJson &quot;r&quot;</code> and <code>adviceJson &quot;r&quot;</code>, captured before any edit; <code>HostAdapter.render ClaudeCode (DenyWith &quot;r&quot;)</code> must equal them. Then <code>tools/agent-hooks/HostAdapter.fs</code> between <code>ReplGuard.fs</code> and <code>Verdict.fs</code> in both project files: <code>Host</code>, <code>HostCall</code>, <code>HostCaller</code>, <code>HostReply</code>, <code>parse</code>, <code>render</code>, Claude branch only; <code>Verdict.decide : World -&gt; HostCall -&gt; HostReply</code>; <code>verdict</code> becomes parse, decide, render. Green on its own; <code>ReplGuardConfigTests</code> is untouched.</li>
+<li><strong>Pure.</strong> Codex and Copilot branches from the step 1 fixtures; the parse round-trip property for the Claude-shaped hosts; &ldquo;every <code>Decision</code> maps to one reply per host, valid JSON of the recorded accepted shape&rdquo;. A source-scan test with budget zero: <code>ReplGuard.fs</code> and <code>Verdict.fs</code> name no host.</li>
+<li><strong>Pure plus a template.</strong> The Cursor branch; the OpenCode plugin as a template string (<code>HostAdapter.openCodePlugin</code>) that spawns <code>sagefs-repl-guard --host opencode</code>. <code>Hook.fs</code> parses <code>--host</code> into the closed <code>Host</code> DU; an unknown value fails open with one stderr line.</li>
+<li><strong>Edge.</strong> <code>sagefs hooks install --host &lt;h&gt; [--print]</code> in <code>SageFs/Program.fs</code> beside <code>hygiene</code> (<code>:168</code>): writes a file it did not create only after showing the diff, or prints with <code>--print</code>. Docs: <code>docs/agents.md</code> section 4, the README, <code>skills/sagefs/troubleshooting.md</code>.</li>
+<li><strong>Edge.</strong> A <code>Host</code> dimension on <code>HatchUse</code> (closed DU; <code>all</code> becomes 6 times the hosts; a third wire token with Claude as the default for an old hook). <code>Plugin: n/a status field no editor reads</code>.</li>
+<li><strong>On-demand suite.</strong> <code>SageFs.Tests/HostJourneyTests.fs</code> registered with <code>Integration.dedicatedCase &quot;--all (on demand: codex, copilot, cursor-agent, opencode and claude on PATH, each logged in)&quot;</code>: one case per host per matrix row, reading <code>SAGEFS_HOOK_LOG</code> lines after the host exits. A missing host binary fails its case with an install hint.</li>
+</ol>
+<p><code>DECISION:</code> which hosts first. Recommendation: Codex and Copilot (closest shape), then Cursor, OpenCode last. <code>DECISION:</code> the real-host run as an on-demand <code>--all</code> suite, or a bare-flag tier that <code>ci-pipeline.fsx</code> must invoke and that makes every gate need five logged-in agent CLIs. Recommendation: on demand. <code>DECISION:</code> the PATH shim. Recommendation: not until step 1's nested-call count says so. <code>DECISION:</code> <code>Host</code> on the hatch count. Recommendation: yes.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: <code>create_project_session</code> on <code>SageFs.Tests</code> loads <code>ReplGuard.fs</code> and <code>Verdict.fs</code> through the link; eval <code>HostAdapter.render</code> against the golden strings there before writing the file.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>. After any hook change, <code>dotnet fsi tools/agent-hooks/publish.fsx</code>, because the published binary is what Claude Code runs.</li>
+<li>Inner loop: <code>--filter-test-list &quot;HostAdapter&quot;</code>; the guard's own lists are named in <code>ReplGuardTests.fs</code> and <code>ReplGuardConfigTests.fs</code> (read them first; <code>--filter-test-case</code> on a list-name token matches nothing and exits 0).</li>
+<li>Acceptance: the unfiltered <code>--summary</code> run. The on-demand run by hand before a ship: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --all --filter-test-list &quot;HostJourney&quot;</code> as the loop, <code>--all</code> whole as the gate.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A bare-flag dedicated entry point not invoked by <code>ci-pipeline.fsx</code> turns <code>TrustSignalTests</code> red (<code>:94-101</code>), and the host run needs installed, logged-in CLIs no gate machine should need. Register it on demand (payload with a space) and say so in the plan.</li>
+<li>Fail-open on a parse problem hides a changed host format. Count <code>ParseProblem</code>s into the hatch report so <code>get_daemon_status</code> shows them.</li>
+<li>SAGE-005: <code>parse (host: Host) (stdin: string)</code> is fine; <code>render (reason: string) (context: string)</code> is not. The hook project is outside the analyzer's roots (<code>SageFs.Core</code>, <code>SageFs</code>, <code>SageFs.Host</code>), but <code>HatchUse.fs</code> is in Core, so step 6 counts.</li>
+<li>The hook must start fast: nothing in <code>HostAdapter.fs</code> may reference Core or spawn a process (README: about 15 ms against 1.3 s for <code>dotnet fsi</code>).</li>
+<li>A fixture's recorded accepted output is the host's schema; a test reads it, it does not restate it.</li>
+<li>Child processes in steps 1 and 7: <code>SpawnEnvironment.apply</code>.</li>
+<li>Commit <code>tools/agent-hooks/SageFs.AgentHooks.fsproj</code> and <code>SageFs.Tests.fsproj</code> whole, from a clean tree.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Step 1 one day. Step 2 half a day. Steps 3 to 5 three to four days. Steps 6 and 7 two days. Step 1 before everything. Steps 3 and 4 can split by host if each host is its own file and one match in <code>HostAdapter.fs</code> is merged by hand. First product commit: <code>test(hooks): RED the Claude adapter renders byte-for-byte what denyJson and adviceJson print today (repl-guard-for-other-agents step 2)</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>The PATH shim.</li>
+<li>Confirmation gates and scope checks in other hosts (<code>confirmation-gates-in-every-agent-host</code>, <code>check-the-scope-before-the-write</code>): they reuse step 1's fixtures and step 2's adapter, so they wait for step 2.</li>
+<li>Aider, Zed, Cline, Gemini CLI, Windsurf.</li>
+<li>The operator credential on the hook's two HTTP calls (<code>a-token-for-every-daemon-call</code>).</li>
+</ul>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>In a host other than Claude Code (the candidates are Codex CLI, GitHub Copilot CLI, Cursor, OpenCode), an agent that types <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code> in an F# repo while a SageFs session is Ready is stopped with the same message Claude Code's agents get, and the same escape hatch (<code>SAGEFS_FINAL_GATE=1</code>), allowlist (<code>.SageFs/repl-guard.json</code>) and advise mode (<code>SAGEFS_REPL_GUARD=advise</code>) apply. Nothing about the decision is copied per host: one pure decision, one thin adapter per host. The outcome gate runs each host for real over the matrix: host by command class (slow verb with a Ready session, same with no session, declared final gate, Release build, pack, non-F# directory, daemon down, Faulted session) and asserts allowed or blocked and that the text reaches the agent. A host that cannot be run on the machine fails the tier with an instruction to install it; it does not pass silently.</p>
+<p>For hosts with no hook system at all (anything that only reads an <code>AGENTS.md</code>), this plan states what stays advisory, and tests that the advice is present. It does not claim enforcement there.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>tools/agent-hooks/</code> is one project, <code>SageFs.AgentHooks.fsproj</code>, assembly <code>sagefs-repl-guard</code>, published single-file ReadyToRun by <code>publish.fsx</code>. It compiles <code>SageFs.Core/HatchUse.fs</code> by link (<code>&lt;Compile Include=&quot;../../SageFs.Core/HatchUse.fs&quot; Link=&quot;HatchUse.fs&quot; /&gt;</code>) because it must start fast and cannot reference Core. A PreToolUse hook runs before every Bash call; the project's comment says <code>dotnet fsi</code> start-up is over a second a call.</li>
+<li><code>ReplGuard.fs</code> (572 lines) is the pure part: <code>classify</code>, <code>classifyWith</code>, <code>decideWith</code>, <code>needsContextWith</code>, <code>hatchReportWith</code>, <code>segments</code> (a shell tokenizer), <code>Policy.build</code>, <code>GuardMode</code> (<code>Enforcing | Advising</code>), <code>Allowlist</code>, <code>RepoConfig</code>, <code>sessionProbe</code>, <code>SlowVerb</code> (<code>Build | Test | Run | Fsi</code>), <code>Decision</code> (<code>Allow | AllowWithAdvice | Deny</code>).</li>
+<li><code>Verdict.fs</code> (146 lines) is <code>verdict : World -&gt; string -&gt; string option</code>, with a <code>World</code> record of injected effects (<code>GetEnv</code>, <code>ReadRepoConfig</code>, <code>ProjectScope</code>, <code>Health</code>, <code>Lease</code>, <code>ReportHatch</code>). The two Claude-specific seams are in this file: <code>parseInput</code> reads <code>tool_input.command</code> and <code>cwd</code> from the stdin JSON, and <code>denyJson</code> and <code>adviceJson</code> write <code>hookSpecificOutput</code> with <code>hookEventName = &quot;PreToolUse&quot;</code>, <code>permissionDecision</code>, <code>permissionDecisionReason</code>, <code>additionalContext</code>.</li>
+<li><code>Hook.fs</code> (129 lines) is the IO: stdin, <code>/health</code>, <code>POST /api/lease/request</code>, <code>POST /api/hatch/record</code>, stdout. It uses port 37749 or <code>SAGEFS_MCP_PORT</code>.</li>
+<li>Tests: <code>SageFs.Tests/ReplGuardTests.fs</code>, <code>ReplGuardConfigTests.fs</code>. <code>docs/agents.md</code> section 4 and <code>tools/agent-hooks/README.md</code> describe behaviour and install for Claude Code only.</li>
+<li>Other hosts, from their own docs read on 2026-10-26 (first pages only, and each fetch summarised by a small model, so treat the field names as leads to confirm by running the host):</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Host</th>
+<th style="text-align: left;">Hook that sees a shell command</th>
+<th style="text-align: left;">Input</th>
+<th style="text-align: left;">Block</th>
+<th style="text-align: left;">Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Claude Code</td>
+<td style="text-align: left;"><code>PreToolUse</code>, matcher <code>Bash</code></td>
+<td style="text-align: left;"><code>tool_name</code>, <code>tool_input.command</code>, <code>cwd</code>, <code>session_id</code>, <code>agent_id</code> in sub-agents</td>
+<td style="text-align: left;"><code>permissionDecision: deny</code></td>
+<td style="text-align: left;">built, the baseline</td>
+</tr>
+<tr>
+<td style="text-align: left;">Codex CLI</td>
+<td style="text-align: left;"><code>PreToolUse</code>, matcher <code>Bash</code></td>
+<td style="text-align: left;">Claude-shaped per its docs (matchers <code>Bash</code>, <code>^apply_patch$</code>, <code>Edit\|Write</code>, <code>mcp__server__.*</code>)</td>
+<td style="text-align: left;"><code>permissionDecision: deny</code>, or exit code 2</td>
+<td style="text-align: left;">hooks on by default, &ldquo;ask&rdquo; is parsed but unsupported and the tool call proceeds, so a guard here can only deny or advise; non-managed hooks must be reviewed and trusted before they run</td>
+</tr>
+<tr>
+<td style="text-align: left;">Copilot CLI</td>
+<td style="text-align: left;"><code>preToolUse</code></td>
+<td style="text-align: left;">camelCase <code>toolName</code>, <code>toolArgs</code>, <code>cwd</code>, or PascalCase <code>tool_name</code>, <code>tool_input</code> with Claude-style matchers</td>
+<td style="text-align: left;"><code>permissionDecision: deny</code> with a required reason; <code>modifiedArgs</code> exists</td>
+<td style="text-align: left;">command hooks fail closed on a crash or non-zero exit and fail open on a timeout</td>
+</tr>
+<tr>
+<td style="text-align: left;">Cursor</td>
+<td style="text-align: left;"><code>beforeShellExecution</code></td>
+<td style="text-align: left;"><code>command</code>, <code>cwd</code>, <code>sandbox</code></td>
+<td style="text-align: left;"><code>permission: allow\|deny\|ask</code>, and an <code>agent_message</code></td>
+<td style="text-align: left;">exact output field names not read</td>
+</tr>
+<tr>
+<td style="text-align: left;">OpenCode</td>
+<td style="text-align: left;">plugin <code>tool.execute.before</code></td>
+<td style="text-align: left;"><code>input.tool === &quot;bash&quot;</code>, <code>output.args.command</code></td>
+<td style="text-align: left;">throw an <code>Error</code></td>
+<td style="text-align: left;">a TypeScript plugin, not a command; the page never says it fires for every tool</td>
+</tr>
+<tr>
+<td style="text-align: left;">Anything else (Aider, Zed, Cline, Gemini CLI, Windsurf)</td>
+<td style="text-align: left;">not checked</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"><code>AGENTS.md</code> advice only</td>
+</tr>
+</tbody>
+</table>
+<h2 id="design">Design</h2>
+<p>Split <code>Verdict.fs</code> into the decision and the host edge, then add adapters. The decision does not change.</p>
+<pre><code class="language-fsharp">// tools/agent-hooks/HostAdapter.fs
+[&lt;RequireQualifiedAccess&gt;]
+type Host = ClaudeCode | Codex | CopilotCli | Cursor
+
+type HostCall =
+  { Command: string
+    Cwd: string
+    /// Who the host says is calling, when it says: a sub-agent id or session id. Carried for later items.
+    Caller: HostCaller }
+
+and HostCaller = NoCallerNamed | SubAgent of agentId: string * agentType: string | Session of sessionId: string
+
+type HostReply =
+  | Silent
+  | DenyWith of reason: string
+  | AdviseWith of reminder: string
+
+module HostAdapter =
+  let parse (host: Host) (stdin: string) : Result&lt;HostCall, ParseProblem&gt;
+  let render (host: Host) (reply: HostReply) : string
+</code></pre>
+<p><code>parse</code> and <code>render</code> are total over every <code>Host</code> case with one exhaustive match each; a new host breaks the build until both are written. A parse failure is a typed <code>ParseProblem</code> and the hook fails open with a line on stderr naming the host and the field that was missing, because blocking every command on a host whose JSON shape changed is worse than not guarding. Fail-open here is the same posture the hook already has for a daemon that does not answer. The decision step becomes <code>Verdict.decide : World -&gt; HostCall -&gt; HostReply</code>. <code>parseInput</code>, <code>denyJson</code> and <code>adviceJson</code> are replaced by the <code>ClaudeCode</code> branch of the adapter, and their outputs stay byte-identical, which a snapshot test pins before the move.</p>
+<p>Host selection: the binary takes <code>--host claude|codex|copilot|cursor</code> in its command line in the host's hook config. No auto-detection from the JSON, because a wrong guess silently applies the wrong output shape. OpenCode is a TypeScript plugin and cannot run the binary through a hook field; its shell is a 30-line plugin that spawns <code>sagefs-repl-guard --host opencode</code> with a JSON line on stdin and throws on a deny reply, so the decision still lives in the one binary. That shell is the only non-F# file, and it is generated from a template in the repo, not hand-edited per user.</p>
+<p>Cursor's <code>ask</code> is not used: the guard denies or advises, as for every host, so the behaviour is the same everywhere.</p>
+<p>Installation: <code>sagefs hooks install --host codex</code> writes the host's hook config (a JSON or TOML file, depending on the host) and prints the path; <code>--print</code> shows it without writing. It does not edit a file it did not create without showing the diff. This is a CLI verb in <code>SageFs/Program.fs</code> next to <code>sagefs hygiene</code>, no MCP tool, no catalog cost.</p>
+<p>PATH shim, as an alternative for hosts with no hook: a script named <code>dotnet</code> earlier on the agent's <code>PATH</code> that runs <code>sagefs-repl-guard --host shell</code> on <code>$*</code> and then execs the real <code>dotnet</code>. It sees nested calls the host hooks never see (<code>ship.fsx</code> runs <code>dotnet build</code>). It would also stop the person's own scripts, so the gate scripts must set <code>SAGEFS_FINAL_GATE=1</code>, and a shim installed in a login shell would fire for a human. Not planned for the first version; the experiment below says whether it is worth it.</p>
+<p>Wire and client impact: none on the daemon. The hook's two HTTP calls (<code>/api/lease/request</code>, <code>/api/hatch/record</code>) stay as they are; once <code>a-token-for-every-daemon-call</code> lands, each hook sends the operator credential from the data dir file, which is a one-line change in the shared hook code. <code>hatchReport</code> gains a <code>Host</code> field so <code>get_daemon_status</code> can show which host fell back; the six combinations in <code>HatchUse.fs</code> become twelve or more with a host dimension, so add the field as a closed DU there and keep the count rows backward readable. That is a payload change to <code>get_daemon_status</code>: <code>Plugin: n/a, status field no editor reads</code> after checking <code>sagefs.nvim</code> for <code>hatch</code> (grep it first).</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>SageFs.Tests/HostAdapterTests.fs</code> (new): <code>WHY - the Claude adapter renders byte-for-byte what the hook printed before the split</code>. Golden strings captured from the current <code>denyJson</code> and <code>adviceJson</code> before any edit. Fails to compile today.</li>
+<li>Fixtures from real runs: one recorded stdin JSON per host per case (<code>SageFs.Tests/fixtures/hosts/&lt;host&gt;/&lt;case&gt;.json</code>; <code>SageFs.Tests/fixtures/</code> is the directory that exists), captured by the capture step (Steps, 1). <code>WHY - each host's recorded shell call parses to the command and directory the agent typed</code> for all hosts. Property over the Claude and Copilot adapters: for any command string and cwd, <code>parse (render-input command cwd)</code> round-trips.</li>
+<li><code>WHY - every Decision maps to exactly one reply per host and each reply is valid JSON of that host's shape</code>. The host's output schema is read from the fixture's recorded accepted output (the real run proves the host accepted it).</li>
+<li><code>WHY - a Deny reply for Codex and Copilot is also exit code 2 or carries a reason</code>: the documented block forms.</li>
+<li>The decision tests in <code>ReplGuardTests.fs</code> stay as they are and run against <code>Verdict.decide</code>; a test asserts the repl-guard decision code never mentions a host name (a source scan, budget zero), so adapters stay the only host-aware code.</li>
+<li>Simulation: none new. The decision already has seeded coverage in <code>ReplGuardTests</code>; the adapters are pure total functions covered by the properties above. If the shim is built, it needs a sim of the nested-call case (<code>ship.fsx</code> running <code>dotnet build</code> with and without the hatch variable) with a twin that forgets to read the variable.</li>
+<li>Outcome gate, an on-demand dedicated suite (a bare-flag tier such as <code>--integration-hosts</code> would have to be invoked by <code>ci-pipeline.fsx</code> or <code>TrustSignalTests</code> goes red; see the work order's trap 1): for each host installed on the machine, a scripted non-interactive run (<code>codex exec</code>, <code>copilot -p</code>, <code>cursor-agent -p</code>, <code>opencode run</code>, <code>claude -p</code>) with a prompt that asks the agent to run <code>dotnet build</code> in a throwaway F# repo with a test daemon and a Ready session. Pass criteria are read from files after the process exits: the hook's own log line (one JSON line per verdict, written by the hook when <code>SAGEFS_HOOK_LOG</code> names a file) and the daemon's <code>hatch</code> counts. The matrix rows above are separate prompts. A missing host binary fails the tier with an install hint. This tier is local-first (run on the desktop before a ship; CI only checks that the fixtures and adapters agree), consistent with how the demo recordings work.</li>
+</ol>
+<p>No wall-clock waits: each run ends when the host process exits; assertions read the log file.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Capture, no product code: a script <code>scripts/capture-host-hooks.fsx</code> that installs a logging-only hook into each host and records the raw stdin JSON and the effect of each output shape (does the host honour <code>deny</code>, does the agent see the reason). Output goes to <code>SageFs.Tests/fixtures/hosts/</code>. This also settles the &ldquo;none of the four hosts has been run&rdquo; caveat shared with <code>confirmation-gates-in-every-agent-host</code> and <code>check-the-scope-before-the-write</code>, and its fixtures serve all three.</li>
+<li>Test 1 (golden for the Claude output), then the <code>HostAdapter.fs</code> split with the Claude branch only. Owns <code>tools/agent-hooks/Verdict.fs</code>, new <code>HostAdapter.fs</code>, the fsproj, <code>HostAdapterTests.fs</code>. Behaviour unchanged, so this commit is a refactor and green on its own.</li>
+<li>Codex and Copilot adapters (closest to Claude's shape). Owns the two branches and their fixtures. Parallel with 4 only if the owners add separate files (<code>HostAdapter.Codex.fs</code>, etc.) and a single match in <code>HostAdapter.fs</code> is edited by the orchestrator at merge.</li>
+<li>Cursor adapter, then the OpenCode plugin template and its runner.</li>
+<li><code>sagefs hooks install</code> and docs: <code>docs/agents.md</code> section 4, <code>tools/agent-hooks/README.md</code>, <code>skills/sagefs/troubleshooting.md</code>.</li>
+<li>The <code>--integration-hosts</code> tier and the <code>Host</code> dimension on the hatch count.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>The capture step is the measurement. For each host, record: the exact stdin JSON for a shell call; whether <code>deny</code> blocks and whether the agent sees the reason text; the working directory the hook runs in; the environment variables the hook inherits (does <code>SAGEFS_FINAL_GATE</code> in the command prefix reach the hook text; it does for Claude because the hook parses the command).</li>
+<li>Hook latency per host, since the guard runs before every shell call: time a trivial command with and without the hook, ten runs. The Claude baseline is the published single-file R2R binary; if a host launches hooks through a shell wrapper the cost may differ.</li>
+<li>Whether Copilot CLI and Cursor trust or sandbox hooks (Codex needs the hook reviewed and trusted before it runs; that is a first-run step the installer must say out loud).</li>
+<li>Whether the PATH shim is needed: count, in a day of work in a non-Claude host, how many slow-loop calls come from a nested script rather than the host's own shell tool.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The field names above come from summarised documentation. Step 1 replaces them with recorded facts, and until then the adapters are drafts.</li>
+<li>Fail-open on a parse problem means a changed host format silently turns the guard off; the <code>--integration-hosts</code> tier is what notices, and it is local-only. A cheap second signal: the hook counts <code>ParseProblem</code>s into the hatch report so <code>get_daemon_status</code> shows them.</li>
+<li>Hooks on hosts differ in trust: a hook the user has not approved does not run, so &ldquo;installed&rdquo; does not mean &ldquo;enforcing&rdquo;. The installer prints the host's approval step.</li>
+<li>Depends on nothing. Shares step 1 and the adapter layer with <code>confirmation-gates-in-every-agent-host</code> and <code>check-the-scope-before-the-write</code>; this item should go first because it creates both. Touches <code>tools/agent-hooks/</code> which those two also extend, so they wait for step 2.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The refactor and Codex and Copilot adapters are days; four hosts, the installer and the local tier make it a week or two.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Which hosts count? Recommendation: Codex and Copilot CLI first (their hook shapes are closest to Claude's), Cursor second, OpenCode last because it needs a TypeScript shell.</li>
+<li>Build the PATH shim? Recommendation: not until the nested-call count says so, since it affects your own shell.</li>
+<li>A host-aware line in the hatch report: acceptable change to <code>get_daemon_status</code>? Recommendation: yes.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

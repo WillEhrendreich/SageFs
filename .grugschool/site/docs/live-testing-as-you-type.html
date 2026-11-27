@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>As-You-Type Live Testing: Architecture &amp; Design</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="as-you-type-live-testing-architecture-design">As-You-Type Live Testing: Architecture &amp; Design</h1>
+<blockquote>
+<p><strong>Status note</strong>: This document is partly historical, and I'm leaving it that way on
+purpose. It explains <em>why</em> the design looks the way it does, even where the shipped
+mechanism ended up different. The currently shipped compiled-project editor path uses
+<strong>session-scoped buffer sync</strong> via <code>POST /api/sessions/{sid}/buffer-changed</code> with
+debounced unsaved buffer content from the current editors (VS Code and Neovim). The
+<code>POST /api/live-testing/evaluate-scope</code> contract below never shipped as written. It's a
+design exploration, and it isn't the current editor/daemon contract.</p>
+</blockquote>
+<blockquote>
+<p><strong>Priority</strong>: #1. This feature is meant to outclass VS Enterprise's Live Unit Testing.
+I don't say that to be cocky about it; I say it because it's the actual bar I'm
+measuring against, and if I don't beat it there's no reason for this feature to exist.</p>
+</blockquote>
+<blockquote>
+<p><strong>Maturity</strong>: Live testing is functional but still being stabilized. Expect rough
+edges around session switching and test-discovery timing. Expecto has the best
+coverage. The speed numbers below are the design target and typical measurements.
+Don't hold me to a specific millisecond count on your machine.</p>
+</blockquote>
+<h2 id="how-this-compares-to-vs-enterprise">How This Compares to VS Enterprise</h2>
+<p>VS Enterprise's Live Unit Testing triggers on unsaved edits, same as SageFs. The
+architecture is different. VS Enterprise copies the repo to a private workspace on the
+Windows Projected File System, applies your unsaved changes and runs MSBuild on the copy
+(<a href="https://learn.microsoft.com/en-us/visualstudio/test/live-unit-testing?view=vs-2022">Microsoft</a>).
+SageFs sends your unsaved buffer to the FSI session that already has your project loaded,
+type-checks it there and evals it, so there is no copy of the repo and no MSBuild step in
+the loop. One thing is shared with VS: coverage comes from IL instrumentation. SageFs
+shadow-copies your project outputs and instruments them once, at session start. Nothing
+here is a promise about your project: the end-to-end figures in the table below come from one machine and one small sample.</p>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>VS Enterprise</th>
+<th>SageFs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Trigger</strong></td>
+<td>Unsaved edits</td>
+<td>Unsaved edits</td>
+</tr>
+<tr>
+<td><strong>Speed</strong></td>
+<td>Not documented</td>
+<td>Measured on one small project: verdict on the edited function's test about 0.7 s after the edit reaches the daemon (p50 712 ms, p95 783 ms, n=20), save to all green about 0.5 s (p50 542 ms, p95 631 ms, n=20), 16-thread Ryzen 7 5800XT, Linux. Details in <a href="how-live-testing-works.md">how-live-testing-works.md</a></td>
+</tr>
+<tr>
+<td><strong>Mechanism</strong></td>
+<td>Copy of the repo on ProjFS → MSBuild → instrumented binaries → test run</td>
+<td>Whole buffer → type-check in the live FSI session → eval → test run. Coverage instrumented once at session start</td>
+</tr>
+<tr>
+<td><strong>Broken code</strong></td>
+<td>Build errors go to the Output window</td>
+<td>A type error means no eval and no run. Last results stay, state is blocked. Tree-sitter still finds test locations</td>
+</tr>
+<tr>
+<td><strong>Scope</strong></td>
+<td>Rebuilds the projects relevant to the edit</td>
+<td>The whole edited file's buffer</td>
+</tr>
+<tr>
+<td><strong>Debugging a failing test</strong></td>
+<td>Hover the glyph, pick the tests, Debug</td>
+<td>VS Code and Neovim (<code>:SageFsDebugTest</code>, through nvim-dap and netcoredbg). Attaches a .NET debugger to the process that runs the test. Breakpoints bind in compiled project code. Code evaluated in the session has no PDB, so they do not bind there. See the <a href="LIVE_TESTING_GUIDE.html#debugging-a-failing-test">guide</a></td>
+</tr>
+<tr>
+<td><strong>Coverage per line</strong></td>
+<td>Per-line, from instrumented binaries of the real build</td>
+<td>Per-line with the exact tests that reach it, from instrumented project outputs; tests of an instrumented project run one at a time</td>
+</tr>
+<tr>
+<td><strong>What a result ran against</strong></td>
+<td>A real build</td>
+<td>Each row says: evaluated code, a real build, a real build that agreed, or one that disagreed and why. A real build of the saved text confirms the eval after the editing goes quiet</td>
+</tr>
+<tr>
+<td><strong>Pause, include, exclude</strong></td>
+<td>Pause on battery and debug, playlist, ignore file, memory caps</td>
+<td>Pause and an include or exclude set; the rest is not copied, see <a href="decisions.md">decisions.md</a></td>
+</tr>
+<tr>
+<td><strong>Frameworks</strong></td>
+<td>xUnit, NUnit, MSTest</td>
+<td>Expecto is driven end to end. xUnit, NUnit, MSTest and TUnit share one attribute path that is tested only with made-up attributes, so for those four it is expected to work and unproven. Extensible; FsCheck <code>[&lt;Property&gt;]</code> tests are discovered and shown in the live panel</td>
+</tr>
+<tr>
+<td><strong>Clients</strong></td>
+<td>Visual Studio only</td>
+<td>Neovim, VS Code, web dashboard, MCP</td>
+</tr>
+<tr>
+<td><strong>Platform</strong></td>
+<td>Windows only (ProjFS)</td>
+<td>A cross-platform .NET package, though my CI runs on Linux only</td>
+</tr>
+<tr>
+<td><strong>Cost</strong></td>
+<td>~$250/month Enterprise license</td>
+<td>Free, MIT</td>
+</tr>
+</tbody>
+</table>
+<p>The trigger mechanism is the same as VS Enterprise's. The advantages are speed, scope,
+tolerance for broken code, editor breadth, framework breadth, and cost.</p>
+<h2 id="fsi-is-a-repl">FSI Is a REPL</h2>
+<p>FSI (F# Interactive) is a REPL: send it a function definition and it redefines that
+binding immediately. There's no need to send a whole file, use <code>#load</code>, create temp
+files, or use shadow copies. SageFs already works this way: <code>sagefs-send_fsharp_code</code>
+sends arbitrary F# snippets to FSI continuously.</p>
+<pre><code class="language-fsharp">// Send this to FSI:
+let validate x = x + 1;;
+// FSI redefines `validate`. Any code that references `validate` picks up the new definition.
+</code></pre>
+<p>This means the as-you-type pipeline is:</p>
+<ol>
+<li>Editor extracts the changed function scope (the <code>let</code> binding being edited)</li>
+<li>Editor POSTs just that scope to SageFs</li>
+<li>SageFs type-checks the snippet in project context</li>
+<li>If it type-checks: SageFs sends it to FSI, which redefines the binding</li>
+<li>SageFs runs affected tests (which now call the redefined function)</li>
+<li>Results pushed via SSE</li>
+</ol>
+<p>No files are written, no <code>#load</code>, no shadow copies, and no patching. The REPL just
+redefines bindings directly. That's also just&hellip; what a REPL is supposed to do. I
+kept being surprised how few tools actually lean on that.</p>
+<h2 id="endpoint-contract">Endpoint Contract</h2>
+<p>All editors POST to one endpoint:</p>
+<pre><code>POST /api/live-testing/evaluate-scope
+Content-Type: application/json
+
+{
+  &quot;filePath&quot;: &quot;C:/Code/Project/src/Domain.fs&quot;,
+  &quot;scopeName&quot;: &quot;validate&quot;,
+  &quot;scopeText&quot;: &quot;let validate x =\n  if x &gt; 0 then Ok x\n  else Error \&quot;negative\&quot;&quot;,
+  &quot;startLine&quot;: 5,
+  &quot;endLine&quot;: 8,
+  &quot;generation&quot;: 42
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>filePath</code></td>
+<td>Identifies which file the scope belongs to (for affected-test lookup)</td>
+</tr>
+<tr>
+<td><code>scopeName</code></td>
+<td>Function name (for dependency graph lookup)</td>
+</tr>
+<tr>
+<td><code>scopeText</code></td>
+<td>The actual code to send to FSI</td>
+</tr>
+<tr>
+<td><code>startLine</code> / <code>endLine</code></td>
+<td>Where in the file this scope lives (for mapping)</td>
+</tr>
+<tr>
+<td><code>generation</code></td>
+<td>Client-side monotonic counter. Server discards stale requests.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="why-scope-level-payloads">Why Scope-Level Payloads</h3>
+<p>FSI evaluates expressions and definitions, not whole files. Sending the full file on
+every keystroke would redefine every binding in the file (wasteful), re-run the module's
+side effects if it has any, take longer to type-check (a whole file instead of one
+function), and send 10-80KB instead of 0.5-5KB.</p>
+<p>The scope-level payload matches how FSI actually works: the editor extracts the function
+being edited, sends just that definition, and FSI redefines just that binding.</p>
+<h2 id="scope-detection-per-editor">Scope Detection Per Editor</h2>
+<p>Each editor uses its native mechanism to find the enclosing function:</p>
+<table>
+<thead>
+<tr>
+<th>Editor</th>
+<th>Mechanism</th>
+<th>Broken-Code Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Neovim</strong></td>
+<td>Tree-sitter <code>value_declaration</code> walk</td>
+<td>Error-tolerant: works mid-keystroke</td>
+</tr>
+<tr>
+<td><strong>VS Code</strong></td>
+<td><code>vscode.executeDocumentSymbolProvider</code> (Ionide LSP)</td>
+<td>Cached symbols from last successful parse</td>
+</tr>
+</tbody>
+</table>
+<p>Both are 5-15 lines of editor-specific code. They don't need to share an
+implementation; they just need to produce <code>{ scopeName, scopeText, startLine, endLine }</code>.</p>
+<p>When scope detection fails (for example, the cursor is between functions, or the syntax
+is too broken), the editor doesn't POST. The user just sees stale results until the code
+stabilizes.</p>
+<h2 id="server-test-cycle">Server Test Cycle</h2>
+<pre><code>POST /api/live-testing/evaluate-scope received
+  → Discard if generation &lt; current for this filePath
+  → Type-check scopeText in project context (FCS)
+  → If type-check fails: emit scope_check_failed SSE event with diagnostics, STOP
+  → Send scopeText to FSI session (redefines the binding)
+  → Look up affected tests via PerFileIndex + TransitiveCoverage using filePath + scopeName
+  → Run affected tests
+  → SSE push results
+</code></pre>
+<h3 id="what-about-signature-changes">What About Signature Changes?</h3>
+<p>If the user changes a function's return type (even implicitly via type inference),
+callers compiled against the old signature are stale. FSI redefines the function with
+the new signature, but tests compiled against the old one may fail with type mismatches.</p>
+<p>The approach: type-check the scope and compare the inferred signature with the cached
+previous one. If the signature is stable (90% of edits), send it to FSI and run the
+tests: the fast path. If the signature changed (10% of edits), mark dependent tests as
+&ldquo;Stale&rdquo; via SSE; saving the file triggers the existing file-watcher reload path, which
+recompiles dependents.</p>
+<h3 id="performance-budget">Performance Budget</h3>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Debounce (client)</td>
+<td>300ms (configurable)</td>
+</tr>
+<tr>
+<td>HTTP POST localhost</td>
+<td>&lt;1ms</td>
+</tr>
+<tr>
+<td>FCS type-check (single function, warm context)</td>
+<td>20-100ms</td>
+</tr>
+<tr>
+<td>FSI eval (redefine binding)</td>
+<td>5-20ms</td>
+</tr>
+<tr>
+<td>Affected test execution</td>
+<td>10-500ms (depends on test count/complexity)</td>
+</tr>
+<tr>
+<td>SSE push</td>
+<td>&lt;5ms</td>
+</tr>
+<tr>
+<td><strong>Total end-to-end</strong></td>
+<td><strong>p50 712 ms, p95 783 ms</strong> from the edit reaching the daemon to the verdict on the edited function's test, over 20 edits on the small FromCSharp sample (the client's own 300 ms pause is not in it, and the rows above are the design figures, not measurements of each step; the daemon's own type-check delay is in it)</td>
+</tr>
+</tbody>
+</table>
+<p>Type-checking a single function in a warm FCS context is much faster than type-checking a
+whole file, which is another advantage of scope-level evaluation.</p>
+<h2 id="dependency-graph-model">Dependency Graph Model</h2>
+<p>SageFs already maintains <code>TestDependencyGraph</code>:</p>
+<pre><code class="language-fsharp">type TestDependencyGraph = {
+  SymbolToTests: Map&lt;string, TestId array&gt;        // fully-qualified symbol → tests that cover it
+  TransitiveCoverage: Map&lt;string, TestId array&gt;    // includes indirect callers
+  PerFileIndex: Map&lt;string, Map&lt;string, TestId array&gt;&gt;  // filePath → symbol → tests
+  SourceVersion: int
+}
+</code></pre>
+<p>Keys are fully-qualified names (for example, <code>Payments.validate</code>, not <code>validate</code>) so
+functions with the same name in different modules stay distinct.</p>
+<p>Transitive closure is computed eagerly when the map is built. If test T covers function
+A, and A calls function B, editing B correctly triggers T.</p>
+<p>Local functions and closures are captured by their parent scope, so they need no
+separate mapping.</p>
+<h2 id="failure-modes">Failure Modes</h2>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>Behavior</th>
+<th>User Experience</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Broken code mid-typing</td>
+<td>Scope detection still works (tree-sitter/LSP) but type-check fails</td>
+<td>No test update. Previous results remain.</td>
+</tr>
+<tr>
+<td>Scope detection fails</td>
+<td>Editor doesn't POST</td>
+<td>No test update. Previous results remain.</td>
+</tr>
+<tr>
+<td>Type signature changed</td>
+<td>FSI redefines binding, dependent tests may fail</td>
+<td>Tests marked Stale. Save triggers full reload.</td>
+</tr>
+<tr>
+<td>Cross-file type change</td>
+<td>Only the edited function is redefined</td>
+<td>Stale until save triggers broader reload.</td>
+</tr>
+<tr>
+<td>Two editors same file</td>
+<td>Generation counter orders requests</td>
+<td>Most recent edit evaluated.</td>
+</tr>
+<tr>
+<td>SageFs daemon not running</td>
+<td>POST fails</td>
+<td>Editor shows &ldquo;SageFs not connected&rdquo;.</td>
+</tr>
+</tbody>
+</table>
+<p>By this design, body changes (90% of edits) get instant feedback, and signature changes
+(10%) fall back to a save-triggered refresh. Both are still faster than VS Enterprise.</p>
+<h2 id="editor-implementation-guide">Editor Implementation Guide</h2>
+<p>Each editor implements:</p>
+<pre><code>1. Register text change listener for *.fs files
+2. On change: debounce 300ms (cancel previous timer)
+3. After debounce: find enclosing function scope
+4. POST scope to /api/live-testing/evaluate-scope
+5. Display results from existing SSE subscription (already implemented)
+</code></pre>
+<h3 id="neovim">Neovim</h3>
+<ul>
+<li><code>TextChanged</code> + <code>TextChangedI</code> autocmds (currently only fires for <code>*.fsx</code>; fix to include <code>*.fs</code>)</li>
+<li>Tree-sitter <code>value_declaration</code> walk for scope extraction (error-tolerant, works on broken code)</li>
+<li>Existing SSE + gutter rendering already handles results</li>
+</ul>
+<h3 id="vs-code">VS Code</h3>
+<ul>
+<li><code>workspace.onDidChangeTextDocument</code> for F# files</li>
+<li><code>vscode.executeDocumentSymbolProvider</code> for scope extraction (Ionide provides this)</li>
+<li>Fallback: indentation-based scan if Ionide not available</li>
+<li>Existing <code>LiveTestingListener</code> + <code>TestDecorations</code> handle results</li>
+</ul>
+<h2 id="decision-log">Decision Log</h2>
+<table>
+<thead>
+<tr>
+<th>Decision</th>
+<th>Alternatives Considered</th>
+<th>Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scope-level payload</td>
+<td>Full-file payload</td>
+<td>FSI is a REPL: it redefines individual bindings. Sending the whole file is wasteful and misunderstands the tool.</td>
+</tr>
+<tr>
+<td>Client-side scope detection</td>
+<td>Server-side detection</td>
+<td>Editor knows the cursor position and has native scope detection (tree-sitter, LSP, indentation). Server doesn't know where the user is typing.</td>
+</tr>
+<tr>
+<td>Three editor-specific scope detectors</td>
+<td>Shared module via Fable</td>
+<td>Each is 5-15 lines. Sharing adds build complexity for no gain.</td>
+</tr>
+<tr>
+<td>Signature change → stale until save</td>
+<td>Cross-file reload in FSI</td>
+<td>90/10 rule: body changes are instant, signature changes are rare.</td>
+</tr>
+<tr>
+<td>Generation counter for ordering</td>
+<td>Timestamp-based</td>
+<td>Monotonic counter avoids clock skew between editors.</td>
+</tr>
+<tr>
+<td>300ms debounce default</td>
+<td>Adaptive per-editor</td>
+<td>Ship consistent, tune per-editor from user feedback later.</td>
+</tr>
+</tbody>
+</table>
+<p>If you're reading this looking for the actual shipped contract, go read
+<a href="../SageFs.Tests/HttpApiIntegrationTests.fs">buffer-changed in the HTTP API tests</a> instead.
+This page is the map of the road not fully taken, kept around because the reasoning in
+it is still good even where the exact endpoint shape changed.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

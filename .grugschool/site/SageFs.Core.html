@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs.Core</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="SageFs.Core.html">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<p><a href="index.html">back to the school</a></p>
+<h1>SageFs.Core</h1>
+  <p>Files this school ships under this directory:</p>
+  <ul>
+<li><a href="SageFs.Core/ActorCreation.fs">SageFs.Core/ActorCreation.fs</a></li>
+<li><a href="SageFs.Core/ActorCreation.fs.html">SageFs.Core/ActorCreation.fs.html</a></li>
+<li><a href="SageFs.Core/Args.fs">SageFs.Core/Args.fs</a></li>
+<li><a href="SageFs.Core/BuildOptimization.fs">SageFs.Core/BuildOptimization.fs</a></li>
+<li><a href="SageFs.Core/BuildPreflight.fs">SageFs.Core/BuildPreflight.fs</a></li>
+<li><a href="SageFs.Core/Capability.fs">SageFs.Core/Capability.fs</a></li>
+<li><a href="SageFs.Core/Capability.fs.html">SageFs.Core/Capability.fs.html</a></li>
+<li><a href="SageFs.Core/Checkout.fs">SageFs.Core/Checkout.fs</a></li>
+<li><a href="SageFs.Core/Checkout.fs.html">SageFs.Core/Checkout.fs.html</a></li>
+<li><a href="SageFs.Core/ClientSetup.fs">SageFs.Core/ClientSetup.fs</a></li>
+<li><a href="SageFs.Core/Cohort.fs">SageFs.Core/Cohort.fs</a></li>
+<li><a href="SageFs.Core/Cohort.fs.html">SageFs.Core/Cohort.fs.html</a></li>
+<li><a href="SageFs.Core/ConfigHost.fs">SageFs.Core/ConfigHost.fs</a></li>
+<li><a href="SageFs.Core/DaemonOwnership.fs">SageFs.Core/DaemonOwnership.fs</a></li>
+<li><a href="SageFs.Core/DaemonOwnership.fs.html">SageFs.Core/DaemonOwnership.fs.html</a></li>
+<li><a href="SageFs.Core/DaemonPort.fs">SageFs.Core/DaemonPort.fs</a></li>
+<li><a href="SageFs.Core/DaemonPort.fs.html">SageFs.Core/DaemonPort.fs.html</a></li>
+<li><a href="SageFs.Core/DaemonState.fs">SageFs.Core/DaemonState.fs</a></li>
+<li><a href="SageFs.Core/DaemonState.fs.html">SageFs.Core/DaemonState.fs.html</a></li>
+<li><a href="SageFs.Core/DataDirChoice.fs">SageFs.Core/DataDirChoice.fs</a></li>
+<li><a href="SageFs.Core/DataDirChoice.fs.html">SageFs.Core/DataDirChoice.fs.html</a></li>
+<li><a href="SageFs.Core/DebugTestRequest.fs">SageFs.Core/DebugTestRequest.fs</a></li>
+<li><a href="SageFs.Core/DebugTestRequest.fs.html">SageFs.Core/DebugTestRequest.fs.html</a></li>
+<li><a href="SageFs.Core/DevReloadMode.fs">SageFs.Core/DevReloadMode.fs</a></li>
+<li><a href="SageFs.Core/DirectoryConfigTypes.fs">SageFs.Core/DirectoryConfigTypes.fs</a></li>
+<li><a href="SageFs.Core/EdgeCredential.fs">SageFs.Core/EdgeCredential.fs</a></li>
+<li><a href="SageFs.Core/EdgeCredential.fs.html">SageFs.Core/EdgeCredential.fs.html</a></li>
+<li><a href="SageFs.Core/EditorLink.fs">SageFs.Core/EditorLink.fs</a></li>
+<li><a href="SageFs.Core/EndpointContracts.fs">SageFs.Core/EndpointContracts.fs</a></li>
+<li><a href="SageFs.Core/EndpointContracts.fs.html">SageFs.Core/EndpointContracts.fs.html</a></li>
+<li><a href="SageFs.Core/EvalCost.fs">SageFs.Core/EvalCost.fs</a></li>
+<li><a href="SageFs.Core/EvalCost.fs.html">SageFs.Core/EvalCost.fs.html</a></li>
+<li><a href="SageFs.Core/ExpensiveWorkLease.fs">SageFs.Core/ExpensiveWorkLease.fs</a></li>
+<li><a href="SageFs.Core/ExpensiveWorkLease.fs.html">SageFs.Core/ExpensiveWorkLease.fs.html</a></li>
+<li><a href="SageFs.Core/Features/CohortBoundedView.fs">SageFs.Core/Features/CohortBoundedView.fs</a></li>
+<li><a href="SageFs.Core/Features/CohortBoundedView.fs.html">SageFs.Core/Features/CohortBoundedView.fs.html</a></li>
+<li><a href="SageFs.Core/Features/DaemonHealth.fs">SageFs.Core/Features/DaemonHealth.fs</a></li>
+<li><a href="SageFs.Core/Features/DaemonPersistence.fs">SageFs.Core/Features/DaemonPersistence.fs</a></li>
+<li><a href="SageFs.Core/Features/DaemonPersistence.fs.html">SageFs.Core/Features/DaemonPersistence.fs.html</a></li>
+<li><a href="SageFs.Core/Features/FrictionSanitize.fs">SageFs.Core/Features/FrictionSanitize.fs</a></li>
+<li><a href="SageFs.Core/Features/FrictionSanitize.fs.html">SageFs.Core/Features/FrictionSanitize.fs.html</a></li>
+<li><a href="SageFs.Core/Features/LiveTestActivity.fs">SageFs.Core/Features/LiveTestActivity.fs</a></li>
+<li><a href="SageFs.Core/Features/LiveTestingCycle.fs">SageFs.Core/Features/LiveTestingCycle.fs</a></li>
+<li><a href="SageFs.Core/Features/ManifestPersistence.fs">SageFs.Core/Features/ManifestPersistence.fs</a></li>
+<li><a href="SageFs.Core/Features/ManifestPersistence.fs.html">SageFs.Core/Features/ManifestPersistence.fs.html</a></li>
+<li><a href="SageFs.Core/Features/MetadataDelta/MetadataDeltaFlag.fs">SageFs.Core/Features/MetadataDelta/MetadataDeltaFlag.fs</a></li>
+<li><a href="SageFs.Core/Features/PatchRoute.fs">SageFs.Core/Features/PatchRoute.fs</a></li>
+<li><a href="SageFs.Core/Features/ReferenceCacheRetention.fs">SageFs.Core/Features/ReferenceCacheRetention.fs</a></li>
+<li><a href="SageFs.Core/Features/SourceState.fs">SageFs.Core/Features/SourceState.fs</a></li>
+<li><a href="SageFs.Core/Features/SourceState.fs.html">SageFs.Core/Features/SourceState.fs.html</a></li>
+<li><a href="SageFs.Core/Features/TestCachePersistence.fs">SageFs.Core/Features/TestCachePersistence.fs</a></li>
+<li><a href="SageFs.Core/Features/TestCachePersistence.fs.html">SageFs.Core/Features/TestCachePersistence.fs.html</a></li>
+<li><a href="SageFs.Core/Features/TestRunReceipt.fs">SageFs.Core/Features/TestRunReceipt.fs</a></li>
+<li><a href="SageFs.Core/Features/TestRunReceipt.fs.html">SageFs.Core/Features/TestRunReceipt.fs.html</a></li>
+<li><a href="SageFs.Core/Features/Tweak/NudgeIo.fs">SageFs.Core/Features/Tweak/NudgeIo.fs</a></li>
+<li><a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html">SageFs.Core/Features/Tweak/NudgeIo.fs.html</a></li>
+<li><a href="SageFs.Core/Features/Tweak/TweakLog.fs">SageFs.Core/Features/Tweak/TweakLog.fs</a></li>
+<li><a href="SageFs.Core/Features/Tweak/TweakLog.fs.html">SageFs.Core/Features/Tweak/TweakLog.fs.html</a></li>
+<li><a href="SageFs.Core/FileWatcher.fs">SageFs.Core/FileWatcher.fs</a></li>
+<li><a href="SageFs.Core/FsiHostBuild.fs">SageFs.Core/FsiHostBuild.fs</a></li>
+<li><a href="SageFs.Core/FsiHostBuild.fs.html">SageFs.Core/FsiHostBuild.fs.html</a></li>
+<li><a href="SageFs.Core/FsiHostClient.fs">SageFs.Core/FsiHostClient.fs</a></li>
+<li><a href="SageFs.Core/FsiHostClient.fs.html">SageFs.Core/FsiHostClient.fs.html</a></li>
+<li><a href="SageFs.Core/FsiHostCrash.fs">SageFs.Core/FsiHostCrash.fs</a></li>
+<li><a href="SageFs.Core/FsiHostCrash.fs.html">SageFs.Core/FsiHostCrash.fs.html</a></li>
+<li><a href="SageFs.Core/FsiSession.fs">SageFs.Core/FsiSession.fs</a></li>
+<li><a href="SageFs.Core/FsiSession.fs.html">SageFs.Core/FsiSession.fs.html</a></li>
+<li><a href="SageFs.Core/HostCoreAdoption.fs">SageFs.Core/HostCoreAdoption.fs</a></li>
+<li><a href="SageFs.Core/HostCoreAdoption.fs.html">SageFs.Core/HostCoreAdoption.fs.html</a></li>
+<li><a href="SageFs.Core/HttpOriginGuard.fs">SageFs.Core/HttpOriginGuard.fs</a></li>
+<li><a href="SageFs.Core/HttpOriginGuard.fs.html">SageFs.Core/HttpOriginGuard.fs.html</a></li>
+<li><a href="SageFs.Core/Instrumentation.fs">SageFs.Core/Instrumentation.fs</a></li>
+<li><a href="SageFs.Core/Instrumentation.fs.html">SageFs.Core/Instrumentation.fs.html</a></li>
+<li><a href="SageFs.Core/IsolatedFsiSession.fs">SageFs.Core/IsolatedFsiSession.fs</a></li>
+<li><a href="SageFs.Core/IsolatedFsiSession.fs.html">SageFs.Core/IsolatedFsiSession.fs.html</a></li>
+<li><a href="SageFs.Core/LiveTestFileRouting.fs">SageFs.Core/LiveTestFileRouting.fs</a></li>
+<li><a href="SageFs.Core/LiveTestWatcherCore.fs">SageFs.Core/LiveTestWatcherCore.fs</a></li>
+<li><a href="SageFs.Core/LiveTestWatcherCore.fs.html">SageFs.Core/LiveTestWatcherCore.fs.html</a></li>
+<li><a href="SageFs.Core/MachineCalibration.fs">SageFs.Core/MachineCalibration.fs</a></li>
+<li><a href="SageFs.Core/MachineTier.fs">SageFs.Core/MachineTier.fs</a></li>
+<li><a href="SageFs.Core/McpFanout.fs">SageFs.Core/McpFanout.fs</a></li>
+<li><a href="SageFs.Core/McpFanout.fs.html">SageFs.Core/McpFanout.fs.html</a></li>
+<li><a href="SageFs.Core/MemberTable.fs">SageFs.Core/MemberTable.fs</a></li>
+<li><a href="SageFs.Core/MemberTable.fs.html">SageFs.Core/MemberTable.fs.html</a></li>
+<li><a href="SageFs.Core/MemorySupervisor.fs">SageFs.Core/MemorySupervisor.fs</a></li>
+<li><a href="SageFs.Core/MemorySupervisor.fs.html">SageFs.Core/MemorySupervisor.fs.html</a></li>
+<li><a href="SageFs.Core/OrphanTempDirSweep.fs">SageFs.Core/OrphanTempDirSweep.fs</a></li>
+<li><a href="SageFs.Core/OrphanTempDirSweep.fs.html">SageFs.Core/OrphanTempDirSweep.fs.html</a></li>
+<li><a href="SageFs.Core/ProcessEnvironment.fs">SageFs.Core/ProcessEnvironment.fs</a></li>
+<li><a href="SageFs.Core/ProcessEnvironment.fs.html">SageFs.Core/ProcessEnvironment.fs.html</a></li>
+<li><a href="SageFs.Core/ProjectLoading.fs">SageFs.Core/ProjectLoading.fs</a></li>
+<li><a href="SageFs.Core/RemoteFsiSession.fs">SageFs.Core/RemoteFsiSession.fs</a></li>
+<li><a href="SageFs.Core/RemoteFsiSession.fs.html">SageFs.Core/RemoteFsiSession.fs.html</a></li>
+<li><a href="SageFs.Core/RepoPaths.fs">SageFs.Core/RepoPaths.fs</a></li>
+<li><a href="SageFs.Core/RepoPaths.fs.html">SageFs.Core/RepoPaths.fs.html</a></li>
+<li><a href="SageFs.Core/ResilientActor.fs">SageFs.Core/ResilientActor.fs</a></li>
+<li><a href="SageFs.Core/ResilientActor.fs.html">SageFs.Core/ResilientActor.fs.html</a></li>
+<li><a href="SageFs.Core/RestartPolicy.fs">SageFs.Core/RestartPolicy.fs</a></li>
+<li><a href="SageFs.Core/RestartPolicy.fs.html">SageFs.Core/RestartPolicy.fs.html</a></li>
+<li><a href="SageFs.Core/RetiredSettings.fs">SageFs.Core/RetiredSettings.fs</a></li>
+<li><a href="SageFs.Core/RetryPolicy.fs">SageFs.Core/RetryPolicy.fs</a></li>
+<li><a href="SageFs.Core/RetryPolicy.fs.html">SageFs.Core/RetryPolicy.fs.html</a></li>
+<li><a href="SageFs.Core/SafeDirectoryWalk.fs">SageFs.Core/SafeDirectoryWalk.fs</a></li>
+<li><a href="SageFs.Core/SafeDirectoryWalk.fs.html">SageFs.Core/SafeDirectoryWalk.fs.html</a></li>
+<li><a href="SageFs.Core/SageFsConfig.fs">SageFs.Core/SageFsConfig.fs</a></li>
+<li><a href="SageFs.Core/SageFsConfig.fs.html">SageFs.Core/SageFsConfig.fs.html</a></li>
+<li><a href="SageFs.Core/SessionAccess.fs">SageFs.Core/SessionAccess.fs</a></li>
+<li><a href="SageFs.Core/SessionAccess.fs.html">SageFs.Core/SessionAccess.fs.html</a></li>
+<li><a href="SageFs.Core/SessionHealth.fs">SageFs.Core/SessionHealth.fs</a></li>
+<li><a href="SageFs.Core/SessionManager.fs">SageFs.Core/SessionManager.fs</a></li>
+<li><a href="SageFs.Core/SessionManager.fs.html">SageFs.Core/SessionManager.fs.html</a></li>
+<li><a href="SageFs.Core/SettingsSnapshot.fs">SageFs.Core/SettingsSnapshot.fs</a></li>
+<li><a href="SageFs.Core/SseReplay.fs">SageFs.Core/SseReplay.fs</a></li>
+<li><a href="SageFs.Core/SseReplay.fs.html">SageFs.Core/SseReplay.fs.html</a></li>
+<li><a href="SageFs.Core/StartupProfile.fs">SageFs.Core/StartupProfile.fs</a></li>
+<li><a href="SageFs.Core/SupervisorHealth.fs">SageFs.Core/SupervisorHealth.fs</a></li>
+<li><a href="SageFs.Core/SupervisorWatchdog.fs">SageFs.Core/SupervisorWatchdog.fs</a></li>
+<li><a href="SageFs.Core/Timeouts.fs">SageFs.Core/Timeouts.fs</a></li>
+<li><a href="SageFs.Core/Timeouts.fs.html">SageFs.Core/Timeouts.fs.html</a></li>
+<li><a href="SageFs.Core/ToolList.fs">SageFs.Core/ToolList.fs</a></li>
+<li><a href="SageFs.Core/WorkerAuth.fs">SageFs.Core/WorkerAuth.fs</a></li>
+<li><a href="SageFs.Core/WorkerAuth.fs.html">SageFs.Core/WorkerAuth.fs.html</a></li>
+<li><a href="SageFs.Core/WorkerLogFile.fs">SageFs.Core/WorkerLogFile.fs</a></li>
+<li><a href="SageFs.Core/WorkerLogFile.fs.html">SageFs.Core/WorkerLogFile.fs.html</a></li>
+<li><a href="SageFs.Core/WorkerProtocol.fs">SageFs.Core/WorkerProtocol.fs</a></li>
+<li><a href="SageFs.Core/WorkerProtocol.fs.html">SageFs.Core/WorkerProtocol.fs.html</a></li>
+<li><a href="SageFs.Core/WorkflowErrorContext.fs">SageFs.Core/WorkflowErrorContext.fs</a></li>
+<li><a href="SageFs.Core/WorkflowTypes.fs">SageFs.Core/WorkflowTypes.fs</a></li>
+<li><a href="SageFs.Core/WorkspaceHygiene.fs">SageFs.Core/WorkspaceHygiene.fs</a></li>
+<li><a href="SageFs.Core/WorkspaceHygiene.fs.html">SageFs.Core/WorkspaceHygiene.fs.html</a></li>
+  </ul>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

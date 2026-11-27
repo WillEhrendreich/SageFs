@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/DaemonPort.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/DaemonPort.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The one rule for which port the daemon binds, and which port the clients that have to find it ask for.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Four sources, in order: `--mcp-port` on the command line, `SAGEFS_MCP_PORT`, the port the Settings
+<a id="L4"></a>   4  /// panel persisted, then the default. It lives here rather than in the CLI because two other places have
+<a id="L5"></a>   5  /// to answer the same question and must not answer it differently: the watchdog picks a jitter seed from
+<a id="L6"></a>   6  /// the port it thinks the supervised daemon has, and the stdio bridge decides from it whether the daemon
+<a id="L7"></a>   7  /// it spawns is everybody&#39;s daemon or one of its own. Two of them resolving it differently is a client
+<a id="L8"></a>   8  /// that cannot find the daemon it is talking to.
+<a id="L9"></a>   9  namespace SageFs
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  open System
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  module DaemonPort =
+<a id="L14"></a>  14  
+<a id="L15"></a>  15    /// The port the command line names, when it names one. A `--mcp-port` whose value is not a number
+<a id="L16"></a>  16    /// names nothing, so the configured port keeps its say rather than the flag failing silently.
+<a id="L17"></a>  17    let fromFlag (args: string list) : int option =
+<a id="L18"></a>  18      let rec find (rest: string list) =
+<a id="L19"></a>  19        match rest with
+<a id="L20"></a>  20        | &quot;--mcp-port&quot; :: value :: _ -&gt;
+<a id="L21"></a>  21          match Int32.TryParse value with
+<a id="L22"></a>  22          | true, port -&gt; Some port
+<a id="L23"></a>  23          | _ -&gt; None
+<a id="L24"></a>  24        | _ :: tail -&gt; find tail
+<a id="L25"></a>  25        | [] -&gt; None
+<a id="L26"></a>  26      find args
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    /// The port a run that names no `--mcp-port` uses: the environment, then the port the Settings panel
+<a id="L29"></a>  29    /// persisted, then the default. This is the port the user&#39;s own daemon is on, whatever set it there,
+<a id="L30"></a>  30    /// and it is what &quot;home port&quot; means everywhere below.
+<a id="L31"></a>  31    let configured () : int =
+<a id="L32"></a>  32      SageFsConfig.chooseMcpPort
+<a id="L33"></a>  33        None
+<a id="L34"></a>  34        SageFsConfig.McpPortFromEnvOpt
+<a id="L35"></a>  35        (SettingsCatalog.mcpPortFromLayers DaemonState.SageFsDir)
+<a id="L36"></a>  36  
+<a id="L37"></a>  37    /// The port this invocation binds: the command line over the configured port. The environment and the
+<a id="L38"></a>  38    /// panel are already inside `configured`, so there is nothing else to pass. The configured port is a
+<a id="L39"></a>  39    /// parameter rather than a read, so the rule can be driven without the machine&#39;s settings file.
+<a id="L40"></a>  40    let resolveWith (configuredPort: int) (args: string list) : int =
+<a id="L41"></a>  41      SageFsConfig.chooseMcpPort (fromFlag args) None (Some configuredPort)
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    /// `resolveWith`, with the configured port read for you.
+<a id="L44"></a>  44    let resolve (args: string list) : int = resolveWith (configured ()) args
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// Whether the command line asks for a port that is NOT the configured one. This is the whole
+<a id="L47"></a>  47    /// distinction the ownership gate and the bridge draw: a plain `sagefs`, and `sagefs --mcp-port` naming
+<a id="L48"></a>  48    /// exactly what is configured, both get the daemon everyone shares; only the other case is a daemon of
+<a id="L49"></a>  49    /// somebody&#39;s own, which has to say who owns it or when it gives up. Stated against the resolved port
+<a id="L50"></a>  50    /// so there is one answer to &quot;is this mine&quot;, not a second reading of the flag.
+<a id="L51"></a>  51    let hasOwnPortWith (configuredPort: int) (args: string list) : bool =
+<a id="L52"></a>  52      resolveWith configuredPort args &lt;&gt; configuredPort
+<a id="L53"></a>  53  
+<a id="L54"></a>  54    /// `hasOwnPortWith`, with the configured port read for you.
+<a id="L55"></a>  55    let hasOwnPort (args: string list) : bool = hasOwnPortWith (configured ()) args
+<a id="L56"></a>  56  
+</pre></body></html>

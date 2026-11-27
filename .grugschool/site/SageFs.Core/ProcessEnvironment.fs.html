@@ -1,0 +1,173 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/ProcessEnvironment.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/ProcessEnvironment.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The one place that knows which environment variables poison a spawned process.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Loading a project in THIS process (Ionide.ProjInfo, used to classify a session&#39;s
+<a id="L4"></a>   4  /// projects) sets MSBuild&#39;s own resolution variables on the process itself —
+<a id="L5"></a>   5  /// `MSBUILD_EXE_PATH`, `MSBuildSDKsPath`, `MSBuildExtensionsPath*`,
+<a id="L6"></a>   6  /// `DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR`, `DOTNET_HOST_PATH`, `DOTNET_ROOT`,
+<a id="L7"></a>   7  /// `DOTNET_ROOT(x86)`. Every child process inherits them by default, and a child
+<a id="L8"></a>   8  /// `dotnet` then loads THAT MSBuild and THOSE targets no matter which `dotnet` it
+<a id="L9"></a>   9  /// was told to run — a repo-local SDK silently loses to whichever one loaded a
+<a id="L10"></a>  10  /// project first. Two real failures from this: a user&#39;s own `dotnet build` of a
+<a id="L11"></a>  11  /// small fixture, run from inside a session, failed with MSB4242 (SDK 11&#39;s
+<a id="L12"></a>  12  /// MSBuild loaded on a net10 runtime); and SageFs&#39;s own FSI host build ignored a
+<a id="L13"></a>  13  /// repo-local SDK pin for the same reason.
+<a id="L14"></a>  14  ///
+<a id="L15"></a>  15  /// `FsiHostBuild.fs` carried its own private copy of this list before this module
+<a id="L16"></a>  16  /// existed. Every process SageFs spawns — the worker, the isolated FSI host the
+<a id="L17"></a>  17  /// user&#39;s own code runs in, a session&#39;s `dotnet build` — uses this one instead.
+<a id="L18"></a>  18  module SageFs.ProcessEnvironment
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  open System
+<a id="L21"></a>  21  open System.Collections
+<a id="L22"></a>  22  open System.Diagnostics
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  /// The variable the daemon hands a worker its per-spawn secret in (`WorkerAuth`). Named here because this module
+<a id="L25"></a>  25  /// compiles before `WorkerAuth` and must strip it.
+<a id="L26"></a>  26  let workerSecretEnvVar = &quot;SAGEFS_WORKER_SECRET&quot;
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// The credentials SageFs reads from an environment. `sagefs mcp` reads the operator and member tokens from its own
+<a id="L29"></a>  29  /// environment and sends them as headers; a worker reads its secret. Nothing else SageFs spawns needs them, and the FSI
+<a id="L30"></a>  30  /// host is where the model&#39;s own code runs, so a child that inherited one would let an eval print it into a tool
+<a id="L31"></a>  31  /// result. The worker gets its own secret back as an explicit override, which wins over this list.
+<a id="L32"></a>  32  let credentialVariables : string list =
+<a id="L33"></a>  33    [ Capability.CapabilityTransport.operatorEnvVar
+<a id="L34"></a>  34      Capability.CapabilityTransport.bridgeEnvVar
+<a id="L35"></a>  35      workerSecretEnvVar ]
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  /// Remove the credentials, and only them, from a spawn that must otherwise inherit everything: the daemon `sagefs mcp`
+<a id="L38"></a>  38  /// starts needs the person&#39;s `DOTNET_ROOT` to find its runtime, so it cannot take the whole poison list.
+<a id="L39"></a>  39  let removeCredentials (psi: ProcessStartInfo) : unit =
+<a id="L40"></a>  40    for key in credentialVariables do
+<a id="L41"></a>  41      psi.Environment.Remove key |&gt; ignore
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  /// The variable names to strip from every spawned process&#39;s environment, unless
+<a id="L44"></a>  44  /// the caller deliberately wants one back (an explicit override wins — see
+<a id="L45"></a>  45  /// `sanitize`). Add a newly-discovered poisoner here, not at a call site.
+<a id="L46"></a>  46  let poisonedVariables : string list =
+<a id="L47"></a>  47    [ &quot;MSBUILD_EXE_PATH&quot;
+<a id="L48"></a>  48      &quot;MSBuildSDKsPath&quot;
+<a id="L49"></a>  49      &quot;MSBuildExtensionsPath&quot;
+<a id="L50"></a>  50      &quot;MSBuildExtensionsPath32&quot;
+<a id="L51"></a>  51      &quot;MSBuildExtensionsPath64&quot;
+<a id="L52"></a>  52      &quot;DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR&quot;
+<a id="L53"></a>  53      &quot;DOTNET_HOST_PATH&quot;
+<a id="L54"></a>  54      &quot;DOTNET_ROOT&quot;
+<a id="L55"></a>  55      &quot;DOTNET_ROOT(x86)&quot;
+<a id="L56"></a>  56      // Only the worker of an app patched by metadata delta carries it (`Args.buildWorkerSpawnConfigWith` names it as
+<a id="L57"></a>  57      // an override). Every process the worker spawns would inherit it: the MSBuild and compiler nodes of the save&#39;s
+<a id="L58"></a>  58      // own build, and the FSI host, where it costs speed and means nothing.
+<a id="L59"></a>  59      &quot;DOTNET_MODIFIABLE_ASSEMBLIES&quot; ]
+<a id="L60"></a>  60    @ credentialVariables
+<a id="L61"></a>  61  
+<a id="L62"></a>  62  /// Pure: what a child process&#39;s environment should be, given the parent&#39;s own
+<a id="L63"></a>  63  /// environment and whatever explicit overrides this particular child needs.
+<a id="L64"></a>  64  /// Poisoned keys are dropped first, then overrides are applied on top — so a
+<a id="L65"></a>  65  /// caller that genuinely wants one of them back for this one child (the FSI
+<a id="L66"></a>  66  /// host build pointing `DOTNET_ROOT` at a repo-local SDK) still can.
+<a id="L67"></a>  67  let sanitize (parentEnvironment: Map&lt;string, string&gt;) (overrides: (string * string) list) : Map&lt;string, string&gt; =
+<a id="L68"></a>  68    let cleaned = poisonedVariables |&gt; List.fold (fun env key -&gt; Map.remove key env) parentEnvironment
+<a id="L69"></a>  69    overrides |&gt; List.fold (fun env (key, value) -&gt; Map.add key value env) cleaned
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  /// What every `dotnet build` SageFs starts adds to its environment, for the build itself (`poisonedVariables`
+<a id="L72"></a>  72  /// are removed, these are added). SageFs starts each build once and never comes back to its MSBuild nodes, so a
+<a id="L73"></a>  73  /// node left running only waits to be picked up by the next build, and under load that pickup died with
+<a id="L74"></a>  74  /// MSB4223 three times in one session. A caller composes this with whatever else its build needs.
+<a id="L75"></a>  75  let buildEnvironment : (string * string) list = [ &quot;MSBUILDDISABLENODEREUSE&quot;, &quot;1&quot; ]
+<a id="L76"></a>  76  
+<a id="L77"></a>  77  /// Apply `sanitize` to a real `ProcessStartInfo`: remove every poisoned key the
+<a id="L78"></a>  78  /// process would otherwise inherit, then set `overrides`. Every spawn site
+<a id="L79"></a>  79  /// should call this instead of writing straight to `psi.Environment`.
+<a id="L80"></a>  80  let applyTo (psi: ProcessStartInfo) (overrides: (string * string) seq) : unit =
+<a id="L81"></a>  81    for key in poisonedVariables do
+<a id="L82"></a>  82      psi.Environment.Remove key |&gt; ignore
+<a id="L83"></a>  83    for key, value in overrides do
+<a id="L84"></a>  84      psi.Environment[key] &lt;- value
+<a id="L85"></a>  85  
+<a id="L86"></a>  86  /// The environment variables an external tool has asked to have forwarded into
+<a id="L87"></a>  87  /// every process SageFs spawns.
+<a id="L88"></a>  88  ///
+<a id="L89"></a>  89  /// A tool that needs to affect a worker it does not launch — a profiler, a
+<a id="L90"></a>  90  /// tracer, a deterministic execution or fault-injection agent — has no seam
+<a id="L91"></a>  91  /// today: it cannot reach `psi.Environment`, and the worker&#39;s variables are a
+<a id="L92"></a>  92  /// closed, hand-maintained list in `Args.buildWorkerSpawnConfig`. This is that
+<a id="L93"></a>  93  /// seam, and it is deliberately the smallest thing that can work: forward the
+<a id="L94"></a>  94  /// variables whose name starts with a prefix a tool declares, and nothing else.
+<a id="L95"></a>  95  ///
+<a id="L96"></a>  96  /// The prefixes are read from the SageFs process&#39;s own environment, so a tool
+<a id="L97"></a>  97  /// opts in by being on the machine when the daemon starts, and opts out by not
+<a id="L98"></a>  98  /// being there. SageFs does not interpret, validate, or own any of it: the
+<a id="L99"></a>  99  /// variables are opaque strings, and a tool that wants its own is the only
+<a id="L100"></a> 100  /// thing that can add one.
+<a id="L101"></a> 101  ///
+<a id="L102"></a> 102  /// Declared as `SAGEFS_FORWARD_PREFIXES`, a `;`-separated (Windows) or `:`
+<a id="L103"></a> 103  /// -separated (POSIX) list. Both separators are always accepted so a single
+<a id="L104"></a> 104  /// declaration works on either platform.
+<a id="L105"></a> 105  let forwardPrefixesEnvVar = &quot;SAGEFS_FORWARD_PREFIXES&quot;
+<a id="L106"></a> 106  
+<a id="L107"></a> 107  let splitPrefixes (raw: string) : string list =
+<a id="L108"></a> 108    if String.IsNullOrWhiteSpace raw then
+<a id="L109"></a> 109      []
+<a id="L110"></a> 110    else
+<a id="L111"></a> 111    raw
+<a id="L112"></a> 112      .Split([| &#39;;&#39;; &#39;:&#39; |], StringSplitOptions.RemoveEmptyEntries)
+<a id="L113"></a> 113      |&gt; Array.map (fun p -&gt; p.Trim())
+<a id="L114"></a> 114      |&gt; Array.filter (fun p -&gt; p.Length &gt; 0)
+<a id="L115"></a> 115      |&gt; Array.toList
+<a id="L116"></a> 116  
+<a id="L117"></a> 117  /// The prefixes the current process was asked to forward.
+<a id="L118"></a> 118  let forwardPrefixes () : string list =
+<a id="L119"></a> 119    Environment.GetEnvironmentVariable forwardPrefixesEnvVar |&gt; splitPrefixes
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  /// From a parent environment, the variables a tool asked to forward. A variable
+<a id="L122"></a> 122  /// is forwarded only if its name starts with one of `prefixes` AND it is not a
+<a id="L123"></a> 123  /// poisoned key — the poison list stays authoritative, because a forwarded
+<a id="L124"></a> 124  /// `DOTNET_ROOT` would reintroduce exactly the SDK-pinning bug above.
+<a id="L125"></a> 125  ///
+<a id="L126"></a> 126  /// Pure, so a caller can reason about the result without spawning anything.
+<a id="L127"></a> 127  let forwarded
+<a id="L128"></a> 128    (parentEnvironment: Map&lt;string, string&gt;)
+<a id="L129"></a> 129    (overrides: (string * string) list)
+<a id="L130"></a> 130    (prefixes: string list)
+<a id="L131"></a> 131    : (string * string) list =
+<a id="L132"></a> 132    if List.isEmpty prefixes then
+<a id="L133"></a> 133      []
+<a id="L134"></a> 134    else
+<a id="L135"></a> 135    let poisoned = poisonedVariables |&gt; Set.ofList
+<a id="L136"></a> 136    let wanted =
+<a id="L137"></a> 137      parentEnvironment
+<a id="L138"></a> 138      |&gt; Map.toList
+<a id="L139"></a> 139      |&gt; List.filter (fun (key, _) -&gt;
+<a id="L140"></a> 140        not (Set.contains key poisoned)
+<a id="L141"></a> 141        &amp;&amp; prefixes |&gt; List.exists (fun p -&gt; key.StartsWith(p, StringComparison.Ordinal)))
+<a id="L142"></a> 142  
+<a id="L143"></a> 143    // An explicit override wins over an inherited value, exactly as in `sanitize`.
+<a id="L144"></a> 144    let explicitKeys = overrides |&gt; List.map fst |&gt; Set.ofList
+<a id="L145"></a> 145    let inherited = wanted |&gt; List.filter (fun (key, _) -&gt; not (Set.contains key explicitKeys))
+<a id="L146"></a> 146    inherited @ List.filter (fun (k, _) -&gt; prefixes |&gt; List.exists (fun p -&gt; k.StartsWith(p, StringComparison.Ordinal))) overrides
+<a id="L147"></a> 147  
+<a id="L148"></a> 148  /// Read the forwarding prefixes from the environment and return the variables to
+<a id="L149"></a> 149  /// add to a spawn. Kept separate from `forwarded` so the pure part stays pure.
+<a id="L150"></a> 150  let forwardingFor (parentEnvironment: Map&lt;string, string&gt;) (overrides: (string * string) list) : (string * string) list =
+<a id="L151"></a> 151    forwarded parentEnvironment overrides (forwardPrefixes ())
+<a id="L152"></a> 152  
+<a id="L153"></a> 153  /// `applyTo`, plus anything a tool asked to forward. The environment a child
+<a id="L154"></a> 154  /// already inherits is not read back out of `psi` (which would be lossy on some
+<a id="L155"></a> 155  /// platforms); the caller&#39;s own process environment is the parent of record.
+<a id="L156"></a> 156  let applyToWithForwarding
+<a id="L157"></a> 157    (psi: ProcessStartInfo)
+<a id="L158"></a> 158    (overrides: (string * string) seq)
+<a id="L159"></a> 159    : unit =
+<a id="L160"></a> 160    applyTo psi overrides
+<a id="L161"></a> 161    let parent =
+<a id="L162"></a> 162      Environment.GetEnvironmentVariables()
+<a id="L163"></a> 163      |&gt; Seq.cast&lt;DictionaryEntry&gt;
+<a id="L164"></a> 164      |&gt; Seq.map (fun (e: DictionaryEntry) -&gt; string e.Key, string e.Value)
+<a id="L165"></a> 165      |&gt; Map.ofSeq
+<a id="L166"></a> 166    forwardingFor parent (List.ofSeq overrides)
+<a id="L167"></a> 167    |&gt; List.iter (fun (key, value) -&gt; psi.Environment[key] &lt;- value)
+<a id="L168"></a> 168  
+</pre></body></html>

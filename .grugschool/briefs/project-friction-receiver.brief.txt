@@ -1,0 +1,558 @@
+GRUG SCHOOL BRIEF: friction-receiver
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (friction-receiver) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: TypeScript
+source files: 1
+lines of code: 356
+project file: package.json
+entry files (a program starts here): none
+references these projects of the repository: none
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  src: 1 files, 356 lines
+files with a demon-watch sign (a place where behaviour hides): none
+
+files in path order:
+  friction-receiver/src/index.ts (356 lines of code)
+
+SOURCE: 1 of 1 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== friction-receiver/src/index.ts (452 lines, cut after 250 lines)
+   1| /**
+   2|  * SageFs Friction Report Receiver   [cite: friction-receiver/src/index.ts:2#Receiver]
+   3|  *
+   4|  * Endpoint: POST /  (Content-Type: application/json)   [cite: friction-receiver/src/index.ts:4#Endpoint]
+   5|  *
+   6|  * Stores sanitized friction reports in R2 and optionally notifies a   [cite: friction-receiver/src/index.ts:6#optionally]
+   7|  * Discord webhook. Designed to be cheap (free tier: 100k req/day,   [cite: friction-receiver/src/index.ts:7#Designed]
+   8|  * 10GB R2) and privacy-preserving.   [cite: friction-receiver/src/index.ts:8#preserving]
+   9|  *
+  10|  * Defense-in-depth sanitization is applied here in addition to the   [cite: friction-receiver/src/index.ts:10#addition]
+  11|  * client-side sanitization, so even if a user's daemon has a bug,   [cite: friction-receiver/src/index.ts:11#daemon]
+  12|  * what lands in R2 is still safe to look at.   [cite: friction-receiver/src/index.ts:12#lands]
+  13|  */
+  14| 
+  15| export interface Env {
+  16|   FRICTION_BUCKET: R2Bucket;   [cite: friction-receiver/src/index.ts:16#R2Bucket]
+  17|   DISCORD_WEBHOOK_URL?: string;
+  18|   INGEST_TOKEN?: string;
+  19|   OWNER_TOKEN?: string;
+  20|   MAX_PAYLOAD_BYTES?: string;
+  21| }
+  22| 
+  23| /** Shape of an incoming friction report. Validated at the edge. */   [cite: friction-receiver/src/index.ts:23#Validated]
+  24| interface IncomingFrictionReport {
+  25|   schemaVersion: number;
+  26|   sageFsVersion: string;
+  27|   submittedAtUtc: string;
+  28|   totalEvents: number;
+  29|   totalFeedbackItems: number;
+  30|   toolsWithFriction: ToolFriction[];
+  31|   topBlockers: BlockerSummary[];
+  32|   frequentTransitions: TransitionSummary[];
+  33|   recentFeedback: FeedbackSummary[];
+  34|   recommendedWorkItems: WorkItem[];
+  35| }
+  36| 
+  37| interface ToolFriction {
+  38|   tool: string;
+  39|   invocations: number;
+  40|   blocked: number;
+  41|   abandoned: number;
+  42|   explicitFeedback: number;
+  43|   suggestedFix: string;
+  44| }
+  45| 
+  46| interface BlockerSummary {
+  47|   blocker: string;
+  48|   count: number;
+  49|   affectedTools: string[];
+  50| }
+  51| 
+  52| interface TransitionSummary {
+  53|   from: string;
+  54|   to: string;
+  55|   count: number;
+  56| }
+  57| 
+  58| interface FeedbackSummary {
+  59|   tool: string;
+  60|   kind: string;
+  61|   count: number;
+  62|   reason: string;
+  63|   alternative: string | null;
+  64| }
+  65| 
+  66| interface WorkItem {
+  67|   title: string;
+  68|   targetTool: string | null;
+  69|   reason: string;
+  70|   suggestedAction: string;
+  71| }
+  72| 
+  73| const CURRENT_SCHEMA = 1;
+  74| const MAX_TEXT_LEN = 200;
+  75| const MAX_ALT_LEN = 50;
+  76| 
+  77| // Patterns for defense-in-depth sanitization. The client is supposed to   [cite: friction-receiver/src/index.ts:77#Patterns]
+  78| // scrub these, but we re-apply them here so a buggy client can't leak   [cite: friction-receiver/src/index.ts:78#these]
+  79| // raw paths into R2.   [cite: friction-receiver/src/index.ts:79#paths]
+  80| // Each path regex is non-greedy and stops at whitespace or quoted   [cite: friction-receiver/src/index.ts:80#greedy]
+  81| // delimiters so surrounding text (e.g. "at C:\foo see details") survives.   [cite: friction-receiver/src/index.ts:81#surrounding]
+  82| const PATH_PATTERNS = [
+  83|   // Windows drive-letter path: C:\... or C:/... (stops at whitespace, quotes, < >)   [cite: friction-receiver/src/index.ts:83#Windows]
+  84|   /[A-Za-z]:[\\\/](?:[^\\\/*?"<>|\s]*[\\\/])*[^\\\/*?"<>|\s]*/g,
+  85|   // UNC path: \\server\share\... (stops at whitespace, quotes, < >)   [cite: friction-receiver/src/index.ts:85#server]
+  86|   /\\\\[^\s\\/:*?"<>|]+(?:\\[^\s\\/:*?"<>|]+)+/g,
+  87|   // Unix absolute under common roots   [cite: friction-receiver/src/index.ts:87#absolute]
+  88|   /\/(?:home|Users|root|tmp|var|opt|etc|srv|mnt)\/[^\s'",<>]*/g,   [cite: friction-receiver/src/index.ts:88#Users]
+  89| ];
+  90| const IPV4_PATTERN = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
+  91| const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+  92| // Session IDs: 8+ char hex blobs. Shorter (4-7) are too likely to collide   [cite: friction-receiver/src/index.ts:92#Shorter]
+  93| // with timestamps or other benign numbers; leave them alone.   [cite: friction-receiver/src/index.ts:93#timestamps]
+  94| const SESSION_ID_PATTERN = /\b[a-f0-9]{8,40}\b/gi;
+  95| 
+  96| export function redactPaths(s: string): string {
+  97|   let out = s;
+  98|   for (const p of PATH_PATTERNS) {
+  99|     p.lastIndex = 0;   [cite: friction-receiver/src/index.ts:99#lastIndex]
+ 100|     out = out.replace(p, (m) => {
+ 101|       // Keep the leading separator/driveletter to indicate a path was   [cite: friction-receiver/src/index.ts:101#driveletter]
+ 102|       // redacted, but collapse the rest.   [cite: friction-receiver/src/index.ts:102#redacted]
+ 103|       if (m.startsWith("\\\\")) return "\\\\<path>";
+ 104|       if (/^[A-Za-z]:/.test(m)) return `${m[0]}:\\<path>`;   [cite: friction-receiver/src/index.ts:104#test]
+ 105|       if (m.startsWith("/")) return "/<path>";
+ 106|       return "<path>";
+ 107|     });
+ 108|   }
+ 109|   return out;
+ 110| }
+ 111| 
+ 112| export function redactIps(s: string): string {
+ 113|   return s.replace(IPV4_PATTERN, "<ip>");
+ 114| }
+ 115| 
+ 116| export function redactEmails(s: string): string {
+ 117|   return s.replace(EMAIL_PATTERN, "<email>");   [cite: friction-receiver/src/index.ts:117#email]
+ 118| }
+ 119| 
+ 120| export function redactSessionIds(s: string): string {
+ 121|   return s.replace(SESSION_ID_PATTERN, "<session-id>");   [cite: friction-receiver/src/index.ts:121#session]
+ 122| }
+ 123| 
+ 124| export function cap(s: string, max: number): string {
+ 125|   if (s.length <= max) return s;
+ 126|   return s.slice(0, max - 1) + "...";
+ 127| }
+ 128| 
+ 129| export function sanitizeText(s: string, max: number): string {
+ 130|   if (typeof s !== "string") return "";
+ 131|   const scrubbed = redactSessionIds(redactEmails(redactIps(redactPaths(s.trim()))));   [cite: friction-receiver/src/index.ts:131#trim]
+ 132|   return cap(scrubbed, max);
+ 133| }
+ 134| 
+ 135| export function sanitizeToolFriction(t: ToolFriction): ToolFriction {
+ 136|   return {
+ 137|     tool: sanitizeText(t.tool ?? "", 100),
+ 138|     invocations: typeof t.invocations === "number" ? Math.max(0, Math.floor(t.invocations)) : 0,
+ 139|     blocked: typeof t.blocked === "number" ? Math.max(0, Math.floor(t.blocked)) : 0,
+ 140|     abandoned: typeof t.abandoned === "number" ? Math.max(0, Math.floor(t.abandoned)) : 0,
+ 141|     explicitFeedback: typeof t.explicitFeedback === "number" ? Math.max(0, Math.floor(t.explicitFeedback)) : 0,
+ 142|     suggestedFix: sanitizeText(t.suggestedFix ?? "", MAX_TEXT_LEN),
+ 143|   };
+ 144| }
+ 145| 
+ 146| export function sanitizeBlocker(b: BlockerSummary): BlockerSummary {
+ 147|   return {
+ 148|     blocker: sanitizeText(b.blocker ?? "", 100),
+ 149|     count: typeof b.count === "number" ? Math.max(0, Math.floor(b.count)) : 0,
+ 150|     affectedTools: Array.isArray(b.affectedTools)
+ 151|       ? b.affectedTools.slice(0, 20).map((t) => sanitizeText(t ?? "", 100))
+ 152|       : [],
+ 153|   };
+ 154| }
+ 155| 
+ 156| export function sanitizeTransition(t: TransitionSummary): TransitionSummary {
+ 157|   return {
+ 158|     from: sanitizeText(t.from ?? "", 100),
+ 159|     to: sanitizeText(t.to ?? "", 100),
+ 160|     count: typeof t.count === "number" ? Math.max(0, Math.floor(t.count)) : 0,
+ 161|   };
+ 162| }
+ 163| 
+ 164| export function sanitizeFeedback(f: FeedbackSummary): FeedbackSummary {
+ 165|   return {
+ 166|     tool: sanitizeText(f.tool ?? "", 100),
+ 167|     kind: sanitizeText(f.kind ?? "unknown", 50),
+ 168|     count: typeof f.count === "number" ? Math.max(0, Math.floor(f.count)) : 0,
+ 169|     reason: sanitizeText(f.reason ?? "", MAX_TEXT_LEN),
+ 170|     alternative: f.alternative == null ? null : sanitizeText(f.alternative, MAX_ALT_LEN),
+ 171|   };
+ 172| }
+ 173| 
+ 174| export function sanitizeWorkItem(w: WorkItem): WorkItem {
+ 175|   return {
+ 176|     title: sanitizeText(w.title ?? "", MAX_TEXT_LEN),
+ 177|     targetTool: w.targetTool == null ? null : sanitizeText(w.targetTool, 100),
+ 178|     reason: sanitizeText(w.reason ?? "", MAX_TEXT_LEN),
+ 179|     suggestedAction: sanitizeText(w.suggestedAction ?? "", MAX_TEXT_LEN),
+ 180|   };
+ 181| }
+ 182| 
+ 183| export function sanitizeReport(input: unknown): IncomingFrictionReport | { error: string } {
+ 184|   if (typeof input !== "object" || input == null) {
+ 185|     return { error: "body must be a JSON object" };
+ 186|   }
+ 187|   const r = input as Record<string, unknown>;   [cite: friction-receiver/src/index.ts:187#Record]
+ 188| 
+ 189|   if (typeof r.schemaVersion !== "number" || r.schemaVersion !== CURRENT_SCHEMA) {
+ 190|     return { error: `unsupported schemaVersion: ${r.schemaVersion} (expected ${CURRENT_SCHEMA})` };   [cite: friction-receiver/src/index.ts:190#unsupported]
+ 191|   }
+ 192|   if (typeof r.sageFsVersion !== "string" || r.sageFsVersion.length > 50) {
+ 193|     return { error: "sageFsVersion missing or too long" };   [cite: friction-receiver/src/index.ts:193#long]
+ 194|   }
+ 195|   if (typeof r.submittedAtUtc !== "string") {
+ 196|     return { error: "submittedAtUtc missing" };
+ 197|   }
+ 198| 
+ 199|   return {
+ 200|     schemaVersion: CURRENT_SCHEMA,
+ 201|     sageFsVersion: sanitizeText(r.sageFsVersion, 50),
+ 202|     submittedAtUtc: r.submittedAtUtc,
+ 203|     totalEvents: typeof r.totalEvents === "number" ? Math.max(0, Math.floor(r.totalEvents)) : 0,
+ 204|     totalFeedbackItems: typeof r.totalFeedbackItems === "number" ? Math.max(0, Math.floor(r.totalFeedbackItems)) : 0,
+ 205|     toolsWithFriction: Array.isArray(r.toolsWithFriction)
+ 206|       ? r.toolsWithFriction.slice(0, 20).map(sanitizeToolFriction)
+ 207|       : [],
+ 208|     topBlockers: Array.isArray(r.topBlockers)
+ 209|       ? r.topBlockers.slice(0, 20).map(sanitizeBlocker)
+ 210|       : [],
+ 211|     frequentTransitions: Array.isArray(r.frequentTransitions)
+ 212|       ? r.frequentTransitions.slice(0, 20).map(sanitizeTransition)
+ 213|       : [],
+ 214|     recentFeedback: Array.isArray(r.recentFeedback)
+ 215|       ? r.recentFeedback.slice(0, 20).map(sanitizeFeedback)
+ 216|       : [],
+ 217|     recommendedWorkItems: Array.isArray(r.recommendedWorkItems)
+ 218|       ? r.recommendedWorkItems.slice(0, 20).map(sanitizeWorkItem)
+ 219|       : [],
+ 220|   };
+ 221| }
+ 222| 
+ 223| function makeKey(submittedAtUtc: string): string {
+ 224|   // Use the submitted-at date for the prefix so the bucket self-organizes   [cite: friction-receiver/src/index.ts:224#organizes]
+ 225|   // by date. Append a random suffix to avoid collisions.   [cite: friction-receiver/src/index.ts:225#collisions]
+ 226|   const d = new Date(submittedAtUtc);
+ 227|   const y = d.getUTCFullYear();   [cite: friction-receiver/src/index.ts:227#getUTCFullYear]
+ 228|   const m = String(d.getUTCMonth() + 1).padStart(2, "0");   [cite: friction-receiver/src/index.ts:228#getUTCMonth]
+ 229|   const day = String(d.getUTCDate()).padStart(2, "0");   [cite: friction-receiver/src/index.ts:229#getUTCDate]
+ 230|   const ts = d.getTime().toString(36);   [cite: friction-receiver/src/index.ts:230#toString]
+ 231|   const rand = crypto.randomUUID().slice(0, 8);   [cite: friction-receiver/src/index.ts:231#randomUUID]
+ 232|   return `${y}/${m}/${day}/${ts}-${rand}.json`;
+ 233| }
+ 234| 
+ 235| export function makeReportId(key: string): string {
+ 236|   // Strip the .json and date prefix for a short human-readable id.   [cite: friction-receiver/src/index.ts:236#readable]
+ 237|   const file = key.split("/").pop() ?? key;   [cite: friction-receiver/src/index.ts:237#split]
+ 238|   return file.replace(/\.json$/, "");
+ 239| }
+ 240| 
+ 241| async function notifyDiscord(env: Env, reportId: string, r: IncomingFrictionReport): Promise<void> {
+ 242|   if (!env.DISCORD_WEBHOOK_URL) return;
+ 243|   const top = r.toolsWithFriction.slice(0, 3);
+ 244|   const lines = top.map((t) => `• **${t.tool}** — ${t.explicitFeedback} feedback, ${t.blocked} blocked (${t.invocations} calls)`);   [cite: friction-receiver/src/index.ts:244#calls]
+ 245|   const body = [
+ 246|     `**Friction report \`${reportId}\`**`,
+ 247|     `SageFs \`${r.sageFsVersion}\` · ${r.totalEvents} events · ${r.totalFeedbackItems} feedback items`,   [cite: friction-receiver/src/index.ts:247#events]
+ 248|     "",
+ 249|     ...lines,
+ 250|     "",

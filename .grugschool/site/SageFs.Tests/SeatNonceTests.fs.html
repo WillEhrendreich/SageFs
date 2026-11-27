@@ -1,0 +1,270 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/SeatNonceTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/SeatNonceTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.SeatNonceTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open Expecto
+<a id="L5"></a>   5  open Expecto.Flip
+<a id="L6"></a>   6  open Falco.Markup
+<a id="L7"></a>   7  open SageFs
+<a id="L8"></a>   8  open SageFs.Cohort
+<a id="L9"></a>   9  open SageFs.MemberTable
+<a id="L10"></a>  10  open SageFs.Server
+<a id="L11"></a>  11  open SageFs.Server.DashboardFragments
+<a id="L12"></a>  12  open SageFs.Server.SeatNonces
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// The dashboard&#39;s Seat route is open to any process that can reach the dashboard port, and a browser header proves nothing
+<a id="L15"></a>  15  /// against a process that sets the same header. These pin what the route does ask: a one-use ticket, issued by this daemon
+<a id="L16"></a>  16  /// for that member&#39;s button, not yet used and not yet expired. A request with the right header and no ticket is refused.
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  let private t0 = DateTime(2026, 11, 8, 9, 0, 0, DateTimeKind.Utc)
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  /// A store on a clock the test moves.
+<a id="L21"></a>  21  type private Clocked(lifetime: TimeSpan, capacity: int) =
+<a id="L22"></a>  22    let mutable now = t0
+<a id="L23"></a>  23    member val Store = Store((fun () -&gt; now), lifetime, capacity) with get
+<a id="L24"></a>  24    member _.Advance(by: TimeSpan) = now &lt;- now + by
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  let private lifetime = Timeouts.dashboardSeatNonceLifetime
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  let private fresh () = Clocked(lifetime, 8)
+<a id="L29"></a>  29  
+<a id="L30"></a>  30  let private refusalOf (outcome: Result&lt;unit, NonceRefusal&gt;) : NonceRefusal option =
+<a id="L31"></a>  31    match outcome with
+<a id="L32"></a>  32    | Result.Error refusal -&gt; Some refusal
+<a id="L33"></a>  33    | Result.Ok() -&gt; None
+<a id="L34"></a>  34  
+<a id="L35"></a>  35  [&lt;Tests&gt;]
+<a id="L36"></a>  36  let storeTests =
+<a id="L37"></a>  37    testList &quot;Seat tickets: one use, for one member, for a while&quot; [
+<a id="L38"></a>  38  
+<a id="L39"></a>  39      testCase &quot;WHY - a ticket issued for a member is good for that member once&quot; &lt;| fun _ -&gt;
+<a id="L40"></a>  40        let c = fresh ()
+<a id="L41"></a>  41        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L42"></a>  42        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; Expect.equal &quot;the first presentation is accepted&quot; (Result.Ok())
+<a id="L43"></a>  43  
+<a id="L44"></a>  44      testCase &quot;WHY - a replayed ticket is refused&quot; &lt;| fun _ -&gt;
+<a id="L45"></a>  45        let c = fresh ()
+<a id="L46"></a>  46        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L47"></a>  47        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; ignore
+<a id="L48"></a>  48        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;the second is refused&quot; (Some NonceRefusal.NotIssuedOrUsed)
+<a id="L49"></a>  49  
+<a id="L50"></a>  50      testCase &quot;WHY - a stale ticket is refused, and says it expired&quot; &lt;| fun _ -&gt;
+<a id="L51"></a>  51        let c = fresh ()
+<a id="L52"></a>  52        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L53"></a>  53        c.Advance(lifetime + TestTimeouts.clockMargin)
+<a id="L54"></a>  54        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;past its time&quot; (Some NonceRefusal.Expired)
+<a id="L55"></a>  55  
+<a id="L56"></a>  56      testCase &quot;WHY - a ticket is good right up to its time&quot; &lt;| fun _ -&gt;
+<a id="L57"></a>  57        let c = fresh ()
+<a id="L58"></a>  58        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L59"></a>  59        c.Advance(lifetime - TestTimeouts.clockMargin)
+<a id="L60"></a>  60        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; Expect.equal &quot;still good a margin before the end&quot; (Result.Ok())
+<a id="L61"></a>  61  
+<a id="L62"></a>  62      testCase &quot;WHY - a ticket for one member&#39;s button does not seat another, and the attempt spends it&quot; &lt;| fun _ -&gt;
+<a id="L63"></a>  63        let c = fresh ()
+<a id="L64"></a>  64        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L65"></a>  65        c.Store.Redeem(ticket, &quot;carol&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;wrong member&quot; (Some NonceRefusal.ForAnotherMember)
+<a id="L66"></a>  66        c.Store.Redeem(ticket, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;and the guess cost the ticket&quot; (Some NonceRefusal.NotIssuedOrUsed)
+<a id="L67"></a>  67  
+<a id="L68"></a>  68      testCase &quot;WHY - a ticket nobody issued, and no ticket at all, are refused&quot; &lt;| fun _ -&gt;
+<a id="L69"></a>  69        let c = fresh ()
+<a id="L70"></a>  70        c.Store.Redeem(&quot;made-up&quot;, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;unknown&quot; (Some NonceRefusal.NotIssuedOrUsed)
+<a id="L71"></a>  71        c.Store.Redeem(&quot;&quot;, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;blank&quot; (Some NonceRefusal.Missing)
+<a id="L72"></a>  72        c.Store.Redeem(null, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;null&quot; (Some NonceRefusal.Missing)
+<a id="L73"></a>  73  
+<a id="L74"></a>  74      testCase &quot;WHY - tickets cannot be guessed: they are long, and no two alike&quot; &lt;| fun _ -&gt;
+<a id="L75"></a>  75        let c = Clocked(lifetime, 5000)
+<a id="L76"></a>  76        let tickets = [ for i in 1 .. 1000 -&gt; c.Store.Issue(sprintf &quot;member-%d&quot; i) ]
+<a id="L77"></a>  77        tickets |&gt; List.distinct |&gt; List.length |&gt; Expect.equal &quot;all different&quot; 1000
+<a id="L78"></a>  78        tickets |&gt; List.forall (fun t -&gt; t.Length &gt;= 22 &amp;&amp; t |&gt; Seq.forall (fun ch -&gt; Char.IsAsciiLetterOrDigit ch || ch = &#39;-&#39; || ch = &#39;_&#39;))
+<a id="L79"></a>  79        |&gt; Expect.isTrue &quot;128 bits or more, safe in a URL&quot;
+<a id="L80"></a>  80  
+<a id="L81"></a>  81      testCase &quot;WHY - a page that renders again shows the same ticket until it is half spent, so a quiet page&#39;s button keeps working&quot; &lt;| fun _ -&gt;
+<a id="L82"></a>  82        let c = fresh ()
+<a id="L83"></a>  83        let first = c.Store.Issue &quot;bob&quot;
+<a id="L84"></a>  84        c.Advance(lifetime / 4.0)
+<a id="L85"></a>  85        c.Store.Issue &quot;bob&quot; |&gt; Expect.equal &quot;same ticket on the next render&quot; first
+<a id="L86"></a>  86        c.Advance(lifetime / 2.0)
+<a id="L87"></a>  87        let later = c.Store.Issue &quot;bob&quot;
+<a id="L88"></a>  88        later |&gt; Expect.notEqual &quot;a new one once the old is past half&quot; first
+<a id="L89"></a>  89        c.Store.Redeem(first, &quot;bob&quot;) |&gt; Expect.equal &quot;the old one is still good until its own end&quot; (Result.Ok())
+<a id="L90"></a>  90  
+<a id="L91"></a>  91      testCase &quot;WHY - a spent ticket is not shown again: the next render gets a new one&quot; &lt;| fun _ -&gt;
+<a id="L92"></a>  92        let c = fresh ()
+<a id="L93"></a>  93        let first = c.Store.Issue &quot;bob&quot;
+<a id="L94"></a>  94        c.Store.Redeem(first, &quot;bob&quot;) |&gt; ignore
+<a id="L95"></a>  95        c.Store.Issue &quot;bob&quot; |&gt; Expect.notEqual &quot;fresh after use&quot; first
+<a id="L96"></a>  96  
+<a id="L97"></a>  97      testCase &quot;WHY - the store is bounded: the oldest tickets go first&quot; &lt;| fun _ -&gt;
+<a id="L98"></a>  98        let c = Clocked(lifetime, 3)
+<a id="L99"></a>  99        let tickets = [ for i in 1 .. 6 -&gt; c.Store.Issue(sprintf &quot;m%d&quot; i) ]
+<a id="L100"></a> 100        (c.Store.Outstanding &lt;= 3) |&gt; Expect.isTrue &quot;never more than the capacity&quot;
+<a id="L101"></a> 101        c.Store.Redeem(List.head tickets, &quot;m1&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;the oldest was dropped&quot; (Some NonceRefusal.NotIssuedOrUsed)
+<a id="L102"></a> 102        c.Store.Redeem(List.last tickets, &quot;m6&quot;) |&gt; Expect.equal &quot;the newest is kept&quot; (Result.Ok())
+<a id="L103"></a> 103  
+<a id="L104"></a> 104      testCase &quot;WHY - expired tickets are cleared when new ones are issued&quot; &lt;| fun _ -&gt;
+<a id="L105"></a> 105        let c = fresh ()
+<a id="L106"></a> 106        for i in 1 .. 5 do
+<a id="L107"></a> 107          c.Store.Issue(sprintf &quot;m%d&quot; i) |&gt; ignore
+<a id="L108"></a> 108        c.Advance(lifetime + TestTimeouts.clockMargin)
+<a id="L109"></a> 109        c.Store.Issue &quot;later&quot; |&gt; ignore
+<a id="L110"></a> 110        c.Store.Outstanding |&gt; Expect.equal &quot;only the new one is held&quot; 1
+<a id="L111"></a> 111    ]
+<a id="L112"></a> 112  
+<a id="L113"></a> 113  [&lt;Tests&gt;]
+<a id="L114"></a> 114  let verdictTests =
+<a id="L115"></a> 115    testList &quot;The Seat route&#39;s verdict: the header is an extra check, never proof&quot; [
+<a id="L116"></a> 116  
+<a id="L117"></a> 117      testCase &quot;WHY - the right header and no ticket is refused&quot; &lt;| fun _ -&gt;
+<a id="L118"></a> 118        let c = fresh ()
+<a id="L119"></a> 119        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; &quot;&quot;
+<a id="L120"></a> 120        |&gt; Expect.equal &quot;refused for want of a ticket&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing))
+<a id="L121"></a> 121  
+<a id="L122"></a> 122      testCase &quot;WHY - the right header and a ticket nobody issued is refused&quot; &lt;| fun _ -&gt;
+<a id="L123"></a> 123        let c = fresh ()
+<a id="L124"></a> 124        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; &quot;guess&quot;
+<a id="L125"></a> 125        |&gt; Expect.equal &quot;refused&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
+<a id="L126"></a> 126  
+<a id="L127"></a> 127      testCase &quot;WHY - a good ticket without the header is refused, and keeps the ticket for the page that has the header&quot; &lt;| fun _ -&gt;
+<a id="L128"></a> 128        let c = fresh ()
+<a id="L129"></a> 129        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L130"></a> 130        for site in
+<a id="L131"></a> 131          [ Dashboard.FetchSite.NotSent
+<a id="L132"></a> 132            Dashboard.FetchSite.CrossSite
+<a id="L133"></a> 133            Dashboard.FetchSite.SameSite
+<a id="L134"></a> 134            Dashboard.FetchSite.UserInitiated
+<a id="L135"></a> 135            Dashboard.FetchSite.Unrecognized &quot;weird&quot; ] do
+<a id="L136"></a> 136          Dashboard.seatRequestVerdict c.Store site &quot;bob&quot; ticket
+<a id="L137"></a> 137          |&gt; Expect.equal (sprintf &quot;%A is not the page&#39;s own request&quot; site) (Result.Error Dashboard.SeatRequestRefusal.NotFromABrowser)
+<a id="L138"></a> 138        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; ticket |&gt; Expect.equal &quot;the page&#39;s own request&quot; (Result.Ok())
+<a id="L139"></a> 139  
+<a id="L140"></a> 140      testCase &quot;WHY - a replayed ticket is refused even with the header&quot; &lt;| fun _ -&gt;
+<a id="L141"></a> 141        let c = fresh ()
+<a id="L142"></a> 142        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L143"></a> 143        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; ticket |&gt; ignore
+<a id="L144"></a> 144        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; ticket
+<a id="L145"></a> 145        |&gt; Expect.equal &quot;replay&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
+<a id="L146"></a> 146  
+<a id="L147"></a> 147      testCase &quot;WHY - a stale ticket is refused even with the header&quot; &lt;| fun _ -&gt;
+<a id="L148"></a> 148        let c = fresh ()
+<a id="L149"></a> 149        let ticket = c.Store.Issue &quot;bob&quot;
+<a id="L150"></a> 150        c.Advance(lifetime + TestTimeouts.clockMargin)
+<a id="L151"></a> 151        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;bob&quot; ticket
+<a id="L152"></a> 152        |&gt; Expect.equal &quot;stale&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Expired))
+<a id="L153"></a> 153  
+<a id="L154"></a> 154      testCase &quot;WHY - no member named is refused first&quot; &lt;| fun _ -&gt;
+<a id="L155"></a> 155        let c = fresh ()
+<a id="L156"></a> 156        Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin &quot;  &quot; &quot;anything&quot; |&gt; Expect.equal &quot;blank member&quot; (Result.Error Dashboard.SeatRequestRefusal.NoMemberNamed)
+<a id="L157"></a> 157  
+<a id="L158"></a> 158      testCase &quot;WHY - every refusal says nothing was done and what to do instead&quot; &lt;| fun _ -&gt;
+<a id="L159"></a> 159        for refusal in
+<a id="L160"></a> 160          [ Dashboard.SeatRequestRefusal.NoMemberNamed
+<a id="L161"></a> 161            Dashboard.SeatRequestRefusal.NotFromABrowser
+<a id="L162"></a> 162            Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing
+<a id="L163"></a> 163            Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed
+<a id="L164"></a> 164            Dashboard.SeatRequestRefusal.Ticket NonceRefusal.ForAnotherMember
+<a id="L165"></a> 165            Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Expired ] do
+<a id="L166"></a> 166          Dashboard.SeatRequestRefusal.describe refusal |&gt; Expect.stringContains &quot;says nothing was done&quot; &quot;Nothing was done&quot;
+<a id="L167"></a> 167    ]
+<a id="L168"></a> 168  
+<a id="L169"></a> 169  [&lt;Tests&gt;]
+<a id="L170"></a> 170  let renderTests =
+<a id="L171"></a> 171    testList &quot;The Seat button carries the ticket the store issued for its member&quot; [
+<a id="L172"></a> 172  
+<a id="L173"></a> 173      testCase &quot;WHY - the button&#39;s post names the member and the ticket issued for that member, escaped for a URL&quot; &lt;| fun _ -&gt;
+<a id="L174"></a> 174        let epoch = DateTime(2026, 11, 8, 9, 0, 0, DateTimeKind.Utc)
+<a id="L175"></a> 175        let machine = CohortScope.Machine
+<a id="L176"></a> 176        let join who = CohortCommand.Join(who, JoinableRole.Implementer, None, machine)
+<a id="L177"></a> 177        let alice = MemberId.Minted &quot;alice&quot;
+<a id="L178"></a> 178        let bob = MemberId.Minted &quot;bob&quot;
+<a id="L179"></a> 179        let state =
+<a id="L180"></a> 180          [ join alice; join bob; CohortCommand.Depart(alice, machine) ]
+<a id="L181"></a> 181          |&gt; List.fold
+<a id="L182"></a> 182            (fun s command -&gt;
+<a id="L183"></a> 183              match decide epoch [| 1uy |] s command with
+<a id="L184"></a> 184              | Ok(next, _, _) -&gt; next
+<a id="L185"></a> 185              | Error e -&gt; failtestf &quot;%A&quot; e)
+<a id="L186"></a> 186            (CohortState.forScope machine)
+<a id="L187"></a> 187        let frame = project { Seq = 0L&lt;Measures.ledgerSeq&gt;; State = state } [||]
+<a id="L188"></a> 188        let issued = Collections.Generic.List&lt;string&gt;()
+<a id="L189"></a> 189        let html =
+<a id="L190"></a> 190          renderCohortPanelWith
+<a id="L191"></a> 191            (fun name -&gt;
+<a id="L192"></a> 192              issued.Add name
+<a id="L193"></a> 193              &quot;T/&quot; + name)
+<a id="L194"></a> 194            frame
+<a id="L195"></a> 195          |&gt; renderNode
+<a id="L196"></a> 196        issued |&gt; List.ofSeq |&gt; Expect.equal &quot;a ticket was asked for the one present member, and only for them&quot; [ &quot;bob&quot; ]
+<a id="L197"></a> 197        html |&gt; Expect.stringContains &quot;the post names the member&quot; &quot;member=bob&quot;
+<a id="L198"></a> 198        html |&gt; Expect.stringContains &quot;and carries the ticket issued for that member, escaped&quot; &quot;nonce=T%2Fbob&quot;
+<a id="L199"></a> 199    ]
+<a id="L200"></a> 200  
+<a id="L201"></a> 201  [&lt;Tests&gt;]
+<a id="L202"></a> 202  let replaceTicketTests =
+<a id="L203"></a> 203    let pairOf (holder: string) (target: string) : ReplacePair = { HolderName = holder; TargetName = target }
+<a id="L204"></a> 204  
+<a id="L205"></a> 205    testList &quot;Replace tickets: one use, for one pair of holder and member&quot; [
+<a id="L206"></a> 206  
+<a id="L207"></a> 207      testCase &quot;WHY - a ticket for one pair does not replace another pair, and the attempt spends it&quot; &lt;| fun _ -&gt;
+<a id="L208"></a> 208        let c = fresh ()
+<a id="L209"></a> 209        let ticket = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;))
+<a id="L210"></a> 210        c.Store.Redeem(ticket, replaceSubject (pairOf &quot;alice&quot; &quot;carol&quot;)) |&gt; refusalOf |&gt; Expect.equal &quot;another member&quot; (Some NonceRefusal.ForAnotherMember)
+<a id="L211"></a> 211        c.Store.Redeem(ticket, replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;)) |&gt; refusalOf |&gt; Expect.equal &quot;and the guess cost the ticket&quot; (Some NonceRefusal.NotIssuedOrUsed)
+<a id="L212"></a> 212  
+<a id="L213"></a> 213      testCase &quot;WHY - a ticket for the same member under another holder does not replace that holder&quot; &lt;| fun _ -&gt;
+<a id="L214"></a> 214        let c = fresh ()
+<a id="L215"></a> 215        let ticket = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;))
+<a id="L216"></a> 216        c.Store.Redeem(ticket, replaceSubject (pairOf &quot;vera&quot; &quot;bob&quot;)) |&gt; refusalOf |&gt; Expect.equal &quot;the holder is part of the pair&quot; (Some NonceRefusal.ForAnotherMember)
+<a id="L217"></a> 217  
+<a id="L218"></a> 218      testCase &quot;WHY - a Seat ticket does not replace anyone, and a Replace ticket does not seat anyone&quot; &lt;| fun _ -&gt;
+<a id="L219"></a> 219        let c = fresh ()
+<a id="L220"></a> 220        let seat = c.Store.Issue &quot;bob&quot;
+<a id="L221"></a> 221        c.Store.Redeem(seat, replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;)) |&gt; refusalOf |&gt; Expect.equal &quot;a seat ticket is not a replace ticket&quot; (Some NonceRefusal.ForAnotherMember)
+<a id="L222"></a> 222        let replace = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;))
+<a id="L223"></a> 223        c.Store.Redeem(replace, &quot;bob&quot;) |&gt; refusalOf |&gt; Expect.equal &quot;a replace ticket is not a seat ticket&quot; (Some NonceRefusal.ForAnotherMember)
+<a id="L224"></a> 224  
+<a id="L225"></a> 225      testProperty &quot;WHY - two different pairs never share a subject, whatever characters the names hold&quot; &lt;| fun (a: string, b: string, c: string, d: string) -&gt;
+<a id="L226"></a> 226        let one = (string a, string b)
+<a id="L227"></a> 227        let other = (string c, string d)
+<a id="L228"></a> 228        (replaceSubject (pairOf (fst one) (snd one)) = replaceSubject (pairOf (fst other) (snd other))) = (one = other)
+<a id="L229"></a> 229  
+<a id="L230"></a> 230      testCase &quot;WHY - a name holding the separator cannot make one pair look like another&quot; &lt;| fun _ -&gt;
+<a id="L231"></a> 231        replaceSubject (pairOf &quot;a|b&quot; &quot;c&quot;) |&gt; Expect.notEqual &quot;split in another place&quot; (replaceSubject (pairOf &quot;a&quot; &quot;b|c&quot;))
+<a id="L232"></a> 232        replaceSubject (pairOf &quot;a&quot; &quot;b&quot;) |&gt; Expect.notEqual &quot;and a seat&#39;s own subject&quot; &quot;a&quot;
+<a id="L233"></a> 233  
+<a id="L234"></a> 234      testCase &quot;WHY - the right header and no ticket is refused for a replacement too&quot; &lt;| fun _ -&gt;
+<a id="L235"></a> 235        let c = fresh ()
+<a id="L236"></a> 236        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot;bob&quot;) &quot;&quot;
+<a id="L237"></a> 237        |&gt; Expect.equal &quot;refused for want of a ticket&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing))
+<a id="L238"></a> 238  
+<a id="L239"></a> 239      testCase &quot;WHY - a good ticket for the pair, with the browser&#39;s header, is let through once&quot; &lt;| fun _ -&gt;
+<a id="L240"></a> 240        let c = fresh ()
+<a id="L241"></a> 241        let ticket = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;))
+<a id="L242"></a> 242        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot;bob&quot;) ticket |&gt; Expect.equal &quot;the page&#39;s own request&quot; (Result.Ok())
+<a id="L243"></a> 243        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot;bob&quot;) ticket
+<a id="L244"></a> 244        |&gt; Expect.equal &quot;replayed&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
+<a id="L245"></a> 245  
+<a id="L246"></a> 246      testCase &quot;WHY - a ticket for another pair is refused for this one&quot; &lt;| fun _ -&gt;
+<a id="L247"></a> 247        let c = fresh ()
+<a id="L248"></a> 248        let ticket = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;carol&quot;))
+<a id="L249"></a> 249        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot;bob&quot;) ticket
+<a id="L250"></a> 250        |&gt; Expect.equal &quot;refused&quot; (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.ForAnotherMember))
+<a id="L251"></a> 251  
+<a id="L252"></a> 252      testCase &quot;WHY - a good ticket without the header is refused, and keeps the ticket for the page that has it&quot; &lt;| fun _ -&gt;
+<a id="L253"></a> 253        let c = fresh ()
+<a id="L254"></a> 254        let ticket = c.Store.Issue(replaceSubject (pairOf &quot;alice&quot; &quot;bob&quot;))
+<a id="L255"></a> 255        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.NotSent (pairOf &quot;alice&quot; &quot;bob&quot;) ticket
+<a id="L256"></a> 256        |&gt; Expect.equal &quot;not the page&#39;s own request&quot; (Result.Error Dashboard.SeatRequestRefusal.NotFromABrowser)
+<a id="L257"></a> 257        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot;bob&quot;) ticket |&gt; Expect.equal &quot;the page&#39;s own request&quot; (Result.Ok())
+<a id="L258"></a> 258  
+<a id="L259"></a> 259      testCase &quot;WHY - no member or no holder named is refused first, with a sentence that says nothing was done&quot; &lt;| fun _ -&gt;
+<a id="L260"></a> 260        let c = fresh ()
+<a id="L261"></a> 261        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot;alice&quot; &quot; &quot;) &quot;x&quot; |&gt; Expect.equal &quot;no member&quot; (Result.Error Dashboard.SeatRequestRefusal.NoMemberNamed)
+<a id="L262"></a> 262        Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf &quot; &quot; &quot;bob&quot;) &quot;x&quot; |&gt; Expect.equal &quot;no holder&quot; (Result.Error Dashboard.SeatRequestRefusal.NoHolderNamed)
+<a id="L263"></a> 263        Dashboard.SeatRequestRefusal.describe Dashboard.SeatRequestRefusal.NoHolderNamed |&gt; Expect.stringContains &quot;says nothing was done&quot; &quot;Nothing was done&quot;
+<a id="L264"></a> 264    ]
+<a id="L265"></a> 265  
+</pre></body></html>

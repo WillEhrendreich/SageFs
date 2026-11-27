@@ -1,0 +1,35 @@
+---
+tier: 2
+concepts: oracle-verdict, task-contract, completed-call-evidence
+covers: scripts/lemmings/LemRun/Oracles.fs, scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs
+---
+
+# measured evidence owns the verdict
+
+## why
+
+A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).
+
+Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/` before it runs the suite (`scripts/lemmings/LemRun/Oracles.fs:87#StartsWith`). `sagefsSmallFix` requires exactly one changed file and builds the candidate's file beside the repository tests (`scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot`). `sagefsReplEval` checks four runtime values and refuses source edits. The smoke task needs a completed `get_daemon_status` event in the stream (`scripts/lemmings/LemRun/Oracles.fs:184#tool_completed`).
+
+The sample keeps the first lesson small. `DemoEnv.parseSeed` takes an already-read string and returns an integer option (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
+
+## what breaks
+
+Scoring the final answer lets a lemming talk its way past a failed diff or a missing tool call. A queued call also proves little because the smoke oracle waits for `tool_completed`. Changing the tests can make a weak fix look green, so `parseSeed` checks the protected directory first. Adding a task without adding its oracle mapping leaves the run without a verdict.
+
+## where it fits
+
+Read `scripts/lemmings/LemRun/Oracles.fs` first. It holds the task-to-evidence contract. Then read `scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs` for the pure parser that the first task exercises. `pure-outcome-scoring` teaches how the oracle verdict becomes a run outcome. `suite-proof-needs-a-summary` covers the suite evidence that several oracles require.
+
+## try it
+
+Follow the task mapping. It returns an optional oracle, and the dispatch at the end of the module selects that check. The model's final text has no branch here.
+
+the decisive line is `scripts/lemmings/LemRun/Oracles.fs:33#option`.
+
+```proof
+grep -n 'let private changedOrUntracked' scripts/lemmings/LemRun/Oracles.fs
+---
+61:let private changedOrUntracked (c: Context) : string list =
+```

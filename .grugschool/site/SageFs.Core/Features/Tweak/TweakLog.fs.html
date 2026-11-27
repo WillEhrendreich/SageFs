@@ -1,0 +1,1269 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/Tweak/TweakLog.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/Tweak/TweakLog.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Event-sourced history for tweaks: an append-only, never-mutated event
+<a id="L2"></a>   2  /// stream per session, with pure folds for the current source, the dirty
+<a id="L3"></a>   3  /// set and the undo cursor, plus a rollback OPERATION built on top that
+<a id="L4"></a>   4  /// never guesses when something changed underneath it.
+<a id="L5"></a>   5  ///
+<a id="L6"></a>   6  /// This is deliberately NOT a resurrection of the per-session event sourcing
+<a id="L7"></a>   7  /// the roast found removed (`Replay.fs`, called by nothing). That decision
+<a id="L8"></a>   8  /// stands. This is the one place the pattern earns its keep: a tuning
+<a id="L9"></a>   9  /// session&#39;s own history, which nothing else in the product already covers.
+<a id="L10"></a>  10  ///
+<a id="L11"></a>  11  /// The git-projection layer (private refs, `hash-object`/`write-tree`
+<a id="L12"></a>  12  /// plumbing, `git merge-file` three-way rollback) is IO and stays out of
+<a id="L13"></a>  13  /// this module on purpose. What&#39;s here are the two seams it plugs into:
+<a id="L14"></a>  14  /// `SegmentIO` (persist a compaction plan; a real implementation writes the
+<a id="L15"></a>  15  /// new segment, syncs, then deletes the old one atomically) and
+<a id="L16"></a>  16  /// `ThreeWayMerge` (what a file-level rollback falls back to when the
+<a id="L17"></a>  17  /// structural inverse can&#39;t apply). Both are function-shaped placeholders,
+<a id="L18"></a>  18  /// nothing in this file calls them, so nothing here does IO.
+<a id="L19"></a>  19  ///
+<a id="L20"></a>  20  /// Two things are configurable, both bundled on `TweakLogSettings`, both
+<a id="L21"></a>  21  /// with an explicit default rather than a value picked at the call site:
+<a id="L22"></a>  22  ///   * `CompactionMode` defaults to `OnSessionClose`: a live session stays
+<a id="L23"></a>  23  ///     fully event-sourced, whatever it costs in bytes, and only folds down
+<a id="L24"></a>  24  ///     to a `Snapshot` when the session actually closes. `LiveOnBudget` is
+<a id="L25"></a>  25  ///     the other option, compacting mid-session the moment the log crosses
+<a id="L26"></a>  26  ///     its byte/count budget, at the cost of a live session no longer being
+<a id="L27"></a>  27  ///     the full history.
+<a id="L28"></a>  28  ///   * `ReplayScope` defaults to `SageFsWritesOnly`: `replay`/`replayWholeFile`
+<a id="L29"></a>  29  ///     only ever promise to reproduce the ranges SageFs itself wrote, a
+<a id="L30"></a>  30  ///     user&#39;s own edits and reformats are observed but their bytes never
+<a id="L31"></a>  31  ///     stored. `EverythingAsDiffs` is the other option, and it&#39;s the one
+<a id="L32"></a>  32  ///     that costs real bytes: every `UserEditObserved`/`ReformatObserved`
+<a id="L33"></a>  33  ///     then carries a `FileContent.Recorded` snapshot of the whole file, so
+<a id="L34"></a>  34  ///     `replayWholeFile` can reproduce it byte for byte, bytes SageFs never
+<a id="L35"></a>  35  ///     wrote included.
+<a id="L36"></a>  36  /// Nothing here stores an `Option` or a `bool` to mean &quot;state, but I forgot
+<a id="L37"></a>  37  /// why&quot;: absence is always a named DU case (`FileContent.NotRecorded of
+<a id="L38"></a>  38  /// scope`, `KnownFileHash.FileHashUnknown`, `UndoCursor.Compacted`, `Snapshot`&#39;s
+<a id="L39"></a>  39  /// own `Origins` carrying the full triple an undo/redo needs, not just half
+<a id="L40"></a>  40  /// of it), never a bare `None` a reader has to go re-derive the reason for.
+<a id="L41"></a>  41  ///
+<a id="L42"></a>  42  /// Compaction never costs correctness: `rollback` (so `performUndo`/
+<a id="L43"></a>  43  /// `performRedo` too) and `whyKept` both resolve through the SAME
+<a id="L44"></a>  44  /// `effectOf`, which falls back to `Snapshot.Origins` for anything the
+<a id="L45"></a>  45  /// current tail no longer holds, however many compaction rounds moved it
+<a id="L46"></a>  46  /// there. Undo/redo of a compacted op, and compaction&#39;s own must-keep
+<a id="L47"></a>  47  /// check, give the identical answer whether the log has been compacted
+<a id="L48"></a>  48  /// zero times or a dozen.
+<a id="L49"></a>  49  module SageFs.Features.Tweak.TweakLog
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  open System
+<a id="L52"></a>  52  open System.IO
+<a id="L53"></a>  53  open SageFs
+<a id="L54"></a>  54  open SageFs.Features.Tweak.TweakAddress
+<a id="L55"></a>  55  
+<a id="L56"></a>  56  // ── bounded growth: named limits, Timeouts.fs-style ──
+<a id="L57"></a>  57  
+<a id="L58"></a>  58  /// Every number this module compares a log against, named and in one place
+<a id="L59"></a>  59  /// rather than scattered as literals. A real deployment can make these
+<a id="L60"></a>  60  /// settable later the way `Timeouts` reads environment overrides; nothing
+<a id="L61"></a>  61  /// here depends on that, so it isn&#39;t built until something needs it.
+<a id="L62"></a>  62  [&lt;RequireQualifiedAccess&gt;]
+<a id="L63"></a>  63  module TweakLogLimits =
+<a id="L64"></a>  64    /// Sim-clock ticks a scrubbed value must sit still (no new tick on that
+<a id="L65"></a>  65    /// address) before it settles into one `TweakApplied` without an explicit
+<a id="L66"></a>  66    /// release. Time here is always the caller&#39;s clock, a virtual sim clock
+<a id="L67"></a>  67    /// in tests, never `DateTime.Now`, so this is a tick COUNT, not a real
+<a id="L68"></a>  68    /// duration.
+<a id="L69"></a>  69    let scrubSettleIdleTicks = 3L
+<a id="L70"></a>  70  
+<a id="L71"></a>  71    /// How many of the most recent undoable operations (`TweakApplied` /
+<a id="L72"></a>  72    /// `TweakSaved`) compaction always keeps raw, regardless of dirtiness.
+<a id="L73"></a>  73    let undoWindow = 200
+<a id="L74"></a>  74  
+<a id="L75"></a>  75    /// Per-session ceiling on event COUNT before compaction is due.
+<a id="L76"></a>  76    let maxEventsPerSession = 5000
+<a id="L77"></a>  77  
+<a id="L78"></a>  78    /// Per-session ceiling on the log&#39;s encoded BYTE size before compaction
+<a id="L79"></a>  79    /// is due.
+<a id="L80"></a>  80    let maxBytesPerSession = 4L * 1024L * 1024L
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    /// A soft, informational ceiling across every session&#39;s log combined.
+<a id="L83"></a>  83    /// Nothing in this module enforces it across sessions (a log only ever
+<a id="L84"></a>  84    /// knows about itself), it exists so a caller wiring several sessions&#39;
+<a id="L85"></a>  85    /// logs together has a named number to check against instead of picking
+<a id="L86"></a>  86    /// one on the spot.
+<a id="L87"></a>  87    let maxTotalBytesAcrossSessions = 64L * 1024L * 1024L
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  // ── fingerprints: is a log/snapshot even readable by THIS build? ──
+<a id="L90"></a>  90  
+<a id="L91"></a>  91  /// How much a stored fingerprint can be trusted, the same three-way split
+<a id="L92"></a>  92  /// Elm&#39;s time-travel debugger uses when it imports an old session:
+<a id="L93"></a>  93  /// structurally readable and about the same target (`Fine`), structurally
+<a id="L94"></a>  94  /// readable but something else has moved (`Risky`, proceed with a
+<a id="L95"></a>  95  /// caveat), or not safely decodable at all (`Impossible`, never folded).
+<a id="L96"></a>  96  [&lt;RequireQualifiedAccess&gt;]
+<a id="L97"></a>  97  type LogGrade =
+<a id="L98"></a>  98    | Fine
+<a id="L99"></a>  99    | Risky
+<a id="L100"></a> 100    | Impossible
+<a id="L101"></a> 101  
+<a id="L102"></a> 102  /// Stamped on every log segment and every snapshot. `SchemaVersion` names
+<a id="L103"></a> 103  /// the BYTE LAYOUT (bump it and old bytes may not even parse safely).
+<a id="L104"></a> 104  /// `FoldVersion` names the FOLD SEMANTICS over that layout (bump it when
+<a id="L105"></a> 105  /// `foldEvents`&#39;s rules change meaning without the bytes themselves
+<a id="L106"></a> 106  /// changing shape). `TargetHash` names the file/binding this log is
+<a id="L107"></a> 107  /// actually about, so a log surviving from a DIFFERENT version of the
+<a id="L108"></a> 108  /// target file is caught even when the bytes and the fold both still
+<a id="L109"></a> 109  /// agree perfectly with each other.
+<a id="L110"></a> 110  type Fingerprint =
+<a id="L111"></a> 111    { SchemaVersion: int
+<a id="L112"></a> 112      FoldVersion: int
+<a id="L113"></a> 113      TargetHash: string }
+<a id="L114"></a> 114  
+<a id="L115"></a> 115  [&lt;RequireQualifiedAccess&gt;]
+<a id="L116"></a> 116  module Fingerprint =
+<a id="L117"></a> 117    /// Bump on a byte-layout change to `TweakLogFormat`. At 2: the
+<a id="L118"></a> 118    /// UserEditObserved/ReformatObserved snapshot field went from a
+<a id="L119"></a> 119    /// `writeLpStringOption`-shaped `string option` to `writeFileContent`&#39;s
+<a id="L120"></a> 120    /// tagged `FileContent` (0/1 = NotRecorded of each scope, 2 = Recorded
+<a id="L121"></a> 121    /// text), so bytes written under schema 1 no longer decode correctly.
+<a id="L122"></a> 122    let schemaVersion = 2
+<a id="L123"></a> 123  
+<a id="L124"></a> 124    /// Bump on a change to what `foldEvents`&#39;s rules MEAN, even if no byte
+<a id="L125"></a> 125    /// layout changed (the UserEditObserved dirty-preserving rule earlier in
+<a id="L126"></a> 126    /// this file is exactly the kind of change that would deserve a bump).
+<a id="L127"></a> 127    let foldVersion = 1
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    let current (targetHash: string) : Fingerprint =
+<a id="L130"></a> 130      { SchemaVersion = schemaVersion; FoldVersion = foldVersion; TargetHash = targetHash }
+<a id="L131"></a> 131  
+<a id="L132"></a> 132    /// How much a stored fingerprint can be trusted against what THIS build
+<a id="L133"></a> 133    /// understands, in the order Elm&#39;s debugger import check uses: the byte
+<a id="L134"></a> 134    /// layout is either readable or it isn&#39;t (there is no partial credit for
+<a id="L135"></a> 135    /// schema), and everything else is a &quot;proceed with the caveat shown&quot;
+<a id="L136"></a> 136    /// grade rather than an outright refusal.
+<a id="L137"></a> 137    let grade (current: Fingerprint) (stored: Fingerprint) : LogGrade =
+<a id="L138"></a> 138      match stored.SchemaVersion = current.SchemaVersion with
+<a id="L139"></a> 139      | false -&gt; LogGrade.Impossible
+<a id="L140"></a> 140      | true -&gt;
+<a id="L141"></a> 141        match stored.FoldVersion = current.FoldVersion &amp;&amp; stored.TargetHash = current.TargetHash with
+<a id="L142"></a> 142        | true -&gt; LogGrade.Fine
+<a id="L143"></a> 143        | false -&gt; LogGrade.Risky
+<a id="L144"></a> 144  
+<a id="L145"></a> 145  // ── replay scope: what `replay`/`replayWholeFile` promise to reproduce ──
+<a id="L146"></a> 146  
+<a id="L147"></a> 147  /// What `replay` promises. `SageFsWritesOnly` (the default): replay
+<a id="L148"></a> 148  /// reproduces exactly every range SageFs itself wrote; a user&#39;s own edits
+<a id="L149"></a> 149  /// and reformats are observed (their hashes, and any conflict they cause)
+<a id="L150"></a> 150  /// but their bytes are never stored, so the log stays small and never
+<a id="L151"></a> 151  /// records a change SageFs didn&#39;t make. `EverythingAsDiffs`: `UserEditObserved`/
+<a id="L152"></a> 152  /// `ReformatObserved` also carry the file&#39;s full text at that point, so
+<a id="L153"></a> 153  /// replay can reproduce the WHOLE file byte for byte, at the cost of those
+<a id="L154"></a> 154  /// events counting their full size toward the byte budget like anything
+<a id="L155"></a> 155  /// else. Set on `TweakLogSettings.ReplayScope`; see `TweakLogSettings.defaults`.
+<a id="L156"></a> 156  [&lt;RequireQualifiedAccess&gt;]
+<a id="L157"></a> 157  type ReplayScope =
+<a id="L158"></a> 158    | SageFsWritesOnly
+<a id="L159"></a> 159    | EverythingAsDiffs
+<a id="L160"></a> 160  
+<a id="L161"></a> 161  /// Whether a `UserEditObserved`/`ReformatObserved` event carries the whole
+<a id="L162"></a> 162  /// file&#39;s text at the moment it was observed. Not a `string option`: an
+<a id="L163"></a> 163  /// unrecorded snapshot is not an absent value, it&#39;s a FACT about which
+<a id="L164"></a> 164  /// `ReplayScope` was active, worth keeping on the case itself rather than a
+<a id="L165"></a> 165  /// bare `None` a reader has to go cross-reference `TweakLogSettings` to
+<a id="L166"></a> 166  /// explain. Under the default (`ReplayScope.SageFsWritesOnly`),
+<a id="L167"></a> 167  /// `observeUserEdit`/`observeReformat` always produce `NotRecorded
+<a id="L168"></a> 168  /// SageFsWritesOnly`; only `ReplayScope.EverythingAsDiffs` ever produces
+<a id="L169"></a> 169  /// `Recorded`.
+<a id="L170"></a> 170  [&lt;RequireQualifiedAccess&gt;]
+<a id="L171"></a> 171  type FileContent =
+<a id="L172"></a> 172    | NotRecorded of scope: ReplayScope
+<a id="L173"></a> 173    | Recorded of text: string
+<a id="L174"></a> 174  
+<a id="L175"></a> 175  // ── the events ──
+<a id="L176"></a> 176  
+<a id="L177"></a> 177  [&lt;RequireQualifiedAccess&gt;]
+<a id="L178"></a> 178  type TweakLogEvent =
+<a id="L179"></a> 179    | TweakApplied of address: TweakAddress * textBefore: string * textAfter: string * hashAfter: string
+<a id="L180"></a> 180    | TweakSaved of address: TweakAddress * textBefore: string * textAfter: string * hashAfter: string * fileHashBefore: string
+<a id="L181"></a> 181    /// `fileContent` is `FileContent.NotRecorded ReplayScope.SageFsWritesOnly`
+<a id="L182"></a> 182    /// under the default scope: only the edited ADDRESS&#39;s own new text and
+<a id="L183"></a> 183    /// hash are known, never the whole file. Under `EverythingAsDiffs` it&#39;s
+<a id="L184"></a> 184    /// `FileContent.Recorded` of the whole file&#39;s text at this point, which
+<a id="L185"></a> 185    /// `replayWholeFile` needs to reproduce bytes SageFs itself never wrote.
+<a id="L186"></a> 186    | UserEditObserved of address: TweakAddress * textNow: string * hashNow: string * fileContent: FileContent
+<a id="L187"></a> 187    | ReformatObserved of fileHashBefore: string * fileHashAfter: string * fileContent: FileContent
+<a id="L188"></a> 188    | HotReloadObserved of fileHashBefore: string * fileHashAfter: string
+<a id="L189"></a> 189    | ConflictRaised of address: TweakAddress * wrote: string * now: string * before: string
+<a id="L190"></a> 190    | ConflictResolved of address: TweakAddress
+<a id="L191"></a> 191    | RolledBack of eventId: int
+<a id="L192"></a> 192  
+<a id="L193"></a> 193  /// One event, stamped with its own id (unique, ascending) and the sim
+<a id="L194"></a> 194  /// clock&#39;s reading when it was appended.
+<a id="L195"></a> 195  type LoggedEvent = { Id: int; At: int64; Event: TweakLogEvent }
+<a id="L196"></a> 196  
+<a id="L197"></a> 197  /// Ascending by `Id`, oldest first. Append-only: nothing in this module
+<a id="L198"></a> 198  /// offers a way to remove or edit an entry once it&#39;s in `Events`, the
+<a id="L199"></a> 199  /// closest thing to deletion is compaction, which MOVES entries into a
+<a id="L200"></a> 200  /// snapshot, never drops what they said.
+<a id="L201"></a> 201  ///
+<a id="L202"></a> 202  /// `NextId` is carried explicitly, separately from `Events`, because
+<a id="L203"></a> 203  /// `Events` can get SHORTER after compaction (its oldest entries move into a
+<a id="L204"></a> 204  /// `Snapshot`) while ids must keep counting up regardless, deriving the
+<a id="L205"></a> 205  /// next id from `Events`&#39;s own tail would hand out an id already used by a
+<a id="L206"></a> 206  /// now-compacted-away entry the moment the tail is empty or short.
+<a id="L207"></a> 207  type EventLog = { Events: LoggedEvent list; NextId: int }
+<a id="L208"></a> 208  
+<a id="L209"></a> 209  [&lt;RequireQualifiedAccess&gt;]
+<a id="L210"></a> 210  module EventLog =
+<a id="L211"></a> 211    let empty = { Events = []; NextId = 1 }
+<a id="L212"></a> 212  
+<a id="L213"></a> 213    let append (log: EventLog) (at: int64) (event: TweakLogEvent) : EventLog * LoggedEvent =
+<a id="L214"></a> 214      let logged = { Id = log.NextId; At = at; Event = event }
+<a id="L215"></a> 215      { log with Events = log.Events @ [ logged ]; NextId = log.NextId + 1 }, logged
+<a id="L216"></a> 216  
+<a id="L217"></a> 217  // ── scrub coalescing: a stream of drag ticks on one address becomes ONE
+<a id="L218"></a> 218  //    TweakApplied when it settles. Ticks themselves are never logged. ──
+<a id="L219"></a> 219  
+<a id="L220"></a> 220  type ScrubState&lt;&#39;Value&gt; =
+<a id="L221"></a> 221    { Address: TweakAddress
+<a id="L222"></a> 222      TextBefore: string
+<a id="L223"></a> 223      Latest: &#39;Value
+<a id="L224"></a> 224      LatestText: string
+<a id="L225"></a> 225      LastTickAt: int64 }
+<a id="L226"></a> 226  
+<a id="L227"></a> 227  [&lt;RequireQualifiedAccess&gt;]
+<a id="L228"></a> 228  module ScrubCoalescer =
+<a id="L229"></a> 229    /// Start (or restart, on a fresh drag) coalescing scrub ticks for one
+<a id="L230"></a> 230    /// address.
+<a id="L231"></a> 231    let start (address: TweakAddress) (textBefore: string) (at: int64) (value: &#39;Value) (text: string) : ScrubState&lt;&#39;Value&gt; =
+<a id="L232"></a> 232      { Address = address; TextBefore = textBefore; Latest = value; LatestText = text; LastTickAt = at }
+<a id="L233"></a> 233  
+<a id="L234"></a> 234    /// One more tick on the SAME address while still dragging: latest wins,
+<a id="L235"></a> 235    /// nothing is logged yet.
+<a id="L236"></a> 236    let tick (s: ScrubState&lt;&#39;Value&gt;) (at: int64) (value: &#39;Value) (text: string) : ScrubState&lt;&#39;Value&gt; =
+<a id="L237"></a> 237      { s with Latest = value; LatestText = text; LastTickAt = at }
+<a id="L238"></a> 238  
+<a id="L239"></a> 239    /// The value has sat still since `at`, for at least the settle threshold.
+<a id="L240"></a> 240    let isIdleAt (s: ScrubState&lt;&#39;Value&gt;) (at: int64) : bool =
+<a id="L241"></a> 241      at - s.LastTickAt &gt;= TweakLogLimits.scrubSettleIdleTicks
+<a id="L242"></a> 242  
+<a id="L243"></a> 243    /// Turn the coalesced drag into the one event it becomes, whether it
+<a id="L244"></a> 244    /// settled by going idle or by an explicit release (letting go of the
+<a id="L245"></a> 245    /// knob). Either way, this is the only place a scrub produces a
+<a id="L246"></a> 246    /// `TweakLogEvent`, every intermediate tick stays out of the log.
+<a id="L247"></a> 247    let settle (s: ScrubState&lt;&#39;Value&gt;) : TweakLogEvent =
+<a id="L248"></a> 248      TweakLogEvent.TweakApplied(s.Address, s.TextBefore, s.LatestText, contentHash s.LatestText)
+<a id="L249"></a> 249  
+<a id="L250"></a> 250  // ── projections: pure folds over the stream ──
+<a id="L251"></a> 251  
+<a id="L252"></a> 252  /// Whether the projection has seen a `ReformatObserved`/`HotReloadObserved`
+<a id="L253"></a> 253  /// yet. Not a `string option`: nothing here means &quot;the file has no hash&quot;,
+<a id="L254"></a> 254  /// it means &quot;this projection hasn&#39;t observed one yet&quot;, a genuinely
+<a id="L255"></a> 255  /// different fact a bare `None` would flatten into the same bit as &quot;checked
+<a id="L256"></a> 256  /// and there&#39;s nothing there&quot;.
+<a id="L257"></a> 257  [&lt;RequireQualifiedAccess&gt;]
+<a id="L258"></a> 258  type KnownFileHash =
+<a id="L259"></a> 259    | FileHashUnknown
+<a id="L260"></a> 260    | FileHashKnown of hash: string
+<a id="L261"></a> 261  
+<a id="L262"></a> 262  /// What every projection tracks per address: the text the log currently
+<a id="L263"></a> 263  /// believes is live, and the text last confirmed durable on disk. Dirty is
+<a id="L264"></a> 264  /// derived (`Known &lt;&gt; Saved`), never stored as its own flag, so it can never
+<a id="L265"></a> 265  /// drift out of sync with the two texts it&#39;s about.
+<a id="L266"></a> 266  type Projection =
+<a id="L267"></a> 267    { Known: Map&lt;TweakAddress, string&gt;
+<a id="L268"></a> 268      Saved: Map&lt;TweakAddress, string&gt;
+<a id="L269"></a> 269      OpenConflicts: Set&lt;TweakAddress&gt;
+<a id="L270"></a> 270      LastFileHash: KnownFileHash }
+<a id="L271"></a> 271  
+<a id="L272"></a> 272  [&lt;RequireQualifiedAccess&gt;]
+<a id="L273"></a> 273  module Projection =
+<a id="L274"></a> 274    let empty =
+<a id="L275"></a> 275      { Known = Map.empty; Saved = Map.empty; OpenConflicts = Set.empty; LastFileHash = KnownFileHash.FileHashUnknown }
+<a id="L276"></a> 276  
+<a id="L277"></a> 277    let dirtySet (p: Projection) : Set&lt;TweakAddress&gt; =
+<a id="L278"></a> 278      p.Known
+<a id="L279"></a> 279      |&gt; Map.toList
+<a id="L280"></a> 280      |&gt; List.choose (fun (addr, known) -&gt;
+<a id="L281"></a> 281        match p.Saved |&gt; Map.tryFind addr with
+<a id="L282"></a> 282        | Some saved when saved = known -&gt; None
+<a id="L283"></a> 283        | _ -&gt; Some addr)
+<a id="L284"></a> 284      |&gt; Set.ofList
+<a id="L285"></a> 285  
+<a id="L286"></a> 286  let private addressOf (e: TweakLogEvent) : TweakAddress option =
+<a id="L287"></a> 287    match e with
+<a id="L288"></a> 288    | TweakLogEvent.TweakApplied(addr, _, _, _) -&gt; Some addr
+<a id="L289"></a> 289    | TweakLogEvent.TweakSaved(addr, _, _, _, _) -&gt; Some addr
+<a id="L290"></a> 290    | TweakLogEvent.UserEditObserved(addr, _, _, _) -&gt; Some addr
+<a id="L291"></a> 291    | TweakLogEvent.ConflictRaised(addr, _, _, _) -&gt; Some addr
+<a id="L292"></a> 292    | TweakLogEvent.ConflictResolved addr -&gt; Some addr
+<a id="L293"></a> 293    | TweakLogEvent.ReformatObserved _
+<a id="L294"></a> 294    | TweakLogEvent.HotReloadObserved _
+<a id="L295"></a> 295    | TweakLogEvent.RolledBack _ -&gt; None
+<a id="L296"></a> 296  
+<a id="L297"></a> 297  /// The address, before and after of any mutating event, resolved by id,
+<a id="L298"></a> 298  /// RECURSIVELY: a `RolledBack targetId` is itself a state transition (it
+<a id="L299"></a> 299  /// moved the address from the target&#39;s `after` back to its `before`), so
+<a id="L300"></a> 300  /// its own effect is the target&#39;s effect FLIPPED. This is what makes redo
+<a id="L301"></a> 301  /// possible with no new event case: redoing an undo is rolling back the
+<a id="L302"></a> 302  /// ROLLBACK, and `effectOf` tells `rollback` what that means without it
+<a id="L303"></a> 303  /// needing to know how many levels of undo/redo came before.
+<a id="L304"></a> 304  ///
+<a id="L305"></a> 305  /// `id` not found in `events` falls back to `fallback`, which is how this
+<a id="L306"></a> 306  /// ONE function serves every caller that used to need two: given
+<a id="L307"></a> 307  /// `log.Events` and `Snapshot.Origins.TryFind` as the fallback, a target
+<a id="L308"></a> 308  /// that crossed the compaction boundary resolves exactly the way one still
+<a id="L309"></a> 309  /// living in the tail does, recursively, however many `RolledBack` levels
+<a id="L310"></a> 310  /// and however many compaction rounds separate the two. Called with the
+<a id="L311"></a> 311  /// full in-memory log and `fun _ -&gt; None` (nothing to fall back to, there
+<a id="L312"></a> 312  /// is no snapshot), it&#39;s the same function `project` always used.
+<a id="L313"></a> 313  let rec private effectOf
+<a id="L314"></a> 314    (fallback: int -&gt; (TweakAddress * string * string) option)
+<a id="L315"></a> 315    (events: LoggedEvent list)
+<a id="L316"></a> 316    (id: int)
+<a id="L317"></a> 317    : (TweakAddress * string * string) option =
+<a id="L318"></a> 318    match events |&gt; List.tryFind (fun e -&gt; e.Id = id) with
+<a id="L319"></a> 319    | Some e -&gt;
+<a id="L320"></a> 320      match e.Event with
+<a id="L321"></a> 321      | TweakLogEvent.TweakApplied(addr, before, after, _) -&gt; Some(addr, before, after)
+<a id="L322"></a> 322      | TweakLogEvent.TweakSaved(addr, before, after, _, _) -&gt; Some(addr, before, after)
+<a id="L323"></a> 323      | TweakLogEvent.RolledBack targetId -&gt;
+<a id="L324"></a> 324        effectOf fallback events targetId |&gt; Option.map (fun (addr, before, after) -&gt; addr, after, before)
+<a id="L325"></a> 325      | _ -&gt; None
+<a id="L326"></a> 326    | None -&gt; fallback id
+<a id="L327"></a> 327  
+<a id="L328"></a> 328  /// Fold `events` onto `seed`, resolving a `RolledBack eventId` by asking
+<a id="L329"></a> 329  /// `lookupEffect`, which lets the SAME fold serve both a full-history
+<a id="L330"></a> 330  /// projection (look the id up in the whole log, no fallback) and a
+<a id="L331"></a> 331  /// snapshot+tail projection (look it up in the tail first, falling back to
+<a id="L332"></a> 332  /// the snapshot&#39;s own `Origins`, via `effectOf`).
+<a id="L333"></a> 333  let private foldEvents
+<a id="L334"></a> 334    (lookupEffect: int -&gt; (TweakAddress * string * string) option)
+<a id="L335"></a> 335    (seed: Projection)
+<a id="L336"></a> 336    (events: LoggedEvent list)
+<a id="L337"></a> 337    : Projection =
+<a id="L338"></a> 338    events
+<a id="L339"></a> 339    |&gt; List.fold
+<a id="L340"></a> 340      (fun p e -&gt;
+<a id="L341"></a> 341        match e.Event with
+<a id="L342"></a> 342        | TweakLogEvent.TweakApplied(addr, _before, after, _hash) -&gt; { p with Known = p.Known |&gt; Map.add addr after }
+<a id="L343"></a> 343        | TweakLogEvent.TweakSaved(addr, _before, after, _hash, _fileHashBefore) -&gt;
+<a id="L344"></a> 344          { p with Known = p.Known |&gt; Map.add addr after; Saved = p.Saved |&gt; Map.add addr after }
+<a id="L345"></a> 345        | TweakLogEvent.UserEditObserved(addr, textNow, _hash, _fileContent) -&gt;
+<a id="L346"></a> 346          // A direct edit to the file always moves disk truth (`Saved`). Its
+<a id="L347"></a> 347          // effect on `Known` (the log&#39;s belief about the LIVE app value)
+<a id="L348"></a> 348          // depends on whether there was a pending tweak to protect:
+<a id="L349"></a> 349          //   * nothing pending (Known already = Saved, or the address was
+<a id="L350"></a> 350          //     never tweaked at all): the edit becomes the new agreed
+<a id="L351"></a> 351          //     baseline for BOTH, same as any other external change to a
+<a id="L352"></a> 352          //     clean file.
+<a id="L353"></a> 353          //   * something pending (a tweak was Applied but never Saved):
+<a id="L354"></a> 354          //     the edit must NOT launder that pending tweak into looking
+<a id="L355"></a> 355          //     clean. Only `Saved` moves, so `Known` keeps diverging from
+<a id="L356"></a> 356          //     it, `dirtySet` still says &quot;you have something unsaved&quot;,
+<a id="L357"></a> 357          //     which is now also genuinely true of the file itself.
+<a id="L358"></a> 358          let wasDirty =
+<a id="L359"></a> 359            match p.Known |&gt; Map.tryFind addr, p.Saved |&gt; Map.tryFind addr with
+<a id="L360"></a> 360            | Some k, Some s -&gt; k &lt;&gt; s
+<a id="L361"></a> 361            | Some _, None -&gt; true
+<a id="L362"></a> 362            | None, _ -&gt; false
+<a id="L363"></a> 363          match wasDirty with
+<a id="L364"></a> 364          | true -&gt; { p with Saved = p.Saved |&gt; Map.add addr textNow }
+<a id="L365"></a> 365          | false -&gt; { p with Known = p.Known |&gt; Map.add addr textNow; Saved = p.Saved |&gt; Map.add addr textNow }
+<a id="L366"></a> 366        | TweakLogEvent.ReformatObserved(_, afterHash, _fileContent) -&gt; { p with LastFileHash = KnownFileHash.FileHashKnown afterHash }
+<a id="L367"></a> 367        | TweakLogEvent.HotReloadObserved(_, afterHash) -&gt; { p with LastFileHash = KnownFileHash.FileHashKnown afterHash }
+<a id="L368"></a> 368        | TweakLogEvent.ConflictRaised(addr, _, _, _) -&gt; { p with OpenConflicts = p.OpenConflicts |&gt; Set.add addr }
+<a id="L369"></a> 369        | TweakLogEvent.ConflictResolved addr -&gt; { p with OpenConflicts = p.OpenConflicts |&gt; Set.remove addr }
+<a id="L370"></a> 370        | TweakLogEvent.RolledBack targetId -&gt;
+<a id="L371"></a> 371          match lookupEffect targetId with
+<a id="L372"></a> 372          | Some(addr, before, _after) -&gt; { p with Known = p.Known |&gt; Map.add addr before; Saved = p.Saved |&gt; Map.add addr before }
+<a id="L373"></a> 373          | None -&gt; p)
+<a id="L374"></a> 374      seed
+<a id="L375"></a> 375  
+<a id="L376"></a> 376  /// The full-history projection: every event, folded from empty. No
+<a id="L377"></a> 377  /// fallback: `log.Events` is the whole history, there is nothing beyond it
+<a id="L378"></a> 378  /// to consult.
+<a id="L379"></a> 379  let project (log: EventLog) : Projection =
+<a id="L380"></a> 380    let lookup id = effectOf (fun _ -&gt; None) log.Events id
+<a id="L381"></a> 381    foldEvents lookup Projection.empty log.Events
+<a id="L382"></a> 382  
+<a id="L383"></a> 383  let dirtySet (log: EventLog) : Set&lt;TweakAddress&gt; = project log |&gt; Projection.dirtySet
+<a id="L384"></a> 384  
+<a id="L385"></a> 385  /// One tweak a crash left unsaved, worth offering to re-apply. Pure data,
+<a id="L386"></a> 386  /// same shape the log already carries, nothing re-derived by guessing.
+<a id="L387"></a> 387  type RecoverableTweak =
+<a id="L388"></a> 388    { EventId: int
+<a id="L389"></a> 389      Address: TweakAddress
+<a id="L390"></a> 390      TextBefore: string
+<a id="L391"></a> 391      TextAfter: string
+<a id="L392"></a> 392      /// True for exactly one entry (if any exist at all): the single most
+<a id="L393"></a> 393      /// recent unsaved tweak in the log, the one that was live and unsaved
+<a id="L394"></a> 394      /// at the moment the process died. Offered UNCHECKED by default,
+<a id="L395"></a> 395      /// because it&#39;s the one least sure to still be what the user wanted;
+<a id="L396"></a> 396      /// everything else here defaults to checked.
+<a id="L397"></a> 397      WasInFlightAtCrash: bool }
+<a id="L398"></a> 398  
+<a id="L399"></a> 399  /// A pure function from the log to an ordered (log order) list of
+<a id="L400"></a> 400  /// recoverable tweaks, exactly what `dirtySet` already tracks, restated
+<a id="L401"></a> 401  /// as an offer instead of a set. Uses the SAME projection/fold path
+<a id="L402"></a> 402  /// everything else in this module does; there is no separate &quot;recovery&quot;
+<a id="L403"></a> 403  /// logic to drift from replay or the dirty-set query. An unsettled drag is
+<a id="L404"></a> 404  /// never a candidate here, because `ScrubCoalescer` never journals one:
+<a id="L405"></a> 405  /// only `settle`&#39;s single `TweakApplied` reaches the log at all.
+<a id="L406"></a> 406  let recoveryOffer (log: EventLog) : RecoverableTweak list =
+<a id="L407"></a> 407    let dirty = dirtySet log
+<a id="L408"></a> 408    let latestUnsavedPerAddress =
+<a id="L409"></a> 409      log.Events
+<a id="L410"></a> 410      |&gt; List.choose (fun e -&gt;
+<a id="L411"></a> 411        match e.Event with
+<a id="L412"></a> 412        | TweakLogEvent.TweakApplied(addr, before, after, _) when dirty.Contains addr -&gt; Some(e.Id, addr, before, after)
+<a id="L413"></a> 413        | _ -&gt; None)
+<a id="L414"></a> 414      |&gt; List.groupBy (fun (_, addr, _, _) -&gt; addr)
+<a id="L415"></a> 415      // The LATEST Applied per address is the only one still relevant, an
+<a id="L416"></a> 416      // earlier one for the same address was superseded before the crash,
+<a id="L417"></a> 417      // not independently recoverable.
+<a id="L418"></a> 418      |&gt; List.map (fun (_, xs) -&gt; xs |&gt; List.maxBy (fun (id, _, _, _) -&gt; id))
+<a id="L419"></a> 419      |&gt; List.sortBy (fun (id, _, _, _) -&gt; id)
+<a id="L420"></a> 420    let mostRecentId =
+<a id="L421"></a> 421      match latestUnsavedPerAddress with
+<a id="L422"></a> 422      | [] -&gt; None
+<a id="L423"></a> 423      | xs -&gt; xs |&gt; List.map (fun (id, _, _, _) -&gt; id) |&gt; List.max |&gt; Some
+<a id="L424"></a> 424    latestUnsavedPerAddress
+<a id="L425"></a> 425    |&gt; List.map (fun (id, addr, before, after) -&gt;
+<a id="L426"></a> 426      { EventId = id; Address = addr; TextBefore = before; TextAfter = after; WasInFlightAtCrash = Some id = mostRecentId })
+<a id="L427"></a> 427  
+<a id="L428"></a> 428  /// Is there an unresolved `ConflictRaised` on this address right now? An
+<a id="L429"></a> 429  /// open conflict is exclusive: it blocks further saves and rollbacks on
+<a id="L430"></a> 430  /// THAT address until a `ConflictResolved` closes it, so two
+<a id="L431"></a> 431  /// half-understood decisions never stack on top of each other.
+<a id="L432"></a> 432  let hasOpenConflict (log: EventLog) (address: TweakAddress) : bool =
+<a id="L433"></a> 433    (project log).OpenConflicts |&gt; Set.contains address
+<a id="L434"></a> 434  
+<a id="L435"></a> 435  /// The newest event that moved an address&#39;s text, and what it moved it from
+<a id="L436"></a> 436  /// and to. A `RolledBack` reports its target&#39;s effect flipped, the same way
+<a id="L437"></a> 437  /// `project` reads it. This is what a caller that journals BEFORE it writes a
+<a id="L438"></a> 438  /// file asks after a crash: &quot;what did the last record say the file now holds?&quot;
+<a id="L439"></a> 439  [&lt;RequireQualifiedAccess&gt;]
+<a id="L440"></a> 440  type LastEffect =
+<a id="L441"></a> 441    | NoEffects
+<a id="L442"></a> 442    | Effect of eventId: int * address: TweakAddress * before: string * after: string
+<a id="L443"></a> 443  
+<a id="L444"></a> 444  let lastEffectOf (log: EventLog) : LastEffect =
+<a id="L445"></a> 445    let lookup id = effectOf (fun _ -&gt; None) log.Events id
+<a id="L446"></a> 446    log.Events
+<a id="L447"></a> 447    |&gt; List.rev
+<a id="L448"></a> 448    |&gt; List.tryPick (fun e -&gt;
+<a id="L449"></a> 449      match lookup e.Id with
+<a id="L450"></a> 450      | Some(address, before, after) -&gt; Some(LastEffect.Effect(e.Id, address, before, after))
+<a id="L451"></a> 451      | None -&gt; None)
+<a id="L452"></a> 452    |&gt; Option.defaultValue LastEffect.NoEffects
+<a id="L453"></a> 453  
+<a id="L454"></a> 454  // ── the snapshot: what compaction folds a prefix of events into ──
+<a id="L455"></a> 455  
+<a id="L456"></a> 456  /// Versioned like an event, not a disposable cache: once compaction has
+<a id="L457"></a> 457  /// run, `Snapshot` PLUS whatever tail follows it IS the truth for
+<a id="L458"></a> 458  /// everything before the tail, not merely a speed-up over replaying from
+<a id="L459"></a> 459  /// scratch. `Fingerprint` is what makes it upcastable, a caller can grade a
+<a id="L460"></a> 460  /// persisted snapshot the exact same way it grades a log segment before
+<a id="L461"></a> 461  /// trusting it. Defined ahead of `rollback` (rather than down by `compact`,
+<a id="L462"></a> 462  /// where it&#39;s used) because `rollback`/`performUndo`/`performRedo` all take
+<a id="L463"></a> 463  /// one now too, to resolve a target that crossed the compaction boundary.
+<a id="L464"></a> 464  type Snapshot =
+<a id="L465"></a> 465    { UpToEventId: int
+<a id="L466"></a> 466      Fingerprint: Fingerprint
+<a id="L467"></a> 467      Projection: Projection
+<a id="L468"></a> 468      /// The full (address, textBefore, textAfter) EFFECT of every compacted
+<a id="L469"></a> 469      /// event `effectOf` can resolve one, TweakApplied/TweakSaved directly
+<a id="L470"></a> 470      /// and RolledBack via its own flipped recursion, at the moment it was
+<a id="L471"></a> 471      /// folded away. The `after` half is what makes this the actual fix for
+<a id="L472"></a> 472      /// `rollback`/`performUndo`/`performRedo` on a compacted target: an
+<a id="L473"></a> 473      /// (address, before) pair alone can restore a projection&#39;s belief about
+<a id="L474"></a> 474      /// `Known`/`Saved`, but it cannot tell a rollback whether the address
+<a id="L475"></a> 475      /// STILL hashes to what that operation wrote, only the full triple can.
+<a id="L476"></a> 476      /// Accretive across every compaction round (`compact` only ever adds to
+<a id="L477"></a> 477      /// this map, never drops an entry), so an id resolves here forever once
+<a id="L478"></a> 478      /// it&#39;s ever been compacted, however many rounds later a caller asks.
+<a id="L479"></a> 479      Origins: Map&lt;int, TweakAddress * string * string&gt; }
+<a id="L480"></a> 480  
+<a id="L481"></a> 481  [&lt;RequireQualifiedAccess&gt;]
+<a id="L482"></a> 482  module Snapshot =
+<a id="L483"></a> 483    /// The starting snapshot before any compaction has happened. Its
+<a id="L484"></a> 484    /// fingerprint is never graded (nothing has decoded it from bytes), so
+<a id="L485"></a> 485    /// an empty target hash is a safe placeholder, not a real claim about
+<a id="L486"></a> 486    /// any file.
+<a id="L487"></a> 487    let empty = { UpToEventId = 0; Fingerprint = Fingerprint.current &quot;&quot;; Projection = Projection.empty; Origins = Map.empty }
+<a id="L488"></a> 488  
+<a id="L489"></a> 489  // ── rollback: an operation on top of the log, not itself an event ──
+<a id="L490"></a> 490  
+<a id="L491"></a> 491  [&lt;RequireQualifiedAccess&gt;]
+<a id="L492"></a> 492  type RollbackOutcome =
+<a id="L493"></a> 493    /// The address still hashed to what the target op wrote, the rollback
+<a id="L494"></a> 494    /// applied cleanly. `Source` is the new file text; the caller appends a
+<a id="L495"></a> 495    /// `RolledBack` event for it (this function never mutates the log).
+<a id="L496"></a> 496    | Applied of source: string
+<a id="L497"></a> 497    /// It changed since. Nothing is guessed or overwritten: the three
+<a id="L498"></a> 498    /// versions in play, so the caller can show them side by side.
+<a id="L499"></a> 499    | Conflict of wrote: string * now: string * before: string
+<a id="L500"></a> 500  
+<a id="L501"></a> 501  [&lt;RequireQualifiedAccess&gt;]
+<a id="L502"></a> 502  type RollbackError =
+<a id="L503"></a> 503    | NoSuchOperation of eventId: int
+<a id="L504"></a> 504    /// The target event exists but isn&#39;t a save/apply (nothing to invert).
+<a id="L505"></a> 505    | NotAnOperation of eventId: int
+<a id="L506"></a> 506    | AddressGone of ResolveError
+<a id="L507"></a> 507    /// This address already has an unresolved conflict open. Resolve that
+<a id="L508"></a> 508    /// one first, rather than layering a second decision on top of it.
+<a id="L509"></a> 509    | BlockedByOpenConflict of address: TweakAddress
+<a id="L510"></a> 510  
+<a id="L511"></a> 511  /// Roll back the write `opId` made, against `currentSource` as it is RIGHT
+<a id="L512"></a> 512  /// NOW. Only ever applies (or reports a conflict), never guesses, and
+<a id="L513"></a> 513  /// refuses outright when the target address already has an open conflict.
+<a id="L514"></a> 514  /// Rolls back whatever `opId` did, a `TweakApplied`/`TweakSaved` (an
+<a id="L515"></a> 515  /// ordinary undo), OR a `RolledBack` (rolling back a rollback IS redo,
+<a id="L516"></a> 516  /// `effectOf` already flips its before/after, so this function does not
+<a id="L517"></a> 517  /// need to know which case it&#39;s looking at).
+<a id="L518"></a> 518  ///
+<a id="L519"></a> 519  /// `snapshot` is what makes this sound across a compaction boundary: `opId`
+<a id="L520"></a> 520  /// (or, for a redo, the id a `RolledBack` in the tail targets) no longer
+<a id="L521"></a> 521  /// needs to still be sitting in `log.Events`, `effectOf` falls back to
+<a id="L522"></a> 522  /// `snapshot.Origins` and resolves it exactly the same way, however many
+<a id="L523"></a> 523  /// compaction rounds moved it there. This can never resolve WRONGLY: it
+<a id="L524"></a> 524  /// either finds the real (address, before, after) an operation recorded,
+<a id="L525"></a> 525  /// wherever that&#39;s now kept, or it refuses honestly (`NoSuchOperation`/
+<a id="L526"></a> 526  /// `NotAnOperation`), it never guesses at a stand-in answer.
+<a id="L527"></a> 527  let rollback (log: EventLog) (snapshot: Snapshot) (opId: int) (currentSource: string) : Result&lt;RollbackOutcome, RollbackError&gt; =
+<a id="L528"></a> 528    let fallback id = snapshot.Origins |&gt; Map.tryFind id
+<a id="L529"></a> 529    match effectOf fallback log.Events opId with
+<a id="L530"></a> 530    | Some(addr, before, after) -&gt;
+<a id="L531"></a> 531      match hasOpenConflict log addr with
+<a id="L532"></a> 532      | true -&gt; Error(RollbackError.BlockedByOpenConflict addr)
+<a id="L533"></a> 533      | false -&gt;
+<a id="L534"></a> 534        match resolve currentSource addr with
+<a id="L535"></a> 535        | Error e -&gt; Error(RollbackError.AddressGone e)
+<a id="L536"></a> 536        | Ok resolved when resolved.Hash = contentHash after -&gt;
+<a id="L537"></a> 537          Ok(RollbackOutcome.Applied(replaceRange currentSource resolved.Range before))
+<a id="L538"></a> 538        | Ok resolved -&gt; Ok(RollbackOutcome.Conflict(after, resolved.Text, before))
+<a id="L539"></a> 539    | None -&gt;
+<a id="L540"></a> 540      // Not resolvable anywhere, tail or snapshot: either this id was never
+<a id="L541"></a> 541      // issued at all, or it names a real, still-visible event that just
+<a id="L542"></a> 542      // isn&#39;t an operation (a ConflictRaised/ConflictResolved/etc., nothing
+<a id="L543"></a> 543      // to invert). Both are honest refusals, never a guess.
+<a id="L544"></a> 544      match log.Events |&gt; List.exists (fun e -&gt; e.Id = opId) with
+<a id="L545"></a> 545      | true -&gt; Error(RollbackError.NotAnOperation opId)
+<a id="L546"></a> 546      | false -&gt; Error(RollbackError.NoSuchOperation opId)
+<a id="L547"></a> 547  
+<a id="L548"></a> 548  /// The guard a save has to consult before it writes a `TweakSaved`: refused
+<a id="L549"></a> 549  /// while the address has an open, unresolved conflict.
+<a id="L550"></a> 550  let canSave (log: EventLog) (address: TweakAddress) : Result&lt;unit, RollbackError&gt; =
+<a id="L551"></a> 551    match hasOpenConflict log address with
+<a id="L552"></a> 552    | true -&gt; Error(RollbackError.BlockedByOpenConflict address)
+<a id="L553"></a> 553    | false -&gt; Ok()
+<a id="L554"></a> 554  
+<a id="L555"></a> 555  /// Reproduce a file from `baseSource` by replaying an ordered list of
+<a id="L556"></a> 556  /// (address, textAfter) writes, exactly the shape `TweakApplied`/
+<a id="L557"></a> 557  /// `TweakSaved` carry. Re-resolves the address at each step against the
+<a id="L558"></a> 558  /// EVOLVING source, so a write that landed after a reformat still finds its
+<a id="L559"></a> 559  /// target the same way the real save did.
+<a id="L560"></a> 560  let replay (baseSource: string) (ops: (TweakAddress * string) list) : Result&lt;string, ResolveError&gt; =
+<a id="L561"></a> 561    ops
+<a id="L562"></a> 562    |&gt; List.fold
+<a id="L563"></a> 563      (fun acc (addr, after) -&gt;
+<a id="L564"></a> 564        acc
+<a id="L565"></a> 565        |&gt; Result.bind (fun src -&gt;
+<a id="L566"></a> 566          match resolve src addr with
+<a id="L567"></a> 567          | Error e -&gt; Error e
+<a id="L568"></a> 568          | Ok resolved -&gt; Ok(replaceRange src resolved.Range after)))
+<a id="L569"></a> 569      (Ok baseSource)
+<a id="L570"></a> 570  
+<a id="L571"></a> 571  // ── undo / redo cursor ──
+<a id="L572"></a> 572  
+<a id="L573"></a> 573  [&lt;RequireQualifiedAccess&gt;]
+<a id="L574"></a> 574  type UndoCursor =
+<a id="L575"></a> 575    | AtHead
+<a id="L576"></a> 576    | At of eventId: int
+<a id="L577"></a> 577    /// Asked to go further back than compaction kept. Named honestly instead
+<a id="L578"></a> 578    /// of clamping to a value that would be wrong.
+<a id="L579"></a> 579    | Compacted of oldestAvailable: int
+<a id="L580"></a> 580  
+<a id="L581"></a> 581  [&lt;RequireQualifiedAccess&gt;]
+<a id="L582"></a> 582  module UndoCursor =
+<a id="L583"></a> 583    let private undoableIds (events: LoggedEvent list) : int list =
+<a id="L584"></a> 584      events
+<a id="L585"></a> 585      |&gt; List.choose (fun e -&gt;
+<a id="L586"></a> 586        match e.Event with
+<a id="L587"></a> 587        | TweakLogEvent.TweakApplied _
+<a id="L588"></a> 588        | TweakLogEvent.TweakSaved _ -&gt; Some e.Id
+<a id="L589"></a> 589        | _ -&gt; None)
+<a id="L590"></a> 590  
+<a id="L591"></a> 591    /// Move one step further into the past: from `AtHead`, the most recent
+<a id="L592"></a> 592    /// op; from `At id`, the op just BEFORE `id`; from the oldest op (or
+<a id="L593"></a> 593    /// already `Compacted`), report the boundary honestly rather than
+<a id="L594"></a> 594    /// pretending there&#39;s somewhere further to go.
+<a id="L595"></a> 595    let undo (log: EventLog) (cursor: UndoCursor) : UndoCursor =
+<a id="L596"></a> 596      let ids = undoableIds log.Events
+<a id="L597"></a> 597      match cursor with
+<a id="L598"></a> 598      | UndoCursor.Compacted oldest -&gt; UndoCursor.Compacted oldest
+<a id="L599"></a> 599      | UndoCursor.AtHead -&gt;
+<a id="L600"></a> 600        match List.tryLast ids with
+<a id="L601"></a> 601        | Some last -&gt; UndoCursor.At last
+<a id="L602"></a> 602        | None -&gt; UndoCursor.AtHead
+<a id="L603"></a> 603      | UndoCursor.At id -&gt;
+<a id="L604"></a> 604        match ids |&gt; List.tryFindIndex ((=) id) with
+<a id="L605"></a> 605        | Some 0 -&gt; UndoCursor.Compacted ids.[0]
+<a id="L606"></a> 606        | Some i -&gt; UndoCursor.At ids.[i - 1]
+<a id="L607"></a> 607        | None -&gt; UndoCursor.AtHead
+<a id="L608"></a> 608  
+<a id="L609"></a> 609    let redo (log: EventLog) (cursor: UndoCursor) : UndoCursor =
+<a id="L610"></a> 610      let ids = undoableIds log.Events
+<a id="L611"></a> 611      match cursor with
+<a id="L612"></a> 612      | UndoCursor.At id -&gt;
+<a id="L613"></a> 613        match ids |&gt; List.tryFindIndex ((=) id) with
+<a id="L614"></a> 614        | Some i when i + 1 &lt; ids.Length -&gt; UndoCursor.At ids.[i + 1]
+<a id="L615"></a> 615        | _ -&gt; UndoCursor.AtHead
+<a id="L616"></a> 616      | _ -&gt; cursor
+<a id="L617"></a> 617  
+<a id="L618"></a> 618  /// Why `performUndo`/`performRedo` couldn&#39;t move.
+<a id="L619"></a> 619  [&lt;RequireQualifiedAccess&gt;]
+<a id="L620"></a> 620  type HistoryMoveError =
+<a id="L621"></a> 621    | NothingToUndo
+<a id="L622"></a> 622    | NothingToRedo
+<a id="L623"></a> 623    | PastRetentionWindow of oldestAvailable: int
+<a id="L624"></a> 624    | Blocked of RollbackError
+<a id="L625"></a> 625    /// The address changed since the op this move targets, the same
+<a id="L626"></a> 626    /// three-version shape `RollbackOutcome.Conflict` carries.
+<a id="L627"></a> 627    | Diverged of wrote: string * now: string * before: string
+<a id="L628"></a> 628  
+<a id="L629"></a> 629  /// Move the cursor back one step AND perform the real rollback: the
+<a id="L630"></a> 630  /// compound action Ctrl+Z is, in one call. Storage stays append-only,
+<a id="L631"></a> 631  /// this appends exactly one `RolledBack` event, it never rewrites
+<a id="L632"></a> 632  /// anything already in the log.
+<a id="L633"></a> 633  let performUndo
+<a id="L634"></a> 634    (log: EventLog)
+<a id="L635"></a> 635    (snapshot: Snapshot)
+<a id="L636"></a> 636    (cursor: UndoCursor)
+<a id="L637"></a> 637    (currentSource: string)
+<a id="L638"></a> 638    (at: int64)
+<a id="L639"></a> 639    : Result&lt;EventLog * UndoCursor * string, HistoryMoveError&gt; =
+<a id="L640"></a> 640    match UndoCursor.undo log cursor with
+<a id="L641"></a> 641    | UndoCursor.AtHead -&gt; Error HistoryMoveError.NothingToUndo
+<a id="L642"></a> 642    | UndoCursor.Compacted oldest -&gt; Error(HistoryMoveError.PastRetentionWindow oldest)
+<a id="L643"></a> 643    | UndoCursor.At id as newCursor -&gt;
+<a id="L644"></a> 644      match rollback log snapshot id currentSource with
+<a id="L645"></a> 645      | Error e -&gt; Error(HistoryMoveError.Blocked e)
+<a id="L646"></a> 646      | Ok(RollbackOutcome.Conflict(wrote, now, before)) -&gt; Error(HistoryMoveError.Diverged(wrote, now, before))
+<a id="L647"></a> 647      | Ok(RollbackOutcome.Applied newSource) -&gt;
+<a id="L648"></a> 648        let log&#39;, _ = EventLog.append log at (TweakLogEvent.RolledBack id)
+<a id="L649"></a> 649        Ok(log&#39;, newCursor, newSource)
+<a id="L650"></a> 650  
+<a id="L651"></a> 651  /// Move the cursor forward one step AND perform the reapply: the compound
+<a id="L652"></a> 652  /// action redo is. Implemented as rolling back the MOST RECENT
+<a id="L653"></a> 653  /// `RolledBack` that targeted the op the cursor is currently sitting on,
+<a id="L654"></a> 654  /// `effectOf` flips that rollback&#39;s own before/after, so &quot;rolling back a
+<a id="L655"></a> 655  /// rollback&quot; already means &quot;put the tweak back&quot;. Still append-only: this
+<a id="L656"></a> 656  /// appends a SECOND `RolledBack`, on top of the first, never edits it.
+<a id="L657"></a> 657  let performRedo
+<a id="L658"></a> 658    (log: EventLog)
+<a id="L659"></a> 659    (snapshot: Snapshot)
+<a id="L660"></a> 660    (cursor: UndoCursor)
+<a id="L661"></a> 661    (currentSource: string)
+<a id="L662"></a> 662    (at: int64)
+<a id="L663"></a> 663    : Result&lt;EventLog * UndoCursor * string, HistoryMoveError&gt; =
+<a id="L664"></a> 664    match cursor with
+<a id="L665"></a> 665    | UndoCursor.At undoneId -&gt;
+<a id="L666"></a> 666      let mostRecentUndoOfIt =
+<a id="L667"></a> 667        log.Events
+<a id="L668"></a> 668        |&gt; List.filter (fun e -&gt; match e.Event with TweakLogEvent.RolledBack t -&gt; t = undoneId | _ -&gt; false)
+<a id="L669"></a> 669        |&gt; List.tryLast
+<a id="L670"></a> 670      match mostRecentUndoOfIt with
+<a id="L671"></a> 671      | None -&gt; Error HistoryMoveError.NothingToRedo
+<a id="L672"></a> 672      | Some rolledBackEvent -&gt;
+<a id="L673"></a> 673        match rollback log snapshot rolledBackEvent.Id currentSource with
+<a id="L674"></a> 674        | Error e -&gt; Error(HistoryMoveError.Blocked e)
+<a id="L675"></a> 675        | Ok(RollbackOutcome.Conflict(wrote, now, before)) -&gt; Error(HistoryMoveError.Diverged(wrote, now, before))
+<a id="L676"></a> 676        | Ok(RollbackOutcome.Applied newSource) -&gt;
+<a id="L677"></a> 677          let log&#39;, _ = EventLog.append log at (TweakLogEvent.RolledBack rolledBackEvent.Id)
+<a id="L678"></a> 678          Ok(log&#39;, UndoCursor.redo log&#39; cursor, newSource)
+<a id="L679"></a> 679    | _ -&gt; Error HistoryMoveError.NothingToRedo
+<a id="L680"></a> 680  
+<a id="L681"></a> 681  // ── compaction: bounded growth ──
+<a id="L682"></a> 682  
+<a id="L683"></a> 683  /// The projection from a snapshot plus whatever tail comes after it, must
+<a id="L684"></a> 684  /// equal `project` over the full, uncompacted stream for every address the
+<a id="L685"></a> 685  /// snapshot+tail can still answer for.
+<a id="L686"></a> 686  let projectFromSnapshot (snapshot: Snapshot) (tail: LoggedEvent list) : Projection =
+<a id="L687"></a> 687    let lookup id = effectOf (fun oid -&gt; snapshot.Origins |&gt; Map.tryFind oid) tail id
+<a id="L688"></a> 688    foldEvents lookup snapshot.Projection tail
+<a id="L689"></a> 689  
+<a id="L690"></a> 690  /// Named retention rules, as data, see `whyKept` for the query that
+<a id="L691"></a> 691  /// explains, per event, which rule (if any) is protecting it.
+<a id="L692"></a> 692  type RetentionPolicy =
+<a id="L693"></a> 693    { UndoWindow: int
+<a id="L694"></a> 694      MaxEvents: int
+<a id="L695"></a> 695      MaxBytes: int64 }
+<a id="L696"></a> 696  
+<a id="L697"></a> 697  [&lt;RequireQualifiedAccess&gt;]
+<a id="L698"></a> 698  module RetentionPolicy =
+<a id="L699"></a> 699    let defaults : RetentionPolicy =
+<a id="L700"></a> 700      { UndoWindow = TweakLogLimits.undoWindow
+<a id="L701"></a> 701        MaxEvents = TweakLogLimits.maxEventsPerSession
+<a id="L702"></a> 702        MaxBytes = TweakLogLimits.maxBytesPerSession }
+<a id="L703"></a> 703  
+<a id="L704"></a> 704  [&lt;RequireQualifiedAccess&gt;]
+<a id="L705"></a> 705  type KeepReason =
+<a id="L706"></a> 706    | WithinUndoWindow
+<a id="L707"></a> 707    | OpenConflict
+<a id="L708"></a> 708    | UnsavedTweak
+<a id="L709"></a> 709    | NamedPreset
+<a id="L710"></a> 710    | Compactable
+<a id="L711"></a> 711  
+<a id="L712"></a> 712  /// Why compaction would (or wouldn&#39;t) fold this specific event into the
+<a id="L713"></a> 713  /// snapshot right now, given the CURRENT projection. A pure query, nothing
+<a id="L714"></a> 714  /// here mutates anything, so a caller (or a test) can ask &quot;why is this
+<a id="L715"></a> 715  /// still here?&quot; without re-deriving compaction&#39;s own logic.
+<a id="L716"></a> 716  ///
+<a id="L717"></a> 717  /// Sees across any number of compaction rounds: the dirty/conflict check
+<a id="L718"></a> 718  /// folds `fullEvents` (whatever tail THIS round is looking at) starting
+<a id="L719"></a> 719  /// from `snapshot.Projection`, not from empty, so an address&#39;s state from
+<a id="L720"></a> 720  /// every EARLIER round is already baked into the seed. And a `RolledBack`
+<a id="L721"></a> 721  /// in `fullEvents` whose target crossed an earlier round&#39;s boundary
+<a id="L722"></a> 722  /// resolves through the same `effectOf` fallback to `snapshot.Origins`
+<a id="L723"></a> 723  /// every other resolution in this module uses, so a rollback that
+<a id="L724"></a> 724  /// genuinely cleaned an address (however many rounds ago its target was
+<a id="L725"></a> 725  /// compacted) is never mistaken for a no-op. `compact` and this diagnostic
+<a id="L726"></a> 726  /// query agree by construction now, both go through the identical
+<a id="L727"></a> 727  /// `effectOf fallback` resolution.
+<a id="L728"></a> 728  let whyKept
+<a id="L729"></a> 729    (policy: RetentionPolicy)
+<a id="L730"></a> 730    (snapshot: Snapshot)
+<a id="L731"></a> 731    (fullEvents: LoggedEvent list)
+<a id="L732"></a> 732    (presetAddresses: Set&lt;TweakAddress&gt;)
+<a id="L733"></a> 733    (e: LoggedEvent)
+<a id="L734"></a> 734    : KeepReason =
+<a id="L735"></a> 735    let undoRetained =
+<a id="L736"></a> 736      fullEvents
+<a id="L737"></a> 737      |&gt; List.choose (fun ev -&gt;
+<a id="L738"></a> 738        match ev.Event with
+<a id="L739"></a> 739        | TweakLogEvent.TweakApplied _
+<a id="L740"></a> 740        | TweakLogEvent.TweakSaved _ -&gt; Some ev.Id
+<a id="L741"></a> 741        | _ -&gt; None)
+<a id="L742"></a> 742      |&gt; List.rev
+<a id="L743"></a> 743      |&gt; List.truncate policy.UndoWindow
+<a id="L744"></a> 744      |&gt; Set.ofList
+<a id="L745"></a> 745    match undoRetained.Contains e.Id with
+<a id="L746"></a> 746    | true -&gt; KeepReason.WithinUndoWindow
+<a id="L747"></a> 747    | false -&gt;
+<a id="L748"></a> 748      let lookup id = effectOf (fun oid -&gt; snapshot.Origins |&gt; Map.tryFind oid) fullEvents id
+<a id="L749"></a> 749      let p = foldEvents lookup snapshot.Projection fullEvents
+<a id="L750"></a> 750      match addressOf e.Event with
+<a id="L751"></a> 751      | Some a when p.OpenConflicts.Contains a -&gt; KeepReason.OpenConflict
+<a id="L752"></a> 752      | Some a when (Projection.dirtySet p).Contains a -&gt; KeepReason.UnsavedTweak
+<a id="L753"></a> 753      | Some a when presetAddresses.Contains a -&gt; KeepReason.NamedPreset
+<a id="L754"></a> 754      | _ -&gt; KeepReason.Compactable
+<a id="L755"></a> 755  
+<a id="L756"></a> 756  /// Fold the longest PREFIX of `events` that&#39;s safe to compact into
+<a id="L757"></a> 757  /// `snapshot`, stopping at the first event `whyKept` says must stay,
+<a id="L758"></a> 758  /// never past it, so compaction can never drop something it must keep
+<a id="L759"></a> 759  /// while leaving an earlier, less-important copy of it compacted away.
+<a id="L760"></a> 760  /// Returns the advanced snapshot and the retained tail (everything from
+<a id="L761"></a> 761  /// the first must-keep event onward, unchanged).
+<a id="L762"></a> 762  let compact
+<a id="L763"></a> 763    (snapshot: Snapshot)
+<a id="L764"></a> 764    (events: LoggedEvent list)
+<a id="L765"></a> 765    (policy: RetentionPolicy)
+<a id="L766"></a> 766    (presetAddresses: Set&lt;TweakAddress&gt;)
+<a id="L767"></a> 767    : Snapshot * LoggedEvent list =
+<a id="L768"></a> 768    let mustKeep (e: LoggedEvent) = whyKept policy snapshot events presetAddresses e &lt;&gt; KeepReason.Compactable
+<a id="L769"></a> 769    let splitIndex = events |&gt; List.tryFindIndex mustKeep |&gt; Option.defaultValue events.Length
+<a id="L770"></a> 770    match splitIndex with
+<a id="L771"></a> 771    | 0 -&gt; snapshot, events
+<a id="L772"></a> 772    | _ -&gt;
+<a id="L773"></a> 773      let compactedAway, tail = events |&gt; List.splitAt splitIndex
+<a id="L774"></a> 774      let fallback id = snapshot.Origins |&gt; Map.tryFind id
+<a id="L775"></a> 775      let lookup id = effectOf fallback compactedAway id
+<a id="L776"></a> 776      let newProjection = foldEvents lookup snapshot.Projection compactedAway
+<a id="L777"></a> 777      let newOrigins =
+<a id="L778"></a> 778        compactedAway
+<a id="L779"></a> 779        |&gt; List.choose (fun e -&gt; effectOf fallback compactedAway e.Id |&gt; Option.map (fun o -&gt; e.Id, o))
+<a id="L780"></a> 780        |&gt; List.fold (fun m (id, o) -&gt; Map.add id o m) snapshot.Origins
+<a id="L781"></a> 781      let newUpTo = compactedAway |&gt; List.last |&gt; _.Id
+<a id="L782"></a> 782      { UpToEventId = newUpTo; Fingerprint = snapshot.Fingerprint; Projection = newProjection; Origins = newOrigins }, tail
+<a id="L783"></a> 783  
+<a id="L784"></a> 784  /// When compaction is even allowed to run. `OnSessionClose` (the default):
+<a id="L785"></a> 785  /// while a session is live, the events are the only truth, and it
+<a id="L786"></a> 786  /// compacts to a versioned snapshot only when the session closes.
+<a id="L787"></a> 787  /// `LiveOnBudget`: today&#39;s behavior, compacts as soon as the budget is
+<a id="L788"></a> 788  /// crossed, even mid-session.
+<a id="L789"></a> 789  [&lt;RequireQualifiedAccess&gt;]
+<a id="L790"></a> 790  type CompactionMode =
+<a id="L791"></a> 791    | OnSessionClose
+<a id="L792"></a> 792    | LiveOnBudget
+<a id="L793"></a> 793  
+<a id="L794"></a> 794  /// One named place for every tunable this module reads, instead of a
+<a id="L795"></a> 795  /// value picked on the spot at each call site.
+<a id="L796"></a> 796  type TweakLogSettings =
+<a id="L797"></a> 797    { CompactionMode: CompactionMode
+<a id="L798"></a> 798      ReplayScope: ReplayScope
+<a id="L799"></a> 799      Retention: RetentionPolicy }
+<a id="L800"></a> 800  
+<a id="L801"></a> 801  [&lt;RequireQualifiedAccess&gt;]
+<a id="L802"></a> 802  module TweakLogSettings =
+<a id="L803"></a> 803    let defaults : TweakLogSettings =
+<a id="L804"></a> 804      { CompactionMode = CompactionMode.OnSessionClose
+<a id="L805"></a> 805        ReplayScope = ReplayScope.SageFsWritesOnly
+<a id="L806"></a> 806        Retention = RetentionPolicy.defaults }
+<a id="L807"></a> 807  
+<a id="L808"></a> 808  /// Whether THIS instant is due for a compaction pass, given `settings`.
+<a id="L809"></a> 809  /// `OnSessionClose` never says yes, however far over budget the log is,
+<a id="L810"></a> 810  /// a live session stays fully event-sourced by design; only
+<a id="L811"></a> 811  /// `closeSession` ever compacts it. `LiveOnBudget` is the budget check
+<a id="L812"></a> 812  /// this module always had.
+<a id="L813"></a> 813  let shouldCompact (settings: TweakLogSettings) (encodedBytes: int64) (eventCount: int) : bool =
+<a id="L814"></a> 814    match settings.CompactionMode with
+<a id="L815"></a> 815    | CompactionMode.OnSessionClose -&gt; false
+<a id="L816"></a> 816    | CompactionMode.LiveOnBudget -&gt; eventCount &gt; settings.Retention.MaxEvents || encodedBytes &gt; settings.Retention.MaxBytes
+<a id="L817"></a> 817  
+<a id="L818"></a> 818  /// Compact unconditionally, whatever `settings.CompactionMode` says, the
+<a id="L819"></a> 819  /// one moment truth always becomes snapshot-plus-tail, a session ending.
+<a id="L820"></a> 820  let closeSession
+<a id="L821"></a> 821    (snapshot: Snapshot)
+<a id="L822"></a> 822    (events: LoggedEvent list)
+<a id="L823"></a> 823    (settings: TweakLogSettings)
+<a id="L824"></a> 824    (presetAddresses: Set&lt;TweakAddress&gt;)
+<a id="L825"></a> 825    : Snapshot * LoggedEvent list =
+<a id="L826"></a> 826    compact snapshot events settings.Retention presetAddresses
+<a id="L827"></a> 827  
+<a id="L828"></a> 828  // ── observing a change outside SageFs&#39;s own writes, scope-aware ──
+<a id="L829"></a> 829  
+<a id="L830"></a> 830  /// Build the `UserEditObserved` event for a direct edit at `address`,
+<a id="L831"></a> 831  /// carrying a whole-file snapshot only when `settings.ReplayScope` asks
+<a id="L832"></a> 832  /// for one. Callers never branch on the scope themselves.
+<a id="L833"></a> 833  let observeUserEdit
+<a id="L834"></a> 834    (settings: TweakLogSettings)
+<a id="L835"></a> 835    (_fileBefore: string)
+<a id="L836"></a> 836    (fileAfter: string)
+<a id="L837"></a> 837    (address: TweakAddress)
+<a id="L838"></a> 838    (textNow: string)
+<a id="L839"></a> 839    : TweakLogEvent =
+<a id="L840"></a> 840    let content =
+<a id="L841"></a> 841      match settings.ReplayScope with
+<a id="L842"></a> 842      | ReplayScope.SageFsWritesOnly -&gt; FileContent.NotRecorded ReplayScope.SageFsWritesOnly
+<a id="L843"></a> 843      | ReplayScope.EverythingAsDiffs -&gt; FileContent.Recorded fileAfter
+<a id="L844"></a> 844    TweakLogEvent.UserEditObserved(address, textNow, contentHash textNow, content)
+<a id="L845"></a> 845  
+<a id="L846"></a> 846  /// A whole file as it was and as it is now.
+<a id="L847"></a> 847  type FileChange = { FileBefore: string; FileAfter: string }
+<a id="L848"></a> 848  
+<a id="L849"></a> 849  /// Build the `ReformatObserved` event for a whitespace/comment-only
+<a id="L850"></a> 850  /// change, carrying a whole-file snapshot only under `EverythingAsDiffs`.
+<a id="L851"></a> 851  let observeReformat (settings: TweakLogSettings) (change: FileChange) : TweakLogEvent =
+<a id="L852"></a> 852    let content =
+<a id="L853"></a> 853      match settings.ReplayScope with
+<a id="L854"></a> 854      | ReplayScope.SageFsWritesOnly -&gt; FileContent.NotRecorded ReplayScope.SageFsWritesOnly
+<a id="L855"></a> 855      | ReplayScope.EverythingAsDiffs -&gt; FileContent.Recorded change.FileAfter
+<a id="L856"></a> 856    TweakLogEvent.ReformatObserved(contentHash change.FileBefore, contentHash change.FileAfter, content)
+<a id="L857"></a> 857  
+<a id="L858"></a> 858  /// Reproduces the WHOLE file, byte for byte, replaying every mutating
+<a id="L859"></a> 859  /// event in order, only available under `ReplayScope.EverythingAsDiffs`:
+<a id="L860"></a> 860  /// `TweakApplied`/`TweakSaved` replay the same way `replay` does (re-
+<a id="L861"></a> 861  /// resolve the address, splice `after` in), and `UserEditObserved`/
+<a id="L862"></a> 862  /// `ReformatObserved` replace the whole file with their carried
+<a id="L863"></a> 863  /// `fileSnapshot` outright. Refuses, never guesses, the moment it meets
+<a id="L864"></a> 864  /// an event with no snapshot to replay from (the `SageFsWritesOnly` shape).
+<a id="L865"></a> 865  /// Why `replayWholeFile` couldn&#39;t reproduce the file.
+<a id="L866"></a> 866  [&lt;RequireQualifiedAccess&gt;]
+<a id="L867"></a> 867  type WholeFileReplayError =
+<a id="L868"></a> 868    | AddressGone of address: TweakAddress * reason: ResolveError
+<a id="L869"></a> 869    | UnresolvableRollback of eventId: int
+<a id="L870"></a> 870    /// The event was observed under `ReplayScope.SageFsWritesOnly`, so it
+<a id="L871"></a> 871    /// carries no whole-file snapshot to replay from.
+<a id="L872"></a> 872    | NoSnapshot of address: TweakAddress option
+<a id="L873"></a> 873  
+<a id="L874"></a> 874  let replayWholeFile (baseSource: string) (events: LoggedEvent list) : Result&lt;string, WholeFileReplayError&gt; =
+<a id="L875"></a> 875    events
+<a id="L876"></a> 876    |&gt; List.fold
+<a id="L877"></a> 877      (fun acc e -&gt;
+<a id="L878"></a> 878        acc
+<a id="L879"></a> 879        |&gt; Result.bind (fun src -&gt;
+<a id="L880"></a> 880          match e.Event with
+<a id="L881"></a> 881          // TweakApplied moves the LIVE value only, never the file, so it is
+<a id="L882"></a> 882          // NOT replayed here on purpose: replaying it would write to disk
+<a id="L883"></a> 883          // something that, in the real run, only ever lived in memory until
+<a id="L884"></a> 884          // (if ever) a later TweakSaved actually wrote it. Only TweakSaved
+<a id="L885"></a> 885          // and a rollback that legitimately touched disk (its hash check
+<a id="L886"></a> 886          // already proved that) are file-affecting.
+<a id="L887"></a> 887          | TweakLogEvent.TweakApplied _ -&gt; Ok src
+<a id="L888"></a> 888          | TweakLogEvent.TweakSaved(addr, _before, after, _, _) -&gt;
+<a id="L889"></a> 889            match resolve src addr with
+<a id="L890"></a> 890            | Error err -&gt; Error(WholeFileReplayError.AddressGone(addr, err))
+<a id="L891"></a> 891            | Ok resolved -&gt; Ok(replaceRange src resolved.Range after)
+<a id="L892"></a> 892          // A rollback (an undo OR a redo, effectOf already flips the
+<a id="L893"></a> 893          // direction) is itself a write, at THIS address, to THIS &quot;after&quot;,
+<a id="L894"></a> 894          // replayed the same way an ordinary saved tweak&#39;s write is.
+<a id="L895"></a> 895          | TweakLogEvent.RolledBack _ -&gt;
+<a id="L896"></a> 896            match effectOf (fun _ -&gt; None) events e.Id with
+<a id="L897"></a> 897            | None -&gt; Error(WholeFileReplayError.UnresolvableRollback e.Id)
+<a id="L898"></a> 898            | Some(addr, _before, after) -&gt;
+<a id="L899"></a> 899              match resolve src addr with
+<a id="L900"></a> 900              | Error err -&gt; Error(WholeFileReplayError.AddressGone(addr, err))
+<a id="L901"></a> 901              | Ok resolved -&gt; Ok(replaceRange src resolved.Range after)
+<a id="L902"></a> 902          | TweakLogEvent.UserEditObserved(_, _, _, FileContent.Recorded fileAfter) -&gt; Ok fileAfter
+<a id="L903"></a> 903          | TweakLogEvent.ReformatObserved(_, _, FileContent.Recorded fileAfter) -&gt; Ok fileAfter
+<a id="L904"></a> 904          | TweakLogEvent.UserEditObserved(addr, _, _, FileContent.NotRecorded _) -&gt; Error(WholeFileReplayError.NoSnapshot(Some addr))
+<a id="L905"></a> 905          | TweakLogEvent.ReformatObserved(_, _, FileContent.NotRecorded _) -&gt; Error(WholeFileReplayError.NoSnapshot None)
+<a id="L906"></a> 906          | _ -&gt; Ok src))
+<a id="L907"></a> 907      (Ok baseSource)
+<a id="L908"></a> 908  
+<a id="L909"></a> 909  // ── segment model: WHAT to write/delete. Real file IO plugs in behind this. ──
+<a id="L910"></a> 910  
+<a id="L911"></a> 911  [&lt;RequireQualifiedAccess&gt;]
+<a id="L912"></a> 912  type SegmentOp =
+<a id="L913"></a> 913    | WriteSnapshot of Snapshot
+<a id="L914"></a> 914    | WriteTail of LoggedEvent list
+<a id="L915"></a> 915    | DeleteSegment of label: string
+<a id="L916"></a> 916  
+<a id="L917"></a> 917  type CompactionPlan = { Ops: SegmentOp list }
+<a id="L918"></a> 918  
+<a id="L919"></a> 919  /// Compact, and describe it as a plan of segments to write/delete. Applying
+<a id="L920"></a> 920  /// the plan (writing the new snapshot+tail segments, THEN deleting the old
+<a id="L921"></a> 921  /// ones) is IO and lives behind `SegmentIO` below, this function only ever
+<a id="L922"></a> 922  /// decides WHAT should happen.
+<a id="L923"></a> 923  let planCompaction
+<a id="L924"></a> 924    (snapshot: Snapshot)
+<a id="L925"></a> 925    (events: LoggedEvent list)
+<a id="L926"></a> 926    (policy: RetentionPolicy)
+<a id="L927"></a> 927    (presetAddresses: Set&lt;TweakAddress&gt;)
+<a id="L928"></a> 928    : CompactionPlan * Snapshot * LoggedEvent list =
+<a id="L929"></a> 929    let newSnapshot, tail = compact snapshot events policy presetAddresses
+<a id="L930"></a> 930    let plan =
+<a id="L931"></a> 931      { Ops =
+<a id="L932"></a> 932          [ SegmentOp.WriteSnapshot newSnapshot
+<a id="L933"></a> 933            SegmentOp.WriteTail tail
+<a id="L934"></a> 934            SegmentOp.DeleteSegment &quot;old-snapshot-and-tail&quot; ] }
+<a id="L935"></a> 935    plan, newSnapshot, tail
+<a id="L936"></a> 936  
+<a id="L937"></a> 937  /// The IO seam a real persistence layer plugs into: apply a plan&#39;s writes
+<a id="L938"></a> 938  /// and deletes, reporting whether it committed as a whole. A real
+<a id="L939"></a> 939  /// implementation writes the new segments, fsyncs, then deletes the old
+<a id="L940"></a> 940  /// ones, so a crash mid-plan leaves either the pre-plan segments (nothing
+<a id="L941"></a> 941  /// written yet, or a write in progress that never got renamed in) or the
+<a id="L942"></a> 942  /// fully-written post-plan segments, never a mix. Nothing in this module
+<a id="L943"></a> 943  /// calls it; it exists so that layer has a typed shape to implement against.
+<a id="L944"></a> 944  type SegmentIO = CompactionPlan -&gt; bool
+<a id="L945"></a> 945  
+<a id="L946"></a> 946  /// The IO seam a file-level rollback falls back to when the structural
+<a id="L947"></a> 947  /// inverse can&#39;t apply cleanly: a three-way merge of &quot;undo this change&quot;
+<a id="L948"></a> 948  /// onto the file as it stands now, given the common ancestor
+<a id="L949"></a> 949  /// (ours -&gt; theirs -&gt; baseText -&gt; merged-or-conflict). Real implementation
+<a id="L950"></a> 950  /// is `git merge-file`; this module never calls it.
+<a id="L951"></a> 951  type MergeConflict = { ConflictMarkers: string }
+<a id="L952"></a> 952  type ThreeWayMerge = string -&gt; string -&gt; string -&gt; Result&lt;string, MergeConflict&gt;
+<a id="L953"></a> 953  
+<a id="L954"></a> 954  // ── binary encoding: length-prefixed, versioned, CRC per record ──
+<a id="L955"></a> 955  //
+<a id="L956"></a> 956  // Reuses SageFs.BinaryPrimitives/Crc32, the same machinery `.sagefm` uses,
+<a id="L957"></a> 957  // rather than inventing a second wire format. Pure over byte arrays: nothing
+<a id="L958"></a> 958  // here opens a file.
+<a id="L959"></a> 959  
+<a id="L960"></a> 960  [&lt;RequireQualifiedAccess&gt;]
+<a id="L961"></a> 961  module TweakLogFormat =
+<a id="L962"></a> 962  
+<a id="L963"></a> 963    let private formatVersion = 1uy
+<a id="L964"></a> 964  
+<a id="L965"></a> 965    let private pathStepTag =
+<a id="L966"></a> 966      function
+<a id="L967"></a> 967      | PathStep.RecordField _ -&gt; 0uy
+<a id="L968"></a> 968      | PathStep.TupleItem _ -&gt; 1uy
+<a id="L969"></a> 969      | PathStep.ListItem _ -&gt; 2uy
+<a id="L970"></a> 970      | PathStep.AppArg _ -&gt; 3uy
+<a id="L971"></a> 971      | PathStep.IfCond -&gt; 4uy
+<a id="L972"></a> 972      | PathStep.IfThen -&gt; 5uy
+<a id="L973"></a> 973      | PathStep.IfElse -&gt; 6uy
+<a id="L974"></a> 974      | PathStep.BinOpLeft -&gt; 7uy
+<a id="L975"></a> 975      | PathStep.BinOpRight -&gt; 8uy
+<a id="L976"></a> 976  
+<a id="L977"></a> 977    let private writePathStep (bw: BinaryWriter) (step: PathStep) =
+<a id="L978"></a> 978      BinaryPrimitives.writeU8 bw (pathStepTag step)
+<a id="L979"></a> 979      match step with
+<a id="L980"></a> 980      | PathStep.RecordField name -&gt; BinaryPrimitives.writeLpString bw name
+<a id="L981"></a> 981      | PathStep.TupleItem i
+<a id="L982"></a> 982      | PathStep.ListItem i
+<a id="L983"></a> 983      | PathStep.AppArg i -&gt; BinaryPrimitives.writeU32 bw (uint32 i)
+<a id="L984"></a> 984      | PathStep.IfCond
+<a id="L985"></a> 985      | PathStep.IfThen
+<a id="L986"></a> 986      | PathStep.IfElse
+<a id="L987"></a> 987      | PathStep.BinOpLeft
+<a id="L988"></a> 988      | PathStep.BinOpRight -&gt; ()
+<a id="L989"></a> 989  
+<a id="L990"></a> 990    let private readPathStep (br: BinaryReader) : PathStep =
+<a id="L991"></a> 991      match br.ReadByte() with
+<a id="L992"></a> 992      | 0uy -&gt; PathStep.RecordField(BinaryPrimitives.readLpString br)
+<a id="L993"></a> 993      | 1uy -&gt; PathStep.TupleItem(int (br.ReadUInt32()))
+<a id="L994"></a> 994      | 2uy -&gt; PathStep.ListItem(int (br.ReadUInt32()))
+<a id="L995"></a> 995      | 3uy -&gt; PathStep.AppArg(int (br.ReadUInt32()))
+<a id="L996"></a> 996      | 4uy -&gt; PathStep.IfCond
+<a id="L997"></a> 997      | 5uy -&gt; PathStep.IfThen
+<a id="L998"></a> 998      | 6uy -&gt; PathStep.IfElse
+<a id="L999"></a> 999      | 7uy -&gt; PathStep.BinOpLeft
+<a id="L1000"></a>1000      | 8uy -&gt; PathStep.BinOpRight
+<a id="L1001"></a>1001      | other -&gt; failwithf &quot;unknown PathStep tag %d&quot; other
+<a id="L1002"></a>1002  
+<a id="L1003"></a>1003    let private writeStringList (bw: BinaryWriter) (xs: string list) =
+<a id="L1004"></a>1004      BinaryPrimitives.writeU32 bw (uint32 xs.Length)
+<a id="L1005"></a>1005      for x in xs do BinaryPrimitives.writeLpString bw x
+<a id="L1006"></a>1006  
+<a id="L1007"></a>1007    let private readStringList (br: BinaryReader) : string list =
+<a id="L1008"></a>1008      let n = int (br.ReadUInt32())
+<a id="L1009"></a>1009      [ for _ in 1 .. n -&gt; BinaryPrimitives.readLpString br ]
+<a id="L1010"></a>1010  
+<a id="L1011"></a>1011    let private writeAddress (bw: BinaryWriter) (a: TweakAddress) =
+<a id="L1012"></a>1012      writeStringList bw a.ModulePath
+<a id="L1013"></a>1013      BinaryPrimitives.writeLpString bw a.BindingName
+<a id="L1014"></a>1014      BinaryPrimitives.writeU32 bw (uint32 a.Path.Length)
+<a id="L1015"></a>1015      for step in a.Path do writePathStep bw step
+<a id="L1016"></a>1016  
+<a id="L1017"></a>1017    let private readAddress (br: BinaryReader) : TweakAddress =
+<a id="L1018"></a>1018      let modulePath = readStringList br
+<a id="L1019"></a>1019      let bindingName = BinaryPrimitives.readLpString br
+<a id="L1020"></a>1020      let n = int (br.ReadUInt32())
+<a id="L1021"></a>1021      let path = [ for _ in 1 .. n -&gt; readPathStep br ]
+<a id="L1022"></a>1022      { ModulePath = modulePath; BindingName = bindingName; Path = path }
+<a id="L1023"></a>1023  
+<a id="L1024"></a>1024    /// [tag][text if Recorded]. 0 = NotRecorded SageFsWritesOnly, 1 =
+<a id="L1025"></a>1025    /// NotRecorded EverythingAsDiffs, 2 = Recorded (a length-prefixed string
+<a id="L1026"></a>1026    /// follows). Both NotRecorded cases round-trip with no string payload;
+<a id="L1027"></a>1027    /// the scope itself is the only information they ever carried.
+<a id="L1028"></a>1028    let private writeFileContent (bw: BinaryWriter) (fc: FileContent) =
+<a id="L1029"></a>1029      match fc with
+<a id="L1030"></a>1030      | FileContent.NotRecorded ReplayScope.SageFsWritesOnly -&gt; BinaryPrimitives.writeU8 bw 0uy
+<a id="L1031"></a>1031      | FileContent.NotRecorded ReplayScope.EverythingAsDiffs -&gt; BinaryPrimitives.writeU8 bw 1uy
+<a id="L1032"></a>1032      | FileContent.Recorded text -&gt;
+<a id="L1033"></a>1033        BinaryPrimitives.writeU8 bw 2uy
+<a id="L1034"></a>1034        BinaryPrimitives.writeLpString bw text
+<a id="L1035"></a>1035  
+<a id="L1036"></a>1036    let private readFileContent (br: BinaryReader) : FileContent =
+<a id="L1037"></a>1037      match br.ReadByte() with
+<a id="L1038"></a>1038      | 0uy -&gt; FileContent.NotRecorded ReplayScope.SageFsWritesOnly
+<a id="L1039"></a>1039      | 1uy -&gt; FileContent.NotRecorded ReplayScope.EverythingAsDiffs
+<a id="L1040"></a>1040      | 2uy -&gt; FileContent.Recorded(BinaryPrimitives.readLpString br)
+<a id="L1041"></a>1041      | other -&gt; failwithf &quot;unknown FileContent tag %d&quot; other
+<a id="L1042"></a>1042  
+<a id="L1043"></a>1043    let private eventTag =
+<a id="L1044"></a>1044      function
+<a id="L1045"></a>1045      | TweakLogEvent.TweakApplied _ -&gt; 0uy
+<a id="L1046"></a>1046      | TweakLogEvent.TweakSaved _ -&gt; 1uy
+<a id="L1047"></a>1047      | TweakLogEvent.UserEditObserved _ -&gt; 2uy
+<a id="L1048"></a>1048      | TweakLogEvent.ReformatObserved _ -&gt; 3uy
+<a id="L1049"></a>1049      | TweakLogEvent.HotReloadObserved _ -&gt; 4uy
+<a id="L1050"></a>1050      | TweakLogEvent.ConflictRaised _ -&gt; 5uy
+<a id="L1051"></a>1051      | TweakLogEvent.ConflictResolved _ -&gt; 6uy
+<a id="L1052"></a>1052      | TweakLogEvent.RolledBack _ -&gt; 7uy
+<a id="L1053"></a>1053  
+<a id="L1054"></a>1054    let private writeEvent (bw: BinaryWriter) (e: TweakLogEvent) =
+<a id="L1055"></a>1055      BinaryPrimitives.writeU8 bw (eventTag e)
+<a id="L1056"></a>1056      match e with
+<a id="L1057"></a>1057      | TweakLogEvent.TweakApplied(addr, before, after, hash) -&gt;
+<a id="L1058"></a>1058        writeAddress bw addr
+<a id="L1059"></a>1059        BinaryPrimitives.writeLpString bw before
+<a id="L1060"></a>1060        BinaryPrimitives.writeLpString bw after
+<a id="L1061"></a>1061        BinaryPrimitives.writeLpString bw hash
+<a id="L1062"></a>1062      | TweakLogEvent.TweakSaved(addr, before, after, hash, fileHashBefore) -&gt;
+<a id="L1063"></a>1063        writeAddress bw addr
+<a id="L1064"></a>1064        BinaryPrimitives.writeLpString bw before
+<a id="L1065"></a>1065        BinaryPrimitives.writeLpString bw after
+<a id="L1066"></a>1066        BinaryPrimitives.writeLpString bw hash
+<a id="L1067"></a>1067        BinaryPrimitives.writeLpString bw fileHashBefore
+<a id="L1068"></a>1068      | TweakLogEvent.UserEditObserved(addr, textNow, hashNow, fileContent) -&gt;
+<a id="L1069"></a>1069        writeAddress bw addr
+<a id="L1070"></a>1070        BinaryPrimitives.writeLpString bw textNow
+<a id="L1071"></a>1071        BinaryPrimitives.writeLpString bw hashNow
+<a id="L1072"></a>1072        writeFileContent bw fileContent
+<a id="L1073"></a>1073      | TweakLogEvent.ReformatObserved(before, after, fileContent) -&gt;
+<a id="L1074"></a>1074        BinaryPrimitives.writeLpString bw before
+<a id="L1075"></a>1075        BinaryPrimitives.writeLpString bw after
+<a id="L1076"></a>1076        writeFileContent bw fileContent
+<a id="L1077"></a>1077      | TweakLogEvent.HotReloadObserved(before, after) -&gt;
+<a id="L1078"></a>1078        BinaryPrimitives.writeLpString bw before
+<a id="L1079"></a>1079        BinaryPrimitives.writeLpString bw after
+<a id="L1080"></a>1080      | TweakLogEvent.ConflictRaised(addr, wrote, now, before) -&gt;
+<a id="L1081"></a>1081        writeAddress bw addr
+<a id="L1082"></a>1082        BinaryPrimitives.writeLpString bw wrote
+<a id="L1083"></a>1083        BinaryPrimitives.writeLpString bw now
+<a id="L1084"></a>1084        BinaryPrimitives.writeLpString bw before
+<a id="L1085"></a>1085      | TweakLogEvent.ConflictResolved addr -&gt; writeAddress bw addr
+<a id="L1086"></a>1086      | TweakLogEvent.RolledBack eventId -&gt; BinaryPrimitives.writeU32 bw (uint32 eventId)
+<a id="L1087"></a>1087  
+<a id="L1088"></a>1088    let private readEvent (br: BinaryReader) : TweakLogEvent =
+<a id="L1089"></a>1089      match br.ReadByte() with
+<a id="L1090"></a>1090      | 0uy -&gt;
+<a id="L1091"></a>1091        let addr = readAddress br
+<a id="L1092"></a>1092        let before = BinaryPrimitives.readLpString br
+<a id="L1093"></a>1093        let after = BinaryPrimitives.readLpString br
+<a id="L1094"></a>1094        let hash = BinaryPrimitives.readLpString br
+<a id="L1095"></a>1095        TweakLogEvent.TweakApplied(addr, before, after, hash)
+<a id="L1096"></a>1096      | 1uy -&gt;
+<a id="L1097"></a>1097        let addr = readAddress br
+<a id="L1098"></a>1098        let before = BinaryPrimitives.readLpString br
+<a id="L1099"></a>1099        let after = BinaryPrimitives.readLpString br
+<a id="L1100"></a>1100        let hash = BinaryPrimitives.readLpString br
+<a id="L1101"></a>1101        let fileHashBefore = BinaryPrimitives.readLpString br
+<a id="L1102"></a>1102        TweakLogEvent.TweakSaved(addr, before, after, hash, fileHashBefore)
+<a id="L1103"></a>1103      | 2uy -&gt;
+<a id="L1104"></a>1104        let addr = readAddress br
+<a id="L1105"></a>1105        let textNow = BinaryPrimitives.readLpString br
+<a id="L1106"></a>1106        let hashNow = BinaryPrimitives.readLpString br
+<a id="L1107"></a>1107        let fileContent = readFileContent br
+<a id="L1108"></a>1108        TweakLogEvent.UserEditObserved(addr, textNow, hashNow, fileContent)
+<a id="L1109"></a>1109      | 3uy -&gt;
+<a id="L1110"></a>1110        let before = BinaryPrimitives.readLpString br
+<a id="L1111"></a>1111        let after = BinaryPrimitives.readLpString br
+<a id="L1112"></a>1112        let fileContent = readFileContent br
+<a id="L1113"></a>1113        TweakLogEvent.ReformatObserved(before, after, fileContent)
+<a id="L1114"></a>1114      | 4uy -&gt;
+<a id="L1115"></a>1115        let before = BinaryPrimitives.readLpString br
+<a id="L1116"></a>1116        let after = BinaryPrimitives.readLpString br
+<a id="L1117"></a>1117        TweakLogEvent.HotReloadObserved(before, after)
+<a id="L1118"></a>1118      | 5uy -&gt;
+<a id="L1119"></a>1119        let addr = readAddress br
+<a id="L1120"></a>1120        let wrote = BinaryPrimitives.readLpString br
+<a id="L1121"></a>1121        let now = BinaryPrimitives.readLpString br
+<a id="L1122"></a>1122        let before = BinaryPrimitives.readLpString br
+<a id="L1123"></a>1123        TweakLogEvent.ConflictRaised(addr, wrote, now, before)
+<a id="L1124"></a>1124      | 6uy -&gt; TweakLogEvent.ConflictResolved(readAddress br)
+<a id="L1125"></a>1125      | 7uy -&gt; TweakLogEvent.RolledBack(int (br.ReadUInt32()))
+<a id="L1126"></a>1126      | other -&gt; failwithf &quot;unknown TweakLogEvent tag %d&quot; other
+<a id="L1127"></a>1127  
+<a id="L1128"></a>1128    /// One record&#39;s PAYLOAD bytes (version, id, at, then the event), without
+<a id="L1129"></a>1129    /// the outer length prefix or CRC, which `encodeStream` adds per record.
+<a id="L1130"></a>1130    let private encodePayload (e: LoggedEvent) : byte[] =
+<a id="L1131"></a>1131      use ms = new MemoryStream()
+<a id="L1132"></a>1132      use bw = new BinaryWriter(ms)
+<a id="L1133"></a>1133      BinaryPrimitives.writeU8 bw formatVersion
+<a id="L1134"></a>1134      BinaryPrimitives.writeU32 bw (uint32 e.Id)
+<a id="L1135"></a>1135      BinaryPrimitives.writeI64 bw e.At
+<a id="L1136"></a>1136      writeEvent bw e.Event
+<a id="L1137"></a>1137      ms.ToArray()
+<a id="L1138"></a>1138  
+<a id="L1139"></a>1139    let private decodePayload (bytes: byte[]) : LoggedEvent =
+<a id="L1140"></a>1140      use ms = new MemoryStream(bytes)
+<a id="L1141"></a>1141      use br = new BinaryReader(ms)
+<a id="L1142"></a>1142      let version = br.ReadByte()
+<a id="L1143"></a>1143      match version with
+<a id="L1144"></a>1144      | 1uy -&gt;
+<a id="L1145"></a>1145        let id = int (br.ReadUInt32())
+<a id="L1146"></a>1146        let at = br.ReadInt64()
+<a id="L1147"></a>1147        let ev = readEvent br
+<a id="L1148"></a>1148        { Id = id; At = at; Event = ev }
+<a id="L1149"></a>1149      | other -&gt; failwithf &quot;unsupported TweakLog record version %d&quot; other
+<a id="L1150"></a>1150  
+<a id="L1151"></a>1151    /// [u32 payload length][payload][u32 crc32-of-payload], one record.
+<a id="L1152"></a>1152    let private encodeRecord (e: LoggedEvent) : byte[] =
+<a id="L1153"></a>1153      let payload = encodePayload e
+<a id="L1154"></a>1154      use ms = new MemoryStream()
+<a id="L1155"></a>1155      use bw = new BinaryWriter(ms)
+<a id="L1156"></a>1156      BinaryPrimitives.writeU32 bw (uint32 payload.Length)
+<a id="L1157"></a>1157      bw.Write payload
+<a id="L1158"></a>1158      BinaryPrimitives.writeU32 bw (Crc32.computeAll payload)
+<a id="L1159"></a>1159      ms.ToArray()
+<a id="L1160"></a>1160  
+<a id="L1161"></a>1161    /// Every event, concatenated as records, the exact bytes a crash-safe
+<a id="L1162"></a>1162    /// append-only file holds.
+<a id="L1163"></a>1163    let encodeStream (events: LoggedEvent list) : byte[] =
+<a id="L1164"></a>1164      use ms = new MemoryStream()
+<a id="L1165"></a>1165      for e in events do
+<a id="L1166"></a>1166        let record = encodeRecord e
+<a id="L1167"></a>1167        ms.Write(record, 0, record.Length)
+<a id="L1168"></a>1168      ms.ToArray()
+<a id="L1169"></a>1169  
+<a id="L1170"></a>1170    /// Decode as many whole, CRC-valid records as `bytes` holds, stopping the
+<a id="L1171"></a>1171    /// instant one can&#39;t be fully formed or its CRC doesn&#39;t match, that
+<a id="L1172"></a>1172    /// remainder is a torn tail (a crash mid-append), and it is NEVER
+<a id="L1173"></a>1173    /// partially decoded into a corrupt event. Returns the decoded events plus
+<a id="L1174"></a>1174    /// whether a tail was torn off.
+<a id="L1175"></a>1175    let decodeStream (bytes: byte[]) : LoggedEvent list * bool =
+<a id="L1176"></a>1176      let rec loop (offset: int) (acc: LoggedEvent list) =
+<a id="L1177"></a>1177        match bytes.Length - offset &gt;= 4 with
+<a id="L1178"></a>1178        | false -&gt; List.rev acc, offset &lt; bytes.Length
+<a id="L1179"></a>1179        | true -&gt;
+<a id="L1180"></a>1180          let payloadLen = BitConverter.ToUInt32(bytes, offset) |&gt; int
+<a id="L1181"></a>1181          let recordLen = 4 + payloadLen + 4
+<a id="L1182"></a>1182          match payloadLen &lt; 0 || offset + recordLen &gt; bytes.Length with
+<a id="L1183"></a>1183          | true -&gt; List.rev acc, true
+<a id="L1184"></a>1184          | false -&gt;
+<a id="L1185"></a>1185            let payload = bytes.[offset + 4 .. offset + 4 + payloadLen - 1]
+<a id="L1186"></a>1186            let storedCrc = BitConverter.ToUInt32(bytes, offset + 4 + payloadLen)
+<a id="L1187"></a>1187            match storedCrc = Crc32.computeAll payload with
+<a id="L1188"></a>1188            | false -&gt; List.rev acc, true
+<a id="L1189"></a>1189            | true -&gt;
+<a id="L1190"></a>1190              let decoded = try Some(decodePayload payload) with _ -&gt; None
+<a id="L1191"></a>1191              match decoded with
+<a id="L1192"></a>1192              | Some e -&gt; loop (offset + recordLen) (e :: acc)
+<a id="L1193"></a>1193              | None -&gt; List.rev acc, true
+<a id="L1194"></a>1194      loop 0 []
+<a id="L1195"></a>1195  
+<a id="L1196"></a>1196    // ── segments: a fingerprint header in front of the event stream ──
+<a id="L1197"></a>1197  
+<a id="L1198"></a>1198    let private writeFingerprint (bw: BinaryWriter) (fp: Fingerprint) =
+<a id="L1199"></a>1199      BinaryPrimitives.writeU32 bw (uint32 fp.SchemaVersion)
+<a id="L1200"></a>1200      BinaryPrimitives.writeU32 bw (uint32 fp.FoldVersion)
+<a id="L1201"></a>1201      BinaryPrimitives.writeLpString bw fp.TargetHash
+<a id="L1202"></a>1202  
+<a id="L1203"></a>1203    let private readFingerprint (br: BinaryReader) : Fingerprint =
+<a id="L1204"></a>1204      { SchemaVersion = int (br.ReadUInt32())
+<a id="L1205"></a>1205        FoldVersion = int (br.ReadUInt32())
+<a id="L1206"></a>1206        TargetHash = BinaryPrimitives.readLpString br }
+<a id="L1207"></a>1207  
+<a id="L1208"></a>1208    /// A fingerprint header, then the event stream, exactly what a real
+<a id="L1209"></a>1209    /// `.SageFs/tweaks/&lt;session&gt;.events` file holds on disk.
+<a id="L1210"></a>1210    let encodeSegment (fingerprint: Fingerprint) (events: LoggedEvent list) : byte[] =
+<a id="L1211"></a>1211      use ms = new MemoryStream()
+<a id="L1212"></a>1212      use bw = new BinaryWriter(ms)
+<a id="L1213"></a>1213      writeFingerprint bw fingerprint
+<a id="L1214"></a>1214      bw.Flush()
+<a id="L1215"></a>1215      let header = ms.ToArray()
+<a id="L1216"></a>1216      Array.append header (encodeStream events)
+<a id="L1217"></a>1217  
+<a id="L1218"></a>1218    type DecodedSegment =
+<a id="L1219"></a>1219      { Grade: LogGrade
+<a id="L1220"></a>1220        Fingerprint: Fingerprint
+<a id="L1221"></a>1221        Events: LoggedEvent list
+<a id="L1222"></a>1222        TornTail: bool }
+<a id="L1223"></a>1223  
+<a id="L1224"></a>1224    /// Read the fingerprint header first and grade it against `current`
+<a id="L1225"></a>1225    /// before touching a single event byte. An `Impossible` grade is NEVER
+<a id="L1226"></a>1226    /// folded: the header still decodes (so the grade itself is always
+<a id="L1227"></a>1227    /// knowable, even for a totally foreign schema), but `Events` comes back
+<a id="L1228"></a>1228    /// empty rather than risking a decode of bytes this build doesn&#39;t
+<a id="L1229"></a>1229    /// understand the layout of.
+<a id="L1230"></a>1230    /// The header itself couldn&#39;t be read at all (not enough bytes, not a
+<a id="L1231"></a>1231    /// fingerprint-shaped prefix), distinct from a low `LogGrade`: a graded
+<a id="L1232"></a>1232    /// result always decodes the header successfully first.
+<a id="L1233"></a>1233    type SegmentDecodeError = { CorruptionReason: string }
+<a id="L1234"></a>1234  
+<a id="L1235"></a>1235    let decodeSegment (current: Fingerprint) (bytes: byte[]) : Result&lt;DecodedSegment, SegmentDecodeError&gt; =
+<a id="L1236"></a>1236      try
+<a id="L1237"></a>1237        use ms = new MemoryStream(bytes)
+<a id="L1238"></a>1238        use br = new BinaryReader(ms)
+<a id="L1239"></a>1239        let fp = readFingerprint br
+<a id="L1240"></a>1240        let grade = Fingerprint.grade current fp
+<a id="L1241"></a>1241        match grade with
+<a id="L1242"></a>1242        | LogGrade.Impossible -&gt; Ok { Grade = grade; Fingerprint = fp; Events = []; TornTail = false }
+<a id="L1243"></a>1243        | LogGrade.Fine
+<a id="L1244"></a>1244        | LogGrade.Risky -&gt;
+<a id="L1245"></a>1245          let headerLength = int ms.Position
+<a id="L1246"></a>1246          let events, tornTail = decodeStream bytes.[headerLength ..]
+<a id="L1247"></a>1247          Ok { Grade = grade; Fingerprint = fp; Events = events; TornTail = tornTail }
+<a id="L1248"></a>1248      with ex -&gt; Error { CorruptionReason = ex.Message }
+<a id="L1249"></a>1249  
+<a id="L1250"></a>1250    /// TWIN: never wired into any production path. Skips the fingerprint
+<a id="L1251"></a>1251    /// header the same way `decodeSegment` does, but decodes the event
+<a id="L1252"></a>1252    /// stream regardless of grade: exactly the bug &quot;Impossible is never
+<a id="L1253"></a>1253    /// folded&quot; exists to prevent. Kept only so a DST invariant can be shown
+<a id="L1254"></a>1254    /// to catch a regression back to it.
+<a id="L1255"></a>1255    let decodeSegmentIgnoringGradeTwin (bytes: byte[]) : LoggedEvent list =
+<a id="L1256"></a>1256      try
+<a id="L1257"></a>1257        use ms = new MemoryStream(bytes)
+<a id="L1258"></a>1258        use br = new BinaryReader(ms)
+<a id="L1259"></a>1259        readFingerprint br |&gt; ignore
+<a id="L1260"></a>1260        let headerLength = int ms.Position
+<a id="L1261"></a>1261        let events, _tornTail = decodeStream bytes.[headerLength ..]
+<a id="L1262"></a>1262        events
+<a id="L1263"></a>1263      with _ -&gt; []
+<a id="L1264"></a>1264  
+</pre></body></html>

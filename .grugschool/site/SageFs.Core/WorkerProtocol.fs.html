@@ -1,0 +1,850 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/WorkerProtocol.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/WorkerProtocol.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open SageFs.ProjectLoading
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  /// Cross-boundary protocol types shared between daemon and worker processes.
+<a id="L8"></a>   8  /// This module defines the wire contract — changes here affect all editor integrations.
+<a id="L9"></a>   9  module WorkerProtocol =
+<a id="L10"></a>  10  
+<a id="L11"></a>  11    /// Session identifier — opaque single-case DU enforcing validated 8-char hex format.
+<a id="L12"></a>  12    /// Construct via SessionId.newId() or SessionId.validate; extract via SessionId.value.
+<a id="L13"></a>  13    [&lt;Struct; CustomComparison; CustomEquality&gt;]
+<a id="L14"></a>  14    type SessionId = private SessionId of string
+<a id="L15"></a>  15      with
+<a id="L16"></a>  16      override x.ToString() = let (SessionId s) = x in s
+<a id="L17"></a>  17      override x.GetHashCode() = let (SessionId s) = x in s.GetHashCode()
+<a id="L18"></a>  18      override x.Equals(obj) =
+<a id="L19"></a>  19        match obj with
+<a id="L20"></a>  20        | :? SessionId as other -&gt; let (SessionId a) = x in let (SessionId b) = other in a = b
+<a id="L21"></a>  21        | _ -&gt; false
+<a id="L22"></a>  22      interface IComparable with
+<a id="L23"></a>  23        member x.CompareTo(obj) =
+<a id="L24"></a>  24          match obj with
+<a id="L25"></a>  25          | :? SessionId as other -&gt; let (SessionId a) = x in let (SessionId b) = other in String.Compare(a, b, StringComparison.Ordinal)
+<a id="L26"></a>  26          | _ -&gt; invalidArg &quot;obj&quot; &quot;not a SessionId&quot;
+<a id="L27"></a>  27      interface IComparable&lt;SessionId&gt; with
+<a id="L28"></a>  28        member x.CompareTo(other) = let (SessionId a) = x in let (SessionId b) = other in String.Compare(a, b, StringComparison.Ordinal)
+<a id="L29"></a>  29      interface IEquatable&lt;SessionId&gt; with
+<a id="L30"></a>  30        member x.Equals(other) = let (SessionId a) = x in let (SessionId b) = other in a = b
+<a id="L31"></a>  31  
+<a id="L32"></a>  32    /// Operations on SessionId values.
+<a id="L33"></a>  33    module SessionId =
+<a id="L34"></a>  34      /// Compiled regex pattern matching valid session IDs: exactly 8 lowercase hex chars.
+<a id="L35"></a>  35      let validPattern = System.Text.RegularExpressions.Regex(@&quot;^[0-9a-f]{8}$&quot;, System.Text.RegularExpressions.RegexOptions.Compiled)
+<a id="L36"></a>  36  
+<a id="L37"></a>  37      /// Extract the raw string value from a SessionId.
+<a id="L38"></a>  38      let value (SessionId s) = s
+<a id="L39"></a>  39  
+<a id="L40"></a>  40      /// Generate a new random SessionId (8-char lowercase hex).
+<a id="L41"></a>  41      let newId () = SessionId (Guid.NewGuid().ToString(&quot;N&quot;).[..7])
+<a id="L42"></a>  42  
+<a id="L43"></a>  43      /// Validate a session ID from an untrusted source (HTTP, MCP).
+<a id="L44"></a>  44      /// Session IDs are 8-char lowercase hex strings (truncated GUID).
+<a id="L45"></a>  45      let validate (raw: string) : Result&lt;SessionId, string&gt; =
+<a id="L46"></a>  46        match System.String.IsNullOrEmpty(raw) with
+<a id="L47"></a>  47        | true -&gt; Error &quot;session ID is empty&quot;
+<a id="L48"></a>  48        | false -&gt;
+<a id="L49"></a>  49          match validPattern.IsMatch(raw) with
+<a id="L50"></a>  50          | true -&gt; Ok (SessionId raw)
+<a id="L51"></a>  51          | false -&gt; Error (sprintf &quot;invalid session ID format: &#39;%s&#39;&quot; raw)
+<a id="L52"></a>  52  
+<a id="L53"></a>  53    /// Lifecycle state of a managed session — no stringly-typed matching.
+<a id="L54"></a>  54    [&lt;RequireQualifiedAccess&gt;]
+<a id="L55"></a>  55    type SessionStatus =
+<a id="L56"></a>  56      | Starting
+<a id="L57"></a>  57      | Ready
+<a id="L58"></a>  58      | Evaluating
+<a id="L59"></a>  59      /// Worker is running a dotnet build or similar multi-second compilation step.
+<a id="L60"></a>  60      /// Sets &quot;Building…&quot; status in the UI so the tool doesn&#39;t appear hung.
+<a id="L61"></a>  61      | Building of buildReason: string
+<a id="L62"></a>  62      | Faulted
+<a id="L63"></a>  63      /// The worker is alive but the FSI host process it drives died on its own. The session&#39;s state was in
+<a id="L64"></a>  64      /// that host and is gone; a reset starts a fresh one.
+<a id="L65"></a>  65      | HostCrashed of crash: HostCrash
+<a id="L66"></a>  66      | Restarting
+<a id="L67"></a>  67      | Stopped
+<a id="L68"></a>  68  
+<a id="L69"></a>  69    /// Conversion and parsing utilities for SessionStatus.
+<a id="L70"></a>  70    module SessionStatus =
+<a id="L71"></a>  71      /// Convert a SessionStatus to its human-readable label string.
+<a id="L72"></a>  72      let label = function
+<a id="L73"></a>  73        | SessionStatus.Starting -&gt; &quot;Starting&quot;
+<a id="L74"></a>  74        | SessionStatus.Ready -&gt; &quot;Ready&quot;
+<a id="L75"></a>  75        | SessionStatus.Evaluating -&gt; &quot;Evaluating&quot;
+<a id="L76"></a>  76        | SessionStatus.Building reason -&gt; sprintf &quot;Building (%s)&quot; reason
+<a id="L77"></a>  77        | SessionStatus.Faulted -&gt; &quot;Faulted&quot;
+<a id="L78"></a>  78        | SessionStatus.HostCrashed _ -&gt; &quot;HostCrashed&quot;
+<a id="L79"></a>  79        | SessionStatus.Restarting -&gt; &quot;Restarting&quot;
+<a id="L80"></a>  80        | SessionStatus.Stopped -&gt; &quot;Stopped&quot;
+<a id="L81"></a>  81  
+<a id="L82"></a>  82      /// Convert to SessionState for affordance checking.
+<a id="L83"></a>  83      /// Building counts as Evaluating — the session is busy but accepting status queries.
+<a id="L84"></a>  84      let toSessionState = function
+<a id="L85"></a>  85        | SessionStatus.Starting -&gt; SessionState.WarmingUp
+<a id="L86"></a>  86        | SessionStatus.Ready -&gt; SessionState.Ready
+<a id="L87"></a>  87        | SessionStatus.Evaluating -&gt; SessionState.Evaluating
+<a id="L88"></a>  88        | SessionStatus.Building _ -&gt; SessionState.Evaluating
+<a id="L89"></a>  89        | SessionStatus.Faulted -&gt; SessionState.Faulted
+<a id="L90"></a>  90        | SessionStatus.HostCrashed _ -&gt; SessionState.Faulted
+<a id="L91"></a>  91        | SessionStatus.Restarting -&gt; SessionState.WarmingUp
+<a id="L92"></a>  92        | SessionStatus.Stopped -&gt; SessionState.Faulted
+<a id="L93"></a>  93  
+<a id="L94"></a>  94      /// Parse a status label back into a SessionStatus. Handles &quot;Building (reason)&quot; format.
+<a id="L95"></a>  95      let parse = function
+<a id="L96"></a>  96        | &quot;Starting&quot; -&gt; Result.Ok SessionStatus.Starting
+<a id="L97"></a>  97        | &quot;Ready&quot; -&gt; Result.Ok SessionStatus.Ready
+<a id="L98"></a>  98        | &quot;Evaluating&quot; -&gt; Result.Ok SessionStatus.Evaluating
+<a id="L99"></a>  99        | &quot;Faulted&quot; -&gt; Result.Ok SessionStatus.Faulted
+<a id="L100"></a> 100        | &quot;Restarting&quot; -&gt; Result.Ok SessionStatus.Restarting
+<a id="L101"></a> 101        | &quot;Stopped&quot; -&gt; Result.Ok SessionStatus.Stopped
+<a id="L102"></a> 102        | &quot;HostCrashed&quot; -&gt; Result.Error &quot;HostCrashed carries the crash, which its label does not, so it cannot be parsed back&quot;
+<a id="L103"></a> 103        | s when s.StartsWith(&quot;Building (&quot;, StringComparison.Ordinal) -&gt;
+<a id="L104"></a> 104          let reason = s.[10 .. s.Length - 2]
+<a id="L105"></a> 105          Result.Ok (SessionStatus.Building reason)
+<a id="L106"></a> 106        | unknown -&gt; Result.Error (sprintf &quot;Unknown session status: &#39;%s&#39;&quot; unknown)
+<a id="L107"></a> 107  
+<a id="L108"></a> 108      /// Can accept new work?
+<a id="L109"></a> 109      let isOperational = function
+<a id="L110"></a> 110        | SessionStatus.Ready -&gt; true
+<a id="L111"></a> 111        | _ -&gt; false
+<a id="L112"></a> 112  
+<a id="L113"></a> 113      /// Alive (not stopped or faulted)?
+<a id="L114"></a> 114      let isAlive = function
+<a id="L115"></a> 115        | SessionStatus.Starting | SessionStatus.Ready
+<a id="L116"></a> 116        | SessionStatus.Evaluating | SessionStatus.Building _
+<a id="L117"></a> 117        | SessionStatus.Restarting -&gt; true
+<a id="L118"></a> 118        | SessionStatus.Faulted | SessionStatus.HostCrashed _ | SessionStatus.Stopped -&gt; false
+<a id="L119"></a> 119  
+<a id="L120"></a> 120    /// A daemon-tracked worker process&#39;s id and, once it reports one, its HTTP port.
+<a id="L121"></a> 121    type WorkerHandle = { Pid: int; Port: int option }
+<a id="L122"></a> 122  
+<a id="L123"></a> 123    /// What a restart is replacing. `ColdStart` is a real case with its own name:
+<a id="L124"></a> 124    /// a Faulted or Stopped session has no worker to replace, so nothing can
+<a id="L125"></a> 125    /// arrive late from one.
+<a id="L126"></a> 126    [&lt;RequireQualifiedAccess&gt;]
+<a id="L127"></a> 127    type PreviousWorker =
+<a id="L128"></a> 128      /// The old worker&#39;s pid, kept ONLY so a late exit/ready event from that
+<a id="L129"></a> 129      /// dying process can be recognized as stale and ignored (see the stale-pid
+<a id="L130"></a> 130      /// guards in SessionManager). It is not a live worker.
+<a id="L131"></a> 131      | Was of pid: int
+<a id="L132"></a> 132      | ColdStart
+<a id="L133"></a> 133  
+<a id="L134"></a> 134    module PreviousWorker =
+<a id="L135"></a> 135      let ofPid (pid: int option) : PreviousWorker =
+<a id="L136"></a> 136        match pid with
+<a id="L137"></a> 137        | Some p -&gt; PreviousWorker.Was p
+<a id="L138"></a> 138        | None -&gt; PreviousWorker.ColdStart
+<a id="L139"></a> 139  
+<a id="L140"></a> 140      let pid (previous: PreviousWorker) : int option =
+<a id="L141"></a> 141        match previous with
+<a id="L142"></a> 142        | PreviousWorker.Was p -&gt; Some p
+<a id="L143"></a> 143        | PreviousWorker.ColdStart -&gt; None
+<a id="L144"></a> 144  
+<a id="L145"></a> 145    /// Who faulted a session without saying why. Named, so a reader can tell
+<a id="L146"></a> 146    /// &quot;the worker told us it faulted&quot; from &quot;nothing was recorded&quot; instead of
+<a id="L147"></a> 147    /// each surface inventing its own sentence for a missing reason.
+<a id="L148"></a> 148    [&lt;RequireQualifiedAccess&gt;]
+<a id="L149"></a> 149    type FaultOrigin =
+<a id="L150"></a> 150      /// The worker&#39;s own status report said Faulted and carried no text.
+<a id="L151"></a> 151      | WorkerSelfReported
+<a id="L152"></a> 152      /// The fault reached the registry with no reason and no earlier one to keep.
+<a id="L153"></a> 153      | NotRecorded
+<a id="L154"></a> 154  
+<a id="L155"></a> 155    /// Why a session is faulted: what was reported, or who faulted it silently.
+<a id="L156"></a> 156    /// Build a `Reported` with `FaultReason.report`, which turns blank text into
+<a id="L157"></a> 157    /// an `Unexplained`, so a reader is never handed an empty reason.
+<a id="L158"></a> 158    [&lt;RequireQualifiedAccess&gt;]
+<a id="L159"></a> 159    type FaultReason =
+<a id="L160"></a> 160      | Reported of message: string
+<a id="L161"></a> 161      | Unexplained of origin: FaultOrigin
+<a id="L162"></a> 162      /// A start that ran out of patience on every attempt it was given, with the whole story: what it
+<a id="L163"></a> 163      /// waited for, how long, how many times, on what tier, and what the machine usually does.
+<a id="L164"></a> 164      | StartTimedOut of failure: StartFailure
+<a id="L165"></a> 165  
+<a id="L166"></a> 166    module FaultReason =
+<a id="L167"></a> 167      /// The reason for `message`; blank text is no reason at all.
+<a id="L168"></a> 168      let report (message: string) : FaultReason =
+<a id="L169"></a> 169        match String.IsNullOrWhiteSpace message with
+<a id="L170"></a> 170        | true -&gt; FaultReason.Unexplained FaultOrigin.NotRecorded
+<a id="L171"></a> 171        | false -&gt; FaultReason.Reported message
+<a id="L172"></a> 172  
+<a id="L173"></a> 173      /// The reason in words an agent or a person can act on. Never blank.
+<a id="L174"></a> 174      let describe (reason: FaultReason) : string =
+<a id="L175"></a> 175        match reason with
+<a id="L176"></a> 176        | FaultReason.StartTimedOut failure -&gt; StartEscalation.describe failure
+<a id="L177"></a> 177        | FaultReason.Reported message when not (String.IsNullOrWhiteSpace message) -&gt; message
+<a id="L178"></a> 178        | FaultReason.Reported _
+<a id="L179"></a> 179        | FaultReason.Unexplained FaultOrigin.NotRecorded -&gt;
+<a id="L180"></a> 180          &quot;No reason was recorded for this fault. The daemon log has the details.&quot;
+<a id="L181"></a> 181        | FaultReason.Unexplained FaultOrigin.WorkerSelfReported -&gt;
+<a id="L182"></a> 182          &quot;The worker reported a fault without saying why. The daemon log has the details.&quot;
+<a id="L183"></a> 183  
+<a id="L184"></a> 184    /// The daemon&#39;s own live status for one managed session (SessionInfo.Status).
+<a id="L185"></a> 185    /// Distinct from the worker&#39;s simpler self-reported SessionStatus (used in
+<a id="L186"></a> 186    /// WorkerStatusSnapshot) — a worker process has no notion of &quot;my own pid as
+<a id="L187"></a> 187    /// tracked by my supervisor&quot; or &quot;the fault reason the daemon chose to record
+<a id="L188"></a> 188    /// for me,&quot; so folding those into the wire type would force a worker to
+<a id="L189"></a> 189    /// fabricate data it doesn&#39;t own. This type instead folds what used to be
+<a id="L190"></a> 190    /// three independent optional fields on SessionInfo (FaultReason/WorkerPid/
+<a id="L191"></a> 191    /// WorkerPort) into the status itself, so illegal combinations — Ready with
+<a id="L192"></a> 192    /// no pid, a stale fault reason surviving into Ready, a stale port
+<a id="L193"></a> 193    /// surviving into Faulted — become unrepresentable.
+<a id="L194"></a> 194    [&lt;RequireQualifiedAccess&gt;]
+<a id="L195"></a> 195    type SessionLifecycleStatus =
+<a id="L196"></a> 196      | Starting of WorkerHandle
+<a id="L197"></a> 197      | Ready of WorkerHandle
+<a id="L198"></a> 198      | Evaluating of WorkerHandle
+<a id="L199"></a> 199      /// Worker is running a dotnet build or similar multi-second compilation step.
+<a id="L200"></a> 200      | Building of buildReason: string * worker: WorkerHandle
+<a id="L201"></a> 201      | Faulted of reason: FaultReason
+<a id="L202"></a> 202      /// The worker process is alive and still has its handle, but its FSI host died on its own. Not dead: a
+<a id="L203"></a> 203      /// reset through that worker is how the session comes back.
+<a id="L204"></a> 204      | HostCrashed of worker: WorkerHandle * crash: HostCrash
+<a id="L205"></a> 205      /// A restart in flight, and what it is replacing (see `PreviousWorker`).
+<a id="L206"></a> 206      | Restarting of previous: PreviousWorker
+<a id="L207"></a> 207      | Stopped
+<a id="L208"></a> 208  
+<a id="L209"></a> 209    /// Conversion and query utilities for SessionLifecycleStatus.
+<a id="L210"></a> 210    module SessionLifecycleStatus =
+<a id="L211"></a> 211      let workerPid = function
+<a id="L212"></a> 212        | SessionLifecycleStatus.Starting w
+<a id="L213"></a> 213        | SessionLifecycleStatus.Ready w
+<a id="L214"></a> 214        | SessionLifecycleStatus.Evaluating w -&gt; Some w.Pid
+<a id="L215"></a> 215        | SessionLifecycleStatus.Building(_, w) -&gt; Some w.Pid
+<a id="L216"></a> 216        | SessionLifecycleStatus.HostCrashed(w, _) -&gt; Some w.Pid
+<a id="L217"></a> 217        | SessionLifecycleStatus.Restarting previous -&gt; PreviousWorker.pid previous
+<a id="L218"></a> 218        | SessionLifecycleStatus.Faulted _ | SessionLifecycleStatus.Stopped -&gt; None
+<a id="L219"></a> 219  
+<a id="L220"></a> 220      let workerPort = function
+<a id="L221"></a> 221        | SessionLifecycleStatus.Starting w
+<a id="L222"></a> 222        | SessionLifecycleStatus.Ready w
+<a id="L223"></a> 223        | SessionLifecycleStatus.Evaluating w -&gt; w.Port
+<a id="L224"></a> 224        | SessionLifecycleStatus.Building(_, w) -&gt; w.Port
+<a id="L225"></a> 225        | SessionLifecycleStatus.HostCrashed(w, _) -&gt; w.Port
+<a id="L226"></a> 226        | SessionLifecycleStatus.Faulted _
+<a id="L227"></a> 227        | SessionLifecycleStatus.Restarting _
+<a id="L228"></a> 228        | SessionLifecycleStatus.Stopped -&gt; None
+<a id="L229"></a> 229  
+<a id="L230"></a> 230      let faultReason = function
+<a id="L231"></a> 231        | SessionLifecycleStatus.Faulted reason -&gt; Some reason
+<a id="L232"></a> 232        | _ -&gt; None
+<a id="L233"></a> 233  
+<a id="L234"></a> 234      /// True for a status with no live worker and nothing coming back on its
+<a id="L235"></a> 235      /// own — safe to release retained per-session state (recent output,
+<a id="L236"></a> 236      /// adaptive live bindings) even though the session RECORD itself may
+<a id="L237"></a> 237      /// still be kept around so the user can see why it died. `Restarting`
+<a id="L238"></a> 238      /// is deliberately NOT dead: a replacement worker is already spawning,
+<a id="L239"></a> 239      /// and the session is expected back shortly — reaping its state mid-swap
+<a id="L240"></a> 240      /// would just make the dashboard flash empty for no reason. See
+<a id="L241"></a> 241      /// `MemorySupervisor.SessionMemoryStatus.Dead`, which this maps onto.
+<a id="L242"></a> 242      let isDead = function
+<a id="L243"></a> 243        | SessionLifecycleStatus.Faulted _
+<a id="L244"></a> 244        | SessionLifecycleStatus.Stopped -&gt; true
+<a id="L245"></a> 245        | SessionLifecycleStatus.Starting _
+<a id="L246"></a> 246        | SessionLifecycleStatus.Ready _
+<a id="L247"></a> 247        | SessionLifecycleStatus.Evaluating _
+<a id="L248"></a> 248        | SessionLifecycleStatus.Building _
+<a id="L249"></a> 249        | SessionLifecycleStatus.HostCrashed _
+<a id="L250"></a> 250        | SessionLifecycleStatus.Restarting _ -&gt; false
+<a id="L251"></a> 251  
+<a id="L252"></a> 252      /// Update the port on a status that carries a worker handle; a no-op on
+<a id="L253"></a> 253      /// any status that doesn&#39;t (Faulted/Restarting/Stopped never do).
+<a id="L254"></a> 254      let withWorkerPort (port: int option) = function
+<a id="L255"></a> 255        | SessionLifecycleStatus.Starting w -&gt; SessionLifecycleStatus.Starting { w with Port = port }
+<a id="L256"></a> 256        | SessionLifecycleStatus.Ready w -&gt; SessionLifecycleStatus.Ready { w with Port = port }
+<a id="L257"></a> 257        | SessionLifecycleStatus.Evaluating w -&gt; SessionLifecycleStatus.Evaluating { w with Port = port }
+<a id="L258"></a> 258        | SessionLifecycleStatus.Building(reason, w) -&gt; SessionLifecycleStatus.Building(reason, { w with Port = port })
+<a id="L259"></a> 259        | SessionLifecycleStatus.HostCrashed(w, crash) -&gt; SessionLifecycleStatus.HostCrashed({ w with Port = port }, crash)
+<a id="L260"></a> 260        | other -&gt; other
+<a id="L261"></a> 261  
+<a id="L262"></a> 262      let label = function
+<a id="L263"></a> 263        | SessionLifecycleStatus.Starting _ -&gt; &quot;Starting&quot;
+<a id="L264"></a> 264        | SessionLifecycleStatus.Ready _ -&gt; &quot;Ready&quot;
+<a id="L265"></a> 265        | SessionLifecycleStatus.Evaluating _ -&gt; &quot;Evaluating&quot;
+<a id="L266"></a> 266        | SessionLifecycleStatus.Building(reason, _) -&gt; sprintf &quot;Building (%s)&quot; reason
+<a id="L267"></a> 267        | SessionLifecycleStatus.Faulted _ -&gt; &quot;Faulted&quot;
+<a id="L268"></a> 268        | SessionLifecycleStatus.HostCrashed _ -&gt; &quot;HostCrashed&quot;
+<a id="L269"></a> 269        | SessionLifecycleStatus.Restarting _ -&gt; &quot;Restarting&quot;
+<a id="L270"></a> 270        | SessionLifecycleStatus.Stopped -&gt; &quot;Stopped&quot;
+<a id="L271"></a> 271  
+<a id="L272"></a> 272      /// Convert to SessionState for affordance checking.
+<a id="L273"></a> 273      let toSessionState = function
+<a id="L274"></a> 274        | SessionLifecycleStatus.Starting _ -&gt; SessionState.WarmingUp
+<a id="L275"></a> 275        | SessionLifecycleStatus.Ready _ -&gt; SessionState.Ready
+<a id="L276"></a> 276        | SessionLifecycleStatus.Evaluating _ -&gt; SessionState.Evaluating
+<a id="L277"></a> 277        | SessionLifecycleStatus.Building _ -&gt; SessionState.Evaluating
+<a id="L278"></a> 278        | SessionLifecycleStatus.Faulted _ -&gt; SessionState.Faulted
+<a id="L279"></a> 279        | SessionLifecycleStatus.HostCrashed _ -&gt; SessionState.Faulted
+<a id="L280"></a> 280        | SessionLifecycleStatus.Restarting _ -&gt; SessionState.WarmingUp
+<a id="L281"></a> 281        | SessionLifecycleStatus.Stopped -&gt; SessionState.Faulted
+<a id="L282"></a> 282  
+<a id="L283"></a> 283      /// Can accept new work?
+<a id="L284"></a> 284      let isOperational = function
+<a id="L285"></a> 285        | SessionLifecycleStatus.Ready _ -&gt; true
+<a id="L286"></a> 286        | _ -&gt; false
+<a id="L287"></a> 287  
+<a id="L288"></a> 288      /// Alive (not stopped or faulted)?
+<a id="L289"></a> 289      let isAlive = function
+<a id="L290"></a> 290        | SessionLifecycleStatus.Starting _ | SessionLifecycleStatus.Ready _
+<a id="L291"></a> 291        | SessionLifecycleStatus.Evaluating _ | SessionLifecycleStatus.Building _
+<a id="L292"></a> 292        | SessionLifecycleStatus.Restarting _ -&gt; true
+<a id="L293"></a> 293        | SessionLifecycleStatus.Faulted _ | SessionLifecycleStatus.HostCrashed _ | SessionLifecycleStatus.Stopped -&gt; false
+<a id="L294"></a> 294  
+<a id="L295"></a> 295      /// Reconcile the daemon&#39;s own lifecycle status with what the worker
+<a id="L296"></a> 296      /// itself just self-reported (WorkerStatusSnapshot.Status, the simpler
+<a id="L297"></a> 297      /// wire-protocol SessionStatus). The worker&#39;s report carries no pid/port
+<a id="L298"></a> 298      /// — it has no notion of how the daemon is tracking it — so those are
+<a id="L299"></a> 299      /// carried over from whatever the daemon currently has recorded.
+<a id="L300"></a> 300      ///
+<a id="L301"></a> 301      /// Faulted and Stopped are TERMINAL: once the daemon has recorded one, a
+<a id="L302"></a> 302      /// live worker report can never undo it, no matter what it says. A `Get
+<a id="L303"></a> 303      /// Status` reply can legitimately arrive from a worker that has not
+<a id="L304"></a> 304      /// caught up to its own death yet — a hung process the parent-death
+<a id="L305"></a> 305      /// watchdog hasn&#39;t reaped, a reply that raced the fault the daemon
+<a id="L306"></a> 306      /// already learned about through another channel (WorkerExited, a spawn
+<a id="L307"></a> 307      /// failure) — and taking that reply at face value flips the registry
+<a id="L308"></a> 308      /// right back to &quot;Starting&quot;/&quot;Ready&quot;. That is exactly how `/health` and
+<a id="L309"></a> 309      /// `get_fsi_status` could disagree with a session&#39;s own registry entry:
+<a id="L310"></a> 310      /// the caller of this function (`get_fsi_status`, Mcp.fs) writes
+<a id="L311"></a> 311      /// `reconciled` straight back into the registry whenever it differs, so
+<a id="L312"></a> 312      /// the old, un-sticky version did not just MISREPORT a faulted session —
+<a id="L313"></a> 313      /// polling it could resurrect it. A genuine restart never goes through
+<a id="L314"></a> 314      /// this function: it replaces the registry entry outright with a fresh
+<a id="L315"></a> 315      /// status, so making the terminal cases sticky here closes only the
+<a id="L316"></a> 316      /// stale-poll hole, not restart.
+<a id="L317"></a> 317      let ofWorkerReport (current: SessionLifecycleStatus) (reported: SessionStatus) : SessionLifecycleStatus =
+<a id="L318"></a> 318        match current with
+<a id="L319"></a> 319        | SessionLifecycleStatus.Faulted _
+<a id="L320"></a> 320        | SessionLifecycleStatus.Stopped -&gt; current
+<a id="L321"></a> 321        | _ -&gt;
+<a id="L322"></a> 322        // A report that says a worker is alive needs a worker to attach it to. With
+<a id="L323"></a> 323        // no known pid (a cold restart) it cannot say whose it is, and a pid of 0
+<a id="L324"></a> 324        // would be a worker that never existed, so the status stands.
+<a id="L325"></a> 325        let attributed (build: WorkerHandle -&gt; SessionLifecycleStatus) : SessionLifecycleStatus =
+<a id="L326"></a> 326          match workerPid current with
+<a id="L327"></a> 327          | Some pid -&gt; build { Pid = pid; Port = workerPort current }
+<a id="L328"></a> 328          | None -&gt; current
+<a id="L329"></a> 329        match reported with
+<a id="L330"></a> 330        | SessionStatus.Starting -&gt; attributed SessionLifecycleStatus.Starting
+<a id="L331"></a> 331        | SessionStatus.Ready -&gt; attributed SessionLifecycleStatus.Ready
+<a id="L332"></a> 332        | SessionStatus.Evaluating -&gt; attributed SessionLifecycleStatus.Evaluating
+<a id="L333"></a> 333        | SessionStatus.Building reason -&gt; attributed (fun handle -&gt; SessionLifecycleStatus.Building (reason, handle))
+<a id="L334"></a> 334        | SessionStatus.Faulted -&gt; SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.WorkerSelfReported)
+<a id="L335"></a> 335        | SessionStatus.HostCrashed crash -&gt; attributed (fun handle -&gt; SessionLifecycleStatus.HostCrashed (handle, crash))
+<a id="L336"></a> 336        | SessionStatus.Restarting -&gt; SessionLifecycleStatus.Restarting (PreviousWorker.ofPid (workerPid current))
+<a id="L337"></a> 337        | SessionStatus.Stopped -&gt; SessionLifecycleStatus.Stopped
+<a id="L338"></a> 338  
+<a id="L339"></a> 339    /// All messages the daemon can send to a worker process.
+<a id="L340"></a> 340    /// Where the session&#39;s code runs, as far as a profiler is concerned: the process to attach to.
+<a id="L341"></a> 341    [&lt;RequireQualifiedAccess&gt;]
+<a id="L342"></a> 342    type HostProcess =
+<a id="L343"></a> 343      /// In a host process of its own, with this process id.
+<a id="L344"></a> 344      | Isolated of pid: int
+<a id="L345"></a> 345      /// Inside the worker process itself, so there is no process that holds only the user&#39;s code.
+<a id="L346"></a> 346      | InWorker
+<a id="L347"></a> 347      /// The session has no running FSI (it is starting, faulted or stopped).
+<a id="L348"></a> 348      | NotRunning
+<a id="L349"></a> 349  
+<a id="L350"></a> 350    [&lt;RequireQualifiedAccess&gt;]
+<a id="L351"></a> 351    type WorkerMessage =
+<a id="L352"></a> 352      | EvalCode of code: string * replyId: string
+<a id="L353"></a> 353      | CheckCode of code: string * replyId: string
+<a id="L354"></a> 354      | TypeCheckWithSymbols of code: string * filePath: string * replyId: string
+<a id="L355"></a> 355      | GetCompletions of code: string * cursorPos: int * limit: Features.AutoCompletion.CompletionLimit * replyId: string
+<a id="L356"></a> 356      /// The FCS tooltip for the named candidate at a caret. CompletionEntry carries no description across the worker
+<a id="L357"></a> 357      /// wire (a closure cannot be serialized), so the signature tool asks the one process holding FCS for just the one
+<a id="L358"></a> 358      /// tooltip it needs — one extra completion query instead of a description for every candidate in the set.
+<a id="L359"></a> 359      | DescribeCompletion of code: string * cursorPos: int * name: string * replyId: string
+<a id="L360"></a> 360      /// Every definition and use of a qualified name in the session&#39;s projects, each checked by the compiler under one
+<a id="L361"></a> 361      /// budget (`Timeouts.referencesCheck`). The answer says which projects it covers.
+<a id="L362"></a> 362      | GetReferences of qualifiedName: string * replyId: string
+<a id="L363"></a> 363      /// The process id of the host the session&#39;s FSI runs in, for the profile tool to record.
+<a id="L364"></a> 364      | GetHostProcess of replyId: string
+<a id="L365"></a> 365      | CancelEval
+<a id="L366"></a> 366      /// Cancel the eval of ONE request, named by the `replyId` its `EvalCode` carried: a timeout&#39;s cancel, which must never touch another
+<a id="L367"></a> 367      /// caller&#39;s eval. If that eval is running it is interrupted, if it is queued it never runs, if it has answered nothing happens.
+<a id="L368"></a> 368      | CancelEvalRequest of replyId: string
+<a id="L369"></a> 369      | LoadScript of filePath: string * replyId: string
+<a id="L370"></a> 370      | ResetSession of replyId: string
+<a id="L371"></a> 371      | HardResetSession of rebuild: bool * replyId: string
+<a id="L372"></a> 372      /// Bring the FSI host up to the build on disk, by a reset without a rebuild, if that loses nothing the user has in it (no
+<a id="L373"></a> 373      /// eval running, no definitions, no init script values, no buffer&#39;s tests, no test run: one in flight finishes first). The
+<a id="L374"></a> 374      /// answer says which.
+<a id="L375"></a> 375      | LevelRepl of replyId: string
+<a id="L376"></a> 376      | GetStatus of replyId: string
+<a id="L377"></a> 377      /// Pulled by the daemon on demand, AFTER an eval reply — never attached
+<a id="L378"></a> 378      /// to one. Building the live-value snapshot (reflection walk + JSON) used
+<a id="L379"></a> 379      /// to sit between the eval finishing and the caller getting its result;
+<a id="L380"></a> 380      /// this request lets the daemon ask for it separately (roast-4 #2).
+<a id="L381"></a> 381      | GetLiveValues of replyId: string
+<a id="L382"></a> 382      /// A click on a &quot;not evaluated&quot; row of the live-bindings pane: run that one getter under containment and answer with the
+<a id="L383"></a> 383      /// binding walked again. `path` is the labels from the binding down to the member.
+<a id="L384"></a> 384      | EvaluateLiveMember of binding: string * path: string list * replyId: string
+<a id="L385"></a> 385      /// Choose how much of a class the live-values walk may run, for this session from now on. Answered with a fresh reading.
+<a id="L386"></a> 386      | SetValueWalk of mode: ValueWalk * replyId: string
+<a id="L387"></a> 387      | RunTests of tests: Features.LiveTesting.TestCase array * maxParallelism: int * replyId: string
+<a id="L388"></a> 388      | GetTestDiscovery of replyId: string
+<a id="L389"></a> 389      /// Identity-preserving whole-file eval of a (possibly unsaved) editor
+<a id="L390"></a> 390      /// buffer for as-you-type live testing (live-testing-asyoutype-plan.md
+<a id="L391"></a> 391      /// Brief 3): `content` is evaluated through the same `EvalMode.File`
+<a id="L392"></a> 392      /// CompilationContext transform the file-watcher&#39;s on-disk reload uses,
+<a id="L393"></a> 393      /// with eval-time test discovery FORCED (Brief 2&#39;s `liveTestRediscover`
+<a id="L394"></a> 394      /// flag) so a brand-new or edited `[&lt;Tests&gt;]` value is scanned even when
+<a id="L395"></a> 395      /// it detours no existing method. `filePath` is used only for parsing/
+<a id="L396"></a> 396      /// identity (module-path derivation, diagnostics); the file on disk is
+<a id="L397"></a> 397      /// never read or written by this message.
+<a id="L398"></a> 398      | EvalLiveTestFile of filePath: string * content: string * replyId: string
+<a id="L399"></a> 399      | GetInstrumentationMaps of replyId: string
+<a id="L400"></a> 400      | RunApp of project: string * previous: AppRun.PreviousAddress * replyId: string
+<a id="L401"></a> 401      | StopApp of scope: AppRun.StopScope * replyId: string
+<a id="L402"></a> 402      /// Long poll: answered when the app is no longer Running with this run id.
+<a id="L403"></a> 403      | AwaitAppChange of runId: string * replyId: string
+<a id="L404"></a> 404      /// Hold one test for a debugger. Answered at once with the process to attach to and the ticket that releases it.
+<a id="L405"></a> 405      | DebugTestBegin of test: Features.LiveTesting.TestCase * replyId: string
+<a id="L406"></a> 406      /// Release the held test (the editor&#39;s debugger is attached) and wait up to `park` for it to finish. Safe to repeat.
+<a id="L407"></a> 407      | DebugTestContinue of ticket: string * park: TimeSpan * replyId: string
+<a id="L408"></a> 408      /// Choose where this worker&#39;s save pipeline takes its saves from. A trunk session takes them from landings only.
+<a id="L409"></a> 409      | SetSaveSource of source: Features.TrunkFollow.SaveSource * replyId: string
+<a id="L410"></a> 410      /// A landing moved these files under the worker. Run the save pipeline over each, the same one a person&#39;s save takes, and
+<a id="L411"></a> 411      /// answer with what it said about every file.
+<a id="L412"></a> 412      | ApplySaves of files: Features.TrunkFollow.SavedFile list * replyId: string
+<a id="L413"></a> 413      | Shutdown
+<a id="L414"></a> 414  
+<a id="L415"></a> 415    /// F# compiler diagnostic serialized for worker→daemon transport.
+<a id="L416"></a> 416    type WorkerDiagnostic = {
+<a id="L417"></a> 417      Severity: Features.Diagnostics.DiagnosticSeverity
+<a id="L418"></a> 418      Message: string
+<a id="L419"></a> 419      StartLine: int
+<a id="L420"></a> 420      StartColumn: int
+<a id="L421"></a> 421      EndLine: int
+<a id="L422"></a> 422      EndColumn: int
+<a id="L423"></a> 423      /// The FCS diagnostic&#39;s stable `ErrorNumber` (the &quot;39&quot; in &quot;FS0039&quot;), or 0
+<a id="L424"></a> 424      /// when not derived from a compiler diagnostic. See roast-5 item #10.
+<a id="L425"></a> 425      ErrorNumber: int
+<a id="L426"></a> 426    }
+<a id="L427"></a> 427  
+<a id="L428"></a> 428    /// Conversion from wire-format WorkerDiagnostic to domain Diagnostic.
+<a id="L429"></a> 429    module WorkerDiagnostic =
+<a id="L430"></a> 430      /// Convert a WorkerDiagnostic to the rich Features.Diagnostics.Diagnostic type.
+<a id="L431"></a> 431      let toDiagnostic (wd: WorkerDiagnostic) : Features.Diagnostics.Diagnostic =
+<a id="L432"></a> 432        { Message = wd.Message
+<a id="L433"></a> 433          Subcategory = &quot;&quot;
+<a id="L434"></a> 434          Range = { StartLine = wd.StartLine; StartColumn = wd.StartColumn
+<a id="L435"></a> 435                    EndLine = wd.EndLine; EndColumn = wd.EndColumn }
+<a id="L436"></a> 436          Severity = wd.Severity
+<a id="L437"></a> 437          ErrorNumber = wd.ErrorNumber }
+<a id="L438"></a> 438  
+<a id="L439"></a> 439    /// Point-in-time snapshot of worker session health and performance metrics.
+<a id="L440"></a> 440    type WorkerStatusSnapshot = {
+<a id="L441"></a> 441      Status: SessionStatus
+<a id="L442"></a> 442      StatusMessage: string option
+<a id="L443"></a> 443      EvalCount: int
+<a id="L444"></a> 444      AvgDurationMs: int64
+<a id="L445"></a> 445      MinDurationMs: int64
+<a id="L446"></a> 446      MaxDurationMs: int64
+<a id="L447"></a> 447      /// The loaded projects as the worker classified them (only it has the MSBuild properties).
+<a id="L448"></a> 448      Projects: ClassifiedProject list
+<a id="L449"></a> 449      /// The version of SageFs.Core the WORKER PROCESS actually has loaded —
+<a id="L450"></a> 450      /// reflected inside the worker itself (SageFs.Host/WorkerMain.fs), not
+<a id="L451"></a> 451      /// re-derived by the daemon. The daemon&#39;s own SageFs.Core.dll is a
+<a id="L452"></a> 452      /// SEPARATE process&#39;s assembly and can be older than what a freshly
+<a id="L453"></a> 453      /// rebuilt session&#39;s worker just loaded (the daemon isn&#39;t redeployed on
+<a id="L454"></a> 454      /// every `hard_reset_fsi_session rebuild=true` — only the worker is) —
+<a id="L455"></a> 455      /// get_fsi_status used to report the daemon&#39;s own version labeled as
+<a id="L456"></a> 456      /// &quot;the session&#39;s&quot; (Mcp.fs&#39;s old loadedCoreVersion(), reflecting
+<a id="L457"></a> 457      /// typeof&lt;SageFsError&gt;.Assembly from INSIDE the daemon process), which
+<a id="L458"></a> 458      /// told an agent to trust a number that was never the worker&#39;s.
+<a id="L459"></a> 459      CoreVersion: string
+<a id="L460"></a> 460    }
+<a id="L461"></a> 461  
+<a id="L462"></a> 462    /// Wire-friendly symbol reference for TypeCheckWithSymbols response
+<a id="L463"></a> 463    type WorkerSymbolRef = {
+<a id="L464"></a> 464      SymbolFullName: string
+<a id="L465"></a> 465      IsFromDefinition: bool
+<a id="L466"></a> 466      FilePath: string
+<a id="L467"></a> 467      Line: int
+<a id="L468"></a> 468    }
+<a id="L469"></a> 469  
+<a id="L470"></a> 470    /// Conversion between wire-format WorkerSymbolRef and domain SymbolReference.
+<a id="L471"></a> 471    module WorkerSymbolRef =
+<a id="L472"></a> 472      /// Convert a domain SymbolReference to the wire-friendly WorkerSymbolRef format.
+<a id="L473"></a> 473      let fromDomain (sr: Features.LiveTesting.SymbolReference) : WorkerSymbolRef =
+<a id="L474"></a> 474        { SymbolFullName = sr.SymbolFullName
+<a id="L475"></a> 475          IsFromDefinition = sr.UseKind = Features.LiveTesting.SymbolUseKind.Definition
+<a id="L476"></a> 476          FilePath = sr.FilePath
+<a id="L477"></a> 477          Line = sr.Line }
+<a id="L478"></a> 478  
+<a id="L479"></a> 479      /// Convert a wire-friendly WorkerSymbolRef back to the domain SymbolReference.
+<a id="L480"></a> 480      /// Definition/Reference distinction is encoded as a bool on the wire.
+<a id="L481"></a> 481      let toDomain (ws: WorkerSymbolRef) : Features.LiveTesting.SymbolReference =
+<a id="L482"></a> 482        { SymbolFullName = ws.SymbolFullName
+<a id="L483"></a> 483          UseKind =
+<a id="L484"></a> 484            match ws.IsFromDefinition with
+<a id="L485"></a> 485            | true -&gt; Features.LiveTesting.SymbolUseKind.Definition
+<a id="L486"></a> 486            | false -&gt; Features.LiveTesting.SymbolUseKind.Reference
+<a id="L487"></a> 487          UsedInTestId = None
+<a id="L488"></a> 488          FilePath = ws.FilePath
+<a id="L489"></a> 489          Line = ws.Line }
+<a id="L490"></a> 490  
+<a id="L491"></a> 491    /// All responses a worker process can send back to the daemon.
+<a id="L492"></a> 492    [&lt;RequireQualifiedAccess&gt;]
+<a id="L493"></a> 493    type WorkerResponse =
+<a id="L494"></a> 494      | EvalResult of replyId: string * result: Result&lt;string, SageFsError&gt; * diagnostics: WorkerDiagnostic list * metadata: Map&lt;string, string&gt;
+<a id="L495"></a> 495      | CheckResult of replyId: string * diagnostics: WorkerDiagnostic list
+<a id="L496"></a> 496      | TypeCheckWithSymbolsResult of replyId: string * diagnostics: WorkerDiagnostic list * symbolRefs: WorkerSymbolRef list
+<a id="L497"></a> 497      /// The candidates with the kind FCS gave each and the size of the set they came from, or why none could be listed.
+<a id="L498"></a> 498      | CompletionResult of replyId: string * answer: Features.AutoCompletion.CompletionAnswer&lt;Features.AutoCompletion.CompletionEntry&gt;
+<a id="L499"></a> 499      /// Reply to DescribeCompletion: the candidate&#39;s tooltip text, empty when the name is not in the set or FCS
+<a id="L500"></a> 500      /// offered no description. An empty tooltip is an answer, not a failure to reach the worker.
+<a id="L501"></a> 501      | DescriptionResult of replyId: string * description: string
+<a id="L502"></a> 502      /// Reply to GetReferences: what each project of the session said. The scope a reader may claim is derived from it
+<a id="L503"></a> 503      /// (`ReferenceReply.ofAnswer`), never carried beside it.
+<a id="L504"></a> 504      | ReferencesResult of replyId: string * answer: Features.ReferencesAnswer
+<a id="L505"></a> 505      /// Reply to GetHostProcess.
+<a id="L506"></a> 506      | HostProcessResult of replyId: string * host: HostProcess
+<a id="L507"></a> 507      | StatusResult of replyId: string * status: WorkerStatusSnapshot
+<a id="L508"></a> 508      /// Reply to GetLiveValues: the same JSON a Features.LiveValueTree.LiveValueSnapshot
+<a id="L509"></a> 509      /// serializes to today (the daemon already deserializes that type).
+<a id="L510"></a> 510      /// The JSON is a LiveBindingsPane.LiveValuesReading: the snapshot, the mode it was walked in and who chose the mode.
+<a id="L511"></a> 511      | LiveValuesResult of replyId: string * readingJson: string
+<a id="L512"></a> 512      /// Reply to EvaluateLiveMember: the JSON of a FsiProtocol.MemberOutcome.
+<a id="L513"></a> 513      | LiveMemberResult of replyId: string * outcomeJson: string
+<a id="L514"></a> 514      | EvalCancelled of wasRunning: bool
+<a id="L515"></a> 515      | ResetResult of replyId: string * result: Result&lt;unit, SageFsError&gt;
+<a id="L516"></a> 516      | HardResetResult of replyId: string * result: Result&lt;string, SageFsError&gt;
+<a id="L517"></a> 517      /// Reply to LevelRepl.
+<a id="L518"></a> 518      | LevelResult of replyId: string * answer: LevelAnswer
+<a id="L519"></a> 519      | ScriptLoaded of replyId: string * result: Result&lt;string, SageFsError&gt;
+<a id="L520"></a> 520      | TestRunResults of replyId: string * results: Features.LiveTesting.TestRunResult array
+<a id="L521"></a> 521      | InitialTestDiscovery of tests: Features.LiveTesting.TestCase array * providers: Features.LiveTesting.ProviderDescription list
+<a id="L522"></a> 522      /// Reply to EvalLiveTestFile. Mirrors InitialTestDiscovery&#39;s `(tests,
+<a id="L523"></a> 523      /// providers)` shape — same wire vocabulary, not a forked one — but
+<a id="L524"></a> 524      /// wrapped in a Result so a parse/eval failure is a first-class DU case
+<a id="L525"></a> 525      /// (fail-closed, Invariant 4 of live-testing-asyoutype-plan.md &#167;2)
+<a id="L526"></a> 526      /// instead of an exception: on Error, the worker&#39;s dynamic discovery and
+<a id="L527"></a> 527      /// run-test slots are left untouched and the caller must retain its
+<a id="L528"></a> 528      /// last-good state rather than wipe to a false-empty or false-green view.
+<a id="L529"></a> 529      /// On Ok, `tests` is already the LIVE MERGE (TestDiscoveryMerge.merge) of
+<a id="L530"></a> 530      /// the compiled baseline with the freshly eval&#39;d dynamic discovery.
+<a id="L531"></a> 531      | EvalLiveTestFileResult of
+<a id="L532"></a> 532          replyId: string *
+<a id="L533"></a> 533          result: Result&lt;Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list, SageFsError&gt;
+<a id="L534"></a> 534      | InstrumentationMapsResult of replyId: string * maps: Features.LiveTesting.InstrumentationMap array
+<a id="L535"></a> 535      | AppRunResult of replyId: string * result: Result&lt;AppRun.AppRunState, SageFsError&gt;
+<a id="L536"></a> 536      /// Reply to DebugTestBegin and DebugTestContinue: the host agent&#39;s `TestDebug.DebugBegin` or `TestDebug.DebugProgress`
+<a id="L537"></a> 537      /// as wire JSON (those types live in the host&#39;s own sources, which this file precedes, so they cannot be named here;
+<a id="L538"></a> 538      /// the daemon read what it asked for back with `Serialization.tryDeserialize`).
+<a id="L539"></a> 539      | DebugTestAnswer of replyId: string * answerJson: string
+<a id="L540"></a> 540      /// Reply to SetSaveSource: the source the worker now takes its saves from.
+<a id="L541"></a> 541      | SaveSourceSet of replyId: string * source: Features.TrunkFollow.SaveSource
+<a id="L542"></a> 542      /// Reply to ApplySaves: what the save pipeline said about every file (`Delivered`), or that this worker has no hot reload
+<a id="L543"></a> 543      /// pipeline to ask (`NoPipeline`).
+<a id="L544"></a> 544      | SavesApplied of replyId: string * outcome: Features.TrunkFollow.SessionOutcome
+<a id="L545"></a> 545      | WorkerReady
+<a id="L546"></a> 546      | WorkerShuttingDown
+<a id="L547"></a> 547      | WorkerError of SageFsError
+<a id="L548"></a> 548  
+<a id="L549"></a> 549    /// Transport abstraction — a function, not an interface.
+<a id="L550"></a> 550    /// Same signature works for named pipes, HTTP, or in-process.
+<a id="L551"></a> 551    type SessionProxy = WorkerMessage -&gt; Async&lt;WorkerResponse&gt;
+<a id="L552"></a> 552  
+<a id="L553"></a> 553    /// Which messages count as the session actually being USED, as opposed to
+<a id="L554"></a> 554    /// merely being checked on. `SessionInfo.LastActivity` (and therefore the
+<a id="L555"></a> 555    /// dashboard&#39;s idle detection, `SessionDisplay.displayStatus`) is only ever
+<a id="L556"></a> 556    /// as honest as this classification — a `GetStatus` poll must never count,
+<a id="L557"></a> 557    /// or a genuinely idle session could never show idle again.
+<a id="L558"></a> 558    [&lt;RequireQualifiedAccess&gt;]
+<a id="L559"></a> 559    module WorkerMessage =
+<a id="L560"></a> 560      let isActivity = function
+<a id="L561"></a> 561        | WorkerMessage.EvalCode _
+<a id="L562"></a> 562        | WorkerMessage.CheckCode _
+<a id="L563"></a> 563        | WorkerMessage.TypeCheckWithSymbols _
+<a id="L564"></a> 564        | WorkerMessage.GetCompletions _
+<a id="L565"></a> 565        | WorkerMessage.DescribeCompletion _
+<a id="L566"></a> 566        | WorkerMessage.GetReferences _
+<a id="L567"></a> 567        | WorkerMessage.LoadScript _
+<a id="L568"></a> 568        | WorkerMessage.RunTests _
+<a id="L569"></a> 569        | WorkerMessage.EvaluateLiveMember _
+<a id="L570"></a> 570        | WorkerMessage.EvalLiveTestFile _
+<a id="L571"></a> 571        | WorkerMessage.RunApp _
+<a id="L572"></a> 572        | WorkerMessage.StopApp _
+<a id="L573"></a> 573        | WorkerMessage.ApplySaves _
+<a id="L574"></a> 574        | WorkerMessage.DebugTestBegin _ -&gt; true
+<a id="L575"></a> 575        | WorkerMessage.CancelEval
+<a id="L576"></a> 576        | WorkerMessage.CancelEvalRequest _
+<a id="L577"></a> 577        | WorkerMessage.GetHostProcess _
+<a id="L578"></a> 578        | WorkerMessage.ResetSession _
+<a id="L579"></a> 579        | WorkerMessage.HardResetSession _
+<a id="L580"></a> 580        | WorkerMessage.LevelRepl _
+<a id="L581"></a> 581        | WorkerMessage.GetStatus _
+<a id="L582"></a> 582        | WorkerMessage.GetLiveValues _
+<a id="L583"></a> 583        | WorkerMessage.SetValueWalk _
+<a id="L584"></a> 584        | WorkerMessage.GetTestDiscovery _
+<a id="L585"></a> 585        | WorkerMessage.GetInstrumentationMaps _
+<a id="L586"></a> 586        | WorkerMessage.AwaitAppChange _
+<a id="L587"></a> 587        | WorkerMessage.DebugTestContinue _
+<a id="L588"></a> 588        | WorkerMessage.SetSaveSource _
+<a id="L589"></a> 589        | WorkerMessage.Shutdown -&gt; false
+<a id="L590"></a> 590  
+<a id="L591"></a> 591    /// What a message the daemon sends puts into (or takes out of) the worker&#39;s FSI session, as far as a confirming build
+<a id="L592"></a> 592    /// needs to know: a swap of the worker drops all of it.
+<a id="L593"></a> 593    [&lt;RequireQualifiedAccess&gt;]
+<a id="L594"></a> 594    type WorkPut =
+<a id="L595"></a> 595      /// Evaluated by hand: a REPL eval, or a script loaded.
+<a id="L596"></a> 596      | HandEval
+<a id="L597"></a> 597      /// The live loop evaluated this file&#39;s editor buffer.
+<a id="L598"></a> 598      | Buffer of file: string
+<a id="L599"></a> 599      /// A reset emptied the session.
+<a id="L600"></a> 600      | Cleared
+<a id="L601"></a> 601      /// A test is held in the worker&#39;s host for a debugger. A swap of the worker would take the host, and the hold with it.
+<a id="L602"></a> 602      | DebugHold
+<a id="L603"></a> 603      /// The held test ended or was never held. No message says so: the daemon&#39;s route reads the host&#39;s answer and notes it.
+<a id="L604"></a> 604      | DebugReleased
+<a id="L605"></a> 605      /// Nothing the session would miss.
+<a id="L606"></a> 606      | Nothing
+<a id="L607"></a> 607  
+<a id="L608"></a> 608    [&lt;RequireQualifiedAccess&gt;]
+<a id="L609"></a> 609    module WorkPut =
+<a id="L610"></a> 610      /// What this message puts into the session. Only the messages that define things, or empty the session, say
+<a id="L611"></a> 611      /// anything; the rest is `Nothing`.
+<a id="L612"></a> 612      let ofMessage (message: WorkerMessage) : WorkPut =
+<a id="L613"></a> 613        match message with
+<a id="L614"></a> 614        | WorkerMessage.EvalCode _
+<a id="L615"></a> 615        | WorkerMessage.LoadScript _ -&gt; WorkPut.HandEval
+<a id="L616"></a> 616        | WorkerMessage.EvalLiveTestFile (file, _, _) -&gt; WorkPut.Buffer file
+<a id="L617"></a> 617        | WorkerMessage.ResetSession _
+<a id="L618"></a> 618        | WorkerMessage.HardResetSession _ -&gt; WorkPut.Cleared
+<a id="L619"></a> 619        // A release is still the hold: it renews the daemon&#39;s note of it, so a test stopped at a breakpoint stays counted for as
+<a id="L620"></a> 620        // long as its editor keeps asking.
+<a id="L621"></a> 621        | WorkerMessage.DebugTestBegin _
+<a id="L622"></a> 622        | WorkerMessage.DebugTestContinue _ -&gt; WorkPut.DebugHold
+<a id="L623"></a> 623        // Every other message reads or runs what the session already holds. Each is listed, so a new message cannot slip
+<a id="L624"></a> 624        // by unconsidered.
+<a id="L625"></a> 625        | WorkerMessage.CheckCode _
+<a id="L626"></a> 626        | WorkerMessage.TypeCheckWithSymbols _
+<a id="L627"></a> 627        | WorkerMessage.GetCompletions _
+<a id="L628"></a> 628        | WorkerMessage.DescribeCompletion _
+<a id="L629"></a> 629        | WorkerMessage.GetReferences _
+<a id="L630"></a> 630        | WorkerMessage.CancelEval
+<a id="L631"></a> 631        | WorkerMessage.CancelEvalRequest _
+<a id="L632"></a> 632        | WorkerMessage.LevelRepl _
+<a id="L633"></a> 633        | WorkerMessage.GetStatus _
+<a id="L634"></a> 634        | WorkerMessage.GetLiveValues _
+<a id="L635"></a> 635        | WorkerMessage.EvaluateLiveMember _
+<a id="L636"></a> 636        | WorkerMessage.SetValueWalk _
+<a id="L637"></a> 637        | WorkerMessage.RunTests _
+<a id="L638"></a> 638        | WorkerMessage.GetTestDiscovery _
+<a id="L639"></a> 639        | WorkerMessage.GetInstrumentationMaps _
+<a id="L640"></a> 640        | WorkerMessage.GetHostProcess _
+<a id="L641"></a> 641        | WorkerMessage.RunApp _
+<a id="L642"></a> 642        | WorkerMessage.StopApp _
+<a id="L643"></a> 643        | WorkerMessage.AwaitAppChange _
+<a id="L644"></a> 644        | WorkerMessage.SetSaveSource _
+<a id="L645"></a> 645        | WorkerMessage.ApplySaves _
+<a id="L646"></a> 646        | WorkerMessage.Shutdown -&gt; WorkPut.Nothing
+<a id="L647"></a> 647  
+<a id="L648"></a> 648    /// What a reply says happened to the worker&#39;s FSI host.
+<a id="L649"></a> 649    [&lt;RequireQualifiedAccess&gt;]
+<a id="L650"></a> 650    type HostChange =
+<a id="L651"></a> 651      /// Replaced by a host built from the build on disk, by a hard reset: the manager takes it as a rebuilt host.
+<a id="L652"></a> 652      | HostRebuilt
+<a id="L653"></a> 653      /// The same, by a level the manager asked for: the manager judges that answer itself (a save that landed meanwhile reopens the gap).
+<a id="L654"></a> 654      | HostLeveled
+<a id="L655"></a> 655      /// Replaced by a host warmed on the build the old one ran (a soft reset).
+<a id="L656"></a> 656      | HostRewarmed
+<a id="L657"></a> 657      | HostUntouched
+<a id="L658"></a> 658  
+<a id="L659"></a> 659    /// What a reply says about the worker&#39;s FSI host. Every case is listed, so a new reply cannot slip by unconsidered.
+<a id="L660"></a> 660    [&lt;RequireQualifiedAccess&gt;]
+<a id="L661"></a> 661    module WorkerResponse =
+<a id="L662"></a> 662      /// What a reply says happened to the host: a hard reset that resolved Ok, or a level that answered Leveled, built it from the
+<a id="L663"></a> 663      /// build on disk; a soft reset that resolved Ok warmed a new one on the build it had.
+<a id="L664"></a> 664      let hostChange (response: WorkerResponse) : HostChange =
+<a id="L665"></a> 665        match response with
+<a id="L666"></a> 666        | WorkerResponse.HardResetResult(_, Result.Ok _) -&gt; HostChange.HostRebuilt
+<a id="L667"></a> 667        | WorkerResponse.LevelResult(_, LevelAnswer.Leveled) -&gt; HostChange.HostLeveled
+<a id="L668"></a> 668        | WorkerResponse.ResetResult(_, Result.Ok _) -&gt; HostChange.HostRewarmed
+<a id="L669"></a> 669        | WorkerResponse.HardResetResult(_, Result.Error _)
+<a id="L670"></a> 670        | WorkerResponse.ResetResult(_, Result.Error _)
+<a id="L671"></a> 671        | WorkerResponse.LevelResult(_, LevelAnswer.LevelDeferred _)
+<a id="L672"></a> 672        | WorkerResponse.LevelResult(_, LevelAnswer.LevelFailed _)
+<a id="L673"></a> 673        | WorkerResponse.EvalResult _
+<a id="L674"></a> 674        | WorkerResponse.CheckResult _
+<a id="L675"></a> 675        | WorkerResponse.TypeCheckWithSymbolsResult _
+<a id="L676"></a> 676        | WorkerResponse.CompletionResult _
+<a id="L677"></a> 677        | WorkerResponse.DescriptionResult _
+<a id="L678"></a> 678        | WorkerResponse.ReferencesResult _
+<a id="L679"></a> 679        | WorkerResponse.HostProcessResult _
+<a id="L680"></a> 680        | WorkerResponse.StatusResult _
+<a id="L681"></a> 681        | WorkerResponse.LiveValuesResult _
+<a id="L682"></a> 682        | WorkerResponse.LiveMemberResult _
+<a id="L683"></a> 683        | WorkerResponse.EvalCancelled _
+<a id="L684"></a> 684        | WorkerResponse.ScriptLoaded _
+<a id="L685"></a> 685        | WorkerResponse.TestRunResults _
+<a id="L686"></a> 686        | WorkerResponse.InitialTestDiscovery _
+<a id="L687"></a> 687        | WorkerResponse.EvalLiveTestFileResult _
+<a id="L688"></a> 688        | WorkerResponse.InstrumentationMapsResult _
+<a id="L689"></a> 689        | WorkerResponse.AppRunResult _
+<a id="L690"></a> 690        | WorkerResponse.DebugTestAnswer _
+<a id="L691"></a> 691        | WorkerResponse.SaveSourceSet _
+<a id="L692"></a> 692        | WorkerResponse.SavesApplied _
+<a id="L693"></a> 693        | WorkerResponse.WorkerReady
+<a id="L694"></a> 694        | WorkerResponse.WorkerShuttingDown
+<a id="L695"></a> 695        | WorkerResponse.WorkerError _ -&gt; HostChange.HostUntouched
+<a id="L696"></a> 696  
+<a id="L697"></a> 697    /// Wrapping helpers for `SessionProxy` — kept next to the type so every
+<a id="L698"></a> 698    /// place that resolves a proxy from worker URLs (`SessionManagementOps.GetProxy`,
+<a id="L699"></a> 699    /// `EffectDeps.GetProxy`) can apply the SAME behavior instead of hand-rolling it.
+<a id="L700"></a> 700    module SessionProxy =
+<a id="L701"></a> 701      /// Wrap a proxy so every activity-bearing message (see `WorkerMessage.isActivity`)
+<a id="L702"></a> 702      /// calls `touch` before being sent. This is the one place `TouchSession`
+<a id="L703"></a> 703      /// gets posted — no route into a worker can forget it, because none of
+<a id="L704"></a> 704      /// them call the worker any other way than through a `SessionProxy`.
+<a id="L705"></a> 705      let touching (touch: unit -&gt; unit) (proxy: SessionProxy) : SessionProxy =
+<a id="L706"></a> 706        fun msg -&gt;
+<a id="L707"></a> 707          match WorkerMessage.isActivity msg with
+<a id="L708"></a> 708          | true -&gt; touch ()
+<a id="L709"></a> 709          | false -&gt; ()
+<a id="L710"></a> 710          proxy msg
+<a id="L711"></a> 711  
+<a id="L712"></a> 712      /// Wrap a proxy so every message that defines something in the worker&#39;s session, or empties it, calls `put` before it
+<a id="L713"></a> 713      /// is sent. A confirming build asks what a swap of the worker would lose, and this is where that is counted: every
+<a id="L714"></a> 714      /// route into a worker goes through a proxy, so none can forget to say it.
+<a id="L715"></a> 715      let notingWork (put: WorkPut -&gt; unit) (proxy: SessionProxy) : SessionProxy =
+<a id="L716"></a> 716        fun msg -&gt;
+<a id="L717"></a> 717          match WorkPut.ofMessage msg with
+<a id="L718"></a> 718          | WorkPut.Nothing -&gt; ()
+<a id="L719"></a> 719          | work -&gt; put work
+<a id="L720"></a> 720          proxy msg
+<a id="L721"></a> 721  
+<a id="L722"></a> 722      /// Wrap a proxy so a hard reset of the worker&#39;s own FSI host that resolves Ok calls `rebuilt` before the caller hears the
+<a id="L723"></a> 723      /// answer. The host is then built from the build on disk, so a session that was behind its app is being brought level,
+<a id="L724"></a> 724      /// whoever asked for the reset (an editor, the dashboard, a level). Nothing else the worker says is touched.
+<a id="L725"></a> 725      let observingHostRebuilds (rebuilt: unit -&gt; unit) (proxy: SessionProxy) : SessionProxy =
+<a id="L726"></a> 726        fun msg -&gt;
+<a id="L727"></a> 727          async {
+<a id="L728"></a> 728            let! response = proxy msg
+<a id="L729"></a> 729            // Only a hard reset is answered with a resolved `HardResetResult`, so the reply alone says it.
+<a id="L730"></a> 730            match WorkerResponse.hostChange response with
+<a id="L731"></a> 731            | HostChange.HostRebuilt -&gt; rebuilt ()
+<a id="L732"></a> 732            | HostChange.HostLeveled
+<a id="L733"></a> 733            | HostChange.HostRewarmed
+<a id="L734"></a> 734            | HostChange.HostUntouched -&gt; ()
+<a id="L735"></a> 735            return response
+<a id="L736"></a> 736          }
+<a id="L737"></a> 737  
+<a id="L738"></a> 738    /// Metadata for a managed session — displayed in dashboard, stored in persistence.
+<a id="L739"></a> 739    type SessionInfo = {
+<a id="L740"></a> 740      Id: SessionId
+<a id="L741"></a> 741      Name: string option
+<a id="L742"></a> 742      Projects: string list
+<a id="L743"></a> 743      WorkingDirectory: string
+<a id="L744"></a> 744      SolutionRoot: string option
+<a id="L745"></a> 745      CreatedAt: DateTime
+<a id="L746"></a> 746      LastActivity: DateTime
+<a id="L747"></a> 747      Status: SessionLifecycleStatus
+<a id="L748"></a> 748      Workflow: WorkflowTypes.SessionWorkflow
+<a id="L749"></a> 749      /// The project currently in focus for &quot;Run App&quot; operations.
+<a id="L750"></a> 750      ActiveProject: string option
+<a id="L751"></a> 751      /// Classification of all projects loaded in this session.
+<a id="L752"></a> 752      ProjectRoles: ClassifiedProject list
+<a id="L753"></a> 753      /// The app this session runs (&quot;Run App&quot;), as the user should see it.
+<a id="L754"></a> 754      App: AppRun.AppRunState
+<a id="L755"></a> 755      /// What the last rebuild of this session did, recorded by SessionManager
+<a id="L756"></a> 756      /// for every caller (MCP, dashboard, live testing, app run).
+<a id="L757"></a> 757      Rebuild: LastRebuild
+<a id="L758"></a> 758      /// What the worker last said a save did to the running process, recorded
+<a id="L759"></a> 759      /// by SessionManager from the worker&#39;s reload stream.
+<a id="L760"></a> 760      Reload: SessionReload
+<a id="L761"></a> 761      /// Whether the REPL and live tests run the same build as the app. Folded by SessionManager from the worker&#39;s reload stream,
+<a id="L762"></a> 762      /// and cleared when the worker is replaced.
+<a id="L763"></a> 763      Freshness: ReplFreshness
+<a id="L764"></a> 764    }
+<a id="L765"></a> 765  
+<a id="L766"></a> 766    /// Utilities for deriving display-friendly paths from session metadata.
+<a id="L767"></a> 767    module SessionInfo =
+<a id="L768"></a> 768      /// Walk up from `startDir` looking for the checkout root — a directory
+<a id="L769"></a> 769      /// carrying a checkout marker (`.git`, directory OR file — a worktree&#39;s
+<a id="L770"></a> 770      /// `.git` is a file). Delegates to `Checkout.classify`/`Checkout.root`;
+<a id="L771"></a> 771      /// kept as its own function (same name/signature as before) because
+<a id="L772"></a> 772      /// every existing caller resolves a plain `string option` root and does
+<a id="L773"></a> 773      /// not need the fuller `Checkout` classification (worktree branch, &quot;not
+<a id="L774"></a> 774      /// a git checkout&quot; vs &quot;no marker found&quot;) — see `SessionInfo.checkout`
+<a id="L775"></a> 775      /// below for that. FIXED: this used to check `Directory.Exists &quot;.git&quot;`
+<a id="L776"></a> 776      /// only, so from inside a git worktree it walked past the worktree&#39;s
+<a id="L777"></a> 777      /// `.git` FILE straight to the main checkout&#39;s `.git` DIRECTORY further
+<a id="L778"></a> 778      /// up and returned the WRONG (main checkout&#39;s) root — see
+<a id="L779"></a> 779      /// sagefs-multiagent-vision.md &#167;1.6 #2.
+<a id="L780"></a> 780      let findGitRoot (startDir: string) : string option =
+<a id="L781"></a> 781        Checkout.root (Checkout.classify startDir)
+<a id="L782"></a> 782  
+<a id="L783"></a> 783      /// The checkout a session&#39;s working directory sits in — a MAIN checkout,
+<a id="L784"></a> 784      /// a git WORKTREE (with its own branch), or no git checkout at all.
+<a id="L785"></a> 785      /// Computed on demand from `WorkingDirectory` rather than stored on
+<a id="L786"></a> 786      /// `SessionInfo`: `SessionInfo` is constructed as a full record literal
+<a id="L787"></a> 787      /// at ~50 call sites across the daemon and test suite, and `Checkout`
+<a id="L788"></a> 788      /// classification is a few cheap filesystem stats, so storing it would
+<a id="L789"></a> 789      /// only risk staleness for zero benefit over computing it where needed
+<a id="L790"></a> 790      /// (routing, list_sessions, the sidebar).
+<a id="L791"></a> 791      let checkout (info: SessionInfo) : Checkout.Checkout =
+<a id="L792"></a> 792        Checkout.classify info.WorkingDirectory
+<a id="L793"></a> 793  
+<a id="L794"></a> 794      /// Walk up from workingDir to find the nearest directory containing .sln or .slnx.
+<a id="L795"></a> 795      /// Skips directories that do not exist (graceful for tests and missing paths).
+<a id="L796"></a> 796      let findSolutionRoot (workingDir: string) =
+<a id="L797"></a> 797        let rec walk (dir: string) =
+<a id="L798"></a> 798          let parent = Path.GetDirectoryName dir
+<a id="L799"></a> 799          match isNull parent || parent = dir with
+<a id="L800"></a> 800          | true -&gt; None
+<a id="L801"></a> 801          | false -&gt;
+<a id="L802"></a> 802            let hasSln =
+<a id="L803"></a> 803              Directory.Exists dir &amp;&amp;
+<a id="L804"></a> 804              (Directory.GetFiles(dir, &quot;*.sln&quot;)
+<a id="L805"></a> 805               |&gt; Array.append (Directory.GetFiles(dir, &quot;*.slnx&quot;))
+<a id="L806"></a> 806               |&gt; Array.isEmpty
+<a id="L807"></a> 807               |&gt; not)
+<a id="L808"></a> 808            match hasSln with
+<a id="L809"></a> 809            | true -&gt; Some dir
+<a id="L810"></a> 810            | false -&gt; walk parent
+<a id="L811"></a> 811        walk workingDir
+<a id="L812"></a> 812  
+<a id="L813"></a> 813      /// Extract a short display name: last path segment of solution root or working dir.
+<a id="L814"></a> 814      let displayName (info: SessionInfo) =
+<a id="L815"></a> 815        let getLastSegment (path: string) =
+<a id="L816"></a> 816          let normalized = path.TrimEnd(&#39;/&#39;, &#39;\\&#39;).Replace(&#39;\\&#39;, &#39;/&#39;)
+<a id="L817"></a> 817          Path.GetFileName normalized
+<a id="L818"></a> 818        match info.SolutionRoot with
+<a id="L819"></a> 819        | Some root -&gt; getLastSegment root
+<a id="L820"></a> 820        | None -&gt; getLastSegment info.WorkingDirectory
+<a id="L821"></a> 821  
+<a id="L822"></a> 822    /// The daemon-to-worker wire: `Json.workerWire` (camelCase keys, F# unions as adjacent tags).
+<a id="L823"></a> 823    /// This module is the wire&#39;s name inside the protocol; `SageFs.Json` owns how it is written.
+<a id="L824"></a> 824    module Serialization =
+<a id="L825"></a> 825      /// The wire&#39;s options object, for the rare caller that needs one.
+<a id="L826"></a> 826      let jsonOptions = Json.optionsOf Json.workerWire
+<a id="L827"></a> 827  
+<a id="L828"></a> 828      /// Serialize a value to the wire&#39;s JSON text.
+<a id="L829"></a> 829      let serialize&lt;&#39;T&gt; (value: &#39;T) : string =
+<a id="L830"></a> 830        Json.serialize Json.workerWire value
+<a id="L831"></a> 831  
+<a id="L832"></a> 832      /// Read wire JSON back into a value. A payload that does not parse, or does not have the
+<a id="L833"></a> 833      /// shape of `&#39;T`, is an `Error` carrying why.
+<a id="L834"></a> 834      let tryDeserialize&lt;&#39;T&gt; (json: string) : Result&lt;&#39;T, SageFsError&gt; =
+<a id="L835"></a> 835        Json.deserialize&lt;&#39;T&gt; Json.workerWire json
+<a id="L836"></a> 836        |&gt; Result.mapError (fun error -&gt; SageFsError.JsonParseError(&quot;the worker wire&quot;, JsonError.describe error))
+<a id="L837"></a> 837  
+<a id="L838"></a> 838      /// `tryDeserialize` that raises a `JsonException` carrying the reason. It stays for the callers
+<a id="L839"></a> 839      /// in SageFs/ that still expect a value back; new code uses `tryDeserialize` and handles the
+<a id="L840"></a> 840      /// Error.
+<a id="L841"></a> 841      let deserialize&lt;&#39;T&gt; (json: string) : &#39;T =
+<a id="L842"></a> 842        match tryDeserialize&lt;&#39;T&gt; json with
+<a id="L843"></a> 843        | Result.Ok value -&gt; value
+<a id="L844"></a> 844        | Result.Error error -&gt; raise (System.Text.Json.JsonException(SageFsError.describe error))
+<a id="L845"></a> 845  
+</pre></body></html>

@@ -1,0 +1,1673 @@
+GRUG SCHOOL BRIEF: scripts/lemmings/ui/nvim
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (scripts/lemmings/ui/nvim) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 10
+lines of code: 2240
+project file: LemDriveNvim.fsproj
+entry files (a program starts here):
+  scripts/lemmings/ui/nvim/NvimMain.fs
+references these projects of the repository: none
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  .: 10 files, 2240 lines
+files with a demon-watch sign (a place where behaviour hides): none
+
+files in compile order (a file uses only what came before it):
+  scripts/lemmings/ui/nvim/EditorSandbox.fs (61 lines of code)
+  scripts/lemmings/ui/nvim/Ansi.fs (252 lines of code)
+  scripts/lemmings/ui/nvim/NvimShot.fs (93 lines of code)
+  scripts/lemmings/ui/nvim/Nvim.fs (955 lines of code)
+  scripts/lemmings/ui/nvim/NvimTour.fs (371 lines of code)
+  scripts/lemmings/ui/nvim/NvimOracle.fs (459 lines of code)
+  scripts/lemmings/ui/nvim/NvimMain.fs (30 lines of code)
+  scripts/lemmings/ui/nvim/init.lua (17 lines of code)
+  scripts/lemmings/ui/nvim/run-nvim-lemming.fsx (1 lines of code)
+  scripts/lemmings/ui/nvim/run-nvim-tour.fsx (1 lines of code)
+
+SOURCE: 10 of 10 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== scripts/lemmings/ui/nvim/EditorSandbox.fs (103 lines)
+   1| /// The editor sandbox for a Neovim lemming: tmux and Neovim run in it, and a shell inside Neovim
+   2| /// (`:!`, `:terminal`, `:lua os.execute`, a filter like `!!sh`) can reach only what is mounted here.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:2#terminal]
+   3| /// A key list cannot be allow-listed down to "edits only", so the sandbox, not the key parser, is   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:3#cannot]
+   4| /// what decides what such a shell can reach. Pure: a description in, bubblewrap arguments out, so   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:4#description]
+   5| /// the walls can be read, and tested with a real bubblewrap, without starting an editor.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:5#starting]
+   6| ///
+   7| ///   writable   the workspace, and the tmux socket directory
+   8| ///   read-only  the workspace's .git (a repository names programs to run: hooks, fsmonitor,
+   9| ///              textconv), the Neovim install, the plugin, init.lua and the F# parser, the system   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:9#textconv]
+  10| ///   absent     everything else under the run directory: bin/ (the driver the harness later runs   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:10#everything]
+  11| ///              OUTSIDE every sandbox), out/ (the evidence), dotnethome, cmdchome; and a tmpfs   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:11#dotnethome]
+  12| ///              HOME, so no credential, cache or dotfile of the user's is in reach   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:12#credential]
+  13| ///
+  14| /// What it does NOT cut is the network: the plugin must reach the shared daemon on localhost, and a   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:14#network]
+  15| /// tour or task curls the app the daemon runs on another localhost port. The daemon is the product   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:15#another]
+  16| /// and runs F# for whoever asks it; that is accepted for this harness and written down in README.md.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:16#accepted]
+  17| /// The point of the mounts is that nothing the editor writes is code the harness runs later.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:17#nothing]
+  18| module LemDrive.EditorSandbox   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:18#EditorSandbox]
+  19| 
+  20| open System.IO   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:20#System]
+  21| 
+  22| /// What the harness puts in front of every `git` it runs on a workspace the editor could write to. The   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:22#front]
+  23| /// editor's .git is mounted read-only, and a repository is also a list of programs to run (hooks,   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:23#also]
+  24| /// fsmonitor, a pager, an external diff), so those are pinned off with `-c`, which beats every config file.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:24#pinned]
+  25| let harnessGitPins : string list =   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:25#harnessGitPins]
+  26|   [ "-c"; "core.fsmonitor=false"
+  27|     "-c"; "core.hooksPath=/dev/null"   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:27#hooksPath]
+  28|     "-c"; "core.pager=cat"
+  29|     "-c"; "diff.external=" ]
+  30| 
+  31| /// What the editor sandbox is built from.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:31#built]
+  32| type Editor =   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:32#type]
+  33|   { Home: string
+  34|     Workspace: string
+  35|     /// The run's out/ directory (the evidence), hidden except for the tmux socket and the editor's own files.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:35#hidden]
+  36|     Out: string
+  37|     NvimBin: string
+  38|     PluginDir: string
+  39|     /// The shared daemon's MCP port, which the plugin reads from the environment.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:39#environment]
+  40|     DaemonPort: int
+  41|     /// The workspace has a .git, which is then laid over read-only.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:41#then]
+  42|     HasGit: bool }   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:42#bool]
+  43| 
+  44| let private roBind (p: string) = [ "--ro-bind"; p; p ]
+  45| let private bind (p: string) = [ "--bind"; p; p ]
+  46| let private setenv (name: string) (value: string) = [ "--setenv"; name; value ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:46#value]
+  47| 
+  48| /// The system, an empty tmpfs HOME and its own pid, ipc and uts namespaces.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:48#namespaces]
+  49| let baseArgs (home: string) : string list =
+  50|   [ [ "--die-with-parent"; "--unshare-pid"; "--unshare-ipc"; "--unshare-uts"; "--clearenv" ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:50#clearenv]
+  51|     roBind "/usr" @ roBind "/etc"
+  52|     [ "--symlink"; "usr/bin"; "/bin"; "--symlink"; "usr/sbin"; "/sbin"; "--symlink"; "usr/lib"; "/lib"; "--symlink"; "usr/lib64"; "/lib64" ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:52#symlink]
+  53|     roBind "/run/systemd/resolve"   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:53#systemd]
+  54|     [ "--proc"; "/proc"; "--dev"; "/dev"; "--tmpfs"; "/tmp"; "--tmpfs"; home ] ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:54#proc]
+  55|   |> List.concat
+  56| 
+  57| /// The directory a Neovim install lives in: two levels above the binary (bob/nvim-bin/nvim).   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:57#levels]
+  58| let installDir (nvimBin: string) : string =
+  59|   match Path.GetDirectoryName nvimBin with
+  60|   | null -> nvimBin
+  61|   | bin -> (match Path.GetDirectoryName bin with null -> bin | d -> d)
+  62| 
+  63| /// The editor sandbox's bubblewrap arguments. Later mounts win, which is how .git becomes read-only
+  64| /// inside a writable workspace and how out/ becomes empty apart from its two exceptions.   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:64#exceptions]
+  65| let args (e: Editor) : string list =   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:65#args]
+  66|   let install = installDir e.NvimBin
+  67|   let ui = Path.Combine(e.Out, "ui")
+  68|   let tmux = Path.Combine(e.Out, "tmux")
+  69|   [ baseArgs e.Home
+  70|     roBind install
+  71|     roBind e.PluginDir
+  72|     bind e.Workspace
+  73|     (match e.HasGit with
+  74|      | true -> roBind (Path.Combine(e.Workspace, ".git"))   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:74#true]
+  75|      | false -> [])
+  76|     [ "--tmpfs"; e.Out ]
+  77|     bind tmux
+  78|     roBind ui
+  79|     [ "--chdir"; e.Workspace ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:79#chdir]
+  80|     setenv "HOME" e.Home
+  81|     setenv "PATH" (sprintf "%s/nightly/bin:%s/nvim-bin:/usr/bin:/bin" install install)   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:81#sprintf]
+  82|     setenv "LANG" "C.UTF-8" @ setenv "LC_ALL" "C.UTF-8" @ setenv "TERM" "tmux-256color"   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:82#LC_ALL]
+  83|     setenv "TMUX_TMPDIR" tmux   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:83#TMUX_TMPDIR]
+  84|     setenv "SAGEFS_NVIM_DIR" e.PluginDir   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:84#SAGEFS_NVIM_DIR]
+  85|     setenv "LEM_TS_DIR" (Path.Combine(ui, "ts"))   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:85#LEM_TS_DIR]
+  86|     setenv "SAGEFS_MCP_PORT" (string e.DaemonPort) ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:86#SAGEFS_MCP_PORT]
+  87|   |> List.concat
+  88| 
+  89| /// What a lemming (cmdc) is given on top of the core lemming sandbox, so the editor is reachable   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:89#reachable]
+  90| /// only through the driver: the workspace is read-only (a file changes only through the editor),   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:90#through]
+  91| /// its MCP file is overlaid with an empty server list (a UI lemming drives the editor, it does not   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:91#overlaid]
+  92| /// call MCP), and it sees the driver's unix socket, the driver tool and, when the task allows, the   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:92#allows]
+  93| /// plugin README. Later mounts win over the core sandbox's.
+  94| let lemmingExtras (e: Editor) (driveDir: string) : string list * (string * string) list =   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:94#lemmingExtras]
+  95|   let ipc = Path.Combine(e.Out, "ipc")
+  96|   [ [ "--ro-bind"; e.Workspace; e.Workspace ]
+  97|     [ "--ro-bind"; Path.Combine(e.Out, "ui", "empty-mcp.json"); Path.Combine(e.Workspace, ".mcp.json") ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:97#json]
+  98|     [ "--bind"; ipc; ipc ]
+  99|     [ "--ro-bind"; driveDir; "/lem/drive" ]
+ 100|     [ "--ro-bind"; Path.Combine(e.Out, "docs"); "/lem/docs" ] ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:100#docs]
+ 101|   |> List.concat,
+ 102|   [ "LEM_DRIVE_SOCKET", Path.Combine(ipc, "drive.sock") ]   [cite: scripts/lemmings/ui/nvim/EditorSandbox.fs:102#LEM_DRIVE_SOCKET]
+ 103| 
+
+=== scripts/lemmings/ui/nvim/Ansi.fs (325 lines, cut after 250 lines)
+   1| // ANSI terminal text to HTML, for the screenshots a design review reads.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:1#screenshots]
+   2| //
+   3| // `tmux capture-pane -e -p` returns the pane as text with SGR escape sequences. This turns it   [cite: scripts/lemmings/ui/nvim/Ansi.fs:3#capture]
+   4| // into cells (a character and a style), then into HTML with one <div> per row. Two rules   [cite: scripts/lemmings/ui/nvim/Ansi.fs:4#rules]
+   5| // make it safe to feed anything:   [cite: scripts/lemmings/ui/nvim/Ansi.fs:5#anything]
+   6| //   - it is total: any string in, a grid out, never an exception;   [cite: scripts/lemmings/ui/nvim/Ansi.fs:6#exception]
+   7| //   - the SGR cases it understands are a closed union (Sgr). Everything else, including every   [cite: scripts/lemmings/ui/nvim/Ansi.fs:7#understands]
+   8| //     other CSI sequence, OSC string and stray control character, is dropped, never printed.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:8#control]
+   9| // The visible text is never changed: the text of the HTML equals the text of the input with   [cite: scripts/lemmings/ui/nvim/Ansi.fs:9#visible]
+  10| // the escape sequences removed (a property test pins that).   [cite: scripts/lemmings/ui/nvim/Ansi.fs:10#property]
+  11| module LemDrive.Ansi   [cite: scripts/lemmings/ui/nvim/Ansi.fs:11#LemDrive]
+  12| 
+  13| open System
+  14| open System.Text
+  15| open System.Text.RegularExpressions   [cite: scripts/lemmings/ui/nvim/Ansi.fs:15#RegularExpressions]
+  16| 
+  17| type Color =
+  18|   | DefaultColor
+  19|   | Palette of int
+  20|   | Rgb of int * int * int
+  21| 
+  22| type Attr =
+  23|   | Bold
+  24|   | Dim
+  25|   | Italic
+  26|   | Underline
+  27|   | Reverse
+  28|   | Strike
+  29| 
+  30| type Style =
+  31|   { Fg: Color
+  32|     Bg: Color
+  33|     Attrs: Set<Attr> }
+  34| 
+  35| let plain : Style = { Fg = DefaultColor; Bg = DefaultColor; Attrs = Set.empty }   [cite: scripts/lemmings/ui/nvim/Ansi.fs:35#empty]
+  36| 
+  37| /// What one SGR parameter run means. The only things a style can ever be told to do.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:37#things]
+  38| type Sgr =
+  39|   | ResetAll
+  40|   | SetAttr of Attr
+  41|   | ClearAttr of Attr
+  42|   | SetFg of Color
+  43|   | SetBg of Color
+  44|   | Ignored of int
+  45| 
+  46| module Sgr =
+  47|   let private paletteMax = 255
+  48|   let private channelMax = 255
+  49|   let private standardColors = 8
+  50| 
+  51|   let private clamp (lo: int) (hi: int) (v: int) = max lo (min hi v)
+  52| 
+  53|   /// Reads the colour that follows a 38 or 48: `5;n` (palette) or `2;r;g;b` (true colour).   [cite: scripts/lemmings/ui/nvim/Ansi.fs:53#follows]
+  54|   /// Returns the colour and the rest of the parameters.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:54#parameters]
+  55|   let private extended (rest: int list) : (Color * int list) option =   [cite: scripts/lemmings/ui/nvim/Ansi.fs:55#option]
+  56|     match rest with
+  57|     | 5 :: n :: tail -> Some(Palette(clamp 0 paletteMax n), tail)
+  58|     | 2 :: r :: g :: b :: tail -> Some(Rgb(clamp 0 channelMax r, clamp 0 channelMax g, clamp 0 channelMax b), tail)
+  59|     | _ -> None
+  60| 
+  61|   let rec ofParams (ps: int list) : Sgr list =
+  62|     match ps with
+  63|     | [] -> []
+  64|     | 0 :: tail -> ResetAll :: ofParams tail
+  65|     | 1 :: tail -> SetAttr Bold :: ofParams tail
+  66|     | 2 :: tail -> SetAttr Dim :: ofParams tail
+  67|     | 3 :: tail -> SetAttr Italic :: ofParams tail
+  68|     | 4 :: tail -> SetAttr Underline :: ofParams tail
+  69|     | 7 :: tail -> SetAttr Reverse :: ofParams tail
+  70|     | 9 :: tail -> SetAttr Strike :: ofParams tail
+  71|     | 22 :: tail -> ClearAttr Bold :: ClearAttr Dim :: ofParams tail
+  72|     | 23 :: tail -> ClearAttr Italic :: ofParams tail
+  73|     | 24 :: tail -> ClearAttr Underline :: ofParams tail
+  74|     | 27 :: tail -> ClearAttr Reverse :: ofParams tail
+  75|     | 29 :: tail -> ClearAttr Strike :: ofParams tail
+  76|     | 39 :: tail -> SetFg DefaultColor :: ofParams tail
+  77|     | 49 :: tail -> SetBg DefaultColor :: ofParams tail
+  78|     | n :: tail when n >= 30 && n < 30 + standardColors -> SetFg(Palette(n - 30)) :: ofParams tail
+  79|     | n :: tail when n >= 40 && n < 40 + standardColors -> SetBg(Palette(n - 40)) :: ofParams tail
+  80|     | n :: tail when n >= 90 && n < 90 + standardColors -> SetFg(Palette(n - 90 + standardColors)) :: ofParams tail
+  81|     | n :: tail when n >= 100 && n < 100 + standardColors -> SetBg(Palette(n - 100 + standardColors)) :: ofParams tail
+  82|     | 38 :: tail ->
+  83|       match extended tail with
+  84|       | Some(color, rest) -> SetFg color :: ofParams rest
+  85|       | None -> Ignored 38 :: []
+  86|     | 48 :: tail ->
+  87|       match extended tail with
+  88|       | Some(color, rest) -> SetBg color :: ofParams rest
+  89|       | None -> Ignored 48 :: []
+  90|     | n :: tail -> Ignored n :: ofParams tail
+  91| 
+  92|   let apply (style: Style) (code: Sgr) : Style =
+  93|     match code with
+  94|     | ResetAll -> plain
+  95|     | SetAttr a -> { style with Attrs = Set.add a style.Attrs }
+  96|     | ClearAttr a -> { style with Attrs = Set.remove a style.Attrs }
+  97|     | SetFg c -> { style with Fg = c }
+  98|     | SetBg c -> { style with Bg = c }
+  99|     | Ignored _ -> style
+ 100| 
+ 101| type Cell = { Text: string; Style: Style }
+ 102| 
+ 103| // ---------------------------------------------------------------------------
+ 104| // Tokenising   [cite: scripts/lemmings/ui/nvim/Ansi.fs:104#Tokenising]
+ 105| // ---------------------------------------------------------------------------
+ 106| 
+ 107| let private esc = '\u001b'   [cite: scripts/lemmings/ui/nvim/Ansi.fs:107#u001b]
+ 108| let private bel = '\u0007'   [cite: scripts/lemmings/ui/nvim/Ansi.fs:108#u0007]
+ 109| 
+ 110| type private Token =
+ 111|   | Printable of string
+ 112|   | StyleChange of Sgr list
+ 113|   | NewLine
+ 114| 
+ 115| /// Parameter bytes of a CSI sequence are digits, ';' and ':'. A missing number is 0.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:115#Parameter]
+ 116| let private parseParams (text: string) : int list =
+ 117|   if text.Length = 0 then [ 0 ]
+ 118|   else
+ 119|     text.Split([| ';'; ':' |])   [cite: scripts/lemmings/ui/nvim/Ansi.fs:119#Split]
+ 120|     |> Array.map (fun p ->
+ 121|       match Int32.TryParse p with   [cite: scripts/lemmings/ui/nvim/Ansi.fs:121#TryParse]
+ 122|       | true, n -> n
+ 123|       | _ -> 0)
+ 124|     |> List.ofArray   [cite: scripts/lemmings/ui/nvim/Ansi.fs:124#ofArray]
+ 125| 
+ 126| let private isCsiFinal (c: char) = c >= '@' && c <= '~'
+ 127| 
+ 128| let private tokenize (input: string) : Token list =
+ 129|   let tokens = ResizeArray<Token>()
+ 130|   let mutable i = 0
+ 131|   while i < input.Length do
+ 132|     let c = input.[i]
+ 133|     if c = esc then
+ 134|       if i + 1 >= input.Length then
+ 135|         i <- i + 1
+ 136|       else
+ 137|         match input.[i + 1] with
+ 138|         | '[' ->
+ 139|           // CSI: parameter and intermediate bytes, then one final byte. An unterminated   [cite: scripts/lemmings/ui/nvim/Ansi.fs:139#unterminated]
+ 140|           // sequence swallows the rest of the input, which is the safe side to err on.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:140#swallows]
+ 141|           let mutable j = i + 2
+ 142|           while j < input.Length && not (isCsiFinal input.[j]) do
+ 143|             j <- j + 1
+ 144|           if j < input.Length then
+ 145|             if input.[j] = 'm' then tokens.Add(StyleChange(Sgr.ofParams (parseParams (input.Substring(i + 2, j - i - 2)))))
+ 146|             i <- j + 1
+ 147|           else
+ 148|             i <- input.Length
+ 149|         | ']' ->
+ 150|           // OSC: ends at BEL or ESC \   [cite: scripts/lemmings/ui/nvim/Ansi.fs:150#ends]
+ 151|           let mutable j = i + 2
+ 152|           let mutable finished = false
+ 153|           while j < input.Length && not finished do
+ 154|             if input.[j] = bel then
+ 155|               finished <- true
+ 156|               j <- j + 1
+ 157|             elif input.[j] = esc && j + 1 < input.Length && input.[j + 1] = '\\' then
+ 158|               finished <- true
+ 159|               j <- j + 2
+ 160|             else
+ 161|               j <- j + 1
+ 162|           i <- j
+ 163|         | next when next >= ' ' && next <= '/' ->   [cite: scripts/lemmings/ui/nvim/Ansi.fs:163#next]
+ 164|           // nF sequences such as ESC ( B (select a character set, which tmux writes after a   [cite: scripts/lemmings/ui/nvim/Ansi.fs:164#select]
+ 165|           // reset): intermediate bytes 0x20-0x2F, then one final byte. Without this the final   [cite: scripts/lemmings/ui/nvim/Ansi.fs:165#Without]
+ 166|           // byte would be printed as text.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:166#would]
+ 167|           let mutable j = i + 1
+ 168|           while j < input.Length && input.[j] >= ' ' && input.[j] <= '/' do
+ 169|             j <- j + 1
+ 170|           i <- min input.Length (j + 1)
+ 171|         | _ -> i <- i + 2
+ 172|     elif c = '\n' then
+ 173|       tokens.Add NewLine
+ 174|       i <- i + 1
+ 175|     elif c = '\t' then
+ 176|       tokens.Add(Printable " ")
+ 177|       i <- i + 1
+ 178|     elif Char.IsControl c then   [cite: scripts/lemmings/ui/nvim/Ansi.fs:178#IsControl]
+ 179|       i <- i + 1
+ 180|     elif Char.IsHighSurrogate c && i + 1 < input.Length && Char.IsLowSurrogate input.[i + 1] then   [cite: scripts/lemmings/ui/nvim/Ansi.fs:180#IsHighSurrogate]
+ 181|       tokens.Add(Printable(input.Substring(i, 2)))
+ 182|       i <- i + 2
+ 183|     elif Char.IsSurrogate c then   [cite: scripts/lemmings/ui/nvim/Ansi.fs:183#IsSurrogate]
+ 184|       tokens.Add(Printable "�")
+ 185|       i <- i + 1
+ 186|     else
+ 187|       tokens.Add(Printable(string c))
+ 188|       i <- i + 1
+ 189|   List.ofSeq tokens
+ 190| 
+ 191| /// The grid: one list of cells per row. An input with N newlines has N + 1 rows.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:191#newlines]
+ 192| let parse (input: string) : Cell list list =
+ 193|   let rows = ResizeArray<Cell list>()
+ 194|   let row = ResizeArray<Cell>()
+ 195|   let mutable style = plain
+ 196|   for token in tokenize input do
+ 197|     match token with
+ 198|     | Printable text -> row.Add { Text = text; Style = style }
+ 199|     | StyleChange codes -> style <- List.fold Sgr.apply style codes   [cite: scripts/lemmings/ui/nvim/Ansi.fs:199#codes]
+ 200|     | NewLine ->
+ 201|       rows.Add(List.ofSeq row)
+ 202|       row.Clear()
+ 203|   rows.Add(List.ofSeq row)
+ 204|   List.ofSeq rows
+ 205| 
+ 206| let plainText (grid: Cell list list) : string =   [cite: scripts/lemmings/ui/nvim/Ansi.fs:206#plainText]
+ 207|   grid
+ 208|   |> List.map (fun row -> row |> List.map (fun c -> c.Text) |> String.concat "")
+ 209|   |> String.concat "\n"
+ 210| 
+ 211| // ---------------------------------------------------------------------------
+ 212| // Colours   [cite: scripts/lemmings/ui/nvim/Ansi.fs:212#Colours]
+ 213| // ---------------------------------------------------------------------------
+ 214| 
+ 215| module Theme =
+ 216|   let DefaultFg = "#d4d4d4"   [cite: scripts/lemmings/ui/nvim/Ansi.fs:216#d4d4d4]
+ 217|   let DefaultBg = "#1e1e1e"   [cite: scripts/lemmings/ui/nvim/Ansi.fs:217#e1e1e]
+ 218| 
+ 219|   /// xterm's 16 base colours, tuned for a dark background.   [cite: scripts/lemmings/ui/nvim/Ansi.fs:219#colours]
+ 220|   let private baseColors =
+ 221|     [| "#000000"; "#cd3131"; "#0dbc79"; "#e5e510"; "#2472c8"; "#bc3fbc"; "#11a8cd"; "#e5e5e5"   [cite: scripts/lemmings/ui/nvim/Ansi.fs:221#cd3131]
+ 222|        "#666666"; "#f14c4c"; "#23d18b"; "#f5f543"; "#3b8eea"; "#d670d6"; "#29b8db"; "#ffffff" |]   [cite: scripts/lemmings/ui/nvim/Ansi.fs:222#f14c4c]
+ 223| 
+ 224|   let private cubeStart = 16
+ 225|   let private greyStart = 232
+ 226|   let private cubeSteps = 6
+ 227|   let private cubeLevel (n: int) = if n = 0 then 0 else 55 + n * 40
+ 228|   let private greyLevel (n: int) = 8 + n * 10
+ 229| 
+ 230|   let paletteHex (n: int) : string =
+ 231|     if n < cubeStart then baseColors.[max 0 n]
+ 232|     elif n < greyStart then
+ 233|       let k = n - cubeStart
+ 234|       sprintf "#%02x%02x%02x" (cubeLevel (k / (cubeSteps * cubeSteps))) (cubeLevel ((k / cubeSteps) % cubeSteps)) (cubeLevel (k % cubeSteps))
+ 235|     else
+ 236|       let g = greyLevel (min 23 (n - greyStart))
+ 237|       sprintf "#%02x%02x%02x" g g g
+ 238| 
+ 239|   let hex (color: Color) (fallback: string) : string =
+ 240|     match color with
+ 241|     | DefaultColor -> fallback
+ 242|     | Palette n -> paletteHex n
+ 243|     | Rgb(r, g, b) -> sprintf "#%02x%02x%02x" r g b
+ 244| 
+ 245| // ---------------------------------------------------------------------------
+ 246| // HTML
+ 247| // ---------------------------------------------------------------------------
+ 248| 
+ 249| let private escapeHtml (text: string) : string =
+ 250|   let sb = StringBuilder(text.Length)   [cite: scripts/lemmings/ui/nvim/Ansi.fs:250#StringBuilder]
+
+=== scripts/lemmings/ui/nvim/NvimShot.fs (119 lines)
+   1| // HTML to PNG for the terminal screenshots, with Playwright.NET (the package SageFs.Tests   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:1#screenshots]
+   2| // already uses). One fixed monospace font stack, one fixed cell size and a dark background, so   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:2#already]
+   3| // the same terminal state is always the same picture and a design review can compare them.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:3#picture]
+   4| //
+   5| // The browser is headless and runs in the harness process, outside every sandbox. It is given   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:5#harness]
+   6| // an environment with no DISPLAY, WAYLAND_DISPLAY or XDG_RUNTIME_DIR, so it cannot reach the   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:6#environment]
+   7| // desktop session even by accident.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:7#accident]
+   8| module LemDrive.NvimShot   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:8#LemDrive]
+   9| 
+  10| open System
+  11| open System.Collections.Generic   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:11#Generic]
+  12| open System.IO
+  13| open Microsoft.Playwright   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:13#Microsoft]
+  14| 
+  15| /// What every screenshot is drawn with. Recorded beside each PNG.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:15#Recorded]
+  16| module Look =
+  17|   let FontFamily = "'JetBrainsMono Nerd Font Mono', 'FiraCode Nerd Font Mono', 'Liberation Mono', monospace"   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:17#JetBrainsMono]
+  18|   let FontPx = 14
+  19|   let LineHeightPx = 18
+  20|   let PaddingPx = 8
+  21|   let ProbeCharacters = 10
+  22| 
+  23| type Rendered =
+  24|   { Png: string
+  25|     Columns: int
+  26|     Rows: int
+  27|     /// Measured width of one character cell, in pixels.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:27#character]
+  28|     CellWidthPx: float
+  29|     CellHeightPx: int
+  30|     ImageWidth: int
+  31|     ImageHeight: int
+  32|     FontFamily: string
+  33|     FontPx: int }
+  34| 
+  35| let private page (rowsHtml: string) (columns: int) : string =
+  36|   sprintf
+  37|     """<!doctype html><html><head><meta charset="utf-8"><style>   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:37#doctype]
+  38| html,body{margin:0;background:%s}   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:38#margin]
+  39| #term{display:inline-block;box-sizing:content-box;padding:%dpx;background:%s;color:%s;font-family:%s;font-size:%dpx;line-height:%dpx;white-space:normal;font-kerning:none;font-variant-ligatures:none}   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:39#ligatures]
+  40| .row{height:%dpx;min-height:%dpx;width:%dch;white-space:pre;overflow:hidden}   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:40#overflow]
+  41| .w{display:inline-block;width:2ch;font-style:normal;text-align:center}   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:41#center]
+  42| #probe{position:absolute;visibility:hidden;font-family:%s;font-size:%dpx;white-space:pre}   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:42#visibility]
+  43| </style></head><body><span id="probe">%s</span><div id="term">%s</div></body></html>"""   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:43#span]
+  44|     Ansi.Theme.DefaultBg Look.PaddingPx Ansi.Theme.DefaultBg Ansi.Theme.DefaultFg Look.FontFamily Look.FontPx Look.LineHeightPx   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:44#DefaultBg]
+  45|     Look.LineHeightPx Look.LineHeightPx columns
+  46|     Look.FontFamily Look.FontPx (String('0', Look.ProbeCharacters)) rowsHtml   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:46#String]
+  47| 
+  48| let private desktopVariables = set [ "DISPLAY"; "WAYLAND_DISPLAY"; "XDG_RUNTIME_DIR"; "DBUS_SESSION_BUS_ADDRESS" ]   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:48#DBUS_SESSION_BUS_ADDRESS]
+  49| 
+  50| let private browserEnvironment () : IDictionary<string, string> =
+  51|   let env = Dictionary<string, string>()
+  52|   for entry in Environment.GetEnvironmentVariables() |> Seq.cast<System.Collections.DictionaryEntry> do   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:52#GetEnvironmentVariables]
+  53|     match entry.Key, entry.Value with
+  54|     | (:? string as k), (:? string as v) when not (desktopVariables.Contains k) -> env.[k] <- v   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:54#Contains]
+  55|     | _ -> ()
+  56|   env :> IDictionary<string, string>
+  57| 
+  58| let private browser : Lazy<Result<IPlaywright * IBrowser, string>> =   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:58#IPlaywright]
+  59|   lazy   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:59#lazy]
+  60|     (try
+  61|       let pw = Playwright.CreateAsync().GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:61#CreateAsync]
+  62|       let launch = BrowserTypeLaunchOptions(Headless = true, Env = browserEnvironment ())   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:62#BrowserTypeLaunchOptions]
+  63|       let b = pw.Chromium.LaunchAsync(launch).GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:63#LaunchAsync]
+  64|       Result.Ok(pw, b)
+  65|      with ex ->
+  66|        Result.Error(sprintf "could not start headless Chromium through Playwright: %s (the browsers live in ~/.cache/ms-playwright)" ex.Message))   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:66#playwright]
+  67| 
+  68| let private widthOf (box: LocatorBoundingBoxResult | null) : float =
+  69|   match box with
+  70|   | null -> 0.0
+  71|   | b -> float b.Width
+  72| 
+  73| let private heightOf (box: LocatorBoundingBoxResult | null) : float =
+  74|   match box with
+  75|   | null -> 0.0
+  76|   | b -> float b.Height
+  77| 
+  78| /// Draws the grid to `pngPath`. `columns` x `rows` is the terminal size, so a row that is   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:78#Draws]
+  79| /// shorter than the terminal still gets its full width.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:79#shorter]
+  80| let renderPng (rowsHtml: string) (columns: int) (rows: int) (pngPath: string) : Result<Rendered, string> =   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:80#renderPng]
+  81|   match browser.Value with
+  82|   | Result.Error e -> Result.Error e
+  83|   | Result.Ok(_, b) ->
+  84|     let context = b.NewContextAsync(BrowserNewContextOptions(DeviceScaleFactor = 1.0f)).GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:84#BrowserNewContextOptions]
+  85|     try
+  86|       try
+  87|         let p = context.NewPageAsync().GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:87#NewPageAsync]
+  88|         p.SetContentAsync(page rowsHtml columns).GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:88#SetContentAsync]
+  89|         let probe = p.Locator("#probe").BoundingBoxAsync().GetAwaiter().GetResult()
+  90|         let term = p.Locator("#term")
+  91|         match Path.GetDirectoryName pngPath with   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:91#GetDirectoryName]
+  92|         | null -> ()
+  93|         | dir -> Directory.CreateDirectory dir |> ignore   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:93#CreateDirectory]
+  94|         term.ScreenshotAsync(LocatorScreenshotOptions(Path = pngPath)).GetAwaiter().GetResult() |> ignore   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:94#LocatorScreenshotOptions]
+  95|         let box = term.BoundingBoxAsync().GetAwaiter().GetResult()
+  96|         Result.Ok
+  97|           { Png = pngPath
+  98|             Columns = columns
+  99|             Rows = rows
+ 100|             CellWidthPx = widthOf probe / float Look.ProbeCharacters
+ 101|             CellHeightPx = Look.LineHeightPx
+ 102|             ImageWidth = int (widthOf box)
+ 103|             ImageHeight = int (heightOf box)
+ 104|             FontFamily = Look.FontFamily
+ 105|             FontPx = Look.FontPx }
+ 106|       with ex ->
+ 107|         Result.Error(sprintf "could not render %s: %s" pngPath ex.Message)
+ 108|     finally   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:108#finally]
+ 109|       (try context.CloseAsync().GetAwaiter().GetResult() with _ -> ())
+ 110| 
+ 111| /// Closes the shared browser. Safe to call when it never started.   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:111#started]
+ 112| let shutdown () : unit =   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:112#shutdown]
+ 113|   if browser.IsValueCreated then   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:113#IsValueCreated]
+ 114|     match browser.Value with
+ 115|     | Result.Ok(pw, b) ->
+ 116|       (try b.CloseAsync().GetAwaiter().GetResult() with _ -> ())
+ 117|       (try pw.Dispose() with _ -> ())   [cite: scripts/lemmings/ui/nvim/NvimShot.fs:117#Dispose]
+ 118|     | Result.Error _ -> ()
+ 119| 
+
+=== scripts/lemmings/ui/nvim/Nvim.fs (1157 lines, cut after 250 lines)
+   1| // The Neovim driver for UI lemmings.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:1#lemmings]
+   2| //
+   3| // A lemming gets a terminal-ish driver and nothing else: it can send keys to a Neovim
+   4| // that runs inside tmux, read the screen, wait, read :messages, and run three read-only   [cite: scripts/lemmings/ui/nvim/Nvim.fs:4#three]
+   5| // shell commands in a second tmux window. This TOOL has no command that runs Lua, calls   [cite: scripts/lemmings/ui/nvim/Nvim.fs:5#This]
+   6| // the plugin, or reaches the daemon. The lemming-side client   [cite: scripts/lemmings/ui/nvim/Nvim.fs:6#reaches]
+   7| // (`dotnet LemDrive.dll nvim <command>`) only talks to a unix socket, and the server on the   [cite: scripts/lemmings/ui/nvim/Nvim.fs:7#talks]
+   8| // other end of that socket only knows the closed command set below. The tmux socket itself
+   9| // never enters the lemming's sandbox, so a lemming cannot ask tmux to open a window of its own.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:9#enters]
+  10| //
+  11| // What this tool does NOT do is stop the KEYS from reaching a shell: Neovim is a real editor,   [cite: scripts/lemmings/ui/nvim/Nvim.fs:11#reaching]
+  12| // so `:!cmd`, `:terminal`, `:lua os.execute(...)` and `!!sh` all work when typed. A key list
+  13| // cannot be allow-listed down to "edits only", so that is not attempted here. What a shell   [cite: scripts/lemmings/ui/nvim/Nvim.fs:13#attempted]
+  14| // inside the editor can reach is fixed by the editor sandbox's mounts (EditorSandbox.fs:   [cite: scripts/lemmings/ui/nvim/Nvim.fs:14#mounts]
+  15| // only the workspace is writable, and its .git is read-only), and   [cite: scripts/lemmings/ui/nvim/Nvim.fs:15#writable]
+  16| // IsolationTests.fs pins it.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:16#IsolationTests]
+  17| //
+  18| // Pure parts (key notation, shell allow-list, screen header) are plain functions so they   [cite: scripts/lemmings/ui/nvim/Nvim.fs:18#functions]
+  19| // can be tried in the SageFs REPL. The process and socket parts sit below them.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:19#tried]
+  20| module LemDrive.Nvim
+  21| 
+  22| open System
+  23| open System.Diagnostics   [cite: scripts/lemmings/ui/nvim/Nvim.fs:23#Diagnostics]
+  24| open System.IO
+  25| open System.Net.Sockets   [cite: scripts/lemmings/ui/nvim/Nvim.fs:25#Sockets]
+  26| open System.Text
+  27| open System.Text.Json
+  28| open System.Text.RegularExpressions   [cite: scripts/lemmings/ui/nvim/Nvim.fs:28#RegularExpressions]
+  29| open System.Threading   [cite: scripts/lemmings/ui/nvim/Nvim.fs:29#Threading]
+  30| 
+  31| // ---------------------------------------------------------------------------
+  32| // Limits. Every number the driver depends on has a name.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:32#depends]
+  33| // ---------------------------------------------------------------------------
+  34| 
+  35| module Limits =
+  36|   let MaxWaitSeconds = 30
+  37|   let ScreenColumns = 140
+  38|   let ScreenRows = 40
+  39|   /// Time nvim gets to react to keys before the screen is read back.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:39#react]
+  40|   let KeySettleMs = 400
+  41|   /// A lone Escape followed at once by another key reads as Alt-<key> to nvim.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:41#followed]
+  42|   let EscapeSettleMs = 120
+  43|   let TmuxCallTimeoutMs = 10_000
+  44|   let ClientTimeoutMs = 120_000
+  45|   let StartupWaitMs = 30_000
+  46|   let StartupPollMs = 250
+  47|   let ShellPollMs = 200
+  48|   let ShellWaitMs = 25_000
+  49|   let ShellScrollback = 400
+  50|   let MaxMessagePages = 8
+  51|   let CurlDefaultMaxTimeSeconds = 15
+  52|   let CurlMaxTimeSeconds = 30
+  53|   let MaxShellOutputChars = 12_000
+  54| 
+  55| // ---------------------------------------------------------------------------
+  56| // Key notation: the vim spelling a user already knows (<Esc> <CR> <C-w> <M-CR>).   [cite: scripts/lemmings/ui/nvim/Nvim.fs:56#spelling]
+  57| // ---------------------------------------------------------------------------
+  58| 
+  59| type NamedKey =
+  60|   | Esc
+  61|   | Enter
+  62|   | Tab
+  63|   | Backspace
+  64|   | Space
+  65|   | Up
+  66|   | Down
+  67|   | Left
+  68|   | Right
+  69|   | Home
+  70|   | End
+  71|   | PageUp
+  72|   | PageDown
+  73|   | Delete
+  74|   | Insert
+  75|   | Function of int
+  76| 
+  77| let tmuxNamedKey (key: NamedKey) : string =
+  78|   match key with
+  79|   | Esc -> "Escape"
+  80|   | Enter -> "Enter"
+  81|   | Tab -> "Tab"
+  82|   | Backspace -> "BSpace"   [cite: scripts/lemmings/ui/nvim/Nvim.fs:82#BSpace]
+  83|   | Space -> "Space"
+  84|   | Up -> "Up"
+  85|   | Down -> "Down"
+  86|   | Left -> "Left"
+  87|   | Right -> "Right"
+  88|   | Home -> "Home"
+  89|   | End -> "End"
+  90|   | PageUp -> "PageUp"
+  91|   | PageDown -> "PageDown"
+  92|   | Delete -> "DC"
+  93|   | Insert -> "IC"
+  94|   | Function n -> sprintf "F%d" n
+  95| 
+  96| type BaseKey =
+  97|   | Named of NamedKey
+  98|   | Char of char
+  99| 
+ 100| type Chord =
+ 101|   { Ctrl: bool
+ 102|     Alt: bool
+ 103|     Shift: bool
+ 104|     Base: BaseKey }
+ 105| 
+ 106| type KeyToken =
+ 107|   | Text of string
+ 108|   | Key of Chord
+ 109| 
+ 110| let tmuxChord (chord: Chord) : string =
+ 111|   let prefix =
+ 112|     [ if chord.Ctrl then "C-"
+ 113|       if chord.Alt then "M-"
+ 114|       if chord.Shift then "S-" ]
+ 115|     |> String.concat ""
+ 116|   let baseName =
+ 117|     match chord.Base with
+ 118|     | Named key -> tmuxNamedKey key
+ 119|     | Char c -> string c
+ 120|   prefix + baseName
+ 121| 
+ 122| let private functionKeyMin = 1
+ 123| let private functionKeyMax = 12
+ 124| 
+ 125| let private tryNamedKey (name: string) : NamedKey option =
+ 126|   match name.ToLowerInvariant() with
+ 127|   | "esc" | "escape" -> Some Esc
+ 128|   | "cr" | "enter" | "return" -> Some Enter   [cite: scripts/lemmings/ui/nvim/Nvim.fs:128#return]
+ 129|   | "tab" -> Some Tab
+ 130|   | "bs" | "backspace" -> Some Backspace   [cite: scripts/lemmings/ui/nvim/Nvim.fs:130#backspace]
+ 131|   | "space" -> Some Space
+ 132|   | "up" -> Some Up
+ 133|   | "down" -> Some Down
+ 134|   | "left" -> Some Left   [cite: scripts/lemmings/ui/nvim/Nvim.fs:134#left]
+ 135|   | "right" -> Some Right   [cite: scripts/lemmings/ui/nvim/Nvim.fs:135#right]
+ 136|   | "home" -> Some Home   [cite: scripts/lemmings/ui/nvim/Nvim.fs:136#home]
+ 137|   | "end" -> Some End
+ 138|   | "pageup" -> Some PageUp   [cite: scripts/lemmings/ui/nvim/Nvim.fs:138#pageup]
+ 139|   | "pagedown" -> Some PageDown   [cite: scripts/lemmings/ui/nvim/Nvim.fs:139#pagedown]
+ 140|   | "del" | "delete" -> Some Delete   [cite: scripts/lemmings/ui/nvim/Nvim.fs:140#delete]
+ 141|   | "insert" -> Some Insert
+ 142|   | lower when lower.Length >= 2 && lower.[0] = 'f' ->
+ 143|     match Int32.TryParse(lower.Substring 1) with
+ 144|     | true, n when n >= functionKeyMin && n <= functionKeyMax -> Some(Function n)
+ 145|     | _ -> None
+ 146|   | _ -> None
+ 147| 
+ 148| /// Names that stand for one literal character, so a key list can still type `<` or `|`.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:148#Names]
+ 149| let private tryLiteralName (name: string) : string option =
+ 150|   match name.ToLowerInvariant() with
+ 151|   | "lt" -> Some "<"
+ 152|   | "bar" -> Some "|"
+ 153|   | "bslash" -> Some "\\"   [cite: scripts/lemmings/ui/nvim/Nvim.fs:153#bslash]
+ 154|   | "leader" -> Some "\\"   [cite: scripts/lemmings/ui/nvim/Nvim.fs:154#leader]
+ 155|   | _ -> None
+ 156| 
+ 157| let private tokenShape = Regex(@"^[A-Za-z0-9\-]+$", RegexOptions.Compiled)
+ 158| 
+ 159| let private parseChord (inner: string) : Result<KeyToken, string> =
+ 160|   let parts = inner.Split('-', StringSplitOptions.RemoveEmptyEntries) |> Array.toList
+ 161|   match List.rev parts with
+ 162|   | [] -> Result.Error(sprintf "empty key name <%s>" inner)
+ 163|   | baseName :: revModifiers ->
+ 164|     let modifiers = List.rev revModifiers |> List.map (fun m -> m.ToUpperInvariant())   [cite: scripts/lemmings/ui/nvim/Nvim.fs:164#ToUpperInvariant]
+ 165|     let unknown = modifiers |> List.filter (fun m -> m <> "C" && m <> "M" && m <> "A" && m <> "S")
+ 166|     match unknown with
+ 167|     | bad :: _ -> Result.Error(sprintf "unknown modifier '%s' in <%s> (use C, M or A, S)" bad inner)
+ 168|     | [] ->
+ 169|       let baseKey =
+ 170|         match tryNamedKey baseName with
+ 171|         | Some named -> Result.Ok(Named named)   [cite: scripts/lemmings/ui/nvim/Nvim.fs:171#named]
+ 172|         | None when baseName.Length = 1 -> Result.Ok(Char baseName.[0])
+ 173|         | None -> Result.Error(sprintf "unknown key name <%s>. To type a literal < write <lt>" inner)
+ 174|       baseKey
+ 175|       |> Result.map (fun b ->
+ 176|         Key
+ 177|           { Ctrl = List.contains "C" modifiers
+ 178|             Alt = List.contains "M" modifiers || List.contains "A" modifiers
+ 179|             Shift = List.contains "S" modifiers
+ 180|             Base = b })
+ 181| 
+ 182| /// Splits "ihello<Esc>:w<CR>" into text and keys. An unknown <name> is an error with a   [cite: scripts/lemmings/ui/nvim/Nvim.fs:182#Splits]
+ 183| /// reason, never typed silently, because a silent literal is how an Escape gets lost.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:183#silently]
+ 184| let parseKeys (input: string) : Result<KeyToken list, string> =
+ 185|   let tokens = ResizeArray<KeyToken>()
+ 186|   let text = StringBuilder()   [cite: scripts/lemmings/ui/nvim/Nvim.fs:186#StringBuilder]
+ 187|   let flush () =
+ 188|     if text.Length > 0 then
+ 189|       tokens.Add(Text(text.ToString()))
+ 190|       text.Clear() |> ignore   [cite: scripts/lemmings/ui/nvim/Nvim.fs:190#Clear]
+ 191|   let mutable error: string option = None
+ 192|   let mutable i = 0
+ 193|   while error.IsNone && i < input.Length do   [cite: scripts/lemmings/ui/nvim/Nvim.fs:193#IsNone]
+ 194|     let c = input.[i]
+ 195|     if c = '<' then
+ 196|       let close = input.IndexOf('>', i + 1)   [cite: scripts/lemmings/ui/nvim/Nvim.fs:196#IndexOf]
+ 197|       let inner = if close > i then input.Substring(i + 1, close - i - 1) else ""
+ 198|       if close > i && inner.Length > 0 && tokenShape.IsMatch inner then
+ 199|         match tryLiteralName inner with
+ 200|         | Some literal ->
+ 201|           text.Append literal |> ignore
+ 202|           i <- close + 1
+ 203|         | None ->
+ 204|           match parseChord inner with
+ 205|           | Result.Ok token ->
+ 206|             flush ()
+ 207|             tokens.Add token
+ 208|             i <- close + 1
+ 209|           | Result.Error reason -> error <- Some reason
+ 210|       else
+ 211|         text.Append c |> ignore
+ 212|         i <- i + 1
+ 213|     else
+ 214|       text.Append c |> ignore
+ 215|       i <- i + 1
+ 216|   match error with
+ 217|   | Some reason -> Result.Error reason
+ 218|   | None ->
+ 219|     flush ()
+ 220|     Result.Ok(List.ofSeq tokens)   [cite: scripts/lemmings/ui/nvim/Nvim.fs:220#ofSeq]
+ 221| 
+ 222| // ---------------------------------------------------------------------------
+ 223| // The shell window: curl, cat and ls, and nothing that can chain or redirect.   [cite: scripts/lemmings/ui/nvim/Nvim.fs:223#chain]
+ 224| // ---------------------------------------------------------------------------
+ 225| 
+ 226| type CurlFlag =
+ 227|   | Silent
+ 228|   | ShowErrors
+ 229|   | IncludeHeaders
+ 230|   | HeadOnly
+ 231|   | Verbose
+ 232| 
+ 233| let curlFlagText (flag: CurlFlag) : string =
+ 234|   match flag with
+ 235|   | Silent -> "-s"
+ 236|   | ShowErrors -> "-S"
+ 237|   | IncludeHeaders -> "-i"
+ 238|   | HeadOnly -> "-I"
+ 239|   | Verbose -> "-v"
+ 240| 
+ 241| type LsFlag =
+ 242|   | Long
+ 243|   | All
+ 244|   | OnePerLine
+ 245|   | Recursive
+ 246| 
+ 247| let lsFlagText (flag: LsFlag) : string =
+ 248|   match flag with
+ 249|   | Long -> "-l"
+ 250|   | All -> "-a"
+
+=== scripts/lemmings/ui/nvim/NvimTour.fs (454 lines, cut after 250 lines)
+   1| // Tours: a typed list of steps that drives the run's Neovim into the same states every time,   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:1#drives]
+   2| // without a lemming, and takes numbered shots along the way. A design reviewer reads the shots.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:2#numbered]
+   3| //
+   4| // A tour file is plain text, one step per line. Blank lines and lines that start with # are   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:4#plain]
+   5| // ignored. The steps are a closed set:   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:5#ignored]
+   6| //
+   7| //   keys <vim keys>              send keys, vim notation (the same as `nvim keys`)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:7#notation]
+   8| //   type <text>                  type the text as it is
+   9| //   wait <seconds>               wait 0 to 30 seconds
+  10| //   shot <name>                  save OUT/shots/NNN-<name>.png (+ .txt, .json)
+  11| //   expect "<text>" [within N]   the screen must show the text within N seconds (default 10),
+  12| //                                or the tour stops there and says what the screen showed   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:12#there]
+  13| //   resize <columns>x<rows>      resize the editor's terminal (20x8 up to 300x100)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:13#x100]
+  14| //   shell <curl|cat|ls ...>      the same read-only shell the lemming has
+  15| //
+  16| // Every step also writes a line to OUT/timeline.ndjson, so a recording can be lined up with it.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:16#recording]
+  17| module LemDrive.NvimTour   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:17#LemDrive]
+  18| 
+  19| open System
+  20| open System.Diagnostics   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:20#Diagnostics]
+  21| open System.IO
+  22| open System.Text
+  23| open System.Text.Json
+  24| open System.Text.RegularExpressions   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:24#RegularExpressions]
+  25| open System.Threading   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:25#Threading]
+  26| 
+  27| module Limits =
+  28|   let DefaultExpectSeconds = 10
+  29|   let MaxExpectSeconds = 120
+  30|   let ExpectPollMs = 500
+  31|   let MinColumns = 20
+  32|   let MaxColumns = 300
+  33|   let MinRows = 8
+  34|   let MaxRows = 100
+  35|   let ResizeSettleMs = 600
+  36| 
+  37| type TourStep =
+  38|   | StepKeys of string
+  39|   | StepType of string
+  40|   | StepWait of seconds: int
+  41|   | StepShot of name: string
+  42|   | StepExpect of text: string * withinSeconds: int   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:42#withinSeconds]
+  43|   | StepResize of columns: int * rows: int
+  44|   | StepShell of string
+  45|   /// Makes the session this run created (the one whose project path contains the text) the   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:45#contains]
+  46|   /// shared daemon's active session, the way `:SageFsSessions` would. The plugin's live-testing   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:46#SageFsSessions]
+  47|   /// commands act on the daemon's ACTIVE session, which on a shared daemon is somebody else's.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:47#commands]
+  48|   /// The runner puts the previous active session back when the tour ends.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:48#runner]
+  49|   | StepActivate of projectContains: string
+  50| 
+  51| /// The word a step starts with. The one place the step names are spelled.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:51#spelled]
+  52| let stepWord (step: TourStep) : string =
+  53|   match step with
+  54|   | StepKeys _ -> "keys"
+  55|   | StepType _ -> "type"
+  56|   | StepWait _ -> "wait"
+  57|   | StepShot _ -> "shot"
+  58|   | StepExpect _ -> "expect"
+  59|   | StepResize _ -> "resize"
+  60|   | StepShell _ -> "shell"
+  61|   | StepActivate _ -> "activate"
+  62| 
+  63| let private quoteText (text: string) : string =
+  64|   "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:64#Replace]
+  65| 
+  66| /// A step as it is written in a tour file. `parseLine (formatStep s)` gives `s` back.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:66#written]
+  67| let formatStep (step: TourStep) : string =
+  68|   match step with
+  69|   | StepKeys keys -> "keys " + keys
+  70|   | StepType text -> "type " + text
+  71|   | StepWait seconds -> sprintf "wait %d" seconds
+  72|   | StepShot name -> "shot " + name
+  73|   | StepExpect(text, within) -> sprintf "expect %s within %d" (quoteText text) within
+  74|   | StepResize(c, r) -> sprintf "resize %dx%d" c r
+  75|   | StepShell line -> "shell " + line
+  76|   | StepActivate text -> "activate " + text
+  77| 
+  78| type TourError =
+  79|   { Line: int
+  80|     Reason: string }
+  81| 
+  82| let private resizeShape = Regex(@"^(\d+)x(\d+)$", RegexOptions.Compiled)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:82#RegexOptions]
+  83| 
+  84| /// `"text with \" and \\ escapes" rest` -> (text, rest).   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:84#escapes]
+  85| let private takeQuoted (input: string) : Result<string * string, string> =
+  86|   if not (input.StartsWith "\"") then Result.Error "the text must be in double quotes, e.g. expect \"Connected\""   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:86#Connected]
+  87|   else
+  88|     let sb = StringBuilder()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:88#StringBuilder]
+  89|     let mutable i = 1
+  90|     let mutable closed = false
+  91|     let mutable failure: string option = None
+  92|     while not closed && failure.IsNone && i < input.Length do   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:92#IsNone]
+  93|       match input.[i] with
+  94|       | '\\' when i + 1 < input.Length ->
+  95|         sb.Append input.[i + 1] |> ignore
+  96|         i <- i + 2
+  97|       | '\\' -> failure <- Some "a backslash at the end of the text"   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:97#backslash]
+  98|       | '"' ->
+  99|         closed <- true
+ 100|         i <- i + 1
+ 101|       | c ->
+ 102|         sb.Append c |> ignore
+ 103|         i <- i + 1
+ 104|     match failure, closed with
+ 105|     | Some f, _ -> Result.Error f
+ 106|     | None, false -> Result.Error "the quoted text is never closed"   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:106#quoted]
+ 107|     | None, true -> Result.Ok(sb.ToString(), input.Substring(i).Trim())   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:107#ToString]
+ 108| 
+ 109| let private parseWithin (rest: string) : Result<int, string> =
+ 110|   if rest = "" then Result.Ok Limits.DefaultExpectSeconds
+ 111|   else
+ 112|     match rest.Split([| ' ' |], StringSplitOptions.RemoveEmptyEntries) with   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:112#StringSplitOptions]
+ 113|     | [| "within"; n |] ->
+ 114|       match Int32.TryParse n with
+ 115|       | true, v when v >= 1 && v <= Limits.MaxExpectSeconds -> Result.Ok v
+ 116|       | _ -> Result.Error(sprintf "within takes whole seconds from 1 to %d" Limits.MaxExpectSeconds)
+ 117|     | _ -> Result.Error "after the text only 'within <seconds>' is allowed"   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:117#allowed]
+ 118| 
+ 119| /// One line of a tour file. `None` for a blank line or a comment.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:119#comment]
+ 120| let parseLine (line: string) : Result<TourStep option, string> =
+ 121|   let trimmed = line.Trim()
+ 122|   if trimmed = "" || trimmed.StartsWith "#" then Result.Ok None
+ 123|   else
+ 124|     let word, rest =
+ 125|       match trimmed.IndexOf ' ' with   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:125#IndexOf]
+ 126|       | -1 -> trimmed, ""
+ 127|       | i -> trimmed.Substring(0, i), trimmed.Substring(i + 1).TrimStart()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:127#TrimStart]
+ 128|     let some step = Result.Ok(Some step)
+ 129|     match word.ToLowerInvariant() with   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:129#ToLowerInvariant]
+ 130|     | "keys" ->
+ 131|       if rest = "" then Result.Error "keys needs the keys to send" else some (StepKeys rest)
+ 132|     | "type" ->
+ 133|       if rest = "" then Result.Error "type needs the text to type" else some (StepType rest)
+ 134|     | "wait" ->
+ 135|       match Int32.TryParse rest with
+ 136|       | true, v when v >= 0 && v <= Nvim.Limits.MaxWaitSeconds -> some (StepWait v)
+ 137|       | _ -> Result.Error(sprintf "wait takes whole seconds from 0 to %d" Nvim.Limits.MaxWaitSeconds)
+ 138|     | "shot" ->
+ 139|       Nvim.parseShotName rest |> Result.bind (fun n -> some (StepShot n))   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:139#parseShotName]
+ 140|     | "expect" ->
+ 141|       takeQuoted rest
+ 142|       |> Result.bind (fun (text, after) ->
+ 143|         if text = "" then Result.Error "expect needs some text"
+ 144|         else parseWithin after |> Result.bind (fun within -> some (StepExpect(text, within))))
+ 145|     | "resize" ->
+ 146|       let m = resizeShape.Match rest   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:146#Match]
+ 147|       if not m.Success then Result.Error "resize takes <columns>x<rows>, e.g. resize 80x24"
+ 148|       else
+ 149|         let c = int m.Groups.[1].Value
+ 150|         let r = int m.Groups.[2].Value
+ 151|         if c < Limits.MinColumns || c > Limits.MaxColumns || r < Limits.MinRows || r > Limits.MaxRows then
+ 152|           Result.Error(sprintf "resize wants %dx%d up to %dx%d" Limits.MinColumns Limits.MinRows Limits.MaxColumns Limits.MaxRows)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:152#wants]
+ 153|         else some (StepResize(c, r))
+ 154|     | "shell" ->
+ 155|       if rest = "" then Result.Error "shell needs a command: curl, cat or ls" else some (StepShell rest)
+ 156|     | "activate" ->
+ 157|       if rest = "" then Result.Error "activate needs part of the project path, e.g. activate DemoEnv.Tests" else some (StepActivate rest)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:157#DemoEnv]
+ 158|     | other ->
+ 159|       Result.Error(sprintf "unknown step '%s'. The steps are keys, type, wait, shot, expect, resize, shell, activate" other)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:159#unknown]
+ 160| 
+ 161| /// A whole tour file. Every bad line is reported with its number, not just the first.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:161#reported]
+ 162| let parse (text: string) : Result<TourStep list, TourError list> =
+ 163|   let results =
+ 164|     text.Split('\n')
+ 165|     |> Array.mapi (fun i raw -> i + 1, parseLine (raw.TrimEnd('\r')))   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:165#mapi]
+ 166|     |> Array.toList   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:166#toList]
+ 167|   let errors =
+ 168|     results
+ 169|     |> List.choose (fun (n, r) ->
+ 170|       match r with
+ 171|       | Result.Error reason -> Some { Line = n; Reason = reason }
+ 172|       | Result.Ok _ -> None)
+ 173|   match errors with
+ 174|   | [] -> Result.Ok(results |> List.choose (fun (_, r) -> match r with Result.Ok(Some s) -> Some s | _ -> None))
+ 175|   | errs -> Result.Error errs
+ 176| 
+ 177| // ---------------------------------------------------------------------------
+ 178| // Running a tour.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:178#Running]
+ 179| // ---------------------------------------------------------------------------
+ 180| 
+ 181| type StepOutcome =
+ 182|   { index: int
+ 183|     step: string
+ 184|     ok: bool
+ 185|     detail: string
+ 186|     startMs: int64
+ 187|     endMs: int64 }
+ 188| 
+ 189| type TourReport =
+ 190|   { tour: string
+ 191|     passed: bool
+ 192|     steps: StepOutcome list }
+ 193| 
+ 194| let private nowMs () = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:194#ToUnixTimeMilliseconds]
+ 195| 
+ 196| let private firstLine (text: string) =
+ 197|   match text.Split('\n') with
+ 198|   | [||] -> ""
+ 199|   | lines -> lines.[0]
+ 200| 
+ 201| let private expectOnScreen (ctx: Nvim.ExecContext) (text: string) (within: int) : Result<string, string> =
+ 202|   let deadline = DateTime.UtcNow.AddSeconds(float within)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:202#AddSeconds]
+ 203|   let rec poll () =
+ 204|     match Nvim.snapshot ctx.Tmux with   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:204#snapshot]
+ 205|     | Result.Error e -> Result.Error e
+ 206|     | Result.Ok snap ->
+ 207|       let screen = String.concat "\n" snap.Rows
+ 208|       if screen.Contains text then Result.Ok(sprintf "saw \"%s\"" text)
+ 209|       elif DateTime.UtcNow > deadline then   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:209#elif]
+ 210|         Result.Error(sprintf "\"%s\" never appeared within %d s. The screen showed:\n%s" text within (Nvim.formatScreen snap))   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:210#formatScreen]
+ 211|       else
+ 212|         Thread.Sleep Limits.ExpectPollMs
+ 213|         poll ()
+ 214|   poll ()
+ 215| 
+ 216| /// The shared daemon, for the one step that needs it. Reads freely; writes only the active session.   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:216#freely]
+ 217| module private Daemon =
+ 218|   let private defaultPort = 37749
+ 219|   let private timeoutSeconds = 15
+ 220| 
+ 221|   let private port =
+ 222|     match Int32.TryParse(Environment.GetEnvironmentVariable "SAGEFS_MCP_PORT") with   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:222#GetEnvironmentVariable]
+ 223|     | true, p -> p
+ 224|     | _ -> defaultPort
+ 225| 
+ 226|   let private client =
+ 227|     let c = new System.Net.Http.HttpClient()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:227#HttpClient]
+ 228|     c.Timeout <- TimeSpan.FromSeconds(float timeoutSeconds)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:228#FromSeconds]
+ 229|     c
+ 230| 
+ 231|   let private url (path: string) = sprintf "http://localhost:%d%s" port path   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:231#localhost]
+ 232| 
+ 233|   let private get (path: string) : Result<string, string> =
+ 234|     try Result.Ok(client.GetStringAsync(url path).GetAwaiter().GetResult())   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:234#GetStringAsync]
+ 235|     with ex -> Result.Error(sprintf "GET %s: %s" path ex.Message)
+ 236| 
+ 237|   let private post (path: string) (body: string) : Result<string, string> =
+ 238|     try
+ 239|       use content = new System.Net.Http.StringContent(body, Encoding.UTF8, "application/json")   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:239#StringContent]
+ 240|       let r = client.PostAsync(url path, content).GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:240#PostAsync]
+ 241|       let text = r.Content.ReadAsStringAsync().GetAwaiter().GetResult()   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:241#ReadAsStringAsync]
+ 242|       if r.IsSuccessStatusCode then Result.Ok text else Result.Error(sprintf "POST %s answered %d: %s" path (int r.StatusCode) text)   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:242#IsSuccessStatusCode]
+ 243|     with ex -> Result.Error(sprintf "POST %s: %s" path ex.Message)
+ 244| 
+ 245|   type Listed =
+ 246|     { Id: string
+ 247|       WorkingDirectory: string
+ 248|       Projects: string list }
+ 249| 
+ 250|   let private text (e: JsonElement) (name: string) =   [cite: scripts/lemmings/ui/nvim/NvimTour.fs:250#JsonElement]
+
+=== scripts/lemmings/ui/nvim/NvimOracle.fs (573 lines, cut after 250 lines)
+   1| // Oracles and run summaries for the Neovim UI lemmings.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:1#summaries]
+   2| //
+   3| // The harness runs these OUTSIDE every sandbox, after the lemming has stopped. They read   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:3#OUTSIDE]
+   4| // what the harness itself recorded (the driver's call log, the numbered screens, the   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:4#recorded]
+   5| // workspace, the shared daemon's own API) and never take the model's word for anything,   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:5#anything]
+   6| // except where the task is "tell me what you saw": then the answer is checked against a   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:6#checked]
+   7| // value the editor had to compute, and against a screen that showed that value.
+   8| module LemDrive.NvimOracle   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:8#NvimOracle]
+   9| 
+  10| open System
+  11| open System.Collections.Generic   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:11#Collections]
+  12| open System.IO
+  13| open System.Net.Http
+  14| open System.Text.Json
+  15| open System.Text.Json.Nodes   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:15#Nodes]
+  16| open System.Text.RegularExpressions   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:16#RegularExpressions]
+  17| 
+  18| // ---------------------------------------------------------------------------
+  19| // The tasks, closed.
+  20| // ---------------------------------------------------------------------------
+  21| 
+  22| type UiTask =
+  23|   | UiEval
+  24|   | UiEditReeval
+  25|   | UiLiveTests
+  26|   | UiHotReload
+  27|   | UiFindHelp
+  28| 
+  29| let taskName (task: UiTask) : string =
+  30|   match task with
+  31|   | UiEval -> "ui-eval"
+  32|   | UiEditReeval -> "ui-edit-reeval"
+  33|   | UiLiveTests -> "ui-live-tests"
+  34|   | UiHotReload -> "ui-hot-reload"
+  35|   | UiFindHelp -> "ui-find-help"
+  36| 
+  37| let allTasks = [ UiEval; UiEditReeval; UiLiveTests; UiHotReload; UiFindHelp ]
+  38| 
+  39| let tryParseTask (text: string) : Result<UiTask, string> =
+  40|   match allTasks |> List.tryFind (fun t -> taskName t = text) with
+  41|   | Some t -> Result.Ok t
+  42|   | None -> Result.Error(sprintf "'%s' is not a UI task (%s)" text (allTasks |> List.map taskName |> String.concat ", "))
+  43| 
+  44| /// The values the tasks are built around. Each is something the editor has to compute or   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:44#something]
+  45| /// the lemming has to write, so it cannot be copied out of the prompt.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:45#cannot]
+  46| module Expect =
+  47|   /// ui-eval: the WindowSpec the project's own parseWindow builds, shown by the plugin.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:47#parseWindow]
+  48|   let EvalAnswer = @"Width\s*=\s*800"   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:48#Width]
+  49|   /// ui-edit-reeval and ui-live-tests: parseSeed (Some "-1") before and after the fix.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:49#parseSeed]
+  50|   let SeedBefore = "Some -1"
+  51|   let SeedAfter = "None"
+  52|   /// ui-hot-reload: the text the route answers with before and after the edit.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:52#answers]
+  53|   let HelloBefore = "Hello from Falco"   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:53#Falco]
+  54|   let HelloAfter = "Hello from Neovim"
+  55|   /// ui-find-help: how many real commands the lemming must name.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:55#many]
+  56|   let HelpCommandCount = 5
+  57| 
+  58| // ---------------------------------------------------------------------------
+  59| // Facts about a finished run, read from disk.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:59#finished]
+  60| // ---------------------------------------------------------------------------
+  61| 
+  62| type Call =
+  63|   { N: int
+  64|     Cmd: string
+  65|     Arg: string
+  66|     Ok: bool
+  67|     Ms: int64   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:67#int64]
+  68|     Screen: string }
+  69| 
+  70| type Screen = { File: string; Text: string }
+  71| 
+  72| type DaemonSession =
+  73|   { Id: string
+  74|     WorkingDirectory: string
+  75|     Status: string
+  76|     EvalCount: int
+  77|     TestsEnabled: bool option
+  78|     TestsPassed: int
+  79|     TestsFailed: int
+  80|     TestsTotal: int }
+  81| 
+  82| type RunFacts =
+  83|   { RunDir: string
+  84|     Workspace: string
+  85|     FinalText: string
+  86|     Calls: Call list
+  87|     Screens: Screen list
+  88|     Sessions: DaemonSession list option
+  89|     ChangedFiles: string list
+  90|     PluginCommands: Set<string> }
+  91| 
+  92| type Check =
+  93|   { Name: string
+  94|     Passed: bool
+  95|     Detail: string }
+  96| 
+  97| let private check name passed detail = { Name = name; Passed = passed; Detail = detail }   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:97#detail]
+  98| 
+  99| let private readIfExists (path: string) : string option =
+ 100|   if File.Exists path then Some(File.ReadAllText path) else None
+ 101| 
+ 102| let private jsonString (el: JsonElement) (name: string) : string =
+ 103|   match el.TryGetProperty name with
+ 104|   | true, v when v.ValueKind = JsonValueKind.String -> v.GetString() |> Option.ofObj |> Option.defaultValue ""   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:104#ofObj]
+ 105|   | _ -> ""
+ 106| 
+ 107| let private jsonInt (el: JsonElement) (name: string) : int =
+ 108|   match el.TryGetProperty name with
+ 109|   | true, v when v.ValueKind = JsonValueKind.Number -> v.GetInt32()   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:109#GetInt32]
+ 110|   | _ -> 0
+ 111| 
+ 112| let private jsonBool (el: JsonElement) (name: string) : bool option =
+ 113|   match el.TryGetProperty name with
+ 114|   | true, v when v.ValueKind = JsonValueKind.True -> Some true   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:114#True]
+ 115|   | true, v when v.ValueKind = JsonValueKind.False -> Some false   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:115#False]
+ 116|   | _ -> None
+ 117| 
+ 118| /// The `finalText` of cmdc's closing `result` line.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:118#closing]
+ 119| let finalTextOf (events: string) : string =
+ 120|   events.Split('\n')
+ 121|   |> Array.rev
+ 122|   |> Array.tryPick (fun line ->   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:122#tryPick]
+ 123|     if line.StartsWith "{\"type\":\"result\"" then
+ 124|       try
+ 125|         use doc = JsonDocument.Parse line
+ 126|         Some(jsonString doc.RootElement "finalText")
+ 127|       with _ -> None
+ 128|     else None)
+ 129|   |> Option.defaultValue ""
+ 130| 
+ 131| let parseCalls (jsonl: string) : Call list =
+ 132|   jsonl.Split('\n')
+ 133|   |> Array.toList
+ 134|   |> List.filter (fun l -> l.Trim().Length > 0)
+ 135|   |> List.choose (fun line ->
+ 136|     try
+ 137|       use doc = JsonDocument.Parse line
+ 138|       let e = doc.RootElement
+ 139|       let ok = jsonBool e "ok" |> Option.defaultValue false
+ 140|       Some
+ 141|         { N = jsonInt e "n"
+ 142|           Cmd = jsonString e "cmd"
+ 143|           Arg = jsonString e "arg"
+ 144|           Ok = ok
+ 145|           Ms = (match e.TryGetProperty "ms" with | true, v when v.ValueKind = JsonValueKind.Number -> v.GetInt64() | _ -> 0L)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:145#GetInt64]
+ 146|           Screen = jsonString e "screen" }
+ 147|     with _ -> None)
+ 148| 
+ 149| let parseDaemonState (json: string) : DaemonSession list =
+ 150|   try
+ 151|     use doc = JsonDocument.Parse json
+ 152|     match doc.RootElement.TryGetProperty "sessions" with
+ 153|     | true, arr when arr.ValueKind = JsonValueKind.Array ->
+ 154|       [ for s in arr.EnumerateArray() ->   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:154#EnumerateArray]
+ 155|           let tests = match s.TryGetProperty "liveTests" with | true, t -> t | _ -> s
+ 156|           { Id = jsonString s "id"
+ 157|             WorkingDirectory = jsonString s "workingDirectory"
+ 158|             Status = jsonString s "status"
+ 159|             EvalCount = jsonInt s "evalCount"   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:159#evalCount]
+ 160|             TestsEnabled = jsonBool tests "enabled"
+ 161|             TestsPassed = jsonInt tests "passed"
+ 162|             TestsFailed = jsonInt tests "failed"
+ 163|             TestsTotal = jsonInt tests "total" } ]
+ 164|     | _ -> []
+ 165|   with _ -> []
+ 166| 
+ 167| /// Two registration forms: a direct nvim_create_user_command call, and an entry in the   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:167#registration]
+ 168| /// simple_commands table (`name = "SageFsEval"`).   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:168#simple_commands]
+ 169| let private pluginCommandPattern =
+ 170|   Regex(@"(?:nvim_create_user_command\(\s*|name\s*=\s*)""(SageFs[A-Za-z]+)""", RegexOptions.Compiled)
+ 171| 
+ 172| /// Every user command the plugin registers, read from its source: the ground truth for   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:172#registers]
+ 173| /// "list five commands that exist".   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:173#five]
+ 174| let pluginCommands (pluginDir: string) : Set<string> =
+ 175|   let luaDir = Path.Combine(pluginDir, "lua")
+ 176|   if Directory.Exists luaDir then
+ 177|     Directory.EnumerateFiles(luaDir, "*.lua", SearchOption.AllDirectories)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:177#AllDirectories]
+ 178|     |> Seq.collect (fun f -> pluginCommandPattern.Matches(File.ReadAllText f) |> Seq.map (fun m -> m.Groups.[1].Value))   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:178#collect]
+ 179|     |> Set.ofSeq
+ 180|   else Set.empty   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:180#empty]
+ 181| 
+ 182| let private git (workspace: string) (args: string list) : string list =
+ 183|   match Nvim.runProcess "git" (Nvim.harnessGitPins @ [ "-C"; workspace ] @ args) [] 30_000 with   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:183#harnessGitPins]
+ 184|   | Result.Ok o when o.ExitCode = 0 -> o.Output.Split('\n') |> Array.toList |> List.filter (fun l -> l.Trim().Length > 0)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:184#ExitCode]
+ 185|   | _ -> []
+ 186| 
+ 187| let changedFiles (workspace: string) : string list =
+ 188|   (git workspace [ "diff"; "--name-only"; "lem-baseline" ]) @ (git workspace [ "ls-files"; "--others"; "--exclude-standard" ])   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:188#standard]
+ 189|   |> List.distinct   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:189#distinct]
+ 190|   |> List.sort
+ 191| 
+ 192| let loadFacts (runDir: string) (pluginDir: string) : RunFacts =
+ 193|   let out = Path.Combine(runDir, "out")
+ 194|   let screens =
+ 195|     let dir = Path.Combine(out, "screens")
+ 196|     if Directory.Exists dir then
+ 197|       Directory.EnumerateFiles(dir, "*.txt") |> Seq.sort |> Seq.map (fun f -> { File = Path.GetFileName f; Text = File.ReadAllText f }) |> List.ofSeq   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:197#GetFileName]
+ 198|     else []
+ 199|   { RunDir = runDir
+ 200|     Workspace = Path.Combine(runDir, "w")
+ 201|     FinalText = readIfExists (Path.Combine(out, "events.ndjson")) |> Option.map finalTextOf |> Option.defaultValue ""   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:201#ndjson]
+ 202|     Calls = readIfExists (Path.Combine(out, "ui-calls.jsonl")) |> Option.map parseCalls |> Option.defaultValue []
+ 203|     Screens = screens
+ 204|     Sessions = readIfExists (Path.Combine(out, "daemon-state.json")) |> Option.map parseDaemonState
+ 205|     ChangedFiles = changedFiles (Path.Combine(runDir, "w"))
+ 206|     PluginCommands = pluginCommands pluginDir }
+ 207| 
+ 208| // ---------------------------------------------------------------------------
+ 209| // The checks. Pure functions of RunFacts.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:209#functions]
+ 210| // ---------------------------------------------------------------------------
+ 211| 
+ 212| let private firstScreenWith (needle: string) (screens: Screen list) : int option =
+ 213|   screens |> List.tryFindIndex (fun s -> s.Text.Contains needle)
+ 214| 
+ 215| let private screensAfter (index: int) (screens: Screen list) = screens |> List.skip (index + 1)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:215#skip]
+ 216| 
+ 217| let answerContains (needle: string) (facts: RunFacts) : Check =
+ 218|   check "the lemming's answer states the result"   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:218#states]
+ 219|     (Regex.IsMatch(facts.FinalText, needle))
+ 220|     (sprintf "looking for '%s' in the final answer (%d chars)" needle facts.FinalText.Length)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:220#chars]
+ 221| 
+ 222| let editorShowed (needle: string) (facts: RunFacts) : Check =
+ 223|   check "the editor screen showed it"
+ 224|     (facts.Screens |> List.exists (fun s -> Regex.IsMatch(s.Text, needle)))
+ 225|     (sprintf "looking for '%s' in %d captured screens" needle facts.Screens.Length)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:225#captured]
+ 226| 
+ 227| /// Commands the lemming ran may legitimately write a new file (an export, a notebook). What a   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:227#legitimately]
+ 228| /// read-only task must not do is change a file the project already had.   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:228#already]
+ 229| let existingFilesUnchanged (facts: RunFacts) : Check =
+ 230|   let modified = git facts.Workspace [ "diff"; "--name-only"; "lem-baseline" ]
+ 231|   check "no existing file was modified" modified.IsEmpty (sprintf "modified: %s" (String.concat ", " modified))
+ 232| 
+ 233| let fileChanged (suffix: string) (facts: RunFacts) : Check =
+ 234|   check (sprintf "%s changed" suffix)
+ 235|     (facts.ChangedFiles |> List.exists (fun f -> f.EndsWith suffix))   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:235#EndsWith]
+ 236|     (sprintf "changed: %s" (String.concat ", " facts.ChangedFiles))
+ 237| 
+ 238| let fileContains (relativePath: string) (needle: string) (facts: RunFacts) : Check =
+ 239|   let path = Path.Combine(facts.Workspace, relativePath)
+ 240|   let has = File.Exists path && File.ReadAllText(path).Contains needle
+ 241|   check (sprintf "%s now says '%s'" relativePath needle) has path   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:241#says]
+ 242| 
+ 243| let testsUntouched (facts: RunFacts) : Check =
+ 244|   let touched = facts.ChangedFiles |> List.filter (fun f -> f.Contains ".Tests/")
+ 245|   check "the tests were not edited" touched.IsEmpty (sprintf "touched: %s" (String.concat ", " touched))   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:245#edited]
+ 246| 
+ 247| let usedTheEditor (facts: RunFacts) : Check =
+ 248|   let keyCalls = facts.Calls |> List.filter (fun c -> c.Cmd = "keys" || c.Cmd = "nvim-type")   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:248#keys]
+ 249|   check "the lemming drove the editor" (not keyCalls.IsEmpty) (sprintf "%d key calls of %d driver calls" keyCalls.Length facts.Calls.Length)   [cite: scripts/lemmings/ui/nvim/NvimOracle.fs:249#drove]
+ 250| 
+
+=== scripts/lemmings/ui/nvim/NvimMain.fs (38 lines)
+   1| // Entry point for the standalone Neovim driver build. When the shared LemDrive project   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:1#standalone]
+   2| // carries the `nvim` command, its Program.fs calls `LemDrive.NvimMain.dispatch` with the   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:2#carries]
+   3| // arguments after `nvim` instead, and this file's `main` is dropped.   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:3#instead]
+   4| module LemDrive.NvimMain   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:4#module]
+   5| 
+   6| let private usage =   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:6#private]
+   7|   "usage: dotnet LemDrive.dll nvim <command>\n"   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:7#dotnet]
+   8|   + "  lemming commands: keys | nvim-type | nvim-screen | nvim-wait | nvim-messages | nvim-shell | nvim-shot\n"   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:8#messages]
+   9|   + "  harness commands: serve | oracle | summarize | annotate | daemon-state | tour | tour-check | render"   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:9#harness]
+  10| 
+  11| /// The arguments after `nvim`. Returns the process exit code.   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:11#Returns]
+  12| let dispatch (args: string list) : int =   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:12#string]
+  13|   match args with
+  14|   | "oracle" :: rest -> NvimOracle.run rest
+  15|   | "summarize" :: rest -> NvimOracle.summarize rest
+  16|   | "annotate" :: rest -> NvimOracle.annotate rest
+  17|   | "tour" :: rest -> NvimTour.run rest
+  18|   | "tour-check" :: rest -> NvimTour.check rest
+  19|   | "render" :: rest -> NvimTour.render rest
+  20|   | "daemon-state" :: rest ->
+  21|     match rest with
+  22|     | [ "--run"; dir ] -> NvimOracle.daemonState dir NvimOracle.Daemon.Port   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:22#daemonState]
+  23|     | _ ->
+  24|       eprintfn "usage: daemon-state --run <run-dir>"
+  25|       2
+  26|   | [] ->
+  27|     eprintfn "%s" usage
+  28|     2
+  29|   | rest -> Nvim.run rest
+  30| 
+  31| [<EntryPoint>]   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:31#EntryPoint]
+  32| let main argv =
+  33|   match List.ofArray argv with   [cite: scripts/lemmings/ui/nvim/NvimMain.fs:33#ofArray]
+  34|   | "nvim" :: rest -> dispatch rest
+  35|   | _ ->
+  36|     eprintfn "%s" usage
+  37|     2
+  38| 
+
+=== scripts/lemmings/ui/nvim/init.lua (40 lines)
+   1| -- The Neovim config every Neovim lemming starts with. It is what a person gets from the   [cite: scripts/lemmings/ui/nvim/init.lua:1#lemming]
+   2| -- sagefs.nvim README and nothing else: the plugin on the runtimepath, the F# filetype,   [cite: scripts/lemmings/ui/nvim/init.lua:2#nothing]
+   3| -- the F# tree-sitter parser, and a status line that includes the plugin's own component.   [cite: scripts/lemmings/ui/nvim/init.lua:3#component]
+   4| -- This file is configuration, not logic. The harness copies it to a path the sandbox can   [cite: scripts/lemmings/ui/nvim/init.lua:4#configuration]
+   5| -- read and fills the three environment variables below.   [cite: scripts/lemmings/ui/nvim/init.lua:5#environment]
+   6| 
+   7| -- A plugin manager creates the data directory on first run. This config has no plugin   [cite: scripts/lemmings/ui/nvim/init.lua:7#directory]
+   8| -- manager, and sagefs.nvim's setup() writes a marker file there and fails without it.   [cite: scripts/lemmings/ui/nvim/init.lua:8#writes]
+   9| vim.fn.mkdir(vim.fn.stdpath("data"), "p")   [cite: scripts/lemmings/ui/nvim/init.lua:9#stdpath]
+  10| 
+  11| vim.opt.runtimepath:prepend(vim.env.SAGEFS_NVIM_DIR)   [cite: scripts/lemmings/ui/nvim/init.lua:11#SAGEFS_NVIM_DIR]
+  12| vim.opt.runtimepath:append(vim.env.LEM_TS_DIR)   [cite: scripts/lemmings/ui/nvim/init.lua:12#LEM_TS_DIR]
+  13| 
+  14| vim.filetype.add({ extension = { fs = "fsharp", fsx = "fsharp", fsi = "fsharp", fsproj = "xml" } })   [cite: scripts/lemmings/ui/nvim/init.lua:14#extension]
+  15| 
+  16| -- Not what the README gives a person, and on purpose: on a shared daemon the plugin prints other   [cite: scripts/lemmings/ui/nvim/init.lua:16#purpose]
+  17| -- sessions' "[SageFs] Creating FSI session..." / "Warming up:" lines and a two-line version   [cite: scripts/lemmings/ui/nvim/init.lua:17#sessions]
+  18| -- warning, and a message taller than the command line is a "Press ENTER" prompt that eats a   [cite: scripts/lemmings/ui/nvim/init.lua:18#warning]
+  19| -- turn of a free model's budget (run space-bunny-ui-eval-04 spent about 8 of 40 turns on <CR>).   [cite: scripts/lemmings/ui/nvim/init.lua:19#budget]
+  20| -- Neovim's own message UI (ui2) shows messages in a window instead of stacking them on the   [cite: scripts/lemmings/ui/nvim/init.lua:20#messages]
+  21| -- command line, so there is no prompt to dismiss; the layout the driver reads (status line second   [cite: scripts/lemmings/ui/nvim/init.lua:21#dismiss]
+  22| -- from the bottom, mode on the last row) is unchanged. A Neovim without ui2 gets the shortmess   [cite: scripts/lemmings/ui/nvim/init.lua:22#unchanged]
+  23| -- flags only, which shorten file and search chatter but do not remove the prompt.   [cite: scripts/lemmings/ui/nvim/init.lua:23#shorten]
+  24| vim.opt.shortmess:append("TFIcWs")   [cite: scripts/lemmings/ui/nvim/init.lua:24#TFIcWs]
+  25| pcall(function() require("vim._core.ui2").enable({}) end)   [cite: scripts/lemmings/ui/nvim/init.lua:25#enable]
+  26| 
+  27| vim.o.number = true   [cite: scripts/lemmings/ui/nvim/init.lua:27#number]
+  28| vim.o.signcolumn = "yes"   [cite: scripts/lemmings/ui/nvim/init.lua:28#signcolumn]
+  29| vim.o.laststatus = 2   [cite: scripts/lemmings/ui/nvim/init.lua:29#laststatus]
+  30| vim.o.statusline = "%f %y %m%r %l:%c %{%v:lua.require('sagefs').statusline()%}"   [cite: scripts/lemmings/ui/nvim/init.lua:30#statusline]
+  31| vim.o.expandtab = true   [cite: scripts/lemmings/ui/nvim/init.lua:31#expandtab]
+  32| vim.o.shiftwidth = 2   [cite: scripts/lemmings/ui/nvim/init.lua:32#shiftwidth]
+  33| 
+  34| vim.api.nvim_create_autocmd("FileType", {   [cite: scripts/lemmings/ui/nvim/init.lua:34#nvim_create_autocmd]
+  35|   pattern = "fsharp",   [cite: scripts/lemmings/ui/nvim/init.lua:35#pattern]
+  36|   callback = function() pcall(vim.treesitter.start) end,   [cite: scripts/lemmings/ui/nvim/init.lua:36#treesitter]
+  37| })
+  38| 
+  39| require("sagefs").setup({})
+  40| 
+
+=== scripts/lemmings/ui/nvim/run-nvim-lemming.fsx (20 lines)
+   1| // scripts/lemmings/ui/nvim/run-nvim-lemming.fsx <task> <free-model> [max-turns]
+   2| // scripts/lemmings/ui/nvim/run-nvim-lemming.fsx <task> <free-model> <run-id|auto> [max-turns]
+   3| // Run with: dotnet fsi scripts/lemmings/ui/nvim/run-nvim-lemming.fsx -- <args>   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:3#dotnet]
+   4| //
+   5| // One disposable Neovim trial: Command Code (cmdc) on a FREE model, handed a Neovim it can only drive   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:5#disposable]
+   6| // with keys, does a task with the sagefs.nvim plugin against the ONE shared SageFs daemon (watched in its   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:6#against]
+   7| // dashboard). The harness records every driver call as a numbered screen, runs the task's oracle itself,   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:7#dashboard]
+   8| // writes <run-dir>/out/summary.json, and prunes the run to out/ (LEM_KEEP_RUN=1 keeps it whole).   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:8#LEM_KEEP_RUN]
+   9| //
+  10| //   task        a file scripts/lemmings/ui/nvim/tasks/<task>.md with a <task>.env beside it   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:10#beside]
+  11| //               (ui-eval, ui-edit-reeval, ui-live-tests, ui-hot-reload, ui-find-help)   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:11#reeval]
+  12| //   free-model  a model the live `cmdc --list-models` marks FREE; anything else is refused   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:12#anything]
+  13| //   run-id      <model-short>-<task>-<nn>, e.g. space-bunny-ui-eval-01, or "auto"   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:13#short]
+  14| //
+  15| // The daemon is never started, stopped or reconfigured here. Residue is read from the daemon's own API   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:15#reconfigured]
+  16| // first and stopped by exact session id, only for sessions under this run directory. The logic is LemRun's   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:16#directory]
+  17| // NvimRun.fs; the editor is driven by the F# driver (LemDrive.dll nvim), see ui/nvim/README.md.   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:17#LemDrive]
+  18| #load "../../launch.fsx"   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:18#launch]
+  19| Launch.run "LemRun" [ "run-nvim" ]   [cite: scripts/lemmings/ui/nvim/run-nvim-lemming.fsx:19#Launch]
+  20| 
+
+=== scripts/lemmings/ui/nvim/run-nvim-tour.fsx (17 lines)
+   1| // scripts/lemmings/ui/nvim/run-nvim-tour.fsx <tour-file> [fixture] [open-file] [run-id]
+   2| // Run with: dotnet fsi scripts/lemmings/ui/nvim/run-nvim-tour.fsx -- <args>   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:2#dotnet]
+   3| //
+   4| // Runs a tour (see tours/ and NvimTour.fs) against a fresh Neovim on a fresh copy of a fixture, with no   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:4#NvimTour]
+   5| // lemming and no model: the same editor sandbox, the same shared SageFs daemon on 37749, numbered shots in   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:5#numbered]
+   6| // <run-dir>/out/shots. A design reviewer reads those. The run directory is named tour-<tour>-<nn> under   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:6#reviewer]
+   7| // $LEM_ROOT, so its sessions are recognisable in the dashboard, and it is pruned to out/ when it ends.   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:7#recognisable]
+   8| //
+   9| //   fixture     a directory under scripts/lemmings/fixtures (default demoenv)   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:9#fixtures]
+  10| //   open-file   the file Neovim opens on, relative to the fixture (default DemoEnv/DemoEnv.fs)   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:10#relative]
+  11| //
+  12| // The daemon is never started, stopped or reconfigured here. Sessions the tour created are read from the   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:12#reconfigured]
+  13| // daemon first and then stopped by exact id, only those under this run directory. The exit code is the   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:13#first]
+  14| // tour's own. The logic is LemRun's NvimRun.fs.   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:14#NvimRun]
+  15| #load "../../launch.fsx"   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:15#launch]
+  16| Launch.run "LemRun" [ "nvim-tour" ]   [cite: scripts/lemmings/ui/nvim/run-nvim-tour.fsx:16#Launch]
+  17| 

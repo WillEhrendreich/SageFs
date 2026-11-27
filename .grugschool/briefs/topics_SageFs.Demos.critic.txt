@@ -1,0 +1,51 @@
+ROAST ONE STAGE OF A GRUG SCHOOL: topics/SageFs.Demos
+
+GOAL: explain SageFs.Demos from the code it ships
+
+This stage has just been built. You are an independent reader who has seen only this stage, not the rest of the
+school and not the reviews of any other stage. Judge what it actually says and shows.
+
+ARTIFACTS TO JUDGE
+The artifacts are the files this stage just wrote under .grugschool/.
+
+Reply with at most eight findings, one per line, in this exact form:
+HIGH|file or claim|the exact change that would fix it
+Use HIGH for a claim with no evidence, a dead link, a broken exercise, or a missing mechanism.
+Use MED for volume that hides the point, a caveat in the wrong place, or a question that grades recall.
+Use LOW for grammar and repetition. Write 'no findings' alone if the stage meets its goal.
+Do not mention other reviewers, any score, or any earlier round.
+
+THE RULES READERS KEEP APPLYING
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR JUDGING THIS STAGE
+If your harness has the grug, stop-slop, humanizer, interface-review or impeccable skills, load them before you judge.
+Apply them to the prose and to the rendered page. A page that lost its grug voice is a finding. Name the line or element that fails. A catalogue is not a quota: find what weakens the stage, not every pattern a list can name.
+WHAT READERS FOUND IN THE STAGES BEFORE THIS ONE
+- stage topics/SageFs round 0 held at the gate; a reader asked for: nothing
+- stage topics/SageFs.Core round 0 held at the gate; a reader asked for: nothing
+- stage topics/SageFs round 0 was red at the gate; a reader asked for: That warning (SageFs/DaemonMode.fs:2209) fires only when the resolved tier differs from Fast, so on a fast machine the check passes silently. Rewrite it to force SAGEFS_MACHINE_TIER=Slow and paste the real "Timeouts were read before..." line.; False as written: SageFs.Tests/DashboardEscapingTests.fs pins six trusted sinks, including DashboardFragments.fs:140 `Text.raw (sprintf ":root { %s }" (Theme.toCssVariables config))`. Say textEnc plus the sinks pinned in `trustedSinks`, and cite that list.; No citation and no window on the definition. Cite SageFs.Core/Timeouts.fs:86 (`let machineTier : MachineTier = MachineTier.current ()`) and :92 (`forMachine`), and print those two lines.
+- stage topics/SageFs.Core round 0 held at the gate; a reader asked for: The two pages (`decide-do-read.md`, `same-name-two-copies.md`) exist only in `.grugschool/briefs/project-sagefs-core.reply1.txt` and /tmp/gscheck: .grugschool/topics is empty, no quiz or why file exists for either, the nine cold rows are absent, manifest.tsv and reviews.tsv have no rows, and the site has no HTML twin. Write both pages, their two quiz files, two why files and nine cold.tsv rows into .grugschool, run `grugschool build` and `check`, fix the `sagefs-boot.why.md:1` orphan refusal by adding its topic page or removing the quiz and why, record the two review rows, and paste the whole verdict.; The page's title idea (`one-writer`) and its `reads-from-snapshot` and `phase-not-pair` concepts have no code windows; the only SessionManager evidence is header comments, and the snapshot paragraph overclaims. Add proof blocks on `SessionPhase` (AppState.fs:105-108), `MailboxProcessor<SessionCommand>.Start` (SessionManager.fs:451), `publishSnapshot` (:452-454) and the read `fun () -> snapshotRef.Value` (:1566); rewrite "every field" because `QuerySnapshot` holds `EvalStats` (AppState.fs:175-180), and name that `Active (_, Cancelling)` and `Active (_, HostCrashed _)` map to `SessionState.Faulted` (AppState.fs:123-124).; The live-testing regression is the page's most concrete lesson, but its evidence is two comments (LiveTestingCycle.fs:78, :187) and the floor code is never printed. Add a proof block on `shouldFallback = Array.isEmpty affected && isCompiledFile` and the `true` branch that queues every discovered test (LiveTestingCycle.fs:195-207).

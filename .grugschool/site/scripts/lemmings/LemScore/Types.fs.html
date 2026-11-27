@@ -1,0 +1,163 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore/Types.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore/Types.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The closed vocabularies of the lemming harness. Every set is a union with one
+<a id="L2"></a>   2  /// exhaustive to-string, so a new case that is not named in the summary will not compile.
+<a id="L3"></a>   3  module LemScore.Types
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// How a run ended. Closed: nothing outside this set is ever written to summary.json.
+<a id="L6"></a>   6  type Outcome =
+<a id="L7"></a>   7    | Pass
+<a id="L8"></a>   8    | PassWithRecovery
+<a id="L9"></a>   9    | Fail
+<a id="L10"></a>  10    | Blocked
+<a id="L11"></a>  11    | Incomplete
+<a id="L12"></a>  12    | ProviderQuota
+<a id="L13"></a>  13    | MaxTurns
+<a id="L14"></a>  14    | HarnessError
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  module Outcome =
+<a id="L17"></a>  17    let toString (outcome: Outcome) : string =
+<a id="L18"></a>  18      match outcome with
+<a id="L19"></a>  19      | Pass -&gt; &quot;Pass&quot;
+<a id="L20"></a>  20      | PassWithRecovery -&gt; &quot;PassWithRecovery&quot;
+<a id="L21"></a>  21      | Fail -&gt; &quot;Fail&quot;
+<a id="L22"></a>  22      | Blocked -&gt; &quot;Blocked&quot;
+<a id="L23"></a>  23      | Incomplete -&gt; &quot;Incomplete&quot;
+<a id="L24"></a>  24      | ProviderQuota -&gt; &quot;ProviderQuota&quot;
+<a id="L25"></a>  25      | MaxTurns -&gt; &quot;MaxTurns&quot;
+<a id="L26"></a>  26      | HarnessError -&gt; &quot;HarnessError&quot;
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    let all : Outcome list =
+<a id="L29"></a>  29      [ Pass; PassWithRecovery; Fail; Blocked; Incomplete; ProviderQuota; MaxTurns; HarnessError ]
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    let tryParse (text: string) : Result&lt;Outcome, string&gt; =
+<a id="L32"></a>  32      match all |&gt; List.tryFind (fun o -&gt; toString o = text) with
+<a id="L33"></a>  33      | Some o -&gt; Ok o
+<a id="L34"></a>  34      | None -&gt; Error (sprintf &quot;&#39;%s&#39; is not one of the outcomes: %s&quot; text (all |&gt; List.map toString |&gt; String.concat &quot;, &quot;))
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// Where in the lemming&#39;s journey a thing went wrong.
+<a id="L37"></a>  37  type Stage =
+<a id="L38"></a>  38    | Preflight
+<a id="L39"></a>  39    | Isolation
+<a id="L40"></a>  40    | Registration
+<a id="L41"></a>  41    | Adoption
+<a id="L42"></a>  42    | SessionCreate
+<a id="L43"></a>  43    | SessionWarmup
+<a id="L44"></a>  44    | Eval
+<a id="L45"></a>  45    | Reload
+<a id="L46"></a>  46    | Tests
+<a id="L47"></a>  47    | Lease
+<a id="L48"></a>  48    | Cleanup
+<a id="L49"></a>  49    | Budget
+<a id="L50"></a>  50    | ToolSurface
+<a id="L51"></a>  51    | Oracle
+<a id="L52"></a>  52    | Editor
+<a id="L53"></a>  53    | OtherTool
+<a id="L54"></a>  54  
+<a id="L55"></a>  55  module Stage =
+<a id="L56"></a>  56    let toString (stage: Stage) : string =
+<a id="L57"></a>  57      match stage with
+<a id="L58"></a>  58      | Preflight -&gt; &quot;Preflight&quot;
+<a id="L59"></a>  59      | Isolation -&gt; &quot;Isolation&quot;
+<a id="L60"></a>  60      | Registration -&gt; &quot;Registration&quot;
+<a id="L61"></a>  61      | Adoption -&gt; &quot;Adoption&quot;
+<a id="L62"></a>  62      | SessionCreate -&gt; &quot;SessionCreate&quot;
+<a id="L63"></a>  63      | SessionWarmup -&gt; &quot;SessionWarmup&quot;
+<a id="L64"></a>  64      | Eval -&gt; &quot;Eval&quot;
+<a id="L65"></a>  65      | Reload -&gt; &quot;Reload&quot;
+<a id="L66"></a>  66      | Tests -&gt; &quot;Tests&quot;
+<a id="L67"></a>  67      | Lease -&gt; &quot;Lease&quot;
+<a id="L68"></a>  68      | Cleanup -&gt; &quot;Cleanup&quot;
+<a id="L69"></a>  69      | Budget -&gt; &quot;Budget&quot;
+<a id="L70"></a>  70      | ToolSurface -&gt; &quot;ToolSurface&quot;
+<a id="L71"></a>  71      | Oracle -&gt; &quot;Oracle&quot;
+<a id="L72"></a>  72      | Editor -&gt; &quot;Editor&quot;
+<a id="L73"></a>  73      | OtherTool -&gt; &quot;OtherTool&quot;
+<a id="L74"></a>  74  
+<a id="L75"></a>  75    let tryParse (text: string) : Result&lt;Stage, string&gt; =
+<a id="L76"></a>  76      let all =
+<a id="L77"></a>  77        [ Preflight; Isolation; Registration; Adoption; SessionCreate; SessionWarmup; Eval; Reload; Tests
+<a id="L78"></a>  78          Lease; Cleanup; Budget; ToolSurface; Oracle; Editor; OtherTool ]
+<a id="L79"></a>  79      match all |&gt; List.tryFind (fun s -&gt; toString s = text) with
+<a id="L80"></a>  80      | Some s -&gt; Ok s
+<a id="L81"></a>  81      | None -&gt; Error (sprintf &quot;&#39;%s&#39; is not a stage&quot; text)
+<a id="L82"></a>  82  
+<a id="L83"></a>  83  /// One place the lemming fell over: where, what it looked like, and the proof.
+<a id="L84"></a>  84  type FellOver =
+<a id="L85"></a>  85    { Stage: Stage
+<a id="L86"></a>  86      Symptom: string
+<a id="L87"></a>  87      Evidence: string }
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  /// What the harness&#39;s shared-daemon cleanup found and did. Closed.
+<a id="L90"></a>  90  type Cleanup =
+<a id="L91"></a>  91    | Clean
+<a id="L92"></a>  92    | ResidueStopped
+<a id="L93"></a>  93    | CleanupFailed
+<a id="L94"></a>  94    | CleanupNotRun
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  module Cleanup =
+<a id="L97"></a>  97    let toString (cleanup: Cleanup) : string =
+<a id="L98"></a>  98      match cleanup with
+<a id="L99"></a>  99      | Clean -&gt; &quot;clean&quot;
+<a id="L100"></a> 100      | ResidueStopped -&gt; &quot;residue-stopped&quot;
+<a id="L101"></a> 101      | CleanupFailed -&gt; &quot;failed&quot;
+<a id="L102"></a> 102      | CleanupNotRun -&gt; &quot;not-run&quot;
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    let tryParse (text: string) : Result&lt;Cleanup, string&gt; =
+<a id="L105"></a> 105      [ Clean; ResidueStopped; CleanupFailed; CleanupNotRun ]
+<a id="L106"></a> 106      |&gt; List.tryFind (fun c -&gt; toString c = text)
+<a id="L107"></a> 107      |&gt; Option.map Ok
+<a id="L108"></a> 108      |&gt; Option.defaultValue (Error (sprintf &quot;&#39;%s&#39; is not a cleanup result&quot; text))
+<a id="L109"></a> 109  
+<a id="L110"></a> 110  /// What the oracle said, as run by the harness outside the sandbox.
+<a id="L111"></a> 111  type OracleVerdict =
+<a id="L112"></a> 112    | OracleNotRun
+<a id="L113"></a> 113    | OraclePassed
+<a id="L114"></a> 114    | OracleFailed of exitCode: int
+<a id="L115"></a> 115  
+<a id="L116"></a> 116  /// How the lemming&#39;s own process ended.
+<a id="L117"></a> 117  type CmdcTeardown =
+<a id="L118"></a> 118    | ExitedOnItsOwn
+<a id="L119"></a> 119    | KilledByTimeout
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  module CmdcTeardown =
+<a id="L122"></a> 122    let toString (t: CmdcTeardown) : string =
+<a id="L123"></a> 123      match t with
+<a id="L124"></a> 124      | ExitedOnItsOwn -&gt; &quot;exited&quot;
+<a id="L125"></a> 125      | KilledByTimeout -&gt; &quot;killed-by-timeout&quot;
+<a id="L126"></a> 126  
+<a id="L127"></a> 127  /// Which harness drove the lemming.
+<a id="L128"></a> 128  type Harness =
+<a id="L129"></a> 129    | Cmdc
+<a id="L130"></a> 130    | CmdcNvim
+<a id="L131"></a> 131    | CmdcVscode
+<a id="L132"></a> 132  
+<a id="L133"></a> 133  module Harness =
+<a id="L134"></a> 134    let toString (h: Harness) : string =
+<a id="L135"></a> 135      match h with
+<a id="L136"></a> 136      | Cmdc -&gt; &quot;cmdc&quot;
+<a id="L137"></a> 137      | CmdcNvim -&gt; &quot;cmdc-nvim&quot;
+<a id="L138"></a> 138      | CmdcVscode -&gt; &quot;cmdc-vscode&quot;
+<a id="L139"></a> 139  
+<a id="L140"></a> 140    let tryParse (text: string) : Result&lt;Harness, string&gt; =
+<a id="L141"></a> 141      [ Cmdc; CmdcNvim; CmdcVscode ]
+<a id="L142"></a> 142      |&gt; List.tryFind (fun h -&gt; toString h = text)
+<a id="L143"></a> 143      |&gt; Option.map Ok
+<a id="L144"></a> 144      |&gt; Option.defaultValue (Error (sprintf &quot;&#39;%s&#39; is not a harness (cmdc, cmdc-nvim, cmdc-vscode)&quot; text))
+<a id="L145"></a> 145  
+<a id="L146"></a> 146  /// Command Code&#39;s documented headless exit codes (cmdc --help, &quot;exit 8 on cap-hit&quot;; the
+<a id="L147"></a> 147  /// table lives in its cli.mjs). Named here so no magic number reaches the classifier.
+<a id="L148"></a> 148  module CmdcExit =
+<a id="L149"></a> 149    let success = 0
+<a id="L150"></a> 150    let authError = 3
+<a id="L151"></a> 151    let rateLimited = 5
+<a id="L152"></a> 152    let connectionError = 6
+<a id="L153"></a> 153    let serverError = 7
+<a id="L154"></a> 154    let maxTurns = 8
+<a id="L155"></a> 155    let insufficientCredits = 10
+<a id="L156"></a> 156    /// `timeout(1)` exits 124 on its time limit and 137 when it had to send SIGKILL.
+<a id="L157"></a> 157    let timeoutExits = [ 124; 137 ]
+<a id="L158"></a> 158  
+</pre></body></html>

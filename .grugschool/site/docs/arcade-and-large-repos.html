@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Arcade repos and repos with many projects</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="arcade-repos-and-repos-with-many-projects">Arcade repos and repos with many projects</h1>
+<p>This page is for a repo like dotnet/fsharp: dozens of <code>.fsproj</code> files, an SDK that lives inside the checkout, and build output under <code>artifacts/</code> instead of <code>bin/</code>. It says what SageFs does there, read from the code, and what I have not verified. I have not run a session on dotnet/fsharp for this page.</p>
+<h2 id="install-the-repos-sdk-first">Install the repo's SDK first</h2>
+<p>An Arcade repo ships its own SDK and points <code>global.json</code> at it, with <code>&quot;paths&quot;: [&quot;.dotnet&quot;, &quot;$host$&quot;]</code>. SageFs asks <code>dotnet --version</code> from the project's folder, so that <code>global.json</code> decides the SDK. It then finds which install owns that SDK from <code>dotnet --list-sdks</code> and builds the session's host with that install's <code>dotnet</code> (<a href="../SageFs.Core/FsiHostBuild.fs"><code>SdkSelection</code></a>). SageFs does not install the repo's SDK. If the repo's <code>.dotnet</code> folder is empty, run the repo's own bootstrap first (the <code>errorMessage</code> in its <code>global.json</code> names it, <code>./eng/common/dotnet.sh</code> in dotnet/fsharp), then create the session. Without it you get &ldquo;Could not determine the .NET SDK&rdquo; or &ldquo;Make sure that SDK is installed&rdquo;, and both mean this.</p>
+<h2 id="where-sagefs-looks-for-build-output">Where SageFs looks for build output</h2>
+<p>A project in an Arcade repo has no <code>bin/</code> of its own. SageFs walks up from the project's folder, at most eight levels, looking for <code>artifacts/bin/&lt;ProjectName&gt;/</code>, and uses <code>artifacts/obj/&lt;ProjectName&gt;/</code> for the restore files (<a href="../SageFs.Core/ProjectLoading.fs"><code>arcadeDir</code></a>, <a href="../SageFs.Core/BuildPreflight.fs"><code>BuildPreflight</code></a>). If the project was never built, the session build runs first, as in any other repo. A missing-DLL error lists every path it checked with the framework it expected, so you can tell &ldquo;not built&rdquo; from &ldquo;looked in the wrong place&rdquo;.</p>
+<h2 id="picking-a-project-among-many">Picking a project among many</h2>
+<p><code>get_available_projects</code> sorts the <code>.fsproj</code> files it finds under the working directory, drops noise folders, shows the first 40 and ends with &ldquo;and N more (pass working_directory to narrow the search)&rdquo; (<a href="../SageFs/Mcp.fs"><code>availableProjectsDisplayCap</code></a>). In a repo with more than 40, pass the <code>working_directory</code> of the part you work on. Create one session for the project you edit. In dotnet/fsharp the compiler is <code>src/Compiler/FSharp.Compiler.Service.fsproj</code> (I checked the path in a local checkout and did not load it).</p>
+<h2 id="warmup-takes-longer-than-the-status-wait">Warmup takes longer than the status wait</h2>
+<p><code>get_session_status</code> with <code>wait_seconds</code> waits at most 60 seconds, and a longer request is clamped to 60 (<a href="../SageFs.Core/Timeouts.fs"><code>Timeouts.statusWaitCap</code></a>). A big repo can need several waits. When the reply says <code>TimedOut</code>, the session is still warming. Call again, and read the elapsed time and the last progress line in the reply. A session that is moving is not stuck, so do not create a second session or run <code>dotnet build</code> beside it. If it ends <code>Faulted</code>, the reply names the reason. The warmups I have measured are 5 to 12.5 seconds for projects up to 86,000 lines (<a href="repl-loop-benchmarks.md"><code>repl-loop-benchmarks.md</code></a>). I have no timing for the compiler repo.</p>
+<h2 id="an-sdk-11-host-and-a-net10.0-project">An SDK 11 host and a <code>net10.0</code> project</h2>
+<p>On a machine with SDK 11 installed and no <code>global.json</code>, a <code>net10.0</code> project builds with the newest SDK. Issue <a href="https://github.com/WillEhrendreich/SageFs/issues/183">#183</a> is open: on one Mac that layout faulted in warmup with an error that named no cause, and the same layout loaded on Linux. Pin the SDK you want with a <code>global.json</code> in the repo, as Arcade repos already do.</p>
+<h2 id="known-gaps">Known gaps</h2>
+<ul>
+<li>I wrote this page from the code and from a local dotnet/fsharp checkout's <code>global.json</code> and layout. I did not create a session on that repo for it, so the compiler repo is an expected target and not a tested one.</li>
+<li>The status reply does not estimate how long warmup has left.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

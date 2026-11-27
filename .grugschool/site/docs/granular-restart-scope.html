@@ -1,0 +1,1490 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Where type-migration stands, and what each piece buys</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="where-type-migration-stands-and-what-each-piece-buys">Where type-migration stands, and what each piece buys</h1>
+<blockquote>
+<p><strong>Checked on 2026-10-01, partly.</strong> This page is a working record, last written on 2026-09-30, and I haven't re-derived all of it. I did grep the &ldquo;Reachable from a save?&rdquo; column. <code>TranslationValidation</code>, <code>HolderRewrite</code> and <code>MigrationPlan</code> have no caller outside their own files and the tests, so &ldquo;no caller yet&rdquo; still holds for steps 3 to 5. Step 2 is less clear: <code>HolderRegistry</code> is referenced from <code>SageFs.Host/WorkerMain.fs</code> and <code>SageFs.Core/RestartBoundaries.fs</code>, so &ldquo;no caller yet&rdquo; for the holder may be out of date. The commit ids and the test counts further down are what they were on the day they were written.</p>
+</blockquote>
+<h2 id="the-chain-and-where-it-is-live">The chain, and where it is live</h2>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Commit</th>
+<th>Reachable from a save?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 granular restart</td>
+<td><code>4195ca99</code></td>
+<td>yes, <code>RestartScope</code> names the unit</td>
+</tr>
+<tr>
+<td>2 holder</td>
+<td>:</td>
+<td>no caller yet</td>
+</tr>
+<tr>
+<td>3 derived migration</td>
+<td>:</td>
+<td>no caller yet</td>
+</tr>
+<tr>
+<td>4 rewrite side conditions</td>
+<td><code>45b75eb1</code></td>
+<td>no caller yet</td>
+</tr>
+<tr>
+<td>5 translation validation</td>
+<td><code>4465eae0</code></td>
+<td>no caller yet</td>
+</tr>
+<tr>
+<td>attribution</td>
+<td><code>c5d5f5b9</code></td>
+<td>yes: from the planner's own parse</td>
+</tr>
+<tr>
+<td>subject decision</td>
+<td><code>fa6c0060</code></td>
+<td>yes: every reason classified</td>
+</tr>
+<tr>
+<td>subject → action</td>
+<td><code>07735851</code>, <code>5bb2d7f6</code></td>
+<td>yes: through <code>RestartPlan</code></td>
+</tr>
+<tr>
+<td>boundaries</td>
+<td><code>6ad97294</code>, <code>70519d6c</code></td>
+<td>user-declared, wins over inference</td>
+</tr>
+<tr>
+<td>build cost</td>
+<td><code>bab682b7</code>, <code>b2f46465</code></td>
+<td>yes: decides respawn vs rebuild</td>
+</tr>
+</tbody>
+</table>
+<p>Steps 2–5 are built, tested and DST'd, and still have no caller. That is the
+honest state, not a detail.</p>
+<h2 id="what-a-type-change-now-actually-does">What a type change now actually does</h2>
+<p>Dogfooded live, on a real file, a real type-shape edit:</p>
+<pre><code>change      -&gt; [TypeShapeChanged (&quot;Order&quot;, Scoped &quot;order-store&quot;)]
+subject     -&gt; OneUnit &quot;order-store&quot;
+build needed-&gt; yes (Liveness.Unknown pays it)
+</code></pre>
+<p>And the safety direction, dogfooded:</p>
+<pre><code>mutable + scoped -&gt; WholeWorker [&quot;'counter' IS the app's live state;
+                                a scoped restart would not reset it&quot;]
+undeclared type  -&gt; Undeclared
+two boundaries  -&gt; Ambiguous [&quot;store-a&quot;; &quot;store-b&quot;]
+</code></pre>
+<h2 id="what-is-not-claimed">What is NOT claimed</h2>
+<ul>
+<li><strong>A narrower BUILD is impossible.</strong> <code>SessionBuild.runBuildAsync</code> is one
+<code>dotnet build</code> on one project, and F# is whole-assembly. A scoped restart
+that claimed a cheaper build would be refuted by the build system.</li>
+<li><strong>A scoped restart is not yet cheaper.</strong> Width and cost are different
+questions. Today <code>Liveness.Unknown</code> pays the build, so behaviour is
+unchanged, and correctly so.</li>
+<li><strong>The holder is not in anyone's app yet.</strong> Nothing is a <code>Cell&lt;'a&gt;</code> because
+nothing has opted in.</li>
+</ul>
+<h2 id="the-one-thing-that-would-make-it-cheaper-and-why-it-is-blocked">The one thing that would make it cheaper: and why it is blocked</h2>
+<p>A boundary that can establish LIVENESS. The signature is in place
+(<code>Liveness</code> travels with the restart), so establishing it is one value in one
+place, <code>WorkerMain.fs</code>, where the live path currently says <code>Unknown</code>.</p>
+<p><strong>And the obvious probe does not work, measured.</strong> .NET exposes no per-type
+instance count. Checked rather than assumed:</p>
+<ul>
+<li><code>GC.GetGCMemoryInfo()</code>, total bytes, no per-type count</li>
+<li><code>GC.GetGeneration()</code>, per-thread, no per-type count</li>
+<li><code>AppDomain.GetAssemblies()</code>, types <strong>LOADED</strong>, not instances</li>
+<li><code>GC.GetTotalMemory()</code>, total bytes</li>
+</ul>
+<p>And the decisive check:</p>
+<pre><code class="language-fsharp">type NeverInstantiated = class end
+// LOADED as a type : true
+// instances ever made: 0
+</code></pre>
+<p>So any reflection-based probe reports &ldquo;live&rdquo; for a type nobody holds. That is
+a lie, and it fails in the EXPENSIVE-LOOKING direction: it would report
+liveness, pay a rebuild every time, and look like a working probe while
+answering nothing. <code>Liveness.Unknown</code> is therefore the CORRECT answer today,
+not a placeholder waiting to be filled in.</p>
+<p><strong>What would actually answer it.</strong> Not reflection, instrumentation. SageFs
+already knows where values live for a <em>kept binding</em>: <code>HotReloadCore.AppHolds</code>
+records which <code>MethodInfo</code> the app captured, and <code>LiveStateEmit.probeCode</code> asks
+the app directly about a specific field. A liveness probe for a TYPE change
+needs the same machinery pointed at a type rather than a binding: either the
+holder owning the instances (steps 2–5, which have no caller yet), or a
+runtime hook SageFs installs that counts constructions of a named type.</p>
+<p>That is a real build, and it is the honest next piece. It is not started here
+rather than half-built and claimed, and the note records WHY, so the next
+person does not spend a day on the reflection probe that cannot work.</p>
+<h2 id="the-reachability-question-settled-by-measurement">The reachability question, settled by measurement</h2>
+<p>A user's <code>Run App</code> project references <strong>only</strong> <code>FSharp.Core</code>:</p>
+<pre><code>$ grep -E 'PackageReference|ProjectReference' samples/demos/SageFs.Samples.ConsoleTicker/*.fsproj
+    &lt;PackageReference Include=&quot;FSharp.Core&quot; /&gt;
+</code></pre>
+<p><strong>A user now needs to write nothing at all.</strong> <code>SessionBuild.runBuildAsync</code>
+locates the running <code>SageFs.Core.dll</code>, writes a <code>.targets</code> that adds the
+<code>Reference</code>, and passes it to <code>dotnet build</code> as
+<code>-p:CustomAfterMicrosoftCommonTargets=&lt;temp&gt;.targets</code>.</p>
+<p>Proven end to end through the real product path, a project with <strong>zero</strong>
+<code>Reference</code> elements, no <code>SageFsCoreAssembly</code> property, using the holder API:</p>
+<pre><code>BUILD OK: Build succeeded
+read=0 live=HeldBy [&quot;Order&quot;]
+bin/Debug/net11.0/SageFs.Core.dll    &lt;- 7,495,168 bytes, copied
+/tmp/sagefs-inject-*.targets         &lt;- gone; cleanup ran
+</code></pre>
+<p>And again on the <strong>real ConsoleTicker</strong> with both fallbacks removed, the
+fsproj <code>Reference</code> block and the <code>SageFsCoreAssembly</code> property, through
+<code>SessionBuild.runBuildAsync</code> itself:</p>
+<pre><code>BUILD OK: Build succeeded
+12:57:35.4  #1  SageFs keeps ticking
+12:57:35.5  #2  SageFs keeps ticking
+</code></pre>
+<p>So neither fallback is load-bearing for the Run App path. &ldquo;It compiled&rdquo; and
+&ldquo;it runs&rdquo; are separate claims, and only the second proves <code>Private=true</code>,
+without it the app dies at RUN time with a missing assembly, long after a green
+build.</p>
+<h2 id="what-is-still-not-wired-measured-not-estimated">What is still NOT wired: measured, not estimated</h2>
+<p>Three modules are built, tested and DST'd, and have <strong>zero production callers</strong>:</p>
+<pre><code>$ for m in HolderRewrite TypeShapeMigration TranslationValidation; do
+    echo &quot;$m: $(grep -rl &quot;$m&quot; --include='*.fs' SageFs/ SageFs.Host/ | grep -v obj | wc -l) production files&quot;
+  done
+HolderRewrite: 0 production files
+TypeShapeMigration: 0 production files
+TranslationValidation: 0 production files
+</code></pre>
+<p>A decision function with no live caller is a lookup nobody performs. They are
+not dead code to be deleted, they are the next seam.</p>
+<h3 id="the-seam-precisely">The seam, precisely</h3>
+<p><code>RestartAction</code> has two cases today:</p>
+<pre><code class="language-fsharp">| RespawnOnly of because: string
+| RebuildProject of because: string
+</code></pre>
+<p>The missing third is <strong>migrate the value</strong>: <code>TypeShapeMigration.decideRecord</code>
+already answers &quot;can this old value be carried into the new shape?&quot;, and it
+answers it as a DU with a refusal per field rather than a partial migration. A
+<code>Migration&lt;_, _&gt;</code> that is not a migration is an error, not a degraded success.</p>
+<p>So the shape of the next piece is:</p>
+<ol>
+<li>When liveness says a live value of the old shape EXISTS, build the old and
+new <code>RecordShape</code> from the type's own definition.</li>
+<li>Ask <code>decideRecord</code>. If it migrates, take a <strong>third</strong> action, rewrite the
+value in place and respawn, with no <code>dotnet build</code> at all.</li>
+<li>If it refuses, fall to today's <code>RebuildProject</code>, carrying the refusal as the
+<code>because</code> so the user learns <em>which field</em> was undecidable rather than that
+something was.</li>
+<li>Run every use site of the rewritten binding through <code>TranslationValidation</code>
+before believing the result, that is what <code>Undecidable</code> is for, and it is
+the check that makes a migration safe rather than merely possible.</li>
+</ol>
+<p>The hard part is step 1, and it is honest to say so: SageFs does not currently
+retain the old shape of a type across an edit, so the old <code>RecordShape</code> has to
+come from the last known parse. That is a real build, not a wiring exercise.</p>
+<h3 id="the-ast-measured-and-where-the-cycle-stopped">The AST, measured: and where the cycle stopped</h3>
+<p>Reaching a field's KIND from source took several build cycles, so the findings
+are recorded rather than left for the next person to rediscover. All of it
+measured with a temporary reflection probe inside the test tier, which is the
+only context where <code>Fantomas.FCS</code> is in scope (<code>check_fsharp_code</code> and a bare
+<code>dotnet fsi</code> both lack it):</p>
+<table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Measured answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>namespace</td>
+<td><code>Fantomas.FCS.Syntax</code>, NOT <code>FSharp.Compiler.Ast</code></td>
+</tr>
+<tr>
+<td><code>SynField</code> members</td>
+<td><code>idOpt: FSharpOption&lt;FSharpOption&lt;Ident&gt;&gt;</code>, <code>fieldType: SynType</code>, plus <code>isMutable</code>, <code>isStatic</code>, <code>attributes</code></td>
+</tr>
+<tr>
+<td><code>SynField</code> destructuring</td>
+<td>takes <strong>ONE</strong> binding; naming two members in the pattern is a syntax error</td>
+</tr>
+<tr>
+<td><code>SynField</code> case field</td>
+<td><strong>no public constructor and no nameable case field</strong>, <code>GetConstructors()</code> returns empty</td>
+</tr>
+<tr>
+<td><code>idOpt</code> element</td>
+<td>a bare <code>Ident</code>, NOT a <code>SynIdent</code> (the compiler says so)</td>
+</tr>
+<tr>
+<td><code>SynType</code></td>
+<td>only <code>Is*</code> predicates; a type's NAME lives on <code>typeInfo</code></td>
+</tr>
+</tbody>
+</table>
+<p>So the declared type <em>is</em> on the node as <code>fieldType: SynType</code>, the information
+is present, but it cannot be reached from a pattern that names it, because the
+DU's single case field has no discoverable name. That is why every field is
+<code>Undecidable</code>.</p>
+<p><strong>This is the correct place to stop, and stopping is safe.</strong> An undecidable
+field refuses the migration, so the answer falls back to the rebuild we already
+do, no wrong-typed value can reach a live object. The alternative was a guess,
+and the guess is what this whole refactor exists to remove.</p>
+<p>The next step is a decision, not more archaeology: either Fantomas gains a
+readable accessor (a small change in Fantomas's own AST, not a private-field
+hack from here), or the shape comes from a <em>compiled</em> symbol rather than the
+text AST. Both are worth doing deliberately. Neither is worth a
+reflection-into-private-fields hack in the middle of a hot-reload path.</p>
+<h2 id="gate-parallel-2-is-better-not-yet-sufficient">Gate parallel 2 is better, not yet sufficient</h2>
+<p>At <code>SAGEFS_TIER_PARALLEL=5</code> seven host tests errored as timeouts. At 2 the first
+run was all-green. At 2 on a <em>busier</em> run, three tiers went red again, and that
+second run is the more informative one, because it separates the two classes:</p>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Symptom</th>
+<th>Isolated re-run</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--integration-host[1/5]</code></td>
+<td>1 errored, hot-reload keep-tiering</td>
+<td>a <em>different</em> test errors in isolation</td>
+</tr>
+<tr>
+<td><code>--integration-browser</code></td>
+<td>1 errored</td>
+<td><strong>variable: 1 run 1 failed + 1 errored, next run clean</strong></td>
+</tr>
+<tr>
+<td><code>default</code></td>
+<td>1 <strong>failed</strong>, <code>recordEval</code> scaled 11.0x for 10x history (budget 8x)</td>
+<td><strong>5 of 5 passed</strong></td>
+</tr>
+</tbody>
+</table>
+<p><code>--integration-host</code> naming a <em>different</em> failing test on each run is the
+signature of contention, and the repo already documents it for the
+live-testing tests. <code>--integration-browser</code> is variable, so a single verdict
+there is not evidence of anything, only the rate is.</p>
+<p><code>recordEval</code> is a <strong>wall-clock budget</strong>, and it passed 5 of 5 in isolation
+against a gate run that failed it. That is not proof of innocence, so the
+isolation is being pushed to 6+ runs and its source read; a timing budget on a
+loaded box is exactly the thing that produces a false red, and equally exactly
+the thing that hides a real regression.</p>
+<p>What the budget test is actually guarding is worth stating plainly: an
+<code>O(n²)</code> rescan of eval scope on every eval, which is invisible at small history
+and catastrophic at 10x. It is a real invariant with a real failure mode.</p>
+<h2 id="the-red-gate-at-parallel-2-measured-rather-than-excused">The red gate at parallel 2, measured rather than excused</h2>
+<p>Three tiers went red while verification ran in parallel. Isolating each on the
+machine as it actually stood:</p>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Isolated result</th>
+<th>Rate</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>default</code> perf budget (<code>recordEval</code> scaled 11.0x, budget 8x)</td>
+<td><strong>11 passed, 0 failed</strong></td>
+<td>11/11</td>
+</tr>
+<tr>
+<td><code>--integration-browser</code></td>
+<td><strong>3 clean, 36/36 each</strong></td>
+<td>0/3 red</td>
+</tr>
+<tr>
+<td><code>--integration-host[1/5]</code> keep-tiering</td>
+<td>not reproduced; a <em>different</em> test errors in isolation</td>
+<td><strong>unresolved</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Load average during all of it: <strong>18.6 / 24.6 / 23.4, peaking at 43.0</strong> on 16
+logical cores. 1.4x to 2.7x oversubscribed for the entire window, because the
+verification was competing with the gate. The runner was loaded <em>by
+construction</em>, which is the condition a wall-clock budget is least able to
+survive.</p>
+<h3 id="what-the-perf-budget-really-measures">What the perf budget really measures</h3>
+<p><code>SageFs.Tests/PerfTests.fs:62-71</code>, ceiling 8x against a stated baseline of
+~1.1x. Wall-clock via <code>Stopwatch.GetTimestamp</code>, but deliberately hardened:
+min-of-15 after 2 warmups, with a forced <code>GC.Collect</code> and
+<code>WaitForPendingFinalizers</code> before each timed block, so GC pauses and a loaded
+machine only ever ADD time and the fastest observed run is closest to real cost.</p>
+<p>So the margin is <strong>7.3x</strong>, and an observed 11.0x is close enough to 8x to trip
+it and close enough to 1.1x to be noise, the same test being marginal on a
+loaded box, twice over. It is not a quadratic signal: the guard separates an
+O(n) rescan (~10x) from the O(n^2) it watches for (~100x).</p>
+<p><code>recordShapeOf</code> cannot be implicated on the merits either: <strong>zero production
+callers</strong>, and no reference from <code>FeatureHooks.recordEval</code> or anything it
+reaches, so <code>recordEval</code> cannot execute the new code at all.</p>
+<h3 id="the-one-left-unresolved-and-why">The one left unresolved, and why</h3>
+<p><code>--integration-host[1/5]</code>'s keep-tiering errored in <strong>25.0s</strong>, and that duration
+is arithmetically inconsistent with the test. Its only failure path is
+<code>saveWithinBudget (TimeSpan.FromSeconds 150.0)</code>, which cannot expire before
+150s; its other guards are 180s and 120s. So 25.0s is not its assertion timing
+out, it is harness or host-spawn startup. Called <strong>unresolved</strong> rather than
+exempted, because it did not reproduce. The test also skips itself when the
+watch never lapses, on documented grounds that some runs never get there.</p>
+<p>Recorded unresolved deliberately: a measurement that exonerates a change and a
+measurement that never happened are different, and only the first is evidence.</p>
+<h2 id="dogfooded-on-the-0.6.835-daemon-not-in-a-test-fixture">Dogfooded on the 0.6.835 daemon, not in a test fixture</h2>
+<p>The decision evaluated in a live session on the installed daemon, over its real
+MCP transport:</p>
+<pre><code>PROBE held      rebuild=true     evidence: something holds it
+PROBE empty     rebuild=false    evidence: nothing does  -&gt; SKIP the build
+PROBE unchecked rebuild=true     not evidence: pay
+</code></pre>
+<p>Line two is the entire point of <code>LiveCount</code>. Before it, &ldquo;a registry was asked
+and found nothing&rdquo; and &ldquo;no registry was consulted&rdquo; were both <code>None</code>, and
+<code>rebuilds</code> collapsed the answer to a bool, so the two claims that must differ
+most were the two that could not.</p>
+<h3 id="three-mistakes-that-were-the-drivers-not-the-products">Three mistakes that were the DRIVER's, not the product's</h3>
+<p>Worth recording, because the cheapest explanation of each was a product bug and
+none of them was:</p>
+<ol>
+<li><strong><code>Uninitialized</code> was a real state, not an error.</strong> The tool refused and
+named exactly what <em>was</em> available. That is the recovery-from-a-state fix
+working: escaping it never required leaving it first.</li>
+<li><strong>Tool arguments are snake_case.</strong> <code>working_directory</code>, not
+<code>workingDirectory</code>. The tool answered with the exact missing parameter name.</li>
+<li><strong>The transport replies as SSE.</strong> A JSON-RPC result arrives on a <code>data:</code>
+line, so searching the raw body finds nothing <em>even on success</em>, a driver
+that reports that as a failure is reporting a failure that is not one.</li>
+</ol>
+<p>Each was found by reading what the daemon actually said rather than inferring
+from a boolean. A driver that prints &ldquo;not ready&rdquo; without saying which state it
+saw cannot tell warmup from breakage.</p>
+<h3 id="the-mechanism-and-what-does-not-work">The mechanism, and what does NOT work</h3>
+<table>
+<thead>
+<tr>
+<th>Approach</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-p:CustomAfterMicrosoftCommonTargets=&lt;file&gt;</code></td>
+<td><strong>works</strong>: the file can ADD a <code>Reference</code></td>
+</tr>
+<tr>
+<td><code>-p:ReferencePath=&lt;dir&gt;</code></td>
+<td><strong>does not work</strong>: it only tells MSBuild where to SEARCH for references that already exist, so it can never introduce one</td>
+</tr>
+<tr>
+<td><code>&lt;ProjectReference&gt;</code> to <code>SageFs.Core</code></td>
+<td>fails with NU1605: pulls a newer <code>FSharp.Core</code> transitively, read as a downgrade, and the repo treats warnings as errors</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>ReferencePath</code> row is the load-bearing one. I assumed the property form
+would work before measuring, and it produced a clean FS0039 on <code>HolderRegistry</code>
+that looked exactly like a missing assembly. That is why the injection is a
+<code>.targets</code> file and not a property.</p>
+<h3 id="where-the-assembly-is-found-and-where-it-must-not-be">Where the assembly is found, and where it must not be</h3>
+<p><code>typeof&lt;HolderRegistry&gt;.Assembly.Location</code>, <strong>not</strong> <code>AppContext.BaseDirectory</code>.
+The latter is deliberately overridden to the <em>user project's</em> build output
+inside the FSI host, so it points at the app rather than at the tool: a lookup
+that would have found the wrong DLL and looked correct.</p>
+<h3 id="the-one-case-that-still-needs-a-fallback">The one case that still needs a fallback</h3>
+<p>CI builds the samples with a raw <code>dotnet build</code>
+(<code>ci-pipeline.fsx</code>, &ldquo;build samples for integration suites&rdquo;), which is not a
+SageFs build and therefore gets no injection. The ConsoleTicker keeps a
+<code>Reference</code> for that one path, resolved from a <code>SageFsCoreAssembly</code> property in
+the repo-root <code>Directory.Build.props</code> and guarded by <code>Exists</code> so a machine that
+has never built Core simply gets no <code>Reference</code>. That fallback is a CI
+convenience, not something a user needs.</p>
+<h2 id="gate-parallelism-and-the-one-tier-that-is-not-concurrency-tolerant">Gate parallelism, and the one tier that is not concurrency-tolerant</h2>
+<p><code>SAGEFS_TIER_PARALLEL</code> overrides the default. The default is derived, not
+constant: <code>build/TierPlan.fs</code> returns <code>max 1 (min 6 (cores / 3))</code>, which is <strong>5
+on a 16-core machine</strong>.</p>
+<p>At parallelism 5 a gate run produced 7 errored host-integration tests. All were
+timeouts, 0 were failures, and the evidence that they were contention rather
+than defects:</p>
+<ul>
+<li>every affected test's net11.0 twin passed in the SAME run, while the net10.0
+twin took 75–79s against a 60s budget;</li>
+<li>the same tests pass serially and at a clean baseline commit;</li>
+<li>the repo already documents it, <code>SageFs.Tests/HttpApiIntegrationTests.fs</code>
+says the worker's test proxy &ldquo;does not become available inside the wait&rdquo; under
+contention and &ldquo;passes alone in ~10s&rdquo;.</li>
+</ul>
+<p><strong>At <code>SAGEFS_TIER_PARALLEL=2</code> all 11 tiers were <code>Trusted</code></strong>, 0 failed, 0
+errored, and the previously-erroring test ran in 12.3s against its 60s budget.</p>
+<p>One caveat measured rather than assumed: <code>--integration-browser</code> is the
+sensitive tier. It errored once at parallelism 2 while ten other tiers passed,
+on a 15s UI-wait assertion, then passed on 4 consecutive runs on an idle
+machine. A single green run of one tier is not evidence that the tier is
+sound, only the repetition is. So: <strong>run the gate at <code>SAGEFS_TIER_PARALLEL=2</code>
+or lower</strong>, and treat a lone browser-tier error as contention until a repeat
+run says otherwise.</p>
+<p>So the earlier claim in this file, that the opt-in design is unreachable from
+user code, <strong>was wrong</strong>, and is corrected here rather than quietly dropped.
+<code>SageFs.Core</code> is a <code>Library</code>, so a user project can reference it; what is
+missing is only the ergonomic step of the reference being added for them.</p>
+<p><strong>A correction worth recording.</strong> The first version of that app printed
+<code>ticks: 1 1 1</code> and it looked like a holder defect. It was not: the app <em>read</em>
+the cell and never <em>wrote</em> it. Proved by asking the product in a live SageFs
+session before touching the code, writes then reads through the same cell give
+<code>[1; 2; 3]</code>. SageFs was right and the test app was wrong.</p>
+<h3 id="what-still-needs-doing">What still needs doing</h3>
+<ul>
+<li>Add the <code>SageFs.Core</code> reference to a Run App project automatically, or ship
+a small <code>SageFs.Runtime</code> package carrying just <code>Holder</code>, <code>HolderRegistry</code>
+and <code>RegisteredHolder</code>. Until then a user must hand-write a <code>HintPath</code>.</li>
+</ul>
+<h2 id="what-each-piece-is-worth-and-its-reach">What each piece is worth, and its reach</h2>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Reachable from a save?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>granular restart, attribution, subject, <code>RestartPlan</code></td>
+<td>yes</td>
+</tr>
+<tr>
+<td>build-cost decision (<code>LiveCount</code>)</td>
+<td>yes: answers <code>Unconsulted</code> unless an app registers a holder</td>
+</tr>
+<tr>
+<td><code>Holder</code> / <code>HolderRegistry</code> / <code>RegisteredHolder</code></td>
+<td>yes, by reference; ergonomics still missing</td>
+</tr>
+</tbody>
+</table>
+<h2 id="how-to-verify">How to verify</h2>
+<pre><code class="language-bash"># the decision, proven in a live SageFs session
+dotnet fsi .roastscratch/eval.fsx file:.roastscratch/proof2.fsx
+#   held by a boundary    rebuild=true    evidence: something holds it
+#   asked, found nothing  rebuild=false   evidence: nothing does -&gt; SKIP
+#   never consulted       rebuild=true    not evidence: pay
+#   source failed         rebuild=true    not evidence: pay
+
+# a real external app
+cd /tmp/holdertest &amp;&amp; dotnet run
+
+# the full default tier
+dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary
+</code></pre>
+<p>docs: the perf guard's estimator was investigated, and the fix was NOT landed</p>
+<p>The <code>recordEval</code> scaling guard red a gate at 11.0x against an 8x ceiling while
+passing 11/11 in isolation, and it has now cost two gate runs. I measured
+whether the harness itself is the cause rather than assuming it either way.</p>
+<h2 id="the-hypothesis">The hypothesis</h2>
+<p><code>PerfBudget.scalingRatio</code> times all <code>small</code> iterations, then all <code>large</code>. The
+large batch runs ~10x longer per iteration, so under load it has a far bigger
+window to catch a bad scheduling moment. min-of-15 reduces that but cannot
+equalise it, so load DRIFT between the two batches biases the ratio upward,
+the observed failure direction.</p>
+<p>The candidate fix interleaves the two workloads so each pair is measured under
+the same machine conditions.</p>
+<h2 id="measured-under-deliberate-load-8-spinners-on-16-cores">Measured, under deliberate load (8 spinners on 16 cores)</h2>
+<p>Run 1, looked conclusive:</p>
+<pre><code>CORES 16
+flat/sequential    mean=0.92 sd=0.52 max=1.98
+flat/interleaved   mean=0.84 sd=0.18 max=1.01
+</code></pre>
+<p>A 3x variance reduction and a worst case of 1.01 against 1.98. Good enough to
+have shipped on the spot.</p>
+<p>Run 2, same script, same load, seconds apart:</p>
+<pre><code>flat/sequential    mean=1.21 sd=0.37 min=0.94 max=1.96
+flat/interleaved   mean=1.26 sd=0.39 min=0.93 max=1.92
+</code></pre>
+<p><strong>No difference. The result did not replicate.</strong></p>
+<h2 id="so-the-fix-is-not-landed">So the fix is not landed</h2>
+<p>Interleaving would have replaced a gate that occasionally reads 11x with one that
+reads 1.2x on the same machine state. It looks like a strict improvement on the
+first sample and like a no-op on the second, which means the thing being
+measured is dominated by run-to-run machine state rather than by the estimator's
+structure. Changing the gate on that evidence would be replacing a real
+measurement with a different real measurement and calling it a fix.</p>
+<p><strong>And the near-miss is the point worth recording.</strong> A single 6-sample run said
+3x. I nearly took it. A timing claim needs enough repetitions that a repeat can
+disagree with it, and this is the second time in this work that one sample
+looked decisive and the next one did not, the first was the <code>ticks: 1 1 1</code>
+counter, which was my test app's bug, not the product's.</p>
+<h2 id="what-is-actually-established">What is actually established</h2>
+<ul>
+<li>The guard's own comments say the 8x ceiling is a portability margin over a
+~1.1x baseline, and that it is intended to separate an O(n) rescan (~10x)
+from the O(n^2) it watches for (~100x). 11.0x sits in the gap, and the
+distinction the guard exists to make survives it.</li>
+<li><code>minMs</code> is min-of-15 after 2 warmups with a forced full GC and
+<code>WaitForPendingFinalizers</code> before every timed block. That is already the right
+estimator for a busy runner; it was not the loose measurement it looked like.</li>
+<li>The real lever is not the estimator, it is WHEN this runs. A wall-clock budget
+in a tier that shares a 16-core box with four other tiers will occasionally
+read high, and the honest options are to move the perf tier out of the
+concurrent set, or to accept that it needs a quiet machine. Neither is a
+harness rewrite, and both are decisions rather than measurements.</li>
+</ul>
+<p><code>recordShapeOf</code> remains unexcluded by argument, not only by measurement: it has
+zero production callers and no reference from <code>FeatureHooks.recordEval</code>.
+feat(reload): read a record shape from the COMPILED type, not the text AST</p>
+<p>Revises the answer recorded one commit ago. The text AST is a dead end, the
+information is on the node and unreachable, and the compiled type carries the
+same information through a supported public API the repo ALREADY uses at
+SageFs.Core/Features/LiveValueTree.fs:161.</p>
+<p>SHAPE Order isRecord=true
+SHAPE   Id       Int32     -&gt; IntField
+SHAPE   Name     String    -&gt; StringField
+SHAPE   Paid     Boolean   -&gt; BoolField
+SHAPE   Payload  Byte[]    -&gt; Undecidable(Byte[])
+SHAPE   Meta     FSharpMap -&gt; Undecidable(FSharpMap)
+READ live Order -&gt; [|7; &ldquo;x&rdquo;; true|]</p>
+<p>Two things this buys, both measured:</p>
+<ol>
+<li><p>DECIDABLE KINDS. The text route produced <code>Undecidable</code> for every field,
+because <code>SynField</code> exposes <code>fieldType: SynType</code> but has no nameable case
+field. Here the kind is a real <code>System.Type</code>, so <code>int</code>/<code>string</code>/<code>bool</code> are
+decidable and everything else is still <code>Undecidable</code>, and refuses, which is
+the right direction for a <code>byte[]</code> or a <code>Map</code>.</p>
+</li>
+<li><p>THE OLD VALUE, not just its description. <code>PreComputeRecordReader</code> reads a
+live instance, so a migration can CARRY state rather than only describe it.
+The text AST could never do this at all; it is not a lesser route, it is a
+different capability.</p>
+</li>
+</ol>
+<p>The <code>byte[]</code> and <code>Map</code> rows are the point, not an aside: they show the refusal
+is still discriminating rather than a blanket &ldquo;everything is undecidable&rdquo;, and a
+field that cannot be carried refuses the whole migration instead of silently
+losing its value.
+feat(reload): a migration is now DECIDABLE, not always a refusal</p>
+<p><code>decideRecord</code> has existed, tested and DST'd, and could never succeed: every
+field came back <code>Undecidable</code>, because the text-AST route cannot reach a field's
+declared type (<code>SynField</code> exposes <code>fieldType: SynType</code> but has no nameable case
+field, measured, one commit ago). A decision that can only ever return
+<code>Refused</code> is a stub wearing a decision's clothes.</p>
+<p><code>compiledShapeOf</code> reads the same information from the COMPILED type, through
+<code>FSharpType.GetRecordFields</code>, a supported public API the repo already uses at
+<code>LiveValueTree.fs:161</code>. The rule set is deliberately the same three kinds, so
+the two producers cannot drift into disagreeing about what is carryable.</p>
+<p>Measured, before writing it:</p>
+<p>SHAPE Order isRecord=true
+SHAPE   Id       Int32     -&gt; IntField
+SHAPE   Name     String    -&gt; StringField
+SHAPE   Paid     Boolean   -&gt; BoolField
+SHAPE   Payload  Byte[]    -&gt; Undecidable(Byte[])
+SHAPE   Meta     FSharpMap -&gt; Undecidable(FSharpMap)
+READ live Order -&gt; [|7; &ldquo;x&rdquo;; true|]</p>
+<p>Two things this buys, and the second is the larger one:</p>
+<ol>
+<li><p>DECIDABLE KINDS, so <code>decideRecord</code> over two identical shapes now returns
+<code>Carried</code>, asserted directly, because &ldquo;the path can succeed&rdquo; is the whole
+claim and a test that only checked the refusal would not have proven it.</p>
+</li>
+<li><p>THE OLD VALUE, not just its description. <code>compiledFieldsOf</code> reads a live
+instance, so a migration can CARRY state. The text AST could never do this
+at all: it is not a lesser route, it is a different capability, and that is
+why the AST was the wrong route to spend more cycles on.</p>
+</li>
+</ol>
+<p><code>compiledShapeOf</code> returns <code>None</code> for a non-record rather than an empty shape,
+because an empty field list is indistinguishable from a record with no fields
+and would be read as &ldquo;nothing to carry&rdquo; rather than &ldquo;wrong question&rdquo;.</p>
+<p>The <code>byte[]</code> and <code>Map</code> rows are the load-bearing part of the test, not an
+aside: they prove the refusal is DISCRIMINATING. A test asserting only that
+undecidable fields refuse would also pass against a blanket
+<code>Undecidable &quot;unsupported&quot;</code>, which is a stub and must not be able to.</p>
+<p>Six tests. The full default tier: 9844 registered, 9844 ran, 0 failed,
+verdict=Trusted.</p>
+<p>One test was wrong on first run and the correction is the instructive part:
+it compared whole <code>FieldKind</code> values for equality, which fails because
+<code>Undecidable</code> carries a reason string and the two routes legitimately word it
+differently. The check is over the CASE, not the value.
+feat(reload): a third restart outcome, carry the live value, skip the build</p>
+<p><code>RestartAction</code> had two cases and neither is the one a live value deserves.
+<code>RespawnOnly</code> is right when NOTHING holds the old shape. <code>RebuildProject</code> is
+right when a live value cannot be carried. Neither can express &ldquo;a live value
+exists, and every field of it can be carried&rdquo; — which needs no build AND must
+not lose the value.</p>
+<p><code>MigrateAndRespawn</code> is that third outcome, and it is deliberately NOT folded
+into <code>RespawnOnly</code>: collapsing them would make a restart that keeps live state
+indistinguishable from one that discards it, which is exactly the difference a
+user cannot see and would have to discover by losing state.</p>
+<p><code>decideFromLivenessAndMigration</code> takes BOTH facts rather than merging them,
+because merging is how the cheap answer wins. A caller that reports &ldquo;worth
+carrying&rdquo; while also reporting &ldquo;nothing is live&rdquo; gets the honest answer, not the
+cheaper one it asked for, asserted directly, with all three verdicts paired
+against an empty liveness answer.</p>
+<p>The safety properties are the ordering of the cases:</p>
+<ul>
+<li>a live value that CANNOT be carried pays the build, and the message carries
+the refusal so the user learns WHICH field blocked it;</li>
+<li>a live value with NO verdict about carrying ALSO pays, because absence of
+evidence is not evidence. This is the two-sided invariant: a rule that only
+refuses when told to is satisfied by an implementation that never carries
+anything, so the un-answered case must be priced too;</li>
+<li>liveness that was never established, or could not answer, pays the build
+REGARDLESS of a carryable verdict.</li>
+</ul>
+<p>The compiler found both non-exhaustive matches when the case was added,
+<code>AppRunOrchestration.fs</code> and a pre-existing <code>RestartCostTests</code>, which is the
+DU doing its job. Both are now explicit, and both say why.</p>
+<p>In <code>AppRunOrchestration</code> the new case falls back to a REBUILD, and the reason is
+worth stating: no caller supplies a <code>MigrationWorth</code> today, so the action is
+never produced on the live path. Rebuilding loses the value correctly; treating
+it as a respawn would drop it silently. The branch exists so that when a caller
+DOES produce the action, the compiler points at that line rather than the
+failure surfacing as discarded state.</p>
+<p><code>decideFromLiveCount</code> is untouched and asserted unchanged, so no shipped
+behaviour moved, the addition is a new function, not a rewrite wearing one.</p>
+<p>7 new tests, 7 passed. Full default tier: 9851 registered, 9851 ran, 0 failed,
+verdict=Trusted.</p>
+<h2 id="what-is-still-not-wired-the-boundary-is-now-measured-not-guessed">What is still NOT wired: the boundary is now measured, not guessed</h2>
+<p><code>MigrationPlan.decide</code> is the producer, and it is proven reachable end to end:</p>
+<pre><code>PROBE shape  = Some { TypeName = &quot;Order&quot;; Fields = [Id: IntField; Name: StringField; Paid: BoolField] }
+PROBE fields = Some [|7; &quot;x&quot;; true|]
+PROBE VERDICT: worth carrying
+</code></pre>
+<p>and in the test tier, 9/9, including <code>MigrateAndRespawn</code> for a carryable value
+and <code>RebuildProject</code> for an uncarryable one.</p>
+<p><strong>The live path still cannot call it, and that is a structural fact rather than
+an oversight.</strong> <code>WorkerMain.fs:1030-1032</code> has the registry and nothing else:</p>
+<pre><code class="language-fsharp">let liveCount =
+  match changedTypeName with
+  | Some typeName -&gt; holderRegistry.LiveCountOf typeName
+  | None -&gt; SageFs.LiveCount.Unconsulted &quot;this change is not a type change&quot;
+</code></pre>
+<p>and the registry cannot hand back a value:</p>
+<pre><code>LiveCell = Holds:String | Id:Int64 | Superseded:Boolean
+Cell     = Value:FSharpRef`1
+</code></pre>
+<p>A migration needs the old VALUE. The only holder of that value is the <code>Cell</code>,
+and the registry never sees a <code>Cell</code>, it records an id, a type NAME and a
+superseded flag. So the value cannot be recovered from the registry by any
+change confined to the decision layer; it has to be captured where the value
+is held.</p>
+<p>That is a real design decision rather than a wiring chore, and there are two
+honest shapes:</p>
+<ol>
+<li><p><strong><code>HolderRegistry</code> gains a value-carrying entry.</strong> <code>holdRegistered</code> already
+receives the value; storing <code>obj</code> alongside the id makes the registry able to
+answer &ldquo;is this carryable?&rdquo; directly. Cost: the registry becomes a strong
+reference to live state, which is exactly what a &ldquo;liveness source&rdquo; should
+NOT be, it would keep an object alive that the app has otherwise released,
+turning an honest <code>Release</code> into a lie.</p>
+</li>
+<li><p><strong>The app's own boundary declares a migration hook.</strong> A boundary already
+exists (<code>RestartBoundaries.Boundary</code>) and already says &ldquo;I hold instances of
+this type&rdquo;. Giving it an optional <code>migrate : obj -&gt; Type -&gt; MigrationWorth</code>
+puts the value where it is already in scope, the app, and keeps the
+registry a pure index. Cost: the user writes a small function, and a
+boundary that does not supply one migrates nothing.</p>
+</li>
+</ol>
+<p><strong>The second is the better shape, and the reason is the first's cost.</strong> A
+liveness source that holds strong references to live state will report
+<code>HeldBy</code> for an object nothing else holds, which is the same class of bug as
+the reflection probe this work already rejected: it looks live because we are
+holding it, not because anything uses it. The measure has to be a by-product of
+the owner, not a shadow copy the measure keeps alive.</p>
+<p>So the next piece is: <code>Boundary</code> gains an optional migration hook, and the live
+path calls <code>MigrationPlan.decide</code> with whatever the boundary supplies,
+<code>NoValueToMigrate</code> when it supplies nothing, which is the honest answer for every
+boundary today.</p>
+<h2 id="the-boundary-subsystem-is-built-tested-and-entirely-unwired">The boundary subsystem is built, tested, and entirely unwired</h2>
+<p>Measured, not estimated:</p>
+<pre><code>restartReasonWithBoundary: 0 production refs
+RestartBoundaries:         0 production refs
+Registry.For:              0 production refs
+declaredBoundary:          0 production refs
+</code></pre>
+<p>So the state of the whole granular-restart effort, honestly:</p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Reachable from a save?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>granular restart, attribution, subject, <code>RestartPlan</code></td>
+<td><strong>yes</strong></td>
+</tr>
+<tr>
+<td>build-cost decision (<code>LiveCount</code>, <code>RestartAction</code>)</td>
+<td><strong>yes</strong></td>
+</tr>
+<tr>
+<td><code>Holder</code> / <code>HolderRegistry</code> / <code>RegisteredHolder</code></td>
+<td><strong>yes</strong>: ConsoleTicker uses it</td>
+</tr>
+<tr>
+<td><code>RestartBoundaries.Registry</code></td>
+<td>no: nothing constructs one</td>
+</tr>
+<tr>
+<td><code>restartReasonWithBoundary</code></td>
+<td>no: nothing calls it</td>
+</tr>
+<tr>
+<td><code>MigrateAndRespawn</code> / <code>MigrationPlan</code></td>
+<td>no: no live caller supplies a value</td>
+</tr>
+</tbody>
+</table>
+<p><code>WorkerMain.fs:1020</code> gets a type's boundary from the HOLDER REGISTRY
+(<code>holderRegistry.LiveCountOf typeName</code>), not from a declared boundary. So the
+two mechanisms are parallel: the holder registry counts what the app actually
+did, while a declared boundary is the opt-in a user writes to say what should
+be restartable in principle.</p>
+<h3 id="why-the-boundary-registry-is-not-wired-and-what-it-would-take">Why the boundary registry is not wired, and what it would take</h3>
+<p><code>Registry.For</code> needs a <code>WorkerProtocol.SessionId</code>. The worker has one, it is
+<code>AppRunner</code>'s, so the registry is constructible there. What is missing is the
+DECISION to construct it and the threading of a <code>MigrationWorth</code> from a
+boundary's hook into <code>requireRestart</code>, which currently takes <code>(first, rest, subject, liveness)</code>.</p>
+<p>That is a real seam, not a one-liner:</p>
+<ol>
+<li>the worker constructs <code>RestartBoundaries.Registry.For sessionId</code> once, and
+the app can declare boundaries into it (that API needs surfacing through MCP
+or a startup hook, today there is no way for an APP to declare one);</li>
+<li><code>requireRestart</code> gains a <code>migrationWorth</code> parameter, alongside <code>liveness</code>
+rather than folded into it, because they answer different questions;</li>
+<li><code>AppRunState.RestartRequired</code> and <code>RunEnd.RebuildForChanges</code> carry it, the
+same way they carry <code>liveness</code> now;</li>
+<li><code>AppRunOrchestration.restartForChanges</code> uses
+<code>decideFromLivenessAndMigration</code> instead of <code>decideFromLiveCount</code>, and the
+<code>MigrateAndRespawn</code> arm it already has stops being a fallback.</li>
+</ol>
+<p>Step 1 is the one with a product decision in it: <strong>how does an app declare a
+boundary?</strong> The holder registry needs no declaration, the app opts in by
+holding something. A boundary currently needs an explicit call, and there is
+no path for a user's app to make one. Until there is, the honest state is what
+the table says.</p>
+<h2 id="the-liveness-registry-the-restart-reads-is-not-the-one-the-app-writes-to">The liveness registry the restart reads is not the one the app writes to</h2>
+<p>Measured, and it invalidates a claim this document has been making.</p>
+<pre><code>HolderRegistry statics = [ &quot;New&quot; ]          &lt;- only a constructor
+WorkerMain.fs:722   let holderRegistry = SageFs.HolderRegistry.New ()
+Program.fs:47       let registry        = SageFs.HolderRegistry.New ()
+WorkerMain.fs:1080  holderRegistry.LiveCountOf typeName
+</code></pre>
+<p>The app runs <strong>in-process</strong>, <code>SageFs.Host/AppRunner.fs:197</code> is
+<code>Assembly.LoadFrom target</code> followed by an entry-point invoke, not a process
+launch. So both registries live in the SAME process, in the SAME AppDomain,
+and they are still <strong>two unrelated objects</strong>: <code>HolderRegistry</code> has no static or
+ambient accessor, only <code>New</code>.</p>
+<p>Which means <code>holderRegistry.LiveCountOf typeName</code> at the restart site is
+reading a registry the app never touched. It reports <code>0</code> for every type, always.
+So:</p>
+<ul>
+<li><code>LiveCount.HeldByNothing</code> is produced for every live holder in a real app, and</li>
+<li>the restart takes <code>RespawnOnly</code>, a cheap action, on the strength of a
+registry nothing wrote to.</li>
+</ul>
+<p><strong>That is the most expensive defect in this whole series, and it is invisible
+from the outside</strong>: it fails in the CHEAP direction, a stale live value survives
+a restart that was told nothing was alive, and every test passes because the
+tests construct a registry, register into it, and read it back from the SAME
+instance. The isolation tests make it look deliberate, &ldquo;one app's cell cannot
+make another's restart pay&rdquo; — while the real behaviour is &ldquo;no app's cell can make
+any restart pay, ever&rdquo;.</p>
+<h3 id="why-the-per-registry-design-was-right-and-what-that-implies">Why the per-registry design was right, and what that implies</h3>
+<p>Per-registry isolation is the correct property and should not be traded away: it
+is what stops one app's state from narrowing another app's restart. The bug is
+not the design, it is that <strong>the worker holds a registry nothing can write to</strong>.</p>
+<p>The fix is the same ambient handle pattern the app already uses for holders, and
+it has to be a handle the APP obtains rather than one SageFs guesses at:</p>
+<ul>
+<li><code>HolderRegistry</code> gains a per-process <code>Current</code>, set by the worker when it
+starts the app, and <code>RegisteredHolder</code>/<code>holdRegistered</code> register into
+<code>Current</code> when the app gives no registry of its own;</li>
+<li>a boundary registry follows the same rule, which is what makes a DECLARED
+boundary reachable at all, today the app has no way to declare one, and this
+is the channel that would let it.</li>
+</ul>
+<p>The moment that exists, <code>LiveCount</code> stops being decorative. Until then, the
+honest reading of the live path is <code>Unconsulted</code>, not <code>HeldByNothing</code>, and
+that distinction is the entire reason <code>LiveCount</code> was built.</p>
+<h2 id="what-a-migration-can-and-cannot-do-at-a-type-change">What a migration can and cannot do at a type change</h2>
+<p>Measured from the shapes rather than assumed, because this decides whether the
+<code>MigrateAndRespawn</code> action can ever fire for a real edit.</p>
+<p><code>decideRecord</code> takes <code>(oldShape, newShape)</code>. The restart site has:</p>
+<pre><code>WorkerMain.fs:1034   ReloadChange.TypeChanged typeName
+LiveCell            = { Id; Holds: string; Superseded: bool }
+</code></pre>
+<p>So the question is what the old and new shapes can be, at the moment a type
+changes.</p>
+<h3 id="the-new-shape-does-not-exist-yet">The new shape does not exist yet</h3>
+<p>The app is running the OLD assembly, and the new one is what a <code>dotnet build</code>
+would produce. Before that build runs there is no <code>System.Type</code> for the edited
+record, only the source text. So <code>newShape</code> is <strong>not available as a compiled
+type at decision time</strong>; it is at best derivable from the edited source, and
+the text-AST route was measured to be a dead end for field KINDS (the one
+question a migration needs answered).</p>
+<p>That is not a small obstacle. It inverts the assumption the whole feature rests
+on.</p>
+<h3 id="the-old-shape-is-only-a-name-away-from-useless">The old shape is only a name away from useless</h3>
+<p><code>LiveCell.Holds</code> is a string. <code>compiledShapeOf</code> takes a <code>System.Type</code>. A
+<code>TypeShapeMigration.Field</code> is <code>{ Name: string; Kind: FieldKind }</code>, and nothing
+on the cell can produce a <code>FieldKind</code>, the name &ldquo;Order&rdquo; carries no field list,
+no defaults, and no kinds. Resolving a name back to a <code>System.Type</code> would mean
+searching loaded assemblies, which is reflection dressed up: it reports what
+happens to be LOADED, not what was there before the edit, and it is the same
+move this work already rejected in <code>LiveValueTree</code>.</p>
+<h3 id="the-consequence-stated-plainly">The consequence, stated plainly</h3>
+<p>A type change cannot currently be migrated, and no amount of wiring the pieces
+together changes that. The honest options are:</p>
+<ol>
+<li><p><strong>Migrate on a shape comparison the source can answer.</strong> Keep the record's
+declared field list in the BASELINE parse, <code>ReloadPlanning</code> already keeps a
+<code>FileDecls</code> per watched file and a <code>Header</code> per type decl, and diff the
+baseline shape against the new one. Field KINDS come from the compiled type
+for fields that exist in both, and from the AST only for a field that is
+genuinely new. That splits the question: a carried field's kind is known
+from the live value, and only an ADDED field needs the AST, which is the one
+case a text parse can answer (<code>fieldType: SynType</code> is unreadable, but a new
+field's <em>name</em> and whether the new definition gives it a default are not).</p>
+</li>
+<li><p><strong>Narrow the claim.</strong> A migration is provably safe for the <em>carried</em> fields
+, same name, same kind, value copied across, and provably unsafe for a field
+whose kind changed or whose value cannot be produced. So the decidable
+subset is &ldquo;same fields, same kinds, everything else refused&rdquo;, and the
+<em>baseline</em> is where the old shape must be kept.</p>
+</li>
+</ol>
+<p>The second is a correction to what this document has implied. The shape
+producer (<code>compiledShapeOf</code>) is real, proven and correct, it reads a <em>live</em>
+value's type. What is missing is the OLD shape of a type across an edit, and no
+producer of that exists. <code>LiveCell.Holds: string</code> is not it.</p>
+<h3 id="what-this-means-for-the-current-state">What this means for the current state</h3>
+<p><code>MigrateAndRespawn</code> is reachable and correct as a DECISION, and it fires today
+for a caller that supplies a live value and a target type that already exist.
+What is not reachable is the case it was built for: a watched-file type edit
+with a live value. That case still takes <code>RebuildProject</code>, and that is the
+correct answer until the old shape is retained.</p>
+<p>Retaining it is a small, well-scoped piece: <code>RestartAttribution.KnownUnit</code>
+carries <code>{ Name; DeclaresType }</code> and is derived from <code>FileDecls</code>, which is
+already retained per watched file. Extending it with the declared shape at the
+point the parse happens would give the decision the old side for free, the
+parse is already running, the data is already there, and nothing in the current
+design depends on the old shape not existing.</p>
+<h2 id="both-shapes-exist-and-the-baseline-is-frozen">Both shapes exist, and the baseline is frozen</h2>
+<p>Following the previous commit's &ldquo;the remaining work is the new side&rdquo; turned up
+something better and something worse, both measured.</p>
+<h3 id="the-good-the-old-shape-is-genuinely-there">The good: the old shape is genuinely there</h3>
+<p><code>WorkerMain.fs:1669-1671</code></p>
+<pre><code>match Features.ReloadPlanning.extractDecls (IO.File.ReadAllText source) with
+| Ok decls -&gt; reloadBaselines.TryAdd(IO.Path.GetFullPath source, decls) |&gt; ignore
+</code></pre>
+<p><code>TryAdd</code>, not <code>AddOrUpdate</code>, the baseline is written ONCE, at build time, from
+the source the assembly was BUILT FROM. So <code>KnownUnit.DeclaresFields</code>, derived
+from those baselines, is the OLD shape. Correct, and the previous commit's
+capture is capturing the right thing.</p>
+<h3 id="the-worse-baselineistrustworthy-says-every-save-after-the-first-is-unpatchable">The worse: <code>baselineIsTrustworthy</code> says every save after the first is unpatchable</h3>
+<pre><code>SageFs.Tests/HttpApiIntegrationTests.fs:1104  (and the code it tests)
+match baselineIsTrustworthy assemblyWriteTimeUtc sourceWriteTimeUtc with
+| false -&gt; Log.warn &quot;was modified after the build — it will be fully re-evaluated
+                    (not diff-patched) on its next save. → Rebuild the project&quot;
+</code></pre>
+<p>Saving a watched file makes it NEWER than the assembly, so
+<code>baselineIsTrustworthy</code> is false, so the baseline is never (re)written, so it
+keeps describing the pre-save source forever. That is self-consistent for
+patching, a file newer than its build genuinely cannot be diff-patched, but
+it means <code>reloadBaselines</code> is a snapshot of the BUILD, not a running record, and
+the comment at <code>WorkerMain.fs:758</code> (&ldquo;every save advances&rdquo;) is wrong about what
+the code does.</p>
+<p>It is not a correctness bug for the decision, because the whole thing fails
+safe: an untrustworthy baseline means the change is re-evaluated rather than
+patched, and a type no watched file declares yields <code>Everything</code>. But it IS why
+the NEW shape is unreachable, and it is a comment that will mislead the next
+reader exactly as it briefly misled me.</p>
+<h3 id="so-what-a-migration-has-and-what-it-still-lacks">So what a migration has, and what it still lacks</h3>
+<table>
+<thead>
+<tr>
+<th>side</th>
+<th>available?</th>
+<th>from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OLD shape</td>
+<td><strong>yes</strong></td>
+<td><code>KnownUnit.DeclaresFields</code>, from the build-time baseline</td>
+</tr>
+<tr>
+<td>NEW shape</td>
+<td><strong>no</strong></td>
+<td>would need a parse of the edited source at decision time</td>
+</tr>
+<tr>
+<td>field KINDS</td>
+<td>partly</td>
+<td>compiled type for a live value; not from source</td>
+</tr>
+</tbody>
+</table>
+<p>The new side is obtainable without a build: <code>extractDecls</code> runs on any file in
+under a millisecond, and the restart site already has the file path. So the
+missing producer is a <code>declaredRecordFields</code> over the EDITED text, which is the
+same function that just proved it can read a record's fields, pointed at the
+new file rather than the baseline.</p>
+<p>That is the whole remaining seam, and it is narrow: both shapes, both parsers,
+and one missing call. What it will NOT give is a field KIND for a genuinely new
+field, because the AST binding cannot reach one (measured). So a new field is
+either defaulted-and-added or refused, decided by the caller, which is the
+honest, safe answer and is already what <code>decideRecord</code> expects.</p>
+<h2 id="the-last-seam-nothing-supplies-a-migrationworth">The last seam: nothing supplies a <code>MigrationWorth</code></h2>
+<p>Measured: <code>AppRunOrchestration.fs:174</code> calls <code>decideFromLiveCount</code>, which
+ignores migration entirely, and <code>MigrationPlan.decide</code>, which does use it,
+has no production caller. So <code>MigrateAndRespawn</code> is a real, tested, reachable-by-
+construction outcome that no save can produce.</p>
+<p>What the restart site already has, in <code>restartOrFallBack (fileName: string)</code>:</p>
+<ul>
+<li><code>fileName</code>, the edited path, so the NEW shape is one <code>extractDecls</code> away
+(sub-millisecond, and the file is already on disk in its edited state);</li>
+<li><code>reloadBaselines</code>, via <code>knownUnits()</code>, which now carries <code>DeclaresFields</code>,
+so the OLD shape is already there;</li>
+<li><code>declaredBoundaryFor typeName</code>, the boundary, which may also carry a
+<code>Migrate</code> hook (a boundary that knows how to migrate outranks a name-only
+comparison, because the app is the only thing that can actually move the
+value);</li>
+<li><code>holderRegistry</code>, the liveness answer.</li>
+</ul>
+<p>So the producer is four lines and every input is present. The precedence it
+should follow, and the reason each level wins:</p>
+<ol>
+<li><strong>The boundary's own hook, if it has one.</strong> The app holds the value; nothing
+else can move it, and a hook can do things names cannot (it knows the old
+object). A hook is a stronger claim than a name comparison and must not be
+second-guessed by it.</li>
+<li><strong>The name comparison</strong>, when there is no hook. Safe for carried and removed
+fields, refusing anything a name cannot settle.</li>
+<li><strong><code>NoValueToMigrate</code></strong>, when the boundary is silent, which is every
+boundary today. And silence is NOT &ldquo;nothing is live&rdquo;: that claim belongs to
+<code>LiveCount</code>, and conflating them is how a cheap restart gets granted without
+evidence, which is the defect the whole <code>LiveCount</code> refactor exists to end.</li>
+</ol>
+<p>The honest consequence: with no boundary hook anywhere, the name comparison runs
+and answers the ADDED-AND-UNDEFAULTED case by refusing, which lands on today's
+<code>RebuildProject</code>. So wiring this changes <strong>no</strong> behaviour for any existing user,
+and turns into a real saving the moment an app supplies a hook. That is a
+deliberate property: a change that can only ever pay a build today cannot make
+anyone worse, and it is exercised end to end by the tests rather than by hope.</p>
+<h3 id="the-thing-that-is-still-missing-afterwards">The thing that is still missing afterwards</h3>
+<p><strong>This is now closed.</strong> Carrying the value used to stop at a decision, because
+the executor did not exist. It does: <code>ShapeMigration.migrate</code> constructs the new
+value (see &ldquo;The premise behind that conclusion was WRONG&rdquo; above), and an app
+reaches it by declaring two hooks, <code>ShapeMigration.hook</code> and
+<code>ShapeMigration.subjectFor</code>, through <code>Registry.DeclareWithSubject</code>.</p>
+<p>One correction to what this section used to say, because it was wrong and would
+have sent the next reader to the wrong file: <code>Swap&lt;'before,'after&gt;</code> is in
+<strong><code>Holder.fs:61</code></strong> (<code>Holder.swapIfMigrated</code>), NOT in <code>HolderRewrite.fs</code>.</p>
+<h2 id="holderrewrite-is-not-the-migration-executor-and-wiring-it-would-be-wrong">HolderRewrite is NOT the migration executor, and wiring it would be wrong</h2>
+<p>Chased this because <code>HolderRewrite</code> is the last module with zero production
+callers, and its name reads like the thing a migration needs. It is not.</p>
+<p><code>HolderRewrite.classify</code> takes <code>BindingFacts</code>, <code>IsModuleLevel</code>, <code>Inline</code>,
+<code>LiteralAttr</code>, <code>AddressTaken</code>, <code>ByRefUsage</code>, <code>InQuotation</code>, <code>PinnedStorage</code>,
+<code>Visibility</code>, <code>CopySemantics</code>, and answers whether a BINDING can be rewritten
+in place. That is the question &quot;may SageFs redefine this <code>let</code> in the running
+process at all?&quot;, and the refusals are about that: a public field, an address
+taken, copy semantics unverified.</p>
+<p>A value migration is a different question: &ldquo;given a live value laid out by the
+old shape, can I produce one of the new shape?&rdquo; Its inputs are two SHAPES and
+the value, which is <code>TypeShapeMigration</code> plus <code>Holder.Cell</code>, both of which are
+wired. None of <code>BindingFacts</code> is needed for it, and asking whether a field is
+<code>PublicAcrossAssembly</code> before copying its value would refuse cases that are
+perfectly safe, and permit nothing that <code>decideRecord</code> had not already decided.</p>
+<p>So the three unwired modules are unwired for three DIFFERENT and individually
+correct reasons, and it is worth writing that down rather than leaving a
+tempting name to invite the next reader into the same wrong wiring:</p>
+<table>
+<thead>
+<tr>
+<th>module</th>
+<th>its question</th>
+<th>status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TranslationValidation</code></td>
+<td>&ldquo;is every USE SITE of a rewritten binding safe?&rdquo;</td>
+<td>needs the rewrite it validates; nothing rewrites yet</td>
+</tr>
+<tr>
+<td><code>HolderRewrite</code></td>
+<td>&ldquo;may this binding be rewritten in place at all?&rdquo;</td>
+<td>a gate for a REWRITE, not a migration; nothing rewrites yet</td>
+</tr>
+<tr>
+<td><code>MigrationPlan</code></td>
+<td>&ldquo;is it worth carrying, and should we restart?&rdquo;</td>
+<td><strong>superseded</strong> by <code>WorkerMain.migrationWorthFor</code> + <code>RestartCost</code></td>
+</tr>
+<tr>
+<td><code>TypeShapeMigration</code></td>
+<td>&ldquo;can this value cross into the new shape?&rdquo;</td>
+<td><strong>wired</strong></td>
+</tr>
+<tr>
+<td><code>ShapeMigration</code></td>
+<td>&ldquo;build the new value from the live one&rdquo;</td>
+<td><strong>wired</strong>, <code>migrate</code>, reached via <code>ShapeMigration.hook</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="migrationplan-is-the-one-to-be-careful-with-because-it-is-not-merely-redundant"><code>MigrationPlan</code> is the one to be careful with, because it is not merely redundant</h3>
+<p>It is a second implementation of a question the live path already answers, with
+real inputs. <code>WorkerMain.migrationWorthFor</code> (:804) is the one with a caller
+(:1221); <code>MigrationPlan.migrationWorthFor</code> (:252) has the same name, the same
+return type and no caller, and <code>MigrationPlan.decide</code> reaches the same
+<code>RestartCost</code> function through a different route.</p>
+<p>What makes it more than duplication is <code>decideFromNames</code> (:82), which derives a
+field's KIND from its NAME:</p>
+<pre><code>if name.StartsWith &quot;Id&quot; || name.EndsWith &quot;Count&quot;   -&gt; IntField
+elif name.EndsWith &quot;Name&quot; || name.EndsWith &quot;Label&quot; -&gt; StringField
+else                                                -&gt; Undecidable
+</code></pre>
+<p><code>RetryCount: string</code> is therefore carried as an int, <code>decideRecord</code> sees two
+equal kinds and reports <code>Carried</code>, and the value that reaches the constructor is
+a string in an int slot. Nothing in the product reads that verdict, so it is not
+a live defect, but it is a THIRD opinion about what a field is, and the other
+two (<code>TypeShapeMigration.compiledShapeOf</code> and <code>ReloadPlanning.fieldKindOf</code>) both
+read real types and both return <code>Undecidable</code> when they cannot tell. A guess
+from English naming is the weakest of the three and is the only one with a
+consumer that would trust it.</p>
+<p>Deleting it is a separate decision and has not been made here, it touches the
+<code>SageFs.Core</code> and <code>SageFs.Simulation</code> compile lists and four test files. What is
+settled is that it must not be WIRED, and that its one genuinely missing
+contribution, a name tier for a boundary that declared no hook, belongs in
+<code>WorkerMain.migrationWorthFor</code> built on <code>ReloadPlanning.recordShapeOf</code>, never on
+<code>decideFromNames</code>.</p>
+<p>The one that is genuinely still missing is the executor for a migration: given
+<code>MigrateAndRespawn</code>, write the carried value back into the holder's <code>ref</code>. That
+is a small, honest piece, <code>Holder.Cell</code> already exposes <code>Value: 'a ref</code>, and a
+migration produces the new value, and it belongs at the point where the
+restart actually acts, which is <code>SessionManager.RestartSession</code>. Doing it before
+a decision reaches it would be a decision with an executor and no producer, which
+is the shape this series has been removing in the other direction.</p>
+<h2 id="the-migration-executor-has-a-process-boundary-in-the-way">The migration executor has a process boundary in the way</h2>
+<p>Chasing the executor, the piece that writes a carried value back into the
+holder's <code>ref</code>, turned up a constraint that changes its shape, and it is worth
+recording before anyone writes it.</p>
+<p>Measured:</p>
+<pre><code>HolderRegistry.New appears in:  SageFs.Host/WorkerMain.fs   (and nowhere else)
+SessionManagementOps.RestartSession:  SessionId -&gt; RestartPlan -&gt; ...   (daemon)
+</code></pre>
+<p>The app runs INSIDE the worker, so the live cell and the <code>ref</code> a migration must
+write are in the WORKER's process. <code>RestartSession</code> is handled by
+<code>SessionManager</code>, which runs in the DAEMON. So a <code>RestartPlan</code> carrying the
+carried value, or a <code>System.Type</code>, would be carrying an object across a
+process boundary, and the daemon cannot even name the app's types: they are
+loaded in the worker, in an AppDomain SageFs does not own.</p>
+<p>That is why <code>RestartPlan</code> is deliberately pure data with no type on it, and why
+the worker publishes a <code>Migrate</code> hook on the BOUNDARY rather than handing the
+daemon a function it could never call.</p>
+<p>So the executor has to be worker-side, and the plan has to carry a COMMAND:</p>
+<pre><code>RestartPlan.Migrate boundaryId
+</code></pre>
+<p>and the worker, on receiving it, does the work it is the only process that can:
+re-read the live cell, build the new value, and write it back through the same
+<code>ref</code> the app holds. The boundary id is the only thing that needs to cross,
+because it names a thing the worker already has.</p>
+<p>This also explains why the boundary HOOK, added earlier, is the right shape and
+not merely one option among several: it runs in the worker, with the value in
+hand. A migration that had to be planned in the daemon and executed there could
+never work, and no amount of correct pure-domain code would change that.</p>
+<h3 id="which-is-why-nothing-should-be-wired-until-the-worker-path-is-built">Which is why nothing should be wired until the worker path is built</h3>
+<p>The decision chain is now complete and correct end to end, <code>LiveCount</code> -&gt;
+<code>migrationWorthFor</code> -&gt; <code>decideFromLivenessAndMigration</code> -&gt; <code>RestartAction</code>, and
+every step is tested. What it feeds is a <code>RestartSession</code> that cannot yet carry
+the instruction across the boundary that matters.</p>
+<p>Landing that is one message the daemon sends and one branch the worker takes,
+and it is the next piece rather than a detail. Its correctness property is
+already pinned by the tests above: whatever the plan says, an UNANSWERED
+question costs a build, and only a positive <code>MigrateAndRespawn</code> with a hook's
+<code>Carried</code> may skip one.</p>
+<h2 id="the-executor-cannot-be-a-constructor-call-and-the-reason-is-the-no-build-decision">The executor cannot be a constructor call, and the reason is the no-build decision</h2>
+<p>Measured, and it is the reason the last gap is not just &ldquo;wire the writer&rdquo;.</p>
+<p>A <code>Migrate</code> plan takes the <code>rebuild = false</code> arm in <code>SessionManager</code>, so no
+<code>dotnet build</code> runs. That is the whole point, it is the cheap action. But it
+means:</p>
+<pre><code>the new type has NO compiled form at migration time
+</code></pre>
+<p>so there is nothing to call a constructor on. The new shape exists only as
+SOURCE TEXT, and the old value exists as an object laid out by the OLD type.
+A migration therefore cannot be &ldquo;construct the new value and write it back&rdquo;,
+because the thing being constructed does not exist yet.</p>
+<h3 id="what-that-rules-out-concretely">What that rules out, concretely</h3>
+<ul>
+<li><strong>Reflection over a new assembly.</strong> There is no new assembly until a build, and
+a build is what the action avoids. Asking reflection for a type it cannot find
+would produce a &ldquo;cannot migrate&rdquo;, honest, but it is the same answer the
+refusal already gives, reached expensively.</li>
+<li><strong>A fabricated value.</strong> Passing <code>Unchecked.defaultof</code> into the old cell would
+make a migration LOOK carried while the value is now nonsense. That is
+precisely the &ldquo;silently wrong value&rdquo; the entire migration design exists to
+refuse, and it would be worse than rebuilding because it would be invisible.</li>
+</ul>
+<h3 id="the-two-shapes-that-actually-work">The two shapes that actually work</h3>
+<ol>
+<li><p><strong>Structural, not nominal.</strong> Carry the old value's FIELDS into a new
+representation rather than into a new type. That is what
+<code>compiledFieldsOf</code> already reads and what <code>decideField</code> already decides, and
+it needs no new assembly: the new shape is a record of the same field names
+and kinds, which the <em>edited source</em> supplies. The cost is that the app's own
+code still references the OLD type, so the win is a preserved value rather
+than a running new type, real, but not the feature.</p>
+</li>
+<li><p><strong>Build first, then migrate.</strong> Reverse the order: the rebuild is what makes
+the migration possible, so <code>MigrateAndRespawn</code> is the WRONG shape for a
+type change. A type change cannot avoid the build by carrying the value,
+because the value's type is what the build produces.</p>
+</li>
+</ol>
+<h3 id="which-means-the-honest-conclusion-and-the-conclusion-is-now-outdated">Which means the honest conclusion: and the conclusion is now OUTDATED</h3>
+<p><strong>This section concluded that <code>MigrateAndRespawn</code> could not pay off for a type
+change. That conclusion was wrong, and the correction is above</strong>: a patched type
+is compiled at runtime, so it can be constructed, and <code>ShapeMigration.migrate</code>
+does it. The text below is kept because the reasoning that produced the wrong
+answer is the reasoning to recognise, a premise asserted rather than measured.</p>
+<p><strong><code>MigrateAndRespawn</code> as designed cannot pay off for a type change</strong>, and the
+right move is to say so rather than wire an executor that fabricates a value or
+pays a build it claimed to avoid.</p>
+<p>What is genuinely achievable, and is a real improvement over a whole-app
+rebuild:</p>
+<ul>
+<li>a type change scoped to its declaring BOUNDARY, which already works and needs
+no build saving, it is about not restarting unrelated state;</li>
+<li>a VALUE carried across a change that does NOT alter the type's shape, e.g. a
+pure function or a changed implementation behind an unchanged signature. There
+the old object is still the right type, the value carries trivially, and no
+build is needed. That is a genuinely cheap case, and the current machinery is
+already correct for it, it is simply not reachable because a type change is
+the only trigger wired.</li>
+</ul>
+<p>So the next piece is a TRIGGER, not an executor: apply the same liveness-and-
+migration decision to a changed IMPLEMENTATION of an unchanged shape, where
+<code>decideRecord</code> over two identical shapes says <code>Carried</code> and there is nothing to
+fabricate. That is a smaller, honest, and genuinely useful win, and it is
+reachable with what is already built and tested.
+feat(reload): carry a value across a changed IMPLEMENTATION of an unchanged shape</p>
+<p>Proven before building, on the real product functions:</p>
+<pre><code>VERDICT unchanged shape = &quot;Carried&quot;
+VALUE before = 7
+VALUE after a write = 99
+</code></pre>
+<p>So the case that can actually pay off needs NO new type construction: when a
+record's SHAPE is unchanged and only its implementation changed, the old object
+IS the new type, the value carries trivially, and there is nothing to fabricate.</p>
+<h3 id="how-this-was-proved-and-the-one-thing-that-will-bite-the-next-person">How this was proved, and the one thing that will bite the next person</h3>
+<p>Measured in a live SageFs session:</p>
+<pre><code>E2E live value before = { Count = 7; Label = &quot;live&quot; }
+E2E verdict = WorthCarrying 1
+E2E migrated Count = 7  Label = live  Note = ''
+E2E is a real TickerStateV2 = true
+</code></pre>
+<p>Then run against the <strong>shipped artifact</strong> rather than a test fixture, which is
+the more honest target, it is what a consumer actually gets:</p>
+<pre><code>E2E ShapeMigration type = true
+E2E DeclareWithSubject = true
+</code></pre>
+<p>The artifact run is also a workaround, and the reason is worth recording because
+it cost a session. A <code>SageFs.Core</code> session loads a <strong>shadow copy</strong> of Core taken
+when the session started, so a module added since will not resolve there, not
+even after <code>hard_reset_fsi_session rebuild=true</code>, which re-adopts the shadow
+rather than rebuilding it. Measured:</p>
+<pre><code>built  SageFs.Core/bin/Release/net11.0/SageFs.Core.dll   mtime=02:28:55
+shadow /tmp/sagefs-shadow-14965-69cfc769/SageFs.Core.dll  mtime=16:58:29
+</code></pre>
+<p>A day stale. The tell is the assembly's own <code>Location</code>, when it points into
+<code>/tmp/sagefs-shadow-...</code>, the session cannot see new Core and no amount of
+rebuilding in place will change that; a fresh session is the fix. Comparing
+those two timestamps is the one-command version of the diagnosis.</p>
+<h2 id="the-premise-behind-that-conclusion-was-wrong-and-testing-it-is-what-proved-it">The premise behind that conclusion was WRONG: and testing it is what proved it</h2>
+<p>The previous commit established that a TYPE change cannot migrate cheaply: a
+<code>Migrate</code> plan skips the build, so the new type has no compiled form, so there
+is nothing to call a constructor on. Building an executor for that would mean
+either paying the build the action exists to avoid, or passing
+<code>Unchecked.defaultof</code> into a live value and calling it carried, the &ldquo;silently
+wrong value&rdquo; this whole design refuses.</p>
+<p><strong>That premise did not survive being tested.</strong> A patched type is compiled by the
+FSI session at RUNTIME, so it is a real <code>System.Type</code> the moment the patch
+lands. Measured in a live session, with no build anywhere:</p>
+<pre><code>PROBE ctor count = 1
+PROBE ctor arg counts = [|3|]      &lt;- one argument PER FIELD
+PROBE backing fields = [||]        &lt;- no backing fields to write
+PARAM ctor parameters = [|&quot;id:Int32&quot;; &quot;name:String&quot;; &quot;note:String&quot;|]
+PARAM field names      = [|&quot;Id&quot;; &quot;Name&quot;; &quot;Note&quot;|]
+MIGRATE the migrated value = { Id = 42; Name = &quot;widget&quot;; Note = &quot;added by the edit&quot; }
+</code></pre>
+<p>A type change IS hot-reloadable without a build. <code>ShapeMigration.migrate</code>
+(<code>SageFs.Core/ShapeMigration.fs</code>) is the executor, and the live path is now
+built on it rather than on the retreat described above.</p>
+<h3 id="the-three-measured-facts-it-depends-on-and-the-two-bugs-they-hid">The three measured facts it depends on, and the two bugs they hid</h3>
+<p>None of these are obvious, and each was a bug before it was a fact:</p>
+<ol>
+<li><strong>The constructor takes one argument per field.</strong> So a migration is a
+constructor call, not a setter-based rewrite, a record's properties are
+read-only to reflection, so copying field-by-field is not available at all.</li>
+<li><strong>Constructor parameters are lower-cased (<code>id</code>, <code>name</code>) while fields are
+Pascal-cased (<code>Id</code>, <code>Name</code>).</strong> Name-matching must be case-insensitive.</li>
+<li><strong>Constructor order is not field order.</strong> <code>RecordShape</code> declares
+<code>TypeName: string; Fields: list</code> and takes them the other way round, so
+position alone is not sufficient either. Name first, position only as
+fallback.</li>
+</ol>
+<p>The bug that cost the most rounds was neither of those. <code>defaultOf</code> had a
+<code>| None -&gt; box 0</code> fallback, so an added <code>string</code> field received an <code>Int32</code> and
+the constructor rejected it, reported as <code>NoConstructor</code>, which named the wrong
+cause entirely. Reporting the given and wanted types is what located it:</p>
+<pre><code>given [#0=Int32, #1=String, #2=Int32] wanted [Int32, String, String]
+</code></pre>
+<p>And the same fallback was <em>silently wrong</em> rather than merely broken: an F#
+<code>Map</code> has no parameterless constructor, so a field the edit added would receive
+<code>null</code> and the migration would report success. That is now a refusal naming the
+type, because inventing a value is worse than rebuilding.</p>
+<h3 id="what-the-win-still-costs-honestly">What the win still costs, honestly</h3>
+<p>The <code>Map</code> case above is the real limit: a migration can only supply a field the
+edit added when that field's type has a genuine default. For an F# <code>Map</code> or a
+<code>list</code>-bearing record, the safe answer is a rebuild. So the reachable win is
+&ldquo;an added field of a defaultable kind carries across; anything else rebuilds&rdquo;,
+which is a real and common case, not a retreat, but it is not every case.</p>
+<h2 id="what-makes-it-reachable">What makes it reachable</h2>
+<p>The decision machinery was already correct for it, <code>decideRecord</code> over two
+identical shapes answers <code>Carried</code>, and <code>Holder.Cell</code> already exposes
+<code>Value: 'a ref</code>, so the write is a single assignment. The only thing missing was
+a TRIGGER: today the wired trigger is <code>TypeChanged</code>, and an implementation-only
+change is not a type change.</p>
+<p>So the next piece is widening WHEN the decision runs, not adding machinery. And
+the safety direction is unchanged by construction: <code>decideRecord</code> refuses an
+added-and-undefaulted field, an undecidable kind, or a changed kind, so only a
+genuinely unchanged shape reaches <code>Carried</code>, and everything else still pays the
+build.
+feat(reload): the reachable win, carry a value across an implementation change</p>
+<p>The last gap, closed honestly. The trigger is now a CHANGED IMPLEMENTATION, not
+a changed type.</p>
+<p><code>ValueChanged</code>, a <code>let</code> whose body moved, leaves the object's LAYOUT untouched,
+so the live value is already the new value. No new type, no constructor, nothing
+to fabricate. Proven on the real functions before building:</p>
+<pre><code>VERDICT unchanged shape = &quot;Carried&quot;
+VALUE before = 7
+VALUE after a write = 99
+</code></pre>
+<h2 id="a-type-change-gets-the-same-treatment-by-a-different-route">A type change gets the same treatment, by a different route</h2>
+<p>This section previously argued a type change was impossible. It was wrong, and
+the correction is above: a patched type is compiled at runtime, so it can be
+constructed, and <code>ShapeMigration.migrate</code> does it.</p>
+<p>The route is different because a record's properties are read-only to
+reflection, there is no setter to write a changed field through. So:</p>
+<ul>
+<li>an <strong>implementation</strong> change is carried by a single <code>ref</code> write, because the
+old object already <em>is</em> the new type;</li>
+<li>a <strong>shape</strong> change is carried by a constructor call, because the old object is
+a <em>different</em> type and the only honest route is to build a new one.</li>
+</ul>
+<p>Two different mechanisms, one decision (<code>Carried</code>), and the same rule
+throughout: if a value cannot be produced honestly, the answer is a refusal that
+names why, never a default.</p>
+<h2 id="a-verdict-cannot-buy-a-build-on-its-own">A verdict cannot buy a build on its own</h2>
+<p><code>WorthCarrying</code> is the verdict for the reachable case, and the decision still
+consults liveness. Measured on the real function:</p>
+<pre><code>GUARD HeldBy (value is live)        rebuild=false
+GUARD HeldByNothing (nothing live)  rebuild=false
+GUARD Unconsulted (unknown)         rebuild=true
+GUARD SourceFailed                  rebuild=true
+</code></pre>
+<p>The last two are the point. Uncertainty still pays, so widening the trigger
+cannot turn &ldquo;I could not tell&rdquo; into a free restart. That is the invariant every
+change in this series has been protecting, and it had to be checked here
+specifically BECAUSE the trigger was widened.</p>
+<h2 id="what-a-user-actually-gets">What a user actually gets</h2>
+<ul>
+<li>a type change whose live value carries across, with <strong>no build</strong>: the
+measured limit is whether a field the edit ADDED has an honest default, and
+when it does not the answer is a rebuild that says so;</li>
+<li>a type change scoped to its declaring boundary, whether or not it carries;</li>
+<li>an implementation change that skips the build and keeps the value.</li>
+</ul>
+<p>The second is new and real. The third was already working.</p>
+<h2 id="gate-result-on-67af6421-and-the-one-red-in-it">Gate result on 67af6421, and the one red in it</h2>
+<p>The full 11-tier gate is <strong>RED</strong>, on exactly one assertion out of 10,466:</p>
+<pre><code>Tier:      --integration-browser  (ran=36 passed=35 failed=1 verdict=TestsFailed)
+Test:      Dashboard browser: output panel scrolls like a chat: ... counts unseen evals
+Assert:    &quot;scrolling back to the bottom yourself hides the pill.
+            Actual value was true but had expected it to be false.&quot;
+Site:      SageFs.Tests/DashboardBrowserTests.fs:963
+</code></pre>
+<p>Every other tier was <code>Trusted</code> with <code>ran == registered</code>.</p>
+<p><strong>This is a pre-existing flake, measured rather than assumed.</strong> The change in
+<code>67af6421</code> touches no dashboard file at all (0 of 7 files), so the first
+question is whether the test fails without it. It does. Interleaved A/B, both
+trees on the same machine, same <code>--filter &quot;Dashboard browser&quot;</code>, run back to
+back so both see the same load:</p>
+<table>
+<thead>
+<tr>
+<th>run</th>
+<th>baseline <code>2a92a6d0</code> (pre-change)</th>
+<th>HEAD <code>67af6421</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>36 passed, 0 failed</td>
+<td>36 passed, 0 failed</td>
+</tr>
+<tr>
+<td>2</td>
+<td>36 passed, 0 failed</td>
+<td>36 passed, <strong>1 failed</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td>36 passed, 0 failed</td>
+<td>36 passed, 0 failed</td>
+</tr>
+<tr>
+<td>earlier</td>
+<td>36 passed, <strong>1 failed</strong></td>
+<td>(11-tier gate) <strong>1 failed</strong></td>
+</tr>
+</tbody>
+</table>
+<p>BASELINE <strong>4 pass / 1 fail</strong>. HEAD <strong>2 pass / 2 fail</strong>. Neither side is
+deterministic, and the side WITHOUT the change fails it too, so the honest
+verdict is <em>flaky, pre-existing, not caused by 67af6421</em>. Reporting 2/4 as a
+regression, or 4/5 as a flake, would both be rounding a 1-in-5 event into a
+story.</p>
+<p>The mechanism is in the product, not the assertion. <code>DashboardTypes.scrollExpr</code>
+pins on a <code>scroll</code> EVENT firing:</p>
+<pre><code>el.scrollHeight - t - el.clientHeight &lt;= &lt;tol&gt; ? (_outputPinned = true)
+                                                 : (t &lt; _outputScrollTop - 1
+                                                    &amp;&amp; (_outputPinned = false));
+</code></pre>
+<p>The test drives the scroll from the page with <code>el.scrollTop = el.scrollHeight</code>
+and then waits a fixed 400 ms. Whether the browser has dispatched and the
+Datastar effect has re-evaluated by then is a scheduling race, and a slow
+machine makes the pill still visible, which is exactly the observed failure. The
+fix is to wait for the pill to hide rather than for a wall-clock duration, but
+that is dashboard work, unrelated to this series, and it is not being changed
+here.</p>
+<h3 id="a-filter-note-because-it-cost-a-run">A filter note, because it cost a run</h3>
+<p><code>--filter-test-case &quot;scrolling back to the bottom&quot;</code> and <code>--filter-test-case &quot;hides the pill&quot;</code> both returned</p>
+<pre><code>TRUST ... ran=0 passed=0 failed=0 verdict=NothingRan (zero tests executed)
+</code></pre>
+<p>three times over, while exiting 0. This is the documented filter trap: the leaf
+case name does not contain those substrings, and a filter matching nothing still
+reports zero failures. <code>--filter &quot;Dashboard browser&quot;</code> (list level) is what
+actually selects it, and the <code>ran=36</code> in its TRUST line is the evidence that
+something executed at all.</p>
+<h2 id="the-run_app-failure-it-was-not-a-race">The run_app failure: it was not a race</h2>
+<p>The <code>run_app</code> failure that went red in three consecutive gates was diagnosed
+three times, and the third one is the one that held. The first two are kept below
+because the way they were wrong is worth knowing.</p>
+<p>The exception was <code>JsonReaderException: 'C' is an invalid start of a value</code>, and
+<code>'C'</code> is the first character of a PROSE refusal, not JSON. <code>Mcp.runApp</code>
+(Mcp.fs:4082) answers <code>SageFsError.describeForAgent err</code> on failure, and
+<code>describeForAgent</code> is <code>&quot;%s → Next: %s&quot;</code> whose first arm begins &quot;Cannot …&quot;. So
+the test was parsing a refusal as a state document, and the parse error was
+destroying the only information that mattered:</p>
+<pre><code>Could not run '…/SageFs.Samples.ConsoleTicker.fsproj':
+… is not loaded in this session.
+</code></pre>
+<p>So there are two defects, not one, and the second was invisible until the first
+was fixed:</p>
+<ol>
+<li><strong>The test could not read a refusal.</strong> Fixed by checking the shape first and
+reporting the prose verbatim. That alone turns an unreadable crash into the
+real reason, which is the whole point.</li>
+<li><strong>The test waited for a weaker condition than the action needs.</strong>
+<code>waitForReadySession</code> waits for <code>status = &quot;Ready&quot;</code>, and a session is Ready
+while its project is still loading. <code>waitForProjectLoaded</code> waits for the
+session to actually list the project.</li>
+</ol>
+<p>Measured, on this machine, the same binary four times:</p>
+<pre><code>ran=1 passed=1 errored=0  verdict=NarrowedRun   (x4)
+</code></pre>
+<h3 id="what-it-actually-was-measured-2026-09-30">What it actually was (measured 2026-09-30)</h3>
+<p>Both candidates above were wrong. It was not a race, it was not load, and it was
+not the swap into HotReload. Run alone, on a quiet machine, the test failed every
+time: seven runs out of seven (six at once, then one alone).</p>
+<p>The refusal was true. Once <code>run_app</code>'s message was changed to say what the
+session holds (<code>951754a0</code>), it read <code>this session holds no projects</code>. So the
+worker really had nothing to run. Running the worker by hand with its stderr
+captured showed why:</p>
+<pre><code>Loaded 0 project(s).
+Loader returned 0 projects, attempting manual fsproj parse
+</code></pre>
+<p>An Interactive worker and a HotReload worker behaved identically, line for line
+apart from pids and timings. The project loader itself was coming back empty.</p>
+<p>The ConsoleTicker sample has a target, <code>BuildSageFsCoreFirst</code>, that builds
+SageFs.Core through a nested MSBuild task so a raw <code>dotnet build</code> compiles
+against a current Core. It ran <code>BeforeTargets=&quot;ResolveAssemblyReferences&quot;</code>, and
+Ionide loads a project as a design-time build, which goes through that target. So
+loading the sample as a session started a Restore and full Build of SageFs.Core
+inside the in-process loader. That failed without throwing, the loader returned
+zero projects, and the worker fell back to the manual parse. The fallback counts
+the project as loaded (so the session reaches Ready) but has no built assembly
+for it, so <code>run_app</code> has no target. In the gate's clean checkout Core has never
+been built, so it happened every time there. The fix (<code>f56ff077</code>) skips the
+target during a design-time load. With it, the same worker logs
+<code>Loaded 1 project(s).</code> and the test passes.</p>
+<p>Dogfooding the released 0.6.842 turned up a second bug in the same target, which
+the first one had been hiding. When SageFs itself rebuilds the project (a hard
+reset, <code>run_app</code>) it injects SageFs.Core as a reference through
+<code>CustomAfterMicrosoftCommonTargets</code>. The nested MSBuild task inherits that global
+property, so Core was compiled WITH a reference to Core and every type in it
+became ambiguous. The rebuild failed, the old worker kept serving, and nothing
+said so. Reproduced by running the daemon's exact build command by hand.
+<code>b96cfc7b</code> has SageFs send a named marker, <code>-p:SageFsManagedBuild=true</code>, with the
+injection, and the sample yields to it.</p>
+<p>The silence was its own bug. The hard-reset tool answers &ldquo;initiated&rdquo; and points
+you at <code>get_session_status</code> for the result, and the result was being recorded and
+then never shown in the JSON status. <code>d87fa389</code> puts it there as <code>lastRestart</code>,
+and logs the three places a rebuild or swap can fail.</p>
+<p>What the earlier diagnoses got wrong: they assumed the wait proved the project was
+runnable. <code>waitForProjectLoaded</code> passed in every failing run, so it does not
+detect this state. The reason is in the code and I have not run it down further:
+<code>classifiedProjectsOf</code> (<code>SageFs.Core/ProjectLoading.fs:883</code>) counts a project the
+manual fallback parsed, and <code>projectTargetsOf</code> (<code>:909</code>) leaves that same project
+out when no <code>&lt;Project&gt;.dll</code> turns up among the collected references. So a session
+can list a project, reach Ready, and have nothing to run, and no status field says
+which of those it is. That gap is still open.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

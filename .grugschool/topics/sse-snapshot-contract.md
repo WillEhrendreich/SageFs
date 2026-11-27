@@ -1,0 +1,44 @@
+---
+tier: 3
+requires: daemon-worker-model
+concepts: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps
+covers: docs/architecture-decisions.md, SageFs/Dashboard.fs, SageFs.Tests/SseParityTests.fs
+---
+
+# a late SSE client needs a snapshot and a named gap list
+
+## why
+
+ADR-1 sends client reads through SSE and gives late joiners a way to catch up. The `state` event carries a full snapshot periodically, and a client requests `/api/state` on its first connection (docs/architecture-decisions.md:32#periodically, docs/architecture-decisions.md:33#request). A client that missed an earlier event starts from current state instead of an empty guess.
+
+The current dashboard stream writes its first snapshot before it waits, then posts another snapshot after state changes (SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged, SageFs/Dashboard.fs:3417#Coalesces). The push agent coalesces a burst so one logical change does not produce a flood of identical snapshots.
+
+Parity comes from the real client source. `SseParityTests` derives the VS Code handled set by parsing `processEvent`, then walks the daemon's own event list (SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState, SageFs.Tests/SseParityTests.fs:106#ACTUALLY). A hand-copied list cannot catch its own drift.
+
+A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.
+
+## what breaks
+
+A late client without an initial snapshot misses every event that happened before it connected. Its first render shows a partial world.
+
+A hand-kept parity list can claim handlers that no client source contains. It can also keep retired event names that no daemon emitter produces.
+
+Adding every missing event to the gap list turns a deliberate exception into permanent drift. The pin tests fail when the gap set grows without a decision.
+
+## where it fits
+
+Read `daemon-worker-process-model` first for the daemon and worker boundary. Then read ADR-1, the `/api/state` stream in SageFs/Dashboard.fs and the derived sets in SageFs.Tests/SseParityTests.fs. `mcp-bridge-and-test-contracts` explains the separate stdio-to-MCP connection.
+
+## try it
+
+Connect a client after several session events have already fired. The initial `/api/state` snapshot gives it the current session list and state. Later state changes arrive through the stream. Add a new daemon event without a client handler, and the derived parity test fails unless the client handles it or a named gap records the reason.
+
+The decisive line is SageFs.Tests/SseParityTests.fs:106#ACTUALLY.
+
+```proof
+grep -n "let vscodeHandledEventsDerived" SageFs.Tests/SseParityTests.fs
+---
+107:let vscodeHandledEventsDerived : Set<string> =
+```
+
+The build widens the derived set to the source read and extractor call. Read it beside `vscodeKnownGaps`. One set reports real handlers, and the other reports accepted exceptions.

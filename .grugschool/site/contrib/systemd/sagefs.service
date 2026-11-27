@@ -1,0 +1,67 @@
+# SageFs as a systemd USER unit. Install it from the repo root, with the same
+# block as the README's (a test keeps the two identical):
+#
+#   if [ "$(printf '%s' "$PATH" | tr -d '"%\\\n')" != "$PATH" ]; then
+#     echo "Your PATH holds a \", %, \\ or line break, which the install cannot copy into the unit, so nothing was installed." >&2
+#   else
+#     mkdir -p ~/.config/systemd/user/sagefs.service.d
+#     cp contrib/systemd/sagefs.service ~/.config/systemd/user/
+#     printf '[Service]\nEnvironment="PATH=%s"\n' "$PATH" > ~/.config/systemd/user/sagefs.service.d/path.conf
+#     systemctl --user daemon-reload
+#     systemctl --user enable sagefs
+#     systemctl --user restart sagefs
+#   fi
+#
+# The daemon then outlives every agent, terminal and editor, and comes back at
+# login. Add `loginctl enable-linger $USER` if it should also start at boot,
+# before you log in.
+#
+# A user unit does not read your shell profile, so the daemon, and every worker
+# and process it starts, would get systemd's default PATH. Then an init.fsx that
+# starts npm fails with "No such file or directory", and a script that npm runs
+# cannot find dotnet. A PATH belongs to one machine, so this file sets none: the
+# install writes the PATH of the shell you run it in to a drop-in,
+# sagefs.service.d/path.conf, which systemd reads beside the unit. Inside its
+# quotes systemd expands % and \, and a line break ends the setting, so a PATH
+# holding ", %, \ or a line break would come out changed, and the install stops
+# instead. To make the daemon see a PATH change (a new tool, another node
+# version through nvm), run the install again: it rewrites the drop-in, reloads
+# systemd and restarts the service.
+#
+# ExecStart assumes `dotnet tool install --global SageFs`, which puts the
+# executable at ~/.dotnet/tools/sagefs (%h is your home directory). The tool's
+# launcher finds the runtime through DOTNET_ROOT, and a user unit does not read
+# your shell profile, so it is set here. Change both lines if dotnet lives
+# somewhere else.
+#
+# The daemon's working directory is NOT your home directory. A request that names
+# no working directory (a session create, get_available_projects) falls back to
+# the daemon's own cwd, so a daemon started in $HOME hands $HOME out as a session
+# root. SageFs refuses to watch a home directory (a recursive watch there would
+# spend an inotify watch on every directory under it), so a session rooted there
+# gets no hot reload and no live testing. StateDirectory=sagefs makes systemd
+# create ~/.local/state/sagefs (%S/sagefs) before the daemon starts, and
+# WorkingDirectory points at it. Open your sessions in a project directory.
+
+# The watchdog restarts a crashed daemon itself. When the daemon crashes more often than its restart policy allows,
+# the watchdog gives up and exits 1, and Restart=on-failure starts it again. Three give-ups in ten minutes mark the
+# unit failed and leave it down, so `systemctl --user status sagefs` says so instead of looping forever. After fixing
+# the cause, `systemctl --user reset-failed sagefs` and `systemctl --user restart sagefs` bring it back.
+
+[Unit]
+Description=SageFs daemon (F# REPL, MCP server, dashboard)
+After=network.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=DOTNET_ROOT=%h/.dotnet
+StateDirectory=sagefs
+WorkingDirectory=%S/sagefs
+ExecStart=%h/.dotnet/tools/sagefs --supervised
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

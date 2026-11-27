@@ -1,0 +1,227 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/WorkerAuth.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/WorkerAuth.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Collections.Concurrent
+<a id="L5"></a>   5  open System.Collections.Generic
+<a id="L6"></a>   6  open System.Net.Http
+<a id="L7"></a>   7  open System.Net.Http.Headers
+<a id="L8"></a>   8  open System.Security.Cryptography
+<a id="L9"></a>   9  open System.Text
+<a id="L10"></a>  10  open System.Threading.Tasks
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  /// The worker&#39;s own credential. A worker listens on `127.0.0.1:&lt;ephemeral&gt;` and runs F# for whoever sends `/eval`, so
+<a id="L13"></a>  13  /// before this any process that could reach loopback (a sandboxed agent with host networking, another user on the
+<a id="L14"></a>  14  /// machine) could run code as the user without ever touching the daemon. The daemon draws a random secret for each
+<a id="L15"></a>  15  /// worker it starts, hands it over in the worker&#39;s spawn environment (`secretEnvVar`) and sends it as
+<a id="L16"></a>  16  /// `Authorization: Bearer` on every call. The worker refuses a request without it on every route but the dev-reload
+<a id="L17"></a>  17  /// stream, which a browser page reads and cannot add a header to.
+<a id="L18"></a>  18  ///
+<a id="L19"></a>  19  /// The secret never reaches the FSI host the user&#39;s code runs in: the worker takes it out of its own environment when
+<a id="L20"></a>  20  /// it reads it, and `ProcessEnvironment.poisonedVariables` strips it from every spawn.
+<a id="L21"></a>  21  [&lt;RequireQualifiedAccess&gt;]
+<a id="L22"></a>  22  module WorkerAuth =
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    /// The variable the daemon puts the secret in, for the worker it starts and nothing else.
+<a id="L25"></a>  25    let secretEnvVar = ProcessEnvironment.workerSecretEnvVar
+<a id="L26"></a>  26  
+<a id="L27"></a>  27    /// 32 random bytes, base64url. Never logged, never shown to a client.
+<a id="L28"></a>  28    [&lt;Struct&gt;]
+<a id="L29"></a>  29    type WorkerSecret = WorkerSecret of string
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    let textOf (WorkerSecret text) = text
+<a id="L32"></a>  32  
+<a id="L33"></a>  33    /// A fresh secret from the OS random source.
+<a id="L34"></a>  34    let generate () : WorkerSecret =
+<a id="L35"></a>  35      RandomNumberGenerator.GetBytes 32
+<a id="L36"></a>  36      |&gt; Convert.ToBase64String
+<a id="L37"></a>  37      |&gt; fun text -&gt; text.TrimEnd(&#39;=&#39;).Replace(&#39;+&#39;, &#39;-&#39;).Replace(&#39;/&#39;, &#39;_&#39;)
+<a id="L38"></a>  38      |&gt; WorkerSecret
+<a id="L39"></a>  39  
+<a id="L40"></a>  40    /// What the worker was started with.
+<a id="L41"></a>  41    [&lt;RequireQualifiedAccess&gt;]
+<a id="L42"></a>  42    type Expected =
+<a id="L43"></a>  43      /// The daemon started this worker and gave it a secret: every route but the browser stream needs it.
+<a id="L44"></a>  44      | Required of WorkerSecret
+<a id="L45"></a>  45      /// No secret in the environment: a worker started by hand or a test&#39;s in-process server. The daemon never starts
+<a id="L46"></a>  46      /// one like this, and a caller cannot take a secret away from a worker that has one.
+<a id="L47"></a>  47      | NotConfigured
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    /// Who may call a route.
+<a id="L50"></a>  50    [&lt;RequireQualifiedAccess&gt;]
+<a id="L51"></a>  51    type RouteCredential =
+<a id="L52"></a>  52      /// Only the daemon calls it, so it carries the secret.
+<a id="L53"></a>  53      | DaemonOnly
+<a id="L54"></a>  54      /// The dev-reload SSE stream: the script injected into the user&#39;s own app opens it with `EventSource`, which
+<a id="L55"></a>  55      /// cannot send a header. It stays behind the origin gate alone and only streams reload notices.
+<a id="L56"></a>  56      | BrowserStream
+<a id="L57"></a>  57  
+<a id="L58"></a>  58    let credentialOf (route: WorkerRoute) : RouteCredential =
+<a id="L59"></a>  59      match route with
+<a id="L60"></a>  60      | WorkerRoute.DevReloadStream -&gt; RouteCredential.BrowserStream
+<a id="L61"></a>  61      | WorkerRoute.DiagThreadpool
+<a id="L62"></a>  62      | WorkerRoute.Status
+<a id="L63"></a>  63      | WorkerRoute.LiveValues
+<a id="L64"></a>  64      | WorkerRoute.LiveValuesEvaluate
+<a id="L65"></a>  65      | WorkerRoute.LiveValuesMode
+<a id="L66"></a>  66      | WorkerRoute.Eval
+<a id="L67"></a>  67      | WorkerRoute.Check
+<a id="L68"></a>  68      | WorkerRoute.TypecheckSymbols
+<a id="L69"></a>  69      | WorkerRoute.Completions
+<a id="L70"></a>  70      | WorkerRoute.CompletionDescription
+<a id="L71"></a>  71      | WorkerRoute.References
+<a id="L72"></a>  72      | WorkerRoute.HostProcess
+<a id="L73"></a>  73      | WorkerRoute.Cancel
+<a id="L74"></a>  74      | WorkerRoute.CancelRequest
+<a id="L75"></a>  75      | WorkerRoute.LoadScript
+<a id="L76"></a>  76      | WorkerRoute.Reset
+<a id="L77"></a>  77      | WorkerRoute.HardReset
+<a id="L78"></a>  78      | WorkerRoute.LevelRepl
+<a id="L79"></a>  79      | WorkerRoute.RunTests
+<a id="L80"></a>  80      | WorkerRoute.RunTestsStream
+<a id="L81"></a>  81      | WorkerRoute.TestDiscovery
+<a id="L82"></a>  82      | WorkerRoute.EvalLiveTestFile
+<a id="L83"></a>  83      | WorkerRoute.InstrumentationMaps
+<a id="L84"></a>  84      | WorkerRoute.Shutdown
+<a id="L85"></a>  85      | WorkerRoute.SessionWarmupContext
+<a id="L86"></a>  86      | WorkerRoute.HotReload
+<a id="L87"></a>  87      | WorkerRoute.HotReloadToggle
+<a id="L88"></a>  88      | WorkerRoute.HotReloadResetState
+<a id="L89"></a>  89      | WorkerRoute.HotReloadReflectionMode
+<a id="L90"></a>  90      | WorkerRoute.HotReloadWatchAll
+<a id="L91"></a>  91      | WorkerRoute.HotReloadUnwatchAll
+<a id="L92"></a>  92      | WorkerRoute.HotReloadWatchProject
+<a id="L93"></a>  93      | WorkerRoute.HotReloadUnwatchProject
+<a id="L94"></a>  94      | WorkerRoute.HotReloadWatchDirectory
+<a id="L95"></a>  95      | WorkerRoute.HotReloadUnwatchDirectory
+<a id="L96"></a>  96      | WorkerRoute.RunApp
+<a id="L97"></a>  97      | WorkerRoute.StopApp
+<a id="L98"></a>  98      | WorkerRoute.AwaitAppChange
+<a id="L99"></a>  99      | WorkerRoute.DebugTest
+<a id="L100"></a> 100      | WorkerRoute.DebugTestContinue
+<a id="L101"></a> 101      | WorkerRoute.SaveSource
+<a id="L102"></a> 102      | WorkerRoute.ApplySaves
+<a id="L103"></a> 103      | WorkerRoute.HotReloadLastOutcome -&gt; RouteCredential.DaemonOnly
+<a id="L104"></a> 104  
+<a id="L105"></a> 105    /// A request the route table does not know is judged as a daemon route: a 404 for the daemon, a 401 for anyone else.
+<a id="L106"></a> 106    let credentialOfRequest (request: RequestRoute) : RouteCredential =
+<a id="L107"></a> 107      match WorkerRoute.tryOfRequest request with
+<a id="L108"></a> 108      | Some route -&gt; credentialOf route
+<a id="L109"></a> 109      | None -&gt; RouteCredential.DaemonOnly
+<a id="L110"></a> 110  
+<a id="L111"></a> 111    /// Why a request was refused.
+<a id="L112"></a> 112    [&lt;RequireQualifiedAccess&gt;]
+<a id="L113"></a> 113    type Refusal =
+<a id="L114"></a> 114      | NoCredential
+<a id="L115"></a> 115      | NotBearer
+<a id="L116"></a> 116      | WrongSecret
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    [&lt;RequireQualifiedAccess&gt;]
+<a id="L119"></a> 119    type Verdict =
+<a id="L120"></a> 120      | Admit
+<a id="L121"></a> 121      /// The browser stream: the origin gate decides alone.
+<a id="L122"></a> 122      | Exempt
+<a id="L123"></a> 123      /// A worker with no secret configured admits what the origin gate admits.
+<a id="L124"></a> 124      | Unsecured
+<a id="L125"></a> 125      | Refuse of Refusal
+<a id="L126"></a> 126  
+<a id="L127"></a> 127    let bearerPrefix = &quot;Bearer &quot;
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    let sameSecret (expected: WorkerSecret) (presented: string) : bool =
+<a id="L130"></a> 130      CryptographicOperations.FixedTimeEquals(
+<a id="L131"></a> 131        ReadOnlySpan(Encoding.UTF8.GetBytes(textOf expected)),
+<a id="L132"></a> 132        ReadOnlySpan(Encoding.UTF8.GetBytes presented))
+<a id="L133"></a> 133  
+<a id="L134"></a> 134    /// Pure: whether one request may reach its route. `authorization` is the request&#39;s `Authorization` header, if any.
+<a id="L135"></a> 135    let decide (expected: Expected) (credential: RouteCredential) (authorization: string option) : Verdict =
+<a id="L136"></a> 136      match credential, expected with
+<a id="L137"></a> 137      | RouteCredential.BrowserStream, _ -&gt; Verdict.Exempt
+<a id="L138"></a> 138      | RouteCredential.DaemonOnly, Expected.NotConfigured -&gt; Verdict.Unsecured
+<a id="L139"></a> 139      | RouteCredential.DaemonOnly, Expected.Required secret -&gt;
+<a id="L140"></a> 140        match authorization with
+<a id="L141"></a> 141        | None -&gt; Verdict.Refuse Refusal.NoCredential
+<a id="L142"></a> 142        | Some header when not (header.StartsWith(bearerPrefix, StringComparison.OrdinalIgnoreCase)) -&gt;
+<a id="L143"></a> 143          Verdict.Refuse Refusal.NotBearer
+<a id="L144"></a> 144        | Some header -&gt;
+<a id="L145"></a> 145          match sameSecret secret (header.Substring(bearerPrefix.Length).Trim()) with
+<a id="L146"></a> 146          | true -&gt; Verdict.Admit
+<a id="L147"></a> 147          | false -&gt; Verdict.Refuse Refusal.WrongSecret
+<a id="L148"></a> 148  
+<a id="L149"></a> 149    module Refusal =
+<a id="L150"></a> 150      /// The status a refusal answers with.
+<a id="L151"></a> 151      let statusCode (_: Refusal) : int = 401
+<a id="L152"></a> 152  
+<a id="L153"></a> 153      /// What the refused caller reads: what the route needs, and where to go instead.
+<a id="L154"></a> 154      let describe (refusal: Refusal) : string =
+<a id="L155"></a> 155        let what =
+<a id="L156"></a> 156          match refusal with
+<a id="L157"></a> 157          | Refusal.NoCredential -&gt; &quot;the request carried no Authorization header&quot;
+<a id="L158"></a> 158          | Refusal.NotBearer -&gt; &quot;the Authorization header is not a Bearer credential&quot;
+<a id="L159"></a> 159          | Refusal.WrongSecret -&gt; &quot;the Bearer credential is not this worker&#39;s&quot;
+<a id="L160"></a> 160        sprintf
+<a id="L161"></a> 161          &quot;Unauthorized: %s. This worker answers only the SageFs daemon that started it, which sends `Authorization: Bearer &lt;secret&gt;`, the daemon&#39;s own per-worker credential that no client is given. Reach the session through the daemon instead: its MCP tools or its HTTP API.&quot;
+<a id="L162"></a> 162          what
+<a id="L163"></a> 163  
+<a id="L164"></a> 164    /// The worker&#39;s side: the secret its environment holds, read once and then taken out of the process environment so
+<a id="L165"></a> 165    /// nothing the worker runs or starts can read it. `run_app` runs the user&#39;s app inside the worker process, so the
+<a id="L166"></a> 166    /// poison list alone (which covers what the worker starts) is not enough.
+<a id="L167"></a> 167    let readExpectedOnce : Lazy&lt;Expected&gt; =
+<a id="L168"></a> 168      lazy (
+<a id="L169"></a> 169        match Environment.GetEnvironmentVariable secretEnvVar with
+<a id="L170"></a> 170        | null -&gt; Expected.NotConfigured
+<a id="L171"></a> 171        | text when String.IsNullOrWhiteSpace text -&gt; Expected.NotConfigured
+<a id="L172"></a> 172        | text -&gt;
+<a id="L173"></a> 173          Environment.SetEnvironmentVariable(secretEnvVar, null)
+<a id="L174"></a> 174          Expected.Required(WorkerSecret(text.Trim())))
+<a id="L175"></a> 175  
+<a id="L176"></a> 176    /// The daemon&#39;s side: which secret each running worker holds. A secret is known by the worker&#39;s process id from the
+<a id="L177"></a> 177    /// moment it is spawned, and by its port once the worker reports it; `forget` drops both when the process exits.
+<a id="L178"></a> 178    module Registry =
+<a id="L179"></a> 179      let byProcess = ConcurrentDictionary&lt;int, WorkerSecret&gt;()
+<a id="L180"></a> 180      let byPort = ConcurrentDictionary&lt;int, WorkerSecret&gt;()
+<a id="L181"></a> 181  
+<a id="L182"></a> 182      let rememberProcess (processId: int) (secret: WorkerSecret) : unit = byProcess[processId] &lt;- secret
+<a id="L183"></a> 183  
+<a id="L184"></a> 184      /// The worker reported `baseUrl`: requests to that port carry its secret from now on.
+<a id="L185"></a> 185      let bindUrl (processId: int) (baseUrl: string) : unit =
+<a id="L186"></a> 186        match byProcess.TryGetValue processId, Uri.TryCreate(baseUrl, UriKind.Absolute) with
+<a id="L187"></a> 187        | (true, secret), (true, uri) when uri.IsLoopback -&gt; byPort[uri.Port] &lt;- secret
+<a id="L188"></a> 188        | _ -&gt; ()
+<a id="L189"></a> 189  
+<a id="L190"></a> 190      let forget (processId: int) : unit =
+<a id="L191"></a> 191        match byProcess.TryRemove processId with
+<a id="L192"></a> 192        | true, secret -&gt;
+<a id="L193"></a> 193          for entry in byPort do
+<a id="L194"></a> 194            match entry.Value = secret with
+<a id="L195"></a> 195            | true -&gt; byPort.TryRemove(KeyValuePair(entry.Key, entry.Value)) |&gt; ignore
+<a id="L196"></a> 196            | false -&gt; ()
+<a id="L197"></a> 197        | false, _ -&gt; ()
+<a id="L198"></a> 198  
+<a id="L199"></a> 199      /// The secret for a request to `uri`, when it is a worker this daemon started.
+<a id="L200"></a> 200      let tryFor (uri: Uri) : WorkerSecret option =
+<a id="L201"></a> 201        match uri with
+<a id="L202"></a> 202        | null -&gt; None
+<a id="L203"></a> 203        | uri when uri.IsAbsoluteUri &amp;&amp; uri.IsLoopback -&gt;
+<a id="L204"></a> 204          match byPort.TryGetValue uri.Port with
+<a id="L205"></a> 205          | true, secret -&gt; Some secret
+<a id="L206"></a> 206          | false, _ -&gt; None
+<a id="L207"></a> 207        | _ -&gt; None
+<a id="L208"></a> 208  
+<a id="L209"></a> 209    /// Adds the worker&#39;s secret to every request this client sends to a worker the daemon started, and leaves every
+<a id="L210"></a> 210    /// other request alone. Every daemon `HttpClient` that talks to a worker is built on `newHandler`.
+<a id="L211"></a> 211    type Handler(inner: HttpMessageHandler) =
+<a id="L212"></a> 212      inherit DelegatingHandler(inner)
+<a id="L213"></a> 213      override _.SendAsync(request: HttpRequestMessage, cancellationToken) : Task&lt;HttpResponseMessage&gt; =
+<a id="L214"></a> 214        match isNull request.Headers.Authorization, Registry.tryFor request.RequestUri with
+<a id="L215"></a> 215        | true, Some secret -&gt; request.Headers.Authorization &lt;- AuthenticationHeaderValue(&quot;Bearer&quot;, textOf secret)
+<a id="L216"></a> 216        | _ -&gt; ()
+<a id="L217"></a> 217        base.SendAsync(request, cancellationToken)
+<a id="L218"></a> 218  
+<a id="L219"></a> 219    /// The handler a daemon client to workers is built on: decompression as before, plus the worker&#39;s secret.
+<a id="L220"></a> 220    let newHandler () : HttpMessageHandler =
+<a id="L221"></a> 221      new Handler(new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All))
+<a id="L222"></a> 222  
+</pre></body></html>

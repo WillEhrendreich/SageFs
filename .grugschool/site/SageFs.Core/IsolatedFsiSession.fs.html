@@ -1,0 +1,831 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/IsolatedFsiSession.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/IsolatedFsiSession.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Starting an FSI session in an isolated host process, for the worker: build (or reuse) the host with the
+<a id="L2"></a>   2  /// project&#39;s own SDK, decide which runtime the host should run on, start it, and wrap it as an IFsiSession.
+<a id="L3"></a>   3  ///
+<a id="L4"></a>   4  /// The worker itself stays on its own runtime; only the host — the process the user&#39;s code actually runs in —
+<a id="L5"></a>   5  /// is launched on the runtime the project needs, and it shares no assembly with SageFs.
+<a id="L6"></a>   6  module SageFs.IsolatedFsiSession
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  open System
+<a id="L9"></a>   9  open System.IO
+<a id="L10"></a>  10  open System.Threading.Tasks
+<a id="L11"></a>  11  open SageFs.FsiHostBuild
+<a id="L12"></a>  12  open SageFs.FsiHostClient
+<a id="L13"></a>  13  open SageFs.FsiSession
+<a id="L14"></a>  14  open SageFs.RemoteFsiSession
+<a id="L15"></a>  15  open SageFs.Utils
+<a id="L16"></a>  16  
+<a id="L17"></a>  17  /// Why an isolated session could not be started.
+<a id="L18"></a>  18  type IsolatedStartError =
+<a id="L19"></a>  19    | SdkUnresolved of HostBuildError
+<a id="L20"></a>  20    | HostBuildFailed of HostBuildError
+<a id="L21"></a>  21    | RuntimeNotInstalled of instructions: string
+<a id="L22"></a>  22    | HostStartFailed of StartError
+<a id="L23"></a>  23    | AgentAttachFailed of AttachError
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  /// Every case says what happened and, where the user can act, what to do.
+<a id="L26"></a>  26  let describeStartError (error: IsolatedStartError) : string =
+<a id="L27"></a>  27    match error with
+<a id="L28"></a>  28    | SdkUnresolved reason -&gt; describeBuildError reason
+<a id="L29"></a>  29    | HostBuildFailed reason -&gt; describeBuildError reason
+<a id="L30"></a>  30    | RuntimeNotInstalled instructions -&gt; instructions
+<a id="L31"></a>  31    | HostStartFailed reason -&gt; SageFs.FsiHostClient.describeStartError reason
+<a id="L32"></a>  32    | AgentAttachFailed reason -&gt; describeAttachError reason
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  /// The dotnet muxer: DOTNET_HOST_PATH, else the one next to the running runtime.
+<a id="L35"></a>  35  let dotnetPath () : string =
+<a id="L36"></a>  36    match Environment.GetEnvironmentVariable &quot;DOTNET_HOST_PATH&quot; with
+<a id="L37"></a>  37    | null
+<a id="L38"></a>  38    | &quot;&quot; -&gt;
+<a id="L39"></a>  39      Args.muxerFromRuntimeDir
+<a id="L40"></a>  40        (System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory())
+<a id="L41"></a>  41        (OperatingSystem.IsWindows())
+<a id="L42"></a>  42    | path -&gt; path
+<a id="L43"></a>  43  
+<a id="L44"></a>  44  /// Overrides where built hosts are cached. A host is content-addressed (SDK version + exact sources + its Harmony), so
+<a id="L45"></a>  45  /// sharing one cache between daemons is safe; a test harness whose daemons each get a fresh data dir uses this to build the
+<a id="L46"></a>  46  /// host once instead of once per daemon.
+<a id="L47"></a>  47  [&lt;Literal&gt;]
+<a id="L48"></a>  48  let HostCacheEnvironmentVariable = &quot;SAGEFS_HOST_CACHE_DIR&quot;
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// Where built hosts are cached: the override, else under the SageFs data dir.
+<a id="L51"></a>  51  let hostCacheRootWith (getEnv: string -&gt; string | null) (sageFsDir: string) : string =
+<a id="L52"></a>  52    match getEnv HostCacheEnvironmentVariable with
+<a id="L53"></a>  53    | null -&gt; Path.Combine(sageFsDir, &quot;hosts&quot;)
+<a id="L54"></a>  54    | value when String.IsNullOrWhiteSpace value -&gt; Path.Combine(sageFsDir, &quot;hosts&quot;)
+<a id="L55"></a>  55    | value -&gt; value
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  let hostCacheRoot () : string = hostCacheRootWith Environment.GetEnvironmentVariable DaemonState.SageFsDir
+<a id="L58"></a>  58  
+<a id="L59"></a>  59  /// The env var that carries the primary project&#39;s own build output directory into the isolated host process
+<a id="L60"></a>  60  /// (issue #142&#39;s own suggested name). `AppContext.BaseDirectory` and `Assembly.Location` inside a session
+<a id="L61"></a>  61  /// point at the HOST&#39;s own directory — or, for a referenced project&#39;s assembly, wherever FSI&#39;s runtime
+<a id="L62"></a>  62  /// loaded it from, which is not necessarily the project&#39;s build output either — never at the project&#39;s own
+<a id="L63"></a>  63  /// bin/&lt;config&gt;/&lt;tfm&gt;/, so any code that resolves config, fixtures or native libs relative to its own
+<a id="L64"></a>  64  /// assembly breaks. The host sets `AppContext.BaseDirectory` from this at startup (see FsiHost/Program.fs);
+<a id="L65"></a>  65  /// code that reads the env var directly gets the same answer without the AppContext indirection.
+<a id="L66"></a>  66  [&lt;Literal&gt;]
+<a id="L67"></a>  67  let ProjectOutputEnvironmentVariable = &quot;SAGEFS_PROJECT_OUTPUT&quot;
+<a id="L68"></a>  68  
+<a id="L69"></a>  69  /// Pure over injected filesystem primitives: the primary project&#39;s (the first of `projects` — the one
+<a id="L70"></a>  70  /// explicitly requested, not a transitive reference) own build output directory — the directory holding
+<a id="L71"></a>  71  /// the NEWEST (by write time) `&lt;ProjectName&gt;.dll` found anywhere under its `bin/`, mirroring
+<a id="L72"></a>  72  /// `RuntimeSelection.projectRuntimeRequirement`&#39;s identical &quot;newest match under bin/, by write time&quot; rule
+<a id="L73"></a>  73  /// so the two can never disagree about which build is &quot;the&quot; one.
+<a id="L74"></a>  74  ///
+<a id="L75"></a>  75  /// Deliberately NOT derived from the `-r:` references `solutionToFsiArgs` builds: the worker shadow-copies
+<a id="L76"></a>  76  /// the whole solution to a `/tmp/sagefs-shadow-*` directory before FSI ever sees it, rewriting every `-r:`
+<a id="L77"></a>  77  /// path to point there — so reading a `-r:` entry would report the SAME shadow-copy temp directory #142
+<a id="L78"></a>  78  /// already complained about for `Assembly.Location`, not the project&#39;s real build output. Reading straight
+<a id="L79"></a>  79  /// from disk, independent of what FSI was told to load, is what makes this answer actually different from
+<a id="L80"></a>  80  /// the bug it&#39;s fixing.
+<a id="L81"></a>  81  let primaryProjectOutputDirWithin
+<a id="L82"></a>  82      (artifacts: ArtifactsDir)
+<a id="L83"></a>  83      (directoryExists: string -&gt; bool)
+<a id="L84"></a>  84      (matchingFiles: string -&gt; string -&gt; string list)
+<a id="L85"></a>  85      (writeTimeUtc: string -&gt; DateTime)
+<a id="L86"></a>  86      (projects: string list)
+<a id="L87"></a>  87      : string option =
+<a id="L88"></a>  88    match projects with
+<a id="L89"></a>  89    | [] -&gt; None
+<a id="L90"></a>  90    | primary :: _ -&gt;
+<a id="L91"></a>  91      let projectDir = Path.GetDirectoryName(primary: string)
+<a id="L92"></a>  92      let expectedName = Path.GetFileNameWithoutExtension(primary: string) + &quot;.dll&quot;
+<a id="L93"></a>  93      // A session built under an artifacts path writes `&lt;artifacts&gt;/bin/&lt;project&gt;/&lt;config&gt;/`, and nothing under the project.
+<a id="L94"></a>  94      let binDir =
+<a id="L95"></a>  95        match artifacts with
+<a id="L96"></a>  96        | ArtifactsIn root -&gt; Path.Combine(root, &quot;bin&quot;, Path.GetFileNameWithoutExtension(primary: string))
+<a id="L97"></a>  97        | ProjectChooses -&gt; Path.Combine(projectDir, &quot;bin&quot;)
+<a id="L98"></a>  98      match directoryExists binDir with
+<a id="L99"></a>  99      | false -&gt; None
+<a id="L100"></a> 100      | true -&gt;
+<a id="L101"></a> 101        matchingFiles binDir expectedName
+<a id="L102"></a> 102        |&gt; List.sortByDescending writeTimeUtc
+<a id="L103"></a> 103        |&gt; List.tryHead
+<a id="L104"></a> 104        |&gt; Option.bind (Path.GetDirectoryName &gt;&gt; Option.ofObj)
+<a id="L105"></a> 105  
+<a id="L106"></a> 106  let primaryProjectOutputDirWith
+<a id="L107"></a> 107      (directoryExists: string -&gt; bool)
+<a id="L108"></a> 108      (matchingFiles: string -&gt; string -&gt; string list)
+<a id="L109"></a> 109      (writeTimeUtc: string -&gt; DateTime)
+<a id="L110"></a> 110      (projects: string list)
+<a id="L111"></a> 111      : string option =
+<a id="L112"></a> 112    primaryProjectOutputDirWithin ProjectChooses directoryExists matchingFiles writeTimeUtc projects
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  let primaryProjectOutputDir (artifacts: ArtifactsDir) (projects: string list) : string option =
+<a id="L115"></a> 115    primaryProjectOutputDirWithin
+<a id="L116"></a> 116      artifacts
+<a id="L117"></a> 117      Directory.Exists
+<a id="L118"></a> 118      (fun dir pattern -&gt; Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories) |&gt; Seq.toList)
+<a id="L119"></a> 119      File.GetLastWriteTimeUtc
+<a id="L120"></a> 120      projects
+<a id="L121"></a> 121  
+<a id="L122"></a> 122  /// The `project.assets.json` of each project that has one: the restore&#39;s record of which packages the project
+<a id="L123"></a> 123  /// uses, which is where a package&#39;s native libraries are found (see `NativeAssets`). The two layouts a restore
+<a id="L124"></a> 124  /// writes it in are `obj/` beside the project and `artifacts/obj/&lt;name&gt;/`; a project built under a different
+<a id="L125"></a> 125  /// intermediate path yields none, and its session then looks for native libraries only beside the assemblies that ask.
+<a id="L126"></a> 126  ///
+<a id="L127"></a> 127  /// The two layouts are named in ONE place, `PackageRuntimeAssets.assetsFilesOf`, because the manual-parse
+<a id="L128"></a> 128  /// fallback needs the same record and must not learn the layouts again.
+<a id="L129"></a> 129  let projectAssetsFilesWithin (artifacts: ArtifactsDir) (fileExists: string -&gt; bool) (projects: string list) : string list =
+<a id="L130"></a> 130    projects
+<a id="L131"></a> 131    |&gt; List.collect (fun project -&gt;
+<a id="L132"></a> 132      let underArtifacts =
+<a id="L133"></a> 133        match artifacts with
+<a id="L134"></a> 134        | ArtifactsIn root -&gt;
+<a id="L135"></a> 135          [ Path.Combine(root, &quot;obj&quot;, Path.GetFileNameWithoutExtension project, &quot;project.assets.json&quot;) ] |&gt; List.filter fileExists
+<a id="L136"></a> 136        | ProjectChooses -&gt; []
+<a id="L137"></a> 137      PackageRuntimeAssets.assetsFilesOf project fileExists @ underArtifacts)
+<a id="L138"></a> 138    |&gt; List.distinct
+<a id="L139"></a> 139  
+<a id="L140"></a> 140  let projectAssetsFilesWith (fileExists: string -&gt; bool) (projects: string list) : string list =
+<a id="L141"></a> 141    projectAssetsFilesWithin ProjectChooses fileExists projects
+<a id="L142"></a> 142  
+<a id="L143"></a> 143  /// The isolated host&#39;s own FSharp.Core.dll (`typeof&lt;unit&gt;` lives there) — a sibling of the host&#39;s own entry
+<a id="L144"></a> 144  /// assembly, since `ensureBuiltWith` copies the SDK toolset&#39;s FSharp.Core into the same build output
+<a id="L145"></a> 145  /// directory as `FsiHost.dll`.
+<a id="L146"></a> 146  let private hostFSharpCoreDll (hostDll: string) : string = Path.Combine(Path.GetDirectoryName(hostDll: string), &quot;FSharp.Core.dll&quot;)
+<a id="L147"></a> 147  
+<a id="L148"></a> 148  /// The project&#39;s own resolved FSharp.Core.dll, if `-r:` references one — the same lookup as
+<a id="L149"></a> 149  /// `primaryProjectOutputDir`, by file name rather than by owning project.
+<a id="L150"></a> 150  let private projectFSharpCoreDll (fsiArgs: string list) : string option =
+<a id="L151"></a> 151    fsiArgs
+<a id="L152"></a> 152    |&gt; List.tryPick (fun (arg: string) -&gt;
+<a id="L153"></a> 153      match arg.StartsWith(&quot;-r:&quot;, StringComparison.Ordinal) with
+<a id="L154"></a> 154      | false -&gt; None
+<a id="L155"></a> 155      | true -&gt;
+<a id="L156"></a> 156        let path = arg.Substring 3
+<a id="L157"></a> 157        match String.Equals(Path.GetFileName path, &quot;FSharp.Core.dll&quot;, StringComparison.OrdinalIgnoreCase) with
+<a id="L158"></a> 158        | true -&gt; Some path
+<a id="L159"></a> 159        | false -&gt; None)
+<a id="L160"></a> 160  
+<a id="L161"></a> 161  /// A project&#39;s FSharp.Core is a different BUILD from the host&#39;s own — see #141. Both file sizes are carried
+<a id="L162"></a> 162  /// because the file VERSION and even the .NET AssemblyVersion are commonly identical between the SDK&#39;s own
+<a id="L163"></a> 163  /// toolset copy and a project&#39;s NuGet-restored copy despite being different builds with different members
+<a id="L164"></a> 164  /// (a `Using` overload present in one, missing in the other) — version strings cannot detect this. File size
+<a id="L165"></a> 165  /// is the cheap, reliable signal the issue&#39;s own diagnosis used (SHA-256 would be stronger but costs a full
+<a id="L166"></a> 166  /// read of a multi-MB file on every warmup for a mismatch that, once known, never needs re-proving down to
+<a id="L167"></a> 167  /// the byte).
+<a id="L168"></a> 168  type FSharpCoreMismatch =
+<a id="L169"></a> 169    { HostCopy: string
+<a id="L170"></a> 170      HostSizeBytes: int64
+<a id="L171"></a> 171      ProjectCopy: string
+<a id="L172"></a> 172      ProjectSizeBytes: int64 }
+<a id="L173"></a> 173  
+<a id="L174"></a> 174  let describeFSharpCoreMismatch (m: FSharpCoreMismatch) : string =
+<a id="L175"></a> 175    sprintf
+<a id="L176"></a> 176      &quot;This session&#39;s code runs against the host&#39;s own FSharp.Core (%s, %d bytes), not the project&#39;s resolved copy (%s, %d bytes). FSI hosts everything in one process, and the first FSharp.Core loaded wins — even when a project references a different build under the same version number. Code compiled into the project that hits a member only the project&#39;s copy has (a known case: `use` inside `task { }`, see SageFs issue #141 — a DEBUG build calls `TaskBuilderBase.Using` as a real virtual method, which a mismatched FSharp.Core may not have; a RELEASE build inlines it away entirely, so building the project with `dotnet build -c Release` sidesteps this specific failure today) will fail with MissingMethodException; that failure is not a bug in your code.&quot;
+<a id="L177"></a> 177      m.HostCopy
+<a id="L178"></a> 178      m.HostSizeBytes
+<a id="L179"></a> 179      m.ProjectCopy
+<a id="L180"></a> 180      m.ProjectSizeBytes
+<a id="L181"></a> 181  
+<a id="L182"></a> 182  /// Pure over file lengths, so it&#39;s testable without real FSharp.Core.dll files on disk. `None` when either
+<a id="L183"></a> 183  /// length can&#39;t be read (fine: it means &quot;not proven mismatched&quot;, never a false positive) or the lengths
+<a id="L184"></a> 184  /// happen to agree.
+<a id="L185"></a> 185  let detectFSharpCoreMismatchWith
+<a id="L186"></a> 186      (fileLength: string -&gt; int64 option)
+<a id="L187"></a> 187      (hostFSharpCore: string)
+<a id="L188"></a> 188      (projectFSharpCore: string)
+<a id="L189"></a> 189      : FSharpCoreMismatch option =
+<a id="L190"></a> 190    match fileLength hostFSharpCore, fileLength projectFSharpCore with
+<a id="L191"></a> 191    | Some hostLen, Some projLen when hostLen &lt;&gt; projLen -&gt;
+<a id="L192"></a> 192      Some
+<a id="L193"></a> 193        { HostCopy = hostFSharpCore
+<a id="L194"></a> 194          HostSizeBytes = hostLen
+<a id="L195"></a> 195          ProjectCopy = projectFSharpCore
+<a id="L196"></a> 196          ProjectSizeBytes = projLen }
+<a id="L197"></a> 197    | _ -&gt; None
+<a id="L198"></a> 198  
+<a id="L199"></a> 199  let private fileLengthOrNone (path: string) : int64 option =
+<a id="L200"></a> 200    try Some(FileInfo(path).Length)
+<a id="L201"></a> 201    with _ -&gt; None
+<a id="L202"></a> 202  
+<a id="L203"></a> 203  /// #141 resolution: an IL-level identity rewrite so the PROJECT&#39;s own resolved FSharp.Core is what its
+<a id="L204"></a> 204  /// compiled code actually runs against — the same technique `FsiHostBuild.renameAssembly` already uses to
+<a id="L205"></a> 205  /// keep the agent&#39;s own Harmony from colliding with a user&#39;s Lib.Harmony, applied the other direction: not
+<a id="L206"></a> 206  /// &quot;rename OUR dependency before WE compile against it&quot; (Harmony&#39;s case — the consumer is compiled fresh,
+<a id="L207"></a> 207  /// so it never has a wrong-identity reference to begin with) but &quot;rename an ALREADY-COMPILED third party&#39;s
+<a id="L208"></a> 208  /// dependency after the fact&quot; — the project&#39;s DLL exists before SageFs ever sees it, so there is no
+<a id="L209"></a> 209  /// &quot;compile fresh against the renamed name&quot; option here.
+<a id="L210"></a> 210  ///
+<a id="L211"></a> 211  /// Deliberately NOT a wholesale swap of the host&#39;s own FSharp.Core.dll: per #141&#39;s own diagnosis the two
+<a id="L212"></a> 212  /// builds are not superset/subset (the host&#39;s copy has FEWER `Using` overloads than the project&#39;s), so
+<a id="L213"></a> 213  /// swapping the file the host&#39;s OWN FsiHost.dll/FSharp.Compiler.Service depend on could just as easily
+<a id="L214"></a> 214  /// break the host&#39;s eval machinery as fix the project&#39;s code. This rewrite instead gives the project&#39;s own
+<a id="L215"></a> 215  /// FSharp.Core a NEW identity nothing else in the process uses, so it coexists with the host&#39;s untouched
+<a id="L216"></a> 216  /// original copy in the same process: two different builds of &quot;the types named Microsoft.FSharp.Core.*&quot;,
+<a id="L217"></a> 217  /// living under two different assembly names, at once. The host&#39;s own code never references the new name,
+<a id="L218"></a> 218  /// so nothing about how it runs changes.
+<a id="L219"></a> 219  ///
+<a id="L220"></a> 220  /// Renaming ONLY the shared `AssemblyNameReference` entry (not each TypeRef/MemberRef individually) is what
+<a id="L221"></a> 221  /// makes this a one-line edit per assembly: Cecil resolves every TypeRef whose scope is &quot;FSharp.Core&quot;
+<a id="L222"></a> 222  /// through that ONE reference object, so mutating its `.Name` retargets all of them transparently — the
+<a id="L223"></a> 223  /// same reason `renameAssembly` only ever had to touch `AssemblyDefinition.Name`, never walk the type table.
+<a id="L224"></a> 224  ///
+<a id="L225"></a> 225  /// WIRED IN, via `ActorCreation.createActorImmediate` calling `fixShadowCopiedFSharpCoreReferences` (below)
+<a id="L226"></a> 226  /// immediately after `ShadowCopy.shadowCopySolution` — before namespace scanning, coverage instrumentation,
+<a id="L227"></a> 227  /// or FSI&#39;s own `-r:` loading ever touch the shadow-copied file, so there is exactly one physical file for
+<a id="L228"></a> 228  /// each project assembly and it is already correct before anything reads it. Two real findings from getting
+<a id="L229"></a> 229  /// here, both live-verified:
+<a id="L230"></a> 230  ///
+<a id="L231"></a> 231  /// 1. Exposing the renamed FSharp.Core as an explicit `-r:` reference corrupts session-wide type-checking
+<a id="L232"></a> 232  ///    (bare `Some 42;;` crashed FCS internally with `convMethodRef: could not bind to method`, and the
+<a id="L233"></a> 233  ///    project&#39;s own function calls failed FCS&#39;s unification of two different-identity `unit`s). `--lib:`
+<a id="L234"></a> 234  ///    (a search directory, not a compiler reference) avoids this — the CLR resolves the renamed assembly
+<a id="L235"></a> 235  ///    lazily, on demand, invisible to FCS&#39;s own type-checking until something actually needs it.
+<a id="L236"></a> 236  ///
+<a id="L237"></a> 237  /// 2. A rewrite applied late, as a patch on the flattened `fsiArgs: string list` inside
+<a id="L238"></a> 238  ///    `IsolatedFsiSession.start`, is provably bypassed: `ShadowCopy.shadowCopySolution` re-derives every
+<a id="L239"></a> 239  ///    project&#39;s own assembly from its TRUE original `bin/` output for IL coverage instrumentation,
+<a id="L240"></a> 240  ///    operating on the rich `Solution` record — a step `start` cannot see because it only ever receives
+<a id="L241"></a> 241  ///    the already-flattened strings. Fixed by moving the rewrite to run ON the shadow copy itself, in
+<a id="L242"></a> 242  ///    `ActorCreation.fs`, before anything downstream can re-derive from the original.
+<a id="L243"></a> 243  ///
+<a id="L244"></a> 244  /// A third, narrower finding surfaced once the rewrite actually took hold: F#&#39;s cross-module inlining.
+<a id="L245"></a> 245  /// Every F# assembly embeds `FSharpOptimizationCompressedData(B)` — the data FCS reads to inline small,
+<a id="L246"></a> 246  /// simple functions from a referenced assembly directly into the CALLING code. For a trivial one-liner
+<a id="L247"></a> 247  /// (`let f () = typeof&lt;int option&gt;.Assembly.Location`), FCS inlines the body into the submission and
+<a id="L248"></a> 248  /// RECOMPILES it there — against FSI&#39;s own ambient FSharp.Core, not the rewritten identity — even though
+<a id="L249"></a> 249  /// the SAME function, invoked via plain reflection (`MethodInfo.Invoke`, bypassing FCS&#39;s compile-time
+<a id="L250"></a> 250  /// inlining) or called from inside a larger, non-inlinable function (proven: `useInTask`&#39;s whole
+<a id="L251"></a> 251  /// resumable-code state machine is far too large to inline), correctly uses the rewritten copy. Live,
+<a id="L252"></a> 252  /// side-by-side, in the SAME submission: a direct call to `Repro.fsharpCoreLocation()` returned the host&#39;s
+<a id="L253"></a> 253  /// path; `MethodInfo.Invoke` on the exact same `MethodInfo` returned the project&#39;s own rewritten path.
+<a id="L254"></a> 254  /// `rewriteReferenceWith` strips `FSharpOptimizationCompressedData*` (inlining hints only) while leaving
+<a id="L255"></a> 255  /// `FSharpSignatureCompressedData*` untouched (still needed for FCS to type-check calls into the assembly
+<a id="L256"></a> 256  /// at all) — this forces every call into a rewritten assembly to be a real method call, never an inline.
+<a id="L257"></a> 257  module ProjectFSharpCoreIdentity =
+<a id="L258"></a> 258  
+<a id="L259"></a> 259    /// The identity the project&#39;s own FSharp.Core is renamed to. Distinct from `FsiHostBuild.HostHarmonyName`
+<a id="L260"></a> 260    /// in kind (that one is compiled fresh against; this one is rewritten after the fact) but the same idea:
+<a id="L261"></a> 261    /// a name nothing else in the process could ever collide with.
+<a id="L262"></a> 262    [&lt;Literal&gt;]
+<a id="L263"></a> 263    let RewrittenName = &quot;SageFs.ProjectFSharpCore&quot;
+<a id="L264"></a> 264  
+<a id="L265"></a> 265    /// F#-compiler-embedded manifest resources that let FCS INLINE a referenced assembly&#39;s simple functions
+<a id="L266"></a> 266    /// into the calling code, recompiled fresh against whatever FSharp.Core the CALLER (not the callee) is
+<a id="L267"></a> 267    /// ambient in — see the module doc comment for the live, side-by-side proof this causes for a rewritten
+<a id="L268"></a> 268    /// assembly. `FSharpSignatureCompressedData*` (the F# signature data FCS needs to type-check calls into
+<a id="L269"></a> 269    /// the assembly at all) is a DIFFERENT resource and is never touched.
+<a id="L270"></a> 270    let private optimizationResourcePrefixes = [ &quot;FSharpOptimizationCompressedData.&quot;; &quot;FSharpOptimizationCompressedDataB.&quot; ]
+<a id="L271"></a> 271  
+<a id="L272"></a> 272    /// Renders a `TypeReference` the same way regardless of WHERE it was read from — the one thing
+<a id="L273"></a> 273    /// `.FullName` does NOT do for a generic type/method parameter. Live-verified divergence: reading
+<a id="L274"></a> 274    /// `TaskBuilderBase.Using&lt;TResource,TOverall,T&gt;`&#39;s own `MethodDefinition` straight out of FSharp.Core.dll
+<a id="L275"></a> 275    /// renders its method generic parameters by their DECLARED NAME (`TResource`); reading the exact same
+<a id="L276"></a> 276    /// method through a `MethodReference` imported into a CALLING assembly (which is how every real call
+<a id="L277"></a> 277    /// site is found below) renders them positionally (`!!0`) — Cecil does not carry a MethodReference&#39;s
+<a id="L278"></a> 278    /// target method&#39;s own parameter names across the assembly boundary. Comparing `.FullName` strings from
+<a id="L279"></a> 279    /// the two sources therefore never matches for any generic method, silently turning every candidate call
+<a id="L280"></a> 280    /// site invisible to `missingFromHost` — that regressed #141 itself (a `task { use r = ... }` call to
+<a id="L281"></a> 281    /// this exact method) the first time this module used raw `.FullName` for both sides. Normalizing every
+<a id="L282"></a> 282    /// generic parameter to its POSITION (stable across both representations) instead of its name fixes it.
+<a id="L283"></a> 283    let rec private normalizeTypeName (tr: Mono.Cecil.TypeReference) : string =
+<a id="L284"></a> 284      match tr with
+<a id="L285"></a> 285      | :? Mono.Cecil.GenericParameter as gp -&gt;
+<a id="L286"></a> 286        match gp.Type with
+<a id="L287"></a> 287        | Mono.Cecil.GenericParameterType.Method -&gt; sprintf &quot;!!%d&quot; gp.Position
+<a id="L288"></a> 288        | _ -&gt; sprintf &quot;!%d&quot; gp.Position
+<a id="L289"></a> 289      | :? Mono.Cecil.GenericInstanceType as git -&gt;
+<a id="L290"></a> 290        sprintf &quot;%s&lt;%s&gt;&quot; (normalizeTypeName git.ElementType) (git.GenericArguments |&gt; Seq.map normalizeTypeName |&gt; String.concat &quot;,&quot;)
+<a id="L291"></a> 291      | tr -&gt; tr.FullName
+<a id="L292"></a> 292  
+<a id="L293"></a> 293    /// A signature key identifying one method, independent of WHICH assembly compiled it: declaring type&#39;s
+<a id="L294"></a> 294    /// full name, method name, and each parameter&#39;s NORMALIZED type name (see `normalizeTypeName`) — the
+<a id="L295"></a> 295    /// same shape for `TResource` (read from the method&#39;s own definition) and `!!0` (read from a call site
+<a id="L296"></a> 296    /// in a different assembly), so this reliably answers &quot;does an overload with this exact shape exist
+<a id="L297"></a> 297    /// here&quot; without caring which literal assembly compiled it, or from which side the signature was read.
+<a id="L298"></a> 298    let private methodKey (declaringTypeFullName: string) (name: string) (parameterTypeNames: string list) : string =
+<a id="L299"></a> 299      sprintf &quot;%s::%s(%s)&quot; declaringTypeFullName name (String.concat &quot;,&quot; parameterTypeNames)
+<a id="L300"></a> 300  
+<a id="L301"></a> 301    let private publicMethodKeysOf (modul: Mono.Cecil.ModuleDefinition) : Set&lt;string&gt; =
+<a id="L302"></a> 302      modul.Types
+<a id="L303"></a> 303      |&gt; Seq.collect (fun t -&gt; t.Methods)
+<a id="L304"></a> 304      |&gt; Seq.filter (fun m -&gt; m.IsPublic || m.IsFamily)
+<a id="L305"></a> 305      |&gt; Seq.map (fun m -&gt;
+<a id="L306"></a> 306        methodKey
+<a id="L307"></a> 307          m.DeclaringType.FullName
+<a id="L308"></a> 308          m.Name
+<a id="L309"></a> 309          (m.Parameters |&gt; Seq.map (fun p -&gt; normalizeTypeName p.ParameterType) |&gt; List.ofSeq))
+<a id="L310"></a> 310      |&gt; Set.ofSeq
+<a id="L311"></a> 311  
+<a id="L312"></a> 312    /// The FSharp.Core members the project&#39;s build has that the host&#39;s build lacks — the ONLY members #141
+<a id="L313"></a> 313    /// needs redirected to the project&#39;s own copy; on this box, 16 (ValueTask/ReadOnlySpan additions plus
+<a id="L314"></a> 314    /// #141&#39;s own `TaskBuilderBase.Using` overload). Never throws: an unreadable file (bad image, IO error)
+<a id="L315"></a> 315    /// answers &quot;nothing provably missing&quot; (empty set) — the same fail-closed-to-no-op posture as
+<a id="L316"></a> 316    /// `detectFSharpCoreMismatchWith`.
+<a id="L317"></a> 317    let missingMethodKeys (mismatch: FSharpCoreMismatch) : Set&lt;string&gt; =
+<a id="L318"></a> 318      try
+<a id="L319"></a> 319        use hostAsm = Mono.Cecil.AssemblyDefinition.ReadAssembly(mismatch.HostCopy)
+<a id="L320"></a> 320        use projectAsm = Mono.Cecil.AssemblyDefinition.ReadAssembly(mismatch.ProjectCopy)
+<a id="L321"></a> 321        Set.difference (publicMethodKeysOf projectAsm.MainModule) (publicMethodKeysOf hostAsm.MainModule)
+<a id="L322"></a> 322      with _ -&gt; Set.empty
+<a id="L323"></a> 323  
+<a id="L324"></a> 324    /// Pure over injected bytes and the exact set of FSharp.Core members to redirect: rewrite ONLY the call
+<a id="L325"></a> 325    /// sites (`call`/`callvirt`/`newobj`/generic-instantiated-call instructions) whose target method both
+<a id="L326"></a> 326    /// (a) is declared on a type scoped to &quot;FSharp.Core&quot; and (b) matches one of `missingFromHost`&#39;s
+<a id="L327"></a> 327    /// signatures — to `RewrittenName` instead, stripping cross-module inlining data for every touched
+<a id="L328"></a> 328    /// assembly (see the module doc comment for why). `None` when the assembly has no FSharp.Core reference,
+<a id="L329"></a> 329    /// or has one but no call site actually needs redirecting — most referenced assemblies in a typical -r:
+<a id="L330"></a> 330    /// list are in one of those two buckets, and are left completely untouched.
+<a id="L331"></a> 331    ///
+<a id="L332"></a> 332    /// Everything else — every OTHER FSharp.Core call (including ones a THIRD PARTY like Expecto also makes
+<a id="L333"></a> 333    /// against its own FSharp.Core-typed parameters, and every closure/type the project&#39;s own code derives
+<a id="L334"></a> 334    /// from FSharp.Core types) — is left byte-for-byte untouched, so it keeps resolving to whatever single
+<a id="L335"></a> 335    /// ambient FSharp.Core the process already has loaded, exactly as it always has.
+<a id="L336"></a> 336    ///
+<a id="L337"></a> 337    /// A blanket rewrite (retarget the WHOLE &quot;FSharp.Core&quot; `AssemblyNameReference`, unconditionally,
+<a id="L338"></a> 338    /// regardless of which members are actually missing) was tried first and reverted: Cecil dedups
+<a id="L339"></a> 339    /// `TypeReference`s by (namespace, name, scope), so ONE shared TypeRef row for e.g.
+<a id="L340"></a> 340    /// `FSharpFunc\`2&lt;unit,unit&gt;` is used BOTH as the base type of a project-compiled closure AND as a
+<a id="L341"></a> 341    /// parameter type in the signature Cecil emits for a CALL INTO A THIRD PARTY (e.g. Expecto&#39;s
+<a id="L342"></a> 342    /// `TestCaseBuilder.Run(FSharpFunc&lt;unit,unit&gt;)`) that also happens to take that type. Renaming the shared
+<a id="L343"></a> 343    /// reference retargets BOTH uses at once — fine for the project&#39;s own calls into FSharp.Core&#39;s own API
+<a id="L344"></a> 344    /// (the whole point), but it also silently retargets the signature of every call into a completely
+<a id="L345"></a> 345    /// unrelated third party, which still expects the unrenamed identity. Live-verified: rewriting
+<a id="L346"></a> 346    /// everything turned `test &quot;...&quot; { ... }` calls in an Expecto-based project&#39;s compiled code into
+<a id="L347"></a> 347    /// `MissingMethodException: TestCaseBuilder.Run(FSharpFunc&lt;Unit,Unit&gt;)` — the SAME failure class #141
+<a id="L348"></a> 348    /// itself reports, just moved to a different boundary — and live-testing discovery, which must actually
+<a id="L349"></a> 349    /// INVOKE a project&#39;s `[&lt;Tests&gt;]` value to enumerate it, reported the assembly as having zero tests
+<a id="L350"></a> 350    /// instead of surfacing that exception. Scoping the rewrite to only the specific missing members makes
+<a id="L351"></a> 351    /// every call into anything else, including any third party, provably untouched.
+<a id="L352"></a> 352    let rewriteReferenceWith
+<a id="L353"></a> 353        (readAssembly: byte[] -&gt; Mono.Cecil.AssemblyDefinition)
+<a id="L354"></a> 354        (missingFromHost: Set&lt;string&gt;)
+<a id="L355"></a> 355        (dllBytes: byte[])
+<a id="L356"></a> 356        : byte[] option =
+<a id="L357"></a> 357      use assembly = readAssembly dllBytes
+<a id="L358"></a> 358      let modul = assembly.MainModule
+<a id="L359"></a> 359      let original =
+<a id="L360"></a> 360        modul.AssemblyReferences
+<a id="L361"></a> 361        |&gt; Seq.tryFind (fun r -&gt; String.Equals(r.Name, &quot;FSharp.Core&quot;, StringComparison.Ordinal))
+<a id="L362"></a> 362      match original with
+<a id="L363"></a> 363      | None -&gt; None
+<a id="L364"></a> 364      | Some _ when Set.isEmpty missingFromHost -&gt;
+<a id="L365"></a> 365        None // nothing the project has that the host lacks — no call site could possibly need redirecting
+<a id="L366"></a> 366      | Some original -&gt;
+<a id="L367"></a> 367        let renamed = Mono.Cecil.AssemblyNameReference(RewrittenName, original.Version)
+<a id="L368"></a> 368        renamed.PublicKeyToken &lt;- original.PublicKeyToken
+<a id="L369"></a> 369        renamed.Culture &lt;- original.Culture
+<a id="L370"></a> 370  
+<a id="L371"></a> 371        let rec retarget (tr: Mono.Cecil.TypeReference) : Mono.Cecil.TypeReference =
+<a id="L372"></a> 372          match tr with
+<a id="L373"></a> 373          | null -&gt; null
+<a id="L374"></a> 374          | :? Mono.Cecil.GenericInstanceType as git -&gt;
+<a id="L375"></a> 375            let git2 = Mono.Cecil.GenericInstanceType(retarget git.ElementType)
+<a id="L376"></a> 376            for a in git.GenericArguments do
+<a id="L377"></a> 377              git2.GenericArguments.Add(retarget a)
+<a id="L378"></a> 378            git2 :&gt; Mono.Cecil.TypeReference
+<a id="L379"></a> 379          | tr when obj.ReferenceEquals(tr.Scope, original :&gt; Mono.Cecil.IMetadataScope) -&gt;
+<a id="L380"></a> 380            Mono.Cecil.TypeReference(tr.Namespace, tr.Name, modul, renamed :&gt; Mono.Cecil.IMetadataScope, tr.IsValueType)
+<a id="L381"></a> 381          | tr -&gt; tr
+<a id="L382"></a> 382  
+<a id="L383"></a> 383        let scopesToOriginal (tr: Mono.Cecil.TypeReference) =
+<a id="L384"></a> 384          match tr with
+<a id="L385"></a> 385          | null -&gt; false
+<a id="L386"></a> 386          | :? Mono.Cecil.GenericInstanceType as git -&gt;
+<a id="L387"></a> 387            obj.ReferenceEquals(git.ElementType.Scope, original :&gt; Mono.Cecil.IMetadataScope)
+<a id="L388"></a> 388          | tr -&gt; obj.ReferenceEquals(tr.Scope, original :&gt; Mono.Cecil.IMetadataScope)
+<a id="L389"></a> 389  
+<a id="L390"></a> 390        let keyOf (mr: Mono.Cecil.MethodReference) =
+<a id="L391"></a> 391          methodKey
+<a id="L392"></a> 392            mr.DeclaringType.FullName
+<a id="L393"></a> 393            mr.Name
+<a id="L394"></a> 394            (mr.Parameters |&gt; Seq.map (fun p -&gt; normalizeTypeName p.ParameterType) |&gt; List.ofSeq)
+<a id="L395"></a> 395  
+<a id="L396"></a> 396        // Retargets an ordinary (non-generic-instantiated) MethodReference&#39;s declaring type + signature, IF
+<a id="L397"></a> 397        // it both scopes to FSharp.Core and names one of the missing members. Returns whether it touched
+<a id="L398"></a> 398        // anything so the GenericInstanceMethod case below can share the one rule — Cecil throws
+<a id="L399"></a> 399        // InvalidOperationException if DeclaringType/ReturnType/Parameters are set directly on a
+<a id="L400"></a> 400        // MethodSpecification, so a generic call&#39;s ElementMethod (an ordinary MethodReference) is what
+<a id="L401"></a> 401        // actually needs retargeting.
+<a id="L402"></a> 402        let retargetIfMissing (mr: Mono.Cecil.MethodReference) : bool =
+<a id="L403"></a> 403          match scopesToOriginal mr.DeclaringType &amp;&amp; Set.contains (keyOf mr) missingFromHost with
+<a id="L404"></a> 404          | true -&gt;
+<a id="L405"></a> 405            mr.DeclaringType &lt;- retarget mr.DeclaringType
+<a id="L406"></a> 406            mr.ReturnType &lt;- retarget mr.ReturnType
+<a id="L407"></a> 407            for p in mr.Parameters do
+<a id="L408"></a> 408              p.ParameterType &lt;- retarget p.ParameterType
+<a id="L409"></a> 409            true
+<a id="L410"></a> 410          | false -&gt; false
+<a id="L411"></a> 411  
+<a id="L412"></a> 412        // `modul.Types` lists TOP-LEVEL types only — Cecil does not recurse into `NestedTypes` on its own.
+<a id="L413"></a> 413        // Live-verified this is where the actual bug was: `task { use r = ... }`&#39;s `TaskBuilderBase.Using`
+<a id="L414"></a> 414        // call does not live on `Repro`&#39;s own top-level methods at all — it lives on the `Invoke` method of
+<a id="L415"></a> 415        // a compiler-generated closure class NESTED inside `Repro` (F#&#39;s resumable-code desugaring puts each
+<a id="L416"></a> 416        // `Delay`/`Using`/continuation step in its own nested &quot;Pipe #N input at line L&quot; class). A walk over
+<a id="L417"></a> 417        // `modul.Types` alone finds zero FSharp.Core call sites for this exact shape and silently returns
+<a id="L418"></a> 418        // `None` — reproducing #141&#39;s own bug, which is exactly what the narrower rewrite regressed to
+<a id="L419"></a> 419        // before this fix.
+<a id="L420"></a> 420        let rec allTypes (t: Mono.Cecil.TypeDefinition) : Mono.Cecil.TypeDefinition seq =
+<a id="L421"></a> 421          seq {
+<a id="L422"></a> 422            yield t
+<a id="L423"></a> 423            for nested in t.NestedTypes do
+<a id="L424"></a> 424              yield! allTypes nested
+<a id="L425"></a> 425          }
+<a id="L426"></a> 426  
+<a id="L427"></a> 427        let mutable touchedAny = false
+<a id="L428"></a> 428        for t in modul.Types |&gt; Seq.collect allTypes do
+<a id="L429"></a> 429          for m in t.Methods do
+<a id="L430"></a> 430            match m.HasBody with
+<a id="L431"></a> 431            | false -&gt; ()
+<a id="L432"></a> 432            | true -&gt;
+<a id="L433"></a> 433              for instr in m.Body.Instructions do
+<a id="L434"></a> 434                match instr.Operand with
+<a id="L435"></a> 435                | :? Mono.Cecil.GenericInstanceMethod as gim -&gt;
+<a id="L436"></a> 436                  match retargetIfMissing gim.ElementMethod with
+<a id="L437"></a> 437                  | true -&gt; touchedAny &lt;- true
+<a id="L438"></a> 438                  | false -&gt; ()
+<a id="L439"></a> 439                | :? Mono.Cecil.MethodReference as mr when not (mr :? Mono.Cecil.MethodDefinition) -&gt;
+<a id="L440"></a> 440                  match retargetIfMissing mr with
+<a id="L441"></a> 441                  | true -&gt; touchedAny &lt;- true
+<a id="L442"></a> 442                  | false -&gt; ()
+<a id="L443"></a> 443                | _ -&gt; ()
+<a id="L444"></a> 444  
+<a id="L445"></a> 445        match touchedAny with
+<a id="L446"></a> 446        | false -&gt; None // every candidate call site already matches what the host has — nothing to rewrite
+<a id="L447"></a> 447        | true -&gt;
+<a id="L448"></a> 448          modul.AssemblyReferences.Add(renamed)
+<a id="L449"></a> 449          modul.Resources
+<a id="L450"></a> 450          |&gt; Seq.filter (fun res -&gt; optimizationResourcePrefixes |&gt; List.exists (fun prefix -&gt; res.Name.StartsWith(prefix, StringComparison.Ordinal)))
+<a id="L451"></a> 451          |&gt; Seq.toList // materialize before mutating the collection we&#39;re iterating
+<a id="L452"></a> 452          |&gt; List.iter (fun res -&gt; modul.Resources.Remove res |&gt; ignore)
+<a id="L453"></a> 453          use output = new MemoryStream()
+<a id="L454"></a> 454          assembly.Write output
+<a id="L455"></a> 455          Some(output.ToArray())
+<a id="L456"></a> 456  
+<a id="L457"></a> 457    let private readAssemblyFromBytes (bytes: byte[]) : Mono.Cecil.AssemblyDefinition =
+<a id="L458"></a> 458      Mono.Cecil.AssemblyDefinition.ReadAssembly(new MemoryStream(bytes))
+<a id="L459"></a> 459  
+<a id="L460"></a> 460    /// What rewriting one assembly&#39;s FSharp.Core reference came to.
+<a id="L461"></a> 461    [&lt;RequireQualifiedAccess&gt;]
+<a id="L462"></a> 462    type RewriteResult =
+<a id="L463"></a> 463      /// The bytes with the missing members&#39; call sites redirected.
+<a id="L464"></a> 464      | Rewritten of bytes: byte[]
+<a id="L465"></a> 465      /// No FSharp.Core reference, or nothing in `missingFromHost` is actually called: no file to write.
+<a id="L466"></a> 466      | NothingToRewrite
+<a id="L467"></a> 467      /// The rewrite threw. The assembly keeps resolving against the host&#39;s FSharp.Core, so a call to a
+<a id="L468"></a> 468      /// member only the project&#39;s build has will throw MissingMethodException. The reader must be told.
+<a id="L469"></a> 469      | Failed of detail: string
+<a id="L470"></a> 470  
+<a id="L471"></a> 471    /// Rewrite one on-disk assembly&#39;s FSharp.Core reference, IO and all. Never a session-killing exception;
+<a id="L472"></a> 472    /// a failure is a value the caller reports (see ProjectLoading.HostConcern.FSharpCoreRewriteFailed).
+<a id="L473"></a> 473    let rewriteFileReference (missingFromHost: Set&lt;string&gt;) (dllPath: string) : RewriteResult =
+<a id="L474"></a> 474      try
+<a id="L475"></a> 475        match rewriteReferenceWith readAssemblyFromBytes missingFromHost (File.ReadAllBytes dllPath) with
+<a id="L476"></a> 476        | Some bytes -&gt; RewriteResult.Rewritten bytes
+<a id="L477"></a> 477        | None -&gt; RewriteResult.NothingToRewrite
+<a id="L478"></a> 478      with ex -&gt; RewriteResult.Failed ex.Message
+<a id="L479"></a> 479  
+<a id="L480"></a> 480  /// #141, the REAL fix: rewrite a shadow-copied project assembly&#39;s FSharp.Core reference IN PLACE — the
+<a id="L481"></a> 481  /// SAME file every downstream step (namespace scanning, IL coverage instrumentation, FSI&#39;s own `-r:`
+<a id="L482"></a> 482  /// loading) already reads from, not a new copy at a new path. `ActorCreation.createActorImmediate` calls
+<a id="L483"></a> 483  /// this immediately after `ShadowCopy.shadowCopySolution`, before anything else touches
+<a id="L484"></a> 484  /// `sln.Projects[i].TargetPath` — earlier than `IsolatedFsiSession.start` even runs, let alone finishes,
+<a id="L485"></a> 485  /// which is exactly why the `fsiArgs`-string-level rewrite this module used to attempt there never took:
+<a id="L486"></a> 486  /// whatever reads `sln.Projects` first (proven live to be namespace scanning or coverage instrumentation,
+<a id="L487"></a> 487  /// not FSI&#39;s own loader) always wins the race and re-derives the loaded bytes from the project&#39;s original,
+<a id="L488"></a> 488  /// un-rewritten build output. There is only ever ONE physical file for each project assembly; making it
+<a id="L489"></a> 489  /// correct before anything reads it removes the race instead of trying to out-run it.
+<a id="L490"></a> 490  ///
+<a id="L491"></a> 491  /// `hostFSharpCore` is the FSharp.Core the host process will actually run on: its own copy, or the
+<a id="L492"></a> 492  /// project&#39;s when a project pins a newer one and `HostAdaptation` loads it into the host at launch (then a
+<a id="L493"></a> 493  /// project whose FSharp.Core IS that file has no mismatch, and nothing is rewritten for it).
+<a id="L494"></a> 494  ///
+<a id="L495"></a> 495  /// Returns the shadow directory a `--lib:` entry must be added for (only when a rewrite actually happened
+<a id="L496"></a> 496  /// — the renamed FSharp.Core needs to be on FSI&#39;s search path for the CLR to resolve it at runtime), so the
+<a id="L497"></a> 497  /// caller can fold it into `sln.LibPaths` before `solutionToFsiArgs` ever runs, and every rewrite that did
+<a id="L498"></a> 498  /// NOT work, as a concern on the project it is about: a rewrite that fails leaves the project running
+<a id="L499"></a> 499  /// against the host&#39;s FSharp.Core, and the session has to say so.
+<a id="L500"></a> 500  type FSharpCoreRewrites =
+<a id="L501"></a> 501    { LibDir: string option
+<a id="L502"></a> 502      Concerns: (string * ProjectLoading.HostConcern) list }
+<a id="L503"></a> 503  
+<a id="L504"></a> 504  let rewriteProjectFSharpCoreReferences
+<a id="L505"></a> 505      (logger: ILogger)
+<a id="L506"></a> 506      (hostFSharpCore: string)
+<a id="L507"></a> 507      (sln: SageFs.ProjectLoading.Solution)
+<a id="L508"></a> 508      : FSharpCoreRewrites =
+<a id="L509"></a> 509    let projectFSharpCoreOf (po: Ionide.ProjInfo.Types.ProjectOptions) : string option =
+<a id="L510"></a> 510      po.PackageReferences
+<a id="L511"></a> 511      |&gt; List.tryFind (fun pr -&gt; String.Equals(Path.GetFileNameWithoutExtension(pr.FullPath: string), &quot;FSharp.Core&quot;, StringComparison.OrdinalIgnoreCase))
+<a id="L512"></a> 512      |&gt; Option.map (fun pr -&gt; pr.FullPath)
+<a id="L513"></a> 513    let mutable fixedShadowDir = None
+<a id="L514"></a> 514    let concerns = ResizeArray&lt;string * ProjectLoading.HostConcern&gt;()
+<a id="L515"></a> 515    let failed (po: Ionide.ProjInfo.Types.ProjectOptions) (detail: string) =
+<a id="L516"></a> 516      let assembly = Path.GetFileName(po.TargetPath: string)
+<a id="L517"></a> 517      logger.LogWarning(
+<a id="L518"></a> 518        sprintf &quot;  Could not rewrite %s&#39;s FSharp.Core reference (%s) — it runs against the host&#39;s FSharp.Core&quot; assembly detail)
+<a id="L519"></a> 519      concerns.Add(po.ProjectFileName, ProjectLoading.HostConcern.FSharpCoreRewriteFailed(assembly, detail))
+<a id="L520"></a> 520    for po in sln.Projects do
+<a id="L521"></a> 521      match projectFSharpCoreOf po with
+<a id="L522"></a> 522      | None -&gt; ()
+<a id="L523"></a> 523      | Some projectFSharpCore -&gt;
+<a id="L524"></a> 524        match detectFSharpCoreMismatchWith fileLengthOrNone hostFSharpCore projectFSharpCore with
+<a id="L525"></a> 525        | None -&gt; ()
+<a id="L526"></a> 526        | Some mismatch -&gt;
+<a id="L527"></a> 527          try
+<a id="L528"></a> 528            // A file-size difference is only PROOF that the two builds differ, not proof any of that
+<a id="L529"></a> 529            // difference is a member the PROJECT&#39;S code actually calls — most differences between two
+<a id="L530"></a> 530            // &quot;same version, different build&quot; FSharp.Core copies are irrelevant. Only the members the
+<a id="L531"></a> 531            // project&#39;s build has that the host&#39;s LACKS are candidates for redirecting; see
+<a id="L532"></a> 532            // `ProjectFSharpCoreIdentity.rewriteReferenceWith`&#39;s own doc comment for why redirecting
+<a id="L533"></a> 533            // anything wider than that breaks calls into third parties (Expecto and friends).
+<a id="L534"></a> 534            let missing = ProjectFSharpCoreIdentity.missingMethodKeys mismatch
+<a id="L535"></a> 535            match ProjectFSharpCoreIdentity.rewriteFileReference missing po.TargetPath with
+<a id="L536"></a> 536            | ProjectFSharpCoreIdentity.RewriteResult.NothingToRewrite -&gt; ()
+<a id="L537"></a> 537            | ProjectFSharpCoreIdentity.RewriteResult.Failed detail -&gt; failed po detail
+<a id="L538"></a> 538            | ProjectFSharpCoreIdentity.RewriteResult.Rewritten rewrittenBytes -&gt;
+<a id="L539"></a> 539              File.WriteAllBytes(po.TargetPath, rewrittenBytes)
+<a id="L540"></a> 540              let shadowDir = Path.GetDirectoryName(po.TargetPath: string)
+<a id="L541"></a> 541              let renamedPath = Path.Combine(shadowDir, ProjectFSharpCoreIdentity.RewrittenName + &quot;.dll&quot;)
+<a id="L542"></a> 542              match File.Exists renamedPath with
+<a id="L543"></a> 543              | true -&gt; ()
+<a id="L544"></a> 544              | false -&gt;
+<a id="L545"></a> 545                let renamedBytes = renameAssembly ProjectFSharpCoreIdentity.RewrittenName (File.ReadAllBytes mismatch.ProjectCopy)
+<a id="L546"></a> 546                File.WriteAllBytes(renamedPath, renamedBytes)
+<a id="L547"></a> 547              fixedShadowDir &lt;- Some shadowDir
+<a id="L548"></a> 548              logger.LogWarning(
+<a id="L549"></a> 549                sprintf
+<a id="L550"></a> 550                  &quot;  Rewrote %s&#39;s FSharp.Core reference to its own identity in place for %d member(s) the host&#39;s build lacks (host: %s, %d bytes; project: %s, %d bytes)&quot;
+<a id="L551"></a> 551                  (Path.GetFileName(po.TargetPath: string))
+<a id="L552"></a> 552                  (Set.count missing)
+<a id="L553"></a> 553                  mismatch.HostCopy
+<a id="L554"></a> 554                  mismatch.HostSizeBytes
+<a id="L555"></a> 555                  mismatch.ProjectCopy
+<a id="L556"></a> 556                  mismatch.ProjectSizeBytes
+<a id="L557"></a> 557              )
+<a id="L558"></a> 558          with ex -&gt; failed po ex.Message
+<a id="L559"></a> 559    { LibDir = fixedShadowDir; Concerns = List.ofSeq concerns }
+<a id="L560"></a> 560  
+<a id="L561"></a> 561  /// Whether the host that will run a session could be resolved from the worker.
+<a id="L562"></a> 562  [&lt;RequireQualifiedAccess&gt;]
+<a id="L563"></a> 563  type HostResolution =
+<a id="L564"></a> 564    /// The SDK or the host build failed. `start` reports why, in words; nothing here can be decided.
+<a id="L565"></a> 565    | Unresolved
+<a id="L566"></a> 566    /// The host is built; `fsharpCore` is the FSharp.Core it will run on: its own, or the project&#39;s when
+<a id="L567"></a> 567    /// the plan loads that one in place of it.
+<a id="L568"></a> 568    | Resolved of fsharpCore: string
+<a id="L569"></a> 569  
+<a id="L570"></a> 570  /// What the worker works out about the host from the evaluated projects and the host that will run
+<a id="L571"></a> 571  /// them: which of the project&#39;s libraries go into the host in place of the host&#39;s, the reasons the
+<a id="L572"></a> 572  /// session must not start, and what the session is told that does not stop it. Computed again at every
+<a id="L573"></a> 573  /// (re)start from the projects as they are then, so a rebuild that changes a pin is seen.
+<a id="L574"></a> 574  type HostPlanning =
+<a id="L575"></a> 575    { Plan: HostAdaptation.Plan
+<a id="L576"></a> 576      Refusals: HostAdaptation.Refusal list
+<a id="L577"></a> 577      Concerns: (string * ProjectLoading.HostConcern) list
+<a id="L578"></a> 578      Host: HostResolution }
+<a id="L579"></a> 579  
+<a id="L580"></a> 580  /// What happens to the project&#39;s files before the session reads them, and what that told the user.
+<a id="L581"></a> 581  type HostPreparation =
+<a id="L582"></a> 582    { /// Where the renamed FSharp.Core lives, when a rewrite happened (a `--lib:` entry).
+<a id="L583"></a> 583      ShadowLibDir: string option
+<a id="L584"></a> 584      Concerns: (string * ProjectLoading.HostConcern) list }
+<a id="L585"></a> 585  
+<a id="L586"></a> 586  /// Nothing prepared: a bare session.
+<a id="L587"></a> 587  let noPreparation : HostPreparation = { ShadowLibDir = None; Concerns = [] }
+<a id="L588"></a> 588  
+<a id="L589"></a> 589  /// `&lt;dotnet root&gt;/shared`, from the runtime this process runs on (the SDKs and runtimes live side by side).
+<a id="L590"></a> 590  let private sharedFrameworksRoot () : string =
+<a id="L591"></a> 591    let runtimeDir =
+<a id="L592"></a> 592      System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory().TrimEnd(Path.DirectorySeparatorChar)
+<a id="L593"></a> 593    Path.GetDirectoryName(Path.GetDirectoryName runtimeDir)
+<a id="L594"></a> 594  
+<a id="L595"></a> 595  /// The runtime major the host will actually run on: its SDK&#39;s, or the newest installed one when the
+<a id="L596"></a> 596  /// project needs a newer runtime and the launch rolls forward.
+<a id="L597"></a> 597  let private hostRuntimeMajor (hostMajor: int) (choice: RuntimeCompat.RuntimeChoice) : int =
+<a id="L598"></a> 598    match choice with
+<a id="L599"></a> 599    | RuntimeCompat.RollForward _ -&gt; RuntimeSelection.installedRuntimeMajors () |&gt; List.fold max hostMajor
+<a id="L600"></a> 600    | RuntimeCompat.HostFits
+<a id="L601"></a> 601    | RuntimeCompat.RuntimeMissing _
+<a id="L602"></a> 602    | RuntimeCompat.Unknown _ -&gt; hostMajor
+<a id="L603"></a> 603  
+<a id="L604"></a> 604  /// Resolves and builds the isolated host (the same `resolveSdk`/`ensureBuiltWith` calls `start` makes
+<a id="L605"></a> 605  /// later; the host is content-addressed and cached, so this is cheap after the first session per SDK),
+<a id="L606"></a> 606  /// then decides, for the projects of `sln`, what the host needs. Reads files, changes none.
+<a id="L607"></a> 607  let planHost (workingDir: string) (sln: SageFs.ProjectLoading.Solution) : HostPlanning =
+<a id="L608"></a> 608    let unplanned : HostPlanning =
+<a id="L609"></a> 609      { Plan = HostAdaptation.emptyPlan; Refusals = []; Concerns = []; Host = HostResolution.Unresolved }
+<a id="L610"></a> 610    match sln.Projects with
+<a id="L611"></a> 611    | [] -&gt; unplanned
+<a id="L612"></a> 612    | projects -&gt;
+<a id="L613"></a> 613      let tfmRefusals, tfmConcerns =
+<a id="L614"></a> 614        HostAdaptation.targetFrameworkFindings (projects |&gt; List.map (fun po -&gt; po.ProjectFileName, po.TargetFramework))
+<a id="L615"></a> 615      let dotnet = dotnetPath ()
+<a id="L616"></a> 616      match resolveSdk dotnet workingDir with
+<a id="L617"></a> 617      | Error _ -&gt; { unplanned with Refusals = tfmRefusals; Concerns = tfmConcerns } // `start` reports the SDK
+<a id="L618"></a> 618      | Ok sdk -&gt;
+<a id="L619"></a> 619        match ensureBuiltWith dotnet sdk (hostCacheRoot ()) with
+<a id="L620"></a> 620        | Error _ -&gt; { unplanned with Refusals = tfmRefusals; Concerns = tfmConcerns }
+<a id="L621"></a> 621        | Ok build -&gt;
+<a id="L622"></a> 622          let hostDll = match build with Built d -&gt; d | Reused d -&gt; d
+<a id="L623"></a> 623          let hostDir = Path.GetDirectoryName(hostDll: string)
+<a id="L624"></a> 624          let hostFSharpCore = hostFSharpCoreDll hostDll
+<a id="L625"></a> 625          let hostMajor = int (sdk.Version.Split(&#39;.&#39;).[0])
+<a id="L626"></a> 626          let projectFiles = projects |&gt; List.map (fun po -&gt; po.ProjectFileName)
+<a id="L627"></a> 627          let choice = RuntimeSelection.resolveRuntimeChoiceFor hostMajor projectFiles
+<a id="L628"></a> 628          let framework = HostAdaptation.frameworkAssemblies (sharedFrameworksRoot ()) (hostRuntimeMajor hostMajor choice)
+<a id="L629"></a> 629          let referenced : HostAdaptation.ReferencedAssembly list =
+<a id="L630"></a> 630            [ for po in projects do
+<a id="L631"></a> 631                for pr in po.PackageReferences do
+<a id="L632"></a> 632                  match HostAdaptation.assemblyVersionOf pr.FullPath with
+<a id="L633"></a> 633                  | None -&gt; ()
+<a id="L634"></a> 634                  | Some version -&gt;
+<a id="L635"></a> 635                    yield
+<a id="L636"></a> 636                      { Name = Path.GetFileNameWithoutExtension(pr.FullPath: string)
+<a id="L637"></a> 637                        Version = version
+<a id="L638"></a> 638                        Path = pr.FullPath
+<a id="L639"></a> 639                        Owner = po.ProjectFileName
+<a id="L640"></a> 640                        Source = sprintf &quot;%s %s&quot; pr.Name pr.Version } ]
+<a id="L641"></a> 641          let hostFSharpCoreVersion = HostAdaptation.assemblyVersionOf hostFSharpCore
+<a id="L642"></a> 642          let hostVersionOf (name: string) : Version option =
+<a id="L643"></a> 643            match String.Equals(name, HostAdaptation.FSharpCoreName, StringComparison.OrdinalIgnoreCase) with
+<a id="L644"></a> 644            | true -&gt; hostFSharpCoreVersion
+<a id="L645"></a> 645            | false -&gt;
+<a id="L646"></a> 646              match framework.TryGetValue name with
+<a id="L647"></a> 647              | true, version -&gt; Some version
+<a id="L648"></a> 648              | false, _ -&gt; None
+<a id="L649"></a> 649          let newestWins (name: string) =
+<a id="L650"></a> 650            String.Equals(name, HostAdaptation.FSharpCoreName, StringComparison.OrdinalIgnoreCase) || framework.ContainsKey name
+<a id="L651"></a> 651          let plan = HostAdaptation.plan newestWins hostVersionOf referenced
+<a id="L652"></a> 652          // The FSharp.Core the host will run on: the project&#39;s, when `plan` loads it in place of the host&#39;s.
+<a id="L653"></a> 653          let effectiveFSharpCore =
+<a id="L654"></a> 654            plan.Overrides
+<a id="L655"></a> 655            |&gt; List.tryFind (fun o -&gt; String.Equals(o.Name, HostAdaptation.FSharpCoreName, StringComparison.OrdinalIgnoreCase))
+<a id="L656"></a> 656            |&gt; Option.map (fun o -&gt; o.Path)
+<a id="L657"></a> 657            |&gt; Option.defaultValue hostFSharpCore
+<a id="L658"></a> 658          // A project&#39;s own build of the compiler service (a compiler checkout) is not a package reference.
+<a id="L659"></a> 659          let ownCompilerService : HostAdaptation.ReferencedAssembly list =
+<a id="L660"></a> 660            [ for po in projects do
+<a id="L661"></a> 661                match Path.GetFileNameWithoutExtension(po.TargetPath: string) = HostAdaptation.CompilerServiceName with
+<a id="L662"></a> 662                | false -&gt; ()
+<a id="L663"></a> 663                | true -&gt;
+<a id="L664"></a> 664                  match HostAdaptation.assemblyVersionOf po.TargetPath with
+<a id="L665"></a> 665                  | None -&gt; ()
+<a id="L666"></a> 666                  | Some version -&gt;
+<a id="L667"></a> 667                    yield
+<a id="L668"></a> 668                      { Name = HostAdaptation.CompilerServiceName
+<a id="L669"></a> 669                        Version = version
+<a id="L670"></a> 670                        Path = po.TargetPath
+<a id="L671"></a> 671                        Owner = po.ProjectFileName
+<a id="L672"></a> 672                        Source = &quot;the project&#39;s own build&quot; } ]
+<a id="L673"></a> 673          let compilerServiceConcerns =
+<a id="L674"></a> 674            match HostAdaptation.assemblyVersionOf (Path.Combine(hostDir, HostAdaptation.CompilerServiceName + &quot;.dll&quot;)) with
+<a id="L675"></a> 675            | None -&gt; []
+<a id="L676"></a> 676            | Some hostVersion -&gt; HostAdaptation.compilerServiceConcerns hostVersion sdk.Version (referenced @ ownCompilerService)
+<a id="L677"></a> 677          let requirements =
+<a id="L678"></a> 678            projects
+<a id="L679"></a> 679            |&gt; List.map (fun po -&gt;
+<a id="L680"></a> 680              po.ProjectFileName, RuntimeSelection.projectRuntimeRequirement po.ProjectFileName)
+<a id="L681"></a> 681          let refusals =
+<a id="L682"></a> 682            tfmRefusals
+<a id="L683"></a> 683            @ (match plan.Conflicts with
+<a id="L684"></a> 684               | [] -&gt; []
+<a id="L685"></a> 685               | conflicts -&gt; [ HostAdaptation.Refusal.AssemblyVersionConflicts conflicts ])
+<a id="L686"></a> 686          { Plan = plan
+<a id="L687"></a> 687            Refusals = refusals
+<a id="L688"></a> 688            Concerns = tfmConcerns @ compilerServiceConcerns @ HostAdaptation.runtimeConcerns requirements
+<a id="L689"></a> 689            Host = HostResolution.Resolved effectiveFSharpCore }
+<a id="L690"></a> 690  
+<a id="L691"></a> 691  /// Plans the host for `sln` and rewrites what has to be rewritten before anything reads the project&#39;s
+<a id="L692"></a> 692  /// assemblies. `ActorCreation` calls it right after the shadow copy, and the FSharp.Core rewrite happens
+<a id="L693"></a> 693  /// here for the same reason (see `rewriteProjectFSharpCoreReferences`).
+<a id="L694"></a> 694  let prepareHost (logger: ILogger) (workingDir: string) (sln: SageFs.ProjectLoading.Solution) : HostPreparation =
+<a id="L695"></a> 695    let planning = planHost workingDir sln
+<a id="L696"></a> 696    match planning.Host with
+<a id="L697"></a> 697    | HostResolution.Unresolved -&gt; { ShadowLibDir = None; Concerns = planning.Concerns }
+<a id="L698"></a> 698    | HostResolution.Resolved fsharpCore -&gt;
+<a id="L699"></a> 699      let rewrites = rewriteProjectFSharpCoreReferences logger fsharpCore sln
+<a id="L700"></a> 700      { ShadowLibDir = rewrites.LibDir
+<a id="L701"></a> 701        Concerns = planning.Concerns @ rewrites.Concerns }
+<a id="L702"></a> 702  
+<a id="L703"></a> 703  /// Start an isolated FSI session for `projects`, run from `workingDir`. `recorder` receives everything the user&#39;s
+<a id="L704"></a> 704  /// code and FSI write to stdout (so per-eval output capture works exactly as it does in-process).
+<a id="L705"></a> 705  let start
+<a id="L706"></a> 706    (logger: ILogger)
+<a id="L707"></a> 707    (recorder: TextWriter)
+<a id="L708"></a> 708    (fsiArgs: string list)
+<a id="L709"></a> 709    (workingDir: string)
+<a id="L710"></a> 710    (projects: string list)
+<a id="L711"></a> 711    (overrides: HostAdaptation.Override list)
+<a id="L712"></a> 712    (readSessionOptions: Async&lt;SessionOptions.Options&gt;)
+<a id="L713"></a> 713    (agent: HostAgent.AgentInit)
+<a id="L714"></a> 714    : Async&lt;Result&lt;IFsiSession, IsolatedStartError&gt;&gt; =
+<a id="L715"></a> 715    async {
+<a id="L716"></a> 716      let dotnet = dotnetPath ()
+<a id="L717"></a> 717      match resolveSdk dotnet workingDir with
+<a id="L718"></a> 718      | Error reason -&gt; return Error(SdkUnresolved reason)
+<a id="L719"></a> 719      | Ok sdk -&gt;
+<a id="L720"></a> 720        // Building is a blocking process run; keep it off the caller&#39;s thread.
+<a id="L721"></a> 721        let! built = Async.AwaitTask(Task.Run(fun () -&gt; ensureBuiltWith dotnet sdk (hostCacheRoot ())))
+<a id="L722"></a> 722        match built with
+<a id="L723"></a> 723        | Error reason -&gt; return Error(HostBuildFailed reason)
+<a id="L724"></a> 724        | Ok build -&gt;
+<a id="L725"></a> 725          let builtDll =
+<a id="L726"></a> 726            match build with
+<a id="L727"></a> 727            | Built dll -&gt; dll
+<a id="L728"></a> 728            | Reused dll -&gt; dll
+<a id="L729"></a> 729          // A project that pins a newer FSharp.Core runs on a host whose FSharp.Core IS that one (see
+<a id="L730"></a> 730          // `ensureFSharpCoreVariant`); every other library the project pins newer goes in through the extra
+<a id="L731"></a> 731          // dependency manifest at launch.
+<a id="L732"></a> 732          let isFSharpCore (o: HostAdaptation.Override) =
+<a id="L733"></a> 733            String.Equals(o.Name, HostAdaptation.FSharpCoreName, StringComparison.OrdinalIgnoreCase)
+<a id="L734"></a> 734          let fsharpCoreOverrides, libraryOverrides = overrides |&gt; List.partition isFSharpCore
+<a id="L735"></a> 735          let! variant =
+<a id="L736"></a> 736            match fsharpCoreOverrides with
+<a id="L737"></a> 737            | [] -&gt; async { return Ok builtDll }
+<a id="L738"></a> 738            | newest :: _ -&gt; Async.AwaitTask(Task.Run(fun () -&gt; ensureFSharpCoreVariant builtDll newest.Path))
+<a id="L739"></a> 739          match variant with
+<a id="L740"></a> 740          | Error reason -&gt; return Error(HostBuildFailed reason)
+<a id="L741"></a> 741          | Ok dll -&gt;
+<a id="L742"></a> 742          // The host is built for its SDK&#39;s target framework, so that major is the runtime it runs on by default.
+<a id="L743"></a> 743          let hostMajor = int (sdk.Version.Split(&#39;.&#39;).[0])
+<a id="L744"></a> 744          match RuntimeSelection.resolveRuntimeChoiceFor hostMajor projects with
+<a id="L745"></a> 745          | RuntimeCompat.RuntimeMissing _ as choice -&gt; return Error(RuntimeNotInstalled(RuntimeCompat.describe choice))
+<a id="L746"></a> 746          | choice -&gt;
+<a id="L747"></a> 747            match choice with
+<a id="L748"></a> 748            | RuntimeCompat.RollForward _ -&gt; logger.LogInfo(sprintf &quot;  Isolated FSI host: %s&quot; (RuntimeCompat.describe choice))
+<a id="L749"></a> 749            | _ -&gt; ()
+<a id="L750"></a> 750            // What the directory&#39;s config asked of the host (`SessionOptions`), read first: where the session&#39;s builds write
+<a id="L751"></a> 751            // decides where its output and its restore records are looked for.
+<a id="L752"></a> 752            let! sessionOptions = readSessionOptions
+<a id="L753"></a> 753            // #142: give the project&#39;s own code a way back to its real build output directory — the host
+<a id="L754"></a> 754            // process sets AppContext.BaseDirectory from this at startup (see FsiHost/Program.fs).
+<a id="L755"></a> 755            let projectOutputEnv =
+<a id="L756"></a> 756              match primaryProjectOutputDir sessionOptions.Artifacts projects with
+<a id="L757"></a> 757              | Some dir -&gt; [ ProjectOutputEnvironmentVariable, dir ]
+<a id="L758"></a> 758              | None -&gt; []
+<a id="L759"></a> 759            // A package&#39;s native library lives in the NuGet cache, where the loader never looks: name the projects&#39;
+<a id="L760"></a> 760            // restore records so the host can say where, and warn now about a package that ships none for this machine.
+<a id="L761"></a> 761            let assetsFiles = projectAssetsFilesWithin sessionOptions.Artifacts File.Exists projects
+<a id="L762"></a> 762            let nativeEnv =
+<a id="L763"></a> 763              match assetsFiles with
+<a id="L764"></a> 764              | [] -&gt; []
+<a id="L765"></a> 765              | files -&gt; [ NativeAssets.EnvironmentVariable, String.Join(string Path.PathSeparator, files) ]
+<a id="L766"></a> 766            let nativeFacts, nativeProblems = NativeAssets.currentFacts assetsFiles
+<a id="L767"></a> 767            for problem in nativeProblems do
+<a id="L768"></a> 768              logger.LogWarning(sprintf &quot;  Native libraries: could not read %s&quot; problem)
+<a id="L769"></a> 769            for gap in NativeAssets.gaps nativeFacts.Compatible nativeFacts.Packages do
+<a id="L770"></a> 770              logger.LogWarning(&quot;  &quot; + NativeDiagnosis.gapWarning nativeFacts gap)
+<a id="L771"></a> 771            // #141: the project&#39;s FSharp.Core, if it differs in build from the host&#39;s own (both commonly
+<a id="L772"></a> 772            // report the same version), silently loses at runtime — warn now instead of waiting for the
+<a id="L773"></a> 773            // MissingMethodException that only shows up when user code happens to hit a missing member. The
+<a id="L774"></a> 774            // call-site rewrite that fixes the project&#39;s own assembly runs earlier (ActorCreation.fs); this
+<a id="L775"></a> 775            // warning is for what it cannot reach: see ProjectFSharpCoreIdentity&#39;s doc comment.
+<a id="L776"></a> 776            let hostFSharpCore =
+<a id="L777"></a> 777              overrides
+<a id="L778"></a> 778              |&gt; List.tryFind (fun o -&gt; String.Equals(o.Name, HostAdaptation.FSharpCoreName, StringComparison.OrdinalIgnoreCase))
+<a id="L779"></a> 779              |&gt; Option.map (fun o -&gt; o.Path)
+<a id="L780"></a> 780              |&gt; Option.defaultValue (hostFSharpCoreDll dll)
+<a id="L781"></a> 781            match projectFSharpCoreDll fsiArgs with
+<a id="L782"></a> 782            | None -&gt; ()
+<a id="L783"></a> 783            | Some projectFSharpCore -&gt;
+<a id="L784"></a> 784              match detectFSharpCoreMismatchWith fileLengthOrNone hostFSharpCore projectFSharpCore with
+<a id="L785"></a> 785              | Some mismatch -&gt; logger.LogWarning(&quot;  &quot; + describeFSharpCoreMismatch mismatch)
+<a id="L786"></a> 786              | None -&gt; ()
+<a id="L787"></a> 787            let libraries =
+<a id="L788"></a> 788              match libraryOverrides with
+<a id="L789"></a> 789              | [] -&gt; HostAdaptation.HostLibraries.AsBuilt
+<a id="L790"></a> 790              | overrides -&gt;
+<a id="L791"></a> 791                logger.LogInfo(
+<a id="L792"></a> 792                  sprintf
+<a id="L793"></a> 793                    &quot;  Isolated FSI host loads the project&#39;s own %s in place of its own&quot;
+<a id="L794"></a> 794                    (overrides |&gt; List.map (fun o -&gt; sprintf &quot;%s %O&quot; o.Name o.Version) |&gt; String.concat &quot;, &quot;))
+<a id="L795"></a> 795                HostAdaptation.HostLibraries.WithProjectCopies(hostMajor, overrides)
+<a id="L796"></a> 796            // What the directory&#39;s config asked of the host (`SessionOptions`): its collector, its environment, its extra
+<a id="L797"></a> 797            // arguments. A user variable that has the name of one SageFs sets loses, and the log says so.
+<a id="L798"></a> 798            let hostEnvironment, clashes =
+<a id="L799"></a> 799              SessionOptions.hostEnvironment
+<a id="L800"></a> 800                (projectOutputEnv @ nativeEnv @ RuntimeCompat.rollForwardEnv choice @ Middleware.ValueReadTracking.processEnvironment agent.ValueReads)
+<a id="L801"></a> 801                sessionOptions
+<a id="L802"></a> 802            for clash in clashes do
+<a id="L803"></a> 803              logger.LogWarning(&quot;  &quot; + SessionOptions.describeClash clash)
+<a id="L804"></a> 804            let options =
+<a id="L805"></a> 805              { HostDll = dll
+<a id="L806"></a> 806                Dotnet = dotnet
+<a id="L807"></a> 807                FsiArgs = fsiArgs @ sessionOptions.FsiArgs
+<a id="L808"></a> 808                WorkingDir = workingDir
+<a id="L809"></a> 809                Environment = hostEnvironment
+<a id="L810"></a> 810                Libraries = libraries
+<a id="L811"></a> 811                OnOutput =
+<a id="L812"></a> 812                  fun stream text -&gt;
+<a id="L813"></a> 813                    match stream with
+<a id="L814"></a> 814                    | FsiHost.FsiProtocol.StdOut -&gt; recorder.Write text
+<a id="L815"></a> 815                    | FsiHost.FsiProtocol.StdErr -&gt; logger.LogDebug(sprintf &quot;[fsihost stderr] %s&quot; (text.TrimEnd()))
+<a id="L816"></a> 816                OnLog = fun line -&gt; logger.LogDebug(sprintf &quot;[fsihost] %s&quot; line)
+<a id="L817"></a> 817                StartupTimeoutMs = int Timeouts.fsiHostStartup.TotalMilliseconds }
+<a id="L818"></a> 818            match! start options with
+<a id="L819"></a> 819            | Ok host -&gt;
+<a id="L820"></a> 820              logger.LogInfo(sprintf &quot;  Isolated FSI host started: %s, FSharp.Core %s (pid %d)&quot; host.Runtime host.FSharpCoreVersion host.ProcessId)
+<a id="L821"></a> 821              match! attach host agent with
+<a id="L822"></a> 822              | Result.Ok session -&gt; return Ok(session :&gt; IFsiSession)
+<a id="L823"></a> 823              | Result.Error reason -&gt; return Error(AgentAttachFailed reason)
+<a id="L824"></a> 824            | Error reason -&gt; return Error(HostStartFailed reason)
+<a id="L825"></a> 825    }
+<a id="L826"></a> 826  
+</pre></body></html>

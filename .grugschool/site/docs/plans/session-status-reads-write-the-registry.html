@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>One rule decides what a worker's report writes into the registry</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="one-rule-decides-what-a-workers-report-writes-into-the-registry">One rule decides what a worker's report writes into the registry</h1>
+<p>Roadmap item: <code>session-status-reads-write-the-registry</code> (Next, Repl). Plan written 2026-11-08 against master 213fbc10.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. <code>SageFs/Mcp.fs</code>, <code>SageFs/DaemonMode.fs</code> and <code>SageFs.Core/SessionManager.fs</code> had uncommitted edits in the working tree, so their line numbers below are approximate; grep the symbol.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p><code>get_session_status</code> and the health probe decide what a worker's report writes into the registry with one pure function, so a status read can never store a transient (<code>Starting</code> over a worker that is Ready while its FSI host is replaced in place). Gate: a pure, hand-enumerated property over every (<code>SessionLifecycleStatus</code>, <code>SessionStatus</code>) pair, in the default suite, saying the read's decision equals the probe's; <code>ReplLevelSim</code> with the transient write turned into a twin that still breaks L7 or L8; one <code>--integration-host</code> case through the real route. Nothing platform-specific.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The read's rule: <code>SageFs/Mcp.fs</code>, <code>get_session_status</code>, the <code>Routable sid</code> branch (about <code>:1480-1493</code>): <code>ProjectResolution.reconcile targets sessionInfo.ProjectRoles.Length sessionInfo.Status snapshot.Status</code>, then <code>ctx.SessionOps.UpdateSessionStatus</code> when <code>Reconciled status</code> differs from the registry. <code>SageFs.Core/ProjectResolution.fs:54</code> <code>earnedReady</code>, <code>:68</code> <code>reconcile</code>, which hands everything earned to <code>SessionLifecycleStatus.ofWorkerReport</code> (<code>SageFs.Core/WorkerProtocol.fs:317</code>). That function maps every report, <code>Starting</code> included, and is sticky only on <code>Faulted</code> and <code>Stopped</code>.</li>
+<li>The probe's rule: <code>SageFs.Core/WorkerHealthProbe.fs:66</code> <code>RegistryUpdate = NoChange | Replace</code>, <code>:78</code> <code>registryUpdate</code> (writes a <code>HostCrashed</code> in, and <code>Ready</code> or <code>Evaluating</code> over <code>HostCrashed</code> or <code>Starting</code>; everything else <code>NoChange</code>), <code>:89</code> <code>syncRegistry</code>. Wired at <code>SageFs.Core/WorkerPostReady.fs:234</code>, started from <code>SessionManager.fs</code> <code>startHealthProbe</code> (about <code>:1359-1366</code>).</li>
+<li>The other writers, each a lifecycle event that keeps its own rule: <code>Mcp.fs</code> transport failure to <code>Faulted</code> (about <code>:309</code>), <code>setSnapshotStatus</code> (about <code>:575</code>), <code>DaemonMode.fs:721</code> (the ops record), <code>SessionManager.fs:1288</code> (the handler; keeps a known fault reason over an <code>Unexplained</code> one), <code>:552</code> (worker died).</li>
+<li>Types: <code>WorkerProtocol.fs:55</code> <code>SessionStatus</code> (8 cases), <code>:195</code> <code>SessionLifecycleStatus</code> (8 cases).</li>
+<li>Tests: <code>SageFs.Tests/HostCrashTests.fs:137-168</code> already pins <code>registryUpdate</code> on seven pairs (<code>Building</code> and <code>Restarting</code> are <code>NoChange</code>, <code>:168</code>). <code>WorkerHealthProbeTests.fs</code> covers <code>decide</code> and <code>run</code>, not the rule. <code>ReplLevelSimTests.fs:115,126</code> are the two cases where a status read left <code>Starting</code> in the registry (19 <code>testCase</code>/<code>testProperty</code> lines in the file today; the plan's 29 was the runner's count at 80b8cc4b).</li>
+<li>Sim: <code>SageFs.Simulation/ReplLevelSim.fs:70</code> <code>Op.StatusReadSaysStarting</code>, <code>:108</code> <code>RegistryStanding.ReadsStarting</code>, <code>:202</code> <code>Policy</code> (a twin is a <code>Policy</code> value, <code>real</code> at <code>:464</code>), <code>:446</code> the op's effect; <code>ReplLevelInvariants.fs:103</code> L7, <code>:113</code> L8; scenarios <code>ReplLevelGenerators.fs:121,126,131</code>.</li>
+<li><code>docs/decisions.md:497</code> records that the probe carries status to the registry. Nothing records that a read writes.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li>DECISION (blocks step 2). (1) Keep the write, one shared rule. (2) Make the read read-only; <code>list_sessions</code> can lag a read by up to 5 s. (3) Leave it. Recommendation: (1). The comment at the read says agents compare <code>list_sessions</code> with the status before trusting the REPL, so a lagging registry costs trust; (3) keeps two rules; (1) is a small change plus a property.</li>
+<li>(pure, RED) <code>SageFs.Tests/RegistryWriteTests.fs</code> (new; <code>&lt;Compile Include=&quot;RegistryWriteTests.fs&quot; /&gt;</code> after <code>WorkerHealthProbeTests.fs</code>, fsproj <code>:206</code>): for every <code>SessionLifecycleStatus</code> case (each with a handle where it takes one) by every <code>SessionStatus</code> case, the read's decision equals <code>WorkerHealthProbe.registryUpdate current reported</code>. Enumerate both unions by hand in the test so a new case is a compile error. Today <code>reconcile (Ready h) Starting</code> is <code>Reconciled (Starting h)</code> and the probe says <code>NoChange</code>.</li>
+<li>(pure) Give the rule one name both can call (<code>registryUpdate</code> already lives in Core; keep it there or move it to a <code>SageFs.Core/RegistryWrite.fs</code> listed before <code>WorkerHealthProbe.fs</code> in the fsproj). <code>ProjectResolution.reconcile</code> keeps its signature and <code>earnedReady</code> gate, and when earned returns <code>Reconciled</code> only for <code>RegistryUpdate.Replace</code>, otherwise the current status. Green for step 1.</li>
+<li>(edge) The read branch in <code>Mcp.fs</code> changes nothing if step 2 is done inside <code>reconcile</code>; confirm by reading it and leave it.</li>
+<li>(sim) <code>ReplLevelSim</code>: <code>Policy</code> gains <code>WritesTransientOnRead: bool</code>, false in <code>real</code>; <code>Op.StatusReadSaysStarting</code> moves the registry only when it is true; a twin <code>readWritesTransient</code> sets it and must break L7 or L8 on the <code>:121</code> or <code>:131</code> scenarios. <code>ReplLevelSimTests.fs:151</code> (&ldquo;every twin is caught at least once&rdquo;) covers the new twin by construction.</li>
+<li>(test, integration) One <code>--integration-host</code> case: <code>reset_fsi_session</code>, <code>get_session_status</code> while the host comes back, then <code>list_sessions</code>; the registry says what the earned report says and never <code>Starting</code> after <code>Ready</code> was earned. Wait with <code>get_session_status wait_seconds</code> or <code>/events</code>, no sleep.</li>
+<li>(docs) <code>docs/decisions.md</code>: &ldquo;one rule writes a worker's report into the registry&rdquo;, dated, naming <code>registryUpdate</code> and the option chosen.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: a session on <code>SageFs.Tests</code>; evaluate <code>WorkerHealthProbe.registryUpdate (Ready h) SessionStatus.Starting</code> beside <code>ProjectResolution.reconcile [...] 1 (Ready h) SessionStatus.Starting</code> to see the two rules disagree before editing.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>--summary --filter-test-list &quot;registry&quot;</code> and <code>--filter-test-list &quot;ReplLevel&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (CI runs it on net11 and net10), then <code>--integration-host --summary</code> for step 5.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>ofWorkerReport</code> is sticky on <code>Faulted</code> and <code>Stopped</code> on purpose (its comment: polling could resurrect a faulted session). Keep that.</li>
+<li><code>HostCrashTests.fs:168</code> asserts <code>Building</code> and <code>Restarting</code> reports are <code>NoChange</code>: the shared rule keeps it.</li>
+<li>No wire change: <code>Plugin: n/a</code> unless a status label changes.</li>
+<li><code>Mcp.fs</code> is being edited by other work; rebase before committing step 3 and keep the diff to the one branch.</li>
+<li>Commit <code>SageFs.Tests.fsproj</code> whole with the new file.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>S: half a day for steps 1 to 4, half a day for 5 and 6. First commit: step 1's RED, once Will has picked option 1.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Making <code>list_sessions</code> ask each worker live: a round trip per session per call.</li>
+<li>Removing <code>earnedReady</code>: it answers a different question (have the project's roles resolved).</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S to M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet. It starts from <code>SageFs/Mcp.fs</code> (the <code>get_session_status</code> path), <code>SageFs.Core/ProjectResolution.fs</code> (<code>reconcile</code>) and <code>SageFs.Core/WorkerHealthProbe.fs</code> (<code>registryUpdate</code>) as on master.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Answer the decision below, then write the RED case in &ldquo;Tests&rdquo;: a status read for a worker that reports Starting while the registry holds Ready writes nothing.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>There is one pure function that takes the registry's status and a worker's report and says what, if anything, the registry should hold. The <code>get_session_status</code> read and the 5 second health probe both ask it, so they cannot disagree, and a transient the worker reports while its FSI host is being replaced in place (a level or a reset) never replaces a settled status.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Read from the tree on 2026-11-08.</p>
+<ul>
+<li><code>get_session_status</code> writes. After it fetches the worker's report it runs <code>ProjectResolution.reconcile</code> and, when the result differs from what the registry holds, calls <code>UpdateSessionStatus</code> (<code>SageFs/Mcp.fs</code>, near line 1480). The comment there says why: agents compare <code>list_sessions</code> with the status before they trust the REPL, so the registry follows the live worker.</li>
+<li>The health probe writes too, through <code>WorkerHealthProbe.registryUpdate</code>: a crashed host, a host back after a reset, and (since f382c678) a <code>Starting</code> on a worker the registry already declared Ready. Its comment says the probe &ldquo;is not a second status writer&rdquo; and names the cause it retires: a status read wrote the worker's own report while the FSI host was being replaced in place.</li>
+<li>The two decide by different rules. <code>reconcile</code> writes what the worker reports once Ready is earned (<code>earnedReady</code>), so it can write a transient. <code>registryUpdate</code> writes only toward settled and leaves a rebuild's <code>Building</code> and a restart's <code>Restarting</code> to the paths that own them.</li>
+<li>The effect was real. Before f382c678, a status read could leave <code>Starting</code> in the registry for a worker that was Ready, and the level's state said Leveled while the daemon held the old host's tests. <code>RefetchGate.judgeRefetch</code> and the probe's retirement fixed the symptom. The cause, a read that writes by its own rule, is still there. <code>ReplLevelSim</code> carries it as the op <code>StatusReadSaysStarting</code>, and the invariants L7 and L8 hold because the probe cleans up after it within 5 seconds.</li>
+</ul>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<p>A read that writes is a design choice and I would rather you make it than find out it was made.</p>
+<ol>
+<li>Keep the write, with one rule. <code>get_session_status</code> asks <code>registryUpdate</code> (or a function it shares with it) instead of <code>reconcile</code>, so a read only moves the registry toward settled. <code>list_sessions</code> stays current the moment an agent reads a status.</li>
+<li>Make the read read-only. The probe is then the only writer besides lifecycle events, and <code>list_sessions</code> can be up to 5 seconds behind a status read. An agent that reads Ready from one and Starting from the other has a reason to doubt the tool.</li>
+<li>Leave it. The probe cleans up in 5 seconds and the sim says the invariants hold.</li>
+</ol>
+<p>My recommendation is 1. It keeps what the comment in <code>Mcp.fs</code> wants, and it removes the second rule, which was the cause. <code>earnedReady</code> is a different question (whether the project's roles have resolved) and stays where it is, as a gate before the shared decision.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED: <code>HostCrashTests</code> or a new <code>RegistryWriteTests</code> (pure): for each pair of (registry status, worker report), the read's decision equals the probe's. A read for a Starting report over a Ready registry is <code>NoChange</code>. Today it is <code>Replace Starting</code>.</li>
+<li><code>ReplLevelSim</code>: <code>StatusReadSaysStarting</code> becomes a twin. The shipped path never writes the transient, and the twin that does still breaks L7 and L8, which keeps the invariants honest.</li>
+<li>Route the read's write through the shared function. Keep <code>earnedReady</code> in front of it.</li>
+<li>Read every other <code>UpdateSessionStatus</code> call site (<code>Mcp.fs</code> lines 321, 575 and 1489; <code>DaemonMode.fs</code> line 715) for a rule of its own, and list what each owns. A caller that is a lifecycle event (a rebuild's <code>Building</code>, a reset's status) keeps writing, since the probe's comment already leaves those to the paths that own them.</li>
+<li><code>docs/decisions.md</code> records the answer.</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<ul>
+<li>The pair-wise property in step 1 over every <code>SessionLifecycleStatus</code> and <code>SessionStatus</code> case, so a new case cannot be added without deciding what a read does with it.</li>
+<li>The existing <code>ReplLevelSim</code> cases (29 of 29 at 80b8cc4b) stay green with the twin changed.</li>
+<li>An integration case through the real route: a worker mid-level, a status read, then <code>list_sessions</code>, and the registry still says what it said.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>If the answer is 2, a client that reads <code>list_sessions</code> right after <code>get_session_status</code> will see the registry lag. The dashboard and sagefs.nvim read <code>list_sessions</code>, so check both. No wire shape changes, so <code>Plugin: n/a</code> unless the status text does.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S to M. The pair-wise property is most of it.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

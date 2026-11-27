@@ -1,0 +1,172 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/SseReplay.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/SseReplay.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Names one frame on one run of the daemon: `&lt;epoch&gt;:&lt;seq&gt;`. The epoch changes every time the
+<a id="L4"></a>   4  /// daemon starts, because seqs start again at 1 then. Without it, a client holding `7` from the
+<a id="L5"></a>   5  /// last run would be told &quot;you have missed nothing&quot; by a daemon that is on its third frame.
+<a id="L6"></a>   6  type EventId = { Epoch: string; Seq: int64 }
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  /// Why a `Last-Event-ID` header could not be read as an id.
+<a id="L9"></a>   9  [&lt;RequireQualifiedAccess&gt;]
+<a id="L10"></a>  10  type EventIdRefusal =
+<a id="L11"></a>  11    | Blank
+<a id="L12"></a>  12    /// Not `&lt;epoch&gt;:&lt;seq&gt;` with an epoch and a seq of 1 or more. Carries the raw text.
+<a id="L13"></a>  13    | NotEpochColonSeq of raw: string
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  module EventId =
+<a id="L16"></a>  16    let toWire (id: EventId) : string = sprintf &quot;%s:%d&quot; id.Epoch id.Seq
+<a id="L17"></a>  17  
+<a id="L18"></a>  18    /// A frame with an id and no event: a client that reads it moves its last id and dispatches
+<a id="L19"></a>  19    /// nothing. The daemon writes one after a snapshot or a replay, so a client that is current
+<a id="L20"></a>  20    /// through seq N says so, whether or not a frame it may see had that number.
+<a id="L21"></a>  21    let toIdOnlyFrame (id: EventId) : string = sprintf &quot;id: %s\n\n&quot; (toWire id)
+<a id="L22"></a>  22  
+<a id="L23"></a>  23    /// The seq is whatever follows the LAST colon, so an epoch may contain colons itself.
+<a id="L24"></a>  24    /// Seqs start at 1, so `0` and negatives are refused: a client that has seen nothing sends no header.
+<a id="L25"></a>  25    let tryParse (raw: string) : Result&lt;EventId, EventIdRefusal&gt; =
+<a id="L26"></a>  26      match System.String.IsNullOrWhiteSpace raw with
+<a id="L27"></a>  27      | true -&gt; Result.Error EventIdRefusal.Blank
+<a id="L28"></a>  28      | false -&gt;
+<a id="L29"></a>  29        match raw.LastIndexOf &#39;:&#39; with
+<a id="L30"></a>  30        | at when at &lt;= 0 || at = raw.Length - 1 -&gt; Result.Error (EventIdRefusal.NotEpochColonSeq raw)
+<a id="L31"></a>  31        | at -&gt;
+<a id="L32"></a>  32          match System.Int64.TryParse(raw.Substring(at + 1)) with
+<a id="L33"></a>  33          | true, seq when seq &gt;= 1L -&gt; Ok { Epoch = raw.Substring(0, at); Seq = seq }
+<a id="L34"></a>  34          | _ -&gt; Result.Error (EventIdRefusal.NotEpochColonSeq raw)
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// A frame the buffer kept, with the id it was sent under and its size on the wire.
+<a id="L37"></a>  37  type Replayable = { Id: EventId; Frame: SseFrame; Bytes: int }
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  module Replayable =
+<a id="L40"></a>  40    /// The text of each frame the log has handed out, built by the first connection that writes it. A frame is a
+<a id="L41"></a>  41    /// megabyte at times and every connection writes it, so one copy is shared. Keyed by the record&#39;s identity
+<a id="L42"></a>  42    /// (a copy of it under another id is another key) and held only as long as the record is.
+<a id="L43"></a>  43    let texts = System.Runtime.CompilerServices.ConditionalWeakTable&lt;Replayable, string&gt;()
+<a id="L44"></a>  44  
+<a id="L45"></a>  45    let build =
+<a id="L46"></a>  46      System.Runtime.CompilerServices.ConditionalWeakTable&lt;Replayable, string&gt;.CreateValueCallback(fun item -&gt;
+<a id="L47"></a>  47        System.String.Concat(&quot;id: &quot;, EventId.toWire item.Id, &quot;\n&quot;, item.Frame.Wire))
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    /// The frame as a client reads it: its id on the line before its own text, which the
+<a id="L50"></a>  50    /// EventSource format allows in any order and which leaves the frame&#39;s text whole. The same string for
+<a id="L51"></a>  51    /// every connection that writes this frame.
+<a id="L52"></a>  52    let toWire (item: Replayable) : string = texts.GetValue(item, build)
+<a id="L53"></a>  53  
+<a id="L54"></a>  54  /// How far the daemon&#39;s numbering has got, and the id to name it by.
+<a id="L55"></a>  55  [&lt;RequireQualifiedAccess&gt;]
+<a id="L56"></a>  56  type LogPosition =
+<a id="L57"></a>  57    /// No frame has been published on this run yet, so there is no id to name.
+<a id="L58"></a>  58    | Empty
+<a id="L59"></a>  59    /// The newest id issued.
+<a id="L60"></a>  60    | At of EventId
+<a id="L61"></a>  61  
+<a id="L62"></a>  62  /// How much history to keep. Both bounds apply: a frame can be a megabyte, so a count alone
+<a id="L63"></a>  63  /// would let a hundred of them hold a hundred megabytes.
+<a id="L64"></a>  64  type ReplayLimits = { MaxFrames: int; MaxBytes: int }
+<a id="L65"></a>  65  
+<a id="L66"></a>  66  /// What a reconnecting client missed, as a pure function of what was recorded. The daemon
+<a id="L67"></a>  67  /// records every frame it sends, in the order it sends them; a client that comes back says the
+<a id="L68"></a>  68  /// last id it saw, and `catchUp` answers with the frames after it or with the reason it cannot.
+<a id="L69"></a>  69  module SseReplay =
+<a id="L70"></a>  70    type Buffer =
+<a id="L71"></a>  71      { Epoch: string
+<a id="L72"></a>  72        Limits: ReplayLimits
+<a id="L73"></a>  73        /// Keyed by seq, so the oldest is first.
+<a id="L74"></a>  74        Frames: Map&lt;int64, Replayable&gt;
+<a id="L75"></a>  75        /// How many frames are kept. `Map.count` walks the whole tree, and `trim` asks on every record and
+<a id="L76"></a>  76        /// every eviction step while the log&#39;s lock is held.
+<a id="L77"></a>  77        Count: int
+<a id="L78"></a>  78        Bytes: int
+<a id="L79"></a>  79        /// The newest seq ever issued, kept or not.
+<a id="L80"></a>  80        Latest: int64 }
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    [&lt;RequireQualifiedAccess&gt;]
+<a id="L83"></a>  83    type ResyncReason =
+<a id="L84"></a>  84      /// The request carried no `Last-Event-ID`.
+<a id="L85"></a>  85      | FirstConnection
+<a id="L86"></a>  86      | IdUnreadable of EventIdRefusal
+<a id="L87"></a>  87      /// The id is from an earlier run of the daemon.
+<a id="L88"></a>  88      | DaemonRestarted of theirs: string
+<a id="L89"></a>  89      /// The frame after their id has been dropped to stay inside the limits.
+<a id="L90"></a>  90      | Evicted of wanted: int64 * firstAvailable: int64
+<a id="L91"></a>  91      /// A seq this run has not issued yet.
+<a id="L92"></a>  92      | AheadOfThisRun of theirs: int64 * latest: int64
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    [&lt;RequireQualifiedAccess&gt;]
+<a id="L95"></a>  95    type CatchUp =
+<a id="L96"></a>  96      /// Everything after their id that this stream may see, oldest first. May be empty.
+<a id="L97"></a>  97      | Replay of Replayable list
+<a id="L98"></a>  98      /// Replay cannot be trusted, so send the snapshots the daemon has always sent on connect.
+<a id="L99"></a>  99      | Resync of ResyncReason
+<a id="L100"></a> 100  
+<a id="L101"></a> 101    let create (epoch: string) (limits: ReplayLimits) : Buffer =
+<a id="L102"></a> 102      { Epoch = epoch; Limits = limits; Frames = Map.empty; Count = 0; Bytes = 0; Latest = 0L }
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    let rec trim (buffer: Buffer) : Buffer =
+<a id="L105"></a> 105      let over = buffer.Count &gt; buffer.Limits.MaxFrames || buffer.Bytes &gt; buffer.Limits.MaxBytes
+<a id="L106"></a> 106      match over, Seq.tryHead buffer.Frames with
+<a id="L107"></a> 107      | true, Some oldest -&gt;
+<a id="L108"></a> 108        trim
+<a id="L109"></a> 109          { buffer with
+<a id="L110"></a> 110              Frames = Map.remove oldest.Key buffer.Frames
+<a id="L111"></a> 111              Count = buffer.Count - 1
+<a id="L112"></a> 112              Bytes = buffer.Bytes - oldest.Value.Bytes }
+<a id="L113"></a> 113      | _ -&gt; buffer
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    /// Spends the next seq on this frame and keeps it if the limits allow. A frame bigger than
+<a id="L116"></a> 116    /// the byte bound evicts itself, and its seq stays spent so a client that saw it is not lied to.
+<a id="L117"></a> 117    ///
+<a id="L118"></a> 118    /// `bytes` is the frame&#39;s size on the wire, measured by the caller: counting it walks the whole text, and a caller
+<a id="L119"></a> 119    /// that holds a lock while it records measures before it takes the lock.
+<a id="L120"></a> 120    let recordSized (bytes: int) (frame: SseFrame) (buffer: Buffer) : Replayable * Buffer =
+<a id="L121"></a> 121      let seq = buffer.Latest + 1L
+<a id="L122"></a> 122      let item =
+<a id="L123"></a> 123        { Id = { Epoch = buffer.Epoch; Seq = seq }
+<a id="L124"></a> 124          Frame = frame
+<a id="L125"></a> 125          Bytes = bytes }
+<a id="L126"></a> 126      item,
+<a id="L127"></a> 127      trim
+<a id="L128"></a> 128        { buffer with
+<a id="L129"></a> 129            Frames = Map.add seq item buffer.Frames
+<a id="L130"></a> 130            Count = buffer.Count + 1
+<a id="L131"></a> 131            Bytes = buffer.Bytes + item.Bytes
+<a id="L132"></a> 132            Latest = seq }
+<a id="L133"></a> 133  
+<a id="L134"></a> 134    let record (frame: SseFrame) (buffer: Buffer) : Replayable * Buffer =
+<a id="L135"></a> 135      recordSized (SseFrame.wireBytes frame) frame buffer
+<a id="L136"></a> 136  
+<a id="L137"></a> 137    /// The newest id issued, or `Empty` before the first frame.
+<a id="L138"></a> 138    let position (buffer: Buffer) : LogPosition =
+<a id="L139"></a> 139      match buffer.Latest with
+<a id="L140"></a> 140      | 0L -&gt; LogPosition.Empty
+<a id="L141"></a> 141      | latest -&gt; LogPosition.At { Epoch = buffer.Epoch; Seq = latest }
+<a id="L142"></a> 142  
+<a id="L143"></a> 143    /// The oldest seq still held, or the next one to be issued when nothing is.
+<a id="L144"></a> 144    let firstAvailable (buffer: Buffer) : int64 =
+<a id="L145"></a> 145      match Seq.tryHead buffer.Frames with
+<a id="L146"></a> 146      | Some oldest -&gt; oldest.Key
+<a id="L147"></a> 147      | None -&gt; buffer.Latest + 1L
+<a id="L148"></a> 148  
+<a id="L149"></a> 149    let catchUp (stream: StreamScope) (lastEventId: string option) (buffer: Buffer) : CatchUp =
+<a id="L150"></a> 150      match lastEventId with
+<a id="L151"></a> 151      | None -&gt; CatchUp.Resync ResyncReason.FirstConnection
+<a id="L152"></a> 152      | Some raw -&gt;
+<a id="L153"></a> 153        match EventId.tryParse raw with
+<a id="L154"></a> 154        | Result.Error refusal -&gt; CatchUp.Resync (ResyncReason.IdUnreadable refusal)
+<a id="L155"></a> 155        | Ok theirs when theirs.Epoch &lt;&gt; buffer.Epoch -&gt; CatchUp.Resync (ResyncReason.DaemonRestarted theirs.Epoch)
+<a id="L156"></a> 156        | Ok theirs when theirs.Seq &gt; buffer.Latest -&gt; CatchUp.Resync (ResyncReason.AheadOfThisRun (theirs.Seq, buffer.Latest))
+<a id="L157"></a> 157        | Ok theirs -&gt;
+<a id="L158"></a> 158          let wanted = theirs.Seq + 1L
+<a id="L159"></a> 159          let first = firstAvailable buffer
+<a id="L160"></a> 160          match wanted &lt; first with
+<a id="L161"></a> 161          | true -&gt; CatchUp.Resync (ResyncReason.Evicted (wanted, first))
+<a id="L162"></a> 162          | false -&gt;
+<a id="L163"></a> 163            CatchUp.Replay
+<a id="L164"></a> 164              [ for entry in buffer.Frames do
+<a id="L165"></a> 165                  if entry.Key &gt;= wanted &amp;&amp; SseFrame.visibleTo stream entry.Value.Frame then
+<a id="L166"></a> 166                    yield entry.Value ]
+<a id="L167"></a> 167  
+</pre></body></html>

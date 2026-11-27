@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the recorder keeps its domain pure and its edges explicit</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="recorder-keeps-the-edge-explicit">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the recorder keeps its domain pure and its edges explicit</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> senior grug (level 3 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Demos/Program.fs:5#Standalone</code></li>
+            <li><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></li>
+            <li><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></li>
+            <li><code>SageFs.Demos/Domain.fs:1090#Spawn</code></li>
+            <li><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></li>
+            <li><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-recorder-keeps-its-domain-pure-and-its-edges-explicit">the recorder keeps its domain pure and its edges explicit</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: standalone-tool, injected-effects, skipped-beats, exception-boundary, browser-evidence-contract</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (<a href="SageFs.Demos/Program.fs.html#L5"><code><code>SageFs.Demos/Program.fs:5#Standalone</code></code></a>). The project file carries <code>FSharp.Core</code> and <code>Microsoft.Playwright</code> and has no SageFs project reference (<a href="SageFs.Demos/SageFs.Demos.fsproj.html#L13"><code><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></code></a>, <a href="SageFs.Demos/SageFs.Demos.fsproj.html#L14"><code><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></code></a>).</p>
+<p>The domain model takes data and returns data. <code>DemoRuntime</code> gathers process spawning, sandbox control, input delivery, Playwright, editor RPC, ffmpeg, the clock and filesystem access into one injected record (<a href="SageFs.Demos/Domain.fs.html#L1090"><code><code>SageFs.Demos/Domain.fs:1090#Spawn</code></code></a>). Planners can be checked without a display, a daemon or a process.</p>
+<p>The browser boundary uses live evidence. The dashboard actor waits for <code>LoadState.Load</code> and never waits for <code>NetworkIdle</code> because its SSE <code>EventSource</code> stays open (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></code></a>). It resolves a target through Playwright's live <code>BoundingBoxAsync()</code> read (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></code></a>). <code>PageShows</code> checks selector presence. A claim about rendered text uses <code>PageTextContains</code> (<a href="SageFs.Demos/Domain.fs.html#L711"><code><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></code></a>).</p>
+<p>The record command fails only on a step whose outcome is <code>Failed</code>. A beat with no expectation stays <code>Skipped</code>, remains visible in the step log and does not fail the record (<a href="SageFs.Demos/Program.fs.html#L92"><code><code>SageFs.Demos/Program.fs:92#Skipped</code></code></a>, <a href="SageFs.Demos/Program.fs.html#L95"><code><code>SageFs.Demos/Program.fs:95#forall</code></code></a>). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (<a href="SageFs.Demos/Program.fs.html#L118"><code><code>SageFs.Demos/Program.fs:118#serializeStepLog</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Adding a SageFs.Core reference couples the recorder to the host closure that this design avoids. Calling a process or reading a file inside a planner makes a pure check depend on the machine. <code>NetworkIdle</code> times out while the dashboard's SSE stream remains open. Guessed coordinates can miss the live element. <code>PageShows</code> can pass before an eval result appears because it proves presence rather than text. Counting <code>Skipped</code> as a pass claims evidence that the beat never gathered. Counting it as a failure punishes a missing expectation. Letting an exception escape the cell agent loses the step log that explains where the record stopped.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>SageFs.Demos/SageFs.Demos.fsproj</code> for the dependency boundary, <code>SageFs.Demos/Domain.fs</code> for the injected effects and expectation vocabulary, then <code>SageFs.Demos/Actors/Dashboard.fs</code> for the live browser wait and geometry. Read <code>SageFs.Demos/Program.fs</code> for result and exception handling. <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> shows a demo that uses real daemon responses as evidence. <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> covers the separate lemming sandbox and its stated limits.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof opens the record verdict. It rejects Failed steps while leaving Skipped steps visible.</p>
+<p>the decisive line is <a href="SageFs.Demos/Program.fs.html#L92"><code><code>SageFs.Demos/Program.fs:92#Skipped</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;92,100p&#39; SageFs.Demos/Program.fs</code></p>
+<p>It prints:</p><pre><code>    // Fail only on a real Failed beat; a Skipped (no-expectation) beat is
+    // honestly unverified, visible as not-Passed in the manifest, and does not
+    // fail the record — a green can be audited for what it did NOT prove.
+    if stepLog.Steps |&gt; List.forall (fun s -&gt; s.Outcome &lt;&gt; &quot;Failed&quot;) then 0 else 1
+/// The cell-agent verb: runs ONLY inside a sealed cell, as the bwrap-launched
+/// pid 1 (`Runtime.fs`&#39;s inner script invokes exactly this). Never throws
+/// past `main` — every unhandled exception is caught, reported as a `Failed`
+/// StepLog line, and turned into a non-zero exit (&#167;4.11: no `abort()`, ever).</code></pre>
+<p>The cited file <code>SageFs.Demos/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Program.fs">open SageFs.Demos/Program.fs</a>.</p>
+</div>
+<p>The second proof opens the injected edge. Each field names a side effect that the pure domain receives rather than starts.</p>
+<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L1090"><code><code>SageFs.Demos/Domain.fs:1090#Spawn</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1090,1098p&#39; SageFs.Demos/Domain.fs</code></p>
+<p>It prints:</p><pre><code>  { Spawn: string -&gt; string list -&gt; Async&lt;int&gt;
+    Sandbox: Isolation -&gt; Async&lt;Cell&gt;
+    XTest: Cell -&gt; X11Request list -&gt; Async&lt;unit&gt;
+    Playwright: Cell -&gt; Target -&gt; Async&lt;ScreenRect&gt;
+    ExtHostCmd: Cell -&gt; VsCodeCommand -&gt; Async&lt;ScreenRect&gt;
+    NvimRpc: Cell -&gt; string -&gt; Async&lt;unit&gt;
+    Ffmpeg: FilterGraph -&gt; Async&lt;unit&gt;
+    Clock: unit -&gt; System.DateTimeOffset
+    Fs: string -&gt; Async&lt;byte[]&gt; }</code></pre>
+<p>The cited file <code>SageFs.Demos/Domain.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Domain.fs">open SageFs.Demos/Domain.fs</a>.</p>
+</div>
+<p>The third proof opens the browser wait. The open SSE stream explains why <code>Load</code> is the usable readiness signal.</p>
+<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;35,39p&#39; SageFs.Demos/Actors/Dashboard.fs</code></p>
+<p>It prints:</p><pre><code>/// Launches Chromium `--app=&lt;pageUrl&gt;` placed at `rect`. &#167;4.12: waits on
+/// `LoadState.Load`, NEVER `LoadState.NetworkIdle` — the dashboard holds a
+/// long-lived SSE `EventSource` open for the life of the page by design, so
+/// the network is never idle and `NetworkIdle` would time out on every single
+/// scenario that uses this actor (the Phase-0 spike&#39;s Stage-4 finding).</code></pre>
+<p>The cited file <code>SageFs.Demos/Actors/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Actors/Dashboard.fs">open SageFs.Demos/Actors/Dashboard.fs</a>.</p>
+</div>
+<p>The fourth proof opens the coordinate resolver. Playwright measures the element before the recorder turns it into a screen rectangle.</p>
+<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;75,85p&#39; SageFs.Demos/Actors/Dashboard.fs</code></p>
+<p>It prints:</p><pre><code>/// Resolves a `DashboardElement` target to the `ScreenRect` Playwright itself
+/// measured. `--app` mode has no browser chrome, so page coordinates equal
+/// screen coordinates at the window&#39;s placed origin (&#167;4.4, &#167;4.12).
+let resolve (handle: Handle) (dashboardId: DashboardId) : Async&lt;ScreenRect option&gt; =
+  async {
+    let! box = handle.Page.Locator(testIdSelector dashboardId).BoundingBoxAsync() |&gt; Async.AwaitTask
+    return
+      match box with
+      | null -&gt; None
+      | b -&gt; Some { X = int b.X; Y = int b.Y; W = int b.Width; H = int b.Height }</code></pre>
+<p>The cited file <code>SageFs.Demos/Actors/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Actors/Dashboard.fs">open SageFs.Demos/Actors/Dashboard.fs</a>.</p>
+</div>
+<p>The fifth proof opens the expectation vocabulary. It separates selector presence from a text-content claim.</p>
+<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L711"><code><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;697,711p&#39; SageFs.Demos/Domain.fs</code></p>
+<p>It prints:</p><pre><code>[&lt;RequireQualifiedAccess&gt;]
+type Expectation =
+  | PageShows of DashboardId * Text
+  | AppState of AppRunStateCase
+  | EditorSaved of SampleFile
+  | TestOutcome of TestId * Outcome
+  | NvimBufferContains of Text
+  | AppOutputChanged of Region
+  /// A raw selector&#39;s text content contains `text` — the general-purpose
+  /// observation `PageShows` cannot express (it only checks a `DashboardId`
+  /// selector&#39;s PRESENCE, never its text — &#167;9&#39;s &quot;session reached Ready&quot;, not
+  /// just &quot;the card exists&quot;, and &quot;the eval result value appeared&quot; both need
+  /// a text-content check on an arbitrary selector, not just a data-testid
+  /// existence check).
+  | PageTextContains of selector: string * text: string</code></pre>
+<p>The cited file <code>SageFs.Demos/Domain.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Domain.fs">open SageFs.Demos/Domain.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p><pre class="mermaid">
+flowchart LR
+  A0["boot fixes settings and ownership before work starts"]
+  H["you are here: the recorder keeps its domain pure and its edges explicit"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="recorder-keeps-the-edge-explicit" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-recorder-standalone" data-q="recorder-keeps-the-edge-explicit/q-recorder-standalone" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>why does SageFs.Demos avoid a SageFs.Core project reference?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so its planners can start processes without an injected runtime</button></li><li><button type="button" class="opt" data-i="2">so the cell agent can load SageFs types directly into FSI</button></li><li><button type="button" class="opt" data-i="3">so Playwright can replace the daemon during recording and remove the runtime protocol boundary</button></li><li><button type="button" class="opt" data-i="4">so the recorder keeps a small dependency surface and talks to the daemon at runtime</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. so the recorder keeps a small dependency surface and talks to the daemon at runtime</p><div class="why-answer"><b>why</b><p>Runtime protocols let the recorder observe the product without inheriting the daemon's compiled dependency closure.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-recorder-runtime" data-q="recorder-keeps-the-edge-explicit/q-recorder-runtime" data-level="3" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>why do planners receive DemoRuntime instead of opening files and processes directly?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so tests need a live display and a running daemon</button></li><li><button type="button" class="opt" data-i="2">so the runtime record can hide failed process starts</button></li><li><button type="button" class="opt" data-i="3">so pure checks can replace the world at one named edge</button></li><li><button type="button" class="opt" data-i="4">so every planner performs the same side effects in production</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. so pure checks can replace the world at one named edge</p><div class="why-answer"><b>why</b><p>One injected record gives tests a single replacement point for every operation that would otherwise touch the machine.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-recorder-skipped" data-q="recorder-keeps-the-edge-explicit/q-recorder-skipped" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>a beat has no expectation and ends Skipped. how should the record treat it?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">count it as Passed because the process exited cleanly</button></li><li><button type="button" class="opt" data-i="2">fail the whole record because every beat needs an expectation</button></li><li><button type="button" class="opt" data-i="3">remove it from the step log so the manifest stays clean and every recorded beat looks proven</button></li><li><button type="button" class="opt" data-i="4">keep it visible as a beat that proved nothing and allow the record to continue</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. keep it visible as a beat that proved nothing and allow the record to continue</p><div class="why-answer"><b>why</b><p>An absent expectation gathers no observation, so the artifact must preserve that gap instead of awarding success.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-recorder-exception" data-q="recorder-keeps-the-edge-explicit/q-recorder-exception" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>why does the cell agent catch an unhandled exception at its entry point?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to write a Failed step log and return a nonzero exit</button></li><li><button type="button" class="opt" data-i="2">to hide the exception from the artifact reader</button></li><li><button type="button" class="opt" data-i="3">to convert every crash into a successful recording</button></li><li><button type="button" class="opt" data-i="4">to let the runtime abort before a step log exists</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. to write a Failed step log and return a nonzero exit</p><div class="why-answer"><b>why</b><p>A structured failure record keeps the reached step and exception evidence available after the process returns control.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-recorder-browser-evidence" data-q="recorder-keeps-the-edge-explicit/q-recorder-browser-evidence" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q5 · </b>an eval beat must prove that a result value appeared in the dashboard output. which observation matches the claim?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">NetworkIdle, because a quiet network proves the eval finished</button></li><li><button type="button" class="opt" data-i="2">PageTextContains on the output selector with the expected value</button></li><li><button type="button" class="opt" data-i="3">BoundingBoxAsync on the card, because measured geometry proves the result text</button></li><li><button type="button" class="opt" data-i="4">PageShows on the output card, because a present element proves its text changed</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. PageTextContains on the output selector with the expected value</p><div class="why-answer"><b>why</b><p>A selector can exist before its contents change, so presence cannot establish that a particular eval value reached the rendered output.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="recorder-keeps-the-edge-explicit"><span class="path-position">step 5 of 36</span> <span class="foot-before">before this: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span> <span class="foot-next">next in the cave: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

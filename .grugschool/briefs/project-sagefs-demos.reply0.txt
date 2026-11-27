@@ -1,0 +1,391 @@
+I cannot write or gate files in Plan mode, so the four topics are below as text. The quiz, `.why.md` and cold-row files the brief asks for are not carried by this reply format; they still need a write-capable pass.
+
+=== demo-cell-pipeline explains SageFs.Demos/Domain.fs, SageFs.Demos/Wire.fs, SageFs.Demos/Sandbox.fs, SageFs.Demos/CellAgent.fs, SageFs.Demos/Runtime.fs, SageFs.Demos/Program.fs ===
+---
+tier: 4
+concepts: pure-domain, wire-contract, sealed-cell
+covers: SageFs.Demos/Domain.fs, SageFs.Demos/Wire.fs, SageFs.Demos/Sandbox.fs, SageFs.Demos/CellAgent.fs, SageFs.Demos/Runtime.fs, SageFs.Demos/Program.fs
+---
+
+# the demo is a pure plan, a flat wire and a sealed cell
+
+## why
+
+The tool splits at one line: data on one side, processes on the other. The domain file holds only data, with no IO, no socket and no file access (SageFs.Demos/Domain.fs:3#Everything). The one impure edge is `DemoRuntime` at the bottom of that file (SageFs.Demos/Domain.fs:4#bottom). A test can build a whole scenario as a value and check it without Xvfb, Chromium or a daemon. That is the point of the split.
+
+The rich domain does not cross into the cell. The cell-agent gets flat, primitive DTOs, not the `Domain.Scenario` tree (SageFs.Demos/Wire.fs:4#DTOs). One function maps the two, and it lives outside every sandbox (SageFs.Demos/Wire.fs:11#access). The cell-agent only needs to click a selector and expect a selector. It does not need the planner vocabulary.
+
+The cell is a bwrap process with private user, network, pid and ipc namespaces (SageFs.Demos/Sandbox.fs:31#unshare-net). One plan line goes in on stdin, one step log line comes out on stdout. The bulky segments leave through the `/out` bind (SageFs.Demos/Sandbox.fs:13#bulky). Every cell can reuse the same display and ports because the namespaces are private.
+
+The runner builds the daemon from the worktree's source, never the globally installed tool (SageFs.Demos/Runtime.fs:3#WORKTREE). The installed tool can lag the tree, and a demo that passes against an old daemon proves nothing about the code under test (SageFs.Demos/Runtime.fs:62#Always). The runner also builds the sample project on the host before the cell starts, because the cell has no network and SageFs's loader reads already-built outputs (SageFs.Demos/Runtime.fs:80#Builds).
+
+## what breaks
+
+A file read inside the domain file makes the pure planners depend on the machine. A `DateTime.Now` or a `File.Exists` in a planner turns a deterministic plan into a machine-dependent one.
+
+A field added to the wire plan without a default breaks every old plan. The wire is a JSON contract, and a missing field is not optional unless the type says so.
+
+A bwrap flag removed because it looks optional opens the cell to the host. Removing `--unshare-net` lets a sample restore from the network and hides a missing prebuild. Removing `--die-with-parent` leaves a cell behind when the runner dies.
+
+Running the installed `sagefs` instead of building from source hides the code under test. A green demo can then describe a daemon that is not in the tree.
+
+This page covers the shape of the boundary. It does not claim the record path is fast, or that every actor is wired.
+
+## where it fits
+
+Read SageFs.Demos/Domain.fs first. It says what a scenario is. Then read Wire.fs for what crosses the wall, Sandbox.fs for what the cell can see, CellAgent.fs for what runs inside, and Runtime.fs for who builds and who cleans up. Program.fs is the front door; read its verb union before assuming a verb runs (SageFs.Demos/Program.fs:122#EntryPoint).
+
+The next page to read is the actor seam, because the cell-agent dispatches every step through it. The page after that is the scenario page, because the values it dispatches are scenarios.
+
+## try it
+
+Trace one scenario from value to cell. First, the split:
+
+```proof
+sed -n '3,4p' SageFs.Demos/Domain.fs
+---
+/// Everything here is data: no IO, no process/socket/file access. The only
+/// impure edge in the whole tool is `DemoRuntime` at the bottom of this file
+```
+
+Then the flat wire:
+
+```proof
+sed -n '4,7p' SageFs.Demos/Wire.fs
+---
+/// types are deliberately flat, primitive-typed DTOs — not the rich
+/// `Domain.Scenario`/`Step`/`Action` tree — because the cell-agent (running
+/// inside a sealed cell with no reference to this tool's domain vocabulary
+/// beyond "click this selector, expect that selector") only needs the
+```
+
+Then the namespaces:
+
+```proof
+sed -n '30,33p' SageFs.Demos/Sandbox.fs
+---
+  [ "--unshare-user"
+    "--unshare-net"
+    "--unshare-pid"
+    "--unshare-ipc"
+```
+
+Then the entry point:
+
+```proof
+sed -n '1017,1019p' SageFs.Demos/Runtime.fs
+---
+let record (repoRoot: string) (scenario: Scenario) : Async<Result<Wire.StepLog * RecordedArtifacts, string>> =
+  async {
+    match! buildDaemonFromSource repoRoot with
+```
+
+The four blocks name the whole path: a pure value, a flat plan, a sealed process, and a runner that builds from the tree.
+
+=== demo-actor-seam explains SageFs.Demos/Actors/Actor.fs, SageFs.Demos/Actors/Dashboard.fs, SageFs.Demos/Actors/VsCode.fs, SageFs.Demos/Actors/Neovim.fs, SageFs.Demos/Actors/App.fs, SageFs.Demos/Actors/Agent.fs ===
+---
+tier: 4
+concepts: actor-record, semantic-selector, nonfatal-xlib
+covers: SageFs.Demos/Actors/Actor.fs, SageFs.Demos/Actors/Dashboard.fs, SageFs.Demos/Actors/VsCode.fs, SageFs.Demos/Actors/Neovim.fs, SageFs.Demos/Actors/App.fs, SageFs.Demos/Actors/Agent.fs
+---
+
+# the actor seam is four functions and a real channel
+
+## why
+
+The cell-agent used to call `Dashboard.launch` by name. Every new actor would edit the same file, colliding with every other actor (SageFs.Demos/Actors/Actor.fs:5#colliding). `LiveActor` replaces the hard call with a record of four async functions: resolve a selector to a rect, observe a selector, run a command, close (SageFs.Demos/Actors/Actor.fs:23#ResolveRect). The cell-agent holds a map and routes each step to one actor.
+
+Each actor uses its own real channel. Dashboard drives Chromium through Playwright and reads a real bounding box. It waits on `LoadState.Load`, never `NetworkIdle`, because the dashboard holds an SSE stream open for the life of the page (SageFs.Demos/Actors/Dashboard.fs:37#long-lived). VS Code drives the extension host's loopback control channel, never CDP and never `--remote-debugging-port` (SageFs.Demos/Actors/VsCode.fs:5#debugging). Neovim uses its own remote-expr CLI and XTest, and finds kitty's window by title because Xvfb runs without a window manager (SageFs.Demos/Actors/Neovim.fs:146#WM_NAME).
+
+Xlib's default error handler exits the whole process. A transient `BadMatch` during focus or capture kills the cell-agent before it writes a step log (SageFs.Demos/Actors/Neovim.fs:48#PROCESS). Both Xlib actors install a handler that returns zero, and keep the delegate alive so the native side never holds a dangling pointer (SageFs.Demos/Actors/Neovim.fs:112#Unchecked).
+
+The App co-actor is a passenger. It finds, places and observes the second window the session's run-app call produces; it never starts the app (SageFs.Demos/Actors/App.fs:9#spawns). It launches lazily after a real `run-app` step, because at actor assembly no window exists yet.
+
+The Agent actor speaks MCP over HTTP with a hand-rolled JSON-RPC client. It does not add an MCP SDK dependency, because this project must not reference SageFs.Core or SageFs. Every transcript line comes from a real response.
+
+## what breaks
+
+Returning `None` from `ResolveRect` for an unknown selector is a real failure. The cell-agent reports the step as failed. If an actor returns a made-up rect, the click lands somewhere real and the recording lies.
+
+Changing `Observe` to return true on timeout makes every scenario pass. The observation is the proof; a swallowed timeout turns a missing feature into a green run.
+
+Removing the Xlib error handler brings back a process exit on a timing race. The step log disappears with it.
+
+Waiting on `NetworkIdle` for the dashboard times out on every scenario, because the SSE connection never goes idle.
+
+Driving VS Code through CDP reintroduces the flakiness that issue #133 documented.
+
+Launching the App actor at assembly time fails every hot-reload scenario before its first step.
+
+## where it fits
+
+Read SageFs.Demos/Actors/Actor.fs first. It names the four functions. Then read Dashboard.fs for the Playwright shape, VsCode.fs for the extension-host shape, Neovim.fs for the X11 and RPC shape, App.fs for the passenger, and Agent.fs for the MCP shape. The cell pipeline page explains the cell that hosts these actors. The scenario page explains the values that drive them.
+
+## try it
+
+Print the record that every actor implements:
+
+```proof
+sed -n '18,30p' SageFs.Demos/Actors/Actor.fs
+---
+type LiveActor =
+  { Id: ActorId
+    /// Resolve a wire selector/target to the screen rect this actor measured
+    /// live (never a guess — §3 ResolvedTarget doctrine).
+    ResolveRect: string -> Async<ScreenRect option>
+    /// Observe a wire expectation selector through this actor's own semantic
+    /// surface (DOM for dashboard, ext-host for VS Code, RPC for nvim).
+    Observe: string -> float -> Async<bool>
+    /// Run a non-input client command (OpenFile/RunApp/...) if this actor
+    /// supports it; used by Action.Setup steps.
+    Command: string -> Async<unit>
+    Close: unit -> Async<unit> }
+```
+
+Print the failure that the Xlib handler prevents:
+
+```proof
+sed -n '47,57p' SageFs.Demos/Actors/Neovim.fs
+---
+/// Xlib's DEFAULT error handler does not just print an `XErrorEvent` — for
+/// most error types it calls `exit()` on the WHOLE PROCESS (confirmed
+/// directly: an `XSetInputFocus` `BadMatch` — the target window not yet
+/// fully viewable at the exact moment focus was requested, a real, expected
+/// timing race, never a genuine bug in the request itself — killed the
+/// entire cell-agent mid-recording with no StepLog ever written). Mirrors
+/// `Actors/App.fs`'s own identical fix for the identical class of problem:
+/// installing a handler that returns instead of aborting turns a transient,
+/// recoverable X protocol timing race into an ordinary failed call (a
+/// non-zero return this module already treats as "try again"/"give up
+/// gracefully"), never a process-ending abort.
+```
+
+Print the passenger rule:
+
+```proof
+sed -n '5,9p' SageFs.Demos/Actors/App.fs
+---
+/// driven only as a co-actor inside hot-reload scenarios the editor islands
+/// author. Per §2.3: "the App actor only *finds, places, and observes* the
+/// window the session spawned; it does not start it" — the daemon's own
+/// run-app endpoint (`/api/sessions/{sid}/run-app`) is what actually starts
+/// the app; this module never spawns the app process itself.
+```
+
+The three blocks name the seam, the failure it survives, and the actor that does not own a process.
+
+=== demo-scenario-truth explains SageFs.Demos/Scenarios.fs, SageFs.Demos/Scenarios.VsCode.fs, SageFs.Demos/Scenarios.Neovim.fs, SageFs.Demos/Scenarios.Agent.fs, SageFs.Demos/Scenarios.All.fs ===
+---
+tier: 3
+concepts: scenario-data, exact-proof, step-boundary
+covers: SageFs.Demos/Scenarios.fs, SageFs.Demos/Scenarios.VsCode.fs, SageFs.Demos/Scenarios.Neovim.fs, SageFs.Demos/Scenarios.Agent.fs, SageFs.Demos/Scenarios.All.fs
+---
+
+# a scenario is data, and its expectation is the proof
+
+## why
+
+A scenario is a plain F# value: a caption, an action, an expectation and a dwell per step (SageFs.Demos/Scenarios.fs:8#dwell). Closed sets are unions, so a typo in a client or a sample does not compile. The value carries no IO. The runtime resolves it to a wire plan.
+
+The expectation is the only thing that proves the step happened. A weak expectation passes for the wrong reason. `hello-dashboard` waits for "int = 3", not "3", because the output panel already prints "[3/4] Scanned assemblies" during warmup (SageFs.Demos/Scenarios.fs:163#falsely). A bare "3" would pass before the eval ran. The same reasoning drives "int = 55" in the Neovim REPL scenario (SageFs.Demos/Scenarios.Neovim.fs:131#sharper).
+
+The scenarios open a real sample project, not a Quick Start temp session. A Quick Start session has nothing to auto-open and nothing to evaluate against (SageFs.Demos/Scenarios.fs:17#proves). The eval reads the sample's own state, so a green run proves the assemblies loaded.
+
+A step boundary is a real cost. Neovim leaves insert mode in its own `Action.Chord [ Key.Escape ]` step, because `Cadence.charToKey` has no key for a raw ESC inside typed text and `Keymap.resolve` drops an unmapped key silently (SageFs.Demos/Scenarios.Neovim.fs:68#unmapped). Folding the ESC into the typed string leaves the following command as literal buffer text.
+
+Some steps are wired and not passing. The Neovim live-testing scenario marks its last step as not passing, because the daemon's discovery event does not fire for a project opened this way (SageFs.Demos/Scenarios.Neovim.fs:230#comment). The VS Code scenario has a palette step with no `executeCommand` channel behind it (SageFs.Demos/Scenarios.VsCode.fs:11#remaining). The Agent scenario proves each step from a real MCP JSON-RPC response, never a DOM string (SageFs.Demos/Scenarios.Agent.fs:12#proven).
+
+## what breaks
+
+An expectation that matches a substring already on screen passes before the action. The recording then shows a step that did nothing.
+
+A scenario that opens Quick Start has no project code, so an eval of `List.sum [1..10]` proves nothing about SageFs.
+
+A separate click step before an accordion type step lets the dashboard re-render and collapse the panel. `ClickThenTypeThenClick` keeps the expand and the type in one step for that reason.
+
+A palette command with no command channel never lands. The step cannot pass until the actor implements the channel.
+
+Marking a known blocker as passed teaches a false lesson. Leave it wired and visible.
+
+## where it fits
+
+Read SageFs.Demos/Scenarios.fs first for the Dashboard shape. Then read Scenarios.VsCode.fs, Scenarios.Neovim.fs and Scenarios.Agent.fs for the client-specific steps. Scenarios.All.fs is the registry that Program.fs reads. The actor page explains who executes a step. The cell page explains how the plan crosses the wall.
+
+## try it
+
+Print the value shape:
+
+```proof
+sed -n '6,8p' SageFs.Demos/Scenarios.fs
+---
+/// and watch the result land. Built the same way the worked hero example in
+/// §6.1 is: a plain F# value, no strings for closed sets, each step a
+/// caption/action/expectation/dwell.
+```
+
+Print the expectation that refuses a bare digit:
+
+```proof
+sed -n '161,166p' SageFs.Demos/Scenarios.fs
+---
+          // "int = 3" (not a bare "3") — deliberately specific: the output
+          // panel already prints "[3/4] Scanned assemblies..." during
+          // warmup, so a bare "3" would trivially, falsely pass before the
+          // eval ever ran. "int = 3" only ever appears in FSI's own
+          // "val it: int = 3" result line.
+          Expect = Expectation.PageTextContains(outputPanelSelector, "int = 3")
+```
+
+Print why the ESC is its own step:
+
+```proof
+sed -n '64,70p' SageFs.Demos/Scenarios.Neovim.fs
+---
+/// Typing and running a command are deliberately SEPARATE steps, never one
+/// `Text` containing both: `Cadence.charToKey` only maps `'\n'`/`'\t'`
+/// inside typed text to `Key.Return`/`Key.Tab` — there is no keysym for a
+/// raw ASCII ESC byte embedded in a string, so `Keymap.resolve` would
+/// silently drop it (`resolve` returns `[]` for an unmapped keysym, not a
+/// loud failure) and the following `:SageFsEvalLine` text would land as
+/// literal buffer content instead of running, while still in insert mode.
+```
+
+Print the step that says it is not passing:
+
+```proof
+sed -n '230,234p' SageFs.Demos/Scenarios.Neovim.fs
+---
+        // NOT YET PASSING — see the doc comment above. Wired, never faked.
+        // The observation channel is corrected to the real one
+        // (`lt-dashboard`'s own step 4) even though this step cannot
+        // reach it today — never left pointed at a channel that could
+        // never observe it either way.
+```
+
+Four blocks: the value, the exact proof, the step boundary, and the gap that stays visible.
+
+=== demo-gif-graph explains SageFs.Demos/Ffmpeg.fs, SageFs.Demos/Compose.fs, SageFs.Demos/Motion.fs, SageFs.Demos/Cadence.fs, SageFs.Demos/Fingerprint.fs, SageFs.Demos/Recorder.fs ===
+---
+tier: 4
+concepts: typed-graph, segment-time, overlay-eof
+covers: SageFs.Demos/Ffmpeg.fs, SageFs.Demos/Compose.fs, SageFs.Demos/Motion.fs, SageFs.Demos/Cadence.fs, SageFs.Demos/Fingerprint.fs, SageFs.Demos/Recorder.fs
+---
+
+# the gif is one typed filter graph, built before concat
+
+## why
+
+`toCommandString` is the only place a filter graph becomes an ffmpeg string (SageFs.Demos/Ffmpeg.fs:95#nowhere). Every case is total, and `Chain` recurses. A hand-built filter string elsewhere is a second authority that drifts from the graph. grug say no to a second builder.
+
+The overlays are applied to each step's own input pad before the steps are concatenated (SageFs.Demos/Ffmpeg.fs:6#BEFORE). That makes every overlay's `t` relative to its own segment. Apply the overlay after concat and `t` is the whole run, so the cursor animation for step 3 starts at the run's clock instead of the step's.
+
+`overlay` uses `eof_action=endall`, never the default `repeat` (SageFs.Demos/Ffmpeg.fs:171#default). The cursor and ripple are finite videos looped against an infinite PNG. `repeat` freezes the finite input's last frame and keeps pulling from the infinite one, so a 2.6s clip never finishes encoding. `endall` ends when the shorter input ends.
+
+`drawbox` only draws axis-aligned rectangles. It cannot draw a diagonal cursor or a ring (SageFs.Demos/Ffmpeg.fs:62#axis-aligned). The cursor and ripple are pre-rendered, anti-aliased PNGs (SageFs.Demos/Ffmpeg.fs:66#anti-aliased). The hotspot constants are baked into the asset geometry, so the tip lands on the recorded pointer coordinate.
+
+The cursor path uses one overlay with a `t`-dependent `if` ladder, not one overlay per hold. The chained version is data-equivalent and drastically slower: ffmpeg re-synchronizes the looped image input at every filter (SageFs.Demos/Ffmpeg.fs:241#drastically). The ladder costs one filter's overhead no matter how many holds it encodes.
+
+The caption text needs care. ffmpeg's single-quoted value takes every character literally except a single quote, which cannot be written inside the quotes at all. `escapeDrawText` closes the quote, splices an escaped quote outside it, and reopens (SageFs.Demos/Ffmpeg.fs:127#truncating). Backslash-escaping inside the quotes truncates the caption at the apostrophe.
+
+## what breaks
+
+A second filter-string builder drifts from `FilterGraph`. A new case added to the union and not to the builder fails at encode time, not compile time.
+
+Moving an overlay after concat makes `t` absolute. The cursor jumps to the wrong place on every step after the first.
+
+Using the default `eof_action` hangs the encode on the infinite PNG.
+
+A caption with an apostrophe breaks the filtergraph if the quoting is wrong. The caption truncates at the apostrophe and the rest of the graph fails to parse.
+
+Drawing the cursor with `drawbox` gives a stair-step diagonal. The asset exists because ffmpeg has no vector primitive here.
+
+## where it fits
+
+Read SageFs.Demos/Compose.fs first. It turns a step log into a compose plan. Then read Ffmpeg.fs for the graph and the string. Motion.fs and Cadence.fs supply the seeded paths and typing delays. Recorder.fs captures each step. Fingerprint.fs decides freshness. Runtime.fs runs the encode and writes the artifacts.
+
+## try it
+
+Print the one builder:
+
+```proof
+sed -n '92,95p' SageFs.Demos/Ffmpeg.fs
+---
+// ---------------------------------------------------------------------------
+// toCommandString — the one place a FilterGraph becomes an ffmpeg filter
+// string. Every case below is a fixed, hand-verified ffmpeg filter syntax;
+// nowhere else in this tool builds a filter string by hand.
+```
+
+Print why the overlay is before concat:
+
+```proof
+sed -n '1,8p' SageFs.Demos/Ffmpeg.fs
+---
+/// Pure ffmpeg planning (demo-gif-plan.md §4.6, §5). `render` turns a
+/// `ComposePlan` into one `FilterGraph` value: a real multi-input
+/// `-filter_complex` graph — per-step cursor+ripple overlay, caption band,
+/// step counter, progress dots, and (when the layout has an editor pane) a
+/// self-referential magnifier picture-in-picture, all applied to each
+/// step's own input pad BEFORE the steps are concatenated (so every
+/// overlay's ffmpeg-expression `t` is relative to its own segment, never the
+/// whole run — see the module doc on `render` for why), then
+```
+
+Print the eof rule:
+
+```proof
+sed -n '171,181p' SageFs.Demos/Ffmpeg.fs
+---
+    // `eof_action=endall` (never the `overlay` filter's own default,
+    // `repeat`): every overlay in this tool composites a FINITE video
+    // against an INFINITE `-loop 1` PNG asset (cursor/ripple), and
+    // `repeat` freezes the finite input's last frame and keeps pulling
+    // frames from the still-infinite one FOREVER instead of ending —
+    // confirmed directly against this machine's ffmpeg (a 2.6s clip
+    // never finished encoding). `endall` ends the filter's output as
+    // soon as the SHORTER of the two inputs ends, which is always the
+    // finite video here (and is a no-op for the magnifier's two
+    // same-length inputs).
+    let core = sprintf "overlay=x=%s:y=%s:eof_action=endall" (extentString x) (extentString y)
+```
+
+Print why the cursor is a PNG:
+
+```proof
+sed -n '61,72p' SageFs.Demos/Ffmpeg.fs
+---
+/// §9: "28 px arrow ... cursor fill" / "click ripple = Accent ring 8→28px
+/// over 250ms". `drawbox` only draws axis-aligned rectangles — no vector
+/// paths, no native circle/arrow primitive (confirmed against this
+/// machine's `ffmpeg -filters`) — so a stack of rectangles can only ever
+/// stair-step a diagonal edge or a ring; a real screen-recorder-quality
+/// cursor and ripple are pre-rendered, anti-aliased PNGs (`assets/cursor.png`,
+/// `assets/ripple.png` — generated once via ImageMagick at 4x scale then
+/// downscaled, per §9/§8) composited with `overlay`, exactly how every real
+/// screen recorder draws a synthetic pointer. `CursorHotspotX/Y` is the pixel
+/// offset from the cursor image's top-left corner to its ACTUAL pointer tip
+/// (baked into the asset's own geometry, not detected at runtime), so the
+/// tip — not the image's corner — lands on the recorded pointer coordinate.
+```
+
+Print the ladder:
+
+```proof
+sed -n '235,247p' SageFs.Demos/Ffmpeg.fs
+---
+/// One ffmpeg `if(lt(t,threshold),value,...)` ladder: `samples` are
+/// (holdEndSec, valueDuringThatHold) pairs for every hold EXCEPT the last,
+/// `finalValue` is the value once `t` passes every threshold. This is what
+/// lets ONE `overlay` filter carry the cursor across every recorded sample —
+/// the alternative (one chained `overlay` filter per hold, gated by its own
+/// `enable` window) is DATA-equivalent but was measured directly against
+/// this machine's ffmpeg to be drastically slower: ~20 chained `overlay`
+/// filters over a 3s clip took minutes, because ffmpeg re-synchronizes the
+/// looped image input at every single chained filter. A single filter whose
+/// position EXPRESSION varies with `t` costs one filter's overhead no matter
+/// how many holds it encodes.
+let private ifLadder (samples: (float * int) list) (finalValue: int) : string =
+  List.foldBack (fun (threshold, value) acc -> sprintf "if(lt(t,%s),%d,%s)" (formatFactor threshold) value acc) samples (string finalValue)
+```
+
+Five blocks: the one builder, the per-segment time, the eof rule, the synthetic cursor, and the ladder.

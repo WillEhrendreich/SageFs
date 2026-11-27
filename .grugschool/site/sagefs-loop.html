@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>one message changes state, and effects cross one edge</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-loop">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> one message changes state, and effects cross one edge</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/SageFsApp.fs:155#unified</code></li>
+            <li><code>SageFs/SageFsApp.fs:512#routes</code></li>
+            <li><code>SageFs/SageFsEffectHandler.fs:95#seam</code></li>
+            <li><code>SageFs/SageFsApp.fs:345#WRITE-path</code></li>
+            <li><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></li>
+            <li><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="one-message-changes-state-and-effects-cross-one-edge">one message changes state, and effects cross one edge</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: one-message, effect-edge, bounded-summary, source-bound, cycle-by-session, primary-owner</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>SageFs runs editors, file watchers, test cycles and workers in one daemon. Every state change enters as a <code>SageFsMsg</code>, and <code>SageFsUpdate</code> routes that value through the model. User actions and system events share the same path, so a test can replay an ordering without a worker or a socket (<a href="SageFs/SageFsApp.fs.html#L155"><code><code>SageFs/SageFsApp.fs:155#unified</code></code></a>, <a href="SageFs/SageFsApp.fs.html#L512"><code><code>SageFs/SageFsApp.fs:512#routes</code></code></a>).</p>
+<p>Effects stay as data until the impure edge interprets them. <code>EffectDeps</code> carries the worker, session and watcher calls that <code>update</code> must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (<a href="SageFs/SageFsEffectHandler.fs.html#L95"><code><code>SageFs/SageFsEffectHandler.fs:95#seam</code></code></a>). That seam lets a test replace a worker with a plain function.</p>
+<p>Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (<code>SageFs/SageFsApp.fs:345#WRITE-path</code>). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (<a href="SageFs/SageFsApp.fs.html#L374"><code><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></code></a>). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (<a href="SageFs/SageFsApp.fs.html#L317"><code><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></code></a>).</p>
+<p>Streamed results need two bounds. <code>PendingRunSummary</code> keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (<a href="SageFs/SageFsApp.fs.html#L68"><code><code>SageFs/SageFsApp.fs:68#GB</code></code></a>, <a href="SageFs/SageFsApp.fs.html#L87"><code><code>SageFs/SageFsApp.fs:87#retained</code></code></a>). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (<a href="SageFs/SageFsApp.fs.html#L404"><code><code>SageFs/SageFsApp.fs:404#400</code></code></a>).</p>
+<p>A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (<a href="SageFs/SageFsEffectHandler.fs.html#L54"><code><code>SageFs/SageFsEffectHandler.fs:54#computed</code></code></a>, <a href="SageFs/SageFsEffectHandler.fs.html#L62"><code><code>SageFs/SageFsEffectHandler.fs:62#chars</code></code></a>). Every source-binding path announces that same fact through <code>SourceBound</code>.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A view that writes model fields splits event ordering across two places. Two messages can land in a different order on another run, and replay stops producing the same state.</p>
+<p>A worker callback that mutates the model runs beside the update loop. Its write can interleave with a user action. Effects and reply messages keep that work outside the pure step.</p>
+<p>A read through the active pointer can attribute tests to the wrong session after a stop moves the pointer. <code>cycleOwnedBySession</code> follows discovery ownership, so a landing verdict survives the pointer change.</p>
+<p>Retaining every result ties memory to run length. A missing completion event leaves no drain. Keep counts, cap distinct reasons and bound the raw queue.</p>
+<p>Hashing the file records text the session may never have evaluated. Hash the exact buffer text that crossed the worker boundary.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> reads the resulting model through per-session queries. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.</p>
+<p>the decisive line is SageFs/SageFsApp.fs:374#cycleOwnedBySession.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;374,385p&#39; SageFs/SageFsApp.fs</code></p>
+<p>It prints:</p><pre><code>  let cycleOwnedBySession (sessionId: string) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
+    match model.LiveTesting.TestState.SessionDiscovery |&gt; Map.containsKey sessionId with
+    | true -&gt; model.LiveTesting
+    | false -&gt;
+      model.PerSessionLiveTesting
+      |&gt; Map.tryFind sessionId
+      |&gt; Option.defaultValue Features.LiveTesting.LiveTestCycleState.empty
+  /// The one live-testing state for a session, as every surface shows it —
+  /// tests, discovery, activation, compile block and pending rebuild all come
+  /// from that session&#39;s own cycle now (see `cycleForSession`).
+  let liveTestActivityFor (sessionId: string) (model: SageFsModel) : Features.LiveTestActivity.LiveTestActivity =</code></pre>
+<p>The cited file <code>SageFs/SageFsApp.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/SageFsApp.fs">open SageFs/SageFsApp.fs</a>.</p>
+</div>
+<p>The second proof folds one result into counts. The length check stops new distinct reasons at the cap while <code>NeverReportedCount</code> keeps the true total.</p>
+<p>the decisive line is SageFs/SageFsApp.fs:106#List.length.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;106,117p&#39; SageFs/SageFsApp.fs</code></p>
+<p>It prints:</p><pre><code>              || List.length agg.NeverReportedReasons &gt;= maxReasons with
+        | true -&gt; agg.NeverReportedReasons
+        | false -&gt; agg.NeverReportedReasons @ [ reason ]
+      { agg with
+          NeverReportedCount = agg.NeverReportedCount + 1
+          NeverReportedReasons = reasons }
+    | Features.LiveTesting.TestResult.NotRun -&gt; agg
+  /// Fold one streamed batch of results into the aggregate — O(batch), no retention.
+  let addBatch (batch: Features.LiveTesting.TestRunResult array) (agg: PendingRunSummary) : PendingRunSummary =
+    Array.fold addResult agg batch</code></pre>
+<p>The cited file <code>SageFs/SageFsApp.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/SageFsApp.fs">open SageFs/SageFsApp.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></p><pre class="mermaid">
+flowchart LR
+  H["you are here: one message changes state, and effects cross one edge"]
+  B0["tool calls route to workers with typed refusals"]
+  H --> B0
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-loop" data-total="6"><p class="grill-score"></p>
+          <div class="q" id="q-one-message" data-q="sagefs-loop/q-one-message" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>grug wants to trace how one keystroke changes the daemon. which path does every state change take?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">one SageFsMsg value enters a pure update that returns a new model and effects</button></li><li><button type="button" class="opt" data-i="2">each worker keeps its own model and the daemon merges the copies it receives</button></li><li><button type="button" class="opt" data-i="3">the view writes the model field it cares about and tells no other part of the daemon</button></li><li><button type="button" class="opt" data-i="4">the effect handler builds the next model after it finishes its input and output work</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. one SageFsMsg value enters a pure update that returns a new model and effects</p><div class="why-answer"><b>why</b><p>A single pure step makes the daemon's ordering replayable, and a test can feed one message without a worker or a socket.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-effect-edge" data-q="sagefs-loop/q-effect-edge" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>grug needs a worker call from a key press. where does that call run?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">in a global singleton that every module reaches through a static field</button></li><li><button type="button" class="opt" data-i="2">in the handler, which runs an effect value against injected EffectDeps</button></li><li><button type="button" class="opt" data-i="3">inside update, so the model can wait for the worker answer before it continues</button></li><li><button type="button" class="opt" data-i="4">in a view, which calls the worker and patches the page when the answer lands</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. in the handler, which runs an effect value against injected EffectDeps</p><div class="why-answer"><b>why</b><p>Impure work lives behind an injected record, so tests replace workers and the compiler still checks the call shapes.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-bounded-summary" data-q="sagefs-loop/q-bounded-summary" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>a live run streams ten thousand results and never sends a completion event. what keeps the daemon's memory flat?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the array of every result is kept so the summary can be recomputed on demand</button></li><li><button type="button" class="opt" data-i="2">the aggregate keeps counts and caps the distinct never-reported reasons</button></li><li><button type="button" class="opt" data-i="3">the worker drops results after the first hundred and reports a total count</button></li><li><button type="button" class="opt" data-i="4">the summary is rebuilt from the test store each time the panel is drawn</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the aggregate keeps counts and caps the distinct never-reported reasons</p><div class="why-answer"><b>why</b><p>The completion event can go missing, so the aggregate counts as results arrive and never keeps the result bodies.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-source-bound" data-q="sagefs-loop/q-source-bound" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>the landing gate reuses a session and must know what text that session holds. which blob id is recorded?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the id of the session's warmup copy taken when the worker started</button></li><li><button type="button" class="opt" data-i="2">the id of the buffer text the session actually took, hashed as bytes</button></li><li><button type="button" class="opt" data-i="3">the id of the file on disk at the moment the save event fires</button></li><li><button type="button" class="opt" data-i="4">the id of the last git commit that touched the path being evaluated</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the id of the buffer text the session actually took, hashed as bytes</p><div class="why-answer"><b>why</b><p>An unsaved buffer differs from disk, so the record hashes the exact text the session received.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-cycle-by-session" data-q="sagefs-loop/q-cycle-by-session" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>a background session reports warmup discovery while another session stays active. where should the tests land?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">in Primary, because the daemon has one live-testing state and the background session can borrow it</button></li><li><button type="button" class="opt" data-i="2">in the next session that becomes active, because discovery waits for a viewer to claim it</button></li><li><button type="button" class="opt" data-i="3">in a daemon-global test map, because every client reads the same discovered test list</button></li><li><button type="button" class="opt" data-i="4">in a background cycle created for that session, without moving the active pointer</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. in a background cycle created for that session, without moving the active pointer</p><div class="why-answer"><b>why</b><p>Writes may create a missing background slot, while reads use an empty fallback. That keeps warmup discovery attached to its session without changing the active pointer.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-primary-owner" data-q="sagefs-loop/q-primary-owner" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q6 · </b>Primary still carries session A's discovery after the active pointer moves to B. how should a verifier find B's tests?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">merge both cycles and pick the first test whose name matches the request</button></li><li><button type="button" class="opt" data-i="2">clear Primary and rerun discovery for B, because the old data has no owner</button></li><li><button type="button" class="opt" data-i="3">read Primary again, because the active pointer now proves that Primary belongs to B</button></li><li><button type="button" class="opt" data-i="4">look in B's own cycle, because discovery ownership decides the source</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. look in B's own cycle, because discovery ownership decides the source</p><div class="why-answer"><b>why</b><p>The active pointer and Primary's discovery owner can diverge after a stop. Reading the discovery map finds the cycle that actually carries the requested tests.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://guide.elm-lang.org/architecture">The Elm Architecture &#183; An Introduction to Elm</a> <span class="resource-kind">docs</span><p>The guide names the Model View Update split and the Cmd and Sub boundary that a reader can carry to other Elm programs beyond SageFs&#39;s own loop.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="sagefs-loop"><span class="path-position">step 23 of 36</span> <span class="foot-before">before this: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span> <span class="foot-next">next in the cave: <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

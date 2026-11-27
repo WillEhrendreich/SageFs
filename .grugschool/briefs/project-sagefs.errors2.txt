@@ -1,0 +1,1890 @@
+
+> plan · deepseek-v4.1-flash
+$ ls -la .grugschool 2>/dev/null && echo "---" && find .grugschool -maxdepth 2 -type f | head -50
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  2780 Nov 27 00:52 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will   148 Nov 27 01:11 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 01:11 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will    63 Nov 27 01:11 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will    42 Nov 27 01:11 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+---
+.grugschool/briefs/ping.brief.txt
+.grugschool/briefs/project-friction-receiver.brief.txt
+.grugschool/briefs/project-sagefs-core.brief.txt
+.grugschool/briefs/project-sagefs-demos.brief.txt
+.grugschool/briefs/project-sagefs-fsihost.brief.txt
+.grugschool/briefs/project-sagefs-gui.brief.txt
+.grugschool/briefs/project-sagefs-host.brief.txt
+.grugschool/briefs/project-sagefs-simulation.brief.txt
+.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-core.brief.txt
+.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-editor.brief.txt
+.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio.brief.txt
+.grugschool/briefs/project-sagefs-vscode-src.brief.txt
+.grugschool/briefs/project-sagefs-vscode.brief.txt
+.grugschool/briefs/project-sagefs.brief.txt
+.grugschool/briefs/project-scripts-demos-cohort-orchestrator.brief.txt
+.grugschool/briefs/project-scripts-lemmings-lemmatrix.brief.txt
+.grugschool/briefs/project-scripts-lemmings-lemrun.brief.txt
+.grugschool/briefs/project-scripts-lemmings-lemscore.brief.txt
+.grugschool/briefs/project-scripts-lemmings-oracles-ringbufferoracle.brief.txt
+.grugschool/briefs/project-scripts-lemmings-ui-lemdrive.brief.txt
+.grugschool/briefs/project-scripts-lemmings-ui-nvim.brief.txt
+.grugschool/briefs/project-tools-agent-hooks.brief.txt
+.grugschool/briefs/school-risks.brief.txt
+.grugschool/briefs/school-entrance.brief.txt
+.grugschool/briefs/school-risks.reply0.txt
+.grugschool/briefs/school-risks.repair1.txt
+.grugschool/briefs/school-risks.reply1.txt
+.grugschool/briefs/school-risks.critic.txt
+.grugschool/briefs/school-risks.repair2.txt
+.grugschool/briefs/project-sagefs.reply0.txt
+.grugschool/briefs/project-sagefs.errors0.txt
+.grugschool/briefs/project-sagefs.repair1.txt
+.grugschool/briefs/project-sagefs.reply1.txt
+.grugschool/briefs/project-sagefs.errors1.txt
+.grugschool/briefs/topics_SageFs.critic.txt
+.grugschool/briefs/stage-memory.txt
+.grugschool/briefs/project-sagefs-core.reply0.txt
+.grugschool/briefs/project-sagefs-core.errors0.txt
+.grugschool/briefs/topics_SageFs.Core.critic.txt
+.grugschool/briefs/project-sagefs.repair2.txt
+.grugschool/briefs/project-sagefs.reply2.txt
+.grugschool/briefs/project-sagefs.errors2.txt
+.grugschool/briefs/project-sagefs.critic-repair.txt
+.grugschool/exercises/cold.tsv
+.grugschool/exercises/registry.tsv
+.grugschool/proofs/absent.sh
+.grugschool/quizzes/sagefs-boot.tsv
+.grugschool/quizzes/sagefs-dashboard.tsv
+.grugschool/quizzes/sagefs-live-tweaks.tsv
+.grugschool/quizzes/sagefs-loop.tsv
+$ cat .grugschool/manifest.tsv 2>/dev/null | head -30; echo "---"; ls .grugschool/topics 2>/dev/null
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+SageFs/LiveBindingsTweakView.fs	sagefs-live-tweaks
+---
+sagefs-live-tweaks.md
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/reviews.tsv; echo "---"; cat .grugschool/engine.tsv; echo "---"; cat .grugschool/levels.tsv; echo "---"; ls -la .grugschool/quizzes .grugschool/topics
+# page	state	by	note
+topics/sagefs-live-tweaks.md	unreviewed		
+---
+minimum	32b2285e8c3077058a159569e052b818d15b3c63
+# Written by grugschool new: the engine this content needs. A build records what actually ran.
+# A dirty build is still identified by its source SHA: the pin drops the -dirty suffix so a clean build of that source meets it.
+---
+tier	name
+1	junior grug
+2	mid grug
+3	senior grug
+4	staff grug
+5	principal grug
+6	distinguished grug
+---
+.grugschool/quizzes:
+total 40
+drwxr-xr-x 1 will will  374 Nov 27 00:40 .
+drwxr-xr-x 1 will will  240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 1499 Nov 27 00:40 sagefs-boot.tsv
+-rw-r--r-- 1 will will  472 Nov 27 00:40 sagefs-boot.why.md
+-rw-r--r-- 1 will will 1500 Nov 27 00:40 sagefs-dashboard.tsv
+-rw-r--r-- 1 will will  489 Nov 27 00:40 sagefs-dashboard.why.md
+-rw-r--r-- 1 will will 1121 Nov 27 00:40 sagefs-live-tweaks.tsv
+-rw-r--r-- 1 will will  359 Nov 27 00:40 sagefs-live-tweaks.why.md
+-rw-r--r-- 1 will will 1777 Nov 27 00:40 sagefs-loop.tsv
+-rw-r--r-- 1 will will  527 Nov 27 00:40 sagefs-loop.why.md
+-rw-r--r-- 1 will will 1546 Nov 27 00:40 sagefs-mcp.tsv
+-rw-r--r-- 1 will will  497 Nov 27 00:40 sagefs-mcp.why.md
+
+.grugschool/topics:
+total 8
+drwxr-xr-x 1 will will   42 Nov 27 01:11 .
+drwxr-xr-x 1 will will  240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 5646 Nov 27 01:11 sagefs-live-tweaks.md
+$ cat .grugschool/briefs/project-sagefs.errors2.txt 2>/dev/null | head -80; echo "=== repair2 ==="; head -60 .grugschool/briefs/project-sagefs.repair2.txt
+> plan · deepseek-v4.1-flash
+$ ls -la .grugschool 2>/dev/null && echo "---" && ls -la .grugschool/topics 2>/dev/null && echo "---" && cat .grugschool/manifest.tsv 2>/dev/null
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  2568 Nov 27 00:42 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will   148 Nov 27 00:42 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 00:42 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will    63 Nov 27 00:42 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will    42 Nov 27 00:42 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+---
+total 4
+drwxr-xr-x 1 will will   42 Nov 27 00:42 .
+drwxr-xr-x 1 will will  240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 3555 Nov 27 00:42 sagefs-live-tweaks.md
+---
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+SageFs/LiveBindingsTweakView.fs	sagefs-live-tweaks
+$ git status --short | head -50; echo "---"; ls
+M AGENTS.md
+ M SageFs.Demos/packages.lock.json
+ M SageFs/LiveBindingsDock.fs
+ M SageFs/dashboard.css
+A  docs/_librarian/docs-freshness-findings.md
+M  docs/ecosystem-compatibility.md
+M  docs/progress.md
+M  docs/vs-dotnet-watch.md
+M  docs/workflow-modes.md
+?? .grugschool/
+?? owner-decisions.html
+?? screenshots/
+?? video/
+---
+actor-supervision-plan.md
+AGENTS.md
+agent-worktree-triage.md
+analyzers
+artifacts
+bet-research-2026-09-30.md
+big125.png
+blockers.md
+bozzetto-analysis-2026-10-03.md
+branch-triage-2026-10-02.md
+build
+build.fsx
+CHANGELOG.md
+chk.png
+chrome-dedup.png
+chrome-dedup-preview.png
+ci-pipeline.fsx
+CLAUDE.md
+cmd-feature-backlog.md
+cmd-handoff.md
+cohort-demo-scenario-plan.md
+cohort-dogfood-findings.md
+cohort-integration-plan.md
+cohort-member-identity-as-capability.md
+compose.yml
+contrib
+CONTRIBUTING.md
+coverage.cobertura.xml
+coverage-report
+dash-01-no-session.png
+dash-0sessions.png
+dash-after-create.png
+dash-after-install.png
+dashboard-ux-redesign.md
+dashboard-ux-research.md
+=== repair2 ===
+GRUG SCHOOL BRIEF: SageFs
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (SageFs) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Topics are written first for the files in that section, in that order, before any file that only declares a marker or a constant.
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+> plan · deepseek-v4.1-flash
+$ which grugschool; grugschool --help 2>&1 | head -40
+which: no grugschool in (/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.local/share/mise/installs/bun/latest/bin:/home/will/.local/share/mise/installs/go/1.27.4/bin:/home/will/.local/share/mise/installs/uv/latest/.mise-bins:/home/will/.local/share/mise/installs/claude/latest:/home/will/.local/share/mise/installs/codex/latest/bin:/home/will/.local/share/mise/installs/gh/latest/gh_2.104.0_linux_amd64/bin:/home/will/.local/share/mise/installs/node/latest/bin:/home/will/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/will/.local/share/mise/installs/playwright/latest/node_modules/.bin:/home/will/.local/share/mise/shims:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/will/.local/bin:/opt/cuda/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin)
+/usr/bin/bash: line 1: grugschool: command not found
+$ find / -name 'sagefs-boot.md' -not -path '*/node_modules/*' 2>/dev/null | head; echo "---"; grep -rn "SageFs/Program.fs" --include=*.tsv --include=*.md .grugschool 2>/dev/null | head -20
+/tmp/opencode/grug-dry/.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md
+/home/will/.opencode/plan/school-check/.grugschool/topics/sagefs-boot.md
+/home/will/.opencode/plan/gs-test/.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md
+/home/will/.opencode/plan/gs-test/.grugschool/topics/sagefs-boot.md
+---
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:4:covers: SageFs/Program.fs, SageFs/DaemonMode.fs
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:11:SageFs scales its waits to the machine. The scaling is fixed the first time `Timeouts` is read, so the settings snapshot must exist before anything touches it. A top-level `do` in the last file runs at entry, in order, ahead of every binding below it and ahead of `main` (SageFs/Program.fs:13#binding). That `do` skips the work when the command line asks for help or version (SageFs/Program.fs:18#touches). Otherwise it reads the saved settings (SageFs/Program.fs:32#resolveSaved), works out the tier (SageFs/Program.fs:33#MachineTier), and establishes the snapshot (SageFs/Program.fs:36#SettingsSnapshot). The comment states the goal at the top (SageFs/Program.fs:9#executable) and the order that matters (SageFs/Program.fs:10#BEFORE).
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:13:The order was learned from a failure. A first version did the work inside `main`, and the daemon's log said the waits were read before the tier was established (SageFs/Program.fs:15#established). A `do` in an earlier file stayed uninitialised until something used it. Asking `DaemonState` for the directory also read `Timeouts` through its static values (SageFs/Program.fs:17#static). `DataDirChoice.dataDirectory` touches neither, which is why the boot uses it (SageFs/Program.fs:18#touches).
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:15:The port has one home for the same reason. `DaemonPort` owns the order, because the watchdog and the stdio bridge have to reach the same answer (SageFs/Program.fs:83#deciding), and `resolveMcpPort` calls it (SageFs/Program.fs:84#DaemonPort.resolve). A plain `sagefs`, or a flag naming the configured port, means the shared daemon (SageFs/Program.fs:88#everybody). Only a flag naming something else starts a daemon of the caller's own. A machine-wide variable used to read as an own port and spawn a second daemon beside the running one (SageFs/Program.fs:92#beside).
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:17:The command line is a closed set. `Verb` lists the words `sagefs` knows (SageFs/Program.fs:159#Anything), and the full list is read off the union by reflection (SageFs/Program.fs:203#union), so a new case cannot be left out of the refusal. A typo gets a suggestion within a small edit radius (SageFs/Program.fs:215#character), and a near miss is offered (SageFs/Program.fs:218#mistyped). An unknown word is refused, because starting a daemon for a typo leaves a terminal hanging (SageFs/Program.fs:153#leaves).
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:37:Read .grugschool/start.md first, then `SageFs/Program.fs` for the top-level `do`, `DaemonPort` and `CliCommand`, then `SageFs/DaemonMode.fs` for the daemon infrastructure and the proxy. This topic sits before the loop: it explains the process that owns the sessions and the values that must exist before any wait is read. The loop page starts where this one ends, with a model and a message.
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:41:Open `SageFs/Program.fs` at the top-level `do`. Run the proof and follow the calls in order: settings, tier, snapshot. Then move the first `Timeouts` read above `SettingsSnapshot.add`, and the daemon log names the failure again.
+.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md:44:sed -n '20,38p' SageFs/Program.fs
+.grugschool/risks.md:118:SageFs/Program.fs:1430#Args.UnimplementedFlag.text daemon already running
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/briefs/stage-memory.txt | head -120
+topics/SageFs|0|pass|0
+topics/SageFs.Core|0|pass|0
+topics/SageFs|0|red|8|HIGH|.grugschool/briefs/project-sagefs.rejected/sagefs-boot.md, try-it: "move the first Timeouts read above SettingsSnapshot.add, and the daemon log names the failure again"|That warning (SageFs/DaemonMode.fs:2209) fires only when the resolved tier differs from Fast, so on a fast machine the check passes silently. Rewrite it to force SAGEFS_MACHINE_TIER=Slow and paste the real "Timeouts were read before..." line.|HIGH|sagefs-dashboard.md: "textEnc is the one place a runtime string reaches Text.raw"|False as written: SageFs.Tests/DashboardEscapingTests.fs pins six trusted sinks, including DashboardFragments.fs:140 `Text.raw (sprintf ":root { %s }" (Theme.toCssVariables config))`. Say textEnc plus the sinks pinned in `trustedSinks`, and cite that list.|HIGH|sagefs-boot.md: "The scaling is fixed the first time Timeouts is read"|No citation and no window on the definition. Cite SageFs.Core/Timeouts.fs:86 (`let machineTier : MachineTier = MachineTier.current ()`) and :92 (`forMachine`), and print those two lines.|HIGH|all four topic pages|Each page ships one proof window for four concepts, so one-port, closed-verbs and fail-closed-sweeps (boot), one-morph, name-the-session and theme-vars (dashboard), one-message and effect-edge (loop), worker-per-session and connection-identity (mcp) print no code. Add a window per concept, or cut each page to the one concept its window proves.|HIGH|sagefs-mcp.md proof|`sed -n '39,46p' SageFs/McpTools.fs` opens one line after `blockerKindOf` and stops after 8 of about 20 arms, so "one arm per case, exhaustive" is invisible. Print lines 32 to 60 whole.|HIGH|sagefs-dashboard.md proof|The window prints `let htmlEscape (s: string) : string = DashboardSinks.Encode.html s`, a delegation, so the five-character encoder is never shown. Add `sed -n '36,51p' SageFs/DashboardSinks.fs` to the proof.|MED|sagefs-boot.md pid and timer citations|"The daemon writes its own pid (DaemonMode.fs:142#scanned)" lands on a comment; the write is at DaemonMode.fs:266. "again on a timer (161#periodically)" also lands on a comment; the timer is at 4396. Re-point both.|MED|sagefs-loop.md: "A long run costs the same memory as a short one"|True only for PendingRunSummary; LiveTesting.TestState is bounded by test count, and the ~16 GB figure comes from a code comment with no run. State that boundary and cite a saved measurement or drop the number.
+$ ls -la .grugschool/briefs/project-sagefs.rejected/; echo "---"; head -40 .grugschool/briefs/project-sagefs.errors1.txt 2>/dev/null
+total 36
+drwxr-xr-x 1 will will  144 Nov 27 00:46 .
+drwxr-xr-x 1 will will 2780 Nov 27 00:52 ..
+-rw-r--r-- 1 will will  536 Nov 27 00:46 findings.txt
+-rw-r--r-- 1 will will 6171 Nov 27 00:46 sagefs-boot.md
+-rw-r--r-- 1 will will 4581 Nov 27 00:46 sagefs-dashboard.md
+-rw-r--r-- 1 will will 5050 Nov 27 00:46 sagefs-loop.md
+-rw-r--r-- 1 will will 4458 Nov 27 00:46 sagefs-mcp.md
+---
+
+> plan · deepseek-v4.1-flash
+$ which grugschool; grugschool --help 2>&1 | head -40
+which: no grugschool in (/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.local/share/mise/installs/bun/latest/bin:/home/will/.local/share/mise/installs/go/1.27.4/bin:/home/will/.local/share/mise/installs/uv/latest/.mise-bins:/home/will/.local/share/mise/installs/claude/latest:/home/will/.local/share/mise/installs/codex/latest/bin:/home/will/.local/share/mise/installs/gh/latest/gh_2.104.0_linux_amd64/bin:/home/will/.local/share/mise/installs/node/latest/bin:/home/will/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/will/.local/share/mise/installs/playwright/latest/node_modules/.bin:/home/will/.local/share/mise/shims:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/will/.local/bin:/opt/cuda/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin)
+/usr/bin/bash: line 1: grugschool: command not found
+$ ls -la /home/will/Work/SageFs/.grugschool/ 2>/dev/null && echo "---" && find /home/will/Work/SageFs/.grugschool -maxdepth 2 -type f | head -50
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  2780 Nov 27 00:52 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will   534 Nov 27 01:01 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 01:01 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will   207 Nov 27 01:01 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will   162 Nov 27 01:01 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+---
+/home/will/Work/SageFs/.grugschool/briefs/ping.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-friction-receiver.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-core.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-demos.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-fsihost.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-gui.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-host.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-simulation.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-core.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-editor.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-vscode-src.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs-vscode.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-sagefs.brief.txt
+/home/will/Work/SageFs/.grugschool/briefs/project-scripts-demos-cohort-orchestrator.brief.txt
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/briefs/project-sagefs.rejected/findings.txt; echo "=== dashboard page ==="; cat .grugschool/briefs/project-sagefs.rejected/sagefs-dashboard.md
+topics/sagefs-boot.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+topics/sagefs-dashboard.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+topics/sagefs-loop.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+topics/sagefs-mcp.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+=== dashboard page ===
+---
+tier: 4
+concepts: one-morph, escape-once, name-the-session, theme-vars
+covers: SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs, SageFs/Dashboard.fs, SageFs/dashboard.css
+---
+
+# the page is a render of state, and every route names its session
+
+## why
+
+The dashboard follows one rendering rule. The server renders the entire page from state on every push (SageFs/Dashboard.fs:8#PRINCIPLE). There is one main region, and Datastar diffs it (SageFs/Dashboard.fs:9#diffs). Every state change flows through that single morph (SageFs/Dashboard.fs:28#flows), and the source says plainly not to add per-element patches (SageFs/Dashboard.fs:30#DIVERGE). A complete render cannot leave a stale fragment, because no fragment survives a push.
+
+Computed text reaches the document through one encoder. `htmlEscape` covers the five characters that can open a tag, close a quoted attribute or start an entity (SageFs/DashboardFragments.fs:27#That), so the result is inert in text and in quoted values (SageFs/DashboardFragments.fs:32#security). `textEnc` is the one place a runtime string reaches `Text.raw` (SageFs/DashboardFragments.fs:36#messages), and a structural test holds that line (SageFs/DashboardFragments.fs:38#DashboardEscapingTests). Falco's own encoder also entity-encodes every character at or above U+00A0, which rewrites benign text (SageFs/DashboardFragments.fs:30#WebUtility).
+
+Session choice is a decision. A mutating, session-scoped route takes an explicit session id, and resolution is delegated to the shared pure function (SageFs/DashboardTypes.fs:31#Resolution). The ambiguous case refuses (SageFs/DashboardTypes.fs:38#caused), because most-recently-active is the ambient guess that caused the bug (SageFs/DashboardTypes.fs:39#refuses). One session and no id still succeeds, which keeps the single-client case working (SageFs/DashboardTypes.fs:101#unambiguous). The route target is a DU, and each refusal maps to one `SageFsError` (SageFs/DashboardTypes.fs:47#indistinguishable). `targetForRoute` projects the one rule (SageFs/DashboardTypes.fs:108#restating). A condition the resolver cannot raise fails loudly (SageFs/DashboardTypes.fs:137#invalidArg).
+
+Theme is data too. The stylesheet holds Kanagawa fallbacks that a `<style id="theme-vars">` element overrides once SSE arrives (SageFs/dashboard.css:11#overridden). Secondary text uses a colour checked for AA contrast on all three surfaces it sits on (SageFs/dashboard.css:19#surfaces). The theme element is rendered from the preset table (SageFs/DashboardFragments.fs:140#toCssVariables).
+
+## what breaks
+
+A per-element patch reintroduces the question the whole design removes: which element changed. A missed target leaves the page inconsistent with the model, and the browser console fills with patch errors.
+
+A second escaping path lets one fragment ship an unescaped computed string. The safe path already exists, so the second path only adds a place to forget.
+
+A mutating route that falls back to the active pointer lands on another client's session when two clients are connected. The refusal tells the caller which sessions exist, so the caller can name one.
+
+A colour written into a fragment bypasses the theme variables, so it keeps its old value when the theme changes. Put colours in the root variables.
+
+## where it fits
+
+Read .grugschool/start.md first, then `SageFs/DashboardTypes.fs` for the routing decision, `SageFs/DashboardFragments.fs` for the fragment builders, `SageFs/Dashboard.fs` for the shell and the push, and `SageFs/dashboard.css` for the variables. This topic sits between the Elm model and the browser: the model supplies the snapshot, the fragments render it, and the SSE morph replaces the main region.
+
+## try it
+
+Open `SageFs/DashboardFragments.fs` at `htmlEscape`. The encoder is the same one the attribute sinks use (SageFs/DashboardFragments.fs:32#security). Run the proof and read the two definitions: a computed string reaches `Text.raw` only through `htmlEscape`.
+
+```proof
+sed -n '33,39p' SageFs/DashboardFragments.fs
+---
+let htmlEscape (s: string) : string = DashboardSinks.Encode.html s
+
+/// Text node for any runtime string (session ids, dirs, project names,
+/// messages, eval output). The ONE place a computed string reaches
+/// `Text.raw` — every other `Text.raw` in the dashboard takes a string
+/// literal, which DashboardEscapingTests enforces structurally.
+let textEnc (s: string) : XmlNode = Text.raw (htmlEscape s)
+```
+
+Now add a fragment that calls `Text.raw` with a session id. `DashboardEscapingTests` fails, and the failure names the new line.
+$ grep -rln "sagefs-dashboard\|sagefs-loop\|sagefs-mcp" .grugschool 2>/dev/null | head -30; echo "--- site ---"; find .grugschool/site -maxdepth 2 | head -30
+.grugschool/briefs/project-sagefs.reply0.txt
+.grugschool/briefs/project-sagefs.errors0.txt
+.grugschool/briefs/project-sagefs.repair1.txt
+.grugschool/briefs/project-sagefs.reply1.txt
+.grugschool/briefs/project-sagefs.errors1.txt
+.grugschool/briefs/stage-memory.txt
+.grugschool/briefs/project-sagefs.repair2.txt
+.grugschool/briefs/project-sagefs.reply2.txt
+.grugschool/briefs/project-sagefs.errors2.txt
+.grugschool/briefs/project-sagefs.rejected/findings.txt
+.grugschool/briefs/project-sagefs.critic-repair.txt
+--- site ---
+.grugschool/site
+.grugschool/site/LICENSE-mermaid.txt
+.grugschool/site/LICENSE-public-sans.txt
+.grugschool/site/LICENSE-source-serif-4.txt
+.grugschool/site/fsharp.min.js
+.grugschool/site/grug.css
+.grugschool/site/grug.js
+.grugschool/site/highlight.min.js
+.grugschool/site/index.html
+.grugschool/site/lay-of-the-land.html
+.grugschool/site/mermaid.min.js
+.grugschool/site/project-friction-receiver.html
+.grugschool/site/project-sagefs-core.html
+.grugschool/site/project-sagefs-demos.html
+.grugschool/site/project-sagefs-fsihost.html
+.grugschool/site/project-sagefs-gui.html
+.grugschool/site/project-sagefs-host.html
+.grugschool/site/project-sagefs-simulation.html
+.grugschool/site/project-sagefs-vs-sagefs-visualstudio-core.html
+.grugschool/site/project-sagefs-vs-sagefs-visualstudio-editor.html
+.grugschool/site/project-sagefs-vs-sagefs-visualstudio.html
+.grugschool/site/project-sagefs-vscode-src.html
+.grugschool/site/project-sagefs-vscode.html
+.grugschool/site/project-sagefs.html
+.grugschool/site/project-scripts-demos-cohort-orchestrator.html
+.grugschool/site/project-scripts-lemmings-lemmatrix.html
+.grugschool/site/project-scripts-lemmings-lemrun.html
+.grugschool/site/project-scripts-lemmings-lemscore.html
+.grugschool/site/project-scripts-lemmings-oracles-ringbufferoracle.html
+.grugschool/site/project-scripts-lemmings-ui-lemdrive.html
+> plan · deepseek-v4.1-flash
+$ for d in /home/will/.opencode/plan/school-check /home/will/.opencode/plan/gs-test /tmp/opencode/grug-dry; do echo "== $d"; cat "$d/.grugschool/reviews.tsv" 2>/dev/null; done
+== /home/will/.opencode/plan/school-check
+# page	state	by	note
+topics/sagefs-loop.md	reviewed	drafting agent, repair pass	every citation resolves on its line; the proof reruns; four concepts each carry a question, a reason and a cold row
+topics/sagefs-dashboard.md	reviewed	drafting agent, repair pass	every citation resolves on its line; the proof reruns; four concepts each carry a question, a reason and a cold row
+topics/sagefs-live-tweaks.md	reviewed	drafting agent, repair pass	every citation resolves on its line; the proof reruns; three concepts each carry a question, a reason and a cold row
+topics/sagefs-mcp.md	reviewed	drafting agent, repair pass	every citation resolves on its line; the proof reruns; four concepts each carry a question, a reason and a cold row
+topics/sagefs-boot.md	reviewed	drafting agent, repair pass	every citation resolves on its line; the proof reruns; four concepts each carry a question, a reason and a cold row
+== /home/will/.opencode/plan/gs-test
+# page	state	by	note
+topics/sagefs-boot.md	unreviewed		
+topics/sagefs-dashboard.md	unreviewed		
+topics/sagefs-loop.md	unreviewed		
+topics/sagefs-mcp.md	unreviewed		
+topics/sagefs-live-tweaks.md	unreviewed		
+== /tmp/opencode/grug-dry
+# page	state	by	note
+$ ls /home/will/.opencode/plan; echo "---"; find /home/will/.opencode/plan -maxdepth 3 -name 'reviews.tsv' 2>/dev/null
+gs-test
+school-check
+---
+/home/will/.opencode/plan/school-check/.grugschool/reviews.tsv
+/home/will/.opencode/plan/gs-test/.grugschool/reviews.tsv
+> plan · deepseek-v4.1-flash
+$ grep -n "SAGEFS_MACHINE_TIER\|Timeouts were read\|SageFs.Core/Timeouts" /home/will/.opencode/plan/school-check/.grugschool/topics/sagefs-boot.md | head -20; echo "=== dashboard escape ==="; grep -n "trustedSinks\|textEnc\|DashboardSinks" /home/will/.opencode/plan/school-check/.grugschool/topics/sagefs-dashboard.md | head -20
+=== dashboard escape ===
+13:Computed text reaches the document through one encoder. `htmlEscape` covers the five characters that can open a tag, close a quoted attribute or start an entity (SageFs/DashboardFragments.fs:27#That), so the result is inert in text and in quoted values (SageFs/DashboardFragments.fs:32#security). `textEnc` is the one place a runtime string reaches `Text.raw` (SageFs/DashboardFragments.fs:36#messages), and a structural test holds that line (SageFs/DashboardFragments.fs:38#DashboardEscapingTests). Falco's own encoder also entity-encodes every character at or above U+00A0, which rewrites benign text (SageFs/DashboardFragments.fs:30#WebUtility).
+40:let htmlEscape (s: string) : string = DashboardSinks.Encode.html s
+46:let textEnc (s: string) : XmlNode = Text.raw (htmlEscape s)
+$ find /home/will/.opencode/plan/school-check -maxdepth 3 -type f | head -40; echo "---"; cat /home/will/.opencode/plan/school-check/.grugschool/manifest.tsv; echo "--- start"; head -30 /home/will/.opencode/plan/school-check/.grugschool/topics/sagefs-boot.md
+/home/will/.opencode/plan/school-check/.grugschool/briefs/ping.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-friction-receiver.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-core.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-demos.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-fsihost.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-gui.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-host.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-simulation.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-core.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio-editor.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-vs-sagefs-visualstudio.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-vscode-src.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-vscode.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-demos-cohort-orchestrator.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-lemmatrix.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-lemrun.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-lemscore.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-oracles-ringbufferoracle.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-ui-lemdrive.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-scripts-lemmings-ui-nvim.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-tools-agent-hooks.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-entrance.brief.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.reply0.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.repair1.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.reply1.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.critic.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/school-risks.repair2.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.reply0.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.errors0.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.repair1.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.reply1.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs.errors1.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/topics_SageFs.critic.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/stage-memory.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-core.reply0.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/project-sagefs-core.errors0.txt
+/home/will/.opencode/plan/school-check/.grugschool/briefs/topics_SageFs.Core.critic.txt
+/home/will/.opencode/plan/school-check/.grugschool/exercises/cold.tsv
+---
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+SageFs/SageFsApp.fs	sagefs-loop
+SageFs/SageFsEffectHandler.fs	sagefs-loop
+SageFs/DashboardTypes.fs	sagefs-dashboard
+SageFs/DashboardFragments.fs	sagefs-dashboard
+SageFs/Dashboard.fs	sagefs-dashboard
+SageFs/dashboard.css	sagefs-dashboard
+SageFs/LiveBindingsTweakView.fs	sagefs-live-tweaks
+SageFs/Mcp.fs	sagefs-mcp
+SageFs/McpTools.fs	sagefs-mcp
+SageFs/McpServer.fs	sagefs-mcp
+SageFs/Program.fs	sagefs-boot
+SageFs/DaemonMode.fs	sagefs-boot
+--- start
+---
+tier: 3
+concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
+covers: SageFs/Program.fs, SageFs/DaemonMode.fs
+---
+
+# boot puts the settings in place before any wait is read
+
+## why
+
+SageFs scales its waits to the machine. The scaling is fixed the first time `Timeouts` is read, so the settings snapshot must exist before anything touches it. A top-level `do` in the last file runs at entry, in order, ahead of every binding below it and ahead of `main` (SageFs/Program.fs:13#binding). That `do` skips the work when the command line asks for help or version (SageFs/Program.fs:18#touches). Otherwise it reads the saved settings (SageFs/Program.fs:32#resolveSaved), works out the tier (SageFs/Program.fs:33#MachineTier), and establishes the snapshot (SageFs/Program.fs:36#SettingsSnapshot). The comment states the goal at the top (SageFs/Program.fs:9#executable) and the order that matters (SageFs/Program.fs:10#BEFORE).
+
+The order was learned from a failure. A first version did the work inside `main`, and the daemon's log said the waits were read before the tier was established (SageFs/Program.fs:15#established). A `do` in an earlier file stayed uninitialised until something used it. Asking `DaemonState` for the directory also read `Timeouts` through its static values (SageFs/Program.fs:17#static). `DataDirChoice.dataDirectory` touches neither, which is why the boot uses it (SageFs/Program.fs:18#touches).
+
+The port has one home for the same reason. `DaemonPort` owns the order, because the watchdog and the stdio bridge have to reach the same answer (SageFs/Program.fs:83#deciding), and `resolveMcpPort` calls it (SageFs/Program.fs:84#DaemonPort.resolve). A plain `sagefs`, or a flag naming the configured port, means the shared daemon (SageFs/Program.fs:88#everybody). Only a flag naming something else starts a daemon of the caller's own. A machine-wide variable used to read as an own port and spawn a second daemon beside the running one (SageFs/Program.fs:92#beside).
+
+The command line is a closed set. `Verb` lists the words `sagefs` knows (SageFs/Program.fs:159#Anything), and the full list is read off the union by reflection (SageFs/Program.fs:203#union), so a new case cannot be left out of the refusal. A typo gets a suggestion within a small edit radius (SageFs/Program.fs:215#character), and a near miss is offered (SageFs/Program.fs:218#mistyped). An unknown word is refused, because starting a daemon for a typo leaves a terminal hanging (SageFs/Program.fs:153#leaves).
+
+Temp cleanup fails closed. A directory is removed only when its recorded owner pid is provably gone (SageFs/DaemonMode.fs:157#determined). The daemon writes its own pid into its data dir (SageFs/DaemonMode.fs:142#scanned). The sweep runs at startup (SageFs/DaemonMode.fs:148#Reclaims) and again on a timer (SageFs/DaemonMode.fs:161#periodically), so one long-lived daemon does not sit beside another dead process's leak (SageFs/DaemonMode.fs:160#depending).
+
+The worker call path turns a pipe break into one error and one notification. A broken pipe reveals a dead worker (SageFs/DaemonMode.fs:24#reveals), and the handler posts a session command to close the race with the process exit (SageFs/DaemonMode.fs:25#Posts). An empty session id returns `SessionNotFound` before any proxy is asked (SageFs/DaemonMode.fs:44#SessionNotFound).
+
+## what breaks
+
+A module-level value that reads `Timeouts` in an early file freezes the waits at the default tier. The snapshot is not in place yet, and every later read returns the same wrong number.
+
+Asking `DaemonState` for the data directory during boot reads `Timeouts` through its static values. A slow machine then runs with fast-machine waits for the life of the process.
+
+A second port resolver gives the watchdog and the bridge different answers. A client reaches one daemon while the bridge watches another.
+> plan · deepseek-v4.1-flash
+$ find / -maxdepth 4 -iname '*grugschool*' -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | grep -v '\.grugschool$' | head -20
+/tmp/grugschool_tracked_docs.txt
+/tmp/grugschool-check-after.out
+/tmp/grugschool-check.out
+/tmp/grugschool-check-librarian.out
+/tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/stand-in-cli/grugschool.dll
+/tmp/engine-probe4-b03dc00bef6e4756bc72e879e0811b2b/grugschool.dll
+/tmp/relay-probe-dcdd6d02db46492d864ba97e7b2cd0c4/grugschool.dll
+/tmp/engine-probe3-67a3a03226f0443ba023784e3a350476/grugschool.dll
+/tmp/engine-probe2-4b74bbc43fb2432296f61a83d1f08e60/grugschool.dll
+/tmp/engine-probe-b6e0b0e93c48465abaf32280cded4ac4/grugschool.dll
+/tmp/grug-daemon-69c314b500f043e4b33f866d1128b7cc/stand-in-cli/grugschool.dll
+/tmp/grug-daemon-54f370f269a8443c8545cb0773c62b69/stand-in-cli/grugschool.dll
+/tmp/grugschool-librarian-msg
+/tmp/grugschool-host-school-ad964c11964441a8a5435fb5e0fccaf4
+/tmp/grugschool-host-school-f053be2455ec4c4691fef8710c0dddae
+/tmp/grugschool-host-school-4048bb86610c42138f0fefe086ae0acd
+/tmp/grugschool-host-school-b06fc9aa5898474ab4f60be336286ba9
+/tmp/grugschool-host-school-d622583f9df3471d9ae1df486e9f0ab9
+/tmp/grugschool-host-school-81f968ba43a9414a9bf9dd1a14427324
+/tmp/grugschool-host-school-c780c2f6606148a68dbd51510364af8a
+$ grep -rl "is unreviewed; review this page" /home/will /usr/share /opt 2>/dev/null | grep -v '\.grugschool' | head -10
+Command moved to the background (shell ID: sh_21bdaab6b0011IdRaQXHsbbHZX).
+PID: 1527950
+Output is streaming to: /home/will/.local/share/opencode/shell/aa948ca969a7bafda5b78b0554766bf44f98ef00/sh_21bdaab6b0011IdRaQXHsbbHZX.out
+
+The command did not finish within its timeout of 120 seconds and was moved to the background. Do not start another copy while it is running.
+> plan · deepseek-v4.1-flash
+$ tail -60 /tmp/grugschool-check.out 2>/dev/null; echo "=== after ==="; tail -60 /tmp/grugschool-check-after.out 2>/dev/null
+check prose: 396 file(s) read (46 of the repository's own, named by .grugschool/prose-scope.txt), 0 stale scope line(s), 2 finding(s)
+  docs/HANDOFF.md:254 en-dash an en dash: use the words from and to, or a hyphen
+  docs/HANDOFF.md:260 em-dash an em dash: use a period, a comma or brackets
+check manifest: no .grugschool/manifest.tsv under ., so pages are not held against one
+check manifest topics: no .grugschool/manifest.tsv under ., so no row names a topic
+check substance: 6 chapter(s), 0 page row(s), 0 topic(s), 0 quiz question(s)
+check review: 0 drafted page(s), 0 review row(s), 0 finding(s), informational
+check concepts: no .grugschool/topics here, so there is no ladder to hold
+check pedagogy: no .grugschool/topics here, so there are no pages to read
+check page-kinds: no .grugschool/topics here, so there are no pages to read
+check quizzes: no .grugschool/quizzes here, so there are no lists to hold
+check quiz small-sample: 0 quiz(zes) below 5 choice questions over the written 40 percent slot or 50 percent length thresholds (measurement, never red)
+check quiz-whys: no .grugschool/quizzes here, so there are no answers to explain
+check wording: no .grugschool/wording here, so there is nothing to hold
+check exercises: no .grugschool/exercises here, so there are no forms registered
+check citations: no school text under .grugschool/, so there is nothing to hold
+check fences: no school text under .grugschool/, so there is nothing to hold
+check proofs: sandbox: bubblewrap, with no network, an empty home apart from the toolchains, and a writable repository
+check proofs: 0 proof(s) run, 0 held, 0 failed
+check snippets: 0 runnable snippet(s) run, 0 held, 0 failed
+check risks: no .grugschool/topics here, so there is no school to hold
+check levels: no .grugschool/levels.tsv, so pages print the rank alone (informational)
+  write the file to name the six levels, or run grugschool new in a fresh school for a starting one
+check proof depth: every page with a proof ships a body, not just a label
+check analyzers: src/GrugSchool.Cli: 37 finding(s) (SAGE-005 x 23, SAGE-007 x 14)
+check analyzers: src/GrugSchool.Core: 88 finding(s) (SAGE-004 x 2, SAGE-005 x 84, SAGE-007 x 2)
+check analyzers: src/GrugSchool.Daemon: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Host: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Mcp: 0 finding(s) (0)
+check analyzers: src/GrugSchool.Store: 6 finding(s) (SAGE-004 x 3, SAGE-005 x 3)
+check coverage: no .grugschool/coverage/scaffold.tsv and no .grugschool/coverage/arrivals.tsv, so there is nothing the cap bounds
+check engine: no .grugschool/engine.tsv, so no engine is required (informational)
+check storyboards: no .grugschool/storyboards here, so there is no script to hold
+check battles: no .grugschool/battles.txt here, so no battle is declared
+check landing: no .grugschool/landing.md here, so there is no landing to hold
+check roll-in: no .grugschool/manifest.tsv under ., so there is nothing to roll in
+check start page: no .grugschool/start.md, so the first page carries only the engine's welcome (informational)
+  write the entrance: what the repo does, the decisions worth knowing before reading any code, and a diagram or two
+check lay of the land: 7 project(s), 1 language(s): F# (src/GrugSchool.Cli, src/GrugSchool.Core, src/GrugSchool.Daemon, src/GrugSchool.Host, src/GrugSchool.Mcp, src/GrugSchool.Store)
+  contract: .config/dotnet-tools.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: .github/workflows/ci.yml, named by src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: global.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+check dependencies: 2 hub(s), 0 cycle(s) among the projects (informational, never red)
+  src/GrugSchool.Core is referenced by 5 projects, so a change there reaches all of them
+  src/GrugSchool.Store is referenced by 4 projects, so a change there reaches all of them
+check demon watch: no .grugschool/manifest.tsv, so there are no pages to measure
+check history: 435 commit(s) read (informational, never red)
+  changes most: src/GrugSchool.Core/Render.fs (118 commit(s))
+  changes most: src/GrugSchool.Cli/Program.fs (108 commit(s))
+  changes most: tests/GrugSchool.Tests/RenderTests.fs (108 commit(s))
+  changes together: src/GrugSchool.Core/Render.fs and tests/GrugSchool.Tests/RenderTests.fs (79 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and src/GrugSchool.Core/Render.fs (39 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and tests/GrugSchool.Tests/RenderTests.fs (37 commit(s))
+check no-swallow: 28 site(s) held against 28 debt entry(ies), 0 finding(s)
+=== after ===
+check prose: 396 file(s) read (46 of the repository's own, named by .grugschool/prose-scope.txt), 0 stale scope line(s), 0 finding(s)
+check manifest: no .grugschool/manifest.tsv under ., so pages are not held against one
+check manifest topics: no .grugschool/manifest.tsv under ., so no row names a topic
+check substance: 6 chapter(s), 0 page row(s), 0 topic(s), 0 quiz question(s)
+check review: 0 drafted page(s), 0 review row(s), 0 finding(s), informational
+check concepts: no .grugschool/topics here, so there is no ladder to hold
+check pedagogy: no .grugschool/topics here, so there are no pages to read
+check page-kinds: no .grugschool/topics here, so there are no pages to read
+check quizzes: no .grugschool/quizzes here, so there are no lists to hold
+check quiz small-sample: 0 quiz(zes) below 5 choice questions over the written 40 percent slot or 50 percent length thresholds (measurement, never red)
+check quiz-whys: no .grugschool/quizzes here, so there are no answers to explain
+check wording: no .grugschool/wording here, so there is nothing to hold
+check exercises: no .grugschool/exercises here, so there are no forms registered
+check citations: no school text under .grugschool/, so there is nothing to hold
+check fences: no school text under .grugschool/, so there is nothing to hold
+check proofs: sandbox: bubblewrap, with no network, an empty home apart from the toolchains, and a writable repository
+check proofs: 0 proof(s) run, 0 held, 0 failed
+check snippets: 0 runnable snippet(s) run, 0 held, 0 failed
+check risks: no .grugschool/topics here, so there is no school to hold
+check levels: no .grugschool/levels.tsv, so pages print the rank alone (informational)
+  write the file to name the six levels, or run grugschool new in a fresh school for a starting one
+check proof depth: every page with a proof ships a body, not just a label
+check analyzers: src/GrugSchool.Cli: 37 finding(s) (SAGE-005 x 23, SAGE-007 x 14)
+check analyzers: src/GrugSchool.Core: 88 finding(s) (SAGE-004 x 2, SAGE-005 x 84, SAGE-007 x 2)
+check analyzers: src/GrugSchool.Daemon: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Host: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Mcp: 0 finding(s) (0)
+check analyzers: src/GrugSchool.Store: 6 finding(s) (SAGE-004 x 3, SAGE-005 x 3)
+check coverage: no .grugschool/coverage/scaffold.tsv and no .grugschool/coverage/arrivals.tsv, so there is nothing the cap bounds
+check engine: no .grugschool/engine.tsv, so no engine is required (informational)
+check storyboards: no .grugschool/storyboards here, so there is no script to hold
+check battles: no .grugschool/battles.txt here, so no battle is declared
+check landing: no .grugschool/landing.md here, so there is no landing to hold
+check roll-in: no .grugschool/manifest.tsv under ., so there is nothing to roll in
+check start page: no .grugschool/start.md, so the first page carries only the engine's welcome (informational)
+  write the entrance: what the repo does, the decisions worth knowing before reading any code, and a diagram or two
+check lay of the land: 7 project(s), 1 language(s): F# (src/GrugSchool.Cli, src/GrugSchool.Core, src/GrugSchool.Daemon, src/GrugSchool.Host, src/GrugSchool.Mcp, src/GrugSchool.Store)
+  contract: .config/dotnet-tools.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: .github/workflows/ci.yml, named by src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: global.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+check dependencies: 2 hub(s), 0 cycle(s) among the projects (informational, never red)
+  src/GrugSchool.Core is referenced by 5 projects, so a change there reaches all of them
+  src/GrugSchool.Store is referenced by 4 projects, so a change there reaches all of them
+check demon watch: no .grugschool/manifest.tsv, so there are no pages to measure
+check history: 435 commit(s) read (informational, never red)
+  changes most: src/GrugSchool.Core/Render.fs (118 commit(s))
+  changes most: src/GrugSchool.Cli/Program.fs (108 commit(s))
+  changes most: tests/GrugSchool.Tests/RenderTests.fs (108 commit(s))
+  changes together: src/GrugSchool.Core/Render.fs and tests/GrugSchool.Tests/RenderTests.fs (79 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and src/GrugSchool.Core/Render.fs (39 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and tests/GrugSchool.Tests/RenderTests.fs (37 commit(s))
+check no-swallow: 28 site(s) held against 28 debt entry(ies), 0 finding(s)
+$ ls -la /tmp/grugschool-host-school-* 2>/dev/null | head -30
+/tmp/grugschool-host-school-1a73c7cc7c444fc6b2d820c7e7c3013e:
+total 0
+drwxr-xr-x     4 will will     80 Nov 20 18:56 .
+drwxrwxrwt 20083 root root 706100 Nov 27 01:16 ..
+drwxr-xr-x     4 will will    100 Nov 20 18:56 .grugschool
+drwxr-xr-x     2 will will     40 Nov 20 18:56 src
+
+/tmp/grugschool-host-school-4048bb86610c42138f0fefe086ae0acd:
+total 0
+drwxr-xr-x     4 will will     80 Nov 20 18:56 .
+drwxrwxrwt 20083 root root 706100 Nov 27 01:16 ..
+drwxr-xr-x     4 will will    100 Nov 20 18:56 .grugschool
+drwxr-xr-x     2 will will     40 Nov 20 18:56 src
+
+/tmp/grugschool-host-school-74136cbe1b664efe90c65e19f70dba6f:
+total 0
+drwxr-xr-x     4 will will     80 Nov 20 18:56 .
+drwxrwxrwt 20083 root root 706100 Nov 27 01:16 ..
+drwxr-xr-x     4 will will    100 Nov 20 18:56 .grugschool
+drwxr-xr-x     2 will will     40 Nov 20 18:56 src
+
+/tmp/grugschool-host-school-81f968ba43a9414a9bf9dd1a14427324:
+total 0
+drwxr-xr-x     4 will will     80 Nov 20 18:56 .
+drwxrwxrwt 20083 root root 706100 Nov 27 01:16 ..
+drwxr-xr-x     4 will will    100 Nov 20 18:56 .grugschool
+drwxr-xr-x     2 will will     40 Nov 20 18:56 src
+
+/tmp/grugschool-host-school-ad964c11964441a8a5435fb5e0fccaf4:
+total 0
+> plan · deepseek-v4.1-flash
+$ grep -rn "is unreviewed" /tmp/engine-probe4-b03dc00bef6e4756bc72e879e0811b2b 2>/dev/null | head -5; ls /tmp/engine-probe4-b03dc00bef6e4756bc72e879e0811b2b | head
+grugschool.dll
+$ ls /home/will/Work | head -40; echo "---"; find /home/will/Work -maxdepth 3 -iname '*grug*' 2>/dev/null | head
+agents-md
+Bozzetto
+career-search
+code-city
+CsharpDsaPractice
+daily
+dashboard-shots
+datastar
+datastarv2
+discord-export
+Falco.Datastar
+fcs-check
+fsadvent-video
+fsharp-compiler-services
+fsharp-il-repro
+grugschool
+grugschool-wt
+harvey
+herdr
+HotReloadRumble
+install2.log
+Ionide-nvim
+molina
+molina-mongo-claim
+molina-mongo-proof
+molina-mongo-snapshot
+molina-mongo-target
+molina-outreach
+monomod-net11
+nehemiah
+nehemiah-plans
+net-schools
+net-schools2
+net-schools3
+odinroot
+OdisTimetableDownloaderMAUI10
+onboarding-trials
+pong-odin
+pwshProfile
+react-learn
+---
+/home/will/Work/OdisTimetableDownloaderMAUI10/grug-explainer.html
+/home/will/Work/SageFs/.grugschool
+/home/will/Work/SageTech/scripts/apply-grugschool-art.cjs
+/home/will/Work/grugschool-wt
+/home/will/Work/grugschool
+/home/will/Work/grugschool/.grugschool
+/home/will/Work/grugschool/.playwright-mcp/grug-index-desktop.png
+/home/will/Work/grugschool/.playwright-mcp/grug-bands-desktop.png
+/home/will/Work/grugschool/.playwright-mcp/grug-band-mid.png
+/home/will/Work/grugschool/.playwright-mcp/grug-band-mobile.png
+> plan · deepseek-v4.1-flash
+$ grep -rn "is unreviewed" /home/will/Work/grugschool/src 2>/dev/null | head -10
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:374:      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+$ grep -rn "already has a topic" /home/will/Work/grugschool/src /home/will/Work/grugschool/tests 2>/dev/null | head -10
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:11:// one of the project's would put a made-up page in the manifest. A page that already has a topic would be a second row
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:163:               refuse (sprintf "%s already has a topic: pick a source file no topic explains" already.Value)
+/home/will/Work/grugschool/tests/GrugSchool.Tests/DoorTests.fs:1094:      testCase "draft: a project whose source file already has a topic is skipped and never asked for again" <| fun () ->
+/home/will/Work/grugschool/tests/GrugSchool.Tests/DraftsTests.fs:138:      Expect.isTrue "already has a topic" ((List.head taken).Why.Contains "already has a topic")
+> plan · deepseek-v4.1-flash
+$ sed -n '300,400p' /home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs
+let prefix = GrugSchool.Content.schoolDirectory + "/"
+  if normal.StartsWith prefix then normal.Substring prefix.Length else normal
+
+let belongsToPage (page: string) (line: string) =
+  let trimmed = line.Trim ()
+  trimmed <> "" && not (trimmed.StartsWith "#")
+  && (line.Split '\t' |> Array.tryHead |> Option.exists ((=) page))
+
+/// Replace the row for one page with a new one, keeping the header and every other row.
+let upsertReviewText (page: string) (review: Review) (text: string) : string =
+  let lines = text.Replace("\r\n", "\n").Split '\n' |> Array.toList
+  let header = if lines |> List.exists (fun line -> (line.Trim ()).StartsWith "#") then [] else [ reviewsComment ]
+  let kept = lines |> List.filter (fun line -> line.Trim () <> "" && not (belongsToPage page line))
+  String.concat "\n" (header @ kept @ [ reviewRow page review ]) + "\n"
+
+/// Drop the rows of pages that are no longer drafted.
+let removeReviewText (pages: string list) (text: string) : string =
+  let targets = pages |> Set.ofList
+  let lines = text.Replace("\r\n", "\n").Split '\n' |> Array.toList
+  let kept =
+    lines
+    |> List.filter (fun line ->
+         let trimmed = line.Trim ()
+         trimmed <> ""
+         && (line.Split '\t' |> Array.tryHead |> Option.forall (fun page -> not (Set.contains page targets))))
+  String.concat "\n" kept + "\n"
+
+/// The pages a school drafted: the Markdown under its topics and bridges directories.
+let draftedPagesAt (root: string) : string list =
+  [ "topics"; "bridges" ]
+  |> List.collect (fun folder ->
+       let directory = Path.Combine (root, GrugSchool.Content.schoolDirectory, folder)
+       if not (Directory.Exists directory) then
+         []
+       else
+         Directory.GetFiles (directory, "*.md", SearchOption.AllDirectories)
+         |> Array.map (fun path ->
+              Path.GetRelativePath (Path.Combine (root, GrugSchool.Content.schoolDirectory), path) |> pageKeyOf)
+         |> Array.sort
+         |> List.ofArray)
+
+/// Record a review for one drafted page. The caller supplies the by text, and the engine writes exactly that text.
+let writeReviewRow (root: string) (path: string) (review: Review) : unit =
+  let file = Path.Combine (root, reviewsFile)
+  let text = if File.Exists file then File.ReadAllText file else ""
+  File.WriteAllText (file, upsertReviewText (pageKeyOf path) review text)
+
+/// Drop the rows of files the draft loop moved out of the school.
+let removeReviewRows (root: string) (paths: string list) : unit =
+  let file = Path.Combine (root, reviewsFile)
+  if File.Exists file then
+    File.WriteAllText (file, removeReviewText (paths |> List.map pageKeyOf) (File.ReadAllText file))
+
+/// The review half of a check. It prints its findings in both modes; a school that asks for reviews turns them red.
+let runReviewCheck (root: string) : int =
+  let file = Path.Combine (root, reviewsFile)
+  let loaded = if File.Exists file then parseReviews (File.ReadAllText file) else Result.Ok []
+  match loaded with
+  | Result.Error refusal ->
+    printfn "refusal: %s" (describeReviewRefusal refusal)
+    exitRefused
+  | Result.Ok rows ->
+    let pages = draftedPagesAt root
+    let findings = reviewFindings pages rows
+    let required = File.Exists (Path.Combine (root, reviewRequiredFile))
+    printfn
+      "check review: %d drafted page(s), %d review row(s), %d finding(s), %s"
+      (List.length pages)
+      (List.length rows)
+      (List.length findings)
+      (if required then "review required" else "informational")
+    for finding in findings do
+      match finding with
+      | MissingReview (page, action) -> printfn "  %s has no review row; %s" page action
+      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+      | RejectedStillVisible (page, reason, action) -> printfn "  %s was rejected: %s; %s" page reason action
+      | StaleReviewRow (page, action) -> printfn "  %s has a review row but is not drafted; %s" page action
+    if required && not (List.isEmpty findings) then exitRed else exitClean
+
+/// The ladder half of a check: every topic file parsed, the ladder's arithmetic held against them, and the
+/// accepted list read from where a school keeps it. Returns the exit code this half wants, so the caller can take
+/// the worst of the halves rather than whichever finished last.
+let runConceptCheck (root: string) : int =
+  let topicsDirectory = Path.Combine (root, GrugSchool.Content.schoolDirectory, "topics")
+  // The review of drafted pages is held in this half because the orchestration that names the report's halves sits
+  // outside this change. It runs even where there are no topics, since a bridge page can be drafted on its own.
+  let reviewExit = runReviewCheck root
+  if not (Directory.Exists topicsDirectory) then
+    printfn "check concepts: no %s here, so there is no ladder to hold" (GrugSchool.Content.schoolDirectory + "/topics")
+    reviewExit
+  else
+    let loaded = loadTopicsFromDirectory root
+    match loaded with
+    | Result.Error failure ->
+      printfn "refusal: %s" (describeLoadFailure failure)
+      max exitRefused reviewExit
+    | Result.Ok topics ->
+      let accepted = acceptedConceptsOf root
+      let ladderReport = GrugSchool.ConceptLint.check accepted topics
+      let countFindings = conceptCountFindings topics
+      let tutorialFindings = tutorialConceptCountFindings topics
+$ sed -n '120,200p' /home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs
+let bodyOf (lines: string list) : string =
+  let trimmed =
+    lines
+    |> List.skipWhile (fun line -> line.Trim () = "")
+    |> List.rev
+    |> List.skipWhile (fun line -> line.Trim () = "")
+    |> List.rev
+  let unwrapped =
+    match trimmed with
+    | first :: second :: _ when first.TrimStart().StartsWith ("```", StringComparison.Ordinal) && second.Trim () = "---" && (List.last trimmed).Trim () = "```" ->
+      trimmed |> List.tail |> List.take (List.length trimmed - 2)
+    | _ -> trimmed
+  String.Join ("\n", unwrapped) + "\n"
+
+/// Read a reply into the files it holds and the problems it has. `explainable` is the source files of the project,
+/// `taken` the pages that already have a topic. Chatter before the first header is no file's.
+let parseReply (explainable: string list) (taken: string list) (reply: string) : DraftFile list * Problem list =
+  let lines = reply.Replace("\r\n", "\n").Split '\n' |> List.ofArray
+  let starts = lines |> List.indexed |> List.filter (fun (_, line) -> headerPattern.IsMatch line) |> List.map fst
+  if List.isEmpty starts then
+    [], [ { Header = ""; Why = noFileInReply } ]
+  else
+    let ends = (List.tail starts) @ [ List.length lines ]
+    let segments =
+      List.zip starts ends
+      |> List.map (fun (start, finish) ->
+           let header = List.item start lines
+           let found = headerPattern.Match header
+           header, found.Groups.[1].Value, found.Groups.[2].Value, lines |> List.skip (start + 1) |> List.take (finish - start - 1))
+    let files, problems, _, _ =
+      segments
+      |> List.fold
+           (fun (files: DraftFile list, problems: Problem list, names: Set<string>, pages: Set<string>) (header, name, explains, body) ->
+             let refuse why = files, problems @ [ { Header = header; Why = why } ], names, pages
+             let text = bodyOf body
+             let paths = pathsOfHeader explains
+             let foreign = paths |> List.tryFind (fun path -> not (List.contains path explainable))
+             let already = paths |> List.tryFind (fun path -> List.contains path taken || Set.contains path pages)
+             if not (validName name) then refuse (nameWhy name)
+             elif List.isEmpty paths then refuse "the header names no source file: name one or more paths after explains"
+             elif foreign.IsSome then
+               refuse (sprintf "%s is not a source file of this project: pick one of the files the brief lists" foreign.Value)
+             elif already.IsSome then
+               refuse (sprintf "%s already has a topic: pick a source file no topic explains" already.Value)
+             elif Set.contains name names then refuse (sprintf "the name %s is used twice in this reply" name)
+             elif not (text.StartsWith ("---", StringComparison.Ordinal)) then
+               refuse "the file does not open with frontmatter: start it with a line of three hyphens, tier: 1 (or another tier from 1 to 6), and a closing line of three hyphens"
+             else
+               files @ [ { Name = name; Explains = String.concat "," paths; Text = text } ], problems, Set.add name names, (paths |> List.fold (fun set path -> Set.add path set) pages))
+           ([], [], Set.empty, Set.empty)
+    files, problems
+
+/// The manifest row a file adds: the page it explains, a tab, and the topic.
+/// Whether a project still needs a draft: no file of it has a topic in the manifest yet. A project the owner wrote
+/// about by hand, or one an earlier run drafted, is left alone, so a second run asks only for what is missing. A project
+/// whose drafts were all rejected has no row, so it is asked again.
+let needsDrafting (pages: string list) (chapter: Chapters.Chapter) : bool =
+  not (chapter.Reading |> List.exists (fun file -> List.contains file.Path pages))
+
+/// Whether a chapter holds no file a topic could explain: its Reading list is empty. A brief for such a chapter
+/// would name no source file, so the door skips it before the model is called.
+let hasNothingToExplain (chapter: Chapters.Chapter) : bool = List.isEmpty chapter.Reading
+
+/// Split the chapters that still need drafting into those to draft and those with nothing to explain, order kept.
+/// The caller holds the list that needs drafting, so the same split serves topics and bridges.
+let splitForDrafting (chapters: Chapters.Chapter list) : Chapters.Chapter list * Chapters.Chapter list =
+  chapters |> List.partition (fun chapter -> not (hasNothingToExplain chapter))
+
+/// One manifest row per source file the topic explains. A page that spans several files owes a row for each, so the
+/// manifest and the coverage half see every file the draft taught.
+let manifestRowsOf (file: DraftFile) : string list =
+  pathsOfHeader file.Explains |> List.map (fun path -> path + "\t" + file.Name)
+
+let manifestRowOf (file: DraftFile) : string = file.Explains + "\t" + file.Name
+
+/// The lines of the gate's output that name any of the drafts. A name matches as a whole word, so `types` is not found
+/// inside `types-first`.
+let findingsFor (names: string list) (output: string) : string list =
+  let patterns = names |> List.map (fun name -> Regex ("(?<![a-z0-9-])" + Regex.Escape name + "(?![a-z0-9-])"))
+  output.Replace("\r\n", "\n").Split '\n'
+  |> Array.map (fun line -> line.Trim ())
+> plan · deepseek-v4.1-flash
+$ grep -rn "parseReply\|taken" /home/will/Work/grugschool/src --include=*.fs | head -40
+/home/will/Work/grugschool/src/GrugSchool.Cli/Args.fs:462:      // The scan flag is taken out before the mode flags are read. The door reads the same command line for the opt-in,
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:390:        let taken = manifestPages () |> List.filter (fun page -> not (List.contains page ourPages))
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:391:        GrugSchool.Drafts.parseReply explainable taken reply
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:418:        let files, problems = GrugSchool.Bridges.parseReply language known reply
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:120:// the section the writer must support, taken from the pedagogy contract so the brief and the gate cannot drift apart.
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:821:/// The local links of a page, with the fragment and query taken off the target. Remote links are not file links, so
+/home/will/Work/grugschool/src/GrugSchool.Cli/DaemonDoor.fs:46:/// will not read is never taken as empty. A change reads, decides and writes only when the file still holds what it read,
+/home/will/Work/grugschool/src/GrugSchool.Cli/ImproveDoor.fs:123:/// One staged pass over the pages the school already holds. The first `limit` pages not yet improved are taken in
+/home/will/Work/grugschool/src/GrugSchool.Cli/ResourcesDoor.fs:113:    match Resources.parseReply (File.ReadAllText replyPath) with
+/home/will/Work/grugschool/src/GrugSchool.Core/Bridges.fs:53:let parseReply (language: string) (known: string list) (reply: string) : BridgeFile list * Drafts.Problem list =
+/home/will/Work/grugschool/src/GrugSchool.Core/Chapters.fs:231:       (fun (taken: Map<string, int>, assigned: (string * string) list) directory ->
+/home/will/Work/grugschool/src/GrugSchool.Core/Chapters.fs:233:         match Map.tryFind slug taken with
+/home/will/Work/grugschool/src/GrugSchool.Core/Chapters.fs:234:         | None -> Map.add slug 1 taken, assigned @ [ directory, slug ]
+/home/will/Work/grugschool/src/GrugSchool.Core/Chapters.fs:237:           Map.add slug next taken, assigned @ [ directory, sprintf "%s-%d" slug next ])
+/home/will/Work/grugschool/src/GrugSchool.Core/CodeComments.fs:6:// taken off, and every other line becomes empty. The prose rules then run over it as they run over a page, and a finding names
+/home/will/Work/grugschool/src/GrugSchool.Core/CostPlan.fs:5:// (`Briefs.tokensOf`). The output is taken to be about the page, rewritten. Both are planning sizes. A dollar figure
+/home/will/Work/grugschool/src/GrugSchool.Core/Dependencies.fs:57:      let assigned, group = reverseNeighbours node |> List.fold (fun (taken, takenGroup) next -> gather taken takenGroup next) (assigned, group)
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:117:/// The body of a segment with blank lines trimmed off both ends and a code fence around the whole file taken off. A fence
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:135:/// `taken` the pages that already have a topic. Chatter before the first header is no file's.
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:136:let parseReply (explainable: string list) (taken: string list) (reply: string) : DraftFile list * Problem list =
+/home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs:157:             let already = paths |> List.tryFind (fun path -> List.contains path taken || Set.contains path pages)
+/home/will/Work/grugschool/src/GrugSchool.Core/Exercise.fs:64:            // The blank rule belongs to this format, taken through the shared helper: every field is required
+/home/will/Work/grugschool/src/GrugSchool.Core/Fences.fs:8:// WHAT COUNTS AS A MATCH. The block's lines, compared with their surrounding white space taken out, appear as one
+/home/will/Work/grugschool/src/GrugSchool.Core/Markdown.fs:353:/// source anchor is not mistaken for a proof of behaviour. This is the one test `prepare` uses for the callout label.
+/home/will/Work/grugschool/src/GrugSchool.Core/Prose.fs:16:// WHAT COUNTS AS PROSE. Markdown outside a fence and outside frontmatter, with code spans taken out (a word in one
+/home/will/Work/grugschool/src/GrugSchool.Core/Prose.fs:17:// is a literal to type), link targets taken out (a path is not a sentence), and quoted lines left alone (quoted
+/home/will/Work/grugschool/src/GrugSchool.Core/Render.fs:80:/// can jump to it), and its words with the markup taken out. The first piece, before any heading below the title,
+/home/will/Work/grugschool/src/GrugSchool.Core/Render.fs:200:/// block (a `# comment` inside a shell or Python fence is not a heading), with code-span backticks taken out of
+/home/will/Work/grugschool/src/GrugSchool.Core/Render.fs:219:/// The words of some HTML with the markup taken out: tags become spaces, entities are decoded, runs of white space
+/home/will/Work/grugschool/src/GrugSchool.Core/Render.fs:228:/// the id the page's heading carries and a hit can link straight to it. A wording token is taken out first: the
+/home/will/Work/grugschool/src/GrugSchool.Core/Render.fs:3054:  /// The first command of the first shell fence in a topic body, with the prompt and the wrapper prefix taken off.
+/home/will/Work/grugschool/src/GrugSchool.Core/Scaffold.fs:135:/// comment, so a page that happens to use the same words in its own prose is not taken for the placeholder.
+/home/will/Work/grugschool/src/GrugSchool.Core/SchoolRegistry.fs:6:// no school, a name taken and a root taken, each with what to do. The file `~/.grugschool/schools.tsv` (header
+/home/will/Work/grugschool/src/GrugSchool.Core/SchoolRegistry.fs:131:    | Some taken ->
+/home/will/Work/grugschool/src/GrugSchool.Core/SchoolRegistry.fs:132:      Result.Error (NameTaken (schoolNameText entry.Name, entryRootText taken, "pick another name, or remove the one that holds it first"))
+/home/will/Work/grugschool/src/GrugSchool.Core/SchoolRegistry.fs:135:      | Some taken ->
+/home/will/Work/grugschool/src/GrugSchool.Core/SchoolRegistry.fs:136:        Result.Error (RootTaken (root, schoolNameText taken.Name, "that directory is already registered: use its name, or remove it first"))
+/home/will/Work/grugschool/src/GrugSchool.Core/SiteAssets.fs:12:// release they were taken from; the grammar beside the core is why an fsharp fence highlights at all.
+/home/will/Work/grugschool/src/GrugSchool.Core/QuizWhy.fs:28:    "write a reason under this question's id that adds a cause the question does not state, with at least %d words and under %d percent of its distinct words taken from the prompt"
+/home/will/Work/grugschool/src/GrugSchool.Core/FloorplanModel.fs:561:/// The parts one connection away, in either direction, with repeats taken out.
+$ ls -la .grugschool/review-required 2>/dev/null; grep -rn "reviewRequiredFile\|review-required" /home/will/Work/grugschool/src --include=*.fs | head -10
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:202:let reviewRequiredFile = GrugSchool.Content.inSchool "review-required.txt"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:364:    let required = File.Exists (Path.Combine (root, reviewRequiredFile))
+> plan · deepseek-v4.1-flash
+$ sed -n '340,470p' /home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs
+Console.Out.Flush ()
+  let started = DateTime.UtcNow
+  let run = runTool (GrugSchool.Harnesses.invocationOf tool promptPath) toolTimeoutMinutes
+  let took = int (DateTime.UtcNow - started).TotalSeconds
+  File.WriteAllText (Path.Combine (briefsDirectory, "school-entrance.reply0.txt"), run.Reply)
+  if run.TimedOut then
+    printfn "no answer in %d minutes" toolTimeoutMinutes
+    { Project = "school entrance"; Accepted = []; Rejected = []; Refused = []; Failure = Some (sprintf "%s gave no answer in %d minutes" tool.Label toolTimeoutMinutes); StopsRun = false }
+  elif String.IsNullOrWhiteSpace run.Reply then
+    let kind = GrugSchool.Harnesses.classify tool run.ExitCode run.Errors
+    let reason = GrugSchool.Harnesses.reasonOf kind
+    printfn "%s (exit %d, %ds)" reason run.ExitCode took
+    { Project = "school entrance"; Accepted = []; Rejected = []; Refused = []; Failure = Some reason; StopsRun = (match kind with GrugSchool.Harnesses.StopRun _ -> true | _ -> false) }
+  else
+    match GrugSchool.Drafts.riskLedgerOf run.Reply with
+    | Some page when page.Contains "# " && not (page.Contains GrugSchool.Scaffold.startPlaceholderMarker) ->
+      File.WriteAllText (GrugSchool.Scaffold.startPagePath, page)
+      printfn "entrance written (%ds), so the start page carries no scaffold marker" took
+      { Project = "school entrance"
+        Accepted = [ "start.md" ]
+        Rejected = []
+        Refused = []
+        Failure = None
+        StopsRun = false }
+    | _ ->
+      printfn "no usable entrance in the answer (%ds)" took
+      { Project = "school entrance"
+        Accepted = []
+        Rejected = []
+        Refused = []
+        Failure = Some noEntranceInReply
+        StopsRun = false }
+
+/// What differs between drafting topics and drafting bridges. The tool, the gate, the repairs and the quarantine are the
+/// same for both.
+type DraftMode =
+  { /// Read a reply into files. The argument is the pages the files of this run already hold.
+    Parse: string list -> string -> GrugSchool.Drafts.DraftFile list * GrugSchool.Drafts.Problem list
+    PathOf: string -> string
+    Register: GrugSchool.Drafts.DraftFile list -> unit
+    Unregister: GrugSchool.Drafts.DraftFile list -> unit
+    Repair: string -> GrugSchool.Drafts.DraftFile list -> string list -> string
+    /// Added to a chapter's slug in the names of the files a run leaves beside the briefs, so the topic run and each
+    /// language's bridge run keep their replies and rejected drafts apart.
+    Tag: string }
+
+/// Topics: the tool explains source files of the project, each file a topic names gets a manifest row.
+let topicMode (explainable: string list) : DraftMode =
+  { Parse =
+      fun ourPages reply ->
+        let taken = manifestPages () |> List.filter (fun page -> not (List.contains page ourPages))
+        GrugSchool.Drafts.parseReply explainable taken reply
+    PathOf = fun name -> Path.Combine (GrugSchool.Content.schoolDirectory, "topics", name + ".md")
+    Register = fun files -> if not (List.isEmpty files) then addManifestRows (files |> List.collect GrugSchool.Drafts.manifestRowsOf)
+    Unregister = fun files -> removeManifestRows (files |> List.collect GrugSchool.Drafts.manifestRowsOf)
+    Repair = GrugSchool.Drafts.repairBriefOf
+    Tag = "" }
+
+/// Take the files a stage wrote out of the school before the critic's repair asks for them again. A fresh draft run
+/// owns none of the first run's files, so without this it refuses to overwrite them and the repair ships nothing.
+let clearForRepair (mode: DraftMode) (outcome: ChapterOutcome) : unit =
+  let manifest = Path.Combine (GrugSchool.Content.schoolDirectory, "manifest.tsv")
+  if File.Exists manifest then
+    File.ReadAllLines manifest
+    |> Array.filter (fun line ->
+         let fields = line.Split '\t'
+         not (fields.Length >= 2 && List.contains fields.[1] outcome.Accepted))
+    |> fun kept -> File.WriteAllLines (manifest, kept)
+  for name in outcome.Accepted do
+    let path = mode.PathOf name
+    if File.Exists path then File.Delete path
+  GrugSchool.Cli.ChecksContent.removeReviewRows "." (outcome.Accepted |> List.map mode.PathOf)
+
+/// Bridges: the tool writes a sidecar for each name in `known`, in one comfort language. The manifest is not touched.
+let bridgeMode (language: string) (known: string list) : DraftMode =
+  let asBridge (file: GrugSchool.Drafts.DraftFile) : GrugSchool.Bridges.BridgeFile = { Language = language; Name = file.Name; Text = file.Text }
+  { Parse =
+      fun _ reply ->
+        let files, problems = GrugSchool.Bridges.parseReply language known reply
+        (files |> List.map (fun file -> { Name = file.Name; Explains = language; Text = file.Text } : GrugSchool.Drafts.DraftFile)), problems
+    PathOf = fun name -> GrugSchool.Bridges.pathOf language name
+    Register = ignore
+    Unregister = ignore
+    Repair = fun original drafts findings -> GrugSchool.Bridges.repairBriefOf original (drafts |> List.map asBridge) findings
+    Tag = ".bridge-" + language }
+
+/// Draft the topics of one project: ask the tool, write what it answers, hold the files to the gate, and send the gate's
+/// findings back for up to two repairs. A file that is still red after that is moved out of the school into the briefs
+/// directory with its findings, so nothing that failed the gate stays in a school that ships. `gate` answers the whole
+/// output of `check .` for the school as it stands; the real one starts this program, and a test hands in a fixed one.
+let draftChapterWith (gate: unit -> string) (tool: GrugSchool.Harnesses.Harness) (mode: DraftMode) (briefName: string) (chapter: GrugSchool.Chapters.Chapter) (brief: GrugSchool.Briefs.Brief) : ChapterOutcome =
+  let briefsDirectory = Path.Combine (GrugSchool.Content.schoolDirectory, "briefs")
+  let topicPath (name: string) = mode.PathOf name
+  let mutable ours : GrugSchool.Drafts.DraftFile list = []
+  let mutable lastFindings : string list = []
+  let mutable refused : string list = []
+  let mutable failure : string option = None
+  let mutable stopsRun = false
+  let mutable round = 0
+  let mutable finished = false
+  let mutable promptPath = Path.GetFullPath (Path.Combine (briefsDirectory, briefName))
+  let askAt (roundNow: int) (path: string) : ToolRun * int =
+    printf "  %s: asking %s%s ... " chapter.Directory tool.Label (if roundNow > 0 then sprintf " to repair (%d of %d)" roundNow repairRounds else "")
+    Console.Out.Flush ()
+    let started = DateTime.UtcNow
+    let answer = runTool (GrugSchool.Harnesses.invocationOf tool path) toolTimeoutMinutes
+    answer, int (DateTime.UtcNow - started).TotalSeconds
+  while not finished do
+    let first = askAt round promptPath
+    // A hiccup the tool's own exit code names (no response, a dropped connection, a server error) is asked once more.
+    let run, seconds =
+      let answer, took = first
+      if String.IsNullOrWhiteSpace answer.Reply && not answer.TimedOut then
+        match GrugSchool.Harnesses.classify tool answer.ExitCode answer.Errors with
+        | GrugSchool.Harnesses.TryAgain reason ->
+          printfn "%s (exit %d, %ds), trying once more" reason answer.ExitCode took
+          askAt round promptPath
+        | _ -> first
+      else
+        first
+    File.WriteAllText (Path.Combine (briefsDirectory, sprintf "%s%s.reply%d.txt" chapter.Slug mode.Tag round), run.Reply)
+    if not (String.IsNullOrWhiteSpace run.Errors) then
+      File.WriteAllText (Path.Combine (briefsDirectory, sprintf "%s%s.errors%d.txt" chapter.Slug mode.Tag round), run.Errors)
+    if run.TimedOut then
+      printfn "no answer in %d minutes" toolTimeoutMinutes
+      failure <- Some (sprintf "%s gave no answer in %d minutes" tool.Label toolTimeoutMinutes)
+      finished <- true
+    elif String.IsNullOrWhiteSpace run.Reply then
+      let kind = GrugSchool.Harnesses.classify tool run.ExitCode run.Errors
+      let reason = GrugSchool.Harnesses.reasonOf kind
+      printfn "%s (exit %d, %ds)" reason run.ExitCode seconds
+> plan · deepseek-v4.1-flash
+$ grep -rn "writeReviewRow\|Review.Reviewed\|reviewed" /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs | grep -v "//" | head -20
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:193:  | Unreviewed
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:206:let reviewAction = "review this page and record reviewed with who reviewed it and a note, or rejected with a reason"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:208:let reviewStateAction = "write unreviewed, reviewed with a by and a note, or rejected with a reason in the note column"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:230:  | Unreviewed -> page + "\tunreviewed\t\t"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:231:  | Reviewed (by, note) -> sprintf "%s\treviewed\t%s\t%s" (flat page) (flat by) (flat note)
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:258:          | "unreviewed" -> loop (index + 1) (Set.add page seen) ((page, Unreviewed) :: rows)
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:259:          | "reviewed" when who <> "" && note <> "" -> loop (index + 1) (Set.add page seen) ((page, Reviewed (who, note)) :: rows)
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:260:          | "reviewed" -> Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:269:  | StillUnreviewed of page: string * nextAction: string
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:288:        | Some Unreviewed -> Some (StillUnreviewed (page, reviewAction))
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:342:let writeReviewRow (root: string) (path: string) (review: Review) : unit =
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:374:      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:399:  | GrugSchool.Risks.StillUnreviewed (id, at) -> sprintf "  %s: %s is still unreviewed; %s" (where at) id GrugSchool.Risks.stillUnreviewedAction
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:410:    "  %s:%d %s is no longer unreviewed; %s"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:517:          "check risks: %d catalog item(s) in %d class(es), %d handled, %d partial, %d missing, %d not applicable, %d unreviewed, %d finding(s)"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:524:          counted.Unreviewed
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:495:          GrugSchool.Cli.ChecksContent.writeReviewRow "." (topicPath file.Name) GrugSchool.Cli.ChecksContent.Unreviewed
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:811:                    printfn "  school risks: the reviewed ledger holds, so nothing was asked"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ScaffoldDoor.fs:145:            printfn "  wrote %s (every failure mode unreviewed until someone judges it)" risksFile
+/home/will/Work/grugschool/src/GrugSchool.Cli/ScaffoldDoor.fs:151:            printfn "  wrote %s (%d unreviewed risk id(s) grandfathered)" GrugSchool.Risks.debtFilePath (List.length ids)
+$ sed -n '470,620p' /home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs
+printfn "%s (exit %d, %ds)" reason run.ExitCode seconds
+      failure <- Some reason
+      stopsRun <- (match kind with GrugSchool.Harnesses.StopRun _ -> true | _ -> false)
+      finished <- true
+    else
+      let ourNames = ours |> List.map (fun file -> file.Name)
+      let ourPages = ours |> List.map (fun file -> file.Explains)
+      let files, problems = mode.Parse ourPages run.Reply
+      // A topic the person wrote is never overwritten: only a name this run wrote may be written again.
+      let writable, blocked =
+        files |> List.partition (fun file -> List.contains file.Name ourNames || not (File.Exists (topicPath file.Name)))
+      refused <-
+        (problems |> List.map (fun problem -> if problem.Header = "" then problem.Why else sprintf "%s: %s" problem.Header problem.Why))
+        @ (blocked |> List.map (fun file -> sprintf "%s: a topic named %s already exists and was not written by this run, so it is left alone" file.Name file.Name))
+      let previousPaths = ours |> List.map (fun file -> topicPath file.Name)
+      // A file this run wrote before does not keep its old review: new words need a new look.
+      GrugSchool.Cli.ChecksContent.removeReviewRows "." previousPaths
+      mode.Unregister ours
+      for file in ours do
+        if File.Exists (topicPath file.Name) then File.Delete (topicPath file.Name)
+      ours <- writable
+      if not (List.isEmpty writable) then
+        for file in writable do
+          Directory.CreateDirectory (Path.GetDirectoryName (topicPath file.Name)) |> ignore
+          File.WriteAllText (topicPath file.Name, file.Text)
+          GrugSchool.Cli.ChecksContent.writeReviewRow "." (topicPath file.Name) GrugSchool.Cli.ChecksContent.Unreviewed
+        mode.Register writable
+      if List.isEmpty writable then
+        printfn "no usable file in the answer (%ds)" seconds
+        lastFindings <- refused
+        finished <- true
+      else
+        printfn "%d file(s) (%ds), holding them to the gate" (List.length writable) seconds
+        let output = gate ()
+        let findings = GrugSchool.Drafts.findingsFor (writable |> List.map (fun file -> file.Name)) output
+        lastFindings <- findings
+        if List.isEmpty findings && List.isEmpty refused then
+          finished <- true
+        elif round >= repairRounds then
+          finished <- true
+        else
+          round <- round + 1
+          let repairPath = Path.GetFullPath (Path.Combine (briefsDirectory, sprintf "%s%s.repair%d.txt" chapter.Slug mode.Tag round))
+          let asked = findings @ (refused |> List.map (fun reason -> "reply problem, " + reason))
+          File.WriteAllText (repairPath, mode.Repair brief.Text writable asked)
+          promptPath <- repairPath
+  if List.isEmpty lastFindings || List.isEmpty ours then
+    { Project = chapter.Directory; Accepted = ours |> List.map (fun file -> file.Name); Rejected = []; Refused = refused; Failure = failure; StopsRun = stopsRun }
+  else
+    // Still red after the repairs: keep the files and their findings beside the briefs, take them out of the school.
+    let rejectedDirectory = Path.Combine (briefsDirectory, chapter.Slug + mode.Tag + ".rejected")
+    Directory.CreateDirectory rejectedDirectory |> ignore
+    mode.Unregister ours
+    for file in ours do
+      File.WriteAllText (Path.Combine (rejectedDirectory, file.Name + ".md"), file.Text)
+      File.Delete (topicPath file.Name)
+    GrugSchool.Cli.ChecksContent.removeReviewRows "." (ours |> List.map (fun file -> topicPath file.Name))
+    File.WriteAllText (Path.Combine (rejectedDirectory, "findings.txt"), String.Join ("\n", lastFindings) + "\n")
+    { Project = chapter.Directory
+      Accepted = []
+      Rejected = ours |> List.map (fun file -> file.Name, lastFindings)
+      Refused = refused
+      Failure = failure
+      StopsRun = stopsRun }
+
+/// `draftChapterWith` judged by the real gate: this program run on the school's root.
+let draftChapter (tool: GrugSchool.Harnesses.Harness) (mode: DraftMode) (briefName: string) (chapter: GrugSchool.Chapters.Chapter) (brief: GrugSchool.Briefs.Brief) : ChapterOutcome =
+  draftChapterWith gateOutput tool mode briefName chapter brief
+
+/// The school's risk ledger, drafted before any chapter: the tool writes the whole ledger, the gate holds it, and the
+/// findings that name `.grugschool/risks.md` go back for up to two repairs. A chapter's repair loop filters findings to
+/// its own topic names, so those lines reach the school brief through `Drafts.riskFindings`.
+let draftRisksWith (gate: unit -> string) (tool: GrugSchool.Harnesses.Harness) (briefName: string) (brief: GrugSchool.Briefs.Brief) (firstReply: string option) : ChapterOutcome =
+  let briefsDirectory = Path.Combine (GrugSchool.Content.schoolDirectory, "briefs")
+  let mutable promptPath = Path.GetFullPath (Path.Combine (briefsDirectory, briefName))
+  let mutable lastFindings : string list = []
+  let mutable failure : string option = None
+  let mutable stopsRun = false
+  let mutable round = 0
+  let mutable finished = false
+  while not finished do
+    let run, took =
+      match firstReply with
+      | Some reply when round = 0 ->
+        // The door already asked this brief before it wrote anything. The reply is used as the first one, so the tool
+        // is not asked the same question twice.
+        printf "  school risks: asking %s%s ... " tool.Label (if round > 0 then sprintf " to repair (%d of %d)" round repairRounds else "")
+        Console.Out.Flush ()
+        { ExitCode = 0; Reply = reply; Errors = ""; TimedOut = false }, 0
+      | _ ->
+        printf "  school risks: asking %s%s ... " tool.Label (if round > 0 then sprintf " to repair (%d of %d)" round repairRounds else "")
+        Console.Out.Flush ()
+        let started = DateTime.UtcNow
+        let first = runTool (GrugSchool.Harnesses.invocationOf tool promptPath) toolTimeoutMinutes
+        if String.IsNullOrWhiteSpace first.Reply && not first.TimedOut then
+          match GrugSchool.Harnesses.classify tool first.ExitCode first.Errors with
+          | GrugSchool.Harnesses.TryAgain reason ->
+            printfn "%s (exit %d, %ds), trying once more" reason first.ExitCode (int (DateTime.UtcNow - started).TotalSeconds)
+            let again = runTool (GrugSchool.Harnesses.invocationOf tool promptPath) toolTimeoutMinutes
+            again, int (DateTime.UtcNow - started).TotalSeconds
+          | _ -> first, int (DateTime.UtcNow - started).TotalSeconds
+        else first, int (DateTime.UtcNow - started).TotalSeconds
+    File.WriteAllText (Path.Combine (briefsDirectory, sprintf "school-risks.reply%d.txt" round), run.Reply)
+    if run.TimedOut then
+      printfn "no answer in %d minutes" toolTimeoutMinutes
+      failure <- Some (sprintf "%s gave no answer in %d minutes" tool.Label toolTimeoutMinutes)
+      finished <- true
+    elif String.IsNullOrWhiteSpace run.Reply then
+      let kind = GrugSchool.Harnesses.classify tool run.ExitCode run.Errors
+      let reason = GrugSchool.Harnesses.reasonOf kind
+      printfn "%s (exit %d, %ds)" reason run.ExitCode took
+      failure <- Some reason
+      stopsRun <- (match kind with GrugSchool.Harnesses.StopRun _ -> true | _ -> false)
+      finished <- true
+    else
+      match GrugSchool.Drafts.riskLedgerOf run.Reply with
+      | None ->
+        printfn "no usable ledger in the answer (%ds)" took
+        failure <- Some GrugSchool.Drafts.noLedgerInReply
+        finished <- true
+      | Some ledger when not (GrugSchool.Drafts.riskLedgerHasEntries ledger) ->
+        printfn "no risk verdicts in the answer (%ds)" took
+        failure <- Some GrugSchool.Drafts.noLedgerEntriesInReply
+        finished <- true
+      | Some ledger ->
+        File.WriteAllText (risksFile, ledger)
+        printfn "ledger written (%ds), holding it to the gate" took
+        let output = gate ()
+        lastFindings <- GrugSchool.Drafts.riskFindings output
+        if List.isEmpty lastFindings then finished <- true
+        elif round >= repairRounds then finished <- true
+        else
+          round <- round + 1
+          let repairPath = Path.GetFullPath (Path.Combine (briefsDirectory, sprintf "school-risks.repair%d.txt" round))
+          File.WriteAllText (repairPath, GrugSchool.Drafts.riskRepairBriefOf brief.Text ledger lastFindings)
+          promptPath <- repairPath
+  if not (List.isEmpty lastFindings) then
+    let rejectedDirectory = Path.Combine (briefsDirectory, "school-risks.rejected")
+    Directory.CreateDirectory rejectedDirectory |> ignore
+    File.WriteAllText (Path.Combine (rejectedDirectory, "findings.txt"), String.Join ("\n", lastFindings) + "\n")
+  { Project = "school risks"
+    Accepted = if List.isEmpty lastFindings && failure.IsNone then [ "risks.md" ] else []
+    Rejected = if List.isEmpty lastFindings || failure.IsSome then [] else [ "risks.md", lastFindings ]
+    Refused = []
+    Failure = failure
+    StopsRun = stopsRun }
+
+/// `draftRisksWith` judged by the real gate: this program run on the school's root.
+let draftRisks (tool: GrugSchool.Harnesses.Harness) (briefName: string) (brief: GrugSchool.Briefs.Brief) (firstReply: string option) : ChapterOutcome =
+  draftRisksWith gateOutput tool briefName brief firstReply
+> plan · deepseek-v4.1-flash
+$ sed -n '195,260p' /home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs; echo "=== gateOutput ==="; grep -rn "let gateOutput" -A 30 /home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs
+/// The lines of the gate's output that name any of the drafts. A name matches as a whole word, so `types` is not found
+/// inside `types-first`.
+let findingsFor (names: string list) (output: string) : string list =
+  let patterns = names |> List.map (fun name -> Regex ("(?<![a-z0-9-])" + Regex.Escape name + "(?![a-z0-9-])"))
+  output.Replace("\r\n", "\n").Split '\n'
+  |> Array.map (fun line -> line.Trim ())
+  |> Array.filter (fun line -> line <> "" && patterns |> List.exists (fun pattern -> pattern.IsMatch line))
+  |> List.ofArray
+
+/// The gate's findings about the school's risk ledger. A chapter's repair loop filters findings to its own topic names,
+/// so the lines that name `.grugschool/risks.md` reach the school brief through this reader instead of being dropped.
+let riskFindings (output: string) : string list = findingsFor [ GrugSchool.Content.inSchool "risks.md" ] output
+
+/// The text of a draft as a reply would carry it, so a repair brief shows the tool its own file.
+let replyTextOf (file: DraftFile) : string =
+  sprintf "=== %s explains %s ===\n%s" file.Name file.Explains file.Text
+
+/// The brief for another try: the original brief, what the tool wrote, what the gate said about it, and the same reply
+/// format asked for again with every file whole.
+let repairBriefOf (originalBrief: string) (drafts: DraftFile list) (findings: string list) : string =
+  String.Join (
+    "\n\n",
+    [ originalBrief
+      "REPAIR ROUND"
+      "The files below are your previous reply. The gate (grugschool check .) found problems with them."
+      "YOUR PREVIOUS REPLY\n\n" + String.Join ("\n", drafts |> List.map replyTextOf)
+      "WHAT THE GATE FOUND\n\n" + String.Join ("\n", findings |> List.map (fun finding -> "  " + finding))
+      sprintf "Reply with the corrected files in the same format, each introduced by a line %s, or by %s when the file covers several paths, every file whole. Fix every finding. Do not change what the gate did not name." onePathHeaderShape headerShape ]
+  )
+  + "\n"
+
+/// The brief for another try at the risk ledger: the school brief, the ledger as written, and the gate's findings about
+/// that file. The reply asked for is the whole ledger again, so a finding naming `.grugschool/risks.md` stays in the loop.
+let riskRepairBriefOf (originalBrief: string) (ledger: string) (findings: string list) : string =
+  String.Join (
+    "\n\n",
+    [ originalBrief
+      "REPAIR ROUND"
+      "The file below is your previous reply to the school's risk brief. The gate (grugschool check .) found problems with it."
+      "YOUR PREVIOUS REPLY\n\n" + ledger
+      "WHAT THE GATE FOUND\n\n" + String.Join ("\n", findings |> List.map (fun finding -> "  " + finding))
+      "Reply with the whole corrected ledger, starting at its # heading, with one ## section and verdict per finding. Fix every finding. Do not change what the gate did not name." ]
+  )
+  + "\n"
+=== gateOutput ===
+233:let gateOutput () : string = (runGateWith (engineGateInvocation ".")).Output
+234-
+235-/// The per-stage loop: how many times a stage is roasted and improved before the engine moves on. One is enough to
+236-/// catch what a mechanical gate cannot; more would spend the owner's tokens on the same reader twice.
+237-let criticRounds = 1
+238-
+239-/// Where the engine remembers what readers found at each stage. A plain text file the engine writes itself, so the
+240-/// memory is mechanical and survives a run that stops halfway through.
+241-let stageMemoryFileName = "stage-memory.txt"
+242-
+243-let private briefsPath (name: string) : string =
+244-  Path.GetFullPath (Path.Combine (GrugSchool.Content.schoolDirectory, "briefs", name))
+245-
+246-let readStageMemory () : GrugSchool.StageLoop.Entry list =
+247-  let path = briefsPath stageMemoryFileName
+248-  if File.Exists path then GrugSchool.StageLoop.readMemory (File.ReadAllText path) else []
+249-
+250-let appendStageMemory (entry: GrugSchool.StageLoop.Entry) : unit =
+251-  let path = briefsPath stageMemoryFileName
+252-  Directory.CreateDirectory (Path.GetDirectoryName path) |> ignore
+253-  let prior = if File.Exists path then File.ReadAllText path else ""
+254-  File.WriteAllText (path, prior + GrugSchool.StageLoop.encodeEntry entry + "\n")
+255-
+256-/// Ask the tool to roast one stage with only that stage in view, then remember what it said. The findings go into the
+257-/// next stage's brief and into this stage's repair brief, so each stage improves itself and teaches the ones after it.
+258-let roastStage
+259-  (tool: GrugSchool.Harnesses.Harness)
+260-  (stage: string)
+261-  (goal: string)
+262-  (artifacts: string list)
+263-  (gatePassed: bool)
+$ grep -rn "review-required\|reviewRequired\|--review" /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs | head -20
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:202:let reviewRequiredFile = GrugSchool.Content.inSchool "review-required.txt"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:364:    let required = File.Exists (Path.Combine (root, reviewRequiredFile))
+> plan · deepseek-v4.1-flash
+$ grep -rn "unreviewed\|review" /home/will/Work/grugschool/tests/GrugSchool.Tests/DoorTests.fs | head -30
+478:          Expect.isTrue "the work order starts with the unreviewed risks" (packet.Contains "judge the risk")
+784:      testCase "risks: a ledger that answers every universal item is clean, and one unreviewed item makes it red and is named" <| fun () ->
+795:        inSchool [ ".grugschool/topics/a.md", "# a\n"; ".grugschool/risks.md", ledgerWith (fun index -> if index = 0 then "unreviewed" else "not-applicable") ] (fun root ->
+797:          Expect.equal "one unreviewed item is red" GrugSchool.CheckReport.exitRed code
+798:          Expect.isTrue "the item is named" (said.Contains (items.Head.Id + " is still unreviewed")))
+814:      testCase "new writes a risk debt list naming every unreviewed catalog id under the school directory" <| fun () ->
+846:        let reviewed =
+848:            ("## " + first + "\n\nverdict: unreviewed\n", "## " + first + "\n\nverdict: not-applicable\nno such risk here, see `src/App.fs:1`.\n")
+849:        inSchool [ topics; ".grugschool/risks.md", reviewed; debtPath, GrugSchool.Risks.debtText ids ] (fun root ->
+855:        inSchool [ topics; ".grugschool/risks.md", reviewed; debtPath, pruned ] (fun root ->
+1344:            ".grugschool/risks.md", "classes: universal\n\n## \n\nverdict: unreviewed\n" ]
+1482:          Expect.isTrue "the ledger skeleton is written with every verdict unreviewed" (File.Exists ledger && (File.ReadAllText ledger).Contains "verdict: unreviewed")
+1773:      testCase "reviews: a reviews file parses unreviewed, reviewed and rejected rows into typed states" <| fun () ->
+1778:              "topics/a.md\tunreviewed\t\t"
+1779:              "topics/b.md\treviewed\tada\tchecked the fence"
+1785:            [ "topics/a.md", GrugSchool.Cli.ChecksContent.Unreviewed
+1790:      testCase "reviews: a bad state and a repeated page are refused with their line and next action" <| fun () ->
+1796:                "topics/a.md\tunreviewed\t\t"
+1802:              (3, "topics/b.md", "sometimes", GrugSchool.Cli.ChecksContent.reviewStateAction)))
+1808:              [ "topics/a.md\tunreviewed\t\t"
+1809:                "topics/a.md\treviewed\tada\tnow" ] + "\n")
+1814:              (2, "topics/a.md", GrugSchool.Cli.ChecksContent.reviewOnceAction)))
+1817:      testCase "reviews: a drafted page with no row is named with the action to review it" <| fun () ->
+1818:        let findings = GrugSchool.Cli.ChecksContent.reviewFindings [ "topics/a.md" ] []
+1821:          [ GrugSchool.Cli.ChecksContent.MissingReview ("topics/a.md", GrugSchool.Cli.ChecksContent.reviewAction) ]
+1824:      testCase "reviews: a reviewed page clears the half" <| fun () ->
+1826:        Expect.isEmpty "no finding" (GrugSchool.Cli.ChecksContent.reviewFindings [ "topics/a.md" ] rows)
+1828:      testCase "reviews: a rejected page stays visible with its reason" <| fun () ->
+1833:              ("topics/a.md", "the fence does not match", GrugSchool.Cli.ChecksContent.reviewAction) ]
+1834:          (GrugSchool.Cli.ChecksContent.reviewFindings [ "topics/a.md" ] rows)
+$ grep -rn "informational\|is unreviewed\|StillUnreviewed" /home/will/Work/grugschool/src /home/will/Work/grugschool/tests | head -30
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Release/net11.0/refint/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Release/net11.0/ref/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Release/net11.0/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Debug/net11.0/refint/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Debug/net11.0/ref/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/obj/Debug/net11.0/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Release/net11.0/GrugSchool.Core.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Release/net11.0/grugschool.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/cs/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/es/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/de/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/it/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/fr/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/ja/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/ko/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/pl/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/pt-BR/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/ru/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/tr/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/zh-Hans/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/zh-Hant/FSharp.Compiler.Service.resources.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/FSharp.Compiler.Service.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/SageFs.Core.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/Fantomas.FCS.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/GrugSchool.Core.dll: binary file matches
+grep: /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Debug/net11.0/grugschool.dll: binary file matches
+/home/will/Work/grugschool/src/GrugSchool.Cli/GrugSchool.Cli.fsproj:17:  <!-- Bake the source revision into the assembly's informational version, so a run from a checkout is known by the commit it was
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:11:/// The assembly this engine's door is built into: its informational version carries the version and the source revision
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:15:/// The informational version the build baked into this assembly: a version, a plus sign and the source revision. A
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:16:/// school pinned from a checkout can be met by an installed tool whose own informational version names that checkout.
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:117:      // A school that has been taught owes a pin. A fresh scaffold has no topics, so it stays informational.
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:122:      printfn "check engine: no %s, so no engine is required (informational)" GrugSchool.Stamp.declarationPath
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:136:          printfn "check engine: the content needs %s, but there is no stamp yet and no topic to build (informational)" (GrugSchool.Stamp.describeEngine required)
+/home/will/Work/grugschool/src/GrugSchool.Cli/Checks.fs:263:    // school over the cap is held even on an informational run. The engine half stays quiet until the school has a
+/home/will/Work/grugschool/src/GrugSchool.Cli/Checks.fs:274:    // say "informational, never red", and the "measurement" suffix carries the same meaning into the JSON half names.
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:269:  | StillUnreviewed of page: string * nextAction: string
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:288:        | Some Unreviewed -> Some (StillUnreviewed (page, reviewAction))
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:370:      (if required then "review required" else "informational")
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:374:      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:989:/// file is informational, because naming the levels is voice and the engine does not insist on it.
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs:996:    printfn "check levels: no %s, so pages print the rank alone (informational)" GrugSchool.Levels.levelsFormat
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:35:        yield sprintf "check demon watch: %d page(s) measured, %d with a sign (informational, never red)" (List.length watched) (List.length flagged)
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:50:    printfn "check history: %d commit(s) read (informational, never red)" facts.Commits
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:56:    printfn "check history: %d commit(s), too few to read (informational, never red)" commits
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:84:      "check dependencies: %d hub(s), %d cycle(s) among the projects (informational, never red)"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:399:  | GrugSchool.Risks.StillUnreviewed (id, at) -> sprintf "  %s: %s is still unreviewed; %s" (where at) id GrugSchool.Risks.stillUnreviewedAction
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:447:/// The informational lines the risk signs watch prints, over the repository's tracked source files. An absent opt-in
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:468:        [ yield sprintf "check risks signs: %d sign(s) over %d class(es) (informational, never red)" (List.length signs) (List.length classes)
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:725:/// `covers:` lines and code-span citations (`GrugSchool.CoverageReport`). The cap is informational unless
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:752:        // scaffold stays informational even though the file is already there. A chapter counts toward the floor when a
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:777:            // informational, which is what keeps older schools on their old verdict until they write a topic.
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:863:    printfn "check start page: no %s/start.md, so the first page carries only the engine's welcome (informational)" GrugSchool.Content.schoolDirectory
+/home/will/Work/grugschool/src/GrugSchool.Core/CoverageReport.fs:6:// is the whole gate: an informational run is clean whatever the findings, and an enforcing run reds on any. `report`
+/home/will/Work/grugschool/src/GrugSchool.Core/CoverageReport.fs:90:/// The whole gate. An informational run is clean whatever the findings, so a local run at any time can never red on
+/home/will/Work/grugschool/src/GrugSchool.Core/CoverageReport.fs:99:/// cited-and-uncovered finding moves the exit even on a default informational run. A school without a floor keeps
+/home/will/Work/grugschool/src/GrugSchool.Core/CoverageReport.fs:100:/// the informational default above: its coverage stays a report until it asks for a gate.
+> plan · deepseek-v4.1-flash
+$ grep -rn "engineGateInvocation\|runGateWith" /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs | head; echo ---; grep -rn "let engineGateInvocation" -A 20 /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:195:let engineGateInvocation (root: string) : SelfCheckInvocation =
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:226:let runGateWith (invocation: SelfCheckInvocation) : GateResult =
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:233:let gateOutput () : string = (runGateWith (engineGateInvocation ".")).Output
+---
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:195:let engineGateInvocation (root: string) : SelfCheckInvocation =
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-196-  let fromProcess = selfCheckInvocation root false None
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-197-  let runnable (dll: string) = File.Exists (Path.ChangeExtension (dll, ".runtimeconfig.json"))
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-198-  match fromProcess.AssemblyArg with
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-199-  | Some dll when runnable dll -> fromProcess
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-200-  | Some _ | None ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-201-    // A test host has no CLI assembly in its own process. Walk up to the checkout and start the built CLI with
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-202-    // dotnet, so the real gate is the same program a person or CI runs.
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-203-    match checkoutOf AppContext.BaseDirectory with
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-204-    | None -> fromProcess
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-205-    | Some checkout ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-206-      let built =
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-207-        // Release first: a Debug build left from an earlier edit is a stale gate, and a draft judged by it is judged
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-208-        // by an engine that no longer exists. The same order a shipped tool would use puts Release ahead of Debug.
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-209-        [ "Release"; "Debug" ]
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-210-        |> List.map (fun config -> Path.Combine (checkout, "src", "GrugSchool.Cli", "bin", config, "net11.0", "grugschool.dll"))
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-211-        |> List.tryFind runnable
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-212-      match built with
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-213-      | Some dll ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-214-        let host = Environment.ProcessPath
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs-215-        let usable = if fromProcess.AssemblyArg.IsNone || isNull host then "dotnet" else host
+> plan · deepseek-v4.1-flash
+$ sed -n '240,300p' /home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs; echo ===; sed -n '355,390p' /home/will/Work/grugschool/src/GrugSchool.Cli/ChecksContent.fs
+else
+      let raw = lines.[index]
+      let trimmed = raw.Trim ()
+      if trimmed = "" || trimmed.StartsWith "#" then
+        loop (index + 1) seen rows
+      else
+        let fields = raw.Split '\t' |> Array.toList
+        let padded = (fields @ [ ""; ""; ""; "" ]) |> List.take 4
+        let page = padded.[0]
+        let state = padded.[1]
+        let who = padded.[2]
+        let note = padded.[3]
+        if page = "" || List.length fields > 4 then
+          Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+        elif Set.contains page seen then
+          Result.Error (ReviewPageNamedTwice (index + 1, page, reviewOnceAction))
+        else
+          match state with
+          | "unreviewed" -> loop (index + 1) (Set.add page seen) ((page, Unreviewed) :: rows)
+          | "reviewed" when who <> "" && note <> "" -> loop (index + 1) (Set.add page seen) ((page, Reviewed (who, note)) :: rows)
+          | "reviewed" -> Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+          | "rejected" when note <> "" -> loop (index + 1) (Set.add page seen) ((page, Rejected note) :: rows)
+          | "rejected" -> Result.Error (BadReviewColumns (index + 1, page, List.length fields, reviewColumnsAction))
+          | other -> Result.Error (BadReviewState (index + 1, page, other, reviewStateAction))
+  loop 0 Set.empty []
+
+/// What the half says about one page or one stale row. Every finding carries the action that clears it.
+type ReviewFinding =
+  | MissingReview of page: string * nextAction: string
+  | StillUnreviewed of page: string * nextAction: string
+  | RejectedStillVisible of page: string * reason: string * nextAction: string
+  | StaleReviewRow of page: string * nextAction: string
+
+/// The review recorded for one page. A page with no row gets no guess.
+let reviewOf (rows: (string * Review) list) (page: string) : Review option =
+  rows |> List.tryPick (fun (name, review) -> if name = page then Some review else None)
+
+/// The findings over the pages a school drafted and the rows it recorded. The lookup is a parameter so a planted
+/// mutation of it can be shown to hide a missing row.
+let reviewFindingsWith
+  (lookup: (string * Review) list -> string -> Review option)
+  (pages: string list)
+  (rows: (string * Review) list)
+  : ReviewFinding list =
+  (pages
+   |> List.choose (fun page ->
+        match lookup rows page with
+        | None -> Some (MissingReview (page, reviewAction))
+        | Some Unreviewed -> Some (StillUnreviewed (page, reviewAction))
+        | Some (Reviewed _) -> None
+        | Some (Rejected reason) -> Some (RejectedStillVisible (page, reason, reviewAction))))
+  @ (rows
+     |> List.choose (fun (page, _) ->
+          if List.contains page pages then None else Some (StaleReviewRow (page, staleReviewAction))))
+
+let reviewFindings = reviewFindingsWith reviewOf
+
+/// The key a drafted page is stored under: its path from the school directory with forward slashes.
+let pageKeyOf (path: string) : string =
+  let normal = path.Replace("\\", "/")
+  let prefix = GrugSchool.Content.schoolDirectory + "/"
+===
+  let file = Path.Combine (root, reviewsFile)
+  let loaded = if File.Exists file then parseReviews (File.ReadAllText file) else Result.Ok []
+  match loaded with
+  | Result.Error refusal ->
+    printfn "refusal: %s" (describeReviewRefusal refusal)
+    exitRefused
+  | Result.Ok rows ->
+    let pages = draftedPagesAt root
+    let findings = reviewFindings pages rows
+    let required = File.Exists (Path.Combine (root, reviewRequiredFile))
+    printfn
+      "check review: %d drafted page(s), %d review row(s), %d finding(s), %s"
+      (List.length pages)
+      (List.length rows)
+      (List.length findings)
+      (if required then "review required" else "informational")
+    for finding in findings do
+      match finding with
+      | MissingReview (page, action) -> printfn "  %s has no review row; %s" page action
+      | StillUnreviewed (page, action) -> printfn "  %s is unreviewed; %s" page action
+      | RejectedStillVisible (page, reason, action) -> printfn "  %s was rejected: %s; %s" page reason action
+      | StaleReviewRow (page, action) -> printfn "  %s has a review row but is not drafted; %s" page action
+    if required && not (List.isEmpty findings) then exitRed else exitClean
+
+/// The ladder half of a check: every topic file parsed, the ladder's arithmetic held against them, and the
+/// accepted list read from where a school keeps it. Returns the exit code this half wants, so the caller can take
+/// the worst of the halves rather than whichever finished last.
+let runConceptCheck (root: string) : int =
+  let topicsDirectory = Path.Combine (root, GrugSchool.Content.schoolDirectory, "topics")
+  // The review of drafted pages is held in this half because the orchestration that names the report's halves sits
+  // outside this change. It runs even where there are no topics, since a bridge page can be drafted on its own.
+  let reviewExit = runReviewCheck root
+  if not (Directory.Exists topicsDirectory) then
+    printfn "check concepts: no %s here, so there is no ladder to hold" (GrugSchool.Content.schoolDirectory + "/topics")
+    reviewExit
+  else
+$ grep -rn "InReview\|review" /home/will/Work/grugschool/src/GrugSchool.Cli/Checks.fs | head -20
+(no output)
+> plan · deepseek-v4.1-flash
+$ sed -n '140,235p' /home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs
+/// The tool to use: the one named on the command line (a known id, or else a command to type), or the one the person
+/// picks from the tools found on this machine.
+let chooseToolWith (settings: GrugSchool.Settings.Settings) (given: string option) (interactive: bool) : Result<GrugSchool.Harnesses.Harness, ToolChoiceRefusal> =
+  match GrugSchool.Settings.toolSource given settings interactive with
+  | GrugSchool.Settings.ToolFromFlag text -> GrugSchool.Harnesses.choose text |> Result.mapError HarnessRefused
+  | GrugSchool.Settings.ToolFromSettings (text, model) ->
+    GrugSchool.Settings.harnessOf text model |> Result.mapError SettingRefused
+  | GrugSchool.Settings.RefuseAScript ->
+    Result.Error (NoTerminalToAskIn (GrugSchool.Harnesses.known |> List.map (fun harness -> harness.Id)))
+  | GrugSchool.Settings.AskAPerson ->
+    let found = GrugSchool.Harnesses.installed onPath GrugSchool.Harnesses.known
+    let labels = found |> List.map (fun harness -> sprintf "%s (%s)" harness.Label harness.Executable)
+    let other = "something else: type the command that starts your tool"
+    if List.isEmpty found then printfn "grugschool found none of the tools it knows on this machine."
+    printfn "To stop being asked, save your choice once: grugschool settings --tool <tool> (and --model <model>)."
+    let pick = chooseNumber "Which tool should write the topics?" (labels @ [ other ]) 0
+    if pick < List.length found then
+      Result.Ok (List.item pick found)
+    else
+      GrugSchool.Harnesses.custom (askLine "command (the brief goes to it on standard input, its reply is read from standard output): ")
+      |> Result.mapError HarnessRefused
+
+/// The topic names already in the school and the pages the manifest already gives a topic.
+let manifestPages () : string list =
+  if not (File.Exists GrugSchool.Content.manifestFormat) then []
+  else
+    match manifestAt "." with
+    | Result.Ok rows -> rows |> List.map (fun row -> row.Page)
+    | Result.Error refusal ->
+      sayManifestRefusal refusal
+      []
+
+let addManifestRows (rows: string list) : unit =
+  let path = GrugSchool.Content.manifestFormat
+  let text = File.ReadAllText path
+  let separator = if text = "" || text.EndsWith "\n" then "" else "\n"
+  File.WriteAllText (path, text + separator + String.Join ("\n", rows) + "\n")
+
+let removeManifestRows (rows: string list) : unit =
+  let path = GrugSchool.Content.manifestFormat
+  let kept = File.ReadAllLines path |> Array.filter (fun line -> not (List.contains (line.TrimEnd ()) rows))
+  File.WriteAllText (path, String.Join ("\n", kept) + "\n")
+
+/// The checkout that holds this engine, found by walking up from where this assembly runs rather than by naming one
+/// machine's path. A host that loaded the engine from a shadow copy needs the built CLI to start a real gate.
+let checkoutOf (start: string) : string option =
+  let rec walk (directory: string) (left: int) =
+    if left <= 0 || String.IsNullOrEmpty directory then None
+    elif File.Exists (Path.Combine (directory, "GrugSchool.slnx")) then Some directory
+    else walk (Path.GetDirectoryName directory) (left - 1)
+  walk start 10
+
+/// The invocation of the real `check` gate. A CLI process starts itself. A host that loaded the engine from a shadow
+/// copy starts the built CLI instead, so the gate is a real program over the school's files in both cases.
+let engineGateInvocation (root: string) : SelfCheckInvocation =
+  let fromProcess = selfCheckInvocation root false None
+  let runnable (dll: string) = File.Exists (Path.ChangeExtension (dll, ".runtimeconfig.json"))
+  match fromProcess.AssemblyArg with
+  | Some dll when runnable dll -> fromProcess
+  | Some _ | None ->
+    // A test host has no CLI assembly in its own process. Walk up to the checkout and start the built CLI with
+    // dotnet, so the real gate is the same program a person or CI runs.
+    match checkoutOf AppContext.BaseDirectory with
+    | None -> fromProcess
+    | Some checkout ->
+      let built =
+        // Release first: a Debug build left from an earlier edit is a stale gate, and a draft judged by it is judged
+        // by an engine that no longer exists. The same order a shipped tool would use puts Release ahead of Debug.
+        [ "Release"; "Debug" ]
+        |> List.map (fun config -> Path.Combine (checkout, "src", "GrugSchool.Cli", "bin", config, "net11.0", "grugschool.dll"))
+        |> List.tryFind runnable
+      match built with
+      | Some dll ->
+        let host = Environment.ProcessPath
+        let usable = if fromProcess.AssemblyArg.IsNone || isNull host then "dotnet" else host
+        { fromProcess with Host = usable; AssemblyArg = Some dll }
+      | None -> fromProcess
+
+/// What the real gate answered: the exit code a CI job would read and the whole output the draft loop filters.
+type GateResult =
+  { ExitCode: int
+    Output: string }
+
+/// Start one real `check` gate and keep both the exit code and its words. The door test drives this function against
+/// a temporary school, so the hand-checked call inside `draftChapter` has a test that reaches the engine binary.
+let runGateWith (invocation: SelfCheckInvocation) : GateResult =
+  let arguments = (invocation.AssemblyArg |> Option.toList) @ invocation.CheckArgs
+  let run = runTool { Executable = invocation.Host; Arguments = arguments; Stdin = None } 30
+  { ExitCode = run.ExitCode; Output = run.Reply }
+
+/// The gate's whole output, from this program run on the school's root. It is the same `check` a person types, so a draft
+/// is judged by exactly what judges everything else.
+let gateOutput () : string = (runGateWith (engineGateInvocation ".")).Output
+
+/// The per-stage loop: how many times a stage is roasted and improved before the engine moves on. One is enough to
+> plan · deepseek-v4.1-flash
+$ grep -rn "let selfCheckInvocation" -A 30 /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs:57:let selfCheckInvocation (root: string) (json: bool) (sandbox: string option) : SelfCheckInvocation =
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-58-  let program = Environment.ProcessPath
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-59-  let host = if isNull program then "dotnet" else program
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-60-  { Host = host
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-61-    AssemblyArg = if isNull program then None else assemblyArgFor host cliAssembly.Location
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-62-    CheckArgs = [ "check"; root ] @ (if json then [ "--json" ] else [])
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-63-    SandboxWord = sandbox }
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-64-
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-65-/// Direction one of the floor, before any verb starts: a school that declares the engine its content needs refuses an
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-66-/// older engine, and a floor nobody can order is refused too, so it can never read as no floor at all. A school with no
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-67-/// declaration is not asked.
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-68-let engineGateWith (say: string -> unit) (root: string) : int option =
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-69-  let path = Path.Combine (root, GrugSchool.Stamp.declarationPath)
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-70-  if not (File.Exists path) then
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-71-    None
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-72-  else
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-73-    try
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-74-      match GrugSchool.Stamp.parseMinimum (File.ReadAllText path) with
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-75-      | Result.Error refusal ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-76-        say ("refusal: " + GrugSchool.Stamp.declarationPath + ": " + GrugSchool.Stamp.describeRefusal refusal)
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-77-        Some exitRefused
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-78-      | Result.Ok required ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-79-        // `new` writes a clean pin even from a dirty checkout. Compare the running engine through the same writer, so
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-80-        // an author who built from a tree with an uncommitted edit can still use the pin the tool just wrote for them.
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-81-        match GrugSchool.Stamp.checkRunningWith (runningInformationalVersion ()) (GrugSchool.Stamp.pinEngine (runningEngine ())) required with
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-82-        | Result.Ok () -> None
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-83-        | Result.Error refusal ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-84-          say ("refusal: " + GrugSchool.Stamp.describeRefusal refusal)
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-85-          Some exitRefused
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-86-    with
+/home/will/Work/grugschool/src/GrugSchool.Cli/EngineDoor.fs-87-    | :? IOException as problem ->
+> plan · deepseek-v4.1-flash
+$ ls /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Release/net11.0/grugschool.dll && timeout 300 dotnet /home/will/Work/grugschool/src/GrugSchool.Cli/bin/Release/net11.0/grugschool.dll check . 2>&1 | tail -80
+/home/will/Work/grugschool/src/GrugSchool.Cli/bin/Release/net11.0/grugschool.dll
+check prose: 12 file(s) read (0 of the repository's own, named by .grugschool/prose-scope.txt), 0 stale scope line(s), 0 finding(s)
+check manifest: 0 page(s) held against 1 row(s), 0 needing one
+check manifest topics: 1 row(s), 0 naming a topic that is absent
+check substance: 17 chapter(s), 1 page row(s), 1 topic(s), 3 quiz question(s)
+check review: 1 drafted page(s), 1 review row(s), 1 finding(s), informational
+  topics/sagefs-live-tweaks.md is unreviewed; review this page and record reviewed with who reviewed it and a note, or rejected with a reason
+check concepts: 1 topic(s), 0 violation(s), 0 stale acceptance(s), 0 thin explanation(s), 0 thin tutorial(s), 0 repeated concept slug(s), 0 with no evidence
+check manifest rows: 1 row(s), 0 naming a page that is absent
+check pedagogy: 1 page(s) read, 0 finding(s), 0 stale acceptance(s)
+check pedagogy: 0 shallow why section(s) held by accepted keys (0 shallow in all)
+check page-kinds: 1 page(s) read; 1 Explanation. measurement only, never red
+refusal: quiz explanations: explanation-unreadable: .grugschool/quizzes/sagefs-boot.why.md:1 explains q-settings-before-timeouts, which the quiz does not have; rename the heading to a question id the quiz has, or delete the explanation
+check quiz small-sample: 0 quiz(zes) below 5 choice questions over the written 40 percent slot or 50 percent length thresholds (measurement, never red)
+refusal: explanation-unreadable: .grugschool/quizzes/sagefs-boot.why.md:1 explains q-settings-before-timeouts, which the quiz does not have; rename the heading to a question id the quiz has, or delete the explanation
+check wording: 0 fragment(s), 0 stale, 0 needing a human word
+check exercises: 0 form(s) registered, 19 cold row(s), 16 finding(s)
+  one-message is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  effect-edge is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  bounded-summary is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  source-bound is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  one-morph is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  escape-once is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  name-the-session is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  theme-vars is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  worker-per-session is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  typed-refusal is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  connection-identity is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  fanout-ledger is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  settings-before-timeouts is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  one-port is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  closed-verbs is a cold item no topic teaches; teach the concept in some topic, or drop the row
+  fail-closed-sweeps is a cold item no topic teaches; teach the concept in some topic, or drop the row
+check citations: 267 citation(s) in 13 file(s), 0 finding(s)
+check fences: 14 fence(s) in 8 file(s), 0 not in the repository
+check link shape: no link carries a line number or anchor in its path
+check duplicate proofs: no page prints the same evidence twice
+check resources: no accepted resources, so no external links are asserted
+check proofs: sandbox: bubblewrap, with no network, an empty home apart from the toolchains, and a writable repository
+check proofs: 3 proof(s) run, 3 held, 0 failed
+check snippets: 0 runnable snippet(s) run, 0 held, 0 failed
+check risks: 21 catalog item(s) in 1 class(es), 8 handled, 12 partial, 0 missing, 1 not applicable, 0 unreviewed, 0 finding(s)
+check levels: the six levels are named
+check proof depth: every page with a proof ships a body, not just a label
+check proof-recompute: every source anchor and citation survives the build's recompute
+check analyzers: off (no .grugschool/analyzer-budget.tsv; pass --analyzers to run once)
+check coverage: no .grugschool/coverage/scaffold.tsv and no .grugschool/coverage/arrivals.tsv, so there is nothing the cap bounds
+check engine: 1 topic(s) are taught against source 32b2285e8c3077058a159569e052b818d15b3c63, but there is no stamp; run grugschool build so the site records the engine that made it
+check storyboards: no .grugschool/storyboards here, so there is no script to hold
+check battles: no .grugschool/battles.txt here, so no battle is declared
+check landing: no .grugschool/landing.md here, so there is no landing to hold
+check roll-in: 0 page(s), 0 row(s), 0 topic(s)
+  owed deletion: none
+  never indexed page: none
+check start page: .grugschool/start.md read, 269 word(s)
+check lay of the land: 58 project(s), 3 language(s): F# (SageFs, SageFs.Core, SageFs.Demos, SageFs.FsiHost, SageFs.Host, SageFs.Simulation, sagefs-vscode/src, scripts/lemmings/LemMatrix, scripts/lemmings/LemRun, scripts/lemmings/LemScore, scripts/lemmings/oracles/RingBufferOracle, scripts/lemmings/ui/LemDrive, scripts/lemmings/ui/nvim, tools/agent-hooks); JavaScript (sagefs-vscode, sagefs-vscode/test-electron/coreclr-shim); TypeScript (friction-receiver)
+  contract: global.json, named by SageFs, SageFs.Core, SageFs.Demos, SageFs.Tests, scripts/demos/cohort-orchestrator
+  contract: video/talk-2026-11/audio-qwen/manifest.json, named by SageFs.Core, SageFs.Demos, SageFs.Tests
+check dependencies: 1 hub(s), 0 cycle(s) among the projects (informational, never red)
+  SageFs.Core is referenced by 3 projects, so a change there reaches all of them
+  contrast: 8 measured row(s) differ: language, source files, lines of code, comments and blank lines left out, dependencies named, test files, functions past the long limit, lines that change something in place, per 1000 lines, deepest indentation, in levels
+  versus: 0 topic(s) carry a versus callout (0 in all)
+  no topic says how these projects differ. write a `::: versus` callout for each significant difference, saying:
+    what does it indicate: about what each project was built to do, and for whom
+    what does it imply: what a reader can rely on, what breaks first, what each side had to give up
+    what can grug infer: about the authors' intent, what else to expect in that project, and what to ask next
+check demon watch: 1 page(s) measured, 0 with a sign (informational, never red)
+check history: 3000 commit(s) read (informational, never red)
+  changes most: sagefs-vscode/package.json (663 commit(s))
+  changes most: SageFs/DaemonMode.fs (208 commit(s))
+  changes most: SageFs/Mcp.fs (173 commit(s))
+  changes together: SageFs.Tests/DashboardSnapshotTests.fs and SageFs/Dashboard.fs (38 commit(s))
+  changes together: SageFs.Tests/DashboardSnapshotTests.fs and SageFs/DashboardFragments.fs (35 commit(s))
+  changes together: SageFs.Tests/ArchitectureTests.fs and SageFs/Mcp.fs (33 commit(s))
+> plan · deepseek-v4.1-flash
+$ grep -rn "review" /home/will/Work/grugschool/src/GrugSchool.Cli/RunDoor.fs /home/will/Work/grugschool/src/GrugSchool.Cli/Program.fs 2>/dev/null | head -20; echo ---; grep -rn "review" /home/will/Work/grugschool/src/GrugSchool.Cli/*.fs | grep -iv "checkscontent\|reviewRequired\|//" | head -30
+---
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1226:  |> List.map (fun plan -> plan, plan.Reviews |> List.filter (fun review -> not (GrugSchool.CitationRefresh.hasNoHistoryYet review)))
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1227:  |> List.filter (fun (_, reviews) -> not (List.isEmpty reviews))
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1228:  |> List.map (fun (plan, reviews) ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1231:       ReviewTexts = reviews |> List.map (fun review -> String.Join ("\n", GrugSchool.CitationRefresh.reviewLines plan.Page review)) }: GrugSchool.CostPlan.PageWork))
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1406:        for review in plan.Reviews do
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1407:          for line in GrugSchool.CitationRefresh.reviewLines plan.Page review do
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1437:      for review in plan.Reviews do
+/home/will/Work/grugschool/src/GrugSchool.Cli/BuildDoor.fs:1438:        for line in GrugSchool.CitationRefresh.reviewLines plan.Page review do
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:399:  | GrugSchool.Risks.StillUnreviewed (id, at) -> sprintf "  %s: %s is still unreviewed; %s" (where at) id GrugSchool.Risks.stillUnreviewedAction
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:410:    "  %s:%d %s is no longer unreviewed; %s"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:517:          "check risks: %d catalog item(s) in %d class(es), %d handled, %d partial, %d missing, %d not applicable, %d unreviewed, %d finding(s)"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ChecksEvidence.fs:524:          counted.Unreviewed
+/home/will/Work/grugschool/src/GrugSchool.Cli/CliShared.fs:106:      printfn "review again on %s" ((GrugSchool.Schedule.dateOf (GrugSchool.Schedule.nextReview policy level row)).ToString "yyyy-MM-dd")
+/home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs:811:                    printfn "  school risks: the reviewed ledger holds, so nothing was asked"
+/home/will/Work/grugschool/src/GrugSchool.Cli/ImproveDoor.fs:46:    "not claim. Judge only this page. Do not mention other reviewers, any score, or any earlier round."
+/home/will/Work/grugschool/src/GrugSchool.Cli/JourneyDoor.fs:71:    | Result.Ok topics, Result.Ok rows, Result.Ok coldRows, Result.Ok names, Result.Ok attempts, Result.Ok reviews ->
+/home/will/Work/grugschool/src/GrugSchool.Cli/JourneyDoor.fs:82:            Schedule = reviews
+/home/will/Work/grugschool/src/GrugSchool.Cli/ScaffoldDoor.fs:145:            printfn "  wrote %s (every failure mode unreviewed until someone judges it)" risksFile
+/home/will/Work/grugschool/src/GrugSchool.Cli/ScaffoldDoor.fs:151:            printfn "  wrote %s (%d unreviewed risk id(s) grandfathered)" GrugSchool.Risks.debtFilePath (List.length ids)
+$ grep -rn "critic\|review" /home/will/Work/grugschool/src/GrugSchool.Core/StageLoop.fs | head -30
+1:// The iterate-at-each-stage loop, as pure values. The engine calls no model: it writes a critic brief, a tool answers,
+7:// with only that stage's artifact and the reviewer rules, catches what the gate cannot, and its findings are the
+11:// WHAT IS REMEMBERED. One line per critic pass: the stage, the round, whether the gate held, and the actions a reader
+24:/// What happened at one critic pass. `Passed` is the mechanical gate's verdict, not the reader's.
+79:/// The critic's reply format: one finding per line, `severity|target|action`. Bullets and numbering are tolerated.
+125:/// The critic brief. One stage, one goal, the artifacts it wrote, and the rules every blind reader keeps applying.
+126:let criticBrief (stage: string) (goal: string) (artifacts: string list) (memory: Entry list) : string =
+136:      "school and not the reviews of any other stage. Judge what it actually says and shows."
+146:      "Do not mention other reviewers, any score, or any earlier round."
+149:  String.concat "\n" (opening @ artifactLines @ format @ ReviewerGuidance.block @ Skills.critic @ memoryBlock memory)
+151:/// The repair brief: the stage's own task, plus the critic's findings as the first work item. The writer sees the gate
+> plan · deepseek-v4.1-flash
+→ Read .grugschool/reviews.tsv 
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/quizzes/sagefs-live-tweaks.tsv; echo "=== why ==="; cat .grugschool/quizzes/sagefs-live-tweaks.why.md; echo "=== cold ==="; grep "live-tweaks\|state-said-once\|signal-not-morph\|stale-refusal" .grugschool/exercises/cold.tsv
+id	difficulty	concept	kind	prompt	options	answer
+q-state-said-once	4	state-said-once	choice	grug adds a new PersistenceState case. what forces a decision about its wording?	a runtime table that maps each case to a string|the exhaustive match in describe, which the compiler checks|a test that reads the case names from the union by reflection|the page falls back to the case name when no text exists	2
+q-signal-not-morph	4	signal-not-morph	choice	a person drags a number knob while the page morphs. why does the drag survive?	the drag value lives in a client signal that the morph leaves alone|the server stops sending morphs while a pointer is down|the knob is redrawn from the file after every pointer move|the browser blocks the morph until the pointer is released	1
+q-stale-refusal	4	stale-refusal	choice	a row was drawn, then the file changed underneath it. what does a save do?	it writes the value at the remembered line anyway|it searches the file for the old text and writes at the new place|it refuses and says the file changed after the row was drawn|it reloads the file into the session and writes the value	3
+=== why ===
+## q-state-said-once
+
+Every case must produce a label, a tone and a sentence, so a new state cannot ship without words.
+
+## q-signal-not-morph
+
+The server owns the file and the browser owns the pointer, so each side keeps its own value.
+
+## q-stale-refusal
+
+A line number from an old render can point at different text, so the write checks the address first.
+=== cold ===
+4	state-said-once	q-state-said-once
+4	signal-not-morph	q-signal-not-morph
+4	stale-refusal	q-stale-refusal
+> plan · deepseek-v4.1-flash
+✗ Edit .grugschool/reviews.tsv failed
+Error: Cannot use edit to modify files outside the Plan directory: /home/will/.opencode/plan
+> plan · deepseek-v4.1-flash
+$ git -C /home/will/Work/grugschool log -1 --format='%H %s'; git -C /home/will/Work/grugschool describe --tags --always 2>/dev/null
+d8b873813d21a4817bf73a0d445ba4a9c588bf7a fix(build): remove stale lab model when a school drops its lab
+d8b8738
+$ grep -rn "check review\|informational" /home/will/Work/grugschool/src/GrugSchool.Cli/DraftDoor.fs | head; grep -rn "findingsFor" /home/will/Work/grugschool/src/GrugSchool.Core/Drafts.fs
+197:let findingsFor (names: string list) (output: string) : string list =
+206:let riskFindings (output: string) : string list = findingsFor [ GrugSchool.Content.inSchool "risks.md" ] output
+> plan · deepseek-v4.1-flash
+→ Read .grugschool/topics/sagefs-live-tweaks.md 
+> plan · deepseek-v4.1-flash
+waiting for 1 background job

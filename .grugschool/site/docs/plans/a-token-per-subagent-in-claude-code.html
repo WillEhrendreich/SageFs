@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A token per sub-agent in Claude Code</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-token-per-sub-agent-in-claude-code">A token per sub-agent in Claude Code</h1>
+<p>Roadmap item: <code>a-token-per-subagent-in-claude-code</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read at that commit. The plan below is detailed and its measurements stand; what changed since it was last edited is that most of its step 7 has landed, and the &ldquo;Resume here&rdquo; block did not say so.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Two Claude Code sub-agents spawned from one session appear in <code>get_cohort_status</code> as two members (<code>cap:&lt;id&gt;</code> each), hold separate claims and leases, and are refused separately by the role gate, and no token ever appears in a transcript, prompt or tool argument. Gate: a scripted <code>claude -p</code> run (new tier <code>--integration-claude</code>, fails loudly when <code>claude</code> is absent, as the VS Code runner does) over {string reference, inline http, inline stdio} x {token minted by hand, minted by <code>sagefs member mint</code>}, asserting two distinct <code>cap:</code> ids in the inline rows, ONE in the string-reference row, and no <code>sfm_</code> string in the transcript files under <code>~/.claude/projects/</code>. Measured on Linux with Claude Code 2.1.316 only; Cursor, Copilot CLI and opencode are unproven.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>Done since the plan's last edit:</p>
+<ul>
+<li>The operator credential and the mint route (slice 0 of <code>a-token-for-every-daemon-call</code>): <code>SageFs/McpMintRoute.fs</code> (<code>POST /api/members/mint</code>, operator-only, <code>SageFs.Core/EndpointContracts.fs:77</code>), <code>SageFs/MemberMintCommand.fs</code> (<code>sagefs member mint --role R (--dir D | --session ID) [--scope S] [--ttl M] [--print-env VAR]</code>, usage at line 16, <code>MintOutput = Export | Details</code> at 20-25, the <code>export VAR=token</code> line at 133), the verb in <code>SageFs/Program.fs:164</code> and 811-829. Tests: <code>SageFs.Tests/McpMintRouteTests.fs</code>, <code>SageFs.Tests/MemberMintCommandTests.fs</code>. #181 (tool list follows the presented credential) and #182 (a bad token lists <code>credential_status</code> and answers 403 <code>invalid_token</code>) are closed.</li>
+<li>Docs already tell an orchestrator to mint: <code>skills/sagefs/agents.md:56</code> and <code>docs/agents.md:178</code> carry the <code>eval &quot;$(sagefs member mint ... --print-env SAGEFS_MEMBER_TOKEN)&quot;</code> line.</li>
+<li>The token path: <code>presentationFrom</code> <code>SageFs/McpCapability.fs:303</code>, <code>presentToken</code> 314, <code>mintMember</code> 71; <code>CapabilityTransport</code> in <code>SageFs.Core/Capability.fs:1006-1051</code> (header name 1006, <code>_meta</code> key 1008, env var 1010, <code>headerFromEnvironment</code> 1036, <code>presentationOf</code> 1051); <code>useMemberToken</code> <code>SageFs/McpServer.fs:886</code>; <code>createServerCaptureFilter</code> 556; <code>admitTokenless</code> <code>Capability.fs:956</code>; <code>IdentityPolicy</code> 915-936.</li>
+<li><code>SageFs.Tests/CapabilityHttpIntegrationTests.fs:174</code> (<code>Integration.hostList</code> at 172) proves header and <code>_meta</code> on one daemon, revocation, and the starter tool list (449). It does not yet assert two members from one <code>get_cohort_status</code> reply.</li>
+</ul>
+<p>Not done:</p>
+<ul>
+<li>Who am I. <code>SageFs.Core/Features/CohortStatusText.fs:304</code> prints <code>Cohort ledger head: v%d</code> and nothing in <code>SageFs/</code> or <code>SageFs.Core/</code> prints the caller's own member id (grep for &ldquo;You are cap&rdquo; finds nothing; <code>McpCohortTools.fs:179,249</code> only say &ldquo;You are the conductor&rdquo;). The nvim parser <code>sagefs.nvim/lua/sagefs/cohort.lua:275</code> anchors on <code>^Cohort ledger head: v</code> and drops any line no section claims (lines 290-330), so a last line is safe; a first line breaks it.</li>
+<li><code>SageFs.Core/SubagentTokenPlan.fs</code> does not exist.</li>
+<li><code>sagefs check</code> is <code>SageFs/EnvCheck.fs</code> (<code>Program.fs:791-799</code>); it has no agent-file, trust or <code>--strict-mcp-config</code> check (grep for <code>agents</code>, <code>hasTrustDialogAccepted</code>, <code>strict-mcp</code> in <code>SageFs/</code> finds nothing).</li>
+<li>The hook <code>tools/agent-hooks/</code> matches <code>Bash</code> only (<code>README.md:208</code>); <code>Hook.fs</code> and <code>ReplGuard.fs</code> know nothing of <code>mcp_server</code> or <code>agent_id</code>. Tests: <code>SageFs.Tests/ReplGuardTests.fs</code>, <code>ReplGuardConfigTests.fs</code>.</li>
+<li><code>headersHelper</code> has nothing to call: <code>MemberMintCommand</code> prints an <code>export</code> line or details, never a JSON header object.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>Who am I. RED in a test that already drives <code>CohortStatusText.render</code> (<code>CohortPanelTests.fs</code> or <code>CohortSeatSentenceTests.fs</code> call it; pick one): the reply's LAST line is <code>You are &lt;member&gt; [&lt;role&gt;].</code> for a token member and for a plain connection. <code>render</code> needs the caller, so the signature gains it and <code>McpCohortTools</code> passes <code>who</code> (the file already has it at 179). Then a busted spec in <code>sagefs.nvim/spec/cohort_spec.lua</code> that <code>parse_status</code> still reads a reply with the line present, pushed first. Trailer <code>Plugin: done, cohort_spec covers the who-am-I footer</code>. Domain plus one edge argument.</li>
+<li><code>SubagentTokenPlan.fs</code> (pure) with &ldquo;Tests&rdquo; 1 and 2, in <code>SageFs.Core/SageFs.Core.fsproj</code> after <code>Capability.fs</code>; <code>SageFs.Tests/SubagentTokenPlanTests.fs</code> after <code>MemberMintCommandTests.fs</code> in the test fsproj. Then the four <code>sagefs check</code> warnings in <code>EnvCheck.fs</code> (an agent file naming a server by string; <code>--strict-mcp-config</code>; a <code>tools:</code> list naming an inline server's tool; a project-scope agent folder with no <code>hasTrustDialogAccepted: true</code> in <code>~/.claude.json</code>). <code>EnvCheckTests.fs</code> exists for the RED.</li>
+<li><code>headersHelper</code> output. DECISION: (a) a new <code>MintOutput.HeadersJson</code> case in <code>MemberMintCommand.fs:20</code> that prints <code>{&quot;X-SageFs-Member-Token&quot;:&quot;...&quot;}</code> and reads the agent name from <code>CLAUDE_CODE_MCP_SERVER_NAME</code>, or (b) a shell wrapper around <code>--print-env</code>. Recommend (a): it is a DU case with a unit test, and the wrapper would be a loose script. Edge: a few lines in <code>run</code>.</li>
+<li>The deny hook: a second <code>PreToolUse</code> entry with matcher <code>mcp__sagefs__.*</code> in <code>tools/agent-hooks/README.md:206</code>, and a branch in <code>Hook.fs</code> that denies when the input carries <code>agent_id</code> and <code>mcp_server</code> is not the sub-agent's own server, reason text verbatim. RED in a new <code>SageFs.Tests/SubagentHookTests.fs</code> over the pure decision (put the decision in <code>Verdict.fs</code> or a sibling, which the test project compiles).</li>
+<li>Extend <code>CapabilityHttpIntegrationTests.fs:174</code>'s list: two connections with two tokens are two <code>cap:</code> members in one <code>get_cohort_status</code>; a third client on the first connection with the second token only in <code>_meta</code> is the second member. File-disjoint from 1 to 4.</li>
+<li>The outcome gate, test 4 above, as its own entry point registered in <code>TestInfrastructure.fs</code> next to the other <code>Dedicated</code> tiers, and wired into <code>ci-pipeline.fsx</code> or <code>TrustSignalTests</code> fails. It needs <code>claude</code> and a throwaway daemon; <code>--disallowedTools mcp__sagefs</code> on the parent so the real daemon is never reached.</li>
+<li>Docs: <code>docs/agents.md</code> sub-agent section (frontmatter example, <code>headersHelper</code>, the fallback), <code>skills/sagefs/agents.md</code>, <code>docs/mcp-tools.md</code> member-token section. <code>Plugin: n/a</code>.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code>; <code>CohortStatusText.render</code> and the plan generator are pure.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>--summary --filter-test-list &quot;SubagentTokenPlan&quot;</code>; <code>--summary --filter-test-list &quot;EnvCheck&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code>; <code>--integration-host --summary</code> for step 5; the new <code>--integration-claude</code> for step 6; in <code>~/Work/sagefs.nvim</code>, <code>busted spec/cohort_spec.lua</code> for step 1.</li>
+<li>Hook: <code>tools/agent-hooks/README.md:262</code> shows the stdin shape to pipe by hand.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A wire change needs the plugin first and a <code>Plugin:</code> trailer: step 1 changes text <code>cohort.lua</code> parses.</li>
+<li>Tool-list weight (<code>RatchetBudgets.toolList</code>): no new tool; <code>mint_member</code>'s description (<code>McpTools.fs:3083</code>) gains one sentence at most.</li>
+<li><code>TokenRequired</code> is daemon-wide and does not catch the fallback (measured below); do not flip it as part of this item.</li>
+<li>SAGE-005: <code>SubagentWiring.OwnConnection of agent: string * token: TokenSource</code> is fine; do not add a second string beside <code>agent</code>.</li>
+<li>The hook is a compiled program because it runs before every call; keep the new branch cheap and fail-open on daemon silence, as <code>Hook.fs:19-22</code> does.</li>
+<li>Only <code>~/.claude/agents/</code> connects inline servers in a headless run; a project-scope agent needs the folder trusted. The gate must use user-scope agents or trust the folder first.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 3: S, one to two days. Steps 4 to 7: M, three to five days, step 6 the longest. Order: 1 first (nothing else can be checked from inside a sub-agent without it), then 2 and 3 in parallel, then 4, 5 anytime, 6 last. First commit: step 1's nvim spec, then the daemon change.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>The rest of <code>a-token-for-every-daemon-call</code> (SDK spike, <code>EdgeAccess</code> on every route): a separate item; this one only needed slice 0, which exists.</li>
+<li><code>tokens-survive-a-restart</code>: a <code>headersHelper</code> that mints on each connection covers a restart without persisting (research note). Re-count after step 3.</li>
+<li>Asking Anthropic for a <code>_meta</code> hook output: per-sub-agent connections work, so no.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">In progress. Phase 0 ran on 2026-11-01 and the mechanism works (see &ldquo;Measure first, results&rdquo;). Slice 0 of the operator credential landed afterwards: <code>POST /api/members/mint</code>, <code>sagefs member mint --print-env</code>, #181 and #182 closed. The who-am-I line, the planner, the <code>sagefs check</code> warnings, the hook and the outcome gate are not started (see &ldquo;Work order&rdquo;).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S for phase 0, M for phase 2</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none, work on master</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet (the commit that carries this edit is docs only)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">&ldquo;Work order&rdquo; step 1: the who-am-I footer on <code>get_cohort_status</code>, nvim spec first.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">Four, all under &ldquo;Measure first, results&rdquo;: <code>--strict-mcp-config</code> disables the wiring, the trust rule drops it silently in a headless run, a <code>tools:</code> allow-list cannot name an inline server's tools, and a dropped server falls back to the parent's.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Two Claude Code sub-agents spawned from one session show up in <code>get_cohort_status</code> as two members (<code>cap:&lt;id&gt;</code> each), hold separate claims and build leases, and are refused separately by the role gate. The model never sees a token: nothing in a transcript, a prompt or a tool argument carries one. The outcome gate is a real Claude Code run (scripted, <code>claude -p</code>) over the matrix: sub-agent mechanism (shared connection today; the chosen mechanism) by token source (minted by hand; minted by a tool outside the model). The shared-connection cell must show one member, the chosen-mechanism cells two. Until that run exists nothing here is proven, and the first phase of this plan is the experiment that decides whether the mechanism works at all.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified in the repo:</p>
+<ul>
+<li>A token outranks its connection. <code>SageFs/McpCapability.fs</code> <code>presentationFrom</code> reads <code>_meta[&quot;sagefs/memberToken&quot;]</code> first (per call), then the hash claim the HTTP edge built from the <code>X-SageFs-Member-Token</code> header (per connection). <code>CapabilityTransport.presentationOf</code> in <code>SageFs.Core/Capability.fs</code> holds that rule.</li>
+<li><code>useMemberToken</code> (<code>SageFs/McpServer.fs:886</code> at 8975e898) turns the header into a principal. The call filter (<code>createServerCaptureFilter</code>, <code>McpServer.fs:556</code>) calls <code>presentToken</code> and binds <code>currentCapability</code>.</li>
+<li>The stdio bridge sends the header from <code>SAGEFS_MEMBER_TOKEN</code> (<code>SageFs/McpStdioBridge.fs</code>, line 592 when this was written, <code>[not re-verified]</code>; <code>CapabilityTransport.headerFromEnvironment</code> is <code>Capability.fs:1036</code>). So a process started with that variable is a distinct member today.</li>
+<li><code>docs/decisions.md</code> (around lines 1428 to 1538) records finding F8: sub-agents of one Claude Code session share one connection, so one member. &ldquo;Only a per-call <code>_meta</code> can&rdquo; tell them apart without a second connection. The roadmap item repeats that.</li>
+<li><code>mint_member</code> (<code>SageFs/McpCapability.fs</code> <code>mintMember</code>) is conductor only and returns the raw token once, in the tool result. A tool result is part of the transcript.</li>
+</ul>
+<p>Verified in Claude Code's own docs on 2026-10-26 (code.claude.com, fetched, first 100,000 to 200,000 characters of the hooks page and the first 100,000 of the sub-agents and MCP pages; the tails were not read):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Claim</th>
+<th style="text-align: left;">What the docs say</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Hooks run in sub-agents</td>
+<td style="text-align: left;">PreToolUse input has <code>agent_id</code> and <code>agent_type</code> &ldquo;inside subagents&rdquo;. The sub-agents page documents <code>agent_type</code> only, so <code>agent_id</code> rests on the hooks page.</td>
+</tr>
+<tr>
+<td style="text-align: left;">A hook can change a tool's arguments</td>
+<td style="text-align: left;"><code>updatedInput</code> under <code>hookSpecificOutput</code> &ldquo;replaces the entire input object&rdquo;. The visible text never says it applies to MCP tools and never mentions <code>_meta</code>, headers or request metadata.</td>
+</tr>
+<tr>
+<td style="text-align: left;">A hook can match SageFs tools</td>
+<td style="text-align: left;">Matcher <code>mcp__sagefs__.*</code>. A bare <code>mcp__sagefs</code> matches nothing.</td>
+</tr>
+<tr>
+<td style="text-align: left;">A sub-agent can have its own MCP server</td>
+<td style="text-align: left;">Sub-agent frontmatter <code>mcpServers</code>: an inline definition &ldquo;scoped to this subagent only&rdquo;, full <code>.mcp.json</code> schema, <code>stdio</code>, <code>http</code>, <code>sse</code>, <code>ws</code>. &ldquo;Inline servers ... are connected when the subagent starts ... and disconnected when it finishes. String references share the parent session's connection.&rdquo;</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>.mcp.json</code> HTTP servers take headers</td>
+<td style="text-align: left;"><code>headers</code> object with <code>${VAR}</code> expansion, and <code>headersHelper</code> (a command printing a JSON object of headers, 10 second limit, run &ldquo;fresh on each connection&rdquo;, not per request; re-run once on a 401 or 403).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SubagentStart</code> and <code>SubagentStop</code> hook events exist</td>
+<td style="text-align: left;">Listed in the events section. What a <code>SubagentStart</code> hook can return was not in the text I read.</td>
+</tr>
+</tbody>
+</table>
+<p>Not verified, and each could change the design: that an inline sub-agent server accepts <code>headers</code> (the page says &ldquo;same schema as <code>.mcp.json</code>&rdquo; without saying so for headers); that <code>${VAR}</code> expands inside sub-agent frontmatter; whether <code>headersHelper</code> receives anything that names the sub-agent (environment variables, arguments); whether <code>updatedInput</code> is applied to MCP calls; whether Claude Code puts anything of its own in <code>_meta</code> on a <code>tools/call</code> beyond the capability block the MCP page mentions for revision 2026-07-28.</p>
+<p>Conclusion for the roadmap sentence &ldquo;a harness hook that sets <code>_meta</code> would be the way in&rdquo;: the documented hook outputs do not include <code>_meta</code>, and putting a token into <code>updatedInput</code> would put it in a tool argument, which the design forbids because transcripts keep arguments. The way in that the docs do support is a connection per sub-agent.</p>
+<h2 id="design">Design</h2>
+<p>The mechanism is one inline MCP server per sub-agent, each with its own connection and its own token header. No daemon wire change is needed for the first version, because the header path exists.</p>
+<pre><code class="language-yaml"># .claude/agents/sagefs-analyst.md  (frontmatter)
+name: sagefs-analyst
+mcpServers:
+  - sagefs:
+      type: http
+      url: http://localhost:37749/
+      headers:
+        X-SageFs-Member-Token: ${SAGEFS_ANALYST_TOKEN}
+</code></pre>
+<p>A string reference (<code>- sagefs</code>) shares the parent's connection and defeats the point; the plan's docs and a test must say so.</p>
+<p>Where the token comes from is the real design question, and the answer cannot be the model:</p>
+<ol>
+<li>By hand, for the experiment: the person runs <code>mint_member</code> once, exports the variable, starts Claude Code.</li>
+<li>From outside the model (the version that scales): a small command, <code>sagefs member mint --role Analysis --scope src/Foo/ --ttl 60 --print-env</code>, which calls a daemon HTTP route and prints <code>export SAGEFS_ANALYST_TOKEN=...</code> for a launcher script. It needs the daemon to authenticate a human or script as the conductor without the MCP connection that is the conductor today. That is the operator credential in <code>a-token-for-every-daemon-call</code>. This plan depends on that item for its second phase.</li>
+<li>From <code>headersHelper</code>: run at each connection, so at sub-agent start. Measured on 2026-11-01: it learns the name of the server it is serving (<code>CLAUDE_CODE_MCP_SERVER_NAME</code>), which is unique per sub-agent when the planner generates the names, and that is enough to mint or look up a token for it and print the header. Nothing is exported and nothing is in a transcript. It needs the operator credential too.</li>
+</ol>
+<p>Pure core, new file <code>SageFs.Core/SubagentTokenPlan.fs</code>: given a list of sub-agent definitions (name, role, scope, ttl) it produces the list of mint requests and the frontmatter snippet, so a launcher is a thin shell. Types:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type TokenSource =
+  | MintedByHand of envVar: string
+  | MintedByLauncher of mintRequest: MintRequest
+  | MintedByHeadersHelper of mintRequest: MintRequest
+
+type SubagentWiring =
+  | OwnConnection of agent: string * token: TokenSource
+  | SharesParent of agent: string        // reported by the doctor check, never generated
+</code></pre>
+<p>Nothing in the daemon moves in phase 1. Phase 2 adds: <code>sagefs member mint</code> (new CLI verb in <code>SageFs/Program.fs</code>, the same place <code>sagefs status</code> and <code>sagefs hygiene</code> live) and one HTTP route <code>POST /api/members/mint</code> that wraps <code>McpCapability.mintMember</code>. A new HTTP route is a wire change: <code>EndpointContracts.fs</code> gains an entry, <code>apiVersion</code> moves only if an existing shape breaks (it does not, so it stays 4), <code>sagefs.nvim</code> needs nothing, <code>sagefs-vscode</code> needs nothing, and the commit carries <code>Plugin: n/a, an agent launcher route that no editor calls</code>. Token cost: zero, no MCP tool is added. The <code>mint_member</code> tool description gains one sentence saying the token travels in a transcript and a launcher is the safer path.</p>
+<p>Persistence: none. Tokens stay in memory (see <code>tokens-survive-a-restart</code>).</p>
+<p>A doctor check, <code>sagefs check</code>, can warn when <code>.claude/agents/*.md</code> references <code>- sagefs</code> by name, because that shares the parent connection.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li>Default tier, <code>SageFs.Tests/SubagentTokenPlanTests.fs</code>: <code>WHY - a sub-agent whose frontmatter names the server by string shares the parent connection, so it is reported as SharesParent</code>. Parses frontmatter text; fails to compile today (module missing).</li>
+<li>Property: for any set of N sub-agent definitions with distinct names, the plan has N distinct env var names and N mint requests, and never a mint request wider than its declared role (uses <code>Grant</code> widening from <code>Capability.fs</code>).</li>
+<li>Integration tier (<code>--integration-host</code>), extending <code>CapabilityHttpIntegrationTests.fs</code>: two real <code>HttpClientTransport</code> clients with different <code>X-SageFs-Member-Token</code> headers on two connections are two members in <code>get_cohort_status</code>; a third client sharing the first client's connection and passing the second token only in <code>_meta</code> is the second member (this proves the <code>_meta</code> path the roadmap item describes, which already works). This pins that the daemon half is finished.</li>
+<li>Outcome gate (<code>--integration-claude</code>, a new tier that needs <code>claude</code> on the path and fails loudly when it is absent, as the VS Code journey runner does): a scripted <code>claude -p</code> run with an orchestrator prompt that spawns two sub-agents defined as above, each calling <code>get_cohort_status</code> once. Assert two distinct <code>cap:</code> ids and that no <code>sfm_</code> string appears in the transcript file under <code>~/.claude/projects/</code>. Matrix: sub-agent kind (string reference, inline http, inline stdio via <code>sagefs mcp</code>) by token source (hand, launcher). The string-reference row asserts ONE member, so the test also documents the failure it exists to prevent.</li>
+<li>No wall-clock waits: the run ends when <code>claude -p</code> exits; the assertions read files after exit.</li>
+</ol>
+<p>Simulation: this item adds no new state machine in the daemon, so no DST. The sim for the mint route belongs to <code>a-token-for-every-daemon-call</code>. The plan generator in test 2 is the property substitute.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Phase 0. Done on 2026-11-01; the results are under &ldquo;Measure first, results&rdquo;.</li>
+<li>Who am I. The <code>get_cohort_status</code> reply ends with the caller's member and role (<code>You are cap:ecd9a0572ceebbed [Observer].</code>), and <code>join_cohort</code> says it too. It goes last, never first: the nvim parser (<code>cohort.parse_status</code>) anchors on <code>^Cohort ledger head: v</code>, and it ignores an unknown line after the <code>Integration session:</code> line. RED first: a test that the reply names the caller, for a token member and for a plain connection, and a busted spec in <code>sagefs.nvim</code> that <code>parse_status</code> still reads the reply with the line present (<code>Plugin: done</code>). <code>sagefs-vscode</code> does not parse this text. Nothing else in the plan can be verified from inside a sub-agent without it.</li>
+<li>Test 1 and <code>SubagentTokenPlan.fs</code> (pure), listed in <code>SageFs.Core/SageFs.Core.fsproj</code>, and the <code>sagefs check</code> warnings: an agent file that references a server by name, a run under <code>--strict-mcp-config</code>, a <code>tools:</code> list that names an inline server's tools, and a project-scope agent whose exact folder has no <code>hasTrustDialogAccepted: true</code> entry in <code>~/.claude.json</code> (trust is not inherited from a parent folder). Owns those files and <code>SubagentTokenPlanTests.fs</code>.</li>
+<li>The fallback hook: a <code>PreToolUse</code> hook that denies a SageFs call when the input carries an <code>agent_id</code> and its <code>mcp_server</code> is not the sub-agent's own (the planner names each own server after the agent), with a message that says the sub-agent must use its own server. Both fields are measured. A deny reaches the sub-agent with its reason. It extends <code>tools/agent-hooks</code> (a compiled program, because it runs before every call).</li>
+<li>Test 3 in <code>CapabilityHttpIntegrationTests.fs</code>. File-disjoint from steps 2 to 4, can run in parallel.</li>
+<li>Docs: <code>docs/agents.md</code> section on sub-agents, <code>skills/sagefs/agents.md</code> (the brief an orchestrator gives, including &ldquo;your first call is get_cohort_status; if it does not name a <code>cap:</code> member, stop&rdquo;), <code>docs/mcp-tools.md</code> member-token section. Carries a <code>Plugin: n/a</code> trailer.</li>
+<li>Slice 0 of the operator credential (<code>a-token-for-every-daemon-call</code>): then the mint route, the CLI verb, the launcher and test 4. Owns <code>SageFs/Program.fs</code> (verb only), <code>SageFs/McpMintRoute.fs</code> (new), <code>EndpointContracts.fs</code> (one line). Landed by 2026-11-02 except the launcher (<code>headersHelper</code> output) and test 4; see &ldquo;Work order&rdquo;.</li>
+<li>Re-count the need for <code>tokens-survive-a-restart</code>. A minted token lives in daemon memory, and this repo redeploys the daemon on purpose, so a long orchestrated run loses its tokens at the next install.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>The experiment, run on this machine with a throwaway repo and a test daemon on its own port pair and data dir:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Experiment</th>
+<th style="text-align: left;">What to record</th>
+<th style="text-align: left;">What each result means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Sub-agent file with inline <code>type: http</code>, <code>headers</code> using <code>${VAR}</code>; two such sub-agents with different tokens; each calls <code>get_cohort_status</code></td>
+<td style="text-align: left;">Number of distinct members in the reply; the <code>Mcp-Session-Id</code> values in the daemon log</td>
+<td style="text-align: left;">Two members: mechanism works, go to step 2. One member or a connection error: headers or expansion are not honoured in sub-agent frontmatter; try the inline stdio form with <code>env</code>, and if that fails too the item stays Exploring and the harness needs a feature request.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Same with a string reference <code>- sagefs</code></td>
+<td style="text-align: left;">Number of members</td>
+<td style="text-align: left;">One member confirms the docs and the F8 finding on the current Claude Code version.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>headersHelper</code> on an inline sub-agent server that dumps its environment and arguments to a file</td>
+<td style="text-align: left;">Anything that names the sub-agent (name, <code>agent_id</code>, session id)</td>
+<td style="text-align: left;">If yes, mechanism 3 is possible. If no, mechanism 3 is dead and only 1 and 2 remain.</td>
+</tr>
+<tr>
+<td style="text-align: left;">PreToolUse hook on <code>mcp__sagefs__.*</code> that returns <code>updatedInput</code> with an extra key, and a daemon log of the incoming arguments and <code>_meta</code></td>
+<td style="text-align: left;">Whether the arguments arrive changed; whether <code>_meta</code> changed</td>
+<td style="text-align: left;">Confirms or removes the last doubt about the hook route. It would still be a tool argument, so even a yes does not change the design.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Cost: tools loaded into the sub-agent</td>
+<td style="text-align: left;">Tokens in the sub-agent's first turn with and without tool search</td>
+<td style="text-align: left;">An inline server adds the SageFs catalog (about 28,000 tokens undeferred) to the sub-agent's context only; tool search is on by default per the harness research, which should cut it.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="measure-first-results">Measure first, results</h3>
+<p>Run on 2026-11-01 with Claude Code 2.1.316 and the 0.6.929 local build. A throwaway daemon on port 41749 with its own data dir. A headless conductor (<code>claude -p</code>) joined the cohort first and minted two Observer tokens. A headless parent then spawned sub-agents, and each called <code>leave_cohort</code> once, because the daemon's reply names the caller's member id.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Experiment</th>
+<th style="text-align: left;">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Inline <code>type: http</code> server with <code>headers</code> and <code>${VAR}</code>, two agents, two tokens</td>
+<td style="text-align: left;">Works. The two calls were attributed to <code>cap:ecd9a0572ceebbed</code> and <code>cap:e1372696da61845a</code>, two members, each refused by the role gate as Observer. The Claude Code debug log shows <code>X-SageFs-Member-Token</code> sent on each inline connection.</td>
+</tr>
+<tr>
+<td style="text-align: left;">The parent's inherited server (what a sub-agent without its own server uses)</td>
+<td style="text-align: left;">One member. Three sub-agents all reported <code>mcp:m-753c5dc5b2657088</code>, the parent's connection. Finding F8 holds on 2.1.316.</td>
+</tr>
+<tr>
+<td style="text-align: left;">String reference <code>- name</code></td>
+<td style="text-align: left;">A server added with <code>--mcp-config</code> was reported &ldquo;MCP server not found&rdquo; for a string reference, so a string reference resolves among the servers the settings define. It shares the parent's connection.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>headersHelper</code>, <code>updatedInput</code>, token cost</td>
+<td style="text-align: left;">Not run. The first row works, so these no longer decide the item.</td>
+</tr>
+</tbody>
+</table>
+<p>Three things the experiment found that the docs do not say:</p>
+<ol>
+<li><code>--strict-mcp-config</code> disables sub-agent <code>mcpServers</code>. The debug log says &ldquo;Skipping frontmatter MCP servers: blocked by &ndash;strict-mcp-config&rdquo;.</li>
+<li>A project-scope agent (<code>.claude/agents/</code> in a repo) loses its <code>mcpServers</code> in a headless run unless the folder was trusted in an interactive session: &ldquo;the folder its definition file came from is not trusted&rdquo;. A user-scope agent (<code>~/.claude/agents/</code>) connects.</li>
+<li>A <code>tools:</code> allow-list that names an inline server's tool is rejected at spawn (&ldquo;unrecognized&rdquo;), because the name is checked before the server connects. Leave <code>tools:</code> out and deny what you do not want.</li>
+</ol>
+<p>One finding changes the design. When an inline server is dropped (1 or 2), the sub-agent still runs. It falls back to whatever server its parent has and becomes the parent's member, which is the collapse this item exists to prevent. The daemon cannot see it: the call arrives on the parent's connection with no token, exactly like the parent's own calls.</p>
+<p><code>IdentityPolicy.TokenRequired</code> does not catch it either. The first version of this paragraph said it would, and that was wrong. <code>admitTokenless</code> (<code>SageFs.Core/Capability.fs:956</code> at 8975e898) admits a token-less call from the conductor, the orchestrator is normally the conductor, and a fallen-back sub-agent shares its connection, so it is admitted as the conductor. This is read from the code and was not run. The fallback has to be caught at the agent's end and by letting anyone ask who they are (see &ldquo;Decisions&rdquo;).</p>
+<p>One run reached the maintainer's real daemon through the inherited server: a <code>leave_cohort</code> scoped to a scratch path, refused, nothing changed. An experiment needs <code>--disallowedTools mcp__sagefs</code> to keep that from happening.</p>
+<h3 id="measure-first-second-pass">Measure first, second pass</h3>
+<p>Later the same day, on throwaway daemons (default policy, and <code>TokenRequired</code> started in the repo under test and in another one), through <code>claude -p</code> and the stdio bridge. One sample each unless a row says otherwise.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Question</th>
+<th style="text-align: left;">Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Does a sub-agent's <code>PreToolUse</code> hook input carry <code>agent_id</code>?</td>
+<td style="text-align: left;">Yes. A sub-agent's calls carry <code>agent_id</code> and <code>agent_type</code>. The parent's <code>Agent</code> call carries neither. MCP calls also carry <code>mcp_server</code>. So a hook can tell a sub-agent from its parent and name the server the call went to.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Does a hook <code>deny</code> reach the sub-agent?</td>
+<td style="text-align: left;">Yes, with the reason text verbatim. The sub-agent stopped and did not retry.</td>
+</tr>
+<tr>
+<td style="text-align: left;">What does <code>headersHelper</code> do on an inline sub-agent server?</td>
+<td style="text-align: left;">It runs, and its header is used: the call was attributed to the token the helper printed. It gets no arguments and runs in <code>~/.claude</code>. Its environment has <code>CLAUDE_CODE_MCP_SERVER_NAME</code> (the server's name in the agent file), <code>CLAUDE_CODE_MCP_SERVER_URL</code> and the parent's <code>CLAUDE_CODE_SESSION_ID</code>, and no <code>agent_id</code>. A unique server name per sub-agent is enough to choose or mint that sub-agent's token.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Is folder trust readable, and is it inherited?</td>
+<td style="text-align: left;">Readable: <code>~/.claude.json</code>, <code>projects[&lt;path&gt;].hasTrustDialogAccepted</code>. Not inherited: an agent folder under the trusted <code>~/Work</code> was still &ldquo;not trusted&rdquo;. The doctor check looks up the exact folder.</td>
+</tr>
+<tr>
+<td style="text-align: left;">What does an inline server cost a sub-agent that does not call it?</td>
+<td style="text-align: left;">About 300 cached tokens out of roughly 103,000 for the whole session, with the session cost inside the noise. The MCP tools stay deferred behind <code>ToolSearch</code>, so the earlier estimate of about 28,000 undeferred tokens does not apply. One run each, so indicative.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Does a token survive a daemon restart?</td>
+<td style="text-align: left;">No. After a restart the old token gets 0 tools from <code>tools/list</code>, and a call is refused with a message that names the restart. Claude Code only sees the empty list, so the sub-agent reported &ldquo;NO SFX TOOL&rdquo; and the message never reached the model. Changed after this run (#182): a bad token now lists <code>credential_status</code>, whose description is the refusal, and every call answers <code>403</code> with an <code>invalid_token</code> body. Checked against a throwaway daemon with curl; not yet re-run through Claude Code, Copilot CLI or opencode.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>TokenRequired</code>: does the call gate admit a token-less conductor?</td>
+<td style="text-align: left;">Yes. <code>mint_member</code> called by name succeeded for the conductor in two repos.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>TokenRequired</code>: does the conductor see its tools?</td>
+<td style="text-align: left;">Conductor of a repo other than the daemon's own: 3 tools before and after joining. Conductor of the daemon's own repo: 3 tools before joining, 72 after. The list filter reads the daemon's own cohort (<code>cohortOwnerFor mcpCtx None</code> in <code>createToolListFilter</code>), not the caller's. Claude Code fetches the list once at connect, before the join, so a Claude Code conductor had 3 tools in both cases.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Do servers added with <code>--mcp-config</code> reach sub-agents?</td>
+<td style="text-align: left;">No. A sub-agent without its own server had no tool from one. Only servers from the settings are inherited, as the maintainer's own <code>sagefs</code> is.</td>
+</tr>
+</tbody>
+</table>
+<p>What this changes:</p>
+<ul>
+<li><code>TokenRequired</code> cannot be the setting for an orchestrated Claude Code run today. The call gate would admit the conductor, but the conductor never sees the tools. Two defects, each a candidate issue: the list filter judges the conductor by the daemon's own repo, and a bad or stale token hides every tool, so the refusal that names the cause is never shown. Until both are fixed it stays off, and the fallback is caught by the who-am-I line, the hook and the doctor check.</li>
+<li>The who-am-I line must be the last line of the <code>get_cohort_status</code> reply. The nvim parser anchors on <code>^Cohort ledger head: v</code>, so a leading line makes <code>:SageFsCohort</code> read nothing.</li>
+<li>Mechanism 3 works. A launcher exporting variables is not the only way to deliver a token: a <code>headersHelper</code> can do it per sub-agent server, with nothing exported.</li>
+</ul>
+<p>Still not measured: how Claude Code's HTTP client behaves when the daemon restarts under a live sub-agent (issue #164's report says it stays &ldquo;not connected&rdquo;); whether <code>headersHelper</code> re-runs on a 401 as the MCP page says; the same wiring under Cursor or Copilot; and <code>updatedInput</code> on MCP calls, which no longer decides anything.</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The sub-agents page says inline servers are connected &ldquo;subject to the trust rule for the agent file's folder&rdquo;, and project-level frontmatter needs the workspace trust dialog accepted. An untrusted folder silently loses the server. The doctor check should say so.</li>
+<li>Plugin sub-agents ignore <code>mcpServers</code> (&ldquo;Ignored for plugin subagents&rdquo;), so a SageFs plugin cannot ship this wiring; the person's own <code>.claude/agents/</code> must.</li>
+<li>The Claude Code docs change; every fact above is dated 2026-10-26.</li>
+<li>Depends on: <code>a-token-for-every-daemon-call</code> (operator credential, phase 2), <code>each-agent-its-own-member</code> (done). Feeds: <code>drive-real-agents-as-members</code>, <code>watch-your-agents-from-your-phone</code> (nothing direct).</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S for phase 0 and the pure planner (days). M for phase 2, because it waits on the operator credential and adds a CLI verb, a route and a new test tier.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<p>Proposed on 2026-11-01 after the experiment, waiting for an answer.</p>
+<ol>
+<li>Make <code>TokenRequired</code> the daemon's default? Recommendation: no, keep <code>ConnectionsAllowed</code> and make <code>TokenRequired</code> the documented setting for an orchestrated run.
+<ul>
+<li>The policy is daemon-wide (<code>SAGEFS_IDENTITY_POLICY</code>). In a repo where someone else is the conductor, every other token-less MCP connection, a second window for instance, would lose everything but status.</li>
+<li>It does not catch the fallback (see &ldquo;Measure first, results&rdquo;), so flipping it buys no protection against the failure this item is about.</li>
+<li>Measured: it is unusable with Claude Code today, because the conductor never sees its tools (see &ldquo;Measure first, second pass&rdquo;). It stays off until the list filter and the bad-token behaviour are fixed.</li>
+<li>What does catch it: the who-am-I line (step 2), the hook (step 4), the <code>sagefs check</code> warnings (step 3), and the outcome gate (test 4).</li>
+<li>A policy that belongs to one cohort scope and is set by its conductor would fit an orchestrated run better than a daemon-wide switch. It would live in the cohort ledger and survive a restart. That is a separate item, worth writing only if the opt-in turns out to be awkward.</li>
+</ul>
+</li>
+<li>How do sub-agents get tokens without the model seeing them? Recommendation: neither an unauthenticated mint route nor waiting for all of <code>a-token-for-every-daemon-call</code>. Build slice 0 of the operator credential first (see that plan). Until then, tokens are minted by hand or by a conductor run, as in the experiment.
+<ul>
+<li>An unauthenticated <code>POST /api/members/mint</code> lets any local process mint an Implementer token, and an Implementer can run code. It would also let an agent mint itself a second identity, which defeats the accountability tokens exist for.</li>
+<li>Waiting for the whole item delays the one piece this plan needs by weeks.</li>
+</ul>
+</li>
+<li>Ask Anthropic for a per-call <code>_meta</code> hook output? Recommendation: no. Per-sub-agent connections work, so there is nothing to ask for.</li>
+</ol>
+<p>Research and the weighed options for all of this: <code>docs/agent-identity-research-2026-11-01.md</code>. Where it differs from the text above, the note wins. The main differences: a presented-but-unusable token gets an HTTP <code>403</code> with an <code>invalid_token</code> body (issue #182), the tool list depends on the presented credential only (issue #181), and a helper that mints on refusal covers a restart without persisting tokens.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

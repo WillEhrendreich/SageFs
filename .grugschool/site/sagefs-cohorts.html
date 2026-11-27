@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>cohort panels count seats and prove the stream is alive</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-cohorts">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> cohort panels count seats and prove the stream is alive</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/DashboardFragments.fs:3313#MEMBERS</code></li>
+            <li><code>SageFs/DashboardFragments.fs:3477#frame.ClaimHolderIndex</code></li>
+            <li><code>SageFs.Core/Features/CohortBoundedView.fs:19#rowCap</code></li>
+            <li><code>SageFs.Tests/CohortPanelTests.fs:129#BOUNDED</code></li>
+            <li><code>SageFs/DaemonMode.fs:3720#ORDER</code></li>
+            <li><code>SageFs/DaemonMode.fs:3828#cohortOwners.SetOnOwnerStarted</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="cohort-panels-count-seats-and-prove-the-stream-is-alive">cohort panels count seats and prove the stream is alive</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: present-seats, bounded-rows, owner-subscription, heartbeat-proof, snapshot-cache-guard</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>A cohort keeps every member id it has seen so an old claim can still name its holder. The panel counts present seats instead. A departed member stays in <code>MemberIds</code> and leaves <code>MemberSeat</code>, so the header can say zero while history remains (<a href="SageFs/DashboardFragments.fs.html#L3313"><code><code>SageFs/DashboardFragments.fs:3313#MEMBERS</code></code></a>). Claim lookup still uses the full <code>MemberIds</code> bound. Using the present count there drops a departed holder's name (<a href="SageFs/DashboardFragments.fs.html#L3477"><code><code>SageFs/DashboardFragments.fs:3477#frame.ClaimHolderIndex</code></code></a>).</p>
+<p>Lists keep true totals and bounded rows. <code>rowCap</code> is 10, rows are ordered most-actionable-first, and every hidden class appears in an overflow line (<a href="SageFs.Core/Features/CohortBoundedView.fs.html#L19"><code><code>SageFs.Core/Features/CohortBoundedView.fs:19#rowCap</code></code></a>, <a href="SageFs.Tests/CohortPanelTests.fs.html#L129"><code><code>SageFs.Tests/CohortPanelTests.fs:129#BOUNDED</code></code></a>). A burst of orphaned claims can fill the ledger without filling the page.</p>
+<p>Cohort owners need one subscription each. The daemon's own owner is created before <code>SetOnOwnerStarted</code>, so startup subscribes that owner by hand. The hook covers owners created later (<a href="SageFs/DaemonMode.fs.html#L3720"><code><code>SageFs/DaemonMode.fs:3720#ORDER</code></code></a>, <a href="SageFs/DaemonMode.fs.html#L3828"><code><code>SageFs/DaemonMode.fs:3828#cohortOwners.SetOnOwnerStarted</code></code></a>). Lease renewals stay quiet because they change no visible fact. Other events carry their scope so one tab redraws the cohort that changed.</p>
+<p>A late heartbeat starts a probe. The browser timestamps arrival with its own <code>Date.now()</code>, then asks <code>/api/daemon-info</code> when the stream is late. Any answer proves life. A refusal means nothing is listening. A timeout needs two consecutive failures before the hard banner appears (<code>SageFs/DashboardConnection.fs:108#busy-looking</code>). A paused page gets a fresh window because its own timer may have been throttled.</p>
+<p>Worker answers have a two-second cache (<a href="SageFs/Dashboard.fs.html#L1657"><code><code>SageFs/Dashboard.fs:1657#dashboardWorkerDataTtl</code></code></a>). That cache stays safe because each connection compares the whole snapshot before it renders, then compares the serialized <code>#main</code> again before it sends (<a href="SageFs/Dashboard.fs.html#L821"><code><code>SageFs/Dashboard.fs:821#monotonic</code></code></a>). The first tick always renders. An identical snapshot skips the renderer, and a real change still reaches the wire (<a href="SageFs.Tests/SnapshotRenderGuardTests.fs.html#L34"><code><code>SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Counting <code>MemberIds</code> shows a member after the last member leaves and keeps the panel alive. Counting only present seats during claim lookup loses departed holders. The header and the claim index need different bounds for different questions.</p>
+<p>A silent truncation hides live work behind stale rows. Keep the total in the header, order by actionability and say how many rows each class hid.</p>
+<p>A hook registered after the seeded owner misses that owner forever. The daemon's own cohort renders once and then freezes while later scopes keep working. Subscribe the seed and register the hook.</p>
+<p>A late heartbeat can mean a busy daemon, a dropped stream or a throttled page. Calling the daemon down at once turns a suspicion into a false verdict. Comparing the server token with the browser clock also breaks under clock skew.</p>
+<p>A TTL cache without the snapshot guard can resend stale HTML. The byte compare alone comes after the expensive render. The snapshot guard skips that work, and the byte compare catches a second unchanged result before send.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> for the per-connection stream and <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for panel presence. Then read <code>SageFs/DashboardFragments.fs</code> at <code>renderCohortPanelCore</code>, <code>SageFs.Core/Features/CohortBoundedView.fs</code> for row bounds, and <code>SageFs/DaemonMode.fs</code> around the owner seed. <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> explains why a session's discovery ownership can differ from the active pointer.</p>
+<h2 id="try-it">try it</h2>
+<p>The header counts <code>Present</code> seats and ignores <code>Departed</code> seats. The surrounding comment records the old wrong count.</p>
+<p>the decisive line is SageFs/DashboardFragments.fs:3313#MEMBERS.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;3313,3324p&#39; SageFs/DashboardFragments.fs</code></p>
+<p>It prints:</p><pre><code>  // MEMBERS PRESENT, not members ever known. `frame.MemberIds` is every id the cohort has
+  // ever seen — a departed member stays in it with `SeatState.Departed`, which is what the
+  // ledger keeps and what `ClaimHolderIndex` must still resolve. Counting that array said
+  // &quot;Cohort — 1 member&quot; after the last member had LEFT, so the header contradicted
+  // `PanelFacts.cohortPresence` (which filters on the seat) and the panel could never go away.
+  let memberCount =
+    frame.MemberSeat
+    |&gt; Array.filter (fun seat -&gt;
+      match seat with
+      | SageFs.Cohort.SeatState.Present -&gt; true
+      | SageFs.Cohort.SeatState.Departed _ -&gt; false)
+    |&gt; Array.length</code></pre>
+<p>The cited file <code>SageFs/DashboardFragments.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardFragments.fs">open SageFs/DashboardFragments.fs</a>.</p>
+</div>
+<p>The shared row cap is a named value. Declaration order gives held claims priority over orphaned and released claims.</p>
+<p>the decisive line is SageFs.Core/Features/CohortBoundedView.fs:19#rowCap.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;19,30p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></p>
+<p>It prints:</p><pre><code>  let rowCap = 10
+  /// Declaration order = display priority. Do not reorder casually.
+  [&lt;RequireQualifiedAccess&gt;]
+  type ClaimClass =
+    | HeldClaim
+    | OrphanedClaim
+    | ReleasedClaim
+  [&lt;RequireQualifiedAccess&gt;]
+  type MemberClass =
+    | PresentMember</code></pre>
+<p>The cited file <code>SageFs.Core/Features/CohortBoundedView.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/CohortBoundedView.fs">open SageFs.Core/Features/CohortBoundedView.fs</a>.</p>
+</div>
+<p>The subscription filters lease renewals and raises a scoped change for every visible event. The line after the function subscribes the owner created before the hook.</p>
+<p>the decisive line is SageFs/DaemonMode.fs:3742#LeaseRenewed.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;3742,3753p&#39; SageFs/DaemonMode.fs</code></p>
+<p>It prints:</p><pre><code>          | SageFs.Cohort.CohortEvent.LeaseRenewed _ -&gt; false
+          | _ -&gt; true)
+      // The scope travels with the event, so a client redraws the cohort that actually
+      // changed rather than every cohort it happens to be showing — and a stale panel is
+      // then distinguishable from a live one instead of looking identical.
+      match visible with
+      | true -&gt; stateChangedEvent.Trigger(CohortChanged scope)
+      | false -&gt; ())
+  subscribeCohortEvents cohortScope cohortOwner
+  // Create a diagnostics-changed event (aggregated from workers)</code></pre>
+<p>The cited file <code>SageFs/DaemonMode.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DaemonMode.fs">open SageFs/DaemonMode.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p><pre class="mermaid">
+flowchart LR
+  A0["cohort authority lives in state that can tell the truth"]
+  H["you are here: cohort panels count seats and prove the stream is alive"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-cohorts" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-present-seats" data-q="sagefs-cohorts/q-present-seats" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">one member for each claim still held in the ledger</button></li><li><button type="button" class="opt" data-i="2">the total number of members ever seen, including the conductor</button></li><li><button type="button" class="opt" data-i="3">zero present members</button></li><li><button type="button" class="opt" data-i="4">one member, because MemberIds keeps the departed id</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. zero present members</p><div class="why-answer"><b>why</b><p>MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-bounded-rows" data-q="sagefs-cohorts/q-bounded-rows" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the ten newest claims and a note that older claims may still exist</button></li><li><button type="button" class="opt" data-i="2">all 43 rows, because a bounded view may hide work that needs attention</button></li><li><button type="button" class="opt" data-i="3">the true total, ten actionable rows and an overflow count by class</button></li><li><button type="button" class="opt" data-i="4">ten rows with no total, because the cap is the only number the panel can prove</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the true total, ten actionable rows and an overflow count by class</p><div class="why-answer"><b>why</b><p>A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-owner-subscription" data-q="sagefs-cohorts/q-owner-subscription" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>the daemon creates its own cohort owner before it registers the owner-start hook. what keeps that cohort live?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the dashboard polls the cohort ledger until the first member joins</button></li><li><button type="button" class="opt" data-i="2">startup subscribes the seeded owner by hand, and the hook covers later owners</button></li><li><button type="button" class="opt" data-i="3">the first dashboard connection subscribes every owner it finds in the registry</button></li><li><button type="button" class="opt" data-i="4">the hook replays every owner that already existed when it was registered and rebuilds each missing event subscription</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. startup subscribes the seeded owner by hand, and the hook covers later owners</p><div class="why-answer"><b>why</b><p>The start hook only observes future creations. The daemon's eager owner needs the same subscriber installed directly, or its change events have no listener.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-heartbeat-proof" data-q="sagefs-cohorts/q-heartbeat-proof" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>the heartbeat is late and a direct daemon probe times out once. what does the page conclude?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the stream is healthy, because a timeout means the page is only backgrounded</button></li><li><button type="button" class="opt" data-i="2">the browser clock is wrong, because the server token and client clock disagree and every late stream must be a clock problem</button></li><li><button type="button" class="opt" data-i="3">the daemon is still suspected alive, because a timeout needs a second failure</button></li><li><button type="button" class="opt" data-i="4">the daemon is down, because one timeout proves that nothing is listening</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the daemon is still suspected alive, because a timeout needs a second failure</p><div class="why-answer"><b>why</b><p>A timeout can come from load or a paused page. The probe reserves the hard verdict for a refusal or repeated timeouts.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-snapshot-cache-guard" data-q="sagefs-cohorts/q-snapshot-cache-guard" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q5 · </b>worker answers are reused from the two-second cache. what makes the reuse safe?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the cache stores rendered HTML, so a reused answer can skip the snapshot comparison</button></li><li><button type="button" class="opt" data-i="2">the browser compares the server heartbeat with its own clock before it accepts a morph</button></li><li><button type="button" class="opt" data-i="3">every stream sends a full page load when the cache age reaches two seconds</button></li><li><button type="button" class="opt" data-i="4">each connection skips equal snapshots and still renders a real change</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. each connection skips equal snapshots and still renders a real change</p><div class="why-answer"><b>why</b><p>The TTL only reduces worker reads. Structural snapshot equality decides whether rendering is needed, and the final byte compare protects the wire.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-cohorts"><span class="path-position">step 28 of 36</span> <span class="foot-before">before this: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span> <span class="foot-next">next in the cave: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

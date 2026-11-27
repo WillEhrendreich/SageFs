@@ -1,0 +1,1124 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Timeouts.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/Timeouts.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Threading
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  /// Validated timeout value — enforces 1s–10min range at construction.
+<a id="L7"></a>   7  type ValidTimeout = private ValidTimeout of TimeSpan
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  [&lt;RequireQualifiedAccess&gt;]
+<a id="L10"></a>  10  module ValidTimeout =
+<a id="L11"></a>  11    let private minTimeout = TimeSpan.FromSeconds(1.0)
+<a id="L12"></a>  12    let private maxTimeout = TimeSpan.FromMinutes(10.0)
+<a id="L13"></a>  13  
+<a id="L14"></a>  14    let create (t: TimeSpan) =
+<a id="L15"></a>  15      match t &gt;= minTimeout &amp;&amp; t &lt;= maxTimeout with
+<a id="L16"></a>  16      | true -&gt; Ok (ValidTimeout t)
+<a id="L17"></a>  17      | false -&gt; Error (sprintf &quot;Timeout must be between 1s and 10min, got %A&quot; t)
+<a id="L18"></a>  18  
+<a id="L19"></a>  19    /// The nearest legal timeout to `t`. Total, so a built-in default needs no &quot;this cannot fail&quot; refusal.
+<a id="L20"></a>  20    let clamped (t: TimeSpan) : ValidTimeout = ValidTimeout (max minTimeout (min maxTimeout t))
+<a id="L21"></a>  21  
+<a id="L22"></a>  22    let value (ValidTimeout t) = t
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  /// Centralized timeout and interval constants.
+<a id="L25"></a>  25  /// All timeouts in one place for discoverability. Most waits are derived: a wait for the machine is its value on a
+<a id="L26"></a>  26  /// `Fast` machine scaled by the machine tier, and everything else is one fixed number. Only the short list a person
+<a id="L27"></a>  27  /// plausibly sets has an override (`envOrDefault*`, read once at startup through `SettingsInForce`); each override has
+<a id="L28"></a>  28  /// a Settings row, and a setting that lost its override is in `RetiredSettings`.
+<a id="L29"></a>  29  [&lt;RequireQualifiedAccess&gt;]
+<a id="L30"></a>  30  module Timeouts =
+<a id="L31"></a>  31  
+<a id="L32"></a>  32    // -- Reading a setting&#39;s variable --
+<a id="L33"></a>  33    // Every override is read through `SettingsInForce.read`: the snapshot the daemon resolved at start (saved values and
+<a id="L34"></a>  34    // the machine tier), then the process environment. Nothing here reads the environment itself, so a saved value
+<a id="L35"></a>  35    // never has to be written into it.
+<a id="L36"></a>  36  
+<a id="L37"></a>  37    let private envOrDefault (varName: string) (defaultSeconds: float) =
+<a id="L38"></a>  38      match SettingsInForce.read varName with
+<a id="L39"></a>  39      | null | &quot;&quot; -&gt; TimeSpan.FromSeconds(defaultSeconds)
+<a id="L40"></a>  40      | value -&gt;
+<a id="L41"></a>  41        match Double.TryParse(value) with
+<a id="L42"></a>  42        | true, v when v &gt; 0.0 -&gt; TimeSpan.FromSeconds(v)
+<a id="L43"></a>  43        | _ -&gt; TimeSpan.FromSeconds(defaultSeconds)
+<a id="L44"></a>  44  
+<a id="L45"></a>  45    let private envOrDefaultMinutes (varName: string) (defaultMinutes: float) =
+<a id="L46"></a>  46      match SettingsInForce.read varName with
+<a id="L47"></a>  47      | null | &quot;&quot; -&gt; TimeSpan.FromMinutes(defaultMinutes)
+<a id="L48"></a>  48      | value -&gt;
+<a id="L49"></a>  49        match Double.TryParse(value) with
+<a id="L50"></a>  50        | true, v when v &gt; 0.0 -&gt; TimeSpan.FromMinutes(v)
+<a id="L51"></a>  51        | _ -&gt; TimeSpan.FromMinutes(defaultMinutes)
+<a id="L52"></a>  52  
+<a id="L53"></a>  53    /// Hours, where `0` is a real answer and means &quot;off&quot;. A value that is not a number, or is negative, is ignored and the
+<a id="L54"></a>  54    /// default is used, as for the other variables. Zero comes back as `TimeSpan.Zero`; the caller turns that into
+<a id="L55"></a>  55    /// `SessionReaper.Bound.Disabled` at once, so no zero span travels through the domain.
+<a id="L56"></a>  56    let private envOrDefaultHoursOrOff (varName: string) (defaultHours: float) =
+<a id="L57"></a>  57      match SettingsInForce.read varName with
+<a id="L58"></a>  58      | null | &quot;&quot; -&gt; TimeSpan.FromHours(defaultHours)
+<a id="L59"></a>  59      | value -&gt;
+<a id="L60"></a>  60        match Double.TryParse(value) with
+<a id="L61"></a>  61        | true, v when v = 0.0 -&gt; TimeSpan.Zero
+<a id="L62"></a>  62        | true, v when v &gt; 0.0 -&gt; TimeSpan.FromHours(v)
+<a id="L63"></a>  63        | _ -&gt; TimeSpan.FromHours(defaultHours)
+<a id="L64"></a>  64  
+<a id="L65"></a>  65    // -- Scaling by the machine --
+<a id="L66"></a>  66    // A duration is one of two kinds, and which one is written where it is declared.
+<a id="L67"></a>  67    //   * A WAIT FOR THE MACHINE (a start, a build, a warm-up, a ready state, a restart, an exit, a probe
+<a id="L68"></a>  68    //     of a local process) takes longer on a slower machine, so its value here is what it is on a
+<a id="L69"></a>  69    //     `Fast` one and it is scaled by `MachineTier.factor` for the tier in force. It is declared with
+<a id="L70"></a>  70    //     `forMachine`, `envOrDefaultMachine` or `envOrDefaultMachineMinutes`.
+<a id="L71"></a>  71    //   * Anything else stays as written: a pause tuned to a person typing, a poll, a debounce, a
+<a id="L72"></a>  72    //     presence window, a lease or a retention period, a network budget, a protocol constant, a
+<a id="L73"></a>  73    //     test&#39;s own deadline. It is declared with a bare `TimeSpan.From...` or `envOrDefault`.
+<a id="L74"></a>  74    //   * A bound before a KILL (how long a process gets to exit on its own, how long to wait for it to be gone,
+<a id="L75"></a>  75    //     how long to drain its pipes) is not scaled either: when the bound is spent the caller kills the process,
+<a id="L76"></a>  76    //     so a longer bound only delays the kill. Measured on 0.6.875, `stop_session` costs 5.1 to 5.7 seconds on
+<a id="L77"></a>  77    //     every machine tried, from a 16 thread desktop to a 2009 four core with a spinning disk: the worker never
+<a id="L78"></a>  78    //     leaves inside the 2 + 3 seconds it is given, so those seconds are always spent in full and scaling them
+<a id="L79"></a>  79    //     would only make every stop on a slow machine 2.5 to 6 times longer.
+<a id="L80"></a>  80    // An environment variable always wins over the scaled value: the person who set it chose a number. Only the waits
+<a id="L81"></a>  81    // that have a Settings row can be set; the others are derived and have no variable.
+<a id="L82"></a>  82    // `TimeoutScalingTests` holds the list of which is which, and fails on a duration that is in neither.
+<a id="L83"></a>  83  
+<a id="L84"></a>  84    /// The tier in force for this process, read once from `SAGEFS_MACHINE_TIER` through `SettingsInForce`. Unset
+<a id="L85"></a>  85    /// means `Fast`, the values as written here. The daemon works the tier out (MachineProfile.fs) and puts it in
+<a id="L86"></a>  86    /// its snapshot before anything reads this, and hands the snapshot to every worker it starts.
+<a id="L87"></a>  87    let machineTier : MachineTier = MachineTier.current ()
+<a id="L88"></a>  88  
+<a id="L89"></a>  89    /// No wait for the machine is scaled past this: beyond an hour a wait is a hang, not a slow machine. A
+<a id="L90"></a>  90    /// wait that is already longer as written is kept as written, never shortened.
+<a id="L91"></a>  91    let scaledWaitCeiling = TimeSpan.FromHours(1.0)
+<a id="L92"></a>  92  
+<a id="L93"></a>  93    /// A wait for the machine whose value `baseline` is for a `Fast` machine.
+<a id="L94"></a>  94    let private forMachine (baseline: TimeSpan) : TimeSpan = MachineTier.scaleWait scaledWaitCeiling machineTier baseline
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    let private envIsSet (varName: string) : bool =
+<a id="L97"></a>  97      match SettingsInForce.read varName with
+<a id="L98"></a>  98      | null | &quot;&quot; -&gt; false
+<a id="L99"></a>  99      | value -&gt;
+<a id="L100"></a> 100        match Double.TryParse(value) with
+<a id="L101"></a> 101        | true, v when v &gt; 0.0 -&gt; true
+<a id="L102"></a> 102        | _ -&gt; false
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    let private envOrDefaultMachine (varName: string) (defaultSeconds: float) : TimeSpan =
+<a id="L105"></a> 105      match envIsSet varName with
+<a id="L106"></a> 106      | true -&gt; envOrDefault varName defaultSeconds
+<a id="L107"></a> 107      | false -&gt; forMachine (TimeSpan.FromSeconds(defaultSeconds))
+<a id="L108"></a> 108  
+<a id="L109"></a> 109    let private envOrDefaultMachineMinutes (varName: string) (defaultMinutes: float) : TimeSpan =
+<a id="L110"></a> 110      match envIsSet varName with
+<a id="L111"></a> 111      | true -&gt; envOrDefaultMinutes varName defaultMinutes
+<a id="L112"></a> 112      | false -&gt; forMachine (TimeSpan.FromMinutes(defaultMinutes))
+<a id="L113"></a> 113  
+<a id="L114"></a> 114    // -- The bounds of a wait the Settings page accepts --
+<a id="L115"></a> 115    // Literals, so reading one runs no static initialiser: the start-up import of saved settings has to finish before
+<a id="L116"></a> 116    // this module is first read.
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    /// The shortest: a second.
+<a id="L119"></a> 119    [&lt;Literal&gt;]
+<a id="L120"></a> 120    let settingWaitShortestSeconds = 1.0
+<a id="L121"></a> 121    /// The longest: a day. Past that a wait is a hang, and a number that large overflows `TimeSpan` long before.
+<a id="L122"></a> 122    [&lt;Literal&gt;]
+<a id="L123"></a> 123    let settingWaitLongestHours = 24.0
+<a id="L124"></a> 124  
+<a id="L125"></a> 125    /// The longest an age the Settings page accepts may be: ten years.
+<a id="L126"></a> 126    [&lt;Literal&gt;]
+<a id="L127"></a> 127    let settingAgeLongestDays = 3650.0
+<a id="L128"></a> 128    /// The largest whole number a count row accepts.
+<a id="L129"></a> 129    [&lt;Literal&gt;]
+<a id="L130"></a> 130    let settingCountLargest = 1000000
+<a id="L131"></a> 131  
+<a id="L132"></a> 132    // -- Build &amp; Warmup --
+<a id="L133"></a> 133    let warmupAbsoluteMax = envOrDefaultMachineMinutes &quot;SAGEFS_WARMUP_MAX_MINUTES&quot; 10.0
+<a id="L134"></a> 134    let warmupInactivityLimit = envOrDefaultMachine &quot;SAGEFS_WARMUP_INACTIVITY_SECONDS&quot; 30.0
+<a id="L135"></a> 135    let softResetCancellation = forMachine (TimeSpan.FromMinutes(5.0))
+<a id="L136"></a> 136    let initSessionCancellation = forMachine (TimeSpan.FromMinutes(5.0))
+<a id="L137"></a> 137    /// How long a started FSI host process has to finish its startup handshake
+<a id="L138"></a> 138    /// (the one-shot config host in ConfigHost and the isolated session host in
+<a id="L139"></a> 139    /// IsolatedFsiSession) before the start is given up as failed. No recorded
+<a id="L140"></a> 140    /// reason for 120s.
+<a id="L141"></a> 141    let fsiHostStartup = envOrDefaultMachine &quot;SAGEFS_FSI_HOST_STARTUP_SECONDS&quot; 120.0
+<a id="L142"></a> 142    /// The default of the superseded `SAGEFS_WORKER_STARTUP_TIMEOUT_MS`
+<a id="L143"></a> 143    /// (`SageFsConfig.WorkerStartupTimeoutMs`). Nothing waits on it any more:
+<a id="L144"></a> 144    /// `warmupInactivityLimit` and `warmupAbsoluteMax` replaced a flat bound. It
+<a id="L145"></a> 145    /// stays only so a value someone has already set keeps parsing.
+<a id="L146"></a> 146    let legacyWorkerStartup = TimeSpan.FromSeconds(120.0)
+<a id="L147"></a> 147    /// How long a build that failed on a locked DLL waits, after forcing a GC to
+<a id="L148"></a> 148    /// drop in-process file handles, before it builds once more. No recorded
+<a id="L149"></a> 149    /// reason for 500ms.
+<a id="L150"></a> 150    let dllLockRetryDelay = TimeSpan.FromMilliseconds(500.0)
+<a id="L151"></a> 151    /// How long `dotnet --version` and `dotnet --list-sdks` may each take while
+<a id="L152"></a> 152    /// FsiHostBuild picks the SDK to build the FSI host with. They answer from
+<a id="L153"></a> 153    /// disk, so a wait this long means a hung muxer. No recorded reason for 30s.
+<a id="L154"></a> 154    let dotnetSdkQuery = envOrDefaultMachine &quot;SAGEFS_DOTNET_SDK_QUERY_SECONDS&quot; 30.0
+<a id="L155"></a> 155    /// How long ProjectLoading&#39;s `dotnet --version` pre-check may take before it
+<a id="L156"></a> 156    /// is killed. A hung probe must never hang a warmup, so this is shorter than
+<a id="L157"></a> 157    /// `dotnetSdkQuery`; a failure just means the normal in-process load runs as
+<a id="L158"></a> 158    /// before. No recorded reason for 15s.
+<a id="L159"></a> 159    let ambientSdkProbe = forMachine (TimeSpan.FromSeconds(15.0))
+<a id="L160"></a> 160    /// How long `dotnet msbuild -getProperty:TargetFramework` may take when a project file does not
+<a id="L161"></a> 161    /// name its target framework (a Directory.Build.props sets it), before the daemon gives up asking
+<a id="L162"></a> 162    /// and lets the worker&#39;s own evaluation decide. It loads MSBuild once, which takes seconds on a
+<a id="L163"></a> 163    /// cold machine and nothing more. No recorded reason for 60s.
+<a id="L164"></a> 164    let targetFrameworkEvaluation = forMachine (TimeSpan.FromSeconds(60.0))
+<a id="L165"></a> 165    /// How long one `dotnet-gcdump collect` may run. On a process this large it
+<a id="L166"></a> 166    /// can take tens of seconds; this is generous without being an unbounded
+<a id="L167"></a> 167    /// hang on a machine that is already struggling. No recorded reason for 120s.
+<a id="L168"></a> 168    let gcDumpCapture = forMachine (TimeSpan.FromSeconds(120.0))
+<a id="L169"></a> 169    /// How long the environment check lets a `dotnet fsi --exec` probe run before
+<a id="L170"></a> 170    /// it kills it and reports fsi as hung. No recorded reason for 3s.
+<a id="L171"></a> 171    let fsiAvailabilityProbe = forMachine (TimeSpan.FromSeconds(3.0))
+<a id="L172"></a> 172    /// How long `sagefs stop` waits for the daemon&#39;s process to exit after the
+<a id="L173"></a> 173    /// shutdown request, which gives a normal graceful shutdown (manifest save,
+<a id="L174"></a> 174    /// stopping workers) room before the fallback kill.
+<a id="L175"></a> 175    let stopGracefulExit = envOrDefaultMachine &quot;SAGEFS_STOP_GRACEFUL_SECONDS&quot; 30.0
+<a id="L176"></a> 176    /// How long `sagefs stop` waits for the process to be gone after it killed it.
+<a id="L177"></a> 177    /// `processKillVerify` serves the same purpose in SessionManager at 2s; this
+<a id="L178"></a> 178    /// site had 3s and keeps it.
+<a id="L179"></a> 179    let stopKillExit = TimeSpan.FromSeconds(3.0)
+<a id="L180"></a> 180  
+<a id="L181"></a> 181    // -- HTTP / Worker Communication --
+<a id="L182"></a> 182    let workerHttpRead = envOrDefaultMachine &quot;SAGEFS_WORKER_HTTP_READ_SECONDS&quot; 30.0
+<a id="L183"></a> 183    /// Bounded request timeout for worker HTTP calls (eval/check/typecheck/
+<a id="L184"></a> 184    /// reset/etc). An eval that hangs in the worker must not hang the caller
+<a id="L185"></a> 185    /// forever; 10 minutes matches the ValidTimeout max and the build cap, so
+<a id="L186"></a> 186    /// legitimately long evals still complete while a wedged worker eventually
+<a id="L187"></a> 187    /// surfaces as a timeout error instead of an infinite hang.
+<a id="L188"></a> 188    let workerHttpRequest = envOrDefaultMachineMinutes &quot;SAGEFS_WORKER_HTTP_REQUEST_MINUTES&quot; 10.0
+<a id="L189"></a> 189    /// How long the tool-call gate waits for a worker&#39;s /status answer before it
+<a id="L190"></a> 190    /// refuses the call. The worker answers status while it evaluates, so a probe
+<a id="L191"></a> 191    /// that takes this long means a hung or starved worker, and the caller should
+<a id="L192"></a> 192    /// hear that now, not after workerHttpRequest&#39;s ten minutes.
+<a id="L193"></a> 193    let gateStatusProbe = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L194"></a> 194    /// How long `send_fsharp_code` waits for its eval when the caller names no `timeout_seconds`. Past it the eval is
+<a id="L195"></a> 195    /// cancelled and the caller is told so, instead of waiting out `workerHttpRequest`. 120 seconds is what an agent
+<a id="L196"></a> 196    /// using FsiMcp is used to, long enough for a restore or a test run from the REPL and short enough that an agent
+<a id="L197"></a> 197    /// stuck behind a loop finds out within one tool call.
+<a id="L198"></a> 198    let evalCall = TimeSpan.FromSeconds(120.0)
+<a id="L199"></a> 199    /// The most a caller may ask `timeout_seconds` for: the worker&#39;s own bound on an eval, which is also what the
+<a id="L200"></a> 200    /// worker&#39;s call to a session is cut at, so a larger value could not be honoured.
+<a id="L201"></a> 201    let evalCallCap = workerHttpRequest
+<a id="L202"></a> 202    /// How long an FSI host gets, after its eval was cancelled, to say the eval has stopped before SageFs kills the host.
+<a id="L203"></a> 203    /// Cancelling frees a wait in milliseconds. An eval still running this long after is in a tight loop, a native call
+<a id="L204"></a> 204    /// that nothing can interrupt, or a deep unwind, and waiting longer only leaves the session stuck in Cancelling.
+<a id="L205"></a> 205    let evalCancelGrace = TimeSpan.FromSeconds(10.0)
+<a id="L206"></a> 206    /// How long the profile recorder (`dotnet-trace`) gets to attach to the host, and then to stop, write the trace and convert
+<a id="L207"></a> 207    /// it, before it is killed and the profile is refused. Measured 2026-11-10 on this machine: it attaches in under a second and
+<a id="L208"></a> 208    /// stops, writes and converts a 16 MB trace in about 2 seconds, so a minute is long past anything it does when it works.
+<a id="L209"></a> 209    let profileRecorderWait = TimeSpan.FromSeconds(60.0)
+<a id="L210"></a> 210    /// How long a confirmation prompt waits for the person at the client to answer
+<a id="L211"></a> 211    /// before the call is refused. This is a person reading a sentence, not a
+<a id="L212"></a> 212    /// process starting, so it is NOT scaled by machine tier; it takes an override
+<a id="L213"></a> 213    /// because a slow reader is exactly who would need to raise it. Running out is
+<a id="L214"></a> 214    /// refused rather than waved through, since a prompt that gave up and let the
+<a id="L215"></a> 215    /// call run would protect nobody, and the refusal says the answer never came.
+<a id="L216"></a> 216    let confirmationAnswer = envOrDefault &quot;SAGEFS_CONFIRM_ANSWER_SECONDS&quot; 60.0
+<a id="L217"></a> 217    /// How long a nudge waits for another nudge to the same source file to finish. A nudge reads one file, appends
+<a id="L218"></a> 218    /// one journal record and renames one file, which is milliseconds, so a wait this long means the holder is
+<a id="L219"></a> 219    /// stuck. The caller is refused with `FileBusy` and told to retry, rather than parked behind it.
+<a id="L220"></a> 220    let nudgeFileLock = TimeSpan.FromSeconds(10.0)
+<a id="L221"></a> 221    /// The longest `wait_seconds` get_session_status will park a caller for.
+<a id="L222"></a> 222    /// A larger request is clamped to this, never refused.
+<a id="L223"></a> 223    let statusWaitCap = TimeSpan.FromSeconds(60.0)
+<a id="L224"></a> 224    let healthCheck = forMachine (TimeSpan.FromSeconds(2.0))
+<a id="L225"></a> 225    let shutdownHttpClient = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L226"></a> 226  
+<a id="L227"></a> 227    /// The longest `sagefs member mint` waits for the daemon. A mint reads the cohort, seats the member and answers,
+<a id="L228"></a> 228    /// which takes well under a second, so a daemon silent for this long is not coming back for this call.
+<a id="L229"></a> 229    let memberMintRequest = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L230"></a> 230    /// The longest `sagefs call` waits for the daemon to answer `initialize` or `tools/list`. Both are answered from
+<a id="L231"></a> 231    /// memory, so a daemon silent this long is wedged and the caller should hear it now, not after
+<a id="L232"></a> 232    /// `workerHttpRequest`&#39;s ten minutes, which the tool call itself (a test run, a build) may need.
+<a id="L233"></a> 233    let callHandshakeRequest = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L234"></a> 234    let sseKeepAlive = TimeSpan.FromHours(24.0)
+<a id="L235"></a> 235    /// How long a broadcast waits for one MCP notification (a log line or a resource update) to reach a connected
+<a id="L236"></a> 236    /// client before it judges the connection by its backlog instead (`McpFanout`, `FanoutPolicy`). It is not a
+<a id="L237"></a> 237    /// deadline: a send still going after it is left to finish, because a starved thread pool made a fixed half second
+<a id="L238"></a> 238    /// drop clients that were reading, and cutting a write off leaves its bytes in the SDK&#39;s buffer anyway. What drops a
+<a id="L239"></a> 239    /// connection is a failed send, or more unfinished bytes than `FanoutPolicy.StandardMaxBufferedBytes`: a client that
+<a id="L240"></a> 240    /// stopped reading (a bridge blocked on its own stderr pipe, a stopped process) leaves the SDK&#39;s per-connection write
+<a id="L241"></a> 241    /// buffer holding every notification sent since, and on 2026-11-07 311 such connections held 25 GB.
+<a id="L242"></a> 242    let mcpNotificationSend = TimeSpan.FromMilliseconds(500.0)
+<a id="L243"></a> 243    /// How long dropping a stuck MCP connection may take before the daemon stops waiting for it. The drop
+<a id="L244"></a> 244    /// disposes the connection, which waits on the lock the stuck write released a moment ago.
+<a id="L245"></a> 245    let mcpConnectionRelease = TimeSpan.FromSeconds(5.0)
+<a id="L246"></a> 246    /// How long an `/events` connection may sit idle before a keepalive comment is written, and the
+<a id="L247"></a> 247    /// reconnect delay a client is told to wait (`retry:`). A half-open socket or a proxy that drops idle
+<a id="L248"></a> 248    /// connections is noticed within about this long, and a comment line every 15 seconds costs nothing.
+<a id="L249"></a> 249    let sseHeartbeat = TimeSpan.FromSeconds(15.0)
+<a id="L250"></a> 250  
+<a id="L251"></a> 251    /// Hard timeout on a short GET to the local daemon&#39;s `/api/sessions` from the
+<a id="L252"></a> 252    /// CLI (`sagefs status` and the environment check). The daemon is on this
+<a id="L253"></a> 253    /// machine, so a probe that takes this long means it is wedged, and the caller
+<a id="L254"></a> 254    /// reports that instead of waiting. Shorter than `workerHttpRead`.
+<a id="L255"></a> 255    let daemonSessionsProbe = forMachine (TimeSpan.FromSeconds(3.0))
+<a id="L256"></a> 256    /// Request timeout for posting a friction report to the configured endpoint.
+<a id="L257"></a> 257    /// The post is user-initiated and the dashboard shows the failure, so this is
+<a id="L258"></a> 258    /// a network budget with no recorded reason for 15s.
+<a id="L259"></a> 259    let frictionReportPost = TimeSpan.FromSeconds(15.0)
+<a id="L260"></a> 260  
+<a id="L261"></a> 261    // -- Update / staleness check (issue #136) --
+<a id="L262"></a> 262    /// Hard timeout on the NuGet flat-container GET. Any failure (including a
+<a id="L263"></a> 263    /// timeout) must be swallowed by the caller into `CheckFailed`, never
+<a id="L264"></a> 264    /// block daemon startup, and never slow a session.
+<a id="L265"></a> 265    let updateCheckFetch = TimeSpan.FromSeconds(3.0)
+<a id="L266"></a> 266    /// How often the daemon re-asks NuGet whether a newer version exists.
+<a id="L267"></a> 267    /// Checked once on daemon start (if the on-disk cache is older than this)
+<a id="L268"></a> 268    /// and re-checked on this cadence for the lifetime of a long-running
+<a id="L269"></a> 269    /// daemon — the whole point being to catch a daemon that has been up long
+<a id="L270"></a> 270    /// enough to go stale without anyone restarting it.
+<a id="L271"></a> 271    let updateCheckInterval = TimeSpan.FromHours(6.0)
+<a id="L272"></a> 272  
+<a id="L273"></a> 273    // -- Live Testing (configurable at runtime via MCP, thread-safe) --
+<a id="L274"></a> 274    let private _perTestLock = obj ()
+<a id="L275"></a> 275    let private _stallWindowLock = obj ()
+<a id="L276"></a> 276    /// The per-test timeout when neither the environment nor a setting says
+<a id="L277"></a> 277    /// otherwise. Also the value `SettingsCatalog` falls back to if a requested
+<a id="L278"></a> 278    /// per-test timeout is outside ValidTimeout&#39;s range. No recorded reason for 5s.
+<a id="L279"></a> 279    let perTestTimeoutFallback = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L280"></a> 280    let mutable private _perTestDefault =
+<a id="L281"></a> 281      envOrDefault &quot;SAGEFS_PER_TEST_TIMEOUT_SECONDS&quot; perTestTimeoutFallback.TotalSeconds
+<a id="L282"></a> 282    /// How long a test run may go with no test reporting before it is called stalled and cancelled (`RunStall`). A run that keeps
+<a id="L283"></a> 283    /// reporting is never cut, however long it takes in all: this replaced a wall-clock cap (`globalTestRun`, 2 minutes from the
+<a id="L284"></a> 284    /// start of the run) that cut a 19067-test run after 538 had reported. A run is judged by at least twice the per-test timeout
+<a id="L285"></a> 285    /// (`RunStall.effectiveWindow`), since a test may take that long to report. The 2 minutes are the old cap&#39;s value, kept as the
+<a id="L286"></a> 286    /// quiet a run is allowed; there is no recorded reason for it beyond that. Scaled for the machine.
+<a id="L287"></a> 287    let mutable private _testRunStallWindow = forMachine (TimeSpan.FromMinutes(2.0))
+<a id="L288"></a> 288    let perTestDefault () = lock _perTestLock (fun () -&gt; _perTestDefault)
+<a id="L289"></a> 289    let testRunStallWindow () = lock _stallWindowLock (fun () -&gt; _testRunStallWindow)
+<a id="L290"></a> 290  
+<a id="L291"></a> 291    let setPerTestTimeout (t: TimeSpan) =
+<a id="L292"></a> 292      match ValidTimeout.create t with
+<a id="L293"></a> 293      | Ok _ -&gt; lock _perTestLock (fun () -&gt; _perTestDefault &lt;- t)
+<a id="L294"></a> 294      | Error _ -&gt; ()
+<a id="L295"></a> 295  
+<a id="L296"></a> 296    let setTestRunStallWindow (t: TimeSpan) =
+<a id="L297"></a> 297      match ValidTimeout.create t with
+<a id="L298"></a> 298      | Ok _ -&gt; lock _stallWindowLock (fun () -&gt; _testRunStallWindow &lt;- t)
+<a id="L299"></a> 299      | Error _ -&gt; ()
+<a id="L300"></a> 300  
+<a id="L301"></a> 301    // -- Live testing as you type --
+<a id="L302"></a> 302    /// How long typing must pause before the tree-sitter pass re-reads the
+<a id="L303"></a> 303    /// buffer for the as-you-type test feedback. Short, because tree-sitter is
+<a id="L304"></a> 304    /// cheap. No recorded reason for 50ms.
+<a id="L305"></a> 305    let liveTestTreeSitterDebounce = TimeSpan.FromMilliseconds(50.0)
+<a id="L306"></a> 306    /// The pause before the FCS typecheck pass starts after typing stops, before
+<a id="L307"></a> 307    /// any backoff. No recorded reason for 300ms.
+<a id="L308"></a> 308    let liveTestFcsDebounce = TimeSpan.FromMilliseconds(300.0)
+<a id="L309"></a> 309    /// The ceiling the FCS pause backs off to when typechecks keep being
+<a id="L310"></a> 310    /// cancelled by further typing. No recorded reason for 2s.
+<a id="L311"></a> 311    let liveTestFcsDebounceMax = TimeSpan.FromMilliseconds(2000.0)
+<a id="L312"></a> 312    /// How often the daemon&#39;s test cycle timer fires while a debounce is
+<a id="L313"></a> 313    /// pending. It only has to be well under `liveTestTreeSitterDebounce`, so the
+<a id="L314"></a> 314    /// feedback lands near the intended debounce and is not rounded up to a
+<a id="L315"></a> 315    /// coarser tick.
+<a id="L316"></a> 316    let liveTestTickActive = TimeSpan.FromMilliseconds(25.0)
+<a id="L317"></a> 317    /// How often the test cycle timer fires when no debounce is pending. A model
+<a id="L318"></a> 318    /// change that queues one wakes the timer at once, so a save is never held
+<a id="L319"></a> 319    /// back by this. No recorded reason for 1s.
+<a id="L320"></a> 320    let liveTestTickIdle = TimeSpan.FromSeconds(1.0)
+<a id="L321"></a> 321    /// How long the editing must stay quiet after an evaluated run before a real build is spent confirming
+<a id="L322"></a> 322    /// its verdicts. A build restarts the session&#39;s worker, so it must not start on a pause between two
+<a id="L323"></a> 323    /// words that the next keystroke would throw away. Longer than the FCS pause, shorter than the time a
+<a id="L324"></a> 324    /// person spends reading a result before changing the code again. No recorded reason for 2s beyond
+<a id="L325"></a> 325    /// that: the measurement in the `--integration-lt` tier prints the real save-to-confirmed time.
+<a id="L326"></a> 326    let liveTestConfirmationQuiet = TimeSpan.FromSeconds(2.0)
+<a id="L327"></a> 327    /// How long a confirmation (the build, then the run against it) may take before its rows say the build
+<a id="L328"></a> 328    /// did not answer. A cold build of a large project can take minutes; past this the verdicts stay
+<a id="L329"></a> 329    /// evaluated and the rows say why they are not confirmed. No recorded reason for 3 minutes.
+<a id="L330"></a> 330    let liveTestConfirmationDeadline = forMachine (TimeSpan.FromMinutes(3.0))
+<a id="L331"></a> 331    /// How long the live-values walk waits on one binding before it gives up on it. Walking a
+<a id="L332"></a> 332    /// value runs the user&#39;s property getters on the session&#39;s one eval thread, so a getter that
+<a id="L333"></a> 333    /// never returns would stall every later eval. Past this the binding shows as unreadable and is
+<a id="L334"></a> 334    /// not walked again. A second is long for a getter that merely reads a field and short enough
+<a id="L335"></a> 335    /// that one blocked getter costs the next eval a second, once. No recorded reason for 1s.
+<a id="L336"></a> 336    let liveValueBindingBudget = forMachine (TimeSpan.FromSeconds(1.0))
+<a id="L337"></a> 337    /// How long a click on a &quot;not evaluated&quot; row lets the getter run. A click is the user asking for that value, so
+<a id="L338"></a> 338    /// this is longer than the walk&#39;s budget, and short enough that a getter that never returns does not look like a
+<a id="L339"></a> 339    /// hung pane. No recorded reason for 5s.
+<a id="L340"></a> 340    let memberEvaluationDeadline = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L341"></a> 341    /// How long a getter that was interrupted gets to leave its wait before its thread is given up on. An interrupt
+<a id="L342"></a> 342    /// frees a blocked wait at once, so this only bounds a getter that ignores it. No recorded reason for 250ms.
+<a id="L343"></a> 343    let memberEvaluationGrace = TimeSpan.FromMilliseconds(250.0)
+<a id="L344"></a> 344    /// The longest the thread pool&#39;s limits stay held for one sandboxed getter (see `SandboxPool`). A click gives up on a getter
+<a id="L345"></a> 345    /// after the deadline and the grace, so a call still running a second past that is an abandoned one, and holding the pool for
+<a id="L346"></a> 346    /// it would freeze the host&#39;s pool for good. It must also stay under the 20 s after which an idle pool worker exits, because
+<a id="L347"></a> 347    /// the hold is only safe while the workers it counted still exist, so a slow machine&#39;s scaled deadline cannot take it past 15 s.
+<a id="L348"></a> 348    /// No recorded reason for a second of margin.
+<a id="L349"></a> 349    let sandboxPoolHoldCeiling =
+<a id="L350"></a> 350      let wanted = memberEvaluationDeadline + memberEvaluationGrace + TimeSpan.FromSeconds(1.0)
+<a id="L351"></a> 351      let cap = TimeSpan.FromSeconds(15.0)
+<a id="L352"></a> 352      match wanted &gt; cap with
+<a id="L353"></a> 353      | true -&gt; cap
+<a id="L354"></a> 354      | false -&gt; wanted
+<a id="L355"></a> 355    /// How many clicked getters a host tolerates never returning. Each keeps its thread for the life of the process,
+<a id="L356"></a> 356    /// so past this the host refuses more and says to restart. No recorded reason for 8.
+<a id="L357"></a> 357    let maxAbandonedMembers = 8
+<a id="L358"></a> 358    /// The debounce of the daemon&#39;s live-test file watcher: a burst of events
+<a id="L359"></a> 359    /// from one save settles into one change. No recorded reason for 75ms.
+<a id="L360"></a> 360    let liveTestWatcherDebounce = TimeSpan.FromMilliseconds(75.0)
+<a id="L361"></a> 361    /// How long disposing the live-test file watcher waits for its mailbox to
+<a id="L362"></a> 362    /// acknowledge Shutdown before it logs that it timed out. No recorded reason
+<a id="L363"></a> 363    /// for 5s.
+<a id="L364"></a> 364    let liveTestWatcherShutdown = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L365"></a> 365    /// The least time between two test-summary pushes to SSE subscribers while a
+<a id="L366"></a> 366    /// run is in progress. A finished run always pushes at once. No recorded
+<a id="L367"></a> 367    /// reason for 250ms.
+<a id="L368"></a> 368    let testSseThrottle = TimeSpan.FromMilliseconds(250.0)
+<a id="L369"></a> 369    /// A cell whose P95 eval time is over this is no longer acceptable on
+<a id="L370"></a> 370    /// latency alone (ImpactForecast): the recommendation is Investigate. No
+<a id="L371"></a> 371    /// recorded reason for 500ms.
+<a id="L372"></a> 372    let impactP95Acceptable = TimeSpan.FromMilliseconds(500.0)
+<a id="L373"></a> 373    /// A cell whose P95 eval time is over this is recommended for Refactor
+<a id="L374"></a> 374    /// (ImpactForecast). No recorded reason for 2s.
+<a id="L375"></a> 375    let impactP95Investigate = TimeSpan.FromMilliseconds(2000.0)
+<a id="L376"></a> 376    /// How long after a rebuild restart the live-testing pipeline waits for the
+<a id="L377"></a> 377    /// session manager to say the session is Ready (which is also when its
+<a id="L378"></a> 378    /// streaming test proxy exists) before it reports the rebuild as failed. It
+<a id="L379"></a> 379    /// is the one timer in that wait. No recorded reason for 30s.
+<a id="L380"></a> 380    let rebuildReadyWait = envOrDefaultMachine &quot;SAGEFS_REBUILD_READY_SECONDS&quot; 30.0
+<a id="L381"></a> 381  
+<a id="L382"></a> 382    // -- Process Management --
+<a id="L383"></a> 383    /// How long a `dotnet build` run by a session start or rebuild may take before
+<a id="L384"></a> 384    /// SessionBuild kills it and the session faults with `BuildFailure.TimedOut`.
+<a id="L385"></a> 385    /// Large repos need minutes; 10 matches the ValidTimeout max.
+<a id="L386"></a> 386    let buildCompletion = envOrDefaultMachineMinutes &quot;SAGEFS_BUILD_TIMEOUT_MINUTES&quot; 10.0
+<a id="L387"></a> 387    /// How long a process that was asked to stop (a worker after its Shutdown
+<a id="L388"></a> 388    /// message, the daemon during its own stop) gets to exit on its own before
+<a id="L389"></a> 389    /// the caller kills it. No recorded reason for 3s.
+<a id="L390"></a> 390    let processNormalExit = TimeSpan.FromSeconds(3.0)
+<a id="L391"></a> 391    /// How long a process that was just killed gets to be gone before the caller
+<a id="L392"></a> 392    /// logs that it is not and carries on. No recorded reason for 2s.
+<a id="L393"></a> 393    let processKillVerify = TimeSpan.FromSeconds(2.0)
+<a id="L394"></a> 394    /// How long the failure path waits for a worker&#39;s stderr reader to reach EOF
+<a id="L395"></a> 395    /// once stdout has closed. stderr closes with the process, so this normally
+<a id="L396"></a> 396    /// costs nothing; the bound only matters when a grandchild holds the pipe
+<a id="L397"></a> 397    /// open. No recorded reason for 2s.
+<a id="L398"></a> 398    let stderrDrainGrace = TimeSpan.FromSeconds(2.0)
+<a id="L399"></a> 399    /// How long the client waits, after the FSI host&#39;s connection closes, for the
+<a id="L400"></a> 400    /// process to report its exit code. The code arrives right behind the close, so
+<a id="L401"></a> 401    /// this normally costs nothing; if it never comes the end is reported as a
+<a id="L402"></a> 402    /// closed connection instead. Was a bare 2000 ms, kept at that.
+<a id="L403"></a> 403    let fsiHostExitReport = TimeSpan.FromSeconds(2.0)
+<a id="L404"></a> 404    /// How long disposing an FSI host session waits for the host to exit after the
+<a id="L405"></a> 405    /// shutdown request before it kills the process. Was a bare 5000 ms, kept at that.
+<a id="L406"></a> 406    let fsiHostShutdownGrace = TimeSpan.FromSeconds(5.0)
+<a id="L407"></a> 407    /// How long an eval has to run before its reply ends with a cost line (`EvalCost.line`). Under half a
+<a id="L408"></a> 408    /// second an agent does not need to be told the time, and a line on every reply would cost tokens on all
+<a id="L409"></a> 409    /// of them. FsiMcp 0.3.0 uses the same 0.5 s; it is a first guess until `get_eval_timeline` history says
+<a id="L410"></a> 410    /// what share of real evals it marks (docs/plans/eval-cost-line.md).
+<a id="L411"></a> 411    let evalCostSlow = TimeSpan.FromSeconds(0.5)
+<a id="L412"></a> 412    /// How long a caller waits for its eval&#39;s own answer once the eval was cancelled at its `timeout_seconds`. The answer
+<a id="L413"></a> 413    /// arrives when the host confirms the stop, or when `evalCancelGrace` ran out and the host was killed and reported,
+<a id="L414"></a> 414    /// so this is that grace, plus the time to report the death, plus one status probe&#39;s worth of slack.
+<a id="L415"></a> 415    let evalCancelAnswer = evalCancelGrace + fsiHostExitReport + stderrDrainGrace + gateStatusProbe
+<a id="L416"></a> 416    /// How long the `dotnet build` of the FSI host (a cold build, once per host
+<a id="L417"></a> 417    /// version and SDK) may run before FsiHostBuild gives up. No recorded reason
+<a id="L418"></a> 418    /// for 5 minutes.
+<a id="L419"></a> 419    let hostBuildRun = envOrDefaultMachineMinutes &quot;SAGEFS_HOST_BUILD_MINUTES&quot; 5.0
+<a id="L420"></a> 420    /// How long a session start waits for another process&#39;s build of the same FSI
+<a id="L421"></a> 421    /// host to finish (the cross-process build lock in FsiHostBuild). The lock is
+<a id="L422"></a> 422    /// held for the whole build, so a waiter waits as long as the holder&#39;s build
+<a id="L423"></a> 423    /// may run.
+<a id="L424"></a> 424    let hostBuildLockWait = hostBuildRun
+<a id="L425"></a> 425    /// How often the host build lock is retried while another process holds it.
+<a id="L426"></a> 426    /// This is a poll; the lock is a file handle with no way to wait on it.
+<a id="L427"></a> 427    let hostBuildLockPoll = TimeSpan.FromMilliseconds(200.0)
+<a id="L428"></a> 428    /// Request timeout for a workflow switch (HotReload and back) sent to the
+<a id="L429"></a> 429    /// daemon. A switch can rebuild the target project before the new worker is
+<a id="L430"></a> 430    /// ready, so it matches the build kill timer rather than an eval-style timeout.
+<a id="L431"></a> 431    let workflowSwitchRequest = buildCompletion
+<a id="L432"></a> 432    // Budgets for the git subprocesses the cohort landing gate runs (CohortGit).
+<a id="L433"></a> 433    // Each kills the process tree on timeout and returns an error. They are
+<a id="L434"></a> 434    // separate from `buildCompletion`: a different operation with a different cost.
+<a id="L435"></a> 435    /// Plumbing commands (rev-parse, diff, update-ref, worktree remove).
+<a id="L436"></a> 436    let gitQuick = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L437"></a> 437    /// How long a workspace hygiene scan may run before the panel calls it failed and offers &quot;Scan again&quot;. A scan asks
+<a id="L438"></a> 438    /// git a few dozen questions, each bounded by `gitQuick`, so a healthy one is seconds; this is for the one that is
+<a id="L439"></a> 439    /// not, so the button never sits on &quot;Scanning...&quot; with nothing able to end it. Scaled for the machine like the waits around it.
+<a id="L440"></a> 440    let hygieneScan = forMachine (TimeSpan.FromMinutes(2.0))
+<a id="L441"></a> 441    /// A rebase, which may run hooks and touch many commits.
+<a id="L442"></a> 442    let gitRebase = forMachine (TimeSpan.FromMinutes(5.0))
+<a id="L443"></a> 443    /// `git worktree add`, which checks out a whole tree.
+<a id="L444"></a> 444    let gitWorktreeAdd = forMachine (TimeSpan.FromMinutes(2.0))
+<a id="L445"></a> 445  
+<a id="L446"></a> 446    // -- State owners --
+<a id="L447"></a> 447    /// The longest a caller waits for a state owner (the cohort owner, the manifest owner, the trunk-follow owner) to answer one
+<a id="L448"></a> 448    /// command. An owner&#39;s step is an append to a SQLite ledger or one atomic file write, which takes milliseconds, so an answer
+<a id="L449"></a> 449    /// that has not come in this long means the owner is stuck on a step that never returns. The caller then gets a typed
+<a id="L450"></a> 450    /// &quot;the owner did not answer&quot; instead of waiting forever. It is long enough to cover a command queued behind a slow disk
+<a id="L451"></a> 451    /// and short enough that an agent&#39;s tool call is not left hanging. Scaled for the machine.
+<a id="L452"></a> 452    let ownerReply = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L453"></a> 453  
+<a id="L454"></a> 454    // -- Cohort landing gate --
+<a id="L455"></a> 455    /// How long the trunk follower waits for a session that works in the trunk checkout to settle after the checkout moved to a
+<a id="L456"></a> 456    /// landed commit, and how long the cohort dogfood journey waits for a landing to reach a landed sha. The landing gate&#39;s own
+<a id="L457"></a> 457    /// wait on the integration session has no deadline: see `cohortIntegrationStallWindow`. Derived from the machine tier.
+<a id="L458"></a> 458    let cohortIntegrationSettle = forMachine (TimeSpan.FromSeconds(120.0))
+<a id="L459"></a> 459    /// How long the integration session may sit in ONE phase (restarting, starting up, building, the same progress text) before the
+<a id="L460"></a> 460    /// landing gate calls it stuck and Blocks the landing with the phase it stuck in. The gate parks on the session&#39;s ready
+<a id="L461"></a> 461    /// signal in slices this long and looks at the phase after each, so a restart that changes phase is waited for however long
+<a id="L462"></a> 462    /// it takes (a restart of the integration session loads the whole test project: minutes when eighteen builds share a machine),
+<a id="L463"></a> 463    /// and the same phase at two looks in a row ends the wait, between one and two windows after the worker went quiet. The
+<a id="L464"></a> 464    /// session manager faults a silent warmup at `warmupInactivityLimit` (30 s) itself, so this is the second look, twice that,
+<a id="L465"></a> 465    /// for the phases the manager does not watch. A rebuild in flight is not judged by it: the build runner bounds that with
+<a id="L466"></a> 466    /// `buildCompletion`. Scaled for the machine.
+<a id="L467"></a> 467    let cohortIntegrationStallWindow = forMachine (TimeSpan.FromSeconds(60.0))
+<a id="L468"></a> 468    // `cohortRediscover` (a shared-generation settle-window ceiling) retired by
+<a id="L469"></a> 469    // the F17 attributable-settle close: `rediscoverRebasedFiles`
+<a id="L470"></a> 470    // (SageFs/DaemonMode.fs) no longer waits on a generation counter that
+<a id="L471"></a> 471    // might never move — it directly awaits each rebased file&#39;s own re-eval
+<a id="L472"></a> 472    // RPC, then the conservative verification run&#39;s own attributable
+<a id="L473"></a> 473    // generation via `CohortLandingVerify.runTestsInSession`, which waits on
+<a id="L474"></a> 474    // the run&#39;s progress (`CohortLandingVerify.stallWindow()`) instead.
+<a id="L475"></a> 475    /// Poll cadence while waiting on the settle / rediscovery generation signals.
+<a id="L476"></a> 476    let cohortLandingPoll = TimeSpan.FromMilliseconds(200.0)
+<a id="L477"></a> 477    /// Added to `testRunStallWindow` for the landing gate&#39;s own look at a run: the worker cancels a run that went quiet for
+<a id="L478"></a> 478    /// `testRunStallWindow`, and this is room for daemon-side dispatch latency and result aggregation, so the gate never
+<a id="L479"></a> 479    /// calls a run stalled a moment before the worker&#39;s own cancel reaches it. No recorded reason for 30s.
+<a id="L480"></a> 480    let testRunAwaitSlack = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L481"></a> 481    /// How long a cohort member may be silent before the reaper departs it and
+<a id="L482"></a> 482    /// orphans its claims. Silence, not busyness, costs a seat, so this is
+<a id="L483"></a> 483    /// generous. No recorded reason for 30 minutes.
+<a id="L484"></a> 484    ///
+<a id="L485"></a> 485    /// What counts as &quot;not silent&quot; (measured on 2026-11-07, then fixed). The
+<a id="L486"></a> 486    /// reaper (`SageFs/DaemonMode.fs`&#39;s `cohortReaperCallback`) renews a Present
+<a id="L487"></a> 487    /// member that is there: one that evaluated inside `agentActivityFresh`, one
+<a id="L488"></a> 488    /// that made an admitted tool call inside it, or one holding an open push
+<a id="L489"></a> 489    /// stream (`MemberLiveness`, written by the HTTP edge and the call filter in
+<a id="L490"></a> 490    /// `SageFs/McpServer.fs`). Before that only an eval renewed a lease: a member
+<a id="L491"></a> 491    /// that joined, claimed, landed and read status without evaluating was
+<a id="L492"></a> 492    /// departed `cohortLeaseWindow` after it joined, and so was an LLM conductor
+<a id="L493"></a> 493    /// that waited on its agents (finding C5). A stdio bridge keeps its stream
+<a id="L494"></a> 494    /// open for as long as its client lives, so a connected conductor is never
+<a id="L495"></a> 495    /// silent. A member with no stream and no call for the window still lapses;
+<a id="L496"></a> 496    /// `SageFs.Tests/CohortLeaseRenewalTests.fs` holds that half of the property
+<a id="L497"></a> 497    /// and `SageFs.Tests/BridgeIdentitySimTests.fs` the other. A member that
+<a id="L498"></a> 498    /// presents a token has the token&#39;s own lease, which the stream does not
+<a id="L499"></a> 499    /// renew. The window itself is unchanged.
+<a id="L500"></a> 500    let cohortLeaseWindow = TimeSpan.FromMinutes(30.0)
+<a id="L501"></a> 501    /// How long settled cohort history (orphaned and released claims, departed
+<a id="L502"></a> 502    /// members, settled landings) stays before the sweep removes it. The same
+<a id="L503"></a> 503    /// window as `cohortLeaseWindow` on purpose: a member&#39;s seat and the claims
+<a id="L504"></a> 504    /// that name it age out together.
+<a id="L505"></a> 505    let cohortSettledRetention = cohortLeaseWindow
+<a id="L506"></a> 506    /// How long a dashboard Seat button&#39;s one-use ticket is good. Long enough for a person to read that the seat is empty
+<a id="L507"></a> 507    /// and decide, short enough that a page left open overnight cannot seat anyone. The page renders a fresh one once the
+<a id="L508"></a> 508    /// old one is half spent, so a page that is being updated never carries a ticket close to its end.
+<a id="L509"></a> 509    let dashboardSeatNonceLifetime = TimeSpan.FromMinutes(30.0)
+<a id="L510"></a> 510    /// How long a minted member token lives when the conductor does not say: one
+<a id="L511"></a> 511    /// agent run. The token also lapses on its own after `cohortLeaseWindow` of not
+<a id="L512"></a> 512    /// being used, the way a silent member&#39;s seat does, so this is the ceiling of a
+<a id="L513"></a> 513    /// busy run and not how long an idle one is trusted.
+<a id="L514"></a> 514    let capabilityDefaultLifetime = TimeSpan.FromHours(2.0)
+<a id="L515"></a> 515    /// The longest a minted member token may live. A credential that outlives a
+<a id="L516"></a> 516    /// working day is one nobody remembers to revoke; the orchestrator mints a new
+<a id="L517"></a> 517    /// one for the next run instead. No recorded reason for 8 hours beyond that.
+<a id="L518"></a> 518    let capabilityMaxLifetime = TimeSpan.FromHours(8.0)
+<a id="L519"></a> 519    let stdioFlush = TimeSpan.FromSeconds(5.0)
+<a id="L520"></a> 520  
+<a id="L521"></a> 521    // -- Agent presence --
+<a id="L522"></a> 522    /// How long an agent may go without a tool call before it is treated as gone:
+<a id="L523"></a> 523    /// the activity tracker&#39;s periodic sweep evicts it, and SessionMap occupancy
+<a id="L524"></a> 524    /// claims older than this are dropped. No recorded reason for 5 minutes.
+<a id="L525"></a> 525    let agentPresenceEviction = TimeSpan.FromMinutes(5.0)
+<a id="L526"></a> 526    /// How recently an agent must have been active to count as present right now:
+<a id="L527"></a> 527    /// a fresh (not stale) dashboard badge, a cohort lease renewal by the reaper,
+<a id="L528"></a> 528    /// and the &quot;is any client still around&quot; window for daemon idle shutdown.
+<a id="L529"></a> 529    /// Shorter than `agentPresenceEviction`, so an active member is renewed before
+<a id="L530"></a> 530    /// its presence is evicted.
+<a id="L531"></a> 531    let agentActivityFresh = TimeSpan.FromMinutes(2.0)
+<a id="L532"></a> 532  
+<a id="L533"></a> 533    // -- File and process time tolerances --
+<a id="L534"></a> 534    /// Slack when comparing a started process&#39;s start time to a recorded one. PID
+<a id="L535"></a> 535    /// reuse needs a process started seconds to hours later, so this sits far
+<a id="L536"></a> 536    /// above the read jitter and far below any realistic reuse gap. Protocol
+<a id="L537"></a> 537    /// constant, not tunable.
+<a id="L538"></a> 538    let processStartTimeTolerance = TimeSpan.FromSeconds(2.0)
+<a id="L539"></a> 539    /// Slack when comparing file write times: copy and build pipelines can move a
+<a id="L540"></a> 540    /// timestamp by a few hundred ms without the bytes changing, and a same-version
+<a id="L541"></a> 541    /// build must not be flagged stale from clock noise. Protocol constant, not
+<a id="L542"></a> 542    /// tunable.
+<a id="L543"></a> 543    let fileWriteTimeTolerance = TimeSpan.FromSeconds(2.0)
+<a id="L544"></a> 544  
+<a id="L545"></a> 545    // -- Memory pressure --
+<a id="L546"></a> 546    /// How long a session may go without activity before the memory supervisor
+<a id="L547"></a> 547    /// may shed it under pressure. No recorded reason for 30 minutes.
+<a id="L548"></a> 548    let memoryIdleShedAfter = TimeSpan.FromMinutes(30.0)
+<a id="L549"></a> 549  
+<a id="L550"></a> 550    // -- Expensive-work leases (ExpensiveWorkLease) --
+<a id="L551"></a> 551    // A lease TTL is how long a granted lease is good for before it is reclaimed
+<a id="L552"></a> 552    // as abandoned; it should exceed the work it guards.
+<a id="L553"></a> 553    /// Session create or warmup lease. No recorded reason for 5 minutes.
+<a id="L554"></a> 554    let leaseTtlSessionCreate = forMachine (TimeSpan.FromMinutes(5.0))
+<a id="L555"></a> 555    /// Rebuild lease: the build kill timer, so a lease outlives a build exactly as
+<a id="L556"></a> 556    /// long as the build itself is allowed to run.
+<a id="L557"></a> 557    let leaseTtlRebuild = buildCompletion
+<a id="L558"></a> 558    /// Full `dotnet build` lease: the build kill timer, as for `leaseTtlRebuild`.
+<a id="L559"></a> 559    let leaseTtlFullBuild = buildCompletion
+<a id="L560"></a> 560    /// Test-suite run lease. No recorded reason for 15 minutes.
+<a id="L561"></a> 561    let leaseTtlTestSuite = forMachine (TimeSpan.FromMinutes(15.0))
+<a id="L562"></a> 562    /// run_app lease. An app runs until stopped, so this is a long cap rather than
+<a id="L563"></a> 563    /// a work estimate. No recorded reason for 4 hours.
+<a id="L564"></a> 564    let leaseTtlRunApp = TimeSpan.FromHours(4.0)
+<a id="L565"></a> 565    // How long a refused lease request is told to wait before asking again, by
+<a id="L566"></a> 566    // memory pressure, before queue-position scaling and jitter.
+<a id="L567"></a> 567    /// Retry-after under normal memory pressure.
+<a id="L568"></a> 568    let leaseRetryAfterNormal = TimeSpan.FromSeconds(3.0)
+<a id="L569"></a> 569    /// Retry-after under tight memory pressure.
+<a id="L570"></a> 570    let leaseRetryAfterTight = TimeSpan.FromSeconds(10.0)
+<a id="L571"></a> 571    /// Retry-after under critical memory pressure.
+<a id="L572"></a> 572    let leaseRetryAfterCritical = TimeSpan.FromSeconds(30.0)
+<a id="L573"></a> 573    /// Floor on the jittered retry-after, so jitter near zero never reads as
+<a id="L574"></a> 574    /// &quot;retry immediately&quot;.
+<a id="L575"></a> 575    let leaseMinRetryAfter = TimeSpan.FromMilliseconds(200.0)
+<a id="L576"></a> 576    /// How long a queued lease ask stays in line without being repeated. A
+<a id="L577"></a> 577    /// refused caller is told to ask again within 30 seconds at the longest
+<a id="L578"></a> 578    /// (`leaseRetryAfterCritical`) plus a few seconds per place in line, so an
+<a id="L579"></a> 579    /// ask that has not come back in 5 minutes belongs to an agent that is gone,
+<a id="L580"></a> 580    /// and keeping its place would hold up everyone queued behind it.
+<a id="L581"></a> 581    let leaseAskStaleAfter = TimeSpan.FromMinutes(5.0)
+<a id="L582"></a> 582  
+<a id="L583"></a> 583    // -- Friction detectors (ObservedFrictionTypes.DetectorConfig) --
+<a id="L584"></a> 584    /// Window in which repeated session resets count as thrash. No recorded
+<a id="L585"></a> 585    /// reason for 60s.
+<a id="L586"></a> 586    let frictionResetThrashWindow = TimeSpan.FromSeconds(60.0)
+<a id="L587"></a> 587    /// A hard reset this soon after a session was created is a friction signal.
+<a id="L588"></a> 588    /// No recorded reason for 30s.
+<a id="L589"></a> 589    let frictionHardResetAfterCreateWindow = TimeSpan.FromSeconds(30.0)
+<a id="L590"></a> 590    /// A first success later than this after session create is slow. Described in
+<a id="L591"></a> 591    /// the detector config as the warmup budget; it is not derived from
+<a id="L592"></a> 592    /// `warmupInactivityLimit` (30s) or `warmupAbsoluteMax` (10 minutes).
+<a id="L593"></a> 593    let frictionSlowFirstSuccess = forMachine (TimeSpan.FromSeconds(45.0))
+<a id="L594"></a> 594  
+<a id="L595"></a> 595    // -- Hot reload --
+<a id="L596"></a> 596    /// The window in which a thousand reflective reads of one module value count
+<a id="L597"></a> 597    /// as a hot loop (ValueReads.HotLoopThreshold.standard). The count is 1000
+<a id="L598"></a> 598    /// there; no recorded reason for 1s.
+<a id="L599"></a> 599    let hotLoopWindow = TimeSpan.FromSeconds(1.0)
+<a id="L600"></a> 600    /// How long a patched function may go without its new body running before the
+<a id="L601"></a> 601    /// save reports it as never entered. A page that refreshes on the pending
+<a id="L602"></a> 602    /// report usually runs the function within a second; a function nothing
+<a id="L603"></a> 603    /// calls (an idle app, or a caller that kept its own copy of the old body)
+<a id="L604"></a> 604    /// reads the same, so the report says &quot;unconfirmed, exercise it&quot;.
+<a id="L605"></a> 605    let patchConfirmation = envOrDefault &quot;SAGEFS_PATCH_CONFIRM_SECONDS&quot; 10.0
+<a id="L606"></a> 606    // The values `DevReload.DevReloadConfig.defaults` is built from. The record
+<a id="L607"></a> 607    // keeps its `...Ms` fields because the browser script and the file watcher
+<a id="L608"></a> 608    // read them in milliseconds.
+<a id="L609"></a> 609    /// How long a burst of file system events settles before the watcher reports
+<a id="L610"></a> 610    /// one change (the default watch config and `DevReloadConfig`). An editor
+<a id="L611"></a> 611    /// writes a save as several events. No recorded reason for 200ms.
+<a id="L612"></a> 612    let fileWatchDebounce = TimeSpan.FromMilliseconds(200.0)
+<a id="L613"></a> 613    /// A change to a file within this window of that file&#39;s last compile is
+<a id="L614"></a> 614    /// dropped as the watcher&#39;s duplicate event for one save, not a new edit.
+<a id="L615"></a> 615    /// No recorded reason for 500ms.
+<a id="L616"></a> 616    let doubleCompileGuard = TimeSpan.FromMilliseconds(500.0)
+<a id="L617"></a> 617    /// How long the browser&#39;s reload script waits for the hot reload event stream
+<a id="L618"></a> 618    /// to connect before it warns that it did not. No recorded reason for 3s.
+<a id="L619"></a> 619    let reloadConnectTimeout = TimeSpan.FromMilliseconds(3000.0)
+<a id="L620"></a> 620    /// How long after a reload the browser&#39;s reload script keeps counting
+<a id="L621"></a> 621    /// reloads toward its reload-loop guard before it resets the count. No
+<a id="L622"></a> 622    /// recorded reason for 5s.
+<a id="L623"></a> 623    let reloadCountResetWindow = TimeSpan.FromMilliseconds(5000.0)
+<a id="L624"></a> 624    /// How often the browser&#39;s compile timer redraws while a compile runs. No
+<a id="L625"></a> 625    /// recorded reason for 200ms.
+<a id="L626"></a> 626    let compileTimerRedraw = TimeSpan.FromMilliseconds(200.0)
+<a id="L627"></a> 627    /// A compile that takes longer than this shows &quot;click to reload&quot; instead of
+<a id="L628"></a> 628    /// reloading the page by itself, so a long compile cannot throw away work in
+<a id="L629"></a> 629    /// progress. No recorded reason for 3s.
+<a id="L630"></a> 630    let autoReloadThreshold = TimeSpan.FromMilliseconds(3000.0)
+<a id="L631"></a> 631    /// The browser&#39;s compile timer turns amber once a compile has run this long.
+<a id="L632"></a> 632    /// No recorded reason for 5s.
+<a id="L633"></a> 633    let longCompileWarning = TimeSpan.FromMilliseconds(5000.0)
+<a id="L634"></a> 634    /// How long one save waits for the previous save&#39;s compile before it gives up
+<a id="L635"></a> 635    /// and reports that it did. The wait used to be unbounded, which let one
+<a id="L636"></a> 636    /// wedged eval silently disable hot reload for every other file; bounded, a
+<a id="L637"></a> 637    /// stuck compiler shows up. No recorded reason for 60s.
+<a id="L638"></a> 638    let compileQueueWait = envOrDefaultMachine &quot;SAGEFS_HOT_RELOAD_COMPILE_QUEUE_SECONDS&quot; 60.0
+<a id="L639"></a> 639    /// Ceiling on one save&#39;s re-evaluation. The eval is posted with a token
+<a id="L640"></a> 640    /// nothing else cancels, so without a deadline one wedged submission owns the
+<a id="L641"></a> 641    /// compiler forever; with one the compiler is always handed back and the
+<a id="L642"></a> 642    /// next save goes through. No recorded reason for 5 minutes.
+<a id="L643"></a> 643    let compileBudget = forMachine (TimeSpan.FromMinutes(5.0))
+<a id="L644"></a> 644    /// How long the standalone FCS check that reload planning runs on a source
+<a id="L645"></a> 645    /// text may take, for each of its two steps (the script project options and
+<a id="L646"></a> 646    /// the type check). No recorded reason for 10s.
+<a id="L647"></a> 647    let reloadPlanningCheck = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L648"></a> 648    /// How long the whole-project compiler check that finds the callers of a re-signed or removed function may take
+<a id="L649"></a> 649    /// (`CallerCheck.callersAsync`). It checks every file of the project, not one, so it gets more than the single-file
+<a id="L650"></a> 650    /// check; a save that re-signs a function waits this long at most, and past it the callers are matched by name and the
+<a id="L651"></a> 651    /// report says the compiler timed out. Three single-file checks: it is the same compiler over every file of the project
+<a id="L652"></a> 652    /// instead of one, and it scales through `reloadPlanningCheck` with the machine. No recorded reason for the three.
+<a id="L653"></a> 653    let callerCheck = reloadPlanningCheck * 3.0
+<a id="L654"></a> 654    /// How long the compiler checks behind `list_references` may take, ALL the session&#39;s projects together. One
+<a id="L655"></a> 655    /// budget covers the whole question, so the cost of a reply is bounded whatever the project count: a project that
+<a id="L656"></a> 656    /// starts with nothing left is skipped and named as not checked, and the reply&#39;s scope line says so. Longer than
+<a id="L657"></a> 657    /// `callerCheck` because a person asked for this answer and is waiting for it, where a save only wants to say who
+<a id="L658"></a> 658    /// is stranded. An operator on a very large solution can raise it.
+<a id="L659"></a> 659    let referencesCheck = envOrDefaultMachine &quot;SAGEFS_REFERENCES_CHECK_SECONDS&quot; 60.0
+<a id="L660"></a> 660    /// How long the compiler&#39;s cache behind `list_references` is kept with nobody asking. The cache holds gigabytes on a
+<a id="L661"></a> 661    /// large session, so it goes once the questions stop. Ten minutes covers a burst of questions while someone plans a
+<a id="L662"></a> 662    /// change, and is far longer than one ask (`referencesCheck`), so the cache is never dropped between two projects of
+<a id="L663"></a> 663    /// the same question. Not scaled by the machine tier: it is a wait for a person and not for the machine.
+<a id="L664"></a> 664    let referencesCacheRetention = TimeSpan.FromSeconds(600.0)
+<a id="L665"></a> 665    /// How often the worker looks at whether the cache behind `list_references` has outlived its retention. A sweep reads
+<a id="L666"></a> 666    /// one number and decides, so the cost of looking is nothing; the interval is the most a cache can outlive its
+<a id="L667"></a> 667    /// retention by.
+<a id="L668"></a> 668    let referencesCacheSweep = TimeSpan.FromSeconds(30.0)
+<a id="L669"></a> 669  
+<a id="L670"></a> 670    // -- Checking a whole project (check_project) --
+<a id="L671"></a> 671    /// How long the design-time MSBuild run that reads a project&#39;s compiler arguments may take, for each project (the
+<a id="L672"></a> 672    /// project and each one it references). It evaluates the project and resolves its references and builds nothing, so it is
+<a id="L673"></a> 673    /// seconds on a quiet machine and a large solution&#39;s evaluation is most of it. No recorded reason for 2 minutes.
+<a id="L674"></a> 674    let projectArgumentsRun = forMachine (TimeSpan.FromMinutes(2.0))
+<a id="L675"></a> 675    /// How long one referenced project that is behind its sources may take to build before the check gives up on it. A
+<a id="L676"></a> 676    /// project build is the expensive step of the check and the one it exists to avoid for the project itself, so the wait is
+<a id="L677"></a> 677    /// the length of a project build on a loaded machine, not of a design-time run. No recorded reason for 10 minutes.
+<a id="L678"></a> 678    let projectReferenceBuild = forMachine (TimeSpan.FromMinutes(10.0))
+<a id="L679"></a> 679    /// How long the compiler may take to check every file of the project with the overlays in place. A person or an agent is
+<a id="L680"></a> 680    /// waiting for this answer, and a cold check of a large project reads every reference assembly first, so it is longer
+<a id="L681"></a> 681    /// than `referencesCheck`, which has the compiler&#39;s cache warm from the last ask. No recorded reason for 3 minutes.
+<a id="L682"></a> 682    let projectCheck = forMachine (TimeSpan.FromMinutes(3.0))
+<a id="L683"></a> 683  
+<a id="L684"></a> 684    // -- Running an app (run_app) --
+<a id="L685"></a> 685    /// How long an app&#39;s entry point may run before it builds a host. If it has not by then,
+<a id="L686"></a> 686    /// the app is treated as a console app with no server. The wait ends the moment a host
+<a id="L687"></a> 687    /// appears, so a generous value costs a web app nothing; it is the delay a console app
+<a id="L688"></a> 688    /// pays before it is recognised as one. A cold ASP.NET host build on a loaded machine
+<a id="L689"></a> 689    /// takes seconds, which is why this is not sub-second.
+<a id="L690"></a> 690    let appHostAppearGrace = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L691"></a> 691    /// How long a host that has been built may take to start listening.
+<a id="L692"></a> 692    let appHostStart = forMachine (TimeSpan.FromSeconds(90.0))
+<a id="L693"></a> 693    /// How long stopping an app&#39;s host may take before the stop gives up and logs
+<a id="L694"></a> 694    /// that it failed. No recorded reason for 10s.
+<a id="L695"></a> 695    let appHostStop = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L696"></a> 696    /// How long, after an app&#39;s host has stopped, its entry point (`main`) gets to
+<a id="L697"></a> 697    /// return before the run is reported as ended with exit code 0. `main` can
+<a id="L698"></a> 698    /// return early after a fire-and-forget RunAsync, so a host stop is the
+<a id="L699"></a> 699    /// authority and the entry point only gets this grace. No recorded reason for
+<a id="L700"></a> 700    /// 5s.
+<a id="L701"></a> 701    let appEntryFinishGrace = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L702"></a> 702    /// How long one `AwaitAppChange` request parks the worker for. At the end of
+<a id="L703"></a> 703    /// it the request returns the app&#39;s state at that moment, so a caller that
+<a id="L704"></a> 704    /// wants to keep watching asks again. No recorded reason for 5 minutes.
+<a id="L705"></a> 705    let appChangeAwait = TimeSpan.FromMinutes(5.0)
+<a id="L706"></a> 706    /// How long disposing the app runner waits for its agent to acknowledge
+<a id="L707"></a> 707    /// Shutdown, which stops a running host first. If it passes, the dispose logs
+<a id="L708"></a> 708    /// that it timed out and goes on. No recorded reason for 15s.
+<a id="L709"></a> 709    let appRunnerShutdown = forMachine (TimeSpan.FromSeconds(15.0))
+<a id="L710"></a> 710  
+<a id="L711"></a> 711    // -- Leveling the REPL --
+<a id="L712"></a> 712    /// The longest a host reset may have taken for the session to level the REPL by itself the next time. A level replaces the FSI
+<a id="L713"></a> 713    /// host, and while it runs the eval actor serves nothing else (an eval sent meanwhile waits for it). The cost scales with the
+<a id="L714"></a> 714    /// project and nothing else is known about it ahead of time, so the session records how long its last reset took and holds
+<a id="L715"></a> 715    /// the automatic level to that. Measured 2026-11-07 on a machine with a load average of 24 to 37 on 16 cores: the small run_app
+<a id="L716"></a> 716    /// fixture took 2.6 to 3.4 s, SageFs.Tests took 25.1 to 39.1 s (p50 26.1 s), and 14.9 to 19.7 s (p50 16.3 s) at a load average
+<a id="L717"></a> 717    /// of 11 to 12. Ten seconds is three times the small project&#39;s worst, so a small project levels by itself even on a loaded
+<a id="L718"></a> 718    /// machine, and under SageFs.Tests&#39; best, so a large one is left to the person, who chooses when to pay. It is not scaled by `forMachine`: the number it is compared with was measured
+<a id="L719"></a> 719    /// on the same machine, which already carries the machine&#39;s speed.
+<a id="L720"></a> 720    let replLevelCostBudget = TimeSpan.FromSeconds 10.
+<a id="L721"></a> 721  
+<a id="L722"></a> 722    // -- Debugging a test --
+<a id="L723"></a> 723    /// How long a host keeps a test held for a debugger. The client has to get the
+<a id="L724"></a> 724    /// attach going (the C# debugger starts its adapter on first use, which takes a
+<a id="L725"></a> 725    /// while) and then say it is attached; if it has not released the test by then the
+<a id="L726"></a> 726    /// hold is dropped and the test never runs. Two minutes covers a cold adapter start
+<a id="L727"></a> 727    /// with room to spare, and a stuck client does not keep a test parked for long.
+<a id="L728"></a> 728    let debugHold = forMachine (TimeSpan.FromMinutes(2.0))
+<a id="L729"></a> 729    /// How long a host waits for a debugger that is still attaching, once the editor has released the test and
+<a id="L730"></a> 730    /// none is attached yet. An editor that releases as soon as its attach request is accepted can be ahead of the
+<a id="L731"></a> 731    /// debugger: netcoredbg took longer than 1.5 s to finish attaching to the FSI host after the editor&#39;s
+<a id="L732"></a> 732    /// configurationDone. A debugger that arrives inside this wait runs the test, and one that does not is told it
+<a id="L733"></a> 733    /// never came. Five seconds is over three times the 1.5 s that was already too short, a guess with no longer
+<a id="L734"></a> 734    /// measurement behind it, and a person with no debugger at all waits that long once to be told so. It is a wait
+<a id="L735"></a> 735    /// for the machine (a debugger process starting and attaching), so it scales with the tier.
+<a id="L736"></a> 736    let debugAttachGrace = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L737"></a> 737    /// How often the host looks at whether a debugger has attached during `debugAttachGrace`. The runtime raises
+<a id="L738"></a> 738    /// no event when a debugger attaches (only `Debugger.IsAttached` says), so this is the one look that has to be
+<a id="L739"></a> 739    /// repeated; everything that reacts to the answer is an event.
+<a id="L740"></a> 740    let debugAttachLook = TimeSpan.FromMilliseconds(50.0)
+<a id="L741"></a> 741    /// How long one debug-continue request waits for the test to finish before it
+<a id="L742"></a> 742    /// answers &quot;still running&quot; and the client asks again. A test stopped on a
+<a id="L743"></a> 743    /// breakpoint can sit for as long as the person likes, so the wait is cut into
+<a id="L744"></a> 744    /// pieces that stay well inside every HTTP bound between the editor and the host.
+<a id="L745"></a> 745    let debugContinuePark = TimeSpan.FromSeconds(20.0)
+<a id="L746"></a> 746    /// How long past what the host owes it (the park of a continue, nothing for a begin) the daemon&#39;s side of the host
+<a id="L747"></a> 747    /// connection waits for an answer before it says the host is silent. A host answers a continue at the end of its park, so
+<a id="L748"></a> 748    /// this covers the wire and the scheduling, and a collection pause on a busy machine. A host whose runtime a debugger or an
+<a id="L749"></a> 749    /// inspector has stopped answers nothing at all, so a longer wait would only keep the person waiting for a verdict that
+<a id="L750"></a> 750    /// does not come. A guess, with no measurement behind it. It is a wait for the machine, so it scales with the tier.
+<a id="L751"></a> 751    let debugHostAnswerGrace = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L752"></a> 752  
+<a id="L753"></a> 753    // -- Restart / Backoff --
+<a id="L754"></a> 754    /// First delay before a crashed worker is restarted; later restarts double it
+<a id="L755"></a> 755    /// (RestartPolicy.nextBackoff) up to `restartMaxBackoff`.
+<a id="L756"></a> 756    let restartBaseBackoff = TimeSpan.FromSeconds(1.0)
+<a id="L757"></a> 757    /// The base of the generic retry backoff (`RetryPolicy.defaults`): attempt n
+<a id="L758"></a> 758    /// waits about n+1 times this, with jitter. No recorded reason for 50ms.
+<a id="L759"></a> 759    let retryBaseDelay = TimeSpan.FromMilliseconds(50.0)
+<a id="L760"></a> 760    /// Cap on the restart delay, so a worker that keeps crashing is retried at
+<a id="L761"></a> 761    /// least this often until the policy gives up.
+<a id="L762"></a> 762    let restartMaxBackoff = TimeSpan.FromSeconds(30.0)
+<a id="L763"></a> 763    /// Restarts older than this are forgotten, so spaced-out transient failures
+<a id="L764"></a> 764    /// never add up to a permanent give-up.
+<a id="L765"></a> 765    let restartCountResetWindow = TimeSpan.FromMinutes(5.0)
+<a id="L766"></a> 766    /// A crash this soon after the previous restart is a startup crash (the host
+<a id="L767"></a> 767    /// is failing to come up), which backs off 4x and gives up at a lower ceiling.
+<a id="L768"></a> 768    /// No recorded reason for 10s.
+<a id="L769"></a> 769    let restartStartupCrashWindow = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L770"></a> 770  
+<a id="L771"></a> 771    // -- Watchdog / Supervision --
+<a id="L772"></a> 772    let watchdogInterval = TimeSpan.FromSeconds(5.0)
+<a id="L773"></a> 773    let watchdogGracePeriod = forMachine (TimeSpan.FromSeconds(30.0))
+<a id="L774"></a> 774    /// How often an established (Ready) worker is probed for health.
+<a id="L775"></a> 775    let workerHealthProbeInterval = TimeSpan.FromSeconds(5.0)
+<a id="L776"></a> 776    /// How long one health probe round-trip gets to answer before it counts as
+<a id="L777"></a> 777    /// missed. Three misses in a row restart the worker (`WorkerHealthProbe`).
+<a id="L778"></a> 778    let workerHealthProbeTimeout = forMachine (TimeSpan.FromSeconds(3.0))
+<a id="L779"></a> 779    /// How often the watchdog asks a starting worker for its status until it is
+<a id="L780"></a> 780    /// Ready. A poll: the worker reports Ready only by answering this question.
+<a id="L781"></a> 781    let workerReadyPoll = TimeSpan.FromSeconds(1.0)
+<a id="L782"></a> 782    /// How often a worker checks that the process that owns it is still alive,
+<a id="L783"></a> 783    /// so a hard-killed owner cannot orphan it. A poll; a process exit has no
+<a id="L784"></a> 784    /// portable event to wait on from a non-parent.
+<a id="L785"></a> 785    let ownerLivenessPoll = TimeSpan.FromSeconds(2.0)
+<a id="L786"></a> 786    /// How often the daemon evicts agents that have gone silent from the activity
+<a id="L787"></a> 787    /// tracker. A timer, one run after the last finishes.
+<a id="L788"></a> 788    let agentActivityCleanupInterval = TimeSpan.FromSeconds(60.0)
+<a id="L789"></a> 789    /// How often the cohort reaper renews the lease of each active member and
+<a id="L790"></a> 790    /// ticks the cohort so silent members depart. No recorded reason for 60s.
+<a id="L791"></a> 791    let cohortReaperInterval = TimeSpan.FromSeconds(60.0)
+<a id="L792"></a> 792    /// How long a conductor&#39;s lease may go without a renewal before the status text, the CLI and the dashboard call
+<a id="L793"></a> 793    /// the holder silent. The reaper renews a member that holds an open stream or made a call lately on every pass, so
+<a id="L794"></a> 794    /// a holder that was renewed less than two passes ago is only between ticks; one that was not is gone (no stream, no
+<a id="L795"></a> 795    /// call). Two passes, so a renewal that is a tick late does not read as silence.
+<a id="L796"></a> 796    let cohortHolderSilentAfter = TimeSpan.FromTicks(cohortReaperInterval.Ticks * 2L)
+<a id="L797"></a> 797    /// How often the daemon sweeps the OS temp directory for orphaned
+<a id="L798"></a> 798    /// `sagefs-host-adopt-*` and `sagefs-test` directories left by processes that
+<a id="L799"></a> 799    /// died. Generous, because the walk touches the temp directory and nearly
+<a id="L800"></a> 800    /// every sweep finds nothing.
+<a id="L801"></a> 801    let orphanTempDirSweepInterval = TimeSpan.FromMinutes(15.0)
+<a id="L802"></a> 802    /// How often the daemon runs its workspace hygiene sweep: it saves uncommitted worktree files to a salvage branch, records
+<a id="L803"></a> 803    /// what it saw in the hygiene ledger, and tidies what is provably safe. A finished agent&#39;s worktree is judged by a grace
+<a id="L804"></a> 804    /// measured in hours, so a sweep every quarter of an hour finds anything new while it is still fresh and costs a few git
+<a id="L805"></a> 805    /// questions per worktree. It also runs once at start and when a session stops.
+<a id="L806"></a> 806    let hygieneSweepInterval = envOrDefaultMinutes &quot;SAGEFS_HYGIENE_SWEEP_MINUTES&quot; 15.0
+<a id="L807"></a> 807    /// How often the daemon makes sure every session has a file watcher and
+<a id="L808"></a> 808    /// sweeps stale ones, in case a state change event was missed. A poll that
+<a id="L809"></a> 809    /// the state change events already cover. No recorded reason for 5s.
+<a id="L810"></a> 810    let sessionWatcherSyncInterval = TimeSpan.FromSeconds(5.0)
+<a id="L811"></a> 811    /// The shortest the daemon&#39;s idle-TTL check interval is made.
+<a id="L812"></a> 812    let ttlCheckFloor = TimeSpan.FromSeconds(1.0)
+<a id="L813"></a> 813    /// The longest the daemon&#39;s idle-TTL check interval is made.
+<a id="L814"></a> 814    let ttlCheckCeiling = TimeSpan.FromSeconds(30.0)
+<a id="L815"></a> 815    /// The idle-TTL check runs this many times per TTL (the interval is the TTL
+<a id="L816"></a> 816    /// divided by this, clamped to `ttlCheckFloor`..`ttlCheckCeiling`), so a
+<a id="L817"></a> 817    /// daemon exits close to its deadline however long the TTL is.
+<a id="L818"></a> 818    let ttlChecksPerTtl = 4.0
+<a id="L819"></a> 819  
+<a id="L820"></a> 820    // -- Dashboard / UI --
+<a id="L821"></a> 821    let dashboardPollInterval = TimeSpan.FromMilliseconds(100.0)
+<a id="L822"></a> 822    let sseEventInterval = TimeSpan.FromSeconds(1.0)
+<a id="L823"></a> 823    /// Server SSE heartbeat cadence: the stream loop patches a heartbeat signal at
+<a id="L824"></a> 824    /// least this often (even on no-change ticks) so the client can prove liveness.
+<a id="L825"></a> 825    let dashboardHeartbeat = envOrDefault &quot;SAGEFS_DASHBOARD_HEARTBEAT_SECONDS&quot; 5.0
+<a id="L826"></a> 826    /// Client staleness budget: if no heartbeat arrives within this window the live stream is LATE, which
+<a id="L827"></a> 827    /// is a suspicion and not a verdict. The page then asks the daemon directly (`dashboardProbe`) before
+<a id="L828"></a> 828    /// it says anything about whether the daemon is running.
+<a id="L829"></a> 829    let dashboardStaleAfter = envOrDefault &quot;SAGEFS_DASHBOARD_STALE_AFTER_SECONDS&quot; 15.0
+<a id="L830"></a> 830    /// How long the dashboard page waits for the daemon to answer its own &quot;are you there&quot; request before
+<a id="L831"></a> 831    /// that attempt counts as unanswered. A refused connection fails at once and needs no wait; this bounds
+<a id="L832"></a> 832    /// the case where the daemon accepts the connection but is too busy to reply, which is slow, not gone.
+<a id="L833"></a> 833    let dashboardProbe = TimeSpan.FromSeconds(3.0)
+<a id="L834"></a> 834    /// How long the dashboard reuses the last three worker fetches (eval stats,
+<a id="L835"></a> 835    /// hot reload state, warmup context) for a session before it fetches them
+<a id="L836"></a> 836    /// again. They are the dominant per-push cost. The render guard still morphs
+<a id="L837"></a> 837    /// any tick whose output differs, so a reused fetch cannot send stale HTML.
+<a id="L838"></a> 838    /// No recorded reason for 2s.
+<a id="L839"></a> 839    let dashboardWorkerDataTtl = TimeSpan.FromSeconds(2.0)
+<a id="L840"></a> 840    /// How long the legacy JSON state stream (the deprecated TUI client) may be
+<a id="L841"></a> 841    /// idle before it writes an SSE keepalive comment. No recorded reason for 15s.
+<a id="L842"></a> 842    let legacyStateStreamKeepAlive = TimeSpan.FromSeconds(15.0)
+<a id="L843"></a> 843    /// How long the legacy JSON state stream waits after the first state change
+<a id="L844"></a> 844    /// so a burst of changes becomes one push. No recorded reason for 100ms.
+<a id="L845"></a> 845    let legacyStateStreamCoalesce = TimeSpan.FromMilliseconds(100.0)
+<a id="L846"></a> 846  
+<a id="L847"></a> 847    // -- Daemon / Server --
+<a id="L848"></a> 848    /// How long a command line client (`sagefs mcp`, the stdio bridge, `sagefs status`) waits for a daemon it just
+<a id="L849"></a> 849    /// started to answer, before it says the daemon did not become ready. Was 30 probes of 500 ms written out in
+<a id="L850"></a> 850    /// two places; a daemon start is a wait for the machine (4.8 s on the 4 core machine measured, against 0.6 s on
+<a id="L851"></a> 851    /// a fast one), so it scales with the tier.
+<a id="L852"></a> 852    let daemonStartWait = forMachine (TimeSpan.FromSeconds(15.0))
+<a id="L853"></a> 853    let workerEndpointFetch = forMachine (TimeSpan.FromMilliseconds(500.0))
+<a id="L854"></a> 854    /// How long the daemon waits for a worker&#39;s `/warmup-context` answer when the
+<a id="L855"></a> 855    /// Elm loop asks for a session&#39;s warmup context. A worker that is up answers
+<a id="L856"></a> 856    /// from memory, so a wait this long means it is wedged. No recorded reason
+<a id="L857"></a> 857    /// for 5s.
+<a id="L858"></a> 858    let workerWarmupContextFetch = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L859"></a> 859    /// How long a dashboard action waits for the session&#39;s output buffer to commit
+<a id="L860"></a> 860    /// the output it just dispatched, so the action&#39;s reply does not race the SSE
+<a id="L861"></a> 861    /// stream&#39;s previous snapshot. If it passes, the action returns anyway (both
+<a id="L862"></a> 862    /// callers ignore the &quot;committed&quot; result). No recorded reason for 2s.
+<a id="L863"></a> 863    let outputCommitWait = forMachine (TimeSpan.FromSeconds(2.0))
+<a id="L864"></a> 864    /// Daemon shutdown bounds. After Ctrl+C the watchdog forces the process out if
+<a id="L865"></a> 865    /// graceful shutdown has not finished.
+<a id="L866"></a> 866    let gracefulShutdownWatchdog = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L867"></a> 867    /// How long shutdown waits for the owner to write the final manifest to disk
+<a id="L868"></a> 868    /// before it logs that the shutdown may not be recorded and carries on.
+<a id="L869"></a> 869    let shutdownManifestCommit = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L870"></a> 870    /// How long shutdown waits for an in-flight test cycle timer callback to
+<a id="L871"></a> 871    /// return before it logs that the callback may still be running.
+<a id="L872"></a> 872    let testCycleTimerStop = forMachine (TimeSpan.FromSeconds(3.0))
+<a id="L873"></a> 873    /// How long shutdown waits for an in-flight periodic manifest save to return,
+<a id="L874"></a> 874    /// so a late save cannot overwrite the shutdown manifest&#39;s stopped stamps.
+<a id="L875"></a> 875    let cacheSaveTimerStop = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L876"></a> 876    /// How long the worker&#39;s dev reload SSE stream (the one browser tabs connect
+<a id="L877"></a> 877    /// to for hot reload notifications) waits for an event before it writes a
+<a id="L878"></a> 878    /// heartbeat comment and waits again. No recorded reason for 15s.
+<a id="L879"></a> 879    let reloadStreamHeartbeat = TimeSpan.FromSeconds(15.0)
+<a id="L880"></a> 880    /// How long disposing a worker&#39;s HTTP server waits for it to stop before it
+<a id="L881"></a> 881    /// gives up. No recorded reason for 5s.
+<a id="L882"></a> 882    let workerHttpServerStop = forMachine (TimeSpan.FromSeconds(5.0))
+<a id="L883"></a> 883    /// How long the daemon waits before listening again after a worker&#39;s reload
+<a id="L884"></a> 884    /// stream closed on its own (WorkerReloadRelay). A worker that&#39;s gone by then
+<a id="L885"></a> 885    /// has no URL in the snapshot and the relay just stops.
+<a id="L886"></a> 886    let workerReloadRelayRetry = TimeSpan.FromSeconds(1.0)
+<a id="L887"></a> 887    let scheduledGraceDelay = TimeSpan.FromSeconds(5.0)
+<a id="L888"></a> 888    /// Pause after the MCP and dashboard host tasks are started, to let them bind
+<a id="L889"></a> 889    /// their ports before the daemon checks that neither has already failed.
+<a id="L890"></a> 890    let startupDelay = forMachine (TimeSpan.FromMilliseconds(200.0))
+<a id="L891"></a> 891    /// How often the file log sink flushes to disk, so a crash loses seconds of
+<a id="L892"></a> 892    /// log, not minutes. No recorded reason for 2s.
+<a id="L893"></a> 893    let logFlushInterval = TimeSpan.FromSeconds(2.0)
+<a id="L894"></a> 894    /// How often the `mcp-stdio` bridge asks whether the daemon it just started is
+<a id="L895"></a> 895    /// up yet. A poll: there is nothing to wait on until the daemon listens.
+<a id="L896"></a> 896    let stdioBridgeProbeInterval = TimeSpan.FromMilliseconds(500.0)
+<a id="L897"></a> 897    /// How long a stdio bridge whose daemon went away keeps probing for it to come back before it starts one
+<a id="L898"></a> 898    /// itself. An upgrade stops the daemon, installs the new tool and starts the daemon again, which takes
+<a id="L899"></a> 899    /// seconds, and a bridge that starts its own daemon in that gap leaves two. A minute covers a slow install;
+<a id="L900"></a> 900    /// a person who ran `sagefs stop` and left gets a daemon again after it.
+<a id="L901"></a> 901    let stdioBridgeReconnectWait = forMachine (TimeSpan.FromSeconds(60.0))
+<a id="L902"></a> 902    /// The most messages a stdio bridge holds while it waits for the daemon (a cold start, an outage, or the
+<a id="L903"></a> 903    /// re-handshake after one). A client sends a handful: the handshake, a notification, a tool list, the call it
+<a id="L904"></a> 904    /// was in the middle of. A thousand is far beyond that and still small, and a message past it is answered with
+<a id="L905"></a> 905    /// an error that says the queue was full instead of growing without bound behind a daemon that never returns.
+<a id="L906"></a> 906    let stdioBridgeQueueCap = 1000
+<a id="L907"></a> 907    /// How long a Jupyter kernel socket receive (shell, and the heartbeat echo)
+<a id="L908"></a> 908    /// blocks before it rechecks for cancellation. A poll; it bounds how long
+<a id="L909"></a> 909    /// kernel shutdown can wait on a quiet socket.
+<a id="L910"></a> 910    let jupyterReceivePoll = TimeSpan.FromMilliseconds(100.0)
+<a id="L911"></a> 911    /// How long the Jupyter kernel waits for a session it just created to
+<a id="L912"></a> 912    /// finish warming up, before it retries the eval that was refused.
+<a id="L913"></a> 913    ///
+<a id="L914"></a> 914    /// A session that has just been created is NOT ready: the worker starts,
+<a id="L915"></a> 915    /// loads the project&#39;s assemblies, and only then says `Ready`. An eval
+<a id="L916"></a> 916    /// sent into a warming-up session is refused by the daemon, so the kernel
+<a id="L917"></a> 917    /// has to wait or the first evaluation of a fresh session can never
+<a id="L918"></a> 918    /// succeed. The budget is the cold-build one a session&#39;s own warmup gets
+<a id="L919"></a> 919    /// (a test project can take minutes to restore and compile), so this is
+<a id="L920"></a> 920    /// generous on purpose — a kernel that gives up early reports that it
+<a id="L921"></a> 921    /// gave up, which is honest, but it must not give up on a session that
+<a id="L922"></a> 922    /// was merely slow.
+<a id="L923"></a> 923    let jupyterSessionWarmup = forMachine (TimeSpan.FromSeconds(600.0))
+<a id="L924"></a> 924    /// How often the Jupyter kernel asks the daemon whether the session it just
+<a id="L925"></a> 925    /// created is ready yet. A poll: there is nothing to wait on except the
+<a id="L926"></a> 926    /// daemon&#39;s own answer, so this is how often it asks.
+<a id="L927"></a> 927    let jupyterSessionWaitPoll = TimeSpan.FromMilliseconds(500.0)
+<a id="L928"></a> 928    /// How often a running eval&#39;s heartbeat event (carrying elapsed time) is
+<a id="L929"></a> 929    /// broadcast. It runs on its own thread so it keeps ticking when the eval is
+<a id="L930"></a> 930    /// slow. No recorded reason for 500ms.
+<a id="L931"></a> 931    let evalHeartbeatInterval = TimeSpan.FromMilliseconds(500.0)
+<a id="L932"></a> 932    let workerShutdownDelay = TimeSpan.FromSeconds(2.0)
+<a id="L933"></a> 933    /// Defense-in-depth bound on a `StopSession` mailbox round-trip
+<a id="L934"></a> 934    /// (`DaemonMode.createSessionOps.StopSession`). `stopWorker` itself is
+<a id="L935"></a> 935    /// already bounded (workerShutdownDelay + a WaitForExit + a Kill
+<a id="L936"></a> 936    /// fallback), and the SessionManager mailbox loop is supervised
+<a id="L937"></a> 937    /// (`superviseStep`/`supervise` in SessionManager.fs) so an unhandled
+<a id="L938"></a> 938    /// exception replies with an error instead of dropping the caller. This
+<a id="L939"></a> 939    /// timeout is the last line: if the reply STILL never arrives — a future
+<a id="L940"></a> 940    /// regression, not a known path today — `stop_session` fails with a
+<a id="L941"></a> 941    /// stated, actionable error at 20s instead of hanging until the MCP
+<a id="L942"></a> 942    /// client&#39;s own external timeout (300s in the three fcs-onboarding-trial
+<a id="L943"></a> 943    /// reports, 2026-09-22) makes the caller guess why. &quot;A stop always
+<a id="L944"></a> 944    /// completes&quot; is an invariant this bound exists to guarantee even if
+<a id="L945"></a> 945    /// everything upstream of it were somehow wrong.
+<a id="L946"></a> 946    let stopSessionMailboxTimeout = envOrDefaultMachine &quot;SAGEFS_STOP_SESSION_TIMEOUT_SECONDS&quot; 20.0
+<a id="L947"></a> 947    /// How long one command may hold the session manager&#39;s loop before the
+<a id="L948"></a> 948    /// supervisor calls it wedged. Above the slowest honest handler (a parallel
+<a id="L949"></a> 949    /// stop of every session waits seconds) and below `stopSessionMailboxTimeout`
+<a id="L950"></a> 950    /// doubled, so a wedge is named before callers give up on it.
+<a id="L951"></a> 951    let supervisorWedgeAfter = envOrDefaultMachine &quot;SAGEFS_SUPERVISOR_WEDGE_SECONDS&quot; 30.0
+<a id="L952"></a> 952    /// How often the supervisor&#39;s watchdog thread looks at the loop.
+<a id="L953"></a> 953    let supervisorCheckInterval = TimeSpan.FromSeconds(2.0)
+<a id="L954"></a> 954    /// The idle TTL a daemon gets when it starts inside another checkout with no
+<a id="L955"></a> 955    /// explicit owner and no explicit TTL, so it cannot run forever unowned (the
+<a id="L956"></a> 956    /// leaked worktree-agent daemons). No recorded reason for 30 minutes.
+<a id="L957"></a> 957    let nestedCheckoutDaemonTtl = TimeSpan.FromMinutes(30.0)
+<a id="L958"></a> 958  
+<a id="L959"></a> 959    // -- Persistence --
+<a id="L960"></a> 960    /// Cadence of the daemon&#39;s periodic manifest save (`periodicManifestSave`,
+<a id="L961"></a> 961    /// `DaemonMode.fs` — `cacheSaveTimer`): both the timer&#39;s initial due time
+<a id="L962"></a> 962    /// and every reschedule use this value. Default stays 60s in production;
+<a id="L963"></a> 963    /// tests that need the crash/resume durability boundary to arrive sooner
+<a id="L964"></a> 964    /// (rather than waiting on a fixed 60s wall-clock tick) can shrink it via
+<a id="L965"></a> 965    /// the env var. Env-overridable.
+<a id="L966"></a> 966    let manifestSaveInterval = envOrDefault &quot;SAGEFS_MANIFEST_SAVE_INTERVAL_SECONDS&quot; 60.0
+<a id="L967"></a> 967  
+<a id="L968"></a> 968    // -- Session Lifecycle --
+<a id="L969"></a> 969    let sessionDispose = forMachine (TimeSpan.FromSeconds(10.0))
+<a id="L970"></a> 970    /// How long a Ready session can go untouched before the dashboard calls it
+<a id="L971"></a> 971    /// idle instead of running. Only Ready is time-gated this way — Evaluating
+<a id="L972"></a> 972    /// and Building are never idle regardless of age (see SessionDisplay.displayStatus).
+<a id="L973"></a> 973    /// Env-overridable so an integration test can prove the boundary without
+<a id="L974"></a> 974    /// waiting ten real minutes for it.
+<a id="L975"></a> 975    let idleSessionThreshold = TimeSpan.FromMinutes(10.0)
+<a id="L976"></a> 976    /// How long the connection that made an agent&#39;s session has to be gone, AND how long the session has to be idle, before
+<a id="L977"></a> 977    /// the daemon stops it (`SessionReaper`). Both have to reach it. A session with no owner record, made from the dashboard,
+<a id="L978"></a> 978    /// the CLI or an editor, is never stopped this way. Counted from no earlier than the daemon&#39;s own start, so a restart
+<a id="L979"></a> 979    /// delays a stop and never brings one forward. Twelve hours is a night: an agent that comes back the next morning finds
+<a id="L980"></a> 980    /// its session. Zero turns the reaper off.
+<a id="L981"></a> 981    let abandonedSessionBound = envOrDefaultHoursOrOff &quot;SAGEFS_ABANDONED_SESSION_HOURS&quot; 12.0
+<a id="L982"></a> 982    /// Maximum time to poll a worker waiting for Ready status after spawn/restart.
+<a id="L983"></a> 983    /// If exceeded, the session is faulted to prevent infinite WarmingUp states.
+<a id="L984"></a> 984    let warmupReadyPollMax = envOrDefaultMachine &quot;SAGEFS_WARMUP_READY_POLL_SECONDS&quot; 120.0
+<a id="L985"></a> 985  
+<a id="L986"></a> 986    // -- Waiting for a worker&#39;s test proxy (WorkerProxyWait) --
+<a id="L987"></a> 987    /// The ceiling on how long a live-testing run waits for a worker to register
+<a id="L988"></a> 988    /// its test proxy before it dispatches with none (every test then reports
+<a id="L989"></a> 989    /// NotRun). Generous on purpose: the wait is only paid when the worker is
+<a id="L990"></a> 990    /// absent, and cutting it short strands a real run: an earlier 750ms
+<a id="L991"></a> 991    /// schedule failed every run under the load of the integration tier.
+<a id="L992"></a> 992    let workerProxyRegister = forMachine (TimeSpan.FromSeconds(15.0))
+<a id="L993"></a> 993    /// The first delay of that wait. Small, so a worker that is already up is
+<a id="L994"></a> 994    /// picked up at once; later delays double up to `workerProxyRegister`.
+<a id="L995"></a> 995    let workerProxyFirstDelay = TimeSpan.FromMilliseconds(50.0)
+<a id="L996"></a> 996  
+<a id="L997"></a> 997    // -- No time --
+<a id="L998"></a> 998    /// The elapsed time of work that did not run: an empty summary, a
+<a id="L999"></a> 999    /// placeholder result, a failure that was never timed. Not a bound; nothing
+<a id="L1000"></a>1000    /// waits on it.
+<a id="L1001"></a>1001    let notRun = TimeSpan.Zero
+<a id="L1002"></a>1002  
+<a id="L1003"></a>1003    // -- Test harness / integration --
+<a id="L1004"></a>1004    /// Deadline for a spawned test daemon to reach a readable Ready state.
+<a id="L1005"></a>1005    /// Replaces the bare 120_000ms literals in the daemon integration tests.
+<a id="L1006"></a>1006    let integrationDaemonReady = TimeSpan.FromSeconds(120.0)
+<a id="L1007"></a>1007    /// Deadline for a killed worker to be restarted on a new pid in the
+<a id="L1008"></a>1008    /// crash/restart integration smoke. Replaces the bare 60_000L literal.
+<a id="L1009"></a>1009    let integrationWorkerRestart = TimeSpan.FromSeconds(60.0)
+<a id="L1010"></a>1010    /// Warmup deadline for a browser-journey dashboard session (cold Chromium +
+<a id="L1011"></a>1011    /// Release sample). Replaces the 300.0s literals in DashboardBrowserRunner.
+<a id="L1012"></a>1012    let browserJourneyWarmup = TimeSpan.FromSeconds(300.0)
+<a id="L1013"></a>1013    /// Build deadline for the web-app hot-reload verification sample.
+<a id="L1014"></a>1014    /// Replaces the 180000ms literal.
+<a id="L1015"></a>1015    let webAppHotReloadBuild = TimeSpan.FromSeconds(180.0)
+<a id="L1016"></a>1016    /// Deadline for the hot-reload web-app sample to bind its port and report
+<a id="L1017"></a>1017    /// ready. Replaces the 120.0s literal.
+<a id="L1018"></a>1018    let webAppPortReady = TimeSpan.FromSeconds(120.0)
+<a id="L1019"></a>1019  
+<a id="L1020"></a>1020  /// How long SageFs keeps the local data it writes under its data dir, and how
+<a id="L1021"></a>1021  /// much of it. Read once at startup; every value has an env var so a user (or
+<a id="L1022"></a>1022  /// a test) can change it without a rebuild. `LocalDataRetention` holds the
+<a id="L1023"></a>1023  /// decisions that use these.
+<a id="L1024"></a>1024  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1025"></a>1025  module DataRetention =
+<a id="L1026"></a>1026  
+<a id="L1027"></a>1027    let private envOrDefaultInt (varName: string) (defaultValue: int) =
+<a id="L1028"></a>1028      match SettingsInForce.read varName with
+<a id="L1029"></a>1029      | null | &quot;&quot; -&gt; defaultValue
+<a id="L1030"></a>1030      | value -&gt;
+<a id="L1031"></a>1031        match Int32.TryParse(value) with
+<a id="L1032"></a>1032        | true, v when v &gt; 0 -&gt; v
+<a id="L1033"></a>1033        | _ -&gt; defaultValue
+<a id="L1034"></a>1034  
+<a id="L1035"></a>1035    /// A grace period in days, from the text of an environment variable. Zero is an answer (no grace: what it holds back is
+<a id="L1036"></a>1036    /// released the moment it qualifies), so unlike every other age here it is accepted. Nothing set, text that is not a
+<a id="L1037"></a>1037    /// number, a negative number and one longer than `settingAgeLongestDays` all give `defaultDays`.
+<a id="L1038"></a>1038    let graceDaysOf (raw: string) (defaultDays: float) : TimeSpan =
+<a id="L1039"></a>1039      match raw with
+<a id="L1040"></a>1040      | null
+<a id="L1041"></a>1041      | &quot;&quot; -&gt; TimeSpan.FromDays defaultDays
+<a id="L1042"></a>1042      | value -&gt;
+<a id="L1043"></a>1043        match Double.TryParse(value, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+<a id="L1044"></a>1044        | true, days when Double.IsFinite days &amp;&amp; days &gt;= 0.0 &amp;&amp; days &lt;= Timeouts.settingAgeLongestDays -&gt; TimeSpan.FromDays days
+<a id="L1045"></a>1045        | _ -&gt; TimeSpan.FromDays defaultDays
+<a id="L1046"></a>1046  
+<a id="L1047"></a>1047    let private envOrDefaultDays (varName: string) (defaultDays: float) =
+<a id="L1048"></a>1048      match SettingsInForce.read varName with
+<a id="L1049"></a>1049      | null | &quot;&quot; -&gt; TimeSpan.FromDays(defaultDays)
+<a id="L1050"></a>1050      | value -&gt;
+<a id="L1051"></a>1051        match Double.TryParse(value) with
+<a id="L1052"></a>1052        | true, v when v &gt; 0.0 -&gt; TimeSpan.FromDays(v)
+<a id="L1053"></a>1053        | _ -&gt; TimeSpan.FromDays(defaultDays)
+<a id="L1054"></a>1054  
+<a id="L1055"></a>1055    let frictionMaxAgeEnvVar = &quot;SAGEFS_FRICTION_MAX_AGE_DAYS&quot;
+<a id="L1056"></a>1056    let frictionMaxRowsEnvVar = &quot;SAGEFS_FRICTION_MAX_ROWS&quot;
+<a id="L1057"></a>1057    let frictionMaxAggregateVersionsEnvVar = &quot;SAGEFS_FRICTION_MAX_AGGREGATE_VERSIONS&quot;
+<a id="L1058"></a>1058    let cohortLedgerRetentionEnvVar = &quot;SAGEFS_COHORT_LEDGER_RETENTION_DAYS&quot;
+<a id="L1059"></a>1059    let pruneIntervalEnvVar = &quot;SAGEFS_DATA_PRUNE_INTERVAL_MINUTES&quot;
+<a id="L1060"></a>1060  
+<a id="L1061"></a>1061    /// Friction rows older than this are rolled into the per-version aggregate
+<a id="L1062"></a>1062    /// and deleted.
+<a id="L1063"></a>1063    let frictionMaxAge = envOrDefaultDays frictionMaxAgeEnvVar 30.0
+<a id="L1064"></a>1064    /// Raw friction rows kept per table. The newest win.
+<a id="L1065"></a>1065    let frictionMaxRows = envOrDefaultInt frictionMaxRowsEnvVar 5_000
+<a id="L1066"></a>1066    /// How many SageFs versions keep their small aggregate (a count per kind).
+<a id="L1067"></a>1067    let frictionMaxAggregateVersions = envOrDefaultInt frictionMaxAggregateVersionsEnvVar 20
+<a id="L1068"></a>1068    /// A finished cohort&#39;s ledger rows are cleared once its last entry is older
+<a id="L1069"></a>1069    /// than this. An active cohort is never touched.
+<a id="L1070"></a>1070    let cohortLedgerRetention = envOrDefaultDays cohortLedgerRetentionEnvVar 7.0
+<a id="L1071"></a>1071    /// How often a running daemon prunes friction again (it also prunes on start).
+<a id="L1072"></a>1072    let pruneInterval =
+<a id="L1073"></a>1073      match SettingsInForce.read pruneIntervalEnvVar with
+<a id="L1074"></a>1074      | null | &quot;&quot; -&gt; TimeSpan.FromHours(1.0)
+<a id="L1075"></a>1075      | value -&gt;
+<a id="L1076"></a>1076        match Double.TryParse(value) with
+<a id="L1077"></a>1077        | true, v when v &gt; 0.0 -&gt; TimeSpan.FromMinutes(v)
+<a id="L1078"></a>1078        | _ -&gt; TimeSpan.FromHours(1.0)
+<a id="L1079"></a>1079  
+<a id="L1080"></a>1080    // -- Workspace hygiene: how long what nobody owns is kept --
+<a id="L1081"></a>1081  
+<a id="L1082"></a>1082    let hostCacheMaxAgeEnvVar = &quot;SAGEFS_HOST_CACHE_MAX_AGE_DAYS&quot;
+<a id="L1083"></a>1083    let gateCheckoutRetentionEnvVar = &quot;SAGEFS_GATE_RETENTION_DAYS&quot;
+<a id="L1084"></a>1084    let tempRunMaxAgeEnvVar = &quot;SAGEFS_TEMP_RUN_MAX_AGE_DAYS&quot;
+<a id="L1085"></a>1085    let workerLogMaxAgeEnvVar = &quot;SAGEFS_WORKER_LOG_MAX_AGE_DAYS&quot;
+<a id="L1086"></a>1086    let finishedWorktreeGraceEnvVar = &quot;SAGEFS_FINISHED_WORKTREE_GRACE_DAYS&quot;
+<a id="L1087"></a>1087    let gatePassRecordsKeptEnvVar = &quot;SAGEFS_GATE_PASS_RECORDS_KEPT&quot;
+<a id="L1088"></a>1088    let gateLogsKeptEnvVar = &quot;SAGEFS_GATE_LOGS_KEPT&quot;
+<a id="L1089"></a>1089  
+<a id="L1090"></a>1090    /// A built FSI host that no session has used for this long is pruned by the daemon&#39;s housekeeping. A host
+<a id="L1091"></a>1091    /// rebuilds in a few minutes, so a month of disuse says that SDK and source combination is gone from daily
+<a id="L1092"></a>1092    /// use, and 3 GB of 55 hosts is what no pruning cost one machine.
+<a id="L1093"></a>1093    let hostCacheMaxAge = envOrDefaultDays hostCacheMaxAgeEnvVar 30.0
+<a id="L1094"></a>1094    /// A gate checkout or tier clone whose invoking repo is still there is kept this long after its last gate,
+<a id="L1095"></a>1095    /// so the next gate on the same repo stays warm. Past it the checkout is recreated in a few minutes.
+<a id="L1096"></a>1096    let gateCheckoutRetention = envOrDefaultDays gateCheckoutRetentionEnvVar 14.0
+<a id="L1097"></a>1097    /// A test runner&#39;s temp data dir (and any other `sagefs-*` temp entry nobody records an owner for) is
+<a id="L1098"></a>1098    /// reclaimable this long after it was last touched. A run takes minutes; two days leaves room for a
+<a id="L1099"></a>1099    /// debugging session that wants the leftovers of the run that just failed.
+<a id="L1100"></a>1100    let tempRunMaxAge = envOrDefaultDays tempRunMaxAgeEnvVar 2.0
+<a id="L1101"></a>1101    /// A worker&#39;s log is kept this long after its last write. Logs are what a person reads after a crash, and
+<a id="L1102"></a>1102    /// a crash is looked at within days.
+<a id="L1103"></a>1103    let workerLogMaxAge = envOrDefaultDays workerLogMaxAgeEnvVar 14.0
+<a id="L1104"></a>1104    /// A merged agent worktree is kept this long after it was last in use, because the agent that made it may be resumed:
+<a id="L1105"></a>1105    /// the release gate often finds a flake in what an agent wrote, and a resume needs the worktree it was in. A day covers a
+<a id="L1106"></a>1106    /// merge, a gate run and the fix that follows. 0 means no grace. Work that is not merged is never removed, whatever this says.
+<a id="L1107"></a>1107    let finishedWorktreeGrace = graceDaysOf (Environment.GetEnvironmentVariable finishedWorktreeGraceEnvVar) 1.0
+<a id="L1108"></a>1108    /// How many of the local gate&#39;s pass records are kept, newest first. A record holds a commit&#39;s release bundle
+<a id="L1109"></a>1109    /// (about 270 MB each), and the pre-push hook only ever looks up the commit being pushed, so ten covers a day
+<a id="L1110"></a>1110    /// of shipping; 75 of them were 20 GB.
+<a id="L1111"></a>1111    let gatePassRecordsKept = envOrDefaultInt gatePassRecordsKeptEnvVar 10
+<a id="L1112"></a>1112    /// How many of the gate&#39;s logs are kept, newest first. They are what a person reads after a red gate, and a
+<a id="L1113"></a>1113    /// red gate is read within the hour; twenty is a few days of runs.
+<a id="L1114"></a>1114    let gateLogsKept = envOrDefaultInt gateLogsKeptEnvVar 20
+<a id="L1115"></a>1115    /// A salvage ref (uncommitted files the sweep saved from a worktree) whose worktree is gone is kept this long when the base
+<a id="L1116"></a>1116    /// branch does not have everything on it, so somebody who comes back for the work finds it. It is held in the repository&#39;s
+<a id="L1117"></a>1117    /// object store, possibly with a `.env` in it, so it does not stay for ever. A month covers a holiday.
+<a id="L1118"></a>1118    let salvageRetention = System.TimeSpan.FromDays 30.
+<a id="L1119"></a>1119  
+</pre></body></html>

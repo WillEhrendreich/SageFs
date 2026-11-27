@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the offline track</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="offline-track">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="offline-track">
+<h1>the offline track</h1>
+<p class="offline-caveat">this track teaches with commands and source checks against the shipped code. Each step shows the command its lesson teaches and a source check you can run. A saved output, when one ships, comes from the same front-door stage; its own seed, duration and compose path are printed in the file, so its numbers can differ from the command shown. All saved front-door outputs are listed below. Nothing here starts a world, a network or a machine.</p>
+<ol class="offline-steps">
+<li class="offline-step">
+<h2>1. <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></h2>
+<p class="offline-job">SageFs starts one long-running daemon by default. `runDaemon` resolves the connection settings and hands the process to `DaemonMode.run` (SageFs/Program.fs:446#DaemonMode.run). The dashboard, MCP agents and editor integrations are clients of that daemon (SageFs/Program.fs:1199#integrations).</p>
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="daemon-worker-process-model.html">read the topic page</a></p>
+</li>
+<li class="offline-step">
+<h2>2. <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></h2>
+<p class="offline-job">a record gives related facts one name and one field per fact. FsiDiagnostic holds severity, error number, message and source range together (SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber). a field rename then reaches every construction and read instead of hiding in a string key.</p>
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="fsharp-values-make-state-explicit.html">read the topic page</a></p>
+</li>
+<li class="offline-step">
+<h2>3. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></h2>
+<p class="offline-job">A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model&#39;s account stays a report rather than the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).</p>
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="oracle-owns-the-verdict.html">read the topic page</a></p>
+</li>
+<li class="offline-step">
+<h2>4. <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></h2>
+<p class="offline-job">SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level `do` in `Program.fs` runs before `main`, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read `Timeouts` before the tier exists (`SageFs/Program.fs:36#SettingsSnapshot.add`).</p>
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="sagefs-boot.html">read the topic page</a></p>
+</li>
+<li class="offline-step">
+<h2>5. <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></h2>
+<p class="offline-job">The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (`SageFs.Demos/Program.fs:5#Standalone`). The project file carries `FSharp.Core` and `Microsoft.Playwright` and has no SageFs project reference (`SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core`, `SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright`).</p>
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="recorder-keeps-the-edge-explicit.html">read the topic page</a></p>
+</li>
+</ol>
+
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

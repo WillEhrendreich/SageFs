@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Agent hooks</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="agent-hooks">Agent hooks</h1>
+<h2 id="sagefs-repl-guard">sagefs-repl-guard</h2>
+<p>A Claude Code <code>PreToolUse</code> hook for the Bash tool. When an agent reaches for
+<code>dotnet build</code>, <code>dotnet test</code>, <code>dotnet run</code> or <code>dotnet fsi</code> in an F# repo while
+a SageFs daemon is up, the hook denies the call and tells the agent to go back
+to the REPL loop (see <code>skills/sagefs/SKILL.md</code>).</p>
+<p>It fires only when all four are true:</p>
+<ul>
+<li>the command runs one of those four dotnet verbs (after a <code>cd</code>, <code>&amp;&amp;</code>, <code>timeout</code>,
+<code>env</code> and the like is fine, a mention inside quotes or after <code>echo</code> is not)</li>
+<li>the hook's working directory has an <code>.fsproj</code>, <code>.slnx</code> or <code>.sln</code> at or above it</li>
+<li>something answers <code>http://localhost:37749/health</code> within 800ms
+(<code>SAGEFS_MCP_PORT</code> overrides the port)</li>
+<li>that same <code>/health</code> reports a <strong>Ready</strong> session whose working directory
+is the command's <code>cwd</code>, or an ancestor of it</li>
+</ul>
+<p>If SageFs isn't running, everything passes. There's no REPL to go back to.
+The last condition matters just as much: with SageFs up but no Ready
+session rooted at (or above) <code>cwd</code>, there's <em>still</em> no REPL to go back to,
+that's exactly the one build <code>create_session</code> itself needs before there can
+be a session at all, so it passes too (issue #144). A session that exists
+for <code>cwd</code> but isn't Ready yet (still starting) doesn't count either. One that is
+Faulted doesn't count as a REPL either, and gets its own treatment: see &ldquo;A Faulted session&rdquo;.</p>
+<p>Always allowed: <code>dotnet pack</code>, <code>dotnet tool ...</code>, <code>dotnet --version</code>,
+<code>dotnet --list-sdks</code>, <code>dotnet restore</code>, <code>dotnet build -c Release</code> (see
+&ldquo;Release builds pass&rdquo;), anything the repository lists in
+<code>.SageFs/repl-guard.json</code>, and anything else that isn't one of the four verbs.</p>
+<h3 id="the-escape-hatch">The escape hatch</h3>
+<p>The final gate, and the one build before <code>create_session</code>, are real uses of
+dotnet. Say so in the command's environment prefix:</p>
+<pre><code class="language-sh">SAGEFS_FINAL_GATE=1 dotnet test SageFs.Tests
+export SAGEFS_FINAL_GATE=1 &amp;&amp; dotnet build -c Release &amp;&amp; dotnet test
+</code></pre>
+<p>The prefix covers the one call it's on. An <code>export</code> covers everything after it.</p>
+<p><strong>Declaring the gate doesn't skip the memory check.</strong> A <code>dotnet build</code> costs
+real memory whether or not SageFs itself ran it, that's exactly how one
+night five agents each ran their own final-gate build against one daemon and
+took it to 55GB, invisibly to the daemon's own accounting. So a declared
+final gate now asks the daemon for an expensive-work lease
+(<code>POST /api/lease/request</code>) before it's allowed through:</p>
+<ul>
+<li><strong>granted</strong>: allowed.</li>
+<li><strong>wait</strong> or <strong>refused</strong>: denied with a message that says <strong>BUSY, not
+broken</strong>, names the reason, and (for <code>wait</code>) the retry-after. This is not
+the &ldquo;use the REPL&rdquo; message, it means the daemon is trying to shed load
+and a <code>dotnet build</code> right now would spend exactly the memory it's trying
+to reclaim. Wait the time named and rerun the identical command.</li>
+<li>the daemon not answering at all skips the lease check entirely: see
+&ldquo;Always allowed&rdquo; below.</li>
+</ul>
+<p>The hook does not release the lease afterward (a <code>PreToolUse</code> hook can't wrap
+the command's own execution), it relies on the lease's own TTL (10-15
+minutes for a build/test run) to expire it. See <code>skills/sagefs/leases.md</code>'s
+&ldquo;Before anything expensive: ask&rdquo; section for the full lease contract, and
+<code>skills/sagefs/troubleshooting.md</code>'s &ldquo;Busy versus broken&rdquo; for why this
+distinction is the whole point.</p>
+<h3 id="a-faulted-session">A Faulted session</h3>
+<p>When no Ready session covers <code>cwd</code> but a Faulted one does, there is no REPL to go back to, so the build is
+allowed (the hatch is the right move there). What the hook adds is the reason. The daemon already records why
+each session faulted (<code>faultReason</code> in <code>/health</code>'s <code>sessionStates</code>), and the hook hands that text to the agent
+as <code>additionalContext</code>, whole, with the way back: do what the reason says, then <code>hard_reset_fsi_session</code> with
+<code>rebuild=true</code>. For a multi-targeted project with no build for any framework the host can load (issue #153),
+the message the daemon writes names the exact command to run, <code>dotnet build &lt;project&gt; -c Release -f &lt;tfm&gt;</code>
+(<code>FrameworkPicker.describe</code> in <code>SageFs.Core/ProjectLoading.fs</code>), so the agent no longer has to guess.</p>
+<ul>
+<li>It is the same in <code>enforce</code> and <code>advise</code> mode. Nothing is being denied, so there is no preference for the
+mode to bend.</li>
+<li>Like the advise reminder it sets no <code>permissionDecision</code>, so your normal permission prompts still apply.</li>
+<li>A Ready session that covers <code>cwd</code> always wins over a Faulted one, because a REPL exists. Of several Faulted
+sessions the one with the deepest working directory speaks, since that is the one the agent is standing in.</li>
+<li>A declared final gate gets the same note when the lease is granted. A lease the daemon refuses or asks to
+wait for is still the BUSY deny, and that outranks the note.</li>
+<li>If the session carries no reason (the wire value is missing or blank), the note says the daemon recorded
+none and points at the daemon log. It is never empty.</li>
+</ul>
+<p>What is rough: the hook matches a session to <code>cwd</code> by working-directory ancestry, the same as for a Ready one.
+A Faulted session rooted at a main checkout also covers a worktree nested under it, and <code>/health</code> does not say
+which checkout a session belongs to, so the note can name a fault from the other checkout.</p>
+<h3 id="counting-the-escape-hatch">Counting the escape hatch</h3>
+<p>The hook reports every use of the hatch to the daemon, so the number exists. When the hook lets a <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code> through while a daemon is answering in an F# workspace, it posts one report to
+<code>POST /api/hatch/record</code> with two facts:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"><code>declaration</code></th>
+<th style="text-align: left;">meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>declared</code></td>
+<td style="text-align: left;"><code>SAGEFS_FINAL_GATE=1</code> was in front of it, or it was a Release build, which the hook treats the same</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>undeclared</code></td>
+<td style="text-align: left;">a bare <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"><code>repl</code></th>
+<th style="text-align: left;">meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>ready</code></td>
+<td style="text-align: left;">a Ready session covers <code>cwd</code>. A final gate looks like this, and so does advise mode letting a command run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>faulted</code></td>
+<td style="text-align: left;">a session covers <code>cwd</code> and is Faulted: the broken-REPL fallback</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>not_ready</code></td>
+<td style="text-align: left;">no session covers <code>cwd</code>, or the one there is still starting. The one build <code>create_session</code> needs lands here, so expect about one per fresh worktree</td>
+</tr>
+</tbody>
+</table>
+<p>The daemon keeps one count for each of the six combinations, and <code>get_daemon_status</code> shows them under <code>hatch</code>
+(<code>since</code>, <code>total</code>, <code>lastRecordedAt</code> and a <code>uses</code> row for each combination, zeros included; see
+<a href="../../docs/mcp-tools.md"><code>docs/mcp-tools.md</code></a>). &ldquo;Twenty agents all fell back today&rdquo; reads as the
+<code>undeclared</code>/<code>faulted</code> and <code>declared</code>/<code>faulted</code> rows going up by about that much. The number to watch is
+everything not <code>ready</code>.</p>
+<p>What is not reported: a command the hook denied (it did not run), a command with no daemon answering, a
+command outside an F# workspace, <code>dotnet pack</code> and the other verbs that never needed the REPL, and anything the
+repository's allowlist lists. The report is best effort with an 800 ms limit: a daemon that is gone, slow, or
+older than this route (it answers 404) changes nothing about what the agent is told, and the count is simply
+one short. The count lives in the daemon's memory, so it starts over when the daemon restarts.</p>
+<p>What is rough: it counts commands, not agents. The hook has no stable id for the agent that ran a command, so
+twenty builds from one agent and one build each from twenty agents read the same.</p>
+<h3 id="release-builds-pass">Release builds pass</h3>
+<p><code>dotnet build -c Release</code> (or <code>--configuration Release</code>, <code>--configuration=Release</code>, <code>-c:Release</code>) is
+treated as a declared final gate, so it does not need <code>SAGEFS_FINAL_GATE=1</code>. A Release build checks
+things the REPL cannot, so denying it only costs a retry. It still asks the daemon for a lease like any
+final gate, so a busy daemon can still say wait. If a command has several <code>-c</code> options, the last one
+counts, and anything after a bare <code>--</code> is ignored.</p>
+<p>Only <code>build</code> gets this. <code>dotnet test -c Release</code> and <code>dotnet run -c Release</code> run code the REPL can run,
+so they are still denied.</p>
+<h3 id="a-per-repository-allowlist">A per-repository allowlist</h3>
+<p>Some repositories have their own build CLI, for example <code>dotnet run --project Build.fsproj -- &lt;command&gt;</code>,
+and the hook cannot tell that from any other <code>dotnet run</code>. List it in <code>.SageFs/repl-guard.json</code> at the
+root of the git checkout and commit the file:</p>
+<pre><code class="language-json">{
+  &quot;allow&quot;: [
+    &quot;dotnet run --project Build.fsproj --&quot;
+  ]
+}
+</code></pre>
+<p>How it matches, so you can predict it:</p>
+<ul>
+<li>A pattern is the words of a dotnet command. It matches a command whose words <strong>start with</strong> them, whole
+words only. <code>dotnet run --project Build.fsproj</code> matches <code>dotnet run --project Build.fsproj -- test</code>
+and does not match <code>dotnet run --project Build.fsproj.bak</code>. There is no regex and no glob.</li>
+<li>Each command in a chain is checked on its own. <code>dotnet run --project Build.fsproj -- x &amp;&amp; dotnet test</code>
+allows the first and still denies the second. An <code>env</code> or <code>timeout</code> in front does not matter.</li>
+<li>A listed command skips the lease check too. You said it always passes.</li>
+<li>A pattern has to be one plain dotnet command and start with <code>dotnet</code>. No quotes, pipes, <code>;</code> or <code>&amp;&amp;</code>.</li>
+</ul>
+<p>The checkout root is the nearest directory at or above the <code>cwd</code> Claude Code sends the hook that has a
+<code>.git</code> (a directory, or the file a worktree has). The hook's own working directory is not used. With no
+<code>.git</code> above you, the file is not read.</p>
+<p>If the file is wrong (not JSON, an unknown key, a bad pattern), the hook ignores all of it, stays strict,
+and the deny message names the file and what is wrong. A typo in a key like <code>allows</code> is an error and not
+an empty list. If the command would have passed anyway, you hear nothing.</p>
+<p>What is rough: the patterns are word prefixes, so you list each spelling of a command you use
+(<code>Build.fsproj</code> and <code>./Build.fsproj</code> are different words). Nothing checks that the file is
+committed.</p>
+<h3 id="advise-mode">Advise mode</h3>
+<p>Some repositories treat the REPL as a recommendation, not a rule. Set <code>SAGEFS_REPL_GUARD=advise</code> and the
+hook lets the command run and hands the agent the same reminder as <code>additionalContext</code> instead of a deny.
+<code>enforce</code> is the default. Any other value enforces, and the deny says so.</p>
+<pre><code class="language-json">{ &quot;env&quot;: { &quot;SAGEFS_REPL_GUARD&quot;: &quot;advise&quot; } }
+</code></pre>
+<p>That goes in <code>.claude/settings.json</code> (or <code>settings.local.json</code>) next to the hook entry, or export it in
+your shell before you start Claude Code.</p>
+<p>Advise only changes the &ldquo;use the REPL&rdquo; deny. A busy daemon still says wait, because that is about memory
+and not about a preference. The hook does not set a permission decision, so your normal permission prompts
+for the command still apply. The reminder only appears where a deny would have: with SageFs up and a Ready
+session for the directory. (A Faulted session's note, above, appears in both modes.)</p>
+<p>What is rough: it is one switch for the whole session, not a key in the repository's JSON file.</p>
+<h3 id="install">Install</h3>
+<p>Build the hook once per machine (and again after changing <code>ReplGuard.fs</code>, <code>Verdict.fs</code>, <code>Hook.fs</code> or <code>SageFs.Core/HatchUse.fs</code>):</p>
+<pre><code class="language-sh">dotnet fsi tools/agent-hooks/publish.fsx
+</code></pre>
+<p>That writes <code>tools/agent-hooks/sagefs-repl-guard</code> (<code>.exe</code> on Windows), a self-contained single-file
+program, about 90 MB and not committed. Then add this to <code>.claude/settings.json</code> (the project's) or <code>~/.claude/settings.json</code>
+(yours), with the path pointing at your SageFs checkout:</p>
+<pre><code class="language-json">{
+  &quot;hooks&quot;: {
+    &quot;PreToolUse&quot;: [
+      {
+        &quot;matcher&quot;: &quot;Bash&quot;,
+        &quot;hooks&quot;: [
+          {
+            &quot;type&quot;: &quot;command&quot;,
+            &quot;command&quot;: &quot;/path/to/SageFs/tools/agent-hooks/sagefs-repl-guard&quot;,
+            &quot;timeout&quot;: 15
+          }
+        ]
+      }
+    ]
+  }
+}
+</code></pre>
+<p>In the SageFs repo itself, <code>&quot;$CLAUDE_PROJECT_DIR/tools/agent-hooks/sagefs-repl-guard&quot;</code>
+works.</p>
+<h3 id="how-its-built">How it's built</h3>
+<ul>
+<li><code>ReplGuard.fs</code> is the decision: command plus context in, <code>Allow</code>,
+<code>AllowWithAdvice reminder</code> or <code>Deny reason</code> out. It's pure, and SageFs.Tests
+compiles the same file and tests it (<code>ReplGuardTests.fs</code>,
+<code>ReplGuardConfigTests.fs</code>). <code>sessionProbe</code>/<code>directoryContains</code> in there are the
+&ldquo;is there a Ready REPL for this cwd&rdquo; check, also unit-tested directly. The
+allowlist, the Release rule and the mode live here too, and so does
+<code>hatchReportWith</code>, the pure decision of what (if anything) to report to the daemon.</li>
+<li><code>SageFs.Core/HatchUse.fs</code> is the closed type the report is made of
+(<code>GateDeclaration</code>, <code>ReplAtTheTime</code>, their wire tokens). The daemon counts what the
+hook reports, so both compile that one file instead of spelling the tokens twice.
+It depends on nothing past FSharp.Core, for the same startup reason as the rest.</li>
+<li><code>Verdict.fs</code> is the whole run minus the machine: stdin JSON in, JSON out. The
+environment, the repo config on disk, the project scan, the daemon, the lease
+and the hatch report come in as a <code>World</code>, so the tests run the real code with a fake
+daemon and a temp git checkout. It also finds the git root, reads the config file
+and reads <code>/health</code>'s <code>sessionStates</code>.</li>
+<li><code>Hook.fs</code> is the compiled program's <code>main</code> and the real probes: reads stdin,
+walks up for a project file, probes <code>/health</code> once (for both daemon-liveness and
+its <code>sessionStates</code>), asks for the lease, posts the hatch report.</li>
+<li><code>SageFs.AgentHooks.fsproj</code> compiles those into the <code>sagefs-repl-guard</code>
+program, and <code>publish.fsx</code> publishes it. It is a compiled program rather than
+an <code>.fsx</code> because a hook runs before every Bash call and <code>dotnet fsi</code> costs
+about 1.3 seconds of startup each time. Measured on the dev machine
+(median of 30 runs): 15 ms for a command that never mentions dotnet (it
+leaves right after reading stdin), 40 ms for a dotnet command with no daemon
+answering. The old <code>.fsx</code> plus sh wrapper was 2 ms for the first and 1.3
+seconds for the second.</li>
+</ul>
+<p>If the program itself fails, it exits non-zero and Claude Code treats that as a
+non-blocking hook error, so the command still runs. A broken guard never blocks
+you. A missing binary does the same, so run <code>publish.fsx</code> after a fresh clone.</p>
+<h3 id="try-it-by-hand">Try it by hand</h3>
+<pre><code class="language-sh">echo '{&quot;hook_event_name&quot;:&quot;PreToolUse&quot;,&quot;tool_name&quot;:&quot;Bash&quot;,&quot;cwd&quot;:&quot;'&quot;$PWD&quot;'&quot;,&quot;tool_input&quot;:{&quot;command&quot;:&quot;dotnet test&quot;}}' \
+  | tools/agent-hooks/sagefs-repl-guard
+</code></pre>
+<p>With SageFs up and a Ready session rooted at (or above) <code>$PWD</code>, that prints
+the deny JSON. With SageFs down, with no Ready session covering <code>$PWD</code> yet,
+or with <code>SAGEFS_FINAL_GATE=1 dotnet test</code> as the command, it prints nothing
+and exits 0.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

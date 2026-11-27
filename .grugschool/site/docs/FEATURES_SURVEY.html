@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Feature Modules Survey</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-feature-modules-survey">SageFs Feature Modules Survey</h1>
+<blockquote>
+<p><strong>Stale, historical snapshot.</strong> The module count below (33) was right when this survey was
+written and is wrong now: <code>SageFs.Core/Features/</code> has grown well past a hundred <code>.fs</code> files,
+and the directory listing (<code>ls SageFs.Core/Features/*.fs | wc -l</code>, which also misses the
+<code>MetadataDelta/</code> and <code>Tweak/</code> subfolders) is the only way to get the current number. The
+per-module wiring claims below are a snapshot of one day and several have since rotted, most
+visibly the <code>visualize_domain_model</code> entry, which is not an MCP tool and has no SSE emitter
+left. For the current MCP tool list, see <a href="mcp-tools.md">MCP Tools</a>. This document is kept for
+historical context, not as a live reference.</p>
+</blockquote>
+<h2 id="summary">Summary</h2>
+<p>Total Feature Modules: <strong>33</strong> in SageFs.Core/Features/ (as of this survey's last update, see stale-data note above)
+Plus <strong>2</strong> root-level SageFs.Core modules with feature characteristics</p>
+<hr />
+<h2 id="features-directory-modules">FEATURES/ DIRECTORY MODULES</h2>
+<h3 id="autocompletion-code-completion-via-fuzzysharp-ranking">1. <strong>AutoCompletion</strong>: Code completion via FuzzySharp ranking.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.AutoCompletion</li>
+<li><strong>Types</strong>: CompletionKind (enum), completion ranking</li>
+<li><strong>Functions</strong>: label, rankByType, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No direct tool. AutoCompletion has never been exposed over MCP (the survey
+once said it was reached &ldquo;via explore_type/explore_namespace&rdquo;; neither of those is a registered
+tool and neither has one).</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ❌ No dedicated test (covered in AutoCompletionAndEventsTests.fs)</li>
+<li><strong>Status</strong>: DARK (pure logic, exposed through other tools)</li>
+</ul>
+<h3 id="bindingexplorer-tracks-fsi-bindings-shadowing-references">2. <strong>BindingExplorer</strong>: Tracks FSI bindings, shadowing, references.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.BindingExplorer</li>
+<li><strong>Types</strong>: BindingInfo, BindingScopeSnapshot, CellInput</li>
+<li><strong>Functions</strong>: parseBinding, buildScopeSnapshot, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No. The scope map is pushed over SSE. (This entry used to say the data went
+&ldquo;via SSE in explore_namespace&rdquo;; <code>explore_namespace</code> is not a registered tool.)</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatBindingScopeMapEvent</li>
+<li><strong>Tests</strong>: ✅ BindingExplorerTests.fs</li>
+<li><strong>Status</strong>: LIT (SSE emission in FeatureHooks)</li>
+</ul>
+<h3 id="celldependencygraph-builds-dependency-dag-from-eval-history">3. <strong>CellDependencyGraph</strong>: Builds dependency DAG from eval history.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.CellDependencyGraph</li>
+<li><strong>Types</strong>: CellId, CellInfo, CellGraph</li>
+<li><strong>Functions</strong>: analyzeCell, buildGraph, topologicalSort</li>
+<li><strong>MCP Tool</strong>: ❌ No (data structure only)</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatCellDependenciesEvent</li>
+<li><strong>Tests</strong>: ✅ CellDependencyGraphTests.fs</li>
+<li><strong>Status</strong>: LIT (SSE push in FeatureHooks)</li>
+</ul>
+<h3 id="coverageinstrumenter-il-level-branch-coverage-via-mono.cecil">4. <strong>CoverageInstrumenter</strong>: IL-level branch coverage via Mono.Cecil.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.LiveTesting.CoverageInstrumenter</li>
+<li><strong>Types</strong>: Coverage bitmap tracking</li>
+<li><strong>Functions</strong>: collectSequencePoints, injectCoverageTracking, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No (internal to test instrumentation)</li>
+<li><strong>SSE Emission</strong>: ❌ No (output via test results)</li>
+<li><strong>Tests</strong>: ✅ CoverageInstrumenterTests.fs</li>
+<li><strong>Status</strong>: DARK (pure IL transformation, no external wiring)</li>
+</ul>
+<h3 id="daemonhealth-session-health-monitoring-and-aggregation">5. <strong>DaemonHealth</strong>: Session health monitoring and aggregation.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.DaemonHealth</li>
+<li><strong>Types</strong>: SessionHealthStatus, OverallHealth, HealthSnapshot</li>
+<li><strong>Functions</strong>: aggregateHealth, sessionStatusLabel, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No (health query is in get_session_status)</li>
+<li><strong>SSE Emission</strong>: ❌ No (health is pull-based)</li>
+<li><strong>Tests</strong>: ✅ DaemonHealthTests.fs</li>
+<li><strong>Status</strong>: DARK (pure domain model, no external wiring)</li>
+</ul>
+<h3 id="daemonpersistence-binaries.sagetc.sagefs-io-orchestration">6. <strong>DaemonPersistence</strong>: Binaries (.sagetc, .sagefs) I/O orchestration.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.DaemonPersistence</li>
+<li><strong>Types</strong>: ManifestSessionEntry, DaemonManifestData</li>
+<li><strong>Functions</strong>: projectHash, saveTestCache, loadTestCache, saveSession, loadSession</li>
+<li><strong>MCP Tool</strong>: ❌ No (internal orchestration)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ❌ No (complex I/O, likely in integration tests)</li>
+<li><strong>Status</strong>: DARK (pure I/O coordination, no external wiring)</li>
+</ul>
+<h3 id="diagnostician-composes-failures-ripples-suggestions-perf-into-report">7. <strong>Diagnostician</strong>: Composes failures, ripples, suggestions, perf into report.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.Diagnostician</li>
+<li><strong>Types</strong>: DiagnosedFailure, DiagnosticReport, DiagnosticSeverity</li>
+<li><strong>Functions</strong>: composeReport, rankFailures, suggestFixes</li>
+<li><strong>MCP Tool</strong>: ✅ YES - diagnose (composes 6 modules into one report)</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatDiagnosisReadyEvent</li>
+<li><strong>Tests</strong>: ✅ DiagnosticianTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool + SSE emission)</li>
+</ul>
+<h3 id="diagnostics-f-compiler-diagnostic-parsing">8. <strong>Diagnostics</strong>: F# compiler diagnostic parsing.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.Diagnostics</li>
+<li><strong>Types</strong>: Range, DiagnosticSeverity, Diagnostic</li>
+<li><strong>Functions</strong>: mkDiagnostic (adapter from FSharpDiagnostic)</li>
+<li><strong>MCP Tool</strong>: ❌ No (used internally by check_fsharp_code)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ❌ No dedicated test (covered in diagnostics tests)</li>
+<li><strong>Status</strong>: DARK (pure parsing, used internally)</li>
+</ul>
+<h3 id="domainmodelviz-extracts-state-machines-from-du-functions">9. <strong>DomainModelViz</strong>: Extracts state machines from DU + functions.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.DomainModelViz</li>
+<li><strong>Types</strong>: DUCaseInfo, StateTransition, StateMachineModel</li>
+<li><strong>Functions</strong>: DUExtractor.fromType, renderStateDiagram, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No. The survey once recorded <code>visualize_domain_model</code> here. It was never a
+registered <code>[&lt;McpServerTool&gt;]</code> and there is no HTTP route for it either; it is a retired name
+(<code>SageFs.Core/Affordances.fs</code>, <code>RetiredTool.VisualizeDomainModel</code>).</li>
+<li><strong>SSE Emission</strong>: ❌ No. The <code>domain_model</code> event was deleted; <code>SseWriter.allSseEventTypes</code>
+does not carry it and <code>SageFs.Tests/LiveBindingsSseWiringTests.fs</code> says so in a test name.</li>
+<li><strong>Tests</strong>: ✅ DomainModelVizTests.fs</li>
+<li><strong>Status</strong>: DARK (the module survives; nothing calls it over the wire)</li>
+</ul>
+<h3 id="evaldedup-removed">10. <strong>EvalDedup</strong>: REMOVED.</h3>
+<ul>
+<li>It returned the previous result for identical code sent within 2 seconds, without
+running it. A REPL runs what it is sent, and the cache also stored failures as
+results, matched on a 32-bit hash, and never evicted. Sending the same
+side-effecting snippet twice now runs it twice
+(<code>McpToolExecutionTests</code>, &ldquo;the same side-effecting code sent twice in a row RUNS twice&rdquo;).</li>
+</ul>
+<h3 id="evaldiff-line-by-line-diff-of-eval-outputs">11. <strong>EvalDiff</strong>: Line-by-line diff of eval outputs.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.EvalDiff</li>
+<li><strong>Types</strong>: DiffLine, DiffSummary</li>
+<li><strong>Functions</strong>: diffLines, summarize</li>
+<li><strong>MCP Tool</strong>: ✅ YES - get_eval_diff</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatEvalDiffEvent</li>
+<li><strong>Tests</strong>: ✅ EvalDiffTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool + SSE emission)</li>
+</ul>
+<h3 id="evallens-pipeline-stage-purity-classification-pureeffectfulunknown">12. <strong>EvalLens</strong>: Pipeline stage purity classification (Pure/Effectful/Unknown).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.EvalLens</li>
+<li><strong>Types</strong>: LensClassification, PipelineStage, LensResult</li>
+<li><strong>Functions</strong>: classifyPipeline, decomposeExpression</li>
+<li><strong>MCP Tool</strong>: ✅ YES - decompose_pipeline</li>
+<li><strong>SSE Emission</strong>: ❌ No (stateless tool, returns text)</li>
+<li><strong>Tests</strong>: ✅ EvalLensTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool, no SSE needed)</li>
+</ul>
+<h3 id="evalprovenance-staleness-tracking-freshstaleupstream">13. <strong>EvalProvenance</strong>: Staleness tracking (Fresh/StaleUpstream).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.EvalProvenance</li>
+<li><strong>Types</strong>: Staleness, EvalProvenance</li>
+<li><strong>Functions</strong>: compute, describe</li>
+<li><strong>MCP Tool</strong>: ❌ No (used internally by ripple)</li>
+<li><strong>SSE Emission</strong>: ❌ No (output via ripple plan)</li>
+<li><strong>Tests</strong>: ✅ EvalProvenanceTests.fs</li>
+<li><strong>Status</strong>: DARK (pure logic, used internally)</li>
+</ul>
+<h3 id="evalripple-cascade-re-evaluation-plan-via-topological-sort">14. <strong>EvalRipple</strong>: Cascade re-evaluation plan via topological sort.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.EvalRipple</li>
+<li><strong>Types</strong>: RippleStatus, RippleStep, RipplePlan</li>
+<li><strong>Functions</strong>: toposort, planRipple</li>
+<li><strong>MCP Tool</strong>: ✅ YES - plan_ripple</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns text plan)</li>
+<li><strong>Tests</strong>: ✅ EvalRippleTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="evaltimeline-performance-sparkline-percentile-stats">15. <strong>EvalTimeline</strong>: Performance sparkline + percentile stats.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.EvalTimeline</li>
+<li><strong>Types</strong>: EvalStatus, TimelineEntry, TimelineState, TimelineStats</li>
+<li><strong>Functions</strong>: sparkline, percentiles, record</li>
+<li><strong>MCP Tool</strong>: ✅ YES - get_eval_timeline</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatEvalTimelineEvent</li>
+<li><strong>Tests</strong>: ✅ EvalTimelineTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool + SSE emission)</li>
+</ul>
+<h3 id="ghostwriter-type-directed-suggestions-for-next-cell">16. <strong>Ghostwriter</strong>: Type-directed suggestions for next cell.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.Ghostwriter</li>
+<li><strong>Types</strong>: ScopeBinding, Suggestion</li>
+<li><strong>Functions</strong>: suggest, rankSuggestions</li>
+<li><strong>MCP Tool</strong>: ✅ YES - suggest_next_cell</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns text)</li>
+<li><strong>Tests</strong>: ✅ GhostwriterTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="livetestingexecutors-attribute-based-custom-test-executors">17. <strong>LiveTestingExecutors</strong>: Attribute-based + custom test executors.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.LiveTesting.LiveTestingExecutors</li>
+<li><strong>Types</strong>: AttributeTestExecutor, CustomTestExecutor, DiscoveryResult, TestExecutor</li>
+<li><strong>Functions</strong>: runTest, discoverTests</li>
+<li><strong>MCP Tool</strong>: ❌ No (internal executor, exposed via run_tests)</li>
+<li><strong>SSE Emission</strong>: ❌ No (output via test results)</li>
+<li><strong>Tests</strong>: ✅ LiveTestingExecutorTests.fs</li>
+<li><strong>Status</strong>: DARK (pure execution engine, data pumped via McpServer)</li>
+</ul>
+<h3 id="livetestinginstrumentation-otel-activitymeter-setup">18. <strong>LiveTestingInstrumentation</strong>: OTEL activity/meter setup.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.LiveTesting.LiveTestingInstrumentation</li>
+<li><strong>Types</strong>: Histograms, Counters (ActivitySource, Meter)</li>
+<li><strong>Functions</strong>: (static OTEL setup)</li>
+<li><strong>MCP Tool</strong>: ❌ No (observability only)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ❌ No dedicated test</li>
+<li><strong>Status</strong>: DARK (pure observability, no business logic)</li>
+</ul>
+<h3 id="livetestingtypes-domain-types-for-tests-results-coverage-failures">19. <strong>LiveTestingTypes</strong>: Domain types for tests, results, coverage, failures.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.LiveTesting</li>
+<li><strong>Types</strong>: TestCase, TestResult, TestSummary, FailureNarrative, CausalChange, TestId, etc.</li>
+<li><strong>Functions</strong>: testStatusLabel, narrateFailure, etc.</li>
+<li><strong>MCP Tool</strong>: ❌ No (read live-testing status via <code>get_session_status</code>)</li>
+<li><strong>SSE Emission</strong>: ✅ YES - formatTestSummaryEvent, formatTestResultsBatchEvent, formatFailureNarrativesEvent</li>
+<li><strong>Tests</strong>: ✅ LiveTestingTypesTests.fs, LiveTestingCoreTests.fs</li>
+<li><strong>Status</strong>: LIT (SSE emission in McpServer.fs)</li>
+</ul>
+<h3 id="manifestpersistence.sagefm-v1-binary-format-io">20. <strong>ManifestPersistence</strong>: .sagefm v1 binary format I/O.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.ManifestPersistence (ManifestTypes, ManifestWriter, ManifestReader)</li>
+<li><strong>Types</strong>: ManifestSessionEntry, DaemonManifestData</li>
+<li><strong>Functions</strong>: save, load, read, write</li>
+<li><strong>MCP Tool</strong>: ❌ No (internal persistence)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ✅ ManifestPersistenceTests.fs</li>
+<li><strong>Status</strong>: DARK (pure I/O, no external wiring)</li>
+</ul>
+<h3 id="messagejournal-audit-log-of-eval-events-debuginfowarnerror">21. <strong>MessageJournal</strong>: Audit log of eval events (Debug/Info/Warn/Error).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.MessageJournal</li>
+<li><strong>Types</strong>: JournalLevel, JournalEntry, JournalState</li>
+<li><strong>Functions</strong>: add, filter, format</li>
+<li><strong>MCP Tool</strong>: ✅ YES - get_message_journal</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns formatted text)</li>
+<li><strong>Tests</strong>: ✅ MessageJournalTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="notebookexport-cell-metadata-parsingformatting-for.fsx-export">22. <strong>NotebookExport</strong>: Cell metadata parsing/formatting for .fsx export.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.NotebookExport</li>
+<li><strong>Types</strong>: CellMetadata, CellMarker</li>
+<li><strong>Functions</strong>: format, parse</li>
+<li><strong>MCP Tool</strong>: ✅ YES - export_notebook</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns .fsx text)</li>
+<li><strong>Tests</strong>: ✅ NotebookExportTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="replay-session-state-reconstruction-from-events-pure-fold">23. <strong>Replay</strong>: Session state reconstruction from events (pure fold).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.Replay</li>
+<li><strong>Types</strong>: ReplayStatus, EvalRecord, SessionReplayState</li>
+<li><strong>Functions</strong>: fold, recover</li>
+<li><strong>MCP Tool</strong>: ❌ No (used internally for state recovery)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ✅ ReplayTests.fs</li>
+<li><strong>Status</strong>: DARK (pure event fold, internal use)</li>
+</ul>
+<h3 id="scratchpad-ephemeral-snippets-that-dont-pollute-history">24. <strong>ScratchPad</strong>: Ephemeral snippets that don't pollute history.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.ScratchPad</li>
+<li><strong>Types</strong>: ScratchSnippet, ScratchPadState</li>
+<li><strong>Functions</strong>: create, addSnippet, markResult, export</li>
+<li><strong>MCP Tool</strong>: ✅ YES - manage_scratch_pad</li>
+<li><strong>SSE Emission</strong>: ❌ No (returned as text)</li>
+<li><strong>Tests</strong>: ✅ ScratchPadTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="sessionfilmstrip-visual-history-of-evaluations-frame-based">25. <strong>SessionFilmstrip</strong>: Visual history of evaluations (frame-based).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.SessionFilmstrip</li>
+<li><strong>Types</strong>: FilmstripEvent, FilmstripFrame</li>
+<li><strong>Functions</strong>: buildFilmstrip, filterFrames</li>
+<li><strong>MCP Tool</strong>: ✅ YES - get_session_filmstrip</li>
+<li><strong>SSE Emission</strong>: ❌ No (returned as text)</li>
+<li><strong>Tests</strong>: ✅ SessionFilmstripTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="sessionpersistence.sagefs-v3-per-session-binary-format-removed">26. <strong>SessionPersistence</strong>: .sagefs v3 per-session binary format (REMOVED).</h3>
+<ul>
+<li><strong>Status</strong>: REMOVED. The <code>SageFs.Features.SessionPersistence</code> module and the
+<code>.sagefs</code> per-session format had no production caller and were deleted. Durable
+session state now lives in the daemon manifest (<code>.sagefm</code> v1, see
+<code>ManifestPersistence</code>), replayed on startup to rebuild sessions.</li>
+</ul>
+<h3 id="sessionscribe-topological-sort-dedup-for-script-export">27. <strong>SessionScribe</strong>: Topological sort + dedup for script export.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.SessionScribe</li>
+<li><strong>Types</strong>: ScribeEntry</li>
+<li><strong>Functions</strong>: dedup, toposort</li>
+<li><strong>MCP Tool</strong>: ✅ YES - export_session_transcript</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns .fsx text)</li>
+<li><strong>Tests</strong>: ✅ SessionScribeTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<h3 id="testcachepersistence.sagetc-binary-format-io-writer-format-version-3">28. <strong>TestCachePersistence</strong>: .sagetc binary format I/O (writer format version 3).</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.TestCachePersistence (TestCacheTypes, TestCacheFile, TestCacheMapping)</li>
+<li><strong>Types</strong>: Outcome, CoverageEntry, ResultEntry, StcData</li>
+<li><strong>Functions</strong>: save, load, toStruct</li>
+<li><strong>MCP Tool</strong>: ❌ No (internal persistence)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ❌ No (complex I/O, likely in integration tests)</li>
+<li><strong>Status</strong>: DARK (pure I/O codec, no external wiring)</li>
+</ul>
+<h3 id="testnarration-human-readable-failure-narratives">29. <strong>TestNarration</strong>: Human-readable failure narratives.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.TestNarration</li>
+<li><strong>Types</strong>: NarrationDetail</li>
+<li><strong>Functions</strong>: statusLabel, narrateFailure, narrateOutcome</li>
+<li><strong>MCP Tool</strong>: ❌ No (output via explain_test_failure)</li>
+<li><strong>SSE Emission</strong>: ✅ YES (embedded in formatFailureNarrativesEvent)</li>
+<li><strong>Tests</strong>: ✅ TestNarrationTests.fs</li>
+<li><strong>Status</strong>: LIT (SSE emission via LiveTesting)</li>
+</ul>
+<h3 id="whatif-preview-hypothetical-binding-overrides">30. <strong>WhatIf</strong>: Preview hypothetical binding overrides.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.Features.WhatIf</li>
+<li><strong>Types</strong>: WhatIfOverride, WhatIfPlan, WhatIfDiffResult</li>
+<li><strong>Functions</strong>: createOverride, formatOverride, planWhatIf</li>
+<li><strong>MCP Tool</strong>: ✅ YES - preview_what_if</li>
+<li><strong>SSE Emission</strong>: ❌ No (returns text plan)</li>
+<li><strong>Tests</strong>: ✅ WhatIfTests.fs</li>
+<li><strong>Status</strong>: LIT (MCP tool)</li>
+</ul>
+<hr />
+<h2 id="root-level-sagefs.core-feature-modules">ROOT-LEVEL SageFs.Core FEATURE MODULES</h2>
+<h3 id="sessionevents-typed-sse-events-for-session-lifecycle">1. <strong>SessionEvents</strong>: Typed SSE events for session lifecycle.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.SessionEvents</li>
+<li><strong>Types</strong>: SessionEvent, SessionEventSubtype</li>
+<li><strong>Functions</strong>: serializeSessionEvent, formatSessionSseEvent</li>
+<li><strong>MCP Tool</strong>: ❌ No (infrastructure, auto-pushed)</li>
+<li><strong>SSE Emission</strong>: ✅ YES (primary SSE producer for session events)</li>
+<li><strong>Tests</strong>: ✅ (covered in end-to-end tests)</li>
+<li><strong>Status</strong>: LIT (SSE infrastructure)</li>
+</ul>
+<h3 id="timetravel-ring-buffer-snapshots-for-historical-debugging">2. <strong>TimeTravel</strong>: Ring buffer snapshots for historical debugging.</h3>
+<ul>
+<li><strong>Module</strong>: SageFs.TimeTravel</li>
+<li><strong>Types</strong>: TimeTravelMode, TimeTravelState&lt;'Model&gt;</li>
+<li><strong>Functions</strong>: create, record, navigate, view</li>
+<li><strong>MCP Tool</strong>: ❌ No (future feature, not exposed yet)</li>
+<li><strong>SSE Emission</strong>: ❌ No</li>
+<li><strong>Tests</strong>: ✅ TimeTravelTests.fs</li>
+<li><strong>Status</strong>: DARK (infrastructure for future TUI time-travel, no MCP/SSE wiring)</li>
+</ul>
+<hr />
+<h2 id="wiring-summary">WIRING SUMMARY</h2>
+<h3 id="mcp-wired-features">MCP-Wired Features</h3>
+<p><strong>This list is generated-checked, not hand-maintained.</strong> <code>scripts/regenerate-feature-survey.fsx</code>
+scans the tool registration in <code>SageFs/McpTools.fs</code>, <code>SageFs/Mcp.fs</code> and <code>SageFs/McpResources.fs</code>
+and names any tool this page claims that no source registers. Run it after adding or renaming a
+tool:</p>
+<pre><code>dotnet fsi scripts/regenerate-feature-survey.fsx
+</code></pre>
+<p>It carries a <strong>negative control</strong>: it first proves it can find tools that are definitely registered
+(<code>send_fsharp_code</code>, <code>run_tests</code>, <code>list_tests</code>) and exits non-zero if it cannot. That control
+exists because the script's first version scanned for a registration shape this codebase does not
+use, found zero tools, and reported every tool on this page as unregistered, a probe that always
+answers &ldquo;not found&rdquo; looks like a working probe and answers nothing.</p>
+<p>The daemon registers <strong>65</strong> tools (measured live via <code>discover_features</code> on 2026-10-02). The tools
+named below that are NOT registered, a reader chasing any of these will find nothing:</p>
+<ul>
+<li><code>get_live_test_status</code>, retired; live-testing status is read via <code>get_session_status</code></li>
+<li><code>get_fsi_status</code>, superseded by <code>get_session_status</code></li>
+<li><code>create_session</code>, the <code>create_*_session</code> family takes its place</li>
+<li><code>load_fsharp_script</code>, <code>get_completions</code>, <code>explore_namespace</code>, <code>explore_type</code>, not exposed over MCP</li>
+<li><code>enable_live_testing</code>, <code>disable_live_testing</code>, <code>set_run_policy</code>, <code>set_test_timeouts</code>,
+<code>get_test_trace</code>, <code>query_test_coverage</code>, <code>get_file_coverage</code>, live testing is driven through
+<code>run_tests</code> / <code>list_tests</code> / <code>run_app</code> and the session's workflow</li>
+<li><code>visualize_domain_model</code>, not exposed over MCP</li>
+</ul>
+<p>Registered tools, by area:</p>
+<ol>
+<li><strong>Eval and diagnostics</strong>: send_fsharp_code, check_fsharp_code, cancel_eval, decompose_pipeline,
+get_recent_fsi_events, get_eval_diff, get_eval_timeline, get_message_journal,
+get_session_filmstrip, export_notebook, export_session_transcript, manage_scratch_pad,
+diagnose, targeted_verify, suggest_repair, preview_what_if, plan_ripple, impact_forecast,
+suggest_next_action, suggest_next_cell, get_cell_dependencies</li>
+<li><strong>Sessions</strong>: create_project_session, create_solution_session, create_bare_session,
+list_sessions, switch_session, stop_session, get_session_status, get_daemon_status,
+get_available_projects, reset_fsi_session, hard_reset_fsi_session, switch_workflow,
+list_runnable_projects, run_app, stop_app</li>
+<li><strong>Testing</strong>: list_tests, run_tests, explain_test_failure, coverage_intel, discover_features</li>
+<li><strong>Hot reload</strong>: enable_hot_reload, disable_hot_reload, set_reflection_read_mode,
+reset_hot_reload_state</li>
+<li><strong>Cohort and landings</strong>: join_cohort, leave_cohort, get_cohort_status, acquire_claim,
+release_claim, request_landing, reassign_claim, set_integration_ref, mint_member, revoke_member,
+delegate_conductor, withdraw_landing, veto_landing, resolve_veto</li>
+<li><strong>Leases and workspace</strong>: acquire_full_build_lease, acquire_test_suite_lease,
+acquire_run_app_lease, release_work_lease, get_workspace_hygiene, tidy_workspace,
+manage_local_data</li>
+<li><strong>Friction</strong>: report_friction, get_friction_report, get_friction_summary</li>
+</ol>
+<h3 id="sse-emitting-features">SSE-Emitting Features:</h3>
+<ol>
+<li><strong>BindingExplorer</strong> → formatBindingScopeMapEvent</li>
+<li><strong>CellDependencyGraph</strong> → formatCellDependenciesEvent</li>
+<li><strong>EvalDiff</strong> → formatEvalDiffEvent</li>
+<li><strong>EvalTimeline</strong> → formatEvalTimelineEvent</li>
+<li><strong>LiveTestingTypes</strong> → formatTestSummaryEvent, formatTestResultsBatchEvent, formatFailureNarrativesEvent, formatFileAnnotationsEvent</li>
+<li><strong>TestNarration</strong> → (embedded in formatFailureNarrativesEvent)</li>
+<li><strong>Diagnostician</strong> → formatDiagnosisReadyEvent</li>
+<li><strong>SessionEvents</strong> → formatSessionSseEvent</li>
+<li><strong>TestDiscovery</strong> → formatTestSourceLocationsEvent</li>
+<li><strong>FeatureHooks</strong> → (orchestrates above emissions)</li>
+</ol>
+<p>Entry 3 of the original list was DomainModelViz. Its <code>domain_model</code> event was deleted, and the
+authoritative registry is <code>SseWriter.allSseEventTypes</code> (<code>SageFs.Core/SseWriter.fs</code>), which lists
+22 event types and does not include <code>domain_model</code>.</p>
+<h3 id="darkpure-logic-only-unexposed">Dark/Pure-Logic-Only (Unexposed):</h3>
+<ol>
+<li><strong>AutoCompletion</strong> (not exposed; the survey once pointed at explore_type/explore_namespace, which are not tools)</li>
+<li><strong>CoverageInstrumenter</strong> (per-file coverage is read over HTTP: <code>GET /api/live-testing/file-annotations</code>)</li>
+<li><strong>DaemonHealth</strong> (health is read via <code>get_daemon_status</code> and <code>get_session_status</code>)</li>
+<li><strong>DaemonPersistence</strong> (internal I/O)</li>
+<li><strong>Diagnostics</strong> (exposed via check_fsharp_code)</li>
+<li><del>EvalDedup</del> (removed)</li>
+<li><strong>EvalProvenance</strong> (used by EvalRipple)</li>
+<li><strong>LiveTestingExecutors</strong> (exposed via run_tests)</li>
+<li><strong>LiveTestingInstrumentation</strong> (OTEL only)</li>
+<li><strong>ManifestPersistence</strong> (internal I/O)</li>
+<li><strong>Replay</strong> (internal recovery)</li>
+<li><strong>SessionPersistence</strong> (internal I/O)</li>
+<li><strong>TestCachePersistence</strong> (internal I/O)</li>
+<li><strong>TimeTravel</strong> (infrastructure, not exposed)</li>
+</ol>
+<hr />
+<h2 id="metric-summary">METRIC SUMMARY</h2>
+<p>This table used to carry counts of MCP-wired, SSE-emitting, LIT and DARK modules, plus a
+with-tests / without-tests split. They are gone, and deliberately so. Every one was arithmetic
+over the module list in this document, which is a snapshot of a day and no longer describes
+<code>SageFs.Core/Features/</code>. They cannot be recomputed from anything, and a figure that reads as
+measured but was counted against a list that no longer exists is worse than no figure.</p>
+<p>Two counts below are the exception, because they can be measured from the tree right now:</p>
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Count</th>
+<th>How to measure it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Registered MCP tools</td>
+<td>65</td>
+<td><code>RegisteredTools.describe typeof&lt;SageFsTools&gt;</code>, the same reflection <code>discover_features</code> is built from</td>
+</tr>
+<tr>
+<td>SSE event types</td>
+<td>22</td>
+<td><code>SseWriter.allSseEventTypes</code> in <code>SageFs.Core/SseWriter.fs</code></td>
+</tr>
+</tbody>
+</table>
+<p>Counts of feature modules, MCP-wired modules, LIT/DARK modules, or tests per module are not
+given here. Count them from the directory and the test project.</p>
+<hr />
+<h2 id="key-observations">KEY OBSERVATIONS</h2>
+<ol>
+<li><p><strong>Composition Pattern</strong>: Core logic modules (EvalRipple, EvalProvenance, Ghostwriter) are dark-pure, exposed via MCP tools (plan_ripple, suggest_next_cell).</p>
+</li>
+<li><p><strong>SSE Hub</strong>: Most SSE events generated via <strong>FeatureHooks.fs</strong>, which wraps feature modules (EvalDiff, CellDependencyGraph, EvalTimeline, BindingExplorer).</p>
+</li>
+<li><p><strong>Three-Tier Architecture</strong>:</p>
+<ul>
+<li><strong>Tier 1 (Pure)</strong>: Diagnostics, EvalLens, CoverageInstrumenter</li>
+<li><strong>Tier 2 (MCP)</strong>: Exposed as tools (decompose_pipeline, plan_ripple, etc.)</li>
+<li><strong>Tier 3 (SSE)</strong>: Pushed server-side (test results, eval diffs, bindings)</li>
+</ul>
+</li>
+<li><p><strong>Test Coverage</strong>: not counted here. The old &ldquo;24/32 modules have tests&rdquo; line contradicted the
+metric table's own &ldquo;Total Feature Modules | 35&rdquo; and was counted against the same stale list,
+so both are gone. Count tests from <code>SageFs.Tests/</code>.</p>
+</li>
+<li><p><strong>Wiring Entry Points</strong>:</p>
+<ul>
+<li>MCP: <strong>McpTools.fs</strong> (69 declared members, 65 of them registered; see below)</li>
+<li>SSE: <strong>McpServer.fs</strong> (orchestrates pushes) + <strong>FeatureHooks.fs</strong> (coordinates emissions)</li>
+</ul>
+</li>
+</ol>
+<p><code>McpTools.fs</code> declares more members than it registers. Four are declared, have working bodies,
+and carry no <code>[&lt;McpServerTool&gt;]</code>, so <code>tools/list</code> does not have them:</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Registered?</th>
+<th>What to use instead</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>load_fsharp_script</code></td>
+<td>No</td>
+<td>Retired. Read and <code>send_fsharp_code</code> the blocks yourself; <code>#load</code> still works from inside a submitted script.</td>
+</tr>
+<tr>
+<td><code>get_startup_info</code></td>
+<td>No</td>
+<td><code>get_daemon_status</code> for daemon-wide facts, <code>get_session_status</code> for live session facts.</td>
+</tr>
+<tr>
+<td><code>get_elm_state</code></td>
+<td>No</td>
+<td>Retired. Read the editor or dashboard state directly.</td>
+</tr>
+<tr>
+<td><code>explain_test_run</code></td>
+<td>No</td>
+<td>Retired. <code>explain_test_failure</code> covers a test that went from passing to failing; for a run-level story read the <code>run_tests</code> receipt.</td>
+</tr>
+</tbody>
+</table>
+<p>All four are in <code>SageFs.Core/Affordances.fs</code> (<code>RetiredTool.toolNames</code>) except <code>get_elm_state</code>
+and <code>explain_test_run</code>, which have no replacement mapping because the product never defined
+one. Do not invent one.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

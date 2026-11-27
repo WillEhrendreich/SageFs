@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>hygiene decides before it touches a disk</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="hygiene-decisions">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> hygiene decides before it touches a disk</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:4#pure</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:8#WHY</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:262#tell</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses</code></li>
+            <li><code>SageFs.Core/WorkspaceHygiene.fs:213#allows</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="hygiene-decides-before-it-touches-a-disk">hygiene decides before it touches a disk</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (SageFs.Core/WorkspaceHygiene.fs:4#pure, SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (SageFs.Core/WorkspaceHygiene.fs:8#WHY). Risk turns that standing into an execution rule (SageFs.Core/WorkspaceHygiene.fs:262#tell).</p>
+<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;674,683p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
+<p>It prints:</p><pre><code>  match subject.Uses with
+  | first :: more -&gt; Standing.InUse(first, more)
+  | [] -&gt;
+    match subject.Git with
+    | GitEvidence.GitUnreadable why -&gt; Standing.Unknown why
+    | GitEvidence.Branch merge -&gt; byGit merge []
+    | GitEvidence.Worktree(merge, changes) -&gt; byGit merge changes |&gt; withinGrace now subject
+    | GitEvidence.NoGitEvidence -&gt; byLineage now subject
+/// Classify gathered facts into a leftover of the subject&#39;s kind.</code></pre>
+<p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
+</div>
+<p>reclaimability keeps three answers. merged, generated, orphaned, expired and superseded things can be reclaimed. unmerged commits and real uncommitted work need review. in-use, retained, newest and unknown things stay untouchable. the type's contract allows one confirm for reclaimable work, presents review work with its rescue command, and leaves untouchable work alone (SageFs.Core/WorkspaceHygiene.fs:213#allows, SageFs.Core/WorkspaceHygiene.fs:214#presented).</p>
+<p>a plan describes work. it touches no disk, and a confirmation belongs to the plan id the caller saw (SageFs.Core/WorkspaceHygiene.fs:10#description). safeOnly compares the current id with the shown id before it creates ConfirmedSafe (SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly). Planner.execution sends every risk except Safe to PresentedOnly (SageFs.Core/WorkspaceHygiene.fs:267#allowed).</p>
+<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:1025#safeOnly.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1025,1031p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
+<p>It prints:</p><pre><code>  let safeOnly (current: Plan) (shown: PlanId) : Result&lt;Confirmation, ConfirmError&gt; =
+    match current.Id = shown with
+    | true -&gt; Result.Ok(ConfirmedSafe shown)
+    | false -&gt; Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+// ─── Running ───────────────────────────────────────────────────────────</code></pre>
+<p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
+</div>
+<p>the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged, SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (SageFs.Core/WorkspaceHygiene.fs:777#following, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).</p>
+<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;801,807p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
+<p>It prints:</p><pre><code>          | false -&gt; Result.Error(Refusal.SymlinkEscapes(normalized, real))
+  let path (accepted: Accepted) : string = accepted.AcceptedPath
+  let root (accepted: Accepted) : RootKind = accepted.AcceptedRoot
+// ─── Planning ──────────────────────────────────────────────────────────</code></pre>
+<p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
+</div>
+<p>these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>age alone cannot judge a worktree. holdsWork protects unmerged commits and real dirty files, and withinGrace adds time only to a merged worktree (SageFs.Core/WorkspaceHygiene.fs:548#holdsWork, SageFs.Core/WorkspaceHygiene.fs:643#Standing.isMerged). a fresh unmerged branch still needs review.</p>
+<p>treating Unknown as reclaimable deletes something whose git or owner facts could not be read. fail closed sends unreadable git, escaping symlinks and undecidable liveness to Unknown (SageFs.Core/WorkspaceHygiene.fs:14#liveness). the contract leaves untouchable work alone (SageFs.Core/WorkspaceHygiene.fs:214#presented).</p>
+<p>a confirmation for an old plan can name a path that now holds another branch. afterLook compares Leftover.identity before it builds operations, so the step skips with IdentityChanged (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged).</p>
+<p>a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).</p>
+<p>a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> first for the host cache and its .last-used marker. then read WorkspaceHygiene.fs from Subject through Standing, reclaimability, Planner, Confirmation, Guard and Executor. <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> shows the matching split on the client side: the server decides facts, and the browser owns interaction state.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>plan a Safe step for a merged worktree.</li>
+<li>make the worktree busy before the run.</li>
+<li>follow afterLook into StandingChanged. the fresh standing stops the step before operationsFor builds an effect.</li>
+</ol>
+<p>the decisive line is SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1120,1131p&#39; SageFs.Core/WorkspaceHygiene.fs</code></p>
+<p>It prints:</p><pre><code>      | false -&gt; AfterLook.Settled(StepResult.Skipped SkipReason.IdentityChanged)
+      | true -&gt;
+        let standing = (Leftover.entry fresh).Standing
+        match Standing.reclaimability standing with
+        | Reclaimability.NeedsReview
+        | Reclaimability.Untouchable -&gt; AfterLook.Settled(StepResult.Skipped(SkipReason.StandingChanged standing))
+        | Reclaimability.Reclaimable -&gt;
+          match operationsFor roots resolve step fresh with
+          | Result.Error skip -&gt; AfterLook.Settled(StepResult.Skipped skip)
+          | Result.Ok operations -&gt; AfterLook.Operate operations
+  /// What one more operation adds to the outcome so far: the first failure ends it, and nothing after a failure runs.</code></pre>
+<p>The cited file <code>SageFs.Core/WorkspaceHygiene.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/WorkspaceHygiene.fs">open SageFs.Core/WorkspaceHygiene.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: hygiene decides before it touches a disk"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="hygiene-decisions" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-standing-before-risk" data-q="hygiene-decisions/q-standing-before-risk" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a merged worktree is still inside its grace. what should reclaimability say?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">expired because the owner connection has already closed</button></li><li><button type="button" class="opt" data-i="2">untouchable until the grace passes, even though its branch is merged</button></li><li><button type="button" class="opt" data-i="3">reclaimable because merge evidence outranks every retention rule</button></li><li><button type="button" class="opt" data-i="4">needs review because all merged worktrees hold uncommitted work</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. untouchable until the grace passes, even though its branch is merged</p><div class="why-answer"><b>why</b><p>retention protects a merged worktree while its agent may resume. merge evidence says the branch is safe, and the grace says the directory is still useful.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-pure-plan-confirm" data-q="hygiene-decisions/q-pure-plan-confirm" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>why does safeOnly compare the current plan id with the shown id?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so a changed plan cannot inherit an earlier confirmation</button></li><li><button type="button" class="opt" data-i="2">so plan ids can be reused after their steps finish</button></li><li><button type="button" class="opt" data-i="3">so the caller can confirm a larger plan than the one on screen</button></li><li><button type="button" class="opt" data-i="4">so the executor can skip its per-target standing check</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. so a changed plan cannot inherit an earlier confirmation</p><div class="why-answer"><b>why</b><p>the id binds consent to one described set of steps. a new target or risk changes that set, so the old confirmation no longer authorizes work.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-recheck-before-effects" data-q="hygiene-decisions/q-recheck-before-effects" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>a safe worktree becomes busy after planning. what should the executor do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">report success and count the worktree bytes as reclaimed</button></li><li><button type="button" class="opt" data-i="2">run the old operation because the plan was already confirmed</button></li><li><button type="button" class="opt" data-i="3">look again, see the new standing, and skip the step</button></li><li><button type="button" class="opt" data-i="4">delete only the branch and leave the busy worktree in place</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. look again, see the new standing, and skip the step</p><div class="why-answer"><b>why</b><p>planning reads a past snapshot. the fresh standing can reveal a session, lease or new dirty file that appeared while the person looked at the plan.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-guarded-reclamation" data-q="hygiene-decisions/q-guarded-reclamation" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>why does a process target carry start ticks beside its pid?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so git can tell which worktree launched the process</button></li><li><button type="button" class="opt" data-i="2">so the effect interpreter can reuse one confirmation for every pid</button></li><li><button type="button" class="opt" data-i="3">so a recycled pid cannot make termination hit a different process</button></li><li><button type="button" class="opt" data-i="4">so the executor can sort orphan processes by age</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. so a recycled pid cannot make termination hit a different process</p><div class="why-answer"><b>why</b><p>the operating system can reuse a numeric pid. start time distinguishes the process that was judged from a later process that inherited the number.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="hygiene-decisions"><span class="path-position">step 18 of 36</span> <span class="foot-before">before this: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span> <span class="foot-next">next in the cave: <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

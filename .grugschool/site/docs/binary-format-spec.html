@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Binary Format Specification</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-binary-format-specification">SageFs Binary Format Specification</h1>
+<p><strong>Version</strong>: 1.1
+<strong>Date</strong>: 2026-03-02
+<strong>Formats</strong>: <code>.sagefm</code> v1 (daemon session manifest, the durable session registry), <code>.sagetc</code> (test cache; the writer in <code>SageFs.Core/Features/TestCachePersistence.fs</code> writes format version 3 with a minimum reader version of 1, and section 3 describes what it writes today). (<code>.sagefs</code> v3 below is the historical per-session format; it is retained in the codebase but is no longer written in production, the daemon manifest is the durable session state.)</p>
+<hr />
+<h2 id="overview">1. Overview</h2>
+<p>SageFs uses two binary file formats for persistence:</p>
+<table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Extension</th>
+<th>Magic</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Session</td>
+<td><code>.sagefs</code></td>
+<td><code>SFS3</code></td>
+<td>FSI session state: interactions, outputs, assembly blobs, references, profiling</td>
+</tr>
+<tr>
+<td>Test cache</td>
+<td><code>.sagetc</code></td>
+<td><code>STC1</code></td>
+<td>Coverage bitmaps, test outcomes, instrumentation map hash</td>
+</tr>
+</tbody>
+</table>
+<p>Both formats share a common framing: 64-byte header, section directory, and CRC-validated payloads. Magic bytes and section tags distinguish them. All multi-byte integers are <strong>little-endian</strong>.</p>
+<h3 id="design-principles">1.1 Design Principles</h3>
+<p>Each principle is stated along with why it was chosen and what alternatives were rejected.</p>
+<ol>
+<li><p><strong>The persistence format IS the network format.</strong> One serialization path for disk and wire. Session snapshots travel across machine boundaries over HTTP. If you serialize to JSON on disk and transcode to binary for the wire, you get two serialization paths, two sets of bugs, and twice the testing surface. One format, one code path: disk and wire use identical bytes.</p>
+</li>
+<li><p><strong>Binary from day one, not deferred.</strong> You design a format once. Migrating from JSON to binary later means maintaining two code paths, a migration tool, backward compatibility shims, and a testing matrix that doubles. Designing binary now costs a week; migrating later costs a month. Benchmarks confirmed the decision: 4–8× faster reads directly improve daemon cold-start time (see <code>docs/binary-format-benchmarks.md</code>).</p>
+</li>
+<li><p><strong>Section-based extensibility.</strong> Unknown section tags are skipped by older readers via the section directory (tag → offset + size → skip). This was chosen over implicit pool ordering, where adding a new pool type reshuffles the layout. The section directory lets you add new section types without changing existing ones.</p>
+</li>
+<li><p><strong>CRC-32 integrity at two levels.</strong> Header CRC validates structural metadata (the entire file); per-section CRCs validate payloads independently. See §4 for the full integrity rationale including threat model and algorithm choice.</p>
+</li>
+<li><p><strong>No trailing sentinel.</strong> File size is in the header. No trailer block. This simplifies both the writer (no second pass to write a footer) and the reader (no seeking to the end to find a footer before parsing).</p>
+</li>
+<li><p><strong>Conservative encoding.</strong> BARE-inspired (IETF draft-devault-bare-14): length-prefixed strings, fixed-width integers, little-endian throughout. No varints: fixed-width fields give predictable offsets and simpler readers at the cost of a few extra bytes. The BARE specification proves a serious binary format can be specified in a few pages and implemented in an afternoon.</p>
+</li>
+<li><p><strong>Schema out-of-band.</strong> The format doesn't describe itself inline. The reader knows the schema because it's compiled into the reader code. The format version in the header tells the reader WHICH schema to use. This eliminates the overhead of self-describing formats (JSON keys, protobuf field numbers).</p>
+</li>
+<li><p><strong>Validate early, trust late.</strong> All CRCs are checked when the file is opened. After validation passes, iterate the TOC without per-field checks. The section CRC guarantees structural integrity: if it passes, every field within is sound. Don't re-check CRCs per entry during replay.</p>
+</li>
+<li><p><strong>Human-inspectable with standard tools.</strong> A well-designed binary format is MORE debuggable than minified JSON because every byte has a defined purpose. Magic bytes jump out in hex dumps. Length-prefixed fields are self-navigating. Section markers are visible signposts. <code>xxd session.sagefs | head</code> shows magic, version, section count immediately.</p>
+</li>
+</ol>
+<h3 id="notation">1.2 Notation</h3>
+<ul>
+<li><code>u8</code>, <code>u16</code>, <code>u32</code>, <code>u64</code>: unsigned integers, little-endian</li>
+<li><code>i64</code>: signed 64-bit integer, little-endian</li>
+<li><code>lp-string</code>: length-prefixed UTF-8 string (see §1.3)</li>
+<li><code>utf8[N]</code>: N bytes of raw UTF-8</li>
+<li>All offsets are byte positions from file start unless stated otherwise</li>
+</ul>
+<h3 id="string-encoding">1.3 String Encoding</h3>
+<p><strong>Length-prefixed string (<code>lp-string</code>)</strong>:</p>
+<pre><code>u32     byte_length     (0 is valid — represents an empty string)
+u8[N]   utf8_bytes      (N = byte_length, no null terminator)
+</code></pre>
+<p><strong>Optional string (<code>lp-string-option</code>)</strong>, used where <code>string option</code> semantics are needed:</p>
+<pre><code>0xFFFFFFFF              → None (no string)
+0x00000000              → Some &quot;&quot; (empty string)
+0x0000000N (N &gt; 0)      → Some (N-byte UTF-8 string follows)
+</code></pre>
+<hr />
+<h2 id="sagefs-v3.session-persistence-format">2. <code>.sagefs</code> v3. Session Persistence Format</h2>
+<h3 id="file-layout">2.1 File Layout</h3>
+<pre><code>┌──────────────────────────────────────────────────────┐
+│  Header (64 bytes)                                   │
+├──────────────────────────────────────────────────────┤
+│  Section Directory (section_count × 20 bytes)        │
+├──────────────────────────────────────────────────────┤
+│  Section: META (metadata strings)              [req] │
+├──────────────────────────────────────────────────────┤
+│  Section: INPT (interactions + pools)          [req] │
+├──────────────────────────────────────────────────────┤
+│  Section: REFS (assembly references)           [req] │
+├──────────────────────────────────────────────────────┤
+│  Section: PROF (profiling data)                [opt] │
+├──────────────────────────────────────────────────────┤
+│  Section: BIND (runtime bindings)              [opt] │
+├──────────────────────────────────────────────────────┤
+│  (future sections skipped by older readers)          │
+└──────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="header-64-bytes">2.2 Header (64 bytes)</h3>
+<blockquote>
+<p><strong>Rationale. Header size:</strong> 64 bytes was a compromise between 16 bytes (minimal: magic + version + flags + section_count + total_size) and 96 bytes (generous: per-section CRCs in the header itself). 64 bytes provides enough room for CRCs, version info, and quick-stat fields (<code>interaction_count</code>) without waste. The 24 bytes of reserved fields give expansion room for future needs without requiring a format version bump.</p>
+</blockquote>
+<pre><code>Offset  Size  Type      Field                 Description
+──────  ────  ────      ─────                 ───────────
+0x00    4     u8[4]     magic                 &quot;SFS3&quot; (0x53, 0x46, 0x53, 0x33)
+0x04    2     u16       format_version        = 3
+0x06    2     u16       min_reader_version    = 3
+0x08    4     u32       section_count         Number of sections in directory
+0x0C    4     u32       flags                 Global flags (§2.3)
+0x10    8     i64       created_at_ms         Unix epoch milliseconds
+0x18    8     u64       total_file_size       Total file size in bytes
+0x20    4     u32       interaction_count     Total interactions
+0x24    4     u32       header_crc32          CRC-32 of entire file (§4)
+0x28    4     u32       string_dedup_count    Unique strings in dedup table (0 if no dedup)
+0x2C    4     u32       reserved_1            Must be 0
+0x30    8     u64       reserved_2            Must be 0
+0x38    8     u64       reserved_3            Must be 0
+</code></pre>
+<blockquote>
+<p><strong>Rationale, <code>interaction_count</code> in header:</strong> This lets the UI show &ldquo;Restoring session (247 interactions)&rdquo; without parsing the INPT section. One u32 in the header saves a section parse for every UX status message. The INPT section header redundantly stores this value for standalone section parsing.</p>
+<p><strong>Rationale. Magic includes version:</strong> <code>SFS3</code> embeds the major version directly in the magic bytes so a hex dump immediately reveals the format version without parsing the version field. This follows the principle that the format should be human-inspectable with standard tools.</p>
+</blockquote>
+<h3 id="global-flags">2.3 Global Flags</h3>
+<p>Bit field in <code>flags</code> (offset 0x0C):</p>
+<table>
+<thead>
+<tr>
+<th>Bit</th>
+<th>Name</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>has_assembly_cache</code></td>
+<td>INPT section contains DLL/PDB blobs</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>has_profiling</code></td>
+<td>PROF section present</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>has_bindings</code></td>
+<td>BIND section present</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>section_compression</code></td>
+<td>Some sections may be zstd-compressed</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>has_dedup_table</code></td>
+<td>INPT string pool uses deduplication</td>
+</tr>
+<tr>
+<td>5–31</td>
+<td>reserved</td>
+<td>Must be 0</td>
+</tr>
+</tbody>
+</table>
+<h3 id="section-directory-entry-20-bytes">2.4 Section Directory Entry (20 bytes)</h3>
+<blockquote>
+<p><strong>Rationale. 20 bytes, not 16:</strong> The extra 4 bytes (vs a minimal 16-byte entry) are the per-section CRC. This eliminates reading section payloads just to validate integrity. You read 64 + 20N bytes (header + directory), validate header CRC, and know exactly which sections are present, where they are, and their CRCs, before touching any payload data. For a 5-section file, the directory is 100 bytes; header + directory total is 164 bytes, less than two cache lines. The per-section CRC costs zero in practice.</p>
+</blockquote>
+<p>Located immediately after header at offset <code>0x40</code>. Total size: <code>section_count × 20</code> bytes.</p>
+<pre><code>Offset  Size  Type      Field       Description
+──────  ────  ────      ─────       ───────────
++0x00   2     u16       tag         Section type identifier (§2.5)
++0x02   2     u16       flags       Per-section flags
++0x04   8     u64       offset      Byte offset from file start to payload
++0x0C   4     u32       size        Payload size in bytes
++0x10   4     u32       crc32       CRC-32 of payload bytes
+</code></pre>
+<blockquote>
+<p><strong>Rationale, u64 offset:</strong> Session files with assembly caches can exceed 4GB, so u32 offsets are insufficient. Using u64 for the offset field accommodates arbitrarily large files while costing only 4 extra bytes per directory entry.</p>
+</blockquote>
+<p><strong>Per-section flags</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Bit</th>
+<th>Name</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>is_compressed</code></td>
+<td>Payload is zstd-compressed; <code>size</code> = compressed size</td>
+</tr>
+<tr>
+<td>1–15</td>
+<td>reserved</td>
+<td>Must be 0</td>
+</tr>
+</tbody>
+</table>
+<p>When <code>is_compressed</code> is set, decompress before CRC validation. The CRC always covers the decompressed payload.</p>
+<blockquote>
+<p><strong>Rationale. Per-section compression:</strong> Compression is opt-in at the section level rather than file-level because different sections have different compressibility profiles. META and REFS are tiny, compressing them adds overhead for negligible savings. INPT with blob pools benefits significantly. Section-level granularity lets the writer make the right choice per-section.</p>
+</blockquote>
+<h3 id="section-tags">2.5 Section Tags</h3>
+<table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>Hex</th>
+<th>Name</th>
+<th>Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>0x0001</td>
+<td>META</td>
+<td>Yes</td>
+<td>Metadata (versions, paths, session ID)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>0x0002</td>
+<td>INPT</td>
+<td>Yes</td>
+<td>Interactions (TOC + string pool + blob pool)</td>
+</tr>
+<tr>
+<td>3</td>
+<td>0x0003</td>
+<td>REFS</td>
+<td>Yes</td>
+<td>Assembly/NuGet references</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0x0004</td>
+<td>PROF</td>
+<td>No</td>
+<td>Per-interaction profiling/timing</td>
+</tr>
+<tr>
+<td>5</td>
+<td>0x0005</td>
+<td>BIND</td>
+<td>No</td>
+<td>Runtime binding snapshot</td>
+</tr>
+<tr>
+<td>6+</td>
+<td>:</td>
+<td>:</td>
+<td>No</td>
+<td>Reserved for future use</td>
+</tr>
+</tbody>
+</table>
+<p>Readers MUST skip unknown section tags by following the directory entry's <code>offset</code> and <code>size</code>. This is the primary forward-compatibility mechanism: new sections can be added in future format versions without breaking old readers.</p>
+<blockquote>
+<p><strong>Rationale. PROF as separate section:</strong> Profiling data is optional, cold, and write-once. A normal restore never reads it; only diagnosing performance does. Keeping it separate means readers that don't care about profiling skip it entirely (section directory → tag 0x0004 → skip). It doesn't pollute the hot TOC entries with 28 extra bytes per interaction. But it pays off when you need it: &ldquo;interaction #47 spent 180ms in typecheck and 2ms in everything else&rdquo; turns the snapshot from a backup file into a diagnostic artifact.</p>
+<p><strong>Rationale. BIND as separate section:</strong> Runtime binding state (variable names, types, values) is useful for session restoration UX but not required for replay correctness. Making it optional avoids bloating files when bindings aren't needed.</p>
+<p><strong>Note on skip-by-omission:</strong> The current reader looks for specific required tags (META, INPT, REFS) and silently ignores others, which is correct forward-compatible skipping by omission. Future readers MUST NOT add checks that error on unknown section tags, as that would break forward compatibility.</p>
+</blockquote>
+<h3 id="meta-section-tag-0x0001">2.6 META Section (tag 0x0001)</h3>
+<p>Flat sequence of fields. No internal header.</p>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+sagefs_version         lp-string       e.g. &quot;3.0.0&quot;
+fsharp_version         lp-string       e.g. &quot;12.9.100.0&quot;
+dotnet_version         lp-string       e.g. &quot;10.0.0&quot;
+project_path           lp-string       Absolute path to .fsproj
+working_directory      lp-string       Working directory at save time
+eval_count             u32             Total successful evaluations
+failed_eval_count      u32             Total failed evaluations
+session_id             lp-string       UUID of the session
+</code></pre>
+<blockquote>
+<p><strong>Rationale. Flat fields, known extensibility gap:</strong> META uses a flat field sequence in fixed order with no length prefix or field tags. This is the simplest possible encoding, and intentionally so, since META fields are read once at restore time and never iterated. However, this means adding a field requires a version bump (increment <code>min_reader_version</code>), because old readers don't know how many bytes to skip. Every other section in the format has extensibility: INPT has <code>toc_entry_stride</code>, top-level has section tags, PROF/REFS/BIND use count-prefixed arrays. META is the exception. A future v4 could add <code>field_count:u32</code> or a mini TLV scheme, but for now the simplicity tradeoff is acceptable given how rarely META's field set changes.</p>
+</blockquote>
+<h3 id="inpt-section-tag-0x0002">2.7 INPT Section (tag 0x0002)</h3>
+<blockquote>
+<p><strong>Rationale. Pool architecture inside section envelope:</strong> This section merges two design philosophies: a section directory (for top-level forward compatibility and independent CRC validation) with a pool architecture (for cache-friendly access patterns). The section directory tells you WHERE the inputs section is. The internal pool layout tells you HOW to read it efficiently. Fixed-stride TOC entries enable O(1) random access to any interaction via <code>base + i * stride</code>. Contiguous string and blob pools eliminate per-entry allocation during iteration.</p>
+</blockquote>
+<p><strong>Section header (16 bytes)</strong>:</p>
+<pre><code>Offset  Size  Type      Field                 Description
+──────  ────  ────      ─────                 ───────────
++0x00   4     u32       interaction_count     Redundant with file header (for standalone parsing)
++0x04   4     u32       toc_entry_stride      Bytes per TOC entry (currently 48)
++0x08   4     u32       string_pool_size      String pool size in bytes
++0x0C   4     u32       blob_pool_size        Blob pool size in bytes
+</code></pre>
+<p><strong>TOC entries</strong> (<code>interaction_count × toc_entry_stride</code> bytes, immediately after section header):</p>
+<pre><code>Offset  Size  Type      Field                 Description
+──────  ────  ────      ─────                 ───────────
++0x00   4     u32       code_string_offset    Offset into string pool
++0x04   4     u32       code_string_length    Byte length in string pool
++0x08   4     u32       output_string_offset  Offset into string pool
++0x0C   4     u32       output_string_length  0 if no output
++0x10   4     u32       asm_blob_offset       Offset into blob pool
++0x14   4     u32       asm_blob_length       0 if no assembly
++0x18   4     u32       pdb_blob_offset       Offset into blob pool
++0x1C   4     u32       pdb_blob_length       0 if no PDB
++0x20   8     i64       timestamp_ms          Unix epoch milliseconds
++0x28   2     u16       kind                  Interaction kind (§2.7.1)
++0x2A   2     u16       entry_flags           Per-entry flags (§2.7.2)
++0x2C   4     u32       duration_micros       Evaluation duration in microseconds
+</code></pre>
+<p>Current stride is 48 bytes. A v4 writer may extend entries to 64 bytes by setting <code>toc_entry_stride = 64</code>; v3 readers advance by their known stride (48) and skip trailing bytes.</p>
+<blockquote>
+<p><strong>Rationale. Fixed stride with extensible stride field:</strong> When iterating 5,000 interactions, the reader computes <code>base + i * stride</code> and reads raw fields, no deserialization, no allocation. The stride field means future format versions can extend entries (appending new fields at the end) without breaking old readers, who advance by their known stride and ignore trailing bytes. This is the same trick as BARE's conservative extensibility.</p>
+<p><strong>Rationale. Output strings in TOC:</strong> The original design omitted FSI output text. But for session replay UX, seeing what each interaction PRODUCED is critical, the REPL user expects <code>val x : int = 42</code> to appear after restoration. Storing output means we don't need to re-capture stdout during replay; we display the cached output directly. This stores the result, not just the input.</p>
+</blockquote>
+<h4 id="interaction-kind">2.7.1 Interaction Kind</h4>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Name</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>interaction</code></td>
+<td><code>let x = 42;;</code></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>expression</code></td>
+<td><code>x + 1;;</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>directive</code></td>
+<td><code>#r &quot;nuget: FsCheck&quot;</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>script_load</code></td>
+<td><code>#load &quot;foo.fsx&quot;</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="entry-flags">2.7.2 Entry Flags</h4>
+<table>
+<thead>
+<tr>
+<th>Bit</th>
+<th>Name</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>failed</code></td>
+<td>Evaluation produced an error</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>has_side_effects</code></td>
+<td>Printed to stdout or mutated state</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>has_output</code></td>
+<td><code>output_string_length &gt; 0</code></td>
+</tr>
+<tr>
+<td>3–15</td>
+<td>reserved</td>
+<td>Must be 0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>String pool</strong>: Contiguous UTF-8 bytes immediately after all TOC entries. Strings are referenced by <code>(offset, length)</code> pairs from TOC entries. No delimiters or null terminators.</p>
+<p><strong>Blob pool</strong>: Raw assembly DLL and PDB bytes immediately after string pool. Referenced by <code>(offset, length)</code> pairs.</p>
+<h4 id="string-deduplication-optional">2.7.3 String Deduplication (Optional)</h4>
+<blockquote>
+<p><strong>Rationale. Semantic compression before byte compression:</strong> A typical REPL session has 200 interactions. Type signatures repeat heavily: &ldquo;int&rdquo; appears ~100 times, &ldquo;string&rdquo; ~50 times. Without dedup, the string pool stores 150 copies of short strings. With dedup, each is stored once. For network transfer, this is the difference between 50KB and 12KB of string data, before compression. Zstd catches redundancy anyway, but semantic dedup means the compressor starts from a better baseline. This is compression-oriented design: reduce redundancy at the structural level first, then let byte compression handle the rest.</p>
+</blockquote>
+<p>When <code>has_dedup_table</code> flag is set in the file header, repeated strings in the string pool are stored once. Multiple TOC entries reference the same <code>(offset, length)</code> pair.</p>
+<p>A dedup metadata table is appended after the raw string pool bytes:</p>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+magic                  u32             0x44445550 (&quot;DDUP&quot;)
+unique_count           u32             Number of unique strings
+[repeated unique_count times:]
+  offset               u32             Offset into string pool
+  length               u32             String length in bytes
+  ref_count            u32             Number of TOC entries referencing this string
+</code></pre>
+<h3 id="refs-section-tag-0x0003">2.8 REFS Section (tag 0x0003)</h3>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+ref_count              u32             Number of references
+[repeated ref_count times:]
+  ref_kind             u8              Reference kind (§2.8.1)
+  path                 lp-string       Path or package identifier
+</code></pre>
+<blockquote>
+<p><strong>Rationale. Typed references with discriminator byte:</strong> Session restore needs to know which DLLs, NuGet packages, scripts, and include paths were loaded so it can <code>#r</code> them in the correct order. A single flat list with a <code>ref_kind</code> discriminator byte (rather than separate sections per kind) keeps the encoding simple while allowing the reader to process them in original load order. Order matters because later references may depend on assemblies loaded by earlier ones.</p>
+</blockquote>
+<h4 id="reference-kind">2.8.1 Reference Kind</h4>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Name</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>dll_path</code></td>
+<td><code>C:\path\to\assembly.dll</code></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>nuget</code></td>
+<td><code>FSharp.Compiler.Service,41.0.9</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>include_path</code></td>
+<td><code>C:\path\to\include</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>loaded_script</code></td>
+<td><code>C:\path\to\script.fsx</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="prof-section-tag-0x0004">2.9 PROF Section (tag 0x0004)</h3>
+<blockquote>
+<p><strong>Rationale. Per-phase timing baked into the format:</strong> Understanding WHY a session restores slowly requires knowing which compiler phase is the bottleneck. Without per-phase timing, all you know is &ldquo;180ms total.&rdquo; With PROF data, you know interaction #47 spent 180ms in the type-checker's constraint solver and 2ms in everything else. The PROF section turns the snapshot from a backup file into a diagnostic artifact. It lives in a separate section because it's cold data, only read when diagnosing performance, never during normal restore.</p>
+</blockquote>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+entry_count            u32             Number of profiled interactions
+[repeated entry_count times:]
+  interaction_index    u32             Index into INPT TOC
+  parse_micros         u32             Parse phase duration (µs)
+  typecheck_micros     u32             Type-check phase duration (µs)
+  codegen_micros       u32             Code generation duration (µs)
+  emit_micros          u32             IL emit duration (µs)
+  load_micros          u32             Assembly load duration (µs)
+  total_micros         u32             Wall-clock total (µs)
+</code></pre>
+<p>Per-entry size: 28 bytes.</p>
+<h3 id="bind-section-tag-0x0005">2.10 BIND Section (tag 0x0005)</h3>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+binding_count          u32             Number of bound values
+[repeated binding_count times:]
+  name                 lp-string       Binding name (e.g. &quot;x&quot;)
+  type_sig             lp-string       Type signature (e.g. &quot;int&quot;)
+  value_kind           u8              Value encoding (§2.10.1)
+  [if value_kind ∉ {0, 7}:]
+    value_length       u32             Byte length of value
+    value_bytes        u8[N]           Raw value (little-endian for numeric)
+</code></pre>
+<blockquote>
+<p><strong>Rationale. Optional section, tagged value encoding:</strong> BIND captures FSI <code>let</code> bindings (name + type + value) for display in the TUI/GUI value inspector. It is optional (tag BIND may be absent from the section directory) because: (1) not all sessions have inspectable bindings, (2) binding values can be large, and (3) the feature is informational, not required for session restore. The <code>value_kind</code> discriminator with explicit <code>null</code> and <code>unsupported</code> sentinels avoids forcing serialization of complex F# types, the format stores what it can represent natively (primitives, strings, byte arrays) and marks everything else as <code>unsupported</code>, letting the UI show the type signature without the value.</p>
+</blockquote>
+<h4 id="value-kind">2.10.1 Value Kind</h4>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Name</th>
+<th>Encoding</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>null</code></td>
+<td>No value bytes follow</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>i32</code></td>
+<td>4 bytes, little-endian</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>i64</code></td>
+<td>8 bytes, little-endian</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>f64</code></td>
+<td>8 bytes, IEEE 754</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>bool</code></td>
+<td>1 byte (0 = false, 1 = true)</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>string</code></td>
+<td>UTF-8 bytes</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>bytes</code></td>
+<td>Raw bytes</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>unsupported</code></td>
+<td>No value bytes follow</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="sagetc.test-cache-format">3. <code>.sagetc</code>. Test Cache Format</h2>
+<blockquote>
+<p><strong>What changed since the first version of this section.</strong> I wrote this section for format version 1, and the code moved on. The writer now writes <strong>format version 3</strong>: version 2 added outcome codes 5 to 7 (§3.6.1), and version 3 added a fourth section, FLKY (§3.7), with each test's flaky-detection history. Both left <code>min_reader_version</code> at 1. A test id is an <code>lp-string</code> and a coverage bitmap is made of 64-bit words, where the first draft here said <code>u32</code> ids and 32-bit words. This section was checked against <code>SageFs.Core/Features/TestCachePersistence.fs</code> on 2026-10-01, which is the authority if the two ever disagree.</p>
+</blockquote>
+<blockquote>
+<p><strong>Rationale. Reuse SFS framing, different magic/tags:</strong> The test cache format reuses the same 64-byte header layout, section directory, CRC scheme, and lp-string encoding as <code>.sagefs</code>. This avoids a second binary format implementation and its associated testing burden. The formats differ only in magic bytes (<code>STC1</code> vs <code>SFS3</code>), section tags, and payload schemas. A single <code>BinaryFormat</code> module handles low-level I/O for both.</p>
+</blockquote>
+<h3 id="file-layout-1">3.1 File Layout</h3>
+<pre><code>┌──────────────────────────────────────────────────────┐
+│  Header (64 bytes)                                   │
+├──────────────────────────────────────────────────────┤
+│  Section Directory (4 × 16 bytes = 64 bytes)         │
+├──────────────────────────────────────────────────────┤
+│  Section: IMAP (instrumentation map identity)        │
+├──────────────────────────────────────────────────────┤
+│  Section: TCOV (test coverage summary)               │
+├──────────────────────────────────────────────────────┤
+│  Section: FLKY (flaky-detection history)             │
+├──────────────────────────────────────────────────────┤
+│  Section: TRES (test results)                        │
+└──────────────────────────────────────────────────────┘
+</code></pre>
+<p>The directory lists IMAP, TCOV, TRES and FLKY in that order, but FLKY's bytes sit before TRES's, so the payloads run IMAP, TCOV, FLKY, TRES and TRES stays the last thing in the file.</p>
+<h3 id="header-64-bytes-1">3.2 Header (64 bytes)</h3>
+<pre><code>Offset  Size  Type      Field                 Description
+──────  ────  ────      ─────                 ───────────
+0x00    4     u8[4]     magic                 &quot;STC1&quot; (0x53, 0x54, 0x43, 0x31)
+0x04    2     u16       format_version        = 3 (the current writer; 1 and 2 are older)
+0x06    2     u16       min_reader_version    = 1
+0x08    4     u32       section_count         = 4
+0x0C    4     u32       flags                 Reserved, must be 0
+0x10    8     i64       created_at_ms         Unix epoch milliseconds
+0x18    8     u64       total_file_size       Total file size in bytes
+0x20    4     u32       test_count            Number of result entries (TRES)
+0x24    4     u32       header_crc32          CRC-32 of entire file (§4)
+0x28    4     u32       imap_generation       Instrumentation map generation counter
+0x2C    20    u8[20]    reserved              Must be zero
+</code></pre>
+<h3 id="section-directory-entry-16-bytes">3.3 Section Directory Entry (16 bytes)</h3>
+<p>Located at offset <code>0x40</code>. The writer writes 4 entries = 64 bytes. A reader takes the count from <code>section_count</code> and refuses a count that doesn't fit in the file.</p>
+<pre><code>Offset  Size  Type      Field       Description
+──────  ────  ────      ─────       ───────────
++0x00   4     u32       tag         Section identifier (ASCII, little-endian)
++0x04   8     u64       offset      Byte offset from file start to payload
++0x0C   4     u32       crc32       CRC-32 of payload bytes
+</code></pre>
+<blockquote>
+<p><strong>Rationale. STC directory has no size field (known weakness):</strong> STC v1 directory entries are 16 bytes (4 tag + 8 offset + 4 CRC) compared to SFS's 20 bytes (which add an explicit <code>size:u32</code>). In STC, section size is computed from the gap between consecutive offsets, with the last section's size computed as <code>total_file_size - last_offset</code>. If <code>total_file_size</code> in the header is corrupted, the last section's computed size is wrong and may cause out-of-bounds reads. The SFS format's explicit size field is strictly better, it allows validating <code>offset + size &lt;= total_file_size</code> per section before any read. This is a known design weakness that is not fixable without a breaking change (STC v2). The CRC check on the full file mitigates the risk: a corrupted <code>total_file_size</code> will fail the header CRC, so the file is rejected before the size computation ever runs.</p>
+</blockquote>
+<p><strong>Section identifiers.</strong> The writer stores each tag as a little-endian <code>u32</code> whose value, read most significant byte first, spells the four letters. So <code>IMAP</code> is the value <code>0x494D4150</code>, which is the bytes <code>50 41 4D 49</code> in the file. An earlier version of this table listed the byte-swapped values.</p>
+<table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>ASCII</th>
+<th>u32 value</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IMAP</td>
+<td>&ldquo;IMAP&rdquo;</td>
+<td>0x494D4150</td>
+<td>Instrumentation map identity: each test's coverage bitmap</td>
+</tr>
+<tr>
+<td>TCOV</td>
+<td>&ldquo;TCOV&rdquo;</td>
+<td>0x54434F56</td>
+<td>Coverage summary: probe bits per test</td>
+</tr>
+<tr>
+<td>TRES</td>
+<td>&ldquo;TRES&rdquo;</td>
+<td>0x54524553</td>
+<td>Test results</td>
+</tr>
+<tr>
+<td>FLKY</td>
+<td>&ldquo;FLKY&rdquo;</td>
+<td>0x464C4B59</td>
+<td>Flaky-detection history (format version 3 and later)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="imap-section-instrumentation-map-identity">3.4 IMAP Section: Instrumentation Map Identity</h3>
+<blockquote>
+<p><strong>Rationale. Coverage bitmaps as the persistence unit:</strong> The instrumentation map associates each test with a bitmap of probe hits. When the underlying source code changes, the probe layout changes (probes are invalidated), so the <code>imap_generation</code> counter in the header tracks whether the cached bitmaps are still valid. If the generation counter in the cache doesn't match the live instrumentation map, the entire cache is discarded, incremental invalidation at the individual probe level would require tracking source-to-probe mappings, which is a different (much more complex) feature. The bitmap encoding (packed u32 words) is chosen for direct <code>BitArray</code> interop in .NET and cache-friendly sequential access during coverage aggregation.</p>
+</blockquote>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+entry_count            u32             Number of coverage entries
+[repeated entry_count times:]
+  test_id              lp-string       Test identifier
+  bitmap_word_count    u32             Number of u64 bitmap words
+  bitmap_words         u64[N]          Coverage bitmap (N = bitmap_word_count)
+</code></pre>
+<p>Each bit in a bitmap word represents one instrumentation probe. Bit 0 of word 0 is probe 0, bit 63 of word 0 is probe 63, bit 0 of word 1 is probe 64, etc.</p>
+<h3 id="tcov-section-coverage-summary">3.5 TCOV Section: Coverage Summary</h3>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+entry_count            u32             Number of entries
+[repeated entry_count times:]
+  test_id              lp-string       Test identifier
+  total_probe_bits     u32             Total number of probes (= bitmap_word_count × 64)
+</code></pre>
+<h3 id="tres-section-test-results">3.6 TRES Section: Test Results</h3>
+<blockquote>
+<p><strong>Rationale. Separate section from coverage bitmaps:</strong> Test results (pass/fail/skip/error + duration + message) are stored separately from coverage bitmaps because they have different access patterns and lifetimes. The TUI's live test panel reads TRES on startup to show previous results immediately, without needing to load or interpret the (much larger) coverage bitmaps. The coverage bitmaps (IMAP) are loaded later, only when the coverage gutter feature is active.</p>
+</blockquote>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+entry_count            u32             Number of result entries
+[repeated entry_count times:]
+  test_id              lp-string       Test identifier
+  outcome              u8              Test outcome (§3.6.1)
+  duration_ms          u32             Test duration in milliseconds
+  message              lp-string-option  Result message (§1.3)
+</code></pre>
+<h4 id="test-outcome">3.6.1 Test Outcome</h4>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Name</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Pass</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Fail</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Skip</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Error</td>
+</tr>
+<tr>
+<td>4</td>
+<td>NotRun</td>
+</tr>
+<tr>
+<td>5</td>
+<td>AssertionFailed (v2)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>ExceptionThrown (v2)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>TimedOut (v2)</td>
+</tr>
+</tbody>
+</table>
+<p>Values 0-4 are the STC v1 codes. Values 5-7 were added in format v2 so the
+test-cache codec is lossless across restarts: v1 collapsed every failure kind
+into <code>Fail</code> (1), and readers decoded byte 1 as an assertion failure. The v2
+writer emits byte 5/6/7 for <code>AssertionFailed</code>/<code>ExceptionThrown</code>/<code>TimedOut</code>
+respectively and sets <code>format_version = 2</code> while leaving
+<code>min_reader_version = 1</code>, a v1 reader can still parse a v2 file (it treats
+bytes 5-7 as assertion failures, which is strictly no worse than what its own
+writer stored). The v2 reader continues to decode legacy byte 1 as
+<code>AssertionFailed</code>, exactly matching what v1 writers produced. A <code>TimedOut</code>
+entry's timeout span is carried in the message string (&quot;Timed out after
+<code>&lt;N&gt;s</code>&quot;) so the kind and duration both round-trip.</p>
+<h3 id="flky-section-flaky-detection-history">3.7 FLKY Section: Flaky-Detection History</h3>
+<p>Added in format version 3. Flaky detection keeps a small circular window of recent pass/fail samples for each test, and an earlier cache dropped those windows on every restart, which silently reset what the detector had learned. This section stores each window exactly, so the write index, the count and every slot come back as they were. The reader treats a missing FLKY section (a cache written before version 3) as an empty history and not an error. A FLKY section that is present has to pass its CRC like any other.</p>
+<pre><code>Field                  Type            Description
+─────                  ────            ───────────
+entry_count            u32             Number of entries (tests with a non-empty window)
+[repeated entry_count times:]
+  test_id              lp-string       Test identifier
+  window_size          u32             Number of slots in the circular window
+  write_index          u32             Next slot to write (never above window_size)
+  count                u32             Samples held (never above window_size)
+  outcomes             u8[window_size] Every slot: 0 = Pass, 1 = Fail
+</code></pre>
+<hr />
+<h2 id="crc-32-integrity">4. CRC-32 Integrity</h2>
+<h3 id="threat-model-algorithm-choice">4.0 Threat Model &amp; Algorithm Choice</h3>
+<p>CRC-32 serves as a <strong>data integrity check</strong>, not a security mechanism. The threat model is:</p>
+<ul>
+<li><strong>Truncated writes:</strong> If SageFs is killed mid-write, the OS file system journal protects FS metadata (directory entries, allocation tables) but NOT application data. A half-written <code>.sagefs</code> file will have valid sectors and pass OS-level checks, but be semantically incomplete. CRC catches this.</li>
+<li><strong>Cross-system transfer:</strong> Files copied between machines via USB, network share, cloud sync, or HTTP transfer can be corrupted in transit by faulty hardware, interrupted connections, or encoding errors.</li>
+<li><strong>Bit rot:</strong> While rare on modern SSDs, magnetic drives can experience silent data corruption where sectors read successfully but contain wrong data. The OS and file system do not detect this: the sectors pass hardware checks, but the payload is corrupted.</li>
+<li><strong>Truncated/partial cache loads:</strong> The <code>.sagetc</code> test cache is loaded eagerly on daemon startup for &lt;100ms cold-start UX. A fast integrity check prevents parsing garbage bytes from an incomplete previous write.</li>
+</ul>
+<p>CRC-32 is <strong>explicitly NOT a security measure.</strong> It provides zero protection against intentional tampering. CRC-32 collisions can be forged trivially (in milliseconds). If tamper-proofing is ever needed (e.g., signed session exports for cross-organization sharing), the appropriate tools are HMAC-SHA256 or Ed25519 signatures. Flag bits 5–31 in the header are reserved, and a future <code>is_signed</code> flag + <code>SIGN</code> section tag are logical extensions if that need arises. But that is a different feature from integrity checking.</p>
+<p><strong>Why CRC-32, not something else:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Alternative</th>
+<th>Why not</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No checksum (trust the OS)</td>
+<td>OS file system journals protect FS metadata, not application payloads. Truncated writes, bit rot, and transfer corruption are real threats that the OS does not catch.</td>
+</tr>
+<tr>
+<td>SHA-256</td>
+<td>Cryptographic hashes are 10–100× slower than CRC-32 and provide security properties we don't need. Our threat model is accidental corruption, not adversarial tampering. SHA-256 would add measurable overhead to the cold-start read path for zero benefit.</td>
+</tr>
+<tr>
+<td>xxHash / xxh3</td>
+<td>Faster than CRC-32 on large payloads, but adds a dependency. CRC-32 is available in <code>System.IO.Hashing</code> (standard library) and has decades of proven correctness in PNG, ZIP, Ethernet, and SCTP. The performance difference is negligible for our file sizes (typically &lt;1MB).</td>
+</tr>
+<tr>
+<td>Adler-32</td>
+<td>Faster than CRC-32 but has weaker error detection properties. CRC-32 is guaranteed to detect all single-bit, double-bit, and burst errors up to 32 bits. Adler-32 has no such guarantees.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Precedent:</strong> PNG uses CRC-32 per chunk. ZIP uses CRC-32 per file. GIF uses CRC. Ethernet frames use CRC-32. SQLite uses page checksums. These are all integrity checks, not security measures, and CRC-32 is the industry-standard choice for this purpose.</p>
+<p>Both formats use CRC-32 (ISO 3309 / ITU-T V.42, polynomial <code>0xEDB88320</code> reflected).</p>
+<h3 id="header-crc">4.1 Header CRC</h3>
+<p>The header CRC covers the <strong>entire file</strong> (header + TOC + all section payloads), not just the 64-byte header. This ensures the TOC directory entries are also integrity-protected.</p>
+<ol>
+<li>Copy the complete file bytes to a buffer</li>
+<li>Zero bytes at offsets <code>0x24–0x27</code> (the CRC field itself)</li>
+<li>Compute <code>CRC32(buffer[0..file_size-1])</code></li>
+<li>Store result at offset <code>0x24</code></li>
+</ol>
+<p>Readers validate by copying the entire file, zeroing <code>[0x24..0x27]</code>, computing CRC, and comparing to the stored value.</p>
+<blockquote>
+<p><strong>Rationale. Full-file CRC:</strong> An earlier design computed CRC over only the 64-byte header, leaving the TOC directory entries (section tags, offsets, per-section CRCs) at bytes 64–111+ unprotected. A bit flip in the TOC region (e.g., corrupting a section offset) could silently cause the reader to parse the wrong bytes as a section payload. The section CRC would then fail, but the error message would be misleading (reporting a payload CRC mismatch when the real problem is a corrupted offset). The full-file approach matches PNG and ZIP: one CRC covers the entire structure, so any single-bit flip anywhere in the file is detected at the first validation step. This creates a fail-fast funnel: header CRC fails → entire file rejected before any parsing.</p>
+</blockquote>
+<h3 id="section-crc">4.2 Section CRC</h3>
+<p>Each section directory entry contains a <code>crc32</code> field covering the section's payload bytes:</p>
+<pre><code>CRC32(file[offset .. offset + size - 1])
+</code></pre>
+<p>For <code>.sagefs</code> with compression: decompress first, then CRC the decompressed bytes.</p>
+<blockquote>
+<p><strong>Rationale. Two-level CRC:</strong> The header CRC alone would suffice for detecting any corruption. Section CRCs add a second benefit: <strong>per-section error localization.</strong> When the header CRC fails, you know the file is corrupted but not where. Section CRCs let a diagnostic tool (<code>sagefs inspect --validate</code>) report which specific section is damaged, enabling partial recovery of undamaged sections in future tooling. The two-level approach also enables progressive validation: validate the header CRC (cheap, covers structure), then validate only the sections you actually need to parse.</p>
+</blockquote>
+<h3 id="validation-order">4.3 Validation Order</h3>
+<ol>
+<li>Read 64-byte header</li>
+<li>Validate header CRC (reject the entire file if this fails)</li>
+<li>Read section directory</li>
+<li>For each section, validate its CRC before parsing payload</li>
+</ol>
+<blockquote>
+<p><strong>Rationale. Validate early, trust late:</strong> All integrity checks happen at file-open time. After validation passes, the reader iterates TOC entries and reads pool data without per-field re-validation. The section CRC guarantee means: if the CRC passed, every byte within the section is exactly what the writer wrote. This avoids defensive per-field bounds checking in the hot parsing path while maintaining full integrity confidence.</p>
+</blockquote>
+<hr />
+<h2 id="versioning">5. Versioning</h2>
+<h3 id="version-fields">5.1 Version Fields</h3>
+<ul>
+<li><code>format_version</code>: The version of the format that wrote this file</li>
+<li><code>min_reader_version</code>: The minimum reader version required to parse this file</li>
+</ul>
+<p>A reader with version <code>R</code> can read a file if <code>R &gt;= min_reader_version</code>.</p>
+<blockquote>
+<p><strong>Rationale. Two version fields:</strong> <code>format_version</code> tells tooling which writer produced the file (useful for diagnostics and statistics). <code>min_reader_version</code> is the operational field, it gates whether a reader can parse the file at all. A v4 writer that only uses v3-compatible features can set <code>min_reader_version = 3</code>, allowing v3 readers to open the file. This decouples &ldquo;what wrote the file&rdquo; from &ldquo;what can read it.&rdquo;</p>
+</blockquote>
+<h3 id="forward-compatibility">5.2 Forward Compatibility</h3>
+<p><strong><code>.sagefs</code></strong>: The INPT section's <code>toc_entry_stride</code> field enables forward compatibility. A v3 reader encountering a v4 file with 64-byte TOC entries (stride = 64) reads its known 48 bytes per entry and skips the remaining 16.</p>
+<p><strong>Both formats</strong>: Unknown section tags are skipped by following the directory entry's offset and size (<code>.sagefs</code>) or offset and next-section offset (<code>.sagetc</code>).</p>
+<blockquote>
+<p><strong>Rationale. Conservative extensibility over negotiation:</strong> New sections get new tags. New TOC fields append to the end. Old readers skip what they don't understand. There is no version negotiation, no feature capability exchange, no conditional parsing beyond the <code>min_reader_version</code> gate. This follows the BARE encoding philosophy: extend by appending, never by redefining.</p>
+</blockquote>
+<h3 id="format-differences-summary">5.3 Format Differences Summary</h3>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th><code>.sagefs</code> v3</th>
+<th><code>.sagetc</code> (writer v3)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Magic</td>
+<td><code>SFS3</code> (0x33534653)</td>
+<td><code>STC1</code> (0x31435453)</td>
+</tr>
+<tr>
+<td>Header size</td>
+<td>64 bytes</td>
+<td>64 bytes</td>
+</tr>
+<tr>
+<td>Directory entry size</td>
+<td>20 bytes (tag, flags, offset, size, crc)</td>
+<td>16 bytes (tag, offset, crc)</td>
+</tr>
+<tr>
+<td>Section count</td>
+<td>Variable (3–5+)</td>
+<td>4 as written</td>
+</tr>
+<tr>
+<td>Required sections</td>
+<td>META, INPT, REFS</td>
+<td>IMAP, TRES</td>
+</tr>
+<tr>
+<td>Optional sections</td>
+<td>PROF, BIND</td>
+<td>FLKY (and TCOV is written but not needed to read)</td>
+</tr>
+<tr>
+<td>Compression support</td>
+<td>Yes (per-section zstd)</td>
+<td>No</td>
+</tr>
+<tr>
+<td>String deduplication</td>
+<td>Optional (DDUP)</td>
+<td>N/A</td>
+</tr>
+<tr>
+<td>Stride extensibility</td>
+<td>Yes (toc_entry_stride)</td>
+<td>N/A</td>
+</tr>
+</tbody>
+</table>
+<h3 id="reader-behavior-must">5.4 Reader Behavior (MUST)</h3>
+<p>Readers <strong>MUST</strong> enforce the following after CRC validation:</p>
+<ol>
+<li><strong>Version gate</strong>: If <code>min_reader_version &gt; READER_VERSION</code>, return an error with both version numbers. Current reader versions: SFS = 3, STC = 1.</li>
+<li><strong>Enum validation</strong>: Unknown enum byte values (e.g., <code>Outcome</code>, <code>InteractionKind</code>, <code>RefKind</code>) <strong>MUST</strong> produce an error, not a silent default. After the version check passes, unknown enum values indicate corruption, not forward-compatibility.</li>
+<li><strong>CRC mismatch</strong>: If header CRC or any section CRC fails, return an error with expected and actual values.</li>
+</ol>
+<blockquote>
+<p><strong>Rationale. Enum errors over defaults:</strong> An earlier design mapped unknown enum values to defaults (e.g., unknown outcome → <code>Fail</code>). This makes illegal states representable by mapping them to legal states, exactly backwards. Once the <code>min_reader_version</code> gate passes, the reader knows it understands all enum variants the writer could have produced. Unknown values at that point indicate file corruption, not forward-compatibility, and must be reported as errors. The version gate is the correct forward-compatibility mechanism; enum defaults are the wrong one.</p>
+</blockquote>
+<h3 id="atomic-writes">5.5 Atomic Writes</h3>
+<p>Writers use write-to-tmp-then-rename to avoid partial writes:</p>
+<ol>
+<li>Write bytes to <code>&lt;path&gt;.tmp</code></li>
+<li><code>File.Move(&lt;path&gt;.tmp, &lt;path&gt;, overwrite=true)</code></li>
+</ol>
+<p>On startup, readers <strong>SHOULD</strong> delete orphaned <code>.sagefs.tmp</code> and <code>.sagetc.tmp</code> files in their respective directories. These indicate interrupted writes and contain incomplete data.</p>
+<blockquote>
+<p><strong>Rationale. Write-to-tmp-then-rename:</strong> If the process crashes between <code>File.WriteAllBytes</code> and completion, the primary file is left untouched, the reader loads the old (complete) file on next startup, which is correct behavior. <code>File.Move</code> with <code>overwrite: true</code> is atomic at the filesystem level on NTFS, ext4, and APFS. This means concurrent writes from multiple SageFs instances (e.g., racing on the same cache file) result in last-writer-wins, which is acceptable for a cache. The <code>.tmp</code> cleanup policy exists because crash-between-write-and-move leaves orphaned temp files that may confuse users debugging stale caches.</p>
+</blockquote>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

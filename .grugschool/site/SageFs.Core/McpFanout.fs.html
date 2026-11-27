@@ -1,0 +1,314 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/McpFanout.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/McpFanout.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Collections.Concurrent
+<a id="L5"></a>   5  open System.Threading
+<a id="L6"></a>   6  open System.Threading.Tasks
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  /// The decorations on an MCP tool call, and the notification path, whose failure is counted instead of
+<a id="L9"></a>   9  /// raised. A closed set: a sink named by a string at each call site would let two spellings count apart.
+<a id="L10"></a>  10  [&lt;RequireQualifiedAccess&gt;]
+<a id="L11"></a>  11  type EchoSink =
+<a id="L12"></a>  12    /// Invocation, success and failure counters, and the audit line.
+<a id="L13"></a>  13    | ToolCounters
+<a id="L14"></a>  14    /// The friction record appended after a call.
+<a id="L15"></a>  15    | Friction
+<a id="L16"></a>  16    /// The trace span closed after a call.
+<a id="L17"></a>  17    | Span
+<a id="L18"></a>  18    /// Delivering one notification to a connected client.
+<a id="L19"></a>  19    | NotificationDelivery
+<a id="L20"></a>  20    /// Disposing a connection whose notification could not be delivered.
+<a id="L21"></a>  21    | ConnectionRelease
+<a id="L22"></a>  22    /// A subscriber of the daemon&#39;s model-change hook threw while a delivery ran on the thread pool.
+<a id="L23"></a>  23    | ModelChangeDelivery
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  [&lt;RequireQualifiedAccess&gt;]
+<a id="L26"></a>  26  module EchoSink =
+<a id="L27"></a>  27    /// The one place a sink becomes text (log lines, counters).
+<a id="L28"></a>  28    let name =
+<a id="L29"></a>  29      function
+<a id="L30"></a>  30      | EchoSink.ToolCounters -&gt; &quot;tool-counters&quot;
+<a id="L31"></a>  31      | EchoSink.Friction -&gt; &quot;friction&quot;
+<a id="L32"></a>  32      | EchoSink.Span -&gt; &quot;span&quot;
+<a id="L33"></a>  33      | EchoSink.NotificationDelivery -&gt; &quot;notification-delivery&quot;
+<a id="L34"></a>  34      | EchoSink.ConnectionRelease -&gt; &quot;connection-release&quot;
+<a id="L35"></a>  35      | EchoSink.ModelChangeDelivery -&gt; &quot;model-change-delivery&quot;
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  /// The failures counted, by sink and exception type, and which kinds have been written to the log. The daemon has one,
+<a id="L38"></a>  38  /// `EchoLedger.Shared`, which `EchoGuard` reads. A case that asserts an exact count makes a ledger of its own, because the
+<a id="L39"></a>  39  /// shared one is moved by every other case in the process that fails an echo, the connection simulation among them.
+<a id="L40"></a>  40  type EchoLedger() =
+<a id="L41"></a>  41    let counts = ConcurrentDictionary&lt;struct (EchoSink * string), int64&gt;()
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    /// The daemon&#39;s ledger.
+<a id="L44"></a>  44    static member val Shared : EchoLedger = EchoLedger() with get
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// Count a failure. True when it is the first of its (sink, exception type): the caller logs only then.
+<a id="L47"></a>  47    member _.Note(sink: EchoSink, ex: exn) : bool =
+<a id="L48"></a>  48      counts.AddOrUpdate(struct (sink, ex.GetType().Name), 1L, fun _ seen -&gt; seen + 1L) = 1L
+<a id="L49"></a>  49  
+<a id="L50"></a>  50    /// How many times `sink` has failed, over every exception type.
+<a id="L51"></a>  51    member _.FailureCount(sink: EchoSink) : int64 =
+<a id="L52"></a>  52      counts
+<a id="L53"></a>  53      |&gt; Seq.filter (fun kvp -&gt;
+<a id="L54"></a>  54        let struct (counted, _) = kvp.Key
+<a id="L55"></a>  55        counted = sink)
+<a id="L56"></a>  56      |&gt; Seq.sumBy (fun kvp -&gt; kvp.Value)
+<a id="L57"></a>  57  
+<a id="L58"></a>  58    /// Every sink with its failure count, for a status surface. Sinks that never failed are left out.
+<a id="L59"></a>  59    member _.Snapshot() : (EchoSink * int64) list =
+<a id="L60"></a>  60      counts
+<a id="L61"></a>  61      |&gt; Seq.map (fun kvp -&gt;
+<a id="L62"></a>  62        let struct (sink, _) = kvp.Key
+<a id="L63"></a>  63        sink, kvp.Value)
+<a id="L64"></a>  64      |&gt; Seq.groupBy fst
+<a id="L65"></a>  65      |&gt; Seq.map (fun (sink, rows) -&gt; sink, rows |&gt; Seq.sumBy snd)
+<a id="L66"></a>  66      |&gt; Seq.toList
+<a id="L67"></a>  67  
+<a id="L68"></a>  68    /// Clear the counters.
+<a id="L69"></a>  69    member _.Reset() : unit = counts.Clear()
+<a id="L70"></a>  70  
+<a id="L71"></a>  71    /// Count a failure and log it when it is the first of its kind. Never throws.
+<a id="L72"></a>  72    member this.Record(sink: EchoSink, ex: exn) : unit =
+<a id="L73"></a>  73      match this.Note(sink, ex) with
+<a id="L74"></a>  74      | true -&gt;
+<a id="L75"></a>  75        SageFs.Utils.Log.warn
+<a id="L76"></a>  76          &quot;[echo] %s failed (%s: %s); later failures of this kind are counted, not logged&quot;
+<a id="L77"></a>  77          (EchoSink.name sink) (ex.GetType().Name) ex.Message
+<a id="L78"></a>  78      | false -&gt; ()
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// A decoration on a tool call (the friction record, the audit line, the event banner) is best effort: when it
+<a id="L81"></a>  81  /// fails, the call it decorates still returns its own result. `attempt` runs the decoration and swallows
+<a id="L82"></a>  82  /// whatever it throws, `OutOfMemoryException` included, because a daemon that has run out of heap would
+<a id="L83"></a>  83  /// otherwise fail every tool call twice, once for the decoration and once for the call. The failure is counted per
+<a id="L84"></a>  84  /// (sink, exception type) and written to the log once per pair, never once per call.
+<a id="L85"></a>  85  [&lt;RequireQualifiedAccess&gt;]
+<a id="L86"></a>  86  module EchoGuard =
+<a id="L87"></a>  87  
+<a id="L88"></a>  88    /// Count a failure in the shared ledger. True when it is the first of its (sink, exception type): the caller logs only then.
+<a id="L89"></a>  89    let note (sink: EchoSink) (ex: exn) : bool = EchoLedger.Shared.Note(sink, ex)
+<a id="L90"></a>  90  
+<a id="L91"></a>  91    /// How many times `sink` has failed in the daemon&#39;s shared ledger, over every exception type.
+<a id="L92"></a>  92    let failureCount (sink: EchoSink) : int64 = EchoLedger.Shared.FailureCount sink
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    /// Every sink with its failure count in the shared ledger, for a status surface. Sinks that never failed are left out.
+<a id="L95"></a>  95    let snapshot () : (EchoSink * int64) list = EchoLedger.Shared.Snapshot()
+<a id="L96"></a>  96  
+<a id="L97"></a>  97    /// Clear the shared ledger (tests that only look at what they themselves fail).
+<a id="L98"></a>  98    let reset () : unit = EchoLedger.Shared.Reset()
+<a id="L99"></a>  99  
+<a id="L100"></a> 100    /// Count a failure in `ledger` and log it when it is the first of its kind. Never throws.
+<a id="L101"></a> 101    let recordIn (ledger: EchoLedger) (sink: EchoSink) (ex: exn) : unit = ledger.Record(sink, ex)
+<a id="L102"></a> 102  
+<a id="L103"></a> 103    /// `recordIn` the shared ledger.
+<a id="L104"></a> 104    let record (sink: EchoSink) (ex: exn) : unit = recordIn EchoLedger.Shared sink ex
+<a id="L105"></a> 105  
+<a id="L106"></a> 106    /// Run `work` and say how it ended: `None` when it completed, `Some` with what it threw (a synchronous throw, a faulted
+<a id="L107"></a> 107    /// task, or a cancelled one). Never throws itself. The catch is `Guarded.call`&#39;s, so this module adds no handler of its own.
+<a id="L108"></a> 108    let observe (work: unit -&gt; Task) : Task&lt;exn option&gt; =
+<a id="L109"></a> 109      match Guarded.attempt work with
+<a id="L110"></a> 110      | Guarded.Attempt.Threw ex -&gt; Task.FromResult(Some ex)
+<a id="L111"></a> 111      | Guarded.Attempt.Completed started -&gt;
+<a id="L112"></a> 112        started.ContinueWith(
+<a id="L113"></a> 113          (fun (finished: Task) -&gt;
+<a id="L114"></a> 114            match finished.IsFaulted, finished.IsCanceled with
+<a id="L115"></a> 115            | true, _ -&gt; Some(finished.Exception.GetBaseException())
+<a id="L116"></a> 116            | false, true -&gt; Some(OperationCanceledException() :&gt; exn)
+<a id="L117"></a> 117            | false, false -&gt; None),
+<a id="L118"></a> 118          TaskContinuationOptions.ExecuteSynchronously)
+<a id="L119"></a> 119  
+<a id="L120"></a> 120    /// Run `work`; whatever it throws is counted in `ledger` and logged once, and then dropped.
+<a id="L121"></a> 121    let attemptIn (ledger: EchoLedger) (sink: EchoSink) (work: unit -&gt; Task) : Task =
+<a id="L122"></a> 122      observe work
+<a id="L123"></a> 123      |&gt; fun outcome -&gt; outcome.ContinueWith((fun (finished: Task&lt;exn option&gt;) -&gt; finished.Result |&gt; Option.iter (recordIn ledger sink)), TaskContinuationOptions.ExecuteSynchronously)
+<a id="L124"></a> 124  
+<a id="L125"></a> 125    /// `attemptIn` the shared ledger.
+<a id="L126"></a> 126    let attempt (sink: EchoSink) (work: unit -&gt; Task) : Task = attemptIn EchoLedger.Shared sink work
+<a id="L127"></a> 127  
+<a id="L128"></a> 128    /// `attempt` for a synchronous decoration.
+<a id="L129"></a> 129    let attemptSync (sink: EchoSink) (work: unit -&gt; unit) : unit =
+<a id="L130"></a> 130      Guarded.call (record sink) work
+<a id="L131"></a> 131  
+<a id="L132"></a> 132  /// One connected MCP client as the notification fan-out sees it.
+<a id="L133"></a> 133  type FanoutTarget =
+<a id="L134"></a> 134    { Id: string
+<a id="L135"></a> 135      /// The size of the notification about to be sent. The SDK appends it to the connection&#39;s write buffer and clears it only
+<a id="L136"></a> 136      /// once the whole write has reached the socket, so this is what the connection holds while the client has not read it.
+<a id="L137"></a> 137      Bytes: int64
+<a id="L138"></a> 138      /// Deliver one notification. Faulting means the connection is not usable. Running long is not a fault: the token is
+<a id="L139"></a> 139      /// cancelled only when the connection is dropped, so a write that is still going is never cut off from outside.
+<a id="L140"></a> 140      Send: CancellationToken -&gt; Task
+<a id="L141"></a> 141      /// Free everything the connection holds. Called once, after a failed send.
+<a id="L142"></a> 142      Release: unit -&gt; Task }
+<a id="L143"></a> 143  
+<a id="L144"></a> 144  /// What the fan-out judges a connection by. A write that is still going after `Look` is not a fault: a starved pool or a
+<a id="L145"></a> 145  /// busy client takes longer than any fixed deadline, and cutting the write off leaves its bytes in the SDK&#39;s buffer and drops
+<a id="L146"></a> 146  /// a client that was reading. What costs the daemon memory is a connection that stopped reading, which shows as bytes sent
+<a id="L147"></a> 147  /// and never finished, so a connection is dropped when more than `MaxBufferedBytes` of notifications sit unfinished on it.
+<a id="L148"></a> 148  type FanoutPolicy =
+<a id="L149"></a> 149    { /// How long a broadcast waits for one send before it judges the connection by its backlog. Waiting longer changes
+<a id="L150"></a> 150      /// nothing about who is dropped, only how soon `broadcast` returns for a connection that is still going.
+<a id="L151"></a> 151      Look: TimeSpan
+<a id="L152"></a> 152      MaxBufferedBytes: int64 }
+<a id="L153"></a> 153  
+<a id="L154"></a> 154  module FanoutPolicy =
+<a id="L155"></a> 155    /// The most a connection may hold unfinished before it is dropped: a few hundred thousand bytes, which is thousands of
+<a id="L156"></a> 156    /// notifications of the size the daemon sends and, over the 311 connections of the 2026-11-07 dump, tens of megabytes
+<a id="L157"></a> 157    /// where the dump held 25 GB.
+<a id="L158"></a> 158    [&lt;Literal&gt;]
+<a id="L159"></a> 159    let StandardMaxBufferedBytes = 262_144L
+<a id="L160"></a> 160  
+<a id="L161"></a> 161    let standard (look: TimeSpan) : FanoutPolicy = { Look = look; MaxBufferedBytes = StandardMaxBufferedBytes }
+<a id="L162"></a> 162  
+<a id="L163"></a> 163  [&lt;RequireQualifiedAccess&gt;]
+<a id="L164"></a> 164  type DropReason =
+<a id="L165"></a> 165    /// The send threw.
+<a id="L166"></a> 166    | SendFaulted
+<a id="L167"></a> 167    /// More bytes sit unfinished on the connection than the policy allows.
+<a id="L168"></a> 168    | BacklogTooLarge of unfinishedBytes: int64
+<a id="L169"></a> 169  
+<a id="L170"></a> 170  module FanoutBacklog =
+<a id="L171"></a> 171    /// Pure: whether `unfinishedBytes` on one connection are past what the policy allows.
+<a id="L172"></a> 172    let decide (policy: FanoutPolicy) (unfinishedBytes: int64) : DropReason option =
+<a id="L173"></a> 173      match unfinishedBytes &gt; policy.MaxBufferedBytes with
+<a id="L174"></a> 174      | true -&gt; Some(DropReason.BacklogTooLarge unfinishedBytes)
+<a id="L175"></a> 175      | false -&gt; None
+<a id="L176"></a> 176  
+<a id="L177"></a> 177  /// One send that has not finished: its size, and the source that cancels it when its connection is dropped.
+<a id="L178"></a> 178  type PendingSend = { Bytes: int64; Source: CancellationTokenSource }
+<a id="L179"></a> 179  
+<a id="L180"></a> 180  /// The sends each connection has not finished, and the connections whose send failed after the broadcast had stopped
+<a id="L181"></a> 181  /// waiting. A send is recorded when it starts and removed when it ends, whoever is still waiting for it.
+<a id="L182"></a> 182  type FanoutLedger() =
+<a id="L183"></a> 183    let gate = obj ()
+<a id="L184"></a> 184    let unfinished = System.Collections.Generic.Dictionary&lt;string, ResizeArray&lt;PendingSend&gt;&gt;()
+<a id="L185"></a> 185    let faulted = System.Collections.Generic.HashSet&lt;string&gt;()
+<a id="L186"></a> 186  
+<a id="L187"></a> 187    member _.Begin(id: string, bytes: int64, source: CancellationTokenSource) : PendingSend =
+<a id="L188"></a> 188      lock gate (fun () -&gt;
+<a id="L189"></a> 189        let send = { Bytes = bytes; Source = source }
+<a id="L190"></a> 190        match unfinished.TryGetValue id with
+<a id="L191"></a> 191        | true, sends -&gt; sends.Add send
+<a id="L192"></a> 192        | false, _ -&gt; unfinished.[id] &lt;- ResizeArray [ send ]
+<a id="L193"></a> 193        send)
+<a id="L194"></a> 194  
+<a id="L195"></a> 195    member _.Finish(id: string, send: PendingSend) : unit =
+<a id="L196"></a> 196      lock gate (fun () -&gt;
+<a id="L197"></a> 197        match unfinished.TryGetValue id with
+<a id="L198"></a> 198        | true, sends -&gt;
+<a id="L199"></a> 199          sends.Remove send |&gt; ignore
+<a id="L200"></a> 200          match sends.Count with
+<a id="L201"></a> 201          | 0 -&gt; unfinished.Remove id |&gt; ignore
+<a id="L202"></a> 202          | _ -&gt; ()
+<a id="L203"></a> 203        | false, _ -&gt; ())
+<a id="L204"></a> 204      send.Source.Dispose()
+<a id="L205"></a> 205  
+<a id="L206"></a> 206    /// The bytes on `id` that its client has not finished reading.
+<a id="L207"></a> 207    member _.Unfinished(id: string) : int64 =
+<a id="L208"></a> 208      lock gate (fun () -&gt;
+<a id="L209"></a> 209        match unfinished.TryGetValue id with
+<a id="L210"></a> 210        | true, sends -&gt; sends |&gt; Seq.sumBy (fun send -&gt; send.Bytes)
+<a id="L211"></a> 211        | false, _ -&gt; 0L)
+<a id="L212"></a> 212  
+<a id="L213"></a> 213    /// Cancel every send still going on `id`, so the lock a stuck write holds is released before the connection is disposed.
+<a id="L214"></a> 214    member _.CancelAll(id: string) : unit =
+<a id="L215"></a> 215      let sends = lock gate (fun () -&gt; match unfinished.TryGetValue id with | true, sends -&gt; List.ofSeq sends | false, _ -&gt; [])
+<a id="L216"></a> 216      for send in sends do
+<a id="L217"></a> 217        try
+<a id="L218"></a> 218          send.Source.Cancel()
+<a id="L219"></a> 219        with :? ObjectDisposedException -&gt; ()
+<a id="L220"></a> 220  
+<a id="L221"></a> 221    /// A send on `id` failed after the broadcast that started it had gone on: the next broadcast drops the connection.
+<a id="L222"></a> 222    member _.MarkFaulted(id: string) : unit = lock gate (fun () -&gt; faulted.Add id |&gt; ignore)
+<a id="L223"></a> 223  
+<a id="L224"></a> 224    member _.HasFaulted(id: string) : bool = lock gate (fun () -&gt; faulted.Contains id)
+<a id="L225"></a> 225  
+<a id="L226"></a> 226    /// The connection is gone: forget what is held for it.
+<a id="L227"></a> 227    member _.Forget(id: string) : unit =
+<a id="L228"></a> 228      lock gate (fun () -&gt;
+<a id="L229"></a> 229        unfinished.Remove id |&gt; ignore
+<a id="L230"></a> 230        faulted.Remove id |&gt; ignore)
+<a id="L231"></a> 231  
+<a id="L232"></a> 232  /// Sending a notification to every connected client without letting one that stopped reading cost the daemon
+<a id="L233"></a> 233  /// memory. The MCP SDK writes each notification into a per-connection buffer and clears it only after the whole
+<a id="L234"></a> 234  /// write has reached the socket; a write that throws or is cancelled leaves the bytes there and every later
+<a id="L235"></a> 235  /// notification stacks on top. So a failed send ends the connection, and so does a backlog past the policy: it is
+<a id="L236"></a> 236  /// released, which disposes the SDK&#39;s writer and its buffer, and the client reconnects when it next reads.
+<a id="L237"></a> 237  ///
+<a id="L238"></a> 238  /// A send that is merely slow is left alone. The old rule cancelled every send at a fixed half second, which on a
+<a id="L239"></a> 239  /// starved thread pool dropped clients that were reading, and the cancelled write left its bytes behind anyway.
+<a id="L240"></a> 240  [&lt;RequireQualifiedAccess&gt;]
+<a id="L241"></a> 241  module McpFanout =
+<a id="L242"></a> 242  
+<a id="L243"></a> 243    /// Send to every target in parallel. A target whose send throws, or whose unfinished bytes pass the policy, is released
+<a id="L244"></a> 244    /// (within `release`, whatever it takes) and its id is returned. A send still going after `policy.Look` and under the
+<a id="L245"></a> 245    /// ceiling is left to finish, and its failure, if it comes, drops the connection at the next broadcast. Nothing a target
+<a id="L246"></a> 246    /// does can throw out of here. What fails is counted in `echo`; `ledger` holds the unfinished sends.
+<a id="L247"></a> 247    let broadcastTo (echo: EchoLedger) (policy: FanoutPolicy) (ledger: FanoutLedger) (release: TimeSpan) (targets: FanoutTarget[]) : Task&lt;string[]&gt; =
+<a id="L248"></a> 248      task {
+<a id="L249"></a> 249        let! results =
+<a id="L250"></a> 250          targets
+<a id="L251"></a> 251          |&gt; Array.map (fun target -&gt;
+<a id="L252"></a> 252            task {
+<a id="L253"></a> 253              match ledger.HasFaulted target.Id with
+<a id="L254"></a> 254              | true -&gt; return Some target
+<a id="L255"></a> 255              | false -&gt;
+<a id="L256"></a> 256                let source = new CancellationTokenSource()
+<a id="L257"></a> 257                let send = ledger.Begin(target.Id, target.Bytes, source)
+<a id="L258"></a> 258                let observed = EchoGuard.observe (fun () -&gt; target.Send source.Token)
+<a id="L259"></a> 259                let ending =
+<a id="L260"></a> 260                  observed.ContinueWith(
+<a id="L261"></a> 261                    (fun (finished: Task&lt;exn option&gt;) -&gt;
+<a id="L262"></a> 262                      ledger.Finish(target.Id, send)
+<a id="L263"></a> 263                      finished.Result),
+<a id="L264"></a> 264                    TaskContinuationOptions.ExecuteSynchronously
+<a id="L265"></a> 265                  )
+<a id="L266"></a> 266                let! first = Task.WhenAny(ending :&gt; Task, Task.Delay policy.Look)
+<a id="L267"></a> 267                match Object.ReferenceEquals(first, ending) with
+<a id="L268"></a> 268                | true -&gt;
+<a id="L269"></a> 269                  match ending.Result with
+<a id="L270"></a> 270                  | None -&gt; return None
+<a id="L271"></a> 271                  | Some ex -&gt;
+<a id="L272"></a> 272                    // One sink for every connection: a counter per connection would grow with every connection ever seen.
+<a id="L273"></a> 273                    EchoGuard.recordIn echo EchoSink.NotificationDelivery ex
+<a id="L274"></a> 274                    return Some target
+<a id="L275"></a> 275                | false -&gt;
+<a id="L276"></a> 276                  match FanoutBacklog.decide policy (ledger.Unfinished target.Id) with
+<a id="L277"></a> 277                  | Some _ -&gt;
+<a id="L278"></a> 278                    EchoGuard.recordIn echo EchoSink.NotificationDelivery (OperationCanceledException &quot;the connection&#39;s unfinished notifications passed the backlog ceiling&quot;)
+<a id="L279"></a> 279                    return Some target
+<a id="L280"></a> 280                  | None -&gt;
+<a id="L281"></a> 281                    // Still going and under the ceiling: leave it. If it fails later, the next broadcast drops the connection.
+<a id="L282"></a> 282                    ending.ContinueWith(
+<a id="L283"></a> 283                      (fun (late: Task&lt;exn option&gt;) -&gt;
+<a id="L284"></a> 284                        match late.Result with
+<a id="L285"></a> 285                        | Some ex -&gt;
+<a id="L286"></a> 286                          EchoGuard.recordIn echo EchoSink.NotificationDelivery ex
+<a id="L287"></a> 287                          ledger.MarkFaulted target.Id
+<a id="L288"></a> 288                        | None -&gt; ()),
+<a id="L289"></a> 289                      TaskContinuationOptions.ExecuteSynchronously
+<a id="L290"></a> 290                    )
+<a id="L291"></a> 291                    |&gt; ignore
+<a id="L292"></a> 292                    return None
+<a id="L293"></a> 293            })
+<a id="L294"></a> 294          |&gt; Task.WhenAll
+<a id="L295"></a> 295        let dropped = results |&gt; Array.choose id
+<a id="L296"></a> 296        do!
+<a id="L297"></a> 297          dropped
+<a id="L298"></a> 298          |&gt; Array.map (fun target -&gt;
+<a id="L299"></a> 299            ledger.CancelAll target.Id
+<a id="L300"></a> 300            ledger.Forget target.Id
+<a id="L301"></a> 301            EchoGuard.attemptIn echo EchoSink.ConnectionRelease (fun () -&gt; target.Release().WaitAsync(release)))
+<a id="L302"></a> 302          |&gt; Task.WhenAll
+<a id="L303"></a> 303        return dropped |&gt; Array.map (fun target -&gt; target.Id)
+<a id="L304"></a> 304      }
+<a id="L305"></a> 305  
+<a id="L306"></a> 306    /// `broadcastTo` the daemon&#39;s shared echo ledger.
+<a id="L307"></a> 307    let broadcast (policy: FanoutPolicy) (ledger: FanoutLedger) (release: TimeSpan) (targets: FanoutTarget[]) : Task&lt;string[]&gt; =
+<a id="L308"></a> 308      broadcastTo EchoLedger.Shared policy ledger release targets
+<a id="L309"></a> 309  
+</pre></body></html>

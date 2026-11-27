@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/ThemePresets.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/ThemePresets.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Built-in theme presets for popular color schemes.
+<a id="L4"></a>   4  module ThemePresets =
+<a id="L5"></a>   5    let kanagawa : ThemeConfig = {
+<a id="L6"></a>   6      FgDefault = &quot;#dcd7ba&quot;; FgDim = &quot;#a4a39a&quot;; FgGreen = &quot;#98bb6c&quot;; FgRed = &quot;#ff5d62&quot;
+<a id="L7"></a>   7      FgYellow = &quot;#e6c384&quot;; FgCyan = &quot;#7fb4ca&quot;; FgBlue = &quot;#7e9cd8&quot;; FgMagenta = &quot;#957fb8&quot;
+<a id="L8"></a>   8      BgDefault = &quot;#1f1f28&quot;; BgPanel = &quot;#2a2a37&quot;; BgEditor = &quot;#1f1f28&quot;
+<a id="L9"></a>   9      BgSelection = &quot;#363646&quot;; BgStatus = &quot;#1f1f28&quot;; BgFocus = &quot;#363646&quot;
+<a id="L10"></a>  10      BorderNormal = &quot;#54546d&quot;; BorderFocus = &quot;#7e9cd8&quot;
+<a id="L11"></a>  11      ColorPass = &quot;#98bb6c&quot;; ColorFail = &quot;#ff5d62&quot;; ColorWarn = &quot;#e6c384&quot;; ColorInfo = &quot;#7fb4ca&quot;
+<a id="L12"></a>  12      SynKeyword = &quot;#957fb8&quot;; SynString = &quot;#98bb6c&quot;; SynComment = &quot;#727169&quot;; SynNumber = &quot;#d27e99&quot;
+<a id="L13"></a>  13      SynOperator = &quot;#c0a36e&quot;; SynType = &quot;#7aa89f&quot;; SynFunction = &quot;#7e9cd8&quot;; SynVariable = &quot;#dcd7ba&quot;
+<a id="L14"></a>  14      SynPunctuation = &quot;#9cabca&quot;; SynConstant = &quot;#ffa066&quot;; SynModule = &quot;#7fb4ca&quot;
+<a id="L15"></a>  15      SynAttribute = &quot;#957fb8&quot;; SynDirective = &quot;#957fb8&quot;; SynProperty = &quot;#7fb4ca&quot;
+<a id="L16"></a>  16    }
+<a id="L17"></a>  17  
+<a id="L18"></a>  18    let tokyoNight : ThemeConfig = {
+<a id="L19"></a>  19      FgDefault = &quot;#c0caf5&quot;; FgDim = &quot;#959ec9&quot;; FgGreen = &quot;#9ece6a&quot;; FgRed = &quot;#f7768e&quot;
+<a id="L20"></a>  20      FgYellow = &quot;#e0af68&quot;; FgCyan = &quot;#7dcfff&quot;; FgBlue = &quot;#7aa2f7&quot;; FgMagenta = &quot;#bb9af7&quot;
+<a id="L21"></a>  21      BgDefault = &quot;#1a1b26&quot;; BgPanel = &quot;#24283b&quot;; BgEditor = &quot;#1a1b26&quot;
+<a id="L22"></a>  22      BgSelection = &quot;#283457&quot;; BgStatus = &quot;#1a1b26&quot;; BgFocus = &quot;#292e42&quot;
+<a id="L23"></a>  23      BorderNormal = &quot;#3b4261&quot;; BorderFocus = &quot;#7aa2f7&quot;
+<a id="L24"></a>  24      ColorPass = &quot;#9ece6a&quot;; ColorFail = &quot;#f7768e&quot;; ColorWarn = &quot;#e0af68&quot;; ColorInfo = &quot;#7dcfff&quot;
+<a id="L25"></a>  25      SynKeyword = &quot;#bb9af7&quot;; SynString = &quot;#9ece6a&quot;; SynComment = &quot;#565f89&quot;; SynNumber = &quot;#ff9e64&quot;
+<a id="L26"></a>  26      SynOperator = &quot;#89ddff&quot;; SynType = &quot;#2ac3de&quot;; SynFunction = &quot;#7aa2f7&quot;; SynVariable = &quot;#c0caf5&quot;
+<a id="L27"></a>  27      SynPunctuation = &quot;#a9b1d6&quot;; SynConstant = &quot;#ff9e64&quot;; SynModule = &quot;#7dcfff&quot;
+<a id="L28"></a>  28      SynAttribute = &quot;#bb9af7&quot;; SynDirective = &quot;#bb9af7&quot;; SynProperty = &quot;#73daca&quot;
+<a id="L29"></a>  29    }
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    let gruvbox : ThemeConfig = {
+<a id="L32"></a>  32      FgDefault = &quot;#ebdbb2&quot;; FgDim = &quot;#c9ba9a&quot;; FgGreen = &quot;#b8bb26&quot;; FgRed = &quot;#fb4934&quot;
+<a id="L33"></a>  33      FgYellow = &quot;#fabd2f&quot;; FgCyan = &quot;#8ec07c&quot;; FgBlue = &quot;#83a598&quot;; FgMagenta = &quot;#d3869b&quot;
+<a id="L34"></a>  34      BgDefault = &quot;#282828&quot;; BgPanel = &quot;#3c3836&quot;; BgEditor = &quot;#282828&quot;
+<a id="L35"></a>  35      BgSelection = &quot;#504945&quot;; BgStatus = &quot;#282828&quot;; BgFocus = &quot;#504945&quot;
+<a id="L36"></a>  36      BorderNormal = &quot;#665c54&quot;; BorderFocus = &quot;#83a598&quot;
+<a id="L37"></a>  37      ColorPass = &quot;#b8bb26&quot;; ColorFail = &quot;#fb4934&quot;; ColorWarn = &quot;#fabd2f&quot;; ColorInfo = &quot;#8ec07c&quot;
+<a id="L38"></a>  38      SynKeyword = &quot;#fb4934&quot;; SynString = &quot;#b8bb26&quot;; SynComment = &quot;#928374&quot;; SynNumber = &quot;#d3869b&quot;
+<a id="L39"></a>  39      SynOperator = &quot;#8ec07c&quot;; SynType = &quot;#fabd2f&quot;; SynFunction = &quot;#83a598&quot;; SynVariable = &quot;#ebdbb2&quot;
+<a id="L40"></a>  40      SynPunctuation = &quot;#a89984&quot;; SynConstant = &quot;#d3869b&quot;; SynModule = &quot;#8ec07c&quot;
+<a id="L41"></a>  41      SynAttribute = &quot;#fb4934&quot;; SynDirective = &quot;#fb4934&quot;; SynProperty = &quot;#83a598&quot;
+<a id="L42"></a>  42    }
+<a id="L43"></a>  43  
+<a id="L44"></a>  44    let catppuccinMocha : ThemeConfig = {
+<a id="L45"></a>  45      FgDefault = &quot;#cdd6f4&quot;; FgDim = &quot;#b1b8d4&quot;; FgGreen = &quot;#a6e3a1&quot;; FgRed = &quot;#f38ba8&quot;
+<a id="L46"></a>  46      FgYellow = &quot;#f9e2af&quot;; FgCyan = &quot;#94e2d5&quot;; FgBlue = &quot;#89b4fa&quot;; FgMagenta = &quot;#cba6f7&quot;
+<a id="L47"></a>  47      BgDefault = &quot;#1e1e2e&quot;; BgPanel = &quot;#313244&quot;; BgEditor = &quot;#1e1e2e&quot;
+<a id="L48"></a>  48      BgSelection = &quot;#45475a&quot;; BgStatus = &quot;#1e1e2e&quot;; BgFocus = &quot;#45475a&quot;
+<a id="L49"></a>  49      BorderNormal = &quot;#585b70&quot;; BorderFocus = &quot;#89b4fa&quot;
+<a id="L50"></a>  50      ColorPass = &quot;#a6e3a1&quot;; ColorFail = &quot;#f38ba8&quot;; ColorWarn = &quot;#f9e2af&quot;; ColorInfo = &quot;#94e2d5&quot;
+<a id="L51"></a>  51      SynKeyword = &quot;#cba6f7&quot;; SynString = &quot;#a6e3a1&quot;; SynComment = &quot;#6c7086&quot;; SynNumber = &quot;#fab387&quot;
+<a id="L52"></a>  52      SynOperator = &quot;#89dceb&quot;; SynType = &quot;#f9e2af&quot;; SynFunction = &quot;#89b4fa&quot;; SynVariable = &quot;#cdd6f4&quot;
+<a id="L53"></a>  53      SynPunctuation = &quot;#9399b2&quot;; SynConstant = &quot;#fab387&quot;; SynModule = &quot;#94e2d5&quot;
+<a id="L54"></a>  54      SynAttribute = &quot;#cba6f7&quot;; SynDirective = &quot;#cba6f7&quot;; SynProperty = &quot;#94e2d5&quot;
+<a id="L55"></a>  55    }
+<a id="L56"></a>  56  
+<a id="L57"></a>  57    let monokai : ThemeConfig = {
+<a id="L58"></a>  58      FgDefault = &quot;#f8f8f2&quot;; FgDim = &quot;#bab9ac&quot;; FgGreen = &quot;#a6e22e&quot;; FgRed = &quot;#f92672&quot;
+<a id="L59"></a>  59      FgYellow = &quot;#e6db74&quot;; FgCyan = &quot;#66d9ef&quot;; FgBlue = &quot;#66d9ef&quot;; FgMagenta = &quot;#ae81ff&quot;
+<a id="L60"></a>  60      BgDefault = &quot;#272822&quot;; BgPanel = &quot;#3e3d32&quot;; BgEditor = &quot;#272822&quot;
+<a id="L61"></a>  61      BgSelection = &quot;#49483e&quot;; BgStatus = &quot;#272822&quot;; BgFocus = &quot;#49483e&quot;
+<a id="L62"></a>  62      BorderNormal = &quot;#75715e&quot;; BorderFocus = &quot;#66d9ef&quot;
+<a id="L63"></a>  63      ColorPass = &quot;#a6e22e&quot;; ColorFail = &quot;#f92672&quot;; ColorWarn = &quot;#e6db74&quot;; ColorInfo = &quot;#66d9ef&quot;
+<a id="L64"></a>  64      SynKeyword = &quot;#f92672&quot;; SynString = &quot;#e6db74&quot;; SynComment = &quot;#75715e&quot;; SynNumber = &quot;#ae81ff&quot;
+<a id="L65"></a>  65      SynOperator = &quot;#f92672&quot;; SynType = &quot;#66d9ef&quot;; SynFunction = &quot;#a6e22e&quot;; SynVariable = &quot;#f8f8f2&quot;
+<a id="L66"></a>  66      SynPunctuation = &quot;#f8f8f2&quot;; SynConstant = &quot;#ae81ff&quot;; SynModule = &quot;#66d9ef&quot;
+<a id="L67"></a>  67      SynAttribute = &quot;#a6e22e&quot;; SynDirective = &quot;#f92672&quot;; SynProperty = &quot;#66d9ef&quot;
+<a id="L68"></a>  68    }
+<a id="L69"></a>  69  
+<a id="L70"></a>  70    let dracula : ThemeConfig = {
+<a id="L71"></a>  71      FgDefault = &quot;#f8f8f2&quot;; FgDim = &quot;#b0b8cd&quot;; FgGreen = &quot;#50fa7b&quot;; FgRed = &quot;#ff5555&quot;
+<a id="L72"></a>  72      FgYellow = &quot;#f1fa8c&quot;; FgCyan = &quot;#8be9fd&quot;; FgBlue = &quot;#8be9fd&quot;; FgMagenta = &quot;#bd93f9&quot;
+<a id="L73"></a>  73      BgDefault = &quot;#282a36&quot;; BgPanel = &quot;#44475a&quot;; BgEditor = &quot;#282a36&quot;
+<a id="L74"></a>  74      BgSelection = &quot;#44475a&quot;; BgStatus = &quot;#282a36&quot;; BgFocus = &quot;#6272a4&quot;
+<a id="L75"></a>  75      BorderNormal = &quot;#6272a4&quot;; BorderFocus = &quot;#bd93f9&quot;
+<a id="L76"></a>  76      ColorPass = &quot;#50fa7b&quot;; ColorFail = &quot;#ff5555&quot;; ColorWarn = &quot;#f1fa8c&quot;; ColorInfo = &quot;#8be9fd&quot;
+<a id="L77"></a>  77      SynKeyword = &quot;#ff79c6&quot;; SynString = &quot;#f1fa8c&quot;; SynComment = &quot;#6272a4&quot;; SynNumber = &quot;#bd93f9&quot;
+<a id="L78"></a>  78      SynOperator = &quot;#ff79c6&quot;; SynType = &quot;#8be9fd&quot;; SynFunction = &quot;#50fa7b&quot;; SynVariable = &quot;#f8f8f2&quot;
+<a id="L79"></a>  79      SynPunctuation = &quot;#f8f8f2&quot;; SynConstant = &quot;#bd93f9&quot;; SynModule = &quot;#8be9fd&quot;
+<a id="L80"></a>  80      SynAttribute = &quot;#50fa7b&quot;; SynDirective = &quot;#ff79c6&quot;; SynProperty = &quot;#8be9fd&quot;
+<a id="L81"></a>  81    }
+<a id="L82"></a>  82  
+<a id="L83"></a>  83    let nordic : ThemeConfig = {
+<a id="L84"></a>  84      FgDefault = &quot;#d8dee9&quot;; FgDim = &quot;#b5becd&quot;; FgGreen = &quot;#a3be8c&quot;; FgRed = &quot;#bf616a&quot;
+<a id="L85"></a>  85      FgYellow = &quot;#ebcb8b&quot;; FgCyan = &quot;#88c0d0&quot;; FgBlue = &quot;#81a1c1&quot;; FgMagenta = &quot;#b48ead&quot;
+<a id="L86"></a>  86      BgDefault = &quot;#2e3440&quot;; BgPanel = &quot;#3b4252&quot;; BgEditor = &quot;#2e3440&quot;
+<a id="L87"></a>  87      BgSelection = &quot;#434c5e&quot;; BgStatus = &quot;#2e3440&quot;; BgFocus = &quot;#434c5e&quot;
+<a id="L88"></a>  88      BorderNormal = &quot;#4c566a&quot;; BorderFocus = &quot;#81a1c1&quot;
+<a id="L89"></a>  89      ColorPass = &quot;#a3be8c&quot;; ColorFail = &quot;#bf616a&quot;; ColorWarn = &quot;#ebcb8b&quot;; ColorInfo = &quot;#88c0d0&quot;
+<a id="L90"></a>  90      SynKeyword = &quot;#81a1c1&quot;; SynString = &quot;#a3be8c&quot;; SynComment = &quot;#616e88&quot;; SynNumber = &quot;#b48ead&quot;
+<a id="L91"></a>  91      SynOperator = &quot;#81a1c1&quot;; SynType = &quot;#8fbcbb&quot;; SynFunction = &quot;#88c0d0&quot;; SynVariable = &quot;#d8dee9&quot;
+<a id="L92"></a>  92      SynPunctuation = &quot;#d8dee9&quot;; SynConstant = &quot;#b48ead&quot;; SynModule = &quot;#8fbcbb&quot;
+<a id="L93"></a>  93      SynAttribute = &quot;#81a1c1&quot;; SynDirective = &quot;#81a1c1&quot;; SynProperty = &quot;#88c0d0&quot;
+<a id="L94"></a>  94    }
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    let oneDark : ThemeConfig = Theme.defaults
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// All built-in presets as (name, config) pairs.
+<a id="L99"></a>  99    let all : (string * ThemeConfig) list = [
+<a id="L100"></a> 100      &quot;One Dark&quot;, oneDark
+<a id="L101"></a> 101      &quot;Kanagawa&quot;, kanagawa
+<a id="L102"></a> 102      &quot;Tokyo Night&quot;, tokyoNight
+<a id="L103"></a> 103      &quot;Gruvbox&quot;, gruvbox
+<a id="L104"></a> 104      &quot;Catppuccin Mocha&quot;, catppuccinMocha
+<a id="L105"></a> 105      &quot;Monokai&quot;, monokai
+<a id="L106"></a> 106      &quot;Dracula&quot;, dracula
+<a id="L107"></a> 107      &quot;Nordic&quot;, nordic
+<a id="L108"></a> 108    ]
+<a id="L109"></a> 109  
+<a id="L110"></a> 110    /// Find a preset by name (case-insensitive).
+<a id="L111"></a> 111    let tryFind (name: string) : ThemeConfig option =
+<a id="L112"></a> 112      all |&gt; List.tryFind (fun (n, _) -&gt; n.Equals(name, System.StringComparison.OrdinalIgnoreCase))
+<a id="L113"></a> 113      |&gt; Option.map snd
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    /// A theme name nobody ships: what `/dashboard/set-theme` or the themes file asked for that is not in `all`.
+<a id="L116"></a> 116    type UnknownTheme = UnknownTheme of name: string
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    /// What the refusal says: the name, and the names there are.
+<a id="L119"></a> 119    let describeUnknown (UnknownTheme name) : string =
+<a id="L120"></a> 120      sprintf &quot;There is no theme named %s. The themes are %s.&quot; name (all |&gt; List.map fst |&gt; String.concat &quot;, &quot;)
+<a id="L121"></a> 121  
+<a id="L122"></a> 122    /// The preset a theme name means, in the preset&#39;s own spelling, matched without regard to case. Anything else is
+<a id="L123"></a> 123    /// refused: the dashboard writes a saved name into the page of every later tab for that directory, so a name that is not
+<a id="L124"></a> 124    /// a preset is never saved and never drawn.
+<a id="L125"></a> 125    let known (name: string) : Result&lt;string, UnknownTheme&gt; =
+<a id="L126"></a> 126      match all |&gt; List.tryFind (fun (preset, _) -&gt; preset.Equals(name, System.StringComparison.OrdinalIgnoreCase)) with
+<a id="L127"></a> 127      | Some(preset, _) -&gt; Ok preset
+<a id="L128"></a> 128      | None -&gt; Error(UnknownTheme(match isNull name with | true -&gt; &quot;&quot; | false -&gt; name))
+<a id="L129"></a> 129  
+<a id="L130"></a> 130    /// Get the next theme after the given one (cycles through all presets).
+<a id="L131"></a> 131    let cycleNext (current: ThemeConfig) : string * ThemeConfig =
+<a id="L132"></a> 132      let idx =
+<a id="L133"></a> 133        all |&gt; List.tryFindIndex (fun (_, t) -&gt; t = current)
+<a id="L134"></a> 134        |&gt; Option.defaultValue -1
+<a id="L135"></a> 135      let next = (idx + 1) % all.Length
+<a id="L136"></a> 136      all.[next]
+<a id="L137"></a> 137  
+</pre></body></html>

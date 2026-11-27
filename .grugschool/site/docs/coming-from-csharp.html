@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>🔷 Coming from C#?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-c">🔷 Coming from C#?</h1>
+<p>Same .NET runtime, same NuGet packages, same <code>dotnet</code> CLI. I didn't build SageFs to get you off .NET. I built it because a 3-line idea kept costing me a <code>public class AbstractRepositoryFactoryImpl</code> to express.</p>
+<p>What you get to leave behind: 50-line classes for something that's one record, null reference exceptions, and <code>dotnet watch</code> taking ten seconds to notice you fixed the typo.</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li>Records are immutable value objects with structural equality, in one line</li>
+<li>Discriminated unions give you <code>sealed class + pattern matching</code> without the ceremony</li>
+<li><code>Result&lt;'T, 'TError&gt;</code> replaces <code>try/catch</code> for the failures you actually expect</li>
+<li>SageFs hot reload uses Harmony to patch running code, so a lot of edits apply without a full rebuild or restart. The edits it can't patch, it tells you about, instead of pretending it worked</li>
+</ul>
+<p><strong>→ <a href="../samples/from-csharp/hello.fsx">Start here: <code>samples/from-csharp/hello.fsx</code></a></strong></p>
+<pre><code class="language-fsharp">// C#: public record Person(string Name, int Age);  // 1 line in modern C#
+// F#: one line too, but with structural equality, hashCode, and copy-with:
+type Person = { Name: string; Age: int }
+
+let alice = { Name = &quot;Alice&quot;; Age = 30 }
+let older  = { alice with Age = 31 }   // alice is unchanged — immutability is the default
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

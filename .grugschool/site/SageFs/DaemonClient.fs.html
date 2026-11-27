@@ -1,0 +1,337 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/DaemonClient.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/DaemonClient.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Net.Http
+<a id="L5"></a>   5  open System.Text.Json
+<a id="L6"></a>   6  open System.Threading
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  /// State received from the daemon&#39;s /api/state SSE stream.
+<a id="L9"></a>   9  type DaemonRegionData = {
+<a id="L10"></a>  10    Id: string
+<a id="L11"></a>  11    Content: string
+<a id="L12"></a>  12    Cursor: RegionCursor option
+<a id="L13"></a>  13    Completions: CompletionOverlay option
+<a id="L14"></a>  14    LineAnnotations: Features.LiveTesting.LineAnnotation array
+<a id="L15"></a>  15  }
+<a id="L16"></a>  16  
+<a id="L17"></a>  17  module DaemonRegionData =
+<a id="L18"></a>  18    let toRenderRegion (d: DaemonRegionData) : RenderRegion =
+<a id="L19"></a>  19      { Id = d.Id
+<a id="L20"></a>  20        Flags = RegionFlags.None
+<a id="L21"></a>  21        Content = d.Content
+<a id="L22"></a>  22        Affordances = []
+<a id="L23"></a>  23        Cursor = d.Cursor
+<a id="L24"></a>  24        Completions = d.Completions
+<a id="L25"></a>  25        LineAnnotations = d.LineAnnotations }
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  /// State event received from the daemon&#39;s /api/state SSE stream.
+<a id="L28"></a>  28  type StateEvent = {
+<a id="L29"></a>  29    SessionId: string
+<a id="L30"></a>  30    SessionState: string
+<a id="L31"></a>  31    EvalCount: int
+<a id="L32"></a>  32    AvgMs: float
+<a id="L33"></a>  33    ActiveWorkingDir: string
+<a id="L34"></a>  34    LiveTestingStatus: string
+<a id="L35"></a>  35    WatchedCount: int
+<a id="L36"></a>  36    Regions: DaemonRegionData list
+<a id="L37"></a>  37    /// Test name → (filePath, startLine) for jump-to-source (F12).
+<a id="L38"></a>  38    TestSourceLocations: Map&lt;string, string * int&gt;
+<a id="L39"></a>  39    /// Current workflow label: &quot;REPL&quot; or &quot;Live&quot;.
+<a id="L40"></a>  40    WorkflowLabel: string
+<a id="L41"></a>  41    /// Current REPL capability: &quot;Full&quot; or &quot;ExpressionOnly&quot;.
+<a id="L42"></a>  42    ReplCapability: string
+<a id="L43"></a>  43    /// Whether browser hot reload is active in this session.
+<a id="L44"></a>  44    HotReloadActive: bool
+<a id="L45"></a>  45  }
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  /// Shared daemon client logic for both TUI and GUI.
+<a id="L48"></a>  48  module DaemonClient =
+<a id="L49"></a>  49  
+<a id="L50"></a>  50    /// Parse the JSON payload from the /api/state SSE stream.
+<a id="L51"></a>  51    let parseStateEvent (json: string) : StateEvent option =
+<a id="L52"></a>  52      try
+<a id="L53"></a>  53        use doc = JsonDocument.Parse(json)
+<a id="L54"></a>  54        let root = doc.RootElement
+<a id="L55"></a>  55        let sessionId =
+<a id="L56"></a>  56          match root.TryGetProperty(&quot;sessionId&quot;) with
+<a id="L57"></a>  57          | true, el -&gt; el.GetString()
+<a id="L58"></a>  58          | _ -&gt; &quot;&quot;
+<a id="L59"></a>  59        let sessionState = root.GetProperty(&quot;sessionState&quot;).GetString()
+<a id="L60"></a>  60        let evalCount = root.GetProperty(&quot;evalCount&quot;).GetInt32()
+<a id="L61"></a>  61        let regions =
+<a id="L62"></a>  62          root.GetProperty(&quot;regions&quot;).EnumerateArray()
+<a id="L63"></a>  63          |&gt; Seq.map (fun el -&gt;
+<a id="L64"></a>  64            let id = el.GetProperty(&quot;id&quot;).GetString()
+<a id="L65"></a>  65            let content = el.GetProperty(&quot;content&quot;).GetString()
+<a id="L66"></a>  66            let cursor =
+<a id="L67"></a>  67              match el.TryGetProperty(&quot;cursor&quot;) with
+<a id="L68"></a>  68              | true, cursorEl when cursorEl.ValueKind &lt;&gt; JsonValueKind.Null -&gt;
+<a id="L69"></a>  69                Some { Line = cursorEl.GetProperty(&quot;line&quot;).GetInt32()
+<a id="L70"></a>  70                       Col = cursorEl.GetProperty(&quot;col&quot;).GetInt32() }
+<a id="L71"></a>  71              | _ -&gt; None
+<a id="L72"></a>  72            let completions =
+<a id="L73"></a>  73              match el.TryGetProperty(&quot;completions&quot;) with
+<a id="L74"></a>  74              | true, compEl when compEl.ValueKind &lt;&gt; JsonValueKind.Null -&gt;
+<a id="L75"></a>  75                let items =
+<a id="L76"></a>  76                  compEl.GetProperty(&quot;items&quot;).EnumerateArray()
+<a id="L77"></a>  77                  |&gt; Seq.map (fun i -&gt; i.GetString())
+<a id="L78"></a>  78                  |&gt; Seq.toList
+<a id="L79"></a>  79                let idx = compEl.GetProperty(&quot;selectedIndex&quot;).GetInt32()
+<a id="L80"></a>  80                Some { Items = items; SelectedIndex = idx }
+<a id="L81"></a>  81              | _ -&gt; None
+<a id="L82"></a>  82            let lineAnnotations =
+<a id="L83"></a>  83              match el.TryGetProperty(&quot;lineAnnotations&quot;) with
+<a id="L84"></a>  84              | true, annEl when annEl.ValueKind = JsonValueKind.Array -&gt;
+<a id="L85"></a>  85                annEl.EnumerateArray()
+<a id="L86"></a>  86                |&gt; Seq.choose (fun a -&gt;
+<a id="L87"></a>  87                  try
+<a id="L88"></a>  88                    let line = a.GetProperty(&quot;line&quot;).GetInt32()
+<a id="L89"></a>  89                    let iconStr = a.GetProperty(&quot;icon&quot;).GetString()
+<a id="L90"></a>  90                    let tooltip =
+<a id="L91"></a>  91                      match a.TryGetProperty(&quot;tooltip&quot;) with
+<a id="L92"></a>  92                      | true, t -&gt; t.GetString()
+<a id="L93"></a>  93                      | _ -&gt; &quot;&quot;
+<a id="L94"></a>  94                    match Features.LiveTesting.GutterIcon.parseLabel iconStr with
+<a id="L95"></a>  95                    | Some icon -&gt;
+<a id="L96"></a>  96                      Some { Features.LiveTesting.LineAnnotation.Line = line
+<a id="L97"></a>  97                             Features.LiveTesting.LineAnnotation.Icon = icon
+<a id="L98"></a>  98                             Features.LiveTesting.LineAnnotation.Tooltip = tooltip }
+<a id="L99"></a>  99                    | None -&gt; None
+<a id="L100"></a> 100                  with ex -&gt;
+<a id="L101"></a> 101                    Utils.Log.warn &quot;[DaemonClient] LineAnnotation parse failed: %s&quot; ex.Message
+<a id="L102"></a> 102                    None)
+<a id="L103"></a> 103                |&gt; Seq.toArray
+<a id="L104"></a> 104              | _ -&gt; [||]
+<a id="L105"></a> 105            { Id = id; Content = content; Cursor = cursor; Completions = completions; LineAnnotations = lineAnnotations })
+<a id="L106"></a> 106          |&gt; Seq.toList
+<a id="L107"></a> 107        let avgMs =
+<a id="L108"></a> 108          match root.TryGetProperty(&quot;avgMs&quot;) with
+<a id="L109"></a> 109          | true, el -&gt; el.GetDouble()
+<a id="L110"></a> 110          | _ -&gt; 0.0
+<a id="L111"></a> 111        let activeWorkingDir =
+<a id="L112"></a> 112          match root.TryGetProperty(&quot;activeWorkingDir&quot;) with
+<a id="L113"></a> 113          | true, el -&gt; el.GetString()
+<a id="L114"></a> 114          | _ -&gt; &quot;&quot;
+<a id="L115"></a> 115        let liveTestingStatus =
+<a id="L116"></a> 116          match root.TryGetProperty(&quot;liveTestingStatus&quot;) with
+<a id="L117"></a> 117          | true, el -&gt; el.GetString()
+<a id="L118"></a> 118          | _ -&gt; &quot;&quot;
+<a id="L119"></a> 119        let watchedCount =
+<a id="L120"></a> 120          match root.TryGetProperty(&quot;watchedCount&quot;) with
+<a id="L121"></a> 121          | true, el -&gt; el.GetInt32()
+<a id="L122"></a> 122          | _ -&gt; 0
+<a id="L123"></a> 123        let testSourceLocations =
+<a id="L124"></a> 124          match root.TryGetProperty(&quot;testSourceLocations&quot;) with
+<a id="L125"></a> 125          | true, el when el.ValueKind = JsonValueKind.Array -&gt;
+<a id="L126"></a> 126            el.EnumerateArray()
+<a id="L127"></a> 127            |&gt; Seq.choose (fun loc -&gt;
+<a id="L128"></a> 128              try
+<a id="L129"></a> 129                let name = loc.GetProperty(&quot;testName&quot;).GetString()
+<a id="L130"></a> 130                let file = loc.GetProperty(&quot;filePath&quot;).GetString()
+<a id="L131"></a> 131                let line = loc.GetProperty(&quot;startLine&quot;).GetInt32()
+<a id="L132"></a> 132                Some (name, (file, line))
+<a id="L133"></a> 133              with _ -&gt; None)
+<a id="L134"></a> 134            |&gt; Map.ofSeq
+<a id="L135"></a> 135          | _ -&gt; Map.empty
+<a id="L136"></a> 136        let workflowLabel =
+<a id="L137"></a> 137          match root.TryGetProperty(&quot;workflowLabel&quot;) with
+<a id="L138"></a> 138          | true, el -&gt; el.GetString()
+<a id="L139"></a> 139          | _ -&gt; &quot;REPL&quot;
+<a id="L140"></a> 140        let replCapability =
+<a id="L141"></a> 141          match root.TryGetProperty(&quot;replCapability&quot;) with
+<a id="L142"></a> 142          | true, el -&gt; el.GetString()
+<a id="L143"></a> 143          | _ -&gt; &quot;Full&quot;
+<a id="L144"></a> 144        let hotReloadActive =
+<a id="L145"></a> 145          match root.TryGetProperty(&quot;hotReloadActive&quot;) with
+<a id="L146"></a> 146          | true, el -&gt; el.GetBoolean()
+<a id="L147"></a> 147          | _ -&gt; false
+<a id="L148"></a> 148        Some {
+<a id="L149"></a> 149          SessionId = sessionId
+<a id="L150"></a> 150          SessionState = sessionState
+<a id="L151"></a> 151          EvalCount = evalCount
+<a id="L152"></a> 152          AvgMs = avgMs
+<a id="L153"></a> 153          ActiveWorkingDir = activeWorkingDir
+<a id="L154"></a> 154          LiveTestingStatus = liveTestingStatus
+<a id="L155"></a> 155          WatchedCount = watchedCount
+<a id="L156"></a> 156          Regions = regions
+<a id="L157"></a> 157          TestSourceLocations = testSourceLocations
+<a id="L158"></a> 158          WorkflowLabel = workflowLabel
+<a id="L159"></a> 159          ReplCapability = replCapability
+<a id="L160"></a> 160          HotReloadActive = hotReloadActive
+<a id="L161"></a> 161        }
+<a id="L162"></a> 162      with ex -&gt;
+<a id="L163"></a> 163        Utils.Log.warn &quot;[DaemonClient] parseStateEvent failed: %s\n%s&quot; ex.Message (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L164"></a> 164        None
+<a id="L165"></a> 165  
+<a id="L166"></a> 166    /// Map an EditorAction to a (name, value) pair, attaching the session the
+<a id="L167"></a> 167    /// CALLER believes it is talking to.
+<a id="L168"></a> 168    ///
+<a id="L169"></a> 169    /// This is what lets a client name its session for an action that mutates
+<a id="L170"></a> 170    /// one, instead of first moving the daemon&#39;s shared active-session pointer and
+<a id="L171"></a> 171    /// then hoping nothing else moves it before the action is handled — which is
+<a id="L172"></a> 172    /// exactly the race that let two clients act on each other&#39;s session.
+<a id="L173"></a> 173    /// Actions that are not session-scoped are mapped exactly as before.
+<a id="L174"></a> 174    let actionToApiWithSession (sessionId: string option) (action: EditorAction) : (string * string option) option =
+<a id="L175"></a> 175      let withSession (name: string) (value: string option) =
+<a id="L176"></a> 176        match sessionId with
+<a id="L177"></a> 177        | None -&gt; Some (name, value)
+<a id="L178"></a> 178        // Session-scoped mutation: name the session so the daemon can target it
+<a id="L179"></a> 179        // explicitly rather than inferring it from ambient state.
+<a id="L180"></a> 180        | Some sid -&gt; Some (name, Some sid)
+<a id="L181"></a> 181      match action with
+<a id="L182"></a> 182      | EditorAction.InsertChar c -&gt; Some (&quot;insertChar&quot;, Some (c.ToString()))
+<a id="L183"></a> 183      | EditorAction.NewLine -&gt; Some (&quot;newLine&quot;, None)
+<a id="L184"></a> 184      | EditorAction.Submit -&gt; Some (&quot;submit&quot;, None)
+<a id="L185"></a> 185      | EditorAction.Cancel -&gt; Some (&quot;cancel&quot;, None)
+<a id="L186"></a> 186      | EditorAction.DeleteBackward -&gt; Some (&quot;deleteBackward&quot;, None)
+<a id="L187"></a> 187      | EditorAction.DeleteForward -&gt; Some (&quot;deleteForward&quot;, None)
+<a id="L188"></a> 188      | EditorAction.DeleteWord -&gt; Some (&quot;deleteWord&quot;, None)
+<a id="L189"></a> 189      | EditorAction.MoveCursor Direction.Up -&gt; Some (&quot;moveUp&quot;, None)
+<a id="L190"></a> 190      | EditorAction.MoveCursor Direction.Down -&gt; Some (&quot;moveDown&quot;, None)
+<a id="L191"></a> 191      | EditorAction.MoveCursor Direction.Left -&gt; Some (&quot;moveLeft&quot;, None)
+<a id="L192"></a> 192      | EditorAction.MoveCursor Direction.Right -&gt; Some (&quot;moveRight&quot;, None)
+<a id="L193"></a> 193      | EditorAction.SetCursorPosition (line, col) -&gt; Some (&quot;setCursorPosition&quot;, Some (sprintf &quot;%d,%d&quot; line col))
+<a id="L194"></a> 194      | EditorAction.MoveWordForward -&gt; Some (&quot;moveWordForward&quot;, None)
+<a id="L195"></a> 195      | EditorAction.MoveWordBackward -&gt; Some (&quot;moveWordBackward&quot;, None)
+<a id="L196"></a> 196      | EditorAction.MoveToLineStart -&gt; Some (&quot;moveToLineStart&quot;, None)
+<a id="L197"></a> 197      | EditorAction.MoveToLineEnd -&gt; Some (&quot;moveToLineEnd&quot;, None)
+<a id="L198"></a> 198      | EditorAction.Undo -&gt; Some (&quot;undo&quot;, None)
+<a id="L199"></a> 199      | EditorAction.SelectAll -&gt; Some (&quot;selectAll&quot;, None)
+<a id="L200"></a> 200      | EditorAction.SelectWord -&gt; Some (&quot;selectWord&quot;, None)
+<a id="L201"></a> 201      | EditorAction.TriggerCompletion -&gt; Some (&quot;triggerCompletion&quot;, None)
+<a id="L202"></a> 202      | EditorAction.AcceptCompletion -&gt; Some (&quot;acceptCompletion&quot;, None)
+<a id="L203"></a> 203      | EditorAction.DismissCompletion -&gt; Some (&quot;dismissCompletion&quot;, None)
+<a id="L204"></a> 204      | EditorAction.NextCompletion -&gt; Some (&quot;nextCompletion&quot;, None)
+<a id="L205"></a> 205      | EditorAction.PreviousCompletion -&gt; Some (&quot;previousCompletion&quot;, None)
+<a id="L206"></a> 206      | EditorAction.HistoryPrevious -&gt; Some (&quot;historyPrevious&quot;, None)
+<a id="L207"></a> 207      | EditorAction.HistoryNext -&gt; Some (&quot;historyNext&quot;, None)
+<a id="L208"></a> 208      | EditorAction.DeleteToEndOfLine -&gt; Some (&quot;deleteToEndOfLine&quot;, None)
+<a id="L209"></a> 209      | EditorAction.Redo -&gt; Some (&quot;redo&quot;, None)
+<a id="L210"></a> 210      | EditorAction.ToggleSessionPanel -&gt; Some (&quot;toggleSessionPanel&quot;, None)
+<a id="L211"></a> 211      | EditorAction.ListSessions -&gt; Some (&quot;listSessions&quot;, None)
+<a id="L212"></a> 212      | EditorAction.SwitchSession id -&gt; Some (&quot;switchSession&quot;, Some id)
+<a id="L213"></a> 213      | EditorAction.CreateSession projects -&gt;
+<a id="L214"></a> 214        Some (&quot;createSession&quot;, Some (String.concat &quot;,&quot; projects))
+<a id="L215"></a> 215      | EditorAction.ConfigureWarmupAutoOpen -&gt; Some (&quot;configureWarmupAutoOpen&quot;, None)
+<a id="L216"></a> 216      | EditorAction.StopSession id -&gt; Some (&quot;stopSession&quot;, Some id)
+<a id="L217"></a> 217      | EditorAction.HistorySearch s -&gt; Some (&quot;historySearch&quot;, Some s)
+<a id="L218"></a> 218      | EditorAction.ResetSession -&gt; withSession &quot;resetSession&quot; None
+<a id="L219"></a> 219      | EditorAction.HardResetSession -&gt; withSession &quot;hardResetSession&quot; None
+<a id="L220"></a> 220      | EditorAction.SmartReset -&gt; withSession &quot;smartReset&quot; None
+<a id="L221"></a> 221      | EditorAction.SessionNavUp -&gt; Some (&quot;sessionNavUp&quot;, None)
+<a id="L222"></a> 222      | EditorAction.SessionNavDown -&gt; Some (&quot;sessionNavDown&quot;, None)
+<a id="L223"></a> 223      | EditorAction.SessionSelect -&gt; Some (&quot;sessionSelect&quot;, None)
+<a id="L224"></a> 224      | EditorAction.SessionDelete -&gt; Some (&quot;sessionDelete&quot;, None)
+<a id="L225"></a> 225      | EditorAction.SessionStopOthers -&gt; Some (&quot;sessionStopOthers&quot;, None)
+<a id="L226"></a> 226      | EditorAction.ClearOutput -&gt; Some (&quot;clearOutput&quot;, None)
+<a id="L227"></a> 227      | EditorAction.SessionSetIndex idx -&gt; Some (&quot;sessionSetIndex&quot;, Some (idx.ToString()))
+<a id="L228"></a> 228      | EditorAction.SessionCycleNext -&gt; Some (&quot;sessionCycleNext&quot;, None)
+<a id="L229"></a> 229      | EditorAction.SessionCyclePrev -&gt; Some (&quot;sessionCyclePrev&quot;, None)
+<a id="L230"></a> 230      | EditorAction.PromptChar c -&gt; Some (&quot;promptChar&quot;, Some (c.ToString()))
+<a id="L231"></a> 231      | EditorAction.PromptBackspace -&gt; Some (&quot;promptBackspace&quot;, None)
+<a id="L232"></a> 232      | EditorAction.PromptConfirm -&gt; Some (&quot;promptConfirm&quot;, None)
+<a id="L233"></a> 233      | EditorAction.PromptCancel -&gt; Some (&quot;promptCancel&quot;, None)
+<a id="L234"></a> 234      | EditorAction.SwitchMode _ -&gt; None
+<a id="L235"></a> 235  
+<a id="L236"></a> 236    /// Map an EditorAction to a (name, value) pair for the dispatch API.
+<a id="L237"></a> 237    /// The session-agnostic form: no session id is attached, which is what a
+<a id="L238"></a> 238    /// caller with no session context has. Session-scoped mutations over HTTP
+<a id="L239"></a> 239    /// should use `actionToApiWithSession` so the daemon never has to infer the
+<a id="L240"></a> 240    /// target from ambient state.
+<a id="L241"></a> 241    let actionToApi (action: EditorAction) : (string * string option) option =
+<a id="L242"></a> 242      actionToApiWithSession None action
+<a id="L243"></a> 243  
+<a id="L244"></a> 244    /// Send an EditorAction to the daemon via POST /api/dispatch.
+<a id="L245"></a> 245    let dispatchAction (client: HttpClient) (baseUrl: string) (actionName: string) (value: string option) = task {
+<a id="L246"></a> 246      let payload =
+<a id="L247"></a> 247        match value with
+<a id="L248"></a> 248        | Some v -&gt;
+<a id="L249"></a> 249          Json.serialize Json.standard {| action = actionName; value = v |}
+<a id="L250"></a> 250        | None -&gt;
+<a id="L251"></a> 251          Json.serialize Json.standard {| action = actionName |}
+<a id="L252"></a> 252      let content = new StringContent(payload, Text.Encoding.UTF8, &quot;application/json&quot;)
+<a id="L253"></a> 253      try
+<a id="L254"></a> 254        let! resp = client.PostAsync(sprintf &quot;%s/api/dispatch&quot; baseUrl, content)
+<a id="L255"></a> 255        resp.EnsureSuccessStatusCode() |&gt; ignore
+<a id="L256"></a> 256      with ex -&gt;
+<a id="L257"></a> 257        Utils.Log.warn &quot;[DaemonClient] dispatchAction &#39;%s&#39; failed: %s&quot; actionName ex.Message
+<a id="L258"></a> 258        ()
+<a id="L259"></a> 259    }
+<a id="L260"></a> 260  
+<a id="L261"></a> 261    /// Dispatch an EditorAction to the daemon, naming the session it means.
+<a id="L262"></a> 262    /// Session-scoped mutations are then targeted explicitly instead of via the
+<a id="L263"></a> 263    /// daemon&#39;s shared active-session pointer.
+<a id="L264"></a> 264    let dispatchForSession (client: HttpClient) (baseUrl: string) (sessionId: string option) (action: EditorAction) = task {
+<a id="L265"></a> 265      match actionToApiWithSession sessionId action with
+<a id="L266"></a> 266      | Some (name, value) -&gt; do! dispatchAction client baseUrl name value
+<a id="L267"></a> 267      | None -&gt; ()
+<a id="L268"></a> 268    }
+<a id="L269"></a> 269  
+<a id="L270"></a> 270    /// Dispatch an EditorAction to the daemon (convenience wrapper).
+<a id="L271"></a> 271    let dispatch (client: HttpClient) (baseUrl: string) (action: EditorAction) = task {
+<a id="L272"></a> 272      return! dispatchForSession client baseUrl None action
+<a id="L273"></a> 273    }
+<a id="L274"></a> 274  
+<a id="L275"></a> 275    /// Verify daemon is reachable. Returns Ok baseUrl or Error message.
+<a id="L276"></a> 276    let verifyConnection (daemonInfo: DaemonInfo) = task {
+<a id="L277"></a> 277      let dashboardPort = daemonInfo.DashboardPort
+<a id="L278"></a> 278      let baseUrl = sprintf &quot;http://localhost:%d&quot; dashboardPort
+<a id="L279"></a> 279      use handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+<a id="L280"></a> 280      use client = new HttpClient(handler)
+<a id="L281"></a> 281      try
+<a id="L282"></a> 282        let! resp = client.GetAsync(sprintf &quot;%s/dashboard&quot; baseUrl)
+<a id="L283"></a> 283        resp.EnsureSuccessStatusCode() |&gt; ignore
+<a id="L284"></a> 284        return Ok baseUrl
+<a id="L285"></a> 285      with ex -&gt;
+<a id="L286"></a> 286        return Error (sprintf &quot;Cannot connect to SageFs daemon at %s\n  %s&quot; baseUrl ex.Message)
+<a id="L287"></a> 287    }
+<a id="L288"></a> 288  
+<a id="L289"></a> 289    /// Callback invoked when new state arrives from the SSE stream.
+<a id="L290"></a> 290    type StateCallback = StateEvent -&gt; RenderRegion list -&gt; unit
+<a id="L291"></a> 291  
+<a id="L292"></a> 292    /// Run SSE listener with auto-reconnect. Calls onState for each update.
+<a id="L293"></a> 293    /// Calls onReconnecting when connection drops. Blocks until cancelled.
+<a id="L294"></a> 294    let runSseListener
+<a id="L295"></a> 295      (baseUrl: string)
+<a id="L296"></a> 296      (onState: StateCallback)
+<a id="L297"></a> 297      (onReconnecting: string -&gt; unit)
+<a id="L298"></a> 298      (ct: CancellationToken) = task {
+<a id="L299"></a> 299      let mutable retryDelay = 1000
+<a id="L300"></a> 300      let maxRetryDelay = 30000
+<a id="L301"></a> 301      while not ct.IsCancellationRequested do
+<a id="L302"></a> 302        try
+<a id="L303"></a> 303          use sseHandler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+<a id="L304"></a> 304          use sseClient = new HttpClient(sseHandler)
+<a id="L305"></a> 305          sseClient.Timeout &lt;- Timeouts.sseKeepAlive
+<a id="L306"></a> 306          let! stream = sseClient.GetStreamAsync(sprintf &quot;%s/api/state&quot; baseUrl, ct)
+<a id="L307"></a> 307          use reader = new IO.StreamReader(stream)
+<a id="L308"></a> 308          retryDelay &lt;- 1000
+<a id="L309"></a> 309          while not ct.IsCancellationRequested do
+<a id="L310"></a> 310            let! line = reader.ReadLineAsync(ct)
+<a id="L311"></a> 311            match isNull line with
+<a id="L312"></a> 312            | true -&gt; raise (IO.IOException(&quot;SSE stream ended&quot;))
+<a id="L313"></a> 313            | false -&gt; ()
+<a id="L314"></a> 314            match line.StartsWith(&quot;data: &quot;, System.StringComparison.Ordinal) with
+<a id="L315"></a> 315            | true -&gt;
+<a id="L316"></a> 316              let json = line.Substring(6)
+<a id="L317"></a> 317              match parseStateEvent json with
+<a id="L318"></a> 318              | Some event -&gt;
+<a id="L319"></a> 319                let regions = event.Regions |&gt; List.map DaemonRegionData.toRenderRegion
+<a id="L320"></a> 320                onState event regions
+<a id="L321"></a> 321              | None -&gt; ()
+<a id="L322"></a> 322            | false -&gt; ()
+<a id="L323"></a> 323        with
+<a id="L324"></a> 324        | :? OperationCanceledException -&gt; ()
+<a id="L325"></a> 325        | _ when not ct.IsCancellationRequested -&gt;
+<a id="L326"></a> 326          onReconnecting &quot;reconnecting...&quot;
+<a id="L327"></a> 327          try
+<a id="L328"></a> 328            do! Threading.Tasks.Task.Delay(retryDelay, ct)
+<a id="L329"></a> 329          with :? OperationCanceledException -&gt; ()
+<a id="L330"></a> 330          retryDelay &lt;- min (retryDelay * 2) maxRetryDelay
+<a id="L331"></a> 331    }
+<a id="L332"></a> 332  
+</pre></body></html>

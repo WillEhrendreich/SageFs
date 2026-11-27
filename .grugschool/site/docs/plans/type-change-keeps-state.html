@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Type changes keep your running state</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="type-changes-keep-your-running-state">Type changes keep your running state</h1>
+<p>Roadmap item: <code>type-change-keeps-state</code> (Later, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master <code>8975e898</code>. The working tree held uncommitted edits to <code>SageFs.Core/DevReload.fs</code>, <code>SageFs.Core/SessionManager.fs</code> and <code>SageFs.Host/WorkerMain.fs</code> by another agent, so line numbers for those three files are from <code>git show HEAD:&lt;path&gt;</code>. Corrections to the plan below: <code>DeltaProgram.genNextVersion</code> is in <code>SageFs.Tests/DeltaProgram.fs:262</code> (the plan says <code>MetadataDeltaTests.fs</code>); the <code>hot-reload.md</code> &ldquo;rule 4&rdquo; quote was not found at <code>docs/hot-reload.md:102</code> (that line reads &ldquo;The worker decides what the save did&rdquo;), so re-read before citing it; and <code>delta-adds-fields-and-types</code>, which this item depends on, is still Not started.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Add a field to a record in a <code>run_app</code> app and save: the process keeps its pid, every record it already holds keeps its old fields, new records carry the new field, and the save report names each field the old records now hold a zero for. A field with no honest zero restarts the app and names the field. Gate: new rows in <code>SageFs.Tests/RunAppDeltaTests.fs</code> (the <code>rows</code> table at <code>:60</code>, same shape as <code>rudeStruct</code> at <code>:111</code>) under <code>--integration-host</code>, per runtime (<code>HostRuntime.all</code> is net10 and net11, <code>SageFs.Tests/HotReloadStateHarness.fs:32</code>), for int, float, option, Guid kept and function refused, each asserting the same pid, the old value's other fields, the new value's new field and the <code>Patched</code> verdict. Linux only; the metadata-delta route on Windows and macOS is <code>hot-reload-on-windows-and-macos</code>. Nothing in this item goes green before <code>delta-adds-fields-and-types</code> can emit a field add; what can go green alone is <code>FieldZero</code> and the fix to <code>ShapeMigration</code>.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Three vocabularies for &ldquo;what is this field&rdquo;: <code>SageFs.Core/ShapeMigration.fs</code> <code>kindOf</code> <code>:61</code> (int, int64, uint32, string, char, bool), <code>migrate</code> <code>:83</code>, <code>defaultOf</code> <code>:110</code> (refuses <code>Map</code>, <code>list</code>, <code>option</code>; comment at <code>:17-26</code> records the <code>Map</code> surprise); <code>SageFs.Core/TypeShapeMigration.fs</code> <code>FieldKind = IntField | StringField | BoolField | Undecidable</code> <code>:27-32</code>, <code>decideField ... (hasDefault: bool)</code> <code>:61-64</code>; <code>SageFs.Core/MigrationPlan.fs</code> decides on names alone and calls <code>RestartCost.decideFromLivenessAndMigration</code> <code>:227</code> (defined <code>SageFs.Core/RestartCost.fs:163</code>; <code>Liveness.Unknown</code> at <code>:99</code>).</li>
+<li>Decision chain: <code>SageFs.Host/WorkerMain.fs</code> <code>migrationWorthFor</code> HEAD <code>:927</code>, used at HEAD <code>:1485</code>; <code>SageFs.Core/AppRunOrchestration.fs:182</code> same decider; <code>SageFs.Core/SessionManager.fs</code> HEAD <code>:788-789</code> treats <code>RestartPlan.Migrate</code> like <code>RespawnOnly</code> (no build). What carries a live value across the respawn is still not found; measurement 1 below settles it.</li>
+<li>Registration API: <code>SageFs.Core/RestartBoundaries.fs</code> <code>Registry</code> <code>:133</code>, <code>Declare</code> <code>:167</code>, <code>DeclareWithMigration</code> <code>:172</code>, <code>DeclareWithSubject</code> <code>:187</code>; the only callers are tests (<code>SageFs.Tests/ShapeMigrationTests.fs:132,179</code>).</li>
+<li>Delta route: <code>SageFs.Core/Features/PatchRoute.fs:28-32</code> <code>choose</code> sends only <code>ReloadPlan.PatchFunctions</code> to the delta; <code>SageFs.Core/Features/ReloadPlanning.fs:224,298</code> rules a <code>TypeChanged</code> a <code>RestartReason.TypeShapeChanged</code> before any build; <code>SageFs.Core/Features/MetadataDelta/MethodDiff.fs:221-234</code> <code>compareType</code> refuses <code>FieldsChanged</code>, <code>PropertiesOrEventsChanged</code>, <code>AttributesChanged</code>; cases in <code>MetadataDelta/RudeCause.fs:46-76</code>. Capabilities read at <code>MetadataDelta/DeltaApply.fs:104</code> (<code>GetCapabilities</code> by reflection); <code>DeltaWriter.fs:45</code> names <code>AddMethodToExistingType</code>. How many capability names the repo checks is <code>[not verified]</code>.</li>
+<li>Report: <code>SageFs.Core/DevReload.fs</code> HEAD <code>:199</code> <code>KeptStateReport</code>, <code>:241</code> <code>Declarations</code>; the dashboard and <code>get_session_status</code> show <code>lastReload</code>; nvim reads it in <code>~/Work/sagefs.nvim/lua/sagefs/status_fields.lua:30-31</code>.</li>
+<li>Outcome harness: <code>SageFs.Tests/RunAppDeltaTests.fs</code> rows <code>:60</code>, registered through <code>Integration.hostListConcurrent</code> <code>:283-285</code>; fixture <code>SageFs.Tests/fixtures/RunAppDeltaFixture/Handlers.fs</code> (<code>type Dim = { W: int }</code> <code>:108</code>, <code>Counter</code> <code>:44</code>, <code>Shape</code>/<code>Square</code> <code>:95-98</code>). Sim: <code>SageFs.Simulation/DeltaRouteSim.fs</code> (<code>Op</code> <code>:36-50</code>: <code>Edit | Prepare | Apply | ArmFault | ReplaceProcess | Respawn | AttachDebugger</code>). Child-process harness: <code>SageFs.Tests/MetadataDeltaTests.fs:1-7</code> (DeltaChild, <code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code>), programs in <code>SageFs.Tests/DeltaProgram.fs</code> (<code>Program</code> <code>:66</code>, <code>genNextVersion</code> <code>:262</code>).</li>
+<li>Nothing of the design exists: no <code>FieldZero.fs</code>, no <code>FieldZeroTests.fs</code> (checked). <code>ReloadPlanningTests.fs</code> lists at <code>:63,80,154</code>.</li>
+<li>Compile order for the new file: <code>SageFs.Core.fsproj:207</code> <code>TypeShapeMigration.fs</code>, <code>:220</code> <code>RestartCost.fs</code>, <code>:227</code> <code>MigrationPlan.fs</code>, <code>:232</code> <code>ShapeMigration.fs</code>. <code>FieldZero.fs</code> goes before <code>:207</code>.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Measurement 1, no code.</strong> Does <code>Migrate</code> carry a value across a respawn today? From the REPL: <code>run_app</code> on <code>samples/demos/SageFs.Samples.ConsoleTicker</code> (or the <code>RunAppDeltaFixture</code>), a module-level <code>let mutable orders: Order list</code> and a <code>Registry.DeclareWithSubject</code> call with <code>ShapeMigration.hook</code>; add an int field to <code>Order</code>, save, read <code>orders</code> and the pid before and after. Write the answer into <code>Resume here</code>. If the list does not survive, the roadmap sentence &ldquo;can keep its live value today&rdquo; is true only for the FSI-compiled path and <code>docs/granular-restart-scope.md</code> gets a correction in the same commit.</li>
+<li><strong>Measurement 2.</strong> In the DeltaChild harness, add an instance field and a constructor to a class, apply the delta, read the field from an object built before: expect the CLR zero. Also print <code>MetadataUpdater.GetCapabilities()</code> on net10 and net11 and look for <code>AddInstanceFieldToExistingType</code>. If an old instance faults, phase 1 is dead and the item reduces to step 3. Record in <code>Resume here</code>.</li>
+<li><strong>RED</strong> <code>SageFs.Tests/FieldZeroTests.fs</code>: property over generated <code>System.Type</code>s, <code>forType</code> answers <code>ClrDefaultIsHonest</code> exactly for the phase-1 table whatever record or tuple wraps them; examples for float, option, Guid, string (phase 2), a record (refuse). Compile-red. <strong>Green</strong>: <code>SageFs.Core/FieldZero.fs</code> (<code>FieldZero</code> DU, <code>forType</code>, <code>describe</code>), <code>&lt;Compile Include=&quot;FieldZero.fs&quot; /&gt;</code> before <code>TypeShapeMigration.fs</code> at <code>SageFs.Core.fsproj:207</code>; test registered next to <code>ShapeMigrationTests.fs</code> (<code>SageFs.Tests.fsproj:1078</code>). Pure.</li>
+<li><strong>RED</strong> <code>ShapeMigrationTests.fs</code>: &ldquo;a float field survives a migration&rdquo; (red because <code>kindOf</code> has no float). <strong>Green</strong>: <code>kindOf</code> and <code>defaultOf</code> call <code>FieldZero.forType</code>; <code>TypeShapeMigration.decideField</code>'s <code>hasDefault: bool</code> becomes a <code>FieldZero</code>; <code>TypeShapeMigrationTests.fs</code> and <code>TypeShapeMigrationSimTests.fs</code> follow. Pure. This improves the existing path with no other item.</li>
+<li><strong>RED, committed red</strong> (plan tests 3 and 4): rows <code>recordAddsInt</code>, <code>recordAddsFloat</code>, <code>recordAddsOption</code>, <code>recordAddsFunction</code> in <code>RunAppDeltaTests.fs</code>, fixture additions in <code>Handlers.fs</code> (a record in a <code>let mutable</code>, a ref cell, a closure-captured dictionary), and the <code>ReloadPlanningTests.fs</code> planner case. These stay red until the dependency lands; the commit message says so.</li>
+<li><code>RudeCause.FieldHasNoHonestZero of typeName * field * kind</code> in <code>RudeCause.fs</code> and the policy hook the writer calls. Blocked on <code>delta-adds-fields-and-types</code> owning <code>DeltaWriter.fs</code>'s field-add path; this item owns <code>RudeCause.fs</code>.</li>
+<li><code>PatchRoute.choose</code> widening (asks the emitter for a <code>TypeShapeChanged</code> plan when the app is in the worker and delta mode is on), the report's defaulted list in <code>DevReload.fs</code>, <code>ReloadBroadcast.fs</code>, <code>SessionReload.fs</code>; <code>DeltaRouteSim.fs</code> gains <code>AddField k</code>, <code>SaveWithField</code>, <code>ReadOld</code>, <code>ReadNew</code> and invariants T1 to T3 with the two twins. Edge plus sim.</li>
+<li>Phase 2 (string, list, Map) once measurement 3 (does the compiler read record fields through the getter) picks the mechanism.</li>
+<li>Docs: <code>hot-reload.md</code> restart table row for &ldquo;add a field&rdquo;, <code>how-hot-reload-works.md</code>; landmark <code>SageFs.Core/FieldZero.fs</code> at <code>RoadmapItems.fs:355</code>.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> <code>FieldZero.forType typeof&lt;float&gt;</code> and friends before writing the file; <code>run_tests</code> with <code>pattern=FieldZero</code>.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>--summary --filter-test-list &quot;FieldZero&quot;</code>; for the rows, <code>--integration-host --summary --filter-test-list &quot;run_app metadata delta&quot;</code>; read <code>ran=</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code>, then <code>--integration-host --summary</code> (both runtimes; the rows need the FSI host built, which the tier does).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>SAGE-005: <code>FieldHasNoHonestZero of typeName * field * kind</code> is three strings; make them single-case unions or a record.</li>
+<li>The FSI host compiles a fixed file list: if <code>FieldZero.fs</code> is used from a file the host embeds (<code>SageFs.Core.fsproj:187</code> embeds <code>DevReload.fs</code>), it must be added to all three mirrors (<code>FsiHost.fsproj</code>, Core's <code>FsiHost</code> embeds, <code>FsiHostBuild.hostSourceNames</code>) or the host breaks far from the edit. Keep <code>FieldZero</code> out of the host unless the host needs it.</li>
+<li>The <code>rows</code> table runs real hosts: <code>SpawnEnvironment.apply</code> is already in the harness; do not start a process outside it.</li>
+<li>No timing-sensitive tests: rows wait on the <code>Patched</code> frame and the app's own response.</li>
+<li><code>lastReload</code> gaining a field is a wire change: <code>Plugin: done &lt;show defaulted fields in status_fields.lua&gt;</code>, plugin first.</li>
+<li>Budgets only go down; <code>DevReload.fs</code> is not in the <code>fileSize</code> table today <code>[not verified]</code>, so check <code>--ratchets</code> after step 7.</li>
+<li>Commit <code>SageFs.Core.fsproj</code> and <code>SageFs.Tests.fsproj</code> whole, by pathspec. Pull before editing <code>DevReload.fs</code>, <code>SessionManager.fs</code>, <code>WorkerMain.fs</code>: another agent has them open.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 2 are a day. Steps 3 to 4 are two days, pure, and stand alone. Step 5 is half a day of red. Steps 6 to 8 wait for <code>delta-adds-fields-and-types</code> (L, not started), so this item's own calendar is a week now and a week after that lands. First commit: measurements 1 and 2 in <code>Resume here</code>. First code commit: step 3's RED.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Carrying a value across a respawn for a removed or retyped field: nothing in the tree transfers an object graph between processes.</li>
+<li>Removing the boundary API: only after measurement 1 says what it does.</li>
+<li><code>use-the-fsharp-compilers-deltas</code>: may absorb the emitter work; <code>FieldZero</code> survives it.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: <code>FieldZero</code> for every kind (property). Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You add a field to a record in a <code>run_app</code> app and save. The app is not restarted, the records it already holds keep every
+field they had, and records built after the save carry the new field. You declared nothing and registered nothing. The save
+report names each field the existing records now hold a default for (&ldquo;Order.Note, 0 existing values&rdquo;), so nothing is silent.
+A field whose kind has no honest default (another record, a function, a string until phase 2) restarts the app and names that
+field.</p>
+<p>The outcome gate adds rows to <code>SageFs.Tests/RunAppDeltaTests.fs</code> (the <code>rows</code> table, same shape as <code>rudeStruct</code>). Matrix: runtime
+(net10, net11) by field kind (int, float, bool, option, DateTime, Guid, enum: kept; string, list, map, record, function:
+restart naming the field) by where the value lives (a module-level <code>let mutable</code>, a ref cell, a dictionary captured by a
+closure). Each kept cell asserts the same process id, an old value that still reads its other fields, a new value with the new
+field, and the verdict <code>Patched</code>. Each refused cell asserts a restart whose reason names the field. No cell skips. This item
+cannot go green before <code>delta-adds-fields-and-types</code> can add a field and its accessors (see Dependencies).</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The user-visible limit, in the roadmap: a record that gains a field keeps its live value only if the app registers a
+boundary, and only for simple fields.</li>
+<li>The registration API is <code>Registry.DeclareWithSubject</code> in <code>SageFs.Core/RestartBoundaries.fs</code> (a <code>Boundary</code> has <code>Id</code>, <code>Holds</code>,
+<code>Migrate</code>, <code>Subject</code>). I found no sample and no doc where an app calls it; <code>SageFs.Tests/ShapeMigrationTests.fs</code> (near line
+132) does. The user's app references only FSharp.Core (<code>samples/demos/SageFs.Samples.ConsoleTicker</code>), so reaching <code>SageFs.Core</code>
+from the app is itself a step the user would have to take.</li>
+<li>The migration is <code>SageFs.Core/ShapeMigration.fs</code>, <code>migrate</code>: records only; it builds the new value through the one-argument-
+per-field constructor of the FSI-compiled type. Its <code>kindOf</code> knows int, int64, uint32, string, char, bool and returns <code>None</code>
+for everything else, and two <code>None</code> kinds compare equal, so a field retyped between two other kinds is caught only when the
+constructor call throws. Its <code>defaultOf</code> supplies a value type's zero, <code>&quot;&quot;</code>, or a type with a parameterless constructor, and
+refuses an F# <code>Map</code>, <code>list</code> or <code>option</code> field.</li>
+<li><code>SageFs.Core/TypeShapeMigration.fs</code> decides on <code>FieldKind = IntField | StringField | BoolField | Undecidable</code>, and takes
+<code>hasDefault: bool</code>. <code>SageFs.Core/MigrationPlan.fs</code> decides on field names alone (&ldquo;a field whose kind actually changed is
+therefore not detected here&rdquo;).</li>
+<li>The decision chain is <code>WorkerMain.fs</code> <code>migrationWorthFor</code> -&gt; <code>RestartCost.decideFromLivenessAndMigration</code> -&gt;
+<code>RestartAction.MigrateAndRespawn</code> -&gt; <code>RestartPlan.Migrate boundaryId</code>. In <code>SessionManager.fs</code> (near line 732) <code>Migrate</code>
+takes the same arm as <code>RespawnOnly</code>: a respawn with no build. What I could not find is what carries the live value from the
+old worker process to the new one. <code>docs/granular-restart-scope.md</code> says the build was dogfooded in a live session, and its
+own text calls an earlier conclusion outdated. Measurement 1 settles it.</li>
+<li>Liveness is unanswered: <code>docs/granular-restart-scope.md</code> records that .NET has no per-type instance count, so
+<code>Liveness.Unknown</code> is the honest answer and pays a build.</li>
+<li>The delta route refuses a type edit in two places. <code>ReloadPlanning</code> rules it a restart before the emitter is asked (row
+<code>rudeStruct</code>, <code>Cause.Planner</code>), and <code>PatchRoute.choose</code> (<code>SageFs.Core/Features/PatchRoute.fs</code>) sends only a <code>PatchFunctions</code>
+plan to the delta. The emitter itself says <code>RudeCause.FieldsChanged</code> and <code>PropertiesOrEventsChanged</code>
+(<code>MethodDiff.fs</code>, <code>compareType</code>).</li>
+<li><code>docs/hot-reload.md</code> rule 4 (&ldquo;when state can't carry over safely ... restart and say why&rdquo;) is the contract this item keeps.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>The route follows the process. A <code>run_app</code> app keeps its process, so the type edit goes through the delta route, the existing
+objects stay where they are, and the CLR gives the new field its zero value in each of them. That makes the zero value the
+whole policy question, and it also makes most of the old migration machinery unneeded for this case.</p>
+<p>Phase 1, kinds whose CLR zero is the honest default. For these the CLR already did the work and no object is touched:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Zero the old objects hold</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>int, int64, uint and friends, float, decimal, byte</td>
+<td>0</td>
+</tr>
+<tr>
+<td>bool</td>
+<td>false</td>
+</tr>
+<tr>
+<td>char</td>
+<td>the NUL character</td>
+</tr>
+<tr>
+<td><code>option</code>, <code>voption</code></td>
+<td><code>None</code> / <code>ValueNone</code></td>
+</tr>
+<tr>
+<td><code>DateTime</code>, <code>DateTimeOffset</code>, <code>TimeSpan</code>, <code>Guid</code></td>
+<td>the type's <code>default</code></td>
+</tr>
+<tr>
+<td>enum</td>
+<td>the member with value 0, if one exists; otherwise refuse</td>
+</tr>
+</tbody>
+</table>
+<p>Phase 2, kinds whose zero is not null: <code>string</code> (<code>&quot;&quot;</code>), <code>list</code> (<code>[]</code>), <code>Map</code> and <code>Set</code> (empty), arrays. The old objects hold
+null here, so a reader would throw. Two ways to fix that, chosen by measurement 3:</p>
+<ul>
+<li>Patch each existing instance's field through reflection (an <code>initonly</code> instance field accepts <code>FieldInfo.SetValue</code>). This
+needs the instances. A heap snapshot through the existing <code>SageFs.Core/Features/GcDumpCapture.fs</code> could list them with a
+cost of a pause. A reflection walk from module-level roots cannot prove it found every instance, and this item fails closed,
+so a walk alone is not enough.</li>
+<li>Write the getter so a null field reads as the zero. Direct <code>ldfld</code> readers inside the generated members (<code>Equals</code>,
+<code>GetHashCode</code>, <code>CompareTo</code>) would need the same rewrite, so this is only viable if measurement 3 shows the compiler reads
+record fields through the getter.</li>
+</ul>
+<p>Pure core, replacing the three overlapping vocabularies above (<code>kindOf</code>, <code>FieldKind</code>, <code>defaultOf</code>) with one:</p>
+<pre><code class="language-fsharp">type FieldZero =                          // closed set; one describe; one wire token
+  | ClrDefaultIsHonest of kind: string    // phase 1
+  | NeedsInstancePatch of kind: string * zero: string   // phase 2
+  | NoHonestZero of kind: string          // refuse, naming the field
+
+module FieldZero =
+  let forType (t: System.Type) : FieldZero            // total; no bool, no option
+  let describe : FieldZero -&gt; string
+</code></pre>
+<p>It lives in a new <code>SageFs.Core/FieldZero.fs</code>. <code>ShapeMigration.migrate</code> switches to it (a fix for the existing path that needs
+nothing else), and the emitter side reads the field's type from the metadata signature and asks the same table by type name,
+so the planner side and the executor cannot disagree. The <code>hasDefault: bool</code> parameter in <code>TypeShapeMigration.decideField</code>
+becomes a <code>FieldZero</code> argument.</p>
+<p>Where the delta route changes (all owned by <code>delta-adds-fields-and-types</code>; this item adds only the policy):</p>
+<ul>
+<li><code>PatchRoute.choose</code> stops sending a <code>TypeShapeChanged</code> plan straight to a restart when the app runs in the worker and the
+delta mode is on. It asks the emitter. If the emitter or <code>FieldZero</code> refuses, the restart reason is the first refusal.</li>
+<li>The delta writer's field-add path calls <code>FieldZero.forType</code> for each added instance field and refuses with a new
+<code>RudeCause.FieldHasNoHonestZero of typeName * field * kind</code>.</li>
+</ul>
+<p>Report. <code>Declarations</code> and the kept-state notice (<code>KeptStateReport</code> in <code>SageFs.Core/DevReload.fs</code>) gain a &ldquo;defaulted&rdquo; list: type,
+field, zero, and how many instances if the phase-2 snapshot counted them. The dashboard and <code>get_session_status</code> show it
+through the existing <code>lastReload</code> object (additive field). Per the repo rule the commit carries a <code>Plugin:</code> trailer; nvim
+reads <code>lastReload</code> through <code>status_fields.lua</code>, so I expect <code>Plugin: done &lt;show defaulted fields&gt;</code>. <code>apiVersion</code> does not move
+for an additive field. Token cost: none, no tool changes.</p>
+<p>Out of scope here, with the reason: carrying a value across a respawn for a type the delta cannot change (a removed field, a
+retyped field). That needs a transfer of a live object graph between two processes, which nothing in the tree does. If
+measurement 1 shows the current <code>Migrate</code> path already does it, the plan is to leave it alone and document it.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, committed with the repo's red-first marker (skill <code>sagefs-workflow</code>):</p>
+<ol>
+<li><code>SageFs.Tests/FieldZeroTests.fs</code>, a property over a generated set of <code>System.Type</code>s: &ldquo;<code>forType</code> answers <code>ClrDefaultIsHonest</code>
+exactly for the kinds in the phase 1 table, whatever record or tuple wraps them&rdquo;. Plus examples: float, option, Guid,
+string (phase 2), a record (refuse). Compile-red today.</li>
+<li><code>ShapeMigrationTests.fs</code>, &ldquo;a float field survives a migration&rdquo;. Fails today because <code>kindOf</code> has no float, so <code>migrate</code>
+refuses a type it could carry.</li>
+<li><code>RunAppDeltaTests.fs</code> rows <code>recordAddsInt</code>, <code>recordAddsFloat</code>, <code>recordAddsOption</code>, and a refusal row <code>recordAddsFunction</code>
+expecting a restart naming the field. The fixture <code>SageFs.Tests/fixtures/RunAppDeltaFixture/Handlers.fs</code> gets a record held in
+a module-level <code>let mutable</code>, a ref cell and a closure-captured dictionary. The first three are red until the delta writer
+adds fields; the refusal row passes once the emitter is the one giving the reason.</li>
+<li>A planner test in <code>ReloadPlanningTests.fs</code>: &ldquo;with the delta route on and the app in the worker, a record gaining a field is
+handed to the emitter&rdquo;. Red until <code>PatchRoute.choose</code> changes.</li>
+</ol>
+<p>Simulation. <code>SageFs.Simulation/DeltaRouteSim.fs</code> gets a program whose &ldquo;type&rdquo; has a list of fields. New ops <code>AddField k</code>,
+<code>SaveWithField</code>, <code>ReadOld</code>, <code>ReadNew</code>. Invariants: T1, a read of an old object never returns a value the program did not
+write or the zero of its kind; T2, a field of a kind with no honest zero is never added without a restart; T3, an old
+object's other fields never change across a field add. Twins: <code>runZeroEverything</code> (a wrong zero for strings) breaks T1;
+<code>runAddAnyKind</code> (skips <code>FieldZero</code>) breaks T2. The deterministic child-process harness (<code>MetadataDeltaTests.fs</code>,
+<code>DeltaProgram.genNextVersion</code>) gets a <code>mutate</code> that adds a field, so the runtime itself answers what an old object holds.</p>
+<p>Tiers: items 1, 2, 4 and the sim in the default suite; item 3 and the harness in <code>--integration-host</code>. No waits on time: rows
+wait on the <code>Patched</code> frame and the app's own responses.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Measure first (below), without code.</li>
+<li><code>FieldZero.fs</code> and its property tests (RED 1 then green). Wire <code>ShapeMigration</code> to it (RED 2 then green). This is
+independent of every other item and improves the existing path today. Files: <code>SageFs.Core/FieldZero.fs</code> (new),
+<code>ShapeMigration.fs</code>, <code>TypeShapeMigration.fs</code>, <code>SageFs.Core.fsproj</code>.</li>
+<li>Commit the RED rows of test 3 and test 4. Files: <code>RunAppDeltaTests.fs</code>, the fixture, <code>ReloadPlanningTests.fs</code>.</li>
+<li><code>RudeCause.FieldHasNoHonestZero</code> and the policy hook the writer calls. Files: <code>RudeCause.fs</code>, <code>DeltaWriter.fs</code>. Waits for
+the field-add path of <code>delta-adds-fields-and-types</code>; coordinate by owning <code>RudeCause.fs</code> here and <code>DeltaWriter.fs</code> there.</li>
+<li><code>PatchRoute.choose</code> widening and the report's defaulted list. Files: <code>PatchRoute.fs</code>, <code>DevReload.fs</code>, <code>ReloadBroadcast.fs</code>,
+<code>SessionReload.fs</code> (parses the new field).</li>
+<li>Phase 2 for strings, lists and maps, once measurement 3 picks the mechanism.</li>
+<li>Docs: <code>hot-reload.md</code> (the restart table row for &ldquo;add a field&rdquo;), <code>how-hot-reload-works.md</code>.</li>
+</ol>
+<p>First week: steps 1 to 3. They need no other item and put the target on the board.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>What <code>Migrate</code> does today across a respawn. Experiment: a <code>run_app</code> app with a module-level <code>let mutable orders: Order list</code>
+and a registered boundary with <code>ShapeMigration.hook</code>; edit <code>Order</code> to add an int field; read <code>orders</code> before and after and
+the pid. If the list survives, find how (it will name the transfer mechanism). If it does not, the roadmap sentence &ldquo;can keep
+its live value today&rdquo; is only true for the FSI-compiled path, and <code>docs/granular-restart-scope.md</code> needs a correction.</li>
+<li>The CLR's answer for an old instance. Experiment in the Cecil child harness: add an instance field and a constructor to a
+class, apply the delta, read the field from an object built before. Expected: zero. Also whether the runtime reports
+<code>AddInstanceFieldToExistingType</code> in <code>MetadataUpdater.GetCapabilities()</code> on net10 and net11 (the repo checks only three
+names today). If an old instance faults, phase 1 is dead and the plan reduces to the <code>FieldZero</code> table.</li>
+<li>Does the F# compiler read a record's fields through the getter in a Debug build? Disassemble the fixture's <code>Handlers.fs</code>
+record. It decides phase 2's mechanism.</li>
+<li>What a snapshot costs. Time <code>GcDumpCapture</code> on the fixture and on <code>SageFs.Core</code>'s size. Over about 2 s, phase 2 becomes an
+opt-in and the default for string fields stays &ldquo;restart, naming it&rdquo;.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Depends on <code>delta-adds-fields-and-types</code> for fields, properties, constructors and custom attribute rows (a record's fields
+carry <code>CompilationMapping</code> attributes, and <code>RudeCause.AttributesChanged</code> refuses attribute changes today). That item depends
+on nothing here.</li>
+<li>Zero in an old object is a silent semantic. The report line is the mitigation, and it must be on every surface that shows
+<code>lastReload</code>. A user who adds <code>Discount: float</code> and sees old orders at 0.0 has been told, and may still be surprised.</li>
+<li>Struct records and structs never take this route; the CLR cannot add to a value type's layout.</li>
+<li>Competes with, and may be absorbed by, <code>Use the F# compiler's own deltas</code> (dotnet/fsharp#19941). The <code>FieldZero</code> policy
+survives that change, because the compiler does not decide what an old object holds.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="12">
+<li>The policy is days. The real work is the field, property, constructor and attribute rows in item 4, and the phase-2
+instance patch, which has no mechanism chosen yet.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Is &ldquo;the zero of the kind, said loudly&rdquo; an acceptable value for old records? The alternative is asking you for an expression
+per field, which breaks &ldquo;needs nothing from you&rdquo;. Recommend the zero, with the report line.</li>
+<li>Strings in phase 1 or phase 2? Recommend phase 2, because a null string in an old object throws on first use.</li>
+<li>Leave the boundary API in place? Recommend yes for now, and remove it only after measurement 1 says what it does.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

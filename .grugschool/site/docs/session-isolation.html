@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Session Isolation Architecture</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="session-isolation-architecture">Session Isolation Architecture</h1>
+<blockquote>
+<p><strong>Status note:</strong> This document records the design that introduced
+per-client session routing. I'm keeping it as a design record rather than
+rewriting it as a live reference, because the &ldquo;before&rdquo; bug below is exactly
+the kind of thing worth remembering how I fixed. What shipped matches this
+design: the dashboard's SSE stream now tracks a per-connection viewing
+session driven by a Datastar signal (<code>viewingSessionId</code>), not a URL query
+parameter or a shared global. See <code>createStreamHandler</code> in
+<code>SageFs/Dashboard.fs</code> if you want to see the real thing instead of the plan
+for it. The clients are editor integrations, dashboard tabs, and MCP
+connections.</p>
+</blockquote>
+<h2 id="problem">Problem</h2>
+<p>A single <code>activeSessionId: string ref</code> in <code>DaemonMode.fs</code> was shared across
+all clients. When one client switched sessions, other clients could be
+forced to switch:</p>
+<pre><code>MCP client calls switch_session(&quot;agent-session&quot;)
+  → sets activeSessionId.Value
+  → dispatches SessionSwitched to Elm
+  → Elm pushes new state via SSE
+  → ALL dashboard browsers switch to the agent session
+  → A user viewing another session in the browser is forced away
+</code></pre>
+<p>I found this one the annoying way: I'd be watching one session's output in
+the browser and an agent working on something unrelated would yank the view
+out from under me. Not a crash, just rude.</p>
+<h3 id="secondary-dashboard-connectivity">Secondary: Dashboard Connectivity</h3>
+<p>When the daemon goes down (e.g., during pack/install cycle), the dashboard
+showed no indication of disconnection. The <code>serverConnected</code> Datastar signal
+was set server-side and stayed <code>true</code> even after the server died. Users sat
+wondering why nothing was happening.</p>
+<h3 id="secondary-session-resume-visibility">Secondary: Session Resume Visibility</h3>
+<p>During startup, sessions resume sequentially but the dashboard only got the
+full session list after ALL sessions had finished resuming. Users saw an
+empty session list for several seconds.</p>
+<h2 id="design-per-client-session-routing">Design: Per-Client Session Routing</h2>
+<h3 id="core-principle">Core Principle</h3>
+<p><strong>Each client connection maintains its own &ldquo;active session&rdquo; independently.</strong>
+No client's session switch affects another client.</p>
+<h3 id="independent-session-scopes">Independent Session Scopes</h3>
+<pre><code>┌─────────────────────────────────────────────────────┐
+│ Daemon (DaemonMode.fs)                              │
+│                                                     │
+│  defaultSessionId: string ref                       │
+│  (used only for &quot;what session should new clients    │
+│   default to?&quot; — never for routing)                 │
+│                                                     │
+│  ┌─────────────┐  ┌──────────────┐  ┌───────────┐  │
+│  │ MCP Conn 1  │  │ Dashboard    │  │ Editor    │  │
+│  │ activeId: A │  │ Browser 1    │  │ activeId  │  │
+│  │             │  │ activeId: B  │  │ C         │  │
+│  ├─────────────┤  ├──────────────┤  └───────────┘  │
+│  │ MCP Conn 2  │  │ Dashboard    │                  │
+│  │ activeId: B │  │ Browser 2    │                  │
+│  │             │  │ activeId: A  │                  │
+│  └─────────────┘  └──────────────┘                  │
+└─────────────────────────────────────────────────────┘
+</code></pre>
+<h3 id="mcp-per-connection-already-correct-scope">MCP: Per-Connection (Already Correct Scope)</h3>
+<p>Each MCP stdio connection gets its own <code>McpContext</code> with its own
+<code>ActiveSessionId: string ref</code>. The fix is to stop <code>switchSession</code> from
+side-effecting the Elm loop:</p>
+<p><strong>Before</strong> (Mcp.fs:907-924):</p>
+<pre><code class="language-fsharp">let switchSession ctx sessionId = task {
+  let! info = ctx.SessionOps.GetSessionInfo sessionId
+  match info with
+  | Some _ -&gt;
+    ctx.ActiveSessionId.Value &lt;- sessionId      // ← per-connection, good
+    notifyElm ctx (SessionSwitched ...)          // ← side-effect on ALL UIs, bad
+    ctx.Dispatch |&gt; Option.iter (fun d -&gt;
+      d (SageFsMsg.Editor EditorAction.ListSessions))  // ← forces UI refresh, bad
+    do! EventStore.appendEvents ...              // ← persistence, good
+    return sprintf &quot;Switched to session '%s'&quot; sessionId
+}
+</code></pre>
+<p><strong>After</strong>:</p>
+<pre><code class="language-fsharp">let switchSession ctx sessionId = task {
+  let! info = ctx.SessionOps.GetSessionInfo sessionId
+  match info with
+  | Some _ -&gt;
+    let prev = !ctx.ActiveSessionId
+    ctx.ActiveSessionId.Value &lt;- sessionId       // per-connection only
+    do! EventStore.appendEvents ...              // persist for restart
+    return sprintf &quot;Switched to session '%s'&quot; sessionId
+  | None -&gt;
+    return sprintf &quot;Error: Session '%s' not found&quot; sessionId
+}
+</code></pre>
+<h3 id="dashboard-per-sse-connection">Dashboard: Per-SSE-Connection</h3>
+<p>Each browser tab opens an SSE connection via <code>/dashboard/stream</code>. At the
+time this was written, <code>pushState()</code> read the global <code>getSessionId()</code>
+closure. The fix was a per-connection session ID:</p>
+<p><strong><code>createStreamHandler</code> changes</strong>:</p>
+<pre><code class="language-fsharp">let createStreamHandler ... getDefaultSessionId ... : HttpHandler =
+  fun ctx -&gt; task {
+    // Per-connection mutable session ID, initialized from daemon default
+    let mutable mySessionId = getDefaultSessionId ()
+
+    let pushState () = task {
+      // Use mySessionId instead of global getSessionId()
+      let state = getSessionStateFor mySessionId
+      ...
+    }
+    ...
+  }
+</code></pre>
+<p><strong>Dashboard switch endpoint</strong> (<code>/dashboard/session/switch/{id}</code>) needed to
+communicate which SSE connection to update. I weighed three options here:</p>
+<ol>
+<li><strong>Cookie-based</strong>: Set a browser cookie with a connection ID, SSE handler reads it</li>
+<li><strong>Signal-based</strong>: Dashboard switch sets a Datastar signal <code>$activeSession</code>, SSE reads it from the POST body</li>
+<li><strong>Direct mutation</strong>: SSE handler exposes a thread-safe slot; switch endpoint finds the right connection and mutates it</li>
+</ol>
+<p>Option 2 (signal-based) is the one that actually shipped, and it's the most
+natural fit for Datastar anyway. The switch POST includes the selected
+session ID, and the SSE handler observes signal changes instead of me
+inventing a second identity scheme just for this.</p>
+<h3 id="dashboard-evalreset-routing">Dashboard Eval/Reset Routing</h3>
+<p>Eval and reset endpoints used to read <code>!activeSessionId</code> to decide which
+session to route to. They needed to route to the <em>requesting browser's</em>
+active session instead.</p>
+<p><strong>Approach</strong>: The eval/reset POST handlers receive the active session from a
+Datastar signal (<code>$activeSession</code>) sent with the request body. The dashboard
+JS already sends signals with POST requests, so this was mostly wiring, not
+new mechanism.</p>
+<pre><code class="language-fsharp">// Dashboard eval reads session from Datastar signal
+let createEvalHandler evalCodeForSession : HttpHandler =
+  fun ctx -&gt; task {
+    let sessionId = Ds.readSignal ctx &quot;activeSession&quot; |&gt; Option.defaultValue &quot;&quot;
+    let! result = evalCodeForSession sessionId code
+    ...
+  }
+</code></pre>
+<h3 id="editor-integrations">Editor Integrations</h3>
+<p>Each supported editor integration keeps its selected session in client
+state and sends that session identity with commands. Switching a session in
+one editor must not change another editor, dashboard tab, or MCP connection.
+That's the whole rule, stated three times in three different subsystems
+because I kept almost breaking it in the fourth.</p>
+<h2 id="dashboard-connectivity-banner">Dashboard Connectivity Banner</h2>
+<h3 id="problem-1">Problem</h3>
+<p>When daemon dies, the <code>serverConnected</code> Datastar signal stays <code>true</code> (it was
+set server-side). The <code>Ds.show &quot;!$serverConnected&quot;</code> binding keeps the
+disconnect banner hidden.</p>
+<h3 id="design-principle">Design Principle</h3>
+<p><strong>The banner is ONLY for problems.</strong> When connected, it's invisible: no
+&ldquo;✅ Connected&rdquo; message. Nobody needs to be told a thing that's supposed to
+work is working; that's just noise. The banner appears only when something
+is wrong (disconnected, reconnecting, error).</p>
+<h3 id="fix">Fix</h3>
+<p>Remove Datastar signal control from the banner. Use pure JS:</p>
+<ol>
+<li><strong>On page load</strong>: Banner starts hidden (<code>display: none</code>); assume things will work</li>
+<li><strong>On SSE stream failure/close</strong>: JS shows the banner (&quot;❌ Disconnected — reconnecting&hellip;&quot;)</li>
+<li><strong>On SSE stream success</strong>: JS hides the banner (back to invisible)</li>
+<li><strong>Reconnection poller</strong>: JS polls <code>/api/daemon-info</code> every 2s. On success, <code>location.reload()</code> to reinitialize Datastar</li>
+</ol>
+<pre><code class="language-javascript">(function() {
+  var origFetch = window.fetch;
+  var reconnecting = false;
+  function showProblem(text) {
+    var b = document.getElementById('server-status');
+    if (b) { b.className = 'conn-banner conn-disconnected'; b.textContent = text; b.style.display = 'block'; }
+  }
+  function hideBanner() {
+    var b = document.getElementById('server-status');
+    if (b) b.style.display = 'none';
+  }
+  function startReconnect() {
+    if (reconnecting) return;
+    reconnecting = true;
+    showProblem('❌ Disconnected — reconnecting...');
+    var interval = setInterval(function() {
+      fetch('/api/daemon-info').then(function(r) {
+        if (r.ok) { clearInterval(interval); location.reload(); }
+      }).catch(function() {});
+    }, 2000);
+  }
+  window.fetch = function(url) {
+    var isStream = typeof url === 'string' &amp;&amp; url.indexOf('/dashboard/stream') !== -1;
+    var p = origFetch.apply(this, arguments);
+    if (isStream) {
+      p.then(function(resp) {
+        if (resp.ok) { reconnecting = false; hideBanner(); }
+        else { startReconnect(); }
+      }).catch(function() { startReconnect(); });
+    }
+    return p;
+  };
+})();
+</code></pre>
+<p>The banner HTML drops the <code>Ds.show</code> binding and starts hidden:</p>
+<pre><code class="language-fsharp">Elem.div [ Attr.id &quot;server-status&quot;; Attr.class' &quot;conn-banner conn-disconnected&quot;; Attr.style &quot;display:none&quot; ] [
+  Text.raw &quot;⏳ Connecting to server...&quot;
+]
+</code></pre>
+<h2 id="incremental-session-resume">Incremental Session Resume</h2>
+<h3 id="problem-2">Problem</h3>
+<p><code>resumeSessions()</code> runs before <code>elmRuntime</code> is defined (line 126 vs 199 in
+DaemonMode.fs at the time). Couldn't dispatch <code>ListSessions</code> from inside the
+loop.</p>
+<h3 id="fix-1">Fix</h3>
+<p>Pass an optional callback to <code>resumeSessions</code>:</p>
+<pre><code class="language-fsharp">let resumeSessions (onSessionResumed: (unit -&gt; unit) option) = task {
+  ...
+  for prev in uniqueByDir do
+    let! result = sessionOps.CreateSession prev.Projects prev.WorkingDir
+    match result with
+    | Ok info -&gt;
+      eprintfn &quot;  Resumed: %s&quot; info
+      onSessionResumed |&gt; Option.iter (fun f -&gt; f ())
+    | Error err -&gt; ...
+}
+</code></pre>
+<p>At the call site (after <code>elmRuntime</code> exists):</p>
+<pre><code class="language-fsharp">do! resumeSessions (Some (fun () -&gt;
+  elmRuntime.Dispatch(SageFsMsg.Editor EditorAction.ListSessions)))
+</code></pre>
+<h2 id="test-plan">Test Plan</h2>
+<p>This is the plan I wrote before touching the code: tests first, contracts
+defined before implementation, same as everywhere else in this repo.</p>
+<h3 id="unit-tests-expecto-in-sagefs.tests">Unit Tests (Expecto, in SageFs.Tests)</h3>
+<h4 id="mcp-session-isolation">1. MCP Session Isolation</h4>
+<pre><code class="language-fsharp">module McpSessionIsolationTests
+
+// Test: MCP switchSession updates only the given context's ActiveSessionId
+// Setup: Two McpContext instances sharing the same SessionOps but different ActiveSessionId refs
+// Act: switchSession ctx1 &quot;session-B&quot;
+// Assert: ctx1.ActiveSessionId = &quot;session-B&quot;, ctx2.ActiveSessionId unchanged
+
+// Test: MCP switchSession does NOT dispatch SessionSwitched to Elm
+// Setup: McpContext with a tracking Dispatch function
+// Act: switchSession ctx &quot;session-B&quot;
+// Assert: Dispatch was NOT called with SessionSwitched (or with any SageFsMsg)
+
+// Test: MCP switchSession persists DaemonSessionSwitched event
+// Setup: McpContext with event store
+// Act: switchSession ctx &quot;session-B&quot;
+// Assert: daemon-sessions stream contains DaemonSessionSwitched event
+
+// Test: MCP switchSession returns error for nonexistent session
+// Setup: McpContext with no sessions
+// Act: switchSession ctx &quot;nonexistent&quot;
+// Assert: returns &quot;Error: Session 'nonexistent' not found&quot;
+
+// Test: Two concurrent MCP connections can have different active sessions
+// Setup: ctx1 with ActiveSessionId = ref &quot;A&quot;, ctx2 with ActiveSessionId = ref &quot;B&quot;
+// Act: switchSession ctx1 &quot;C&quot;
+// Assert: ctx1 active = &quot;C&quot;, ctx2 active = &quot;B&quot;
+</code></pre>
+<h4 id="dashboard-per-connection-session">2. Dashboard Per-Connection Session</h4>
+<pre><code class="language-fsharp">module DashboardSessionIsolationTests
+
+// Test: Dashboard renderSessionStatus uses provided session ID, not global
+// Setup: Two different session IDs
+// Act: renderSessionStatus &quot;Ready&quot; &quot;session-A&quot; &quot;/path/A&quot;
+//      renderSessionStatus &quot;Ready&quot; &quot;session-B&quot; &quot;/path/B&quot;
+// Assert: Each renders with its own session info
+
+// Test: Dashboard parseSessionLines extracts active marker correctly
+// (Existing test — verify it works with multiple active sessions)
+
+// Test: Output filtering by session ID works correctly
+// Setup: OutputLines with mixed session IDs
+// Act: Filter for session &quot;A&quot;
+// Assert: Only session &quot;A&quot; lines returned
+
+// Test: Dashboard eval routes to requesting browser's session (signal-based)
+// Setup: Eval request with Datastar signal $activeSession = &quot;session-B&quot;
+// Act: createEvalHandler receives the request
+// Assert: Eval is routed to session-B, not global active session
+</code></pre>
+<h4 id="dashboard-connectivity">3. Dashboard Connectivity</h4>
+<pre><code class="language-fsharp">module DashboardConnectivityTests
+
+// Test: Connection banner renders without Ds.show binding
+// Setup: renderShell &quot;1.0&quot;
+// Act: Check the server-status div attributes
+// Assert: No data-show attribute, has class &quot;conn-banner conn-disconnected&quot;
+
+// Test: Connection banner has id &quot;server-status&quot;
+// (Snapshot test — verify HTML structure)
+
+// Test: Reconnection script polls /api/daemon-info
+// (Integration test — verify JS behavior in browser)
+// Tagged [Integration]
+</code></pre>
+<h4 id="incremental-session-resume-1">4. Incremental Session Resume</h4>
+<pre><code class="language-fsharp">module SessionResumeTests
+
+// Test: resumeSessions calls onSessionResumed for each successfully resumed session
+// Setup: Mock SessionOps.CreateSession that succeeds
+// Act: resumeSessions (Some callback) with 3 sessions
+// Assert: callback called 3 times
+
+// Test: resumeSessions does NOT call onSessionResumed for failed sessions
+// Setup: Mock SessionOps.CreateSession that fails
+// Act: resumeSessions (Some callback) with 1 session
+// Assert: callback not called
+
+// Test: resumeSessions deduplicates by working directory
+// Setup: 5 alive sessions, 3 in same dir, 2 in different dir
+// Act: resumeSessions
+// Assert: Only 2 sessions resumed, 3 marked as stopped
+</code></pre>
+<h3 id="integration-tests-browser-tagged-integration">Integration Tests (Browser, tagged [Integration])</h3>
+<h4 id="browser-session-isolation">5. Browser Session Isolation</h4>
+<pre><code>// Test: Browser A switches session, Browser B stays on its session
+// Setup: Two browser tabs open to /dashboard
+// Act: Browser A clicks switch to session &quot;harmony&quot;
+// Assert: Browser A shows harmony session, Browser B still shows sagefs session
+
+// Test: Server disconnect shows reconnection banner
+// Setup: Browser connected to dashboard
+// Act: Kill sagefs daemon
+// Assert: Banner shows &quot;❌ Server disconnected — reconnecting...&quot;
+
+// Test: Server reconnect auto-reloads page
+// Setup: Browser showing disconnect banner
+// Act: Restart sagefs daemon
+// Assert: Page reloads, banner disappears, sessions shown
+</code></pre>
+<h2 id="implementation-order">Implementation Order</h2>
+<ol>
+<li><strong>Tests first</strong>: write all unit tests (RED). They define the contracts.</li>
+<li><strong>MCP isolation</strong> (Phase 1), the simplest one: remove 2 lines from <code>switchSession</code></li>
+<li><strong>Dashboard connectivity</strong> (Phase 0 in plan): pure JS, apply stashed changes</li>
+<li><strong>Incremental resume</strong> (Phase 3): add callback parameter</li>
+<li><strong>Dashboard per-connection</strong> (Phase 2), the most complex: needs signal-based routing</li>
+</ol>
+<h2 id="key-files">Key Files</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What Changes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SageFs/Mcp.fs</code> (<code>switchSession</code>, was <code>SageFs.Core/Mcp.fs:907-924</code>)</td>
+<td><code>switchSession</code>: remove Elm dispatch</td>
+</tr>
+<tr>
+<td><code>SageFs/Dashboard.fs:131-155</code></td>
+<td>Connection monitor JS: reconnection logic</td>
+</tr>
+<tr>
+<td><code>SageFs/Dashboard.fs:266</code></td>
+<td>Banner HTML: remove <code>Ds.show</code></td>
+</tr>
+<tr>
+<td><code>SageFs/Dashboard.fs:907+</code></td>
+<td><code>createStreamHandler</code>: per-connection session</td>
+</tr>
+<tr>
+<td><code>SageFs/Dashboard.fs:1436+</code></td>
+<td><code>createEndpoints</code>: eval/reset routing</td>
+</tr>
+<tr>
+<td><code>SageFs/DaemonMode.fs:33</code></td>
+<td><code>activeSessionId</code> → <code>defaultSessionId</code> (semantic rename)</td>
+</tr>
+<tr>
+<td><code>SageFs/DaemonMode.fs:126</code></td>
+<td><code>resumeSessions</code>: add callback parameter</td>
+</tr>
+<tr>
+<td><code>SageFs.Tests/SessionIsolationTests.fs</code></td>
+<td>MCP isolation tests (<code>module McpSessionIsolation</code>, planned here as <code>McpSessionIsolationTests.fs</code>), plus reset, cycle and working-directory isolation</td>
+</tr>
+<tr>
+<td><code>SageFs.Tests/SessionBindingIsolationOutcomeTests.fs</code></td>
+<td>outcome gate: one session cannot read another's bindings</td>
+</tr>
+</tbody>
+</table>
+<p>(File paths and line numbers above are as they were when this was designed,
+except the two test rows, which name the files that exist today. The planned
+<code>DashboardSessionIsolationTests.fs</code> was never written as a file. <code>Mcp.fs</code> has
+moved to <code>SageFs/Mcp.fs</code>. Treat this table as the historical map, not a live
+index.)</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

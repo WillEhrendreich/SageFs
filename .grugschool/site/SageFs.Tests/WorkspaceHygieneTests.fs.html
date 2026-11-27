@@ -1,0 +1,502 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/WorkspaceHygieneTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/WorkspaceHygieneTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.WorkspaceHygieneTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open Expecto
+<a id="L5"></a>   5  open Expecto.Flip
+<a id="L6"></a>   6  open FsCheck
+<a id="L7"></a>   7  open FsCheck.FSharp
+<a id="L8"></a>   8  open SageFs.WorkspaceHygiene
+<a id="L9"></a>   9  open SageFs.Tests.HygieneFixtures
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  let private standing (s: Subject) = standingOf now s
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  type ArbHolder =
+<a id="L14"></a>  14    static member Subject() = arbSubject
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  let private cfg = { FsCheckConfig.defaultConfig with maxTest = 300; arbitrary = [ typeof&lt;ArbHolder&gt; ] }
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  let private leftoverOf (s: Subject) = classify now s
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  let private isReclaimable (s: Standing) = Standing.reclaimability s = Reclaimability.Reclaimable
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  [&lt;Tests&gt;]
+<a id="L23"></a>  23  let standingTests =
+<a id="L24"></a>  24    testList &quot;Workspace hygiene: standing&quot; [
+<a id="L25"></a>  25  
+<a id="L26"></a>  26      testCase &quot;a worktree whose branch is an ancestor of the base is Merged, however it was merged&quot; &lt;| fun _ -&gt;
+<a id="L27"></a>  27        for how in [ MergeHow.Ancestor; MergeHow.PatchEquivalent; MergeHow.TreeEqual ] do
+<a id="L28"></a>  28          worktree &quot;a&quot; |&gt; mergedWith how [] |&gt; standing
+<a id="L29"></a>  29          |&gt; Expect.equal (sprintf &quot;merged by %A&quot; how) (Standing.Merged how)
+<a id="L30"></a>  30  
+<a id="L31"></a>  31      testCase &quot;a merged worktree whose only changes are build output is DirtyGenerated, and lists them&quot; &lt;| fun _ -&gt;
+<a id="L32"></a>  32        let files = [ generatedFile &quot;packages.lock.json&quot;; generatedFile &quot;obj/x.json&quot; ]
+<a id="L33"></a>  33        match worktree &quot;a&quot; |&gt; mergedWith MergeHow.Ancestor files |&gt; standing with
+<a id="L34"></a>  34        | Standing.DirtyGenerated(listed, MergeHow.Ancestor) -&gt;
+<a id="L35"></a>  35          NonEmpty.toList listed |&gt; Expect.equal &quot;the generated files are named&quot; files
+<a id="L36"></a>  36        | other -&gt; failtestf &quot;expected DirtyGenerated, got %A&quot; other
+<a id="L37"></a>  37  
+<a id="L38"></a>  38      testCase &quot;any real change makes a merged worktree DirtyReal, and names only the real files&quot; &lt;| fun _ -&gt;
+<a id="L39"></a>  39        let files = [ generatedFile &quot;packages.lock.json&quot;; realFile &quot;src/b.fs&quot; ]
+<a id="L40"></a>  40        match worktree &quot;a&quot; |&gt; mergedWith MergeHow.Ancestor files |&gt; standing with
+<a id="L41"></a>  41        | Standing.DirtyReal listed -&gt;
+<a id="L42"></a>  42          NonEmpty.toList listed |&gt; Expect.equal &quot;just the real file is named&quot; [ realFile &quot;src/b.fs&quot; ]
+<a id="L43"></a>  43        | other -&gt; failtestf &quot;expected DirtyReal, got %A&quot; other
+<a id="L44"></a>  44  
+<a id="L45"></a>  45      testCase &quot;a worktree with commits the base lacks is CleanButUnmerged, even with generated dirt&quot; &lt;| fun _ -&gt;
+<a id="L46"></a>  46        match worktree &quot;a&quot; |&gt; unmergedWith [ generatedFile &quot;obj/y.json&quot; ] |&gt; standing with
+<a id="L47"></a>  47        | Standing.CleanButUnmerged commits -&gt; NonEmpty.length commits |&gt; Expect.equal &quot;both commits are listed&quot; 2
+<a id="L48"></a>  48        | other -&gt; failtestf &quot;expected CleanButUnmerged, got %A&quot; other
+<a id="L49"></a>  49  
+<a id="L50"></a>  50      testCase &quot;real uncommitted work outranks unmerged commits: the work is what a removal loses first&quot; &lt;| fun _ -&gt;
+<a id="L51"></a>  51        match worktree &quot;a&quot; |&gt; unmergedWith [ realFile &quot;src/b.fs&quot; ] |&gt; standing with
+<a id="L52"></a>  52        | Standing.DirtyReal _ -&gt; ()
+<a id="L53"></a>  53        | other -&gt; failtestf &quot;expected DirtyReal, got %A&quot; other
+<a id="L54"></a>  54  
+<a id="L55"></a>  55      testCase &quot;anything using it is InUse and keeps every reason, whatever git says&quot; &lt;| fun _ -&gt;
+<a id="L56"></a>  56        let s =
+<a id="L57"></a>  57          worktree &quot;a&quot;
+<a id="L58"></a>  58          |&gt; unmergedWith [ realFile &quot;src/b.fs&quot; ]
+<a id="L59"></a>  59          |&gt; withUse (InUseReason.LiveSession &quot;s1&quot;)
+<a id="L60"></a>  60          |&gt; withUse (InUseReason.ProcessWorkingDirectory(12, &quot;SageFs.Host&quot;))
+<a id="L61"></a>  61        match standing s with
+<a id="L62"></a>  62        | Standing.InUse(first, more) -&gt; (first :: more) |&gt; List.length |&gt; Expect.equal &quot;both reasons are kept&quot; 2
+<a id="L63"></a>  63        | other -&gt; failtestf &quot;expected InUse, got %A&quot; other
+<a id="L64"></a>  64  
+<a id="L65"></a>  65      testCase &quot;a git that will not answer is Unknown, not guessed&quot; &lt;| fun _ -&gt;
+<a id="L66"></a>  66        let why = UnknownReason.GitUnavailable &quot;git is not installed&quot;
+<a id="L67"></a>  67        worktree &quot;a&quot; |&gt; withGit (GitEvidence.GitUnreadable why) |&gt; standing
+<a id="L68"></a>  68        |&gt; Expect.equal &quot;unknown carries why&quot; (Standing.Unknown why)
+<a id="L69"></a>  69  
+<a id="L70"></a>  70      testCase &quot;a merge that cannot be decided is Unknown&quot; &lt;| fun _ -&gt;
+<a id="L71"></a>  71        let why = UnknownReason.MergeUndecidable &quot;no base branch&quot;
+<a id="L72"></a>  72        worktree &quot;a&quot; |&gt; withGit (GitEvidence.Worktree(MergeEvidence.MergeNotDecidable why, [])) |&gt; standing
+<a id="L73"></a>  73        |&gt; Expect.equal &quot;unknown carries why&quot; (Standing.Unknown why)
+<a id="L74"></a>  74  
+<a id="L75"></a>  75      testCase &quot;a cache whose owner is gone is Orphaned since then&quot; &lt;| fun _ -&gt;
+<a id="L76"></a>  76        let s = { cache LeftoverKind.GateCheckout (gateRoot + &quot;/checkout-1&quot;) HygieneAges.gateRetention with Lineage = Lineage.OwnerGone(77, aWeekAgo) }
+<a id="L77"></a>  77        standing s |&gt; Expect.equal &quot;orphaned&quot; (Standing.Orphaned aWeekAgo)
+<a id="L78"></a>  78  
+<a id="L79"></a>  79      testCase &quot;a cache nobody owns is WithinRetention while young and Expired once old&quot; &lt;| fun _ -&gt;
+<a id="L80"></a>  80        let young = cache LeftoverKind.HostCacheEntry (hostRoot + &quot;/sdk-1&quot;) (HygieneAges.longerThanAWeek)
+<a id="L81"></a>  81        match standing young with
+<a id="L82"></a>  82        | Standing.WithinRetention until -&gt; until |&gt; Expect.equal &quot;kept until last use + retention&quot; (aWeekAgo + HygieneAges.longerThanAWeek)
+<a id="L83"></a>  83        | other -&gt; failtestf &quot;expected WithinRetention, got %A&quot; other
+<a id="L84"></a>  84        let old = cache LeftoverKind.HostCacheEntry (hostRoot + &quot;/sdk-1&quot;) (HygieneAges.shorterThanAWeek)
+<a id="L85"></a>  85        standing old |&gt; Expect.equal &quot;expired&quot; (Standing.Expired(aWeekAgo, HygieneAges.shorterThanAWeek))
+<a id="L86"></a>  86  
+<a id="L87"></a>  87      testCase &quot;the newest few records of a kind are kept and the older ones are superseded and reclaimable&quot; &lt;| fun _ -&gt;
+<a id="L88"></a>  88        let record rank =
+<a id="L89"></a>  89          { cache LeftoverKind.GatePassRecord (gateRoot + &quot;/passed/abc&quot;) HygieneAges.oneDay with Retention = Retention.KeepNewest(rank, 3) }
+<a id="L90"></a>  90        standing (record 2) |&gt; Expect.equal &quot;the third of three is kept&quot; (Standing.Newest(2, 3))
+<a id="L91"></a>  91        standing (record 3) |&gt; Expect.equal &quot;the fourth is superseded&quot; (Standing.Superseded 3)
+<a id="L92"></a>  92        Standing.reclaimability (Standing.Newest(0, 3)) |&gt; Expect.equal &quot;kept is untouchable&quot; Reclaimability.Untouchable
+<a id="L93"></a>  93        Standing.reclaimability (Standing.Superseded 3) |&gt; Expect.equal &quot;superseded is reclaimable&quot; Reclaimability.Reclaimable
+<a id="L94"></a>  94  
+<a id="L95"></a>  95      testCase &quot;a cache whose owner is alive is InUse, and one whose owner cannot be told is Unknown&quot; &lt;| fun _ -&gt;
+<a id="L96"></a>  96        let alive = { cache LeftoverKind.TempRunDir (tempRoot + &quot;/sagefs-hr/1&quot;) HygieneAges.oneDay with Lineage = Lineage.OwnerAlive 99 }
+<a id="L97"></a>  97        match standing alive with
+<a id="L98"></a>  98        | Standing.InUse(InUseReason.OwnerAlive 99, []) -&gt; ()
+<a id="L99"></a>  99        | other -&gt; failtestf &quot;expected InUse OwnerAlive, got %A&quot; other
+<a id="L100"></a> 100        let undecided = { alive with Lineage = Lineage.LineageUndecidable &quot;no /proc&quot; }
+<a id="L101"></a> 101        match standing undecided with
+<a id="L102"></a> 102        | Standing.Unknown(UnknownReason.OwnerLivenessUndecidable _) -&gt; ()
+<a id="L103"></a> 103        | other -&gt; failtestf &quot;expected Unknown, got %A&quot; other
+<a id="L104"></a> 104  
+<a id="L105"></a> 105      testCase &quot;classify puts a subject in the leftover case of its kind and keeps path, size and age&quot; &lt;| fun _ -&gt;
+<a id="L106"></a> 106        match leftoverOf (worktree &quot;a&quot;) with
+<a id="L107"></a> 107        | Leftover.AgentWorktree(entry, detail) -&gt;
+<a id="L108"></a> 108          entry.SizeBytes |&gt; Expect.equal &quot;size&quot; aSmallTreeBytes
+<a id="L109"></a> 109          entry.Age |&gt; Expect.equal &quot;age is now minus last touched&quot; HygieneAges.aWeek
+<a id="L110"></a> 110          detail.Repo |&gt; Expect.equal &quot;repo&quot; (RepoLink.InRepo repoPath)
+<a id="L111"></a> 111          detail.Branch |&gt; Expect.equal &quot;branch&quot; (BranchLabel.OnBranch &quot;worktree-a&quot;)
+<a id="L112"></a> 112        | other -&gt; failtestf &quot;expected AgentWorktree, got %A&quot; other
+<a id="L113"></a> 113  
+<a id="L114"></a> 114      testCase &quot;build output is told from real work by path&quot; &lt;| fun _ -&gt;
+<a id="L115"></a> 115        for path in [ &quot;packages.lock.json&quot;; &quot;SageFs.Core/obj/project.assets.json&quot;; &quot;bin/Debug/net11.0/x.dll&quot;; &quot;SageFs.Tests/Foo.received.txt&quot; ] do
+<a id="L116"></a> 116          Generated.ruleFor path |&gt; Option.isSome |&gt; Expect.isTrue (sprintf &quot;%s is regenerated&quot; path)
+<a id="L117"></a> 117        for path in [ &quot;SageFs.Core/Checkout.fs&quot;; &quot;docs/mcp-tools.md&quot;; &quot;scripts/local-gate.fsx&quot; ] do
+<a id="L118"></a> 118          Generated.ruleFor path |&gt; Option.isNone |&gt; Expect.isTrue (sprintf &quot;%s is somebody&#39;s work&quot; path)
+<a id="L119"></a> 119  
+<a id="L120"></a> 120      testCase &quot;every kind describes itself in its own words&quot; &lt;| fun _ -&gt;
+<a id="L121"></a> 121        let all = Kind.all
+<a id="L122"></a> 122        all |&gt; List.map Kind.describe |&gt; List.distinct |&gt; List.length |&gt; Expect.equal &quot;no two kinds share a name&quot; all.Length
+<a id="L123"></a> 123        all |&gt; List.length |&gt; Expect.equal &quot;every kind the type has is listed&quot; (Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof&lt;LeftoverKind&gt;).Length)
+<a id="L124"></a> 124  
+<a id="L125"></a> 125      testPropertyWithConfig cfg &quot;PROPERTY: anything InUse is never reclaimable&quot; &lt;| fun (s: Subject) -&gt;
+<a id="L126"></a> 126        match s.Uses with
+<a id="L127"></a> 127        | [] -&gt; true
+<a id="L128"></a> 128        | _ -&gt; Standing.reclaimability (standing s) = Reclaimability.Untouchable
+<a id="L129"></a> 129  
+<a id="L130"></a> 130      testPropertyWithConfig cfg &quot;PROPERTY: DirtyReal and CleanButUnmerged are never reclaimable, only reviewable&quot; &lt;| fun (s: Subject) -&gt;
+<a id="L131"></a> 131        match standing s with
+<a id="L132"></a> 132        | Standing.DirtyReal _
+<a id="L133"></a> 133        | Standing.CleanButUnmerged _ -&gt; Standing.reclaimability (standing s) = Reclaimability.NeedsReview
+<a id="L134"></a> 134        | _ -&gt; true
+<a id="L135"></a> 135  
+<a id="L136"></a> 136      testPropertyWithConfig cfg &quot;PROPERTY: real uncommitted work is never classified as reclaimable&quot; &lt;| fun (s: Subject) -&gt;
+<a id="L137"></a> 137        let hasReal =
+<a id="L138"></a> 138          match s.Git with
+<a id="L139"></a> 139          | GitEvidence.Worktree(_, files) -&gt; files |&gt; List.exists (fun f -&gt; f.Origin = ChangeOrigin.Real)
+<a id="L140"></a> 140          | _ -&gt; false
+<a id="L141"></a> 141        match hasReal with
+<a id="L142"></a> 142        | false -&gt; true
+<a id="L143"></a> 143        | true -&gt; not (isReclaimable (standing s))
+<a id="L144"></a> 144  
+<a id="L145"></a> 145      testPropertyWithConfig cfg &quot;PROPERTY: Unknown is never reclaimable&quot; &lt;| fun (s: Subject) -&gt;
+<a id="L146"></a> 146        match standing s with
+<a id="L147"></a> 147        | Standing.Unknown _ -&gt; Standing.reclaimability (standing s) = Reclaimability.Untouchable
+<a id="L148"></a> 148        | _ -&gt; true
+<a id="L149"></a> 149  
+<a id="L150"></a> 150      testPropertyWithConfig cfg &quot;PROPERTY: classification is total and deterministic&quot; &lt;| fun (s: Subject) -&gt;
+<a id="L151"></a> 151        leftoverOf s = leftoverOf s &amp;&amp; (Leftover.kind (leftoverOf s) = s.Kind)
+<a id="L152"></a> 152    ]
+<a id="L153"></a> 153  
+<a id="L154"></a> 154  [&lt;Tests&gt;]
+<a id="L155"></a> 155  let guardTests =
+<a id="L156"></a> 156    testList &quot;Workspace hygiene: the one path gate&quot; [
+<a id="L157"></a> 157  
+<a id="L158"></a> 158      let accept path = Guard.accept roots identityResolve path
+<a id="L159"></a> 159  
+<a id="L160"></a> 160      testCase &quot;a path inside a known root is accepted and remembers which root&quot; &lt;| fun _ -&gt;
+<a id="L161"></a> 161        match accept (worktreeRoot + &quot;/agent-1&quot;) with
+<a id="L162"></a> 162        | Result.Ok accepted -&gt;
+<a id="L163"></a> 163          Guard.root accepted |&gt; Expect.equal &quot;root&quot; RootKind.AgentWorktrees
+<a id="L164"></a> 164          Guard.path accepted |&gt; Expect.equal &quot;path&quot; (worktreeRoot + &quot;/agent-1&quot;)
+<a id="L165"></a> 165        | Result.Error refusal -&gt; failtestf &quot;refused: %A&quot; refusal
+<a id="L166"></a> 166  
+<a id="L167"></a> 167      testCase &quot;a path outside every root is refused&quot; &lt;| fun _ -&gt;
+<a id="L168"></a> 168        match accept &quot;~/Documents&quot; with
+<a id="L169"></a> 169        | Result.Error(Refusal.OutsideKnownRoots _) -&gt; ()
+<a id="L170"></a> 170        | other -&gt; failtestf &quot;expected OutsideKnownRoots, got %A&quot; other
+<a id="L171"></a> 171  
+<a id="L172"></a> 172      testCase &quot;a shared root like the temp dir only owns entries that carry SageFs&#39;s prefix&quot; &lt;| fun _ -&gt;
+<a id="L173"></a> 173        match accept (tempRoot + &quot;/somebody-elses-build&quot;) with
+<a id="L174"></a> 174        | Result.Error(Refusal.OutsideKnownRoots _) -&gt; ()
+<a id="L175"></a> 175        | other -&gt; failtestf &quot;expected OutsideKnownRoots, got %A&quot; other
+<a id="L176"></a> 176        match accept (tempRoot + &quot;/sagefs-hr/abc&quot;) with
+<a id="L177"></a> 177        | Result.Ok _ -&gt; ()
+<a id="L178"></a> 178        | Result.Error refusal -&gt; failtestf &quot;refused: %A&quot; refusal
+<a id="L179"></a> 179  
+<a id="L180"></a> 180      testCase &quot;a root itself is refused: only what is inside it can go&quot; &lt;| fun _ -&gt;
+<a id="L181"></a> 181        for root in roots.Entries |&gt; List.map snd do
+<a id="L182"></a> 182          match accept root with
+<a id="L183"></a> 183          | Result.Error(Refusal.IsARoot _) -&gt; ()
+<a id="L184"></a> 184          | other -&gt; failtestf &quot;expected IsARoot for %s, got %A&quot; root other
+<a id="L185"></a> 185  
+<a id="L186"></a> 186      testCase &quot;a sibling that only shares the root&#39;s prefix is outside it&quot; &lt;| fun _ -&gt;
+<a id="L187"></a> 187        match accept (gateRoot + &quot;-evil/checkout&quot;) with
+<a id="L188"></a> 188        | Result.Error(Refusal.OutsideKnownRoots _) -&gt; ()
+<a id="L189"></a> 189        | other -&gt; failtestf &quot;expected OutsideKnownRoots, got %A&quot; other
+<a id="L190"></a> 190  
+<a id="L191"></a> 191      testCase &quot;dot-dot segments cannot walk out of a root&quot; &lt;| fun _ -&gt;
+<a id="L192"></a> 192        match accept (worktreeRoot + &quot;/agent-1/../../../../etc&quot;) with
+<a id="L193"></a> 193        | Result.Error(Refusal.OutsideKnownRoots _) -&gt; ()
+<a id="L194"></a> 194        | other -&gt; failtestf &quot;expected OutsideKnownRoots, got %A&quot; other
+<a id="L195"></a> 195  
+<a id="L196"></a> 196      testCase &quot;a path that resolves outside its root through a symlink is refused&quot; &lt;| fun _ -&gt;
+<a id="L197"></a> 197        let resolve (p: string) = Result.Ok(if p.EndsWith &quot;link&quot; then &quot;/etc&quot; else p)
+<a id="L198"></a> 198        match Guard.accept roots resolve (worktreeRoot + &quot;/link&quot;) with
+<a id="L199"></a> 199        | Result.Error(Refusal.SymlinkEscapes(_, resolved)) -&gt; resolved |&gt; Expect.equal &quot;where it really goes&quot; &quot;/etc&quot;
+<a id="L200"></a> 200        | other -&gt; failtestf &quot;expected SymlinkEscapes, got %A&quot; other
+<a id="L201"></a> 201  
+<a id="L202"></a> 202      testCase &quot;a path that cannot be resolved is refused, not assumed fine&quot; &lt;| fun _ -&gt;
+<a id="L203"></a> 203        let denied (path: string) = Result.Error(ResolveFailure.Unreadable(path, &quot;permission denied&quot;))
+<a id="L204"></a> 204        match Guard.accept roots denied (worktreeRoot + &quot;/agent-1&quot;) with
+<a id="L205"></a> 205        | Result.Error(Refusal.CannotResolve(_, ResolveFailure.Unreadable(_, why))) -&gt; why |&gt; Expect.equal &quot;why&quot; &quot;permission denied&quot;
+<a id="L206"></a> 206        | other -&gt; failtestf &quot;expected CannotResolve, got %A&quot; other
+<a id="L207"></a> 207  
+<a id="L208"></a> 208      testPropertyWithConfig cfg &quot;PROPERTY: whatever the path, an accepted one is strictly inside a known root&quot; &lt;| fun (segments: string list) -&gt;
+<a id="L209"></a> 209        let path = &quot;/&quot; + String.Join(&quot;/&quot;, segments |&gt; List.map (fun s -&gt; if isNull s then &quot;x&quot; else s.Replace(&quot;\000&quot;, &quot;&quot;)))
+<a id="L210"></a> 210        match accept path with
+<a id="L211"></a> 211        | Result.Error _ -&gt; true
+<a id="L212"></a> 212        | Result.Ok accepted -&gt;
+<a id="L213"></a> 213          let p = Guard.path accepted
+<a id="L214"></a> 214          roots.Entries |&gt; List.exists (fun (_, root) -&gt; p.StartsWith(root + &quot;/&quot;, StringComparison.Ordinal))
+<a id="L215"></a> 215    ]
+<a id="L216"></a> 216  
+<a id="L217"></a> 217  // ─── Plans ─────────────────────────────────────────────────────────────
+<a id="L218"></a> 218  
+<a id="L219"></a> 219  let private planOf (subjects: Subject list) : Plan = subjects |&gt; List.map leftoverOf |&gt; Planner.plan
+<a id="L220"></a> 220  
+<a id="L221"></a> 221  let private stepFor (subject: Subject) : Step =
+<a id="L222"></a> 222    (planOf [ subject ]).Steps |&gt; List.exactlyOne
+<a id="L223"></a> 223  
+<a id="L224"></a> 224  [&lt;Tests&gt;]
+<a id="L225"></a> 225  let planTests =
+<a id="L226"></a> 226    testList &quot;Workspace hygiene: the plan&quot; [
+<a id="L227"></a> 227  
+<a id="L228"></a> 228      testCase &quot;a merged worktree is a Safe Remove that names the exact command and the bytes it gives back&quot; &lt;| fun _ -&gt;
+<a id="L229"></a> 229        let step = worktree &quot;agent-1&quot; |&gt; mergedWith MergeHow.Ancestor [] |&gt; stepFor
+<a id="L230"></a> 230        step.Risk |&gt; Expect.equal &quot;risk&quot; Risk.Safe
+<a id="L231"></a> 231        step.ReclaimsBytes |&gt; Expect.equal &quot;bytes&quot; aSmallTreeBytes
+<a id="L232"></a> 232        step.Command |&gt; Expect.stringContains &quot;uses git worktree remove&quot; &quot;worktree remove&quot;
+<a id="L233"></a> 233        step.Command |&gt; Expect.stringContains &quot;names the worktree&quot; (worktreeRoot + &quot;/agent-1&quot;)
+<a id="L234"></a> 234        Planner.execution step.Risk |&gt; Expect.equal &quot;runs on confirm&quot; Execution.RunsOnConfirm
+<a id="L235"></a> 235  
+<a id="L236"></a> 236      testCase &quot;a merged worktree and its merged branch become one step that removes both&quot; &lt;| fun _ -&gt;
+<a id="L237"></a> 237        let wt = worktree &quot;agent-1&quot; |&gt; mergedWith MergeHow.PatchEquivalent []
+<a id="L238"></a> 238        let br = branch &quot;worktree-agent-1&quot; (MergeEvidence.MergedInto MergeHow.PatchEquivalent)
+<a id="L239"></a> 239        let plan = planOf [ wt; br ]
+<a id="L240"></a> 240        plan.Steps |&gt; List.length |&gt; Expect.equal &quot;one step, not two&quot; 1
+<a id="L241"></a> 241        plan.Steps.Head.Action |&gt; Expect.equal &quot;removes the branch too&quot; (Action.RemoveBranchToo &quot;worktree-agent-1&quot;)
+<a id="L242"></a> 242  
+<a id="L243"></a> 243      testCase &quot;a merged branch whose worktree is in use is not offered for removal on its own&quot; &lt;| fun _ -&gt;
+<a id="L244"></a> 244        let wt = worktree &quot;agent-1&quot; |&gt; withUse (InUseReason.LiveSession &quot;abc&quot;)
+<a id="L245"></a> 245        let br = branch &quot;worktree-agent-1&quot; (MergeEvidence.MergedInto MergeHow.Ancestor)
+<a id="L246"></a> 246        let plan = planOf [ wt; br ]
+<a id="L247"></a> 247        plan.Steps |&gt; List.length |&gt; Expect.equal &quot;both are listed&quot; 2
+<a id="L248"></a> 248        plan.Steps |&gt; List.forall (fun s -&gt; s.Risk &lt;&gt; Risk.Safe) |&gt; Expect.isTrue &quot;neither is safe to run&quot;
+<a id="L249"></a> 249  
+<a id="L250"></a> 250      testCase &quot;a merged branch with no worktree is a Safe branch removal&quot; &lt;| fun _ -&gt;
+<a id="L251"></a> 251        let step = branch &quot;worktree-agent-9&quot; (MergeEvidence.MergedInto MergeHow.Ancestor) |&gt; stepFor
+<a id="L252"></a> 252        step.Risk |&gt; Expect.equal &quot;safe&quot; Risk.Safe
+<a id="L253"></a> 253        step.Command |&gt; Expect.stringContains &quot;deletes the branch&quot; &quot;branch&quot;
+<a id="L254"></a> 254  
+<a id="L255"></a> 255      testCase &quot;real uncommitted work is never a Safe step: it saves a patch first and is only presented&quot; &lt;| fun _ -&gt;
+<a id="L256"></a> 256        let step = worktree &quot;agent-1&quot; |&gt; mergedWith MergeHow.Ancestor [ realFile &quot;src/b.fs&quot; ] |&gt; stepFor
+<a id="L257"></a> 257        step.Risk |&gt; Expect.equal &quot;risk&quot; Risk.UncommittedWork
+<a id="L258"></a> 258        Planner.execution step.Risk |&gt; Expect.equal &quot;never run by tidy&quot; Execution.PresentedOnly
+<a id="L259"></a> 259        match step.Action with
+<a id="L260"></a> 260        | Action.SaveDiffThenRemove patch -&gt; step.Command |&gt; Expect.stringContains &quot;saves the diff to the patch&quot; patch
+<a id="L261"></a> 261        | other -&gt; failtestf &quot;expected SaveDiffThenRemove, got %A&quot; other
+<a id="L262"></a> 262  
+<a id="L263"></a> 263      testCase &quot;unmerged commits are only presented, with the command that keeps them on a branch&quot; &lt;| fun _ -&gt;
+<a id="L264"></a> 264        let step = worktree &quot;agent-1&quot; |&gt; unmergedWith [] |&gt; stepFor
+<a id="L265"></a> 265        step.Risk |&gt; Expect.equal &quot;risk&quot; Risk.UnmergedCommits
+<a id="L266"></a> 266        step.Action |&gt; Expect.equal &quot;review&quot; Action.KeepAndReview
+<a id="L267"></a> 267        Planner.execution step.Risk |&gt; Expect.equal &quot;never run by tidy&quot; Execution.PresentedOnly
+<a id="L268"></a> 268        step.Command |&gt; Expect.stringContains &quot;names the branch that keeps the commits&quot; &quot;worktree-agent-1&quot;
+<a id="L269"></a> 269  
+<a id="L270"></a> 270      testCase &quot;a worktree on a detached head with unmerged commits gets a branch made for them first&quot; &lt;| fun _ -&gt;
+<a id="L271"></a> 271        let s = { worktree &quot;agent-1&quot; with Branch = BranchLabel.DetachedAt &quot;abc1234&quot; } |&gt; unmergedWith []
+<a id="L272"></a> 272        (stepFor s).Command |&gt; Expect.stringContains &quot;makes a branch before removing&quot; &quot;branch rescue/agent-1 abc1234&quot;
+<a id="L273"></a> 273  
+<a id="L274"></a> 274      testCase &quot;something in use is a Nothing step that says what is using it&quot; &lt;| fun _ -&gt;
+<a id="L275"></a> 275        let step = worktree &quot;agent-1&quot; |&gt; withUse (InUseReason.LiveSession &quot;abc&quot;) |&gt; stepFor
+<a id="L276"></a> 276        step.Action |&gt; Expect.equal &quot;nothing&quot; Action.Nothing
+<a id="L277"></a> 277        step.Risk |&gt; Expect.equal &quot;busy&quot; Risk.Busy
+<a id="L278"></a> 278        step.Reason |&gt; Expect.stringContains &quot;names the session&quot; &quot;abc&quot;
+<a id="L279"></a> 279  
+<a id="L280"></a> 280      testCase &quot;an Unknown is a Nothing step that says why&quot; &lt;| fun _ -&gt;
+<a id="L281"></a> 281        let step = worktree &quot;agent-1&quot; |&gt; withGit (GitEvidence.GitUnreadable(UnknownReason.GitUnavailable &quot;no git&quot;)) |&gt; stepFor
+<a id="L282"></a> 282        step.Action |&gt; Expect.equal &quot;nothing&quot; Action.Nothing
+<a id="L283"></a> 283        step.Risk |&gt; Expect.equal &quot;unverifiable&quot; Risk.Unverifiable
+<a id="L284"></a> 284        step.Reason |&gt; Expect.stringContains &quot;says why&quot; &quot;no git&quot;
+<a id="L285"></a> 285  
+<a id="L286"></a> 286      testCase &quot;an orphaned process is a Safe StopProcess, and an expired cache entry a Safe prune&quot; &lt;| fun _ -&gt;
+<a id="L287"></a> 287        (stepFor (orphanProcess 4321)).Action |&gt; Expect.equal &quot;stop it&quot; (Action.StopProcess 4321)
+<a id="L288"></a> 288        let host = cache LeftoverKind.HostCacheEntry (hostRoot + &quot;/sdk-1&quot;) (HygieneAges.shorterThanAWeek)
+<a id="L289"></a> 289        match (stepFor host).Action with
+<a id="L290"></a> 290        | Action.PruneOlderThan age -&gt; age |&gt; Expect.equal &quot;named retention&quot; (HygieneAges.shorterThanAWeek)
+<a id="L291"></a> 291        | other -&gt; failtestf &quot;expected PruneOlderThan, got %A&quot; other
+<a id="L292"></a> 292  
+<a id="L293"></a> 293      testCase &quot;the same facts in any order make the same plan with the same id&quot; &lt;| fun _ -&gt;
+<a id="L294"></a> 294        let subjects = [ worktree &quot;a&quot;; worktree &quot;b&quot; |&gt; unmergedWith []; cache LeftoverKind.TempRunDir (tempRoot + &quot;/sagefs-hr/1&quot;) HygieneAges.oneDay ]
+<a id="L295"></a> 295        (planOf subjects).Id |&gt; Expect.equal &quot;order does not matter&quot; (planOf (List.rev subjects)).Id
+<a id="L296"></a> 296  
+<a id="L297"></a> 297      testCase &quot;a different set of facts makes a different plan id&quot; &lt;| fun _ -&gt;
+<a id="L298"></a> 298        (planOf [ worktree &quot;a&quot; ]).Id |&gt; Expect.notEqual &quot;changed&quot; (planOf [ worktree &quot;a&quot;; worktree &quot;b&quot; ]).Id
+<a id="L299"></a> 299  
+<a id="L300"></a> 300      testCase &quot;safe steps come first, biggest first, and the totals add up&quot; &lt;| fun _ -&gt;
+<a id="L301"></a> 301        let small = { worktree &quot;small&quot; with SizeBytes = 10L }
+<a id="L302"></a> 302        let big = { worktree &quot;big&quot; with SizeBytes = 900L }
+<a id="L303"></a> 303        let review = worktree &quot;review&quot; |&gt; unmergedWith []
+<a id="L304"></a> 304        let plan = planOf [ review; small; big ]
+<a id="L305"></a> 305        plan.Steps |&gt; List.map (fun s -&gt; s.Risk) |&gt; Expect.equal &quot;safe before review&quot; [ Risk.Safe; Risk.Safe; Risk.UnmergedCommits ]
+<a id="L306"></a> 306        plan.Steps.Head.ReclaimsBytes |&gt; Expect.equal &quot;biggest first&quot; 900L
+<a id="L307"></a> 307        plan.SafeBytes |&gt; Expect.equal &quot;safe total&quot; 910L
+<a id="L308"></a> 308        plan.ReviewBytes |&gt; Expect.equal &quot;review total&quot; aSmallTreeBytes
+<a id="L309"></a> 309  
+<a id="L310"></a> 310      testPropertyWithConfig cfg &quot;PROPERTY: only a Safe step runs on confirm, and a Safe step only comes from a reclaimable standing&quot; &lt;| fun (subjects: Subject list) -&gt;
+<a id="L311"></a> 311        let leftovers = subjects |&gt; List.map leftoverOf
+<a id="L312"></a> 312        let plan = Planner.plan leftovers
+<a id="L313"></a> 313        let standings = leftovers |&gt; List.map (fun l -&gt; (Leftover.entry l).Standing)
+<a id="L314"></a> 314        plan.Steps
+<a id="L315"></a> 315        |&gt; List.forall (fun step -&gt;
+<a id="L316"></a> 316          let runs = Planner.execution step.Risk = Execution.RunsOnConfirm
+<a id="L317"></a> 317          let safe = step.Risk = Risk.Safe
+<a id="L318"></a> 318          let fromReclaimable =
+<a id="L319"></a> 319            match step.Risk with
+<a id="L320"></a> 320            | Risk.Safe -&gt; (Leftover.entry step.Target).Standing |&gt; isReclaimable
+<a id="L321"></a> 321            | _ -&gt; true
+<a id="L322"></a> 322          runs = safe &amp;&amp; fromReclaimable)
+<a id="L323"></a> 323        &amp;&amp; (standings |&gt; List.length) &gt;= (plan.Steps |&gt; List.length)
+<a id="L324"></a> 324  
+<a id="L325"></a> 325      testPropertyWithConfig cfg &quot;PROPERTY: nothing in use, unknown, unmerged or really dirty ever gets a step that removes it&quot; &lt;| fun (subjects: Subject list) -&gt;
+<a id="L326"></a> 326        Planner.plan (subjects |&gt; List.map leftoverOf)
+<a id="L327"></a> 327        |&gt; fun plan -&gt;
+<a id="L328"></a> 328          plan.Steps
+<a id="L329"></a> 329          |&gt; List.forall (fun step -&gt;
+<a id="L330"></a> 330            match step.Action, (Leftover.entry step.Target).Standing with
+<a id="L331"></a> 331            | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.InUse _ -&gt; false
+<a id="L332"></a> 332            | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.Unknown _ -&gt; false
+<a id="L333"></a> 333            | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.DirtyReal _ -&gt; false
+<a id="L334"></a> 334            | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.CleanButUnmerged _ -&gt; false
+<a id="L335"></a> 335            | _ -&gt; true)
+<a id="L336"></a> 336  
+<a id="L337"></a> 337      testPropertyWithConfig cfg &quot;PROPERTY: planning is deterministic and does not depend on input order&quot; &lt;| fun (subjects: Subject list) -&gt;
+<a id="L338"></a> 338        let leftovers = subjects |&gt; List.map leftoverOf
+<a id="L339"></a> 339        (Planner.plan leftovers).Id = (Planner.plan (List.rev leftovers)).Id
+<a id="L340"></a> 340    ]
+<a id="L341"></a> 341  
+<a id="L342"></a> 342  // ─── Running a plan ────────────────────────────────────────────────────
+<a id="L343"></a> 343  
+<a id="L344"></a> 344  /// A world of leftovers keyed by target, with a log of what was performed.
+<a id="L345"></a> 345  type private World(initial: Subject list) =
+<a id="L346"></a> 346    let mutable subjects = initial |&gt; List.map (fun s -&gt; s.Target, s) |&gt; Map.ofList
+<a id="L347"></a> 347    let performed = ResizeArray&lt;Operation&gt;()
+<a id="L348"></a> 348    member _.Performed = performed |&gt; Seq.toList
+<a id="L349"></a> 349    member _.Mutate(target: Target, f: Subject -&gt; Subject) = subjects &lt;- subjects |&gt; Map.change target (Option.map f)
+<a id="L350"></a> 350    member _.Replace(target: Target, subject: Subject) = subjects &lt;- Map.add target subject subjects
+<a id="L351"></a> 351    member _.Effects : Effects =
+<a id="L352"></a> 352      { Recheck =
+<a id="L353"></a> 353          fun target -&gt;
+<a id="L354"></a> 354            match Map.tryFind target subjects with
+<a id="L355"></a> 355            | None -&gt; Rechecked.Gone
+<a id="L356"></a> 356            | Some s -&gt; Rechecked.Fresh(classify now s)
+<a id="L357"></a> 357        Resolve = identityResolve
+<a id="L358"></a> 358        Perform =
+<a id="L359"></a> 359          fun op -&gt;
+<a id="L360"></a> 360            performed.Add op
+<a id="L361"></a> 361            match op with
+<a id="L362"></a> 362            | Operation.RemoveWorktree(a, _, _)
+<a id="L363"></a> 363            | Operation.RemoveTree a -&gt; subjects &lt;- subjects |&gt; Map.remove (Target.Directory(Guard.path a)); Outcome.Done 1L
+<a id="L364"></a> 364            | Operation.RemoveFile a -&gt; subjects &lt;- subjects |&gt; Map.remove (Target.File(Guard.path a)); Outcome.Done 1L
+<a id="L365"></a> 365            | Operation.DeleteBranch(repo, name, _) -&gt; subjects &lt;- subjects |&gt; Map.remove (Target.GitBranch(repo, name)); Outcome.Done 0L
+<a id="L366"></a> 366            | Operation.Terminate(pid, ticks) -&gt; subjects &lt;- subjects |&gt; Map.remove (Target.RunningProcess(pid, ticks)); Outcome.Done 0L }
+<a id="L367"></a> 367  
+<a id="L368"></a> 368  let private confirmed (plan: Plan) : Confirmation =
+<a id="L369"></a> 369    match Confirmation.safeOnly plan plan.Id with
+<a id="L370"></a> 370    | Result.Ok c -&gt; c
+<a id="L371"></a> 371    | Result.Error e -&gt; failtestf &quot;could not confirm the plan it just made: %A&quot; e
+<a id="L372"></a> 372  
+<a id="L373"></a> 373  [&lt;Tests&gt;]
+<a id="L374"></a> 374  let executorTests =
+<a id="L375"></a> 375    testList &quot;Workspace hygiene: running a plan&quot; [
+<a id="L376"></a> 376  
+<a id="L377"></a> 377      testCase &quot;a confirmation is only given for the plan the caller was shown&quot; &lt;| fun _ -&gt;
+<a id="L378"></a> 378        let shown = planOf [ worktree &quot;a&quot; ]
+<a id="L379"></a> 379        let now&#39; = planOf [ worktree &quot;a&quot;; worktree &quot;b&quot; ]
+<a id="L380"></a> 380        match Confirmation.safeOnly now&#39; shown.Id with
+<a id="L381"></a> 381        | Result.Error(ConfirmError.PlanChanged(s, c)) -&gt;
+<a id="L382"></a> 382          s |&gt; Expect.equal &quot;shown&quot; shown.Id
+<a id="L383"></a> 383          c |&gt; Expect.equal &quot;current&quot; now&#39;.Id
+<a id="L384"></a> 384        | Result.Ok _ -&gt; failtest &quot;confirmed a plan that changed&quot;
+<a id="L385"></a> 385  
+<a id="L386"></a> 386      testCase &quot;running a Safe step performs the operation and counts what it gave back&quot; &lt;| fun _ -&gt;
+<a id="L387"></a> 387        let s = worktree &quot;agent-1&quot;
+<a id="L388"></a> 388        let world = World [ s ]
+<a id="L389"></a> 389        let plan = planOf [ s ]
+<a id="L390"></a> 390        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L391"></a> 391        world.Performed |&gt; List.length |&gt; Expect.equal &quot;one operation&quot; 1
+<a id="L392"></a> 392        report.Executed |&gt; List.map (fun e -&gt; e.Result) |&gt; Expect.equal &quot;ran&quot; [ StepResult.Ran(Outcome.Done 1L) ]
+<a id="L393"></a> 393        report.ReclaimedBytes |&gt; Expect.equal &quot;sum of what ran&quot; 1L
+<a id="L394"></a> 394  
+<a id="L395"></a> 395      testCase &quot;steps that need a look are presented and never performed&quot; &lt;| fun _ -&gt;
+<a id="L396"></a> 396        let subjects = [ worktree &quot;a&quot; |&gt; unmergedWith []; worktree &quot;b&quot; |&gt; mergedWith MergeHow.Ancestor [ realFile &quot;src/x.fs&quot; ]; worktree &quot;c&quot; |&gt; withUse (InUseReason.LiveSession &quot;s&quot;) ]
+<a id="L397"></a> 397        let world = World subjects
+<a id="L398"></a> 398        let plan = planOf subjects
+<a id="L399"></a> 399        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L400"></a> 400        world.Performed |&gt; Expect.isEmpty &quot;nothing was performed&quot;
+<a id="L401"></a> 401        report.Executed |&gt; List.forall (fun e -&gt; e.Result = StepResult.Presented) |&gt; Expect.isTrue &quot;every step was only presented&quot;
+<a id="L402"></a> 402  
+<a id="L403"></a> 403      testCase &quot;a worktree that became busy between the plan and the run is skipped and says so&quot; &lt;| fun _ -&gt;
+<a id="L404"></a> 404        let s = worktree &quot;agent-1&quot;
+<a id="L405"></a> 405        let world = World [ s ]
+<a id="L406"></a> 406        let plan = planOf [ s ]
+<a id="L407"></a> 407        world.Mutate(s.Target, withUse (InUseReason.LiveSession &quot;late&quot;))
+<a id="L408"></a> 408        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L409"></a> 409        world.Performed |&gt; Expect.isEmpty &quot;nothing was performed&quot;
+<a id="L410"></a> 410        match report.Executed |&gt; List.exactlyOne |&gt; fun e -&gt; e.Result with
+<a id="L411"></a> 411        | StepResult.Skipped(SkipReason.StandingChanged(Standing.InUse _)) -&gt; ()
+<a id="L412"></a> 412        | other -&gt; failtestf &quot;expected a skip for the new standing, got %A&quot; other
+<a id="L413"></a> 413  
+<a id="L414"></a> 414      testCase &quot;a worktree that gained real work between the plan and the run is skipped&quot; &lt;| fun _ -&gt;
+<a id="L415"></a> 415        let s = worktree &quot;agent-1&quot;
+<a id="L416"></a> 416        let world = World [ s ]
+<a id="L417"></a> 417        let plan = planOf [ s ]
+<a id="L418"></a> 418        world.Mutate(s.Target, mergedWith MergeHow.Ancestor [ realFile &quot;src/new.fs&quot; ])
+<a id="L419"></a> 419        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L420"></a> 420        world.Performed |&gt; Expect.isEmpty &quot;nothing was performed&quot;
+<a id="L421"></a> 421        match (List.exactlyOne report.Executed).Result with
+<a id="L422"></a> 422        | StepResult.Skipped(SkipReason.StandingChanged(Standing.DirtyReal _)) -&gt; ()
+<a id="L423"></a> 423        | other -&gt; failtestf &quot;expected a skip, got %A&quot; other
+<a id="L424"></a> 424  
+<a id="L425"></a> 425      testCase &quot;a path that now holds a different branch is not the thing that was planned&quot; &lt;| fun _ -&gt;
+<a id="L426"></a> 426        let s = worktree &quot;agent-1&quot;
+<a id="L427"></a> 427        let world = World [ s ]
+<a id="L428"></a> 428        let plan = planOf [ s ]
+<a id="L429"></a> 429        world.Replace(s.Target, { s with Branch = BranchLabel.OnBranch &quot;somebody-elses-branch&quot; })
+<a id="L430"></a> 430        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L431"></a> 431        world.Performed |&gt; Expect.isEmpty &quot;nothing was performed&quot;
+<a id="L432"></a> 432        (List.exactlyOne report.Executed).Result |&gt; Expect.equal &quot;identity changed&quot; (StepResult.Skipped SkipReason.IdentityChanged)
+<a id="L433"></a> 433  
+<a id="L434"></a> 434      testCase &quot;a target that is already gone counts as done, not as a failure&quot; &lt;| fun _ -&gt;
+<a id="L435"></a> 435        let s = worktree &quot;agent-1&quot;
+<a id="L436"></a> 436        let world = World []
+<a id="L437"></a> 437        let plan = planOf [ s ]
+<a id="L438"></a> 438        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L439"></a> 439        (List.exactlyOne report.Executed).Result |&gt; Expect.equal &quot;already gone&quot; StepResult.AlreadyGone
+<a id="L440"></a> 440  
+<a id="L441"></a> 441      testCase &quot;running the same plan twice is the same as running it once&quot; &lt;| fun _ -&gt;
+<a id="L442"></a> 442        let subjects = [ worktree &quot;a&quot;; worktree &quot;b&quot;; orphanProcess 4321; cache LeftoverKind.TempRunDir (tempRoot + &quot;/sagefs-hr/1&quot;) HygieneAges.oneDay ]
+<a id="L443"></a> 443        let world = World subjects
+<a id="L444"></a> 444        let plan = planOf subjects
+<a id="L445"></a> 445        let c = confirmed plan
+<a id="L446"></a> 446        let first = Executor.run world.Effects roots c plan
+<a id="L447"></a> 447        let second = Executor.run world.Effects roots c plan
+<a id="L448"></a> 448        second.ReclaimedBytes |&gt; Expect.equal &quot;nothing more reclaimed&quot; 0L
+<a id="L449"></a> 449        second.Executed |&gt; List.forall (fun e -&gt; e.Result = StepResult.AlreadyGone || e.Result = StepResult.Presented) |&gt; Expect.isTrue &quot;no second removal&quot;
+<a id="L450"></a> 450        (first.ReclaimedBytes &gt; 0L) |&gt; Expect.isTrue &quot;the first run did reclaim&quot;
+<a id="L451"></a> 451  
+<a id="L452"></a> 452      testCase &quot;a path outside the known roots is refused at the gate and never performed&quot; &lt;| fun _ -&gt;
+<a id="L453"></a> 453        let outside = { worktree &quot;x&quot; with Target = Target.Directory &quot;~/Documents/x&quot; }
+<a id="L454"></a> 454        let world = World [ outside ]
+<a id="L455"></a> 455        let plan = planOf [ outside ]
+<a id="L456"></a> 456        let report = Executor.run world.Effects roots (confirmed plan) plan
+<a id="L457"></a> 457        world.Performed |&gt; Expect.isEmpty &quot;nothing was performed&quot;
+<a id="L458"></a> 458        match (List.exactlyOne report.Executed).Result with
+<a id="L459"></a> 459        | StepResult.Skipped(SkipReason.Refused _) -&gt; ()
+<a id="L460"></a> 460        | other -&gt; failtestf &quot;expected a refusal, got %A&quot; other
+<a id="L461"></a> 461  
+<a id="L462"></a> 462      testCase &quot;a worktree that differs only by build output is removed with the force that allows it, and no more&quot; &lt;| fun _ -&gt;
+<a id="L463"></a> 463        let s = worktree &quot;agent-1&quot; |&gt; mergedWith MergeHow.Ancestor [ generatedFile &quot;packages.lock.json&quot; ]
+<a id="L464"></a> 464        let world = World [ s ]
+<a id="L465"></a> 465        let plan = planOf [ s ]
+<a id="L466"></a> 466        Executor.run world.Effects roots (confirmed plan) plan |&gt; ignore
+<a id="L467"></a> 467        match world.Performed with
+<a id="L468"></a> 468        | [ Operation.RemoveWorktree(_, _, ForceNeed.OnlyGeneratedFilesDiffer) ] -&gt; ()
+<a id="L469"></a> 469        | other -&gt; failtestf &quot;expected one forced-for-generated removal, got %A&quot; other
+<a id="L470"></a> 470  
+<a id="L471"></a> 471      testCase &quot;a clean merged worktree is removed with no force at all&quot; &lt;| fun _ -&gt;
+<a id="L472"></a> 472        let s = worktree &quot;agent-1&quot;
+<a id="L473"></a> 473        let world = World [ s ]
+<a id="L474"></a> 474        let plan = planOf [ s ]
+<a id="L475"></a> 475        Executor.run world.Effects roots (confirmed plan) plan |&gt; ignore
+<a id="L476"></a> 476        match world.Performed with
+<a id="L477"></a> 477        | [ Operation.RemoveWorktree(_, _, ForceNeed.NoForce) ] -&gt; ()
+<a id="L478"></a> 478        | other -&gt; failtestf &quot;expected an unforced removal, got %A&quot; other
+<a id="L479"></a> 479  
+<a id="L480"></a> 480      testCase &quot;removing a worktree and its branch deletes the branch only on the merge evidence it still has&quot; &lt;| fun _ -&gt;
+<a id="L481"></a> 481        let wt = worktree &quot;agent-1&quot; |&gt; mergedWith MergeHow.PatchEquivalent []
+<a id="L482"></a> 482        let br = branch &quot;worktree-agent-1&quot; (MergeEvidence.MergedInto MergeHow.PatchEquivalent)
+<a id="L483"></a> 483        let world = World [ wt; br ]
+<a id="L484"></a> 484        let plan = planOf [ wt; br ]
+<a id="L485"></a> 485        Executor.run world.Effects roots (confirmed plan) plan |&gt; ignore
+<a id="L486"></a> 486        match world.Performed with
+<a id="L487"></a> 487        | [ Operation.RemoveWorktree _; Operation.DeleteBranch(_, &quot;worktree-agent-1&quot;, BranchDeletion.BecauseMergedBy MergeHow.PatchEquivalent) ] -&gt; ()
+<a id="L488"></a> 488        | other -&gt; failtestf &quot;expected the worktree then the branch, got %A&quot; other
+<a id="L489"></a> 489  
+<a id="L490"></a> 490      testCase &quot;an orphan process is stopped by pid and start time, so a recycled pid is never hit&quot; &lt;| fun _ -&gt;
+<a id="L491"></a> 491        let s = orphanProcess 4321
+<a id="L492"></a> 492        let world = World [ s ]
+<a id="L493"></a> 493        let plan = planOf [ s ]
+<a id="L494"></a> 494        Executor.run world.Effects roots (confirmed plan) plan |&gt; ignore
+<a id="L495"></a> 495        world.Performed |&gt; Expect.equal &quot;terminated with its start time&quot; [ Operation.Terminate(4321, 4242L) ]
+<a id="L496"></a> 496    ]
+<a id="L497"></a> 497  
+</pre></body></html>

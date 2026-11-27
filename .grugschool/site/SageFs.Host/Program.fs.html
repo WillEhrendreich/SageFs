@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Host/Program.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Host/Program.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Host.Program
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Entry point for the SageFs.Host process — the minimal FSI host.
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  /// Spawned by the daemon&#39;s supervisor. Args: &lt;sessionId&gt; &lt;httpPort&gt; [&lt;settings snapshot&gt;]
+<a id="L6"></a>   6  /// (`SageFs.WorkerCommandLine`). The snapshot is the daemon&#39;s resolved settings (saved values and the machine
+<a id="L7"></a>   7  /// tier); it is established first, before anything reads `Timeouts`.
+<a id="L8"></a>   8  /// The project list, bare flag, and watch flag arrive via environment
+<a id="L9"></a>   9  /// variables (SAGEFS_SESSION_PROJECTS etc.), exactly as the worker received
+<a id="L10"></a>  10  /// them before the host extraction.
+<a id="L11"></a>  11  [&lt;EntryPoint&gt;]
+<a id="L12"></a>  12  let main args =
+<a id="L13"></a>  13    let commandLine =
+<a id="L14"></a>  14      match SageFs.WorkerCommandLine.parse args with
+<a id="L15"></a>  15      | Ok line -&gt; line
+<a id="L16"></a>  16      | Error SageFs.MissingSessionId -&gt;
+<a id="L17"></a>  17        eprintfn &quot;SageFs.Host: missing sessionId argument&quot;
+<a id="L18"></a>  18        exit 2
+<a id="L19"></a>  19      | Error SageFs.MissingHttpPort -&gt;
+<a id="L20"></a>  20        eprintfn &quot;SageFs.Host: missing httpPort argument&quot;
+<a id="L21"></a>  21        exit 2
+<a id="L22"></a>  22      | Error (SageFs.InvalidHttpPort text) -&gt;
+<a id="L23"></a>  23        eprintfn &quot;SageFs.Host: invalid httpPort argument: %s&quot; text
+<a id="L24"></a>  24        exit 2
+<a id="L25"></a>  25      | Error (SageFs.InvalidSettings why) -&gt;
+<a id="L26"></a>  26        eprintfn &quot;SageFs.Host: the settings snapshot argument could not be read: %A&quot; why
+<a id="L27"></a>  27        exit 2
+<a id="L28"></a>  28  
+<a id="L29"></a>  29    match SageFs.SettingsInForce.establish commandLine.Settings with
+<a id="L30"></a>  30    | SageFs.Establishment.EstablishedAfterReads -&gt;
+<a id="L31"></a>  31      eprintfn &quot;SageFs.Host: a setting was read before the snapshot was established, so that value holds the environment&#39;s.&quot;
+<a id="L32"></a>  32    | SageFs.Establishment.Established
+<a id="L33"></a>  33    | SageFs.Establishment.AlreadyEstablished
+<a id="L34"></a>  34    | SageFs.Establishment.Conflicting _ -&gt; ()
+<a id="L35"></a>  35  
+<a id="L36"></a>  36    let sessionId = commandLine.SessionId
+<a id="L37"></a>  37    let httpPort = commandLine.HttpPort
+<a id="L38"></a>  38  
+<a id="L39"></a>  39    let hostDir = System.AppContext.BaseDirectory
+<a id="L40"></a>  40  
+<a id="L41"></a>  41    // Fail-closed: the host refuses to start if its own directory contains
+<a id="L42"></a>  42    // anything outside the vetted manifest. A mis-packaged host must never
+<a id="L43"></a>  43    // serve — it exits loudly so the supervisor can surface the reason.
+<a id="L44"></a>  44    match SageFs.HostManifest.check hostDir with
+<a id="L45"></a>  45    | Ok () -&gt; ()
+<a id="L46"></a>  46    | Error msg -&gt;
+<a id="L47"></a>  47      eprintfn &quot;SageFs.Host: REFUSING TO START — %s&quot; msg
+<a id="L48"></a>  48      exit 3
+<a id="L49"></a>  49  
+<a id="L50"></a>  50    // Give `Log.*` a real destination before anything runs. The host has no
+<a id="L51"></a>  51    // ILogger provider, so without this every Log call after startup (project
+<a id="L52"></a>  52    // loading, hot reload, warmup) was dropped and a degraded session left no
+<a id="L53"></a>  53    // trace. Fail-open: a worker that cannot open its log still serves, and says
+<a id="L54"></a>  54    // why on stderr, which the daemon keeps a bounded tail of.
+<a id="L55"></a>  55    use _workerLog =
+<a id="L56"></a>  56      match SageFs.WorkerLogFile.tryInstall SageFs.DaemonState.SageFsDir sessionId with
+<a id="L57"></a>  57      | Ok writer -&gt; writer :&gt; System.IDisposable
+<a id="L58"></a>  58      | Error err -&gt;
+<a id="L59"></a>  59        eprintfn &quot;SageFs.Host: worker log file unavailable, Log goes to stderr only: %A&quot; err
+<a id="L60"></a>  60        { new System.IDisposable with member _.Dispose() = () }
+<a id="L61"></a>  61  
+<a id="L62"></a>  62    // The process entry point: `main` has to wait for the worker to finish, and nothing else is waiting on the pool.
+<a id="L63"></a>  63    SageFs.Server.WorkerMain.run sessionId httpPort
+<a id="L64"></a>  64    |&gt; Async.RunSynchronously
+<a id="L65"></a>  65    0
+<a id="L66"></a>  66  
+</pre></body></html>

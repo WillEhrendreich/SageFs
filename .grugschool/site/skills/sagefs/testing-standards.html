@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Testing: DST and mutation testing are part of RED, not a later phase</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="testing-dst-and-mutation-testing-are-part-of-red-not-a-later-phase">Testing: DST and mutation testing are part of RED, not a later phase</h1>
+<p>This repo treats deterministic simulation testing and mutation testing as part of
+how a change is PROVEN, not as something you add afterwards if you have time. An
+agent that writes a few example tests and calls it done has not met the standard,
+and a reviewer who accepts that is accepting a claim it never checked.</p>
+<p>Both facilities already exist and are substantial. <code>SageFs.Simulation/</code> holds
+42 simulations with 39 invariant modules and 21 generator modules.
+<code>SageFs.Tests/*MutationTests.fs</code> runs 18 mutation suites and a mutation-score
+gate in CI. You are expected to reach for them, not to re-invent them.</p>
+<p><strong>What your own users should do, in their own framework</strong>, is a separate
+question with a separate answer, the same three techniques, expressed for
+whatever test framework they already use, in
+<code>docs/property-and-mutation-testing.md</code>. That page carries the framework-neutral
+ideas, the Expecto/FsCheck recipes for F# users, and the equivalent tools for
+the other ecosystems. Point users at it; do not hand them this file, which is
+about this repository's own suite.</p>
+<h2 id="the-order-and-where-these-sit-in-it">The order, and where these sit in it</h2>
+<p>RED → GREEN → REFACTOR, and inside RED there are two different questions:</p>
+<ul>
+<li><strong>&quot;Does it do the right thing?&quot;</strong>: an example test. Necessary, never
+sufficient. One input is one point; it says nothing about the space.</li>
+<li><strong>&quot;Could anything else have got this right?&quot;</strong>: DST and mutation testing.
+This is the question that catches a decision that happens to work on the
+input you tried.</li>
+</ul>
+<p>So: write the example test to get RED and drive GREEN, then, before you call
+the change done, ask the second question and prove the answer.</p>
+<h2 id="deterministic-simulation-testing-for-anything-with-a-state-machine">Deterministic simulation testing, for anything with a STATE MACHINE</h2>
+<p>If your change touches a reducer, a decision function, state transitions, or
+anything that sequences over time, it gets a simulation. The pattern is already
+established in this repo; follow it rather than inventing one.</p>
+<p><strong>1. Generators</strong> produce the inputs, and every input is VALID by construction.
+This matters more than it sounds: a generator that emits invalid input fails the
+property on its own fixture instead of on the code under test. See
+<code>CohortLandingGenerators.fs</code> and the coverage/binding generators in
+<code>TestCountBadge.fs</code> for the shape.</p>
+<p><strong>2. The sim folds the REAL production function.</strong> Never a re-implementation.
+<code>CohortVacancySpec.fs</code> does exactly this:</p>
+<pre><code class="language-fsharp">let proof () : ExploreResult = explore (fun c e s cmd -&gt; Cohort.decide c e s cmd) defaultCap
+</code></pre>
+<p>If the sim calls your own copy of the logic, it tests nothing.</p>
+<p><strong>3. Invariants</strong> are named, pure functions over one reachable state:
+<code>CohortLandingInvariants.fs</code>, <code>BuildConfirmationInvariants.fs</code>. Scope them to the
+DIRECTION that can actually fail, or they will flag healthy states.</p>
+<p><strong>4. Exhaustive where the space is small.</strong> <code>CohortSpec.fs</code> enumerates every
+reachable state over a bounded model and checks every rule at every one, which is
+a proof rather than a sample. Do this when the state space fits; when it does
+not, sample and say so.</p>
+<p><strong>5. A twin, and it must be a REAL mutant.</strong> This is the part agents get wrong,
+so read it twice. A fault twin whose injected fault cannot possibly be reached
+produces a green &ldquo;no violations&rdquo; result that MEANS NOTHING.</p>
+<pre><code class="language-fsharp">// A twin that breaks the rule the space is supposed to prove:
+let faultDepartedConductorKeepsSeat : Decide = ...
+</code></pre>
+<p>The test then requires the twin to actually produce the violation:</p>
+<pre><code class="language-fsharp">r.Violations |&gt; Expect.contains &quot;...&quot; &quot;BOUND-IS-PRESENT&quot;
+</code></pre>
+<p>If you cannot make the twin fail, you have not proved the invariant is
+reachable, you have proved your harness is decorative. Say so rather than
+shipping a green run.</p>
+<p><strong>6. Determinism and replay.</strong> Same seed, same trace, same result. The repo tests
+this directly (<code>same seed =&gt; identical trace</code>). A sim that cannot be replayed is
+a sim you cannot debug at 3am.</p>
+<h2 id="mutation-testing-for-anything-with-a-branch-in-it">Mutation testing, for anything with A BRANCH IN IT</h2>
+<p>Example tests pass on whatever the code happens to do. Mutation testing asks the
+opposite question: <strong>if this decision were wrong, would anything notice?</strong></p>
+<p>The framework is <code>SageFs.Tests/MutationTestingFramework.fs</code>. A mutant is a named
+transformation that breaks exactly one thing:</p>
+<pre><code class="language-fsharp">type Mutant&lt;'a&gt; = { Name: string; Apply: 'a -&gt; 'a; Description: string }
+</code></pre>
+<p>Each case applies a mutant and requires the existing assertions to FAIL. If an
+assertion still holds on mutated code, the mutation SURVIVED and that is a test
+gap to close now, not a note for later.</p>
+<p><strong>Write a mutation test for every decision you add or change.</strong> The repo has them
+for <code>Affordances</code>, <code>RestartPolicy</code>, <code>ReloadPlanningDecision</code>, <code>SseWriter</code>,
+<code>Watchdog</code>, <code>SageFsError</code> and more, if your module has none, that is the
+pattern to copy.</p>
+<p>The mutants that matter are the ones that flip a decision:</p>
+<ul>
+<li>an off-by-one in a threshold or a window</li>
+<li>a <code>&lt;</code> written where <code>&lt;=</code> belongs (the <em>boundary</em> case, not the middle)</li>
+<li>a default branch returning success instead of refusal</li>
+<li>two cases of a DU swapped or merged</li>
+<li>a guard inverted</li>
+</ul>
+<p><strong>The non-vacuity rule, which is the whole point.</strong> A mutation test that does not
+fail when you remove it is not a mutation test. Before you trust one, break the
+mutation and confirm the test goes red, then put it back and confirm the file is
+byte-identical (<code>git diff</code> clean). Two mutants in this repo were built and then
+found to leave residue; grep for it.</p>
+<h2 id="boundaries-are-where-this-pays-most">Boundaries are where this pays most</h2>
+<p>A mutation test that pins the exact boundary of a window is worth ten example
+tests in the middle of it, because the middle of a range is the one place both
+sides get right. <code>RestartPolicyBoundaryTests.fs</code> exists for this.</p>
+<h2 id="what-done-means-concretely">What &ldquo;done&rdquo; means, concretely</h2>
+<p>Before you say a change is finished:</p>
+<ol>
+<li>An example test exists and was seen RED for the right reason.</li>
+<li>If it is a state machine or a decision: a sim over the REAL function exists,
+with named invariants, and its twin genuinely violates them.</li>
+<li>If it has branches: mutants exist for each decision changed, and every one is
+killed by an existing assertion.</li>
+<li>The sim is deterministic: same seed, same trace.</li>
+<li><code>dotnet build</code> / the suite run once at the end, as the gate, not as your
+editing loop.</li>
+</ol>
+<p>A change that has only (1) is a change that has been shown to work once. Say
+which of these you did, and if you skipped one, say that too rather than
+letting a green suite imply more than it does.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a daemon needs one address and a bounded life</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="daemon-port-ownership-ttl">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a daemon needs one address and a bounded life</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/DaemonPort.fs:37#invocation</code></li>
+            <li><code>SageFs.Core/DaemonPort.fs:49#Stated</code></li>
+            <li><code>SageFs/Program.fs:366#construction</code></li>
+            <li><code>SageFs.Core/DaemonOwnership.fs:90#recycled</code></li>
+            <li><code>SageFs.Core/DaemonOwnership.fs:219#wrong</code></li>
+            <li><code>SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-daemon-needs-one-address-and-a-bounded-life">a daemon needs one address and a bounded life</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: port-precedence, custom-port-lease, owner-start-fence, idle-ttl-liveness</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process. <code>DaemonPort.resolveWith</code> applies the command line over the configured port, and the configured port already holds the environment and saved setting (SageFs.Core/DaemonPort.fs:37#invocation). A second resolver gives one client a different answer from the process it supervises.</p>
+<p>The ownership line comes from the resolved port. <code>hasOwnPortWith</code> compares that port with the configured port, so a flag that repeats the configured value still means the shared daemon (SageFs.Core/DaemonPort.fs:49#Stated). A different port refuses startup without an owner or a TTL (SageFs/Program.fs:366#construction). The temporary daemon must name who will miss it or when it may leave.</p>
+<p>An owner pid can be recycled. <code>OwnerFence.StartedAtTicks</code> pins the owner to one process start, and a bad ownership flag returns an error instead of starting an unowned daemon (SageFs.Core/DaemonOwnership.fs:90#recycled, SageFs.Core/DaemonOwnership.fs:219#wrong). Grug wants the refusal at the command line, before the leak exists.</p>
+<p>Idle TTL asks whether anything usable remains. <code>shouldSelfTerminate</code> requires no live sessions and no clients for the full TTL (SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate). Client freshness uses a small fixed window rather than the TTL itself (SageFs.Core/DaemonOwnership.fs:316#ttlClientActivityWindow). A faulted tombstone does not count as a usable session (SageFs.Core/DaemonOwnership.fs:329#isUsableSessionStatus). A daemon inside another checkout gets the nested-checkout default when no owner or TTL was supplied (SageFs.Core/DaemonOwnership.fs:278#Timeouts.nestedCheckoutDaemonTtl).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A copied port order sends the bridge to one daemon while the watchdog watches another. The person sees a live client and a dead supervisor.</p>
+<p>A pid without its start fence can keep the daemon alive after the operating system gives that number to a new process. The owner is gone, but the number still exists.</p>
+<p>A registry row is not proof of life. Counting a faulted session keeps an idle daemon running forever. Using the TTL as the client freshness window lets one old tool call hold the daemon open for another full TTL.</p>
+<p>A typo in <code>--ttl</code> or <code>--owner-pid</code> must stop startup. Silent fallback creates the exact unowned process the flag was meant to prevent.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read SageFs.Core/DaemonPort.fs first, then SageFs.Core/DaemonOwnership.fs, then the ownership decision in SageFs/Program.fs. Grug reads <a href="worktree-session-roots.html">a worktree is a session boundary</a> next because a nested checkout changes both routing and the default lifetime. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> shows how the bridge uses the same port and heals a dead session id.</p>
+<h2 id="try-it">try it</h2>
+<p>Follow <code>hasOwnPortWith</code> from the resolved port to the ownership decision. The saved output names the function that draws the line.</p>
+<p>The decisive line is SageFs.Core/DaemonPort.fs:49#Stated.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;49,55p&#39; SageFs.Core/DaemonPort.fs</code></p>
+<p>It prints:</p><pre><code>  /// somebody&#39;s own, which has to say who owns it or when it gives up. Stated against the resolved port
+  /// so there is one answer to &quot;is this mine&quot;, not a second reading of the flag.
+  let hasOwnPortWith (configuredPort: int) (args: string list) : bool =
+    resolveWith configuredPort args &lt;&gt; configuredPort
+  /// `hasOwnPortWith`, with the configured port read for you.
+  let hasOwnPort (args: string list) : bool = hasOwnPortWith (configured ()) args</code></pre>
+<p>The cited file <code>SageFs.Core/DaemonPort.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/DaemonPort.fs">open SageFs.Core/DaemonPort.fs</a>.</p>
+</div>
+<p>The build widens that line to the function body. Compare the result with the configured port, then pass an alternate port with no ownership flags to <code>decideCustomPortOwnership</code>. The alternate port is refused. The same port is allowed.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: a daemon needs one address and a bounded life"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="daemon-port-ownership-ttl" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-port-order" data-q="daemon-port-ownership-ttl/q-port-order" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>What does the shared port resolver protect when the command line, environment and saved setting disagree?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives the daemon, watchdog and bridge one precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives the daemon, watchdog and bridge one precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-custom-port" data-q="daemon-port-ownership-ttl/q-custom-port" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>Why does a custom port without an owner or TTL refuse startup?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">An owner pid is mandatory for every shared daemon.</button></li><li><button type="button" class="opt" data-i="2">A TTL only applies to sessions inside the main checkout.</button></li><li><button type="button" class="opt" data-i="3">The temporary daemon needs a named end to its life.</button></li><li><button type="button" class="opt" data-i="4">The custom port cannot bind until the saved setting changes.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The temporary daemon needs a named end to its life.</p><div class="why-answer"><b>why</b><p>A test or agent can vanish while its child keeps running, so the refusal moves cleanup responsibility back to the spawner.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-owner-fence" data-q="daemon-port-ownership-ttl/q-owner-fence" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>What does owner start ticks add to owner pid?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the daemon a second port for owner checks.</button></li><li><button type="button" class="opt" data-i="2">It records when the daemon first bound its socket.</button></li><li><button type="button" class="opt" data-i="3">It proves the pid still names the process that spawned the daemon.</button></li><li><button type="button" class="opt" data-i="4">It shortens the idle TTL whenever the owner is busy.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It proves the pid still names the process that spawned the daemon.</p><div class="why-answer"><b>why</b><p>Operating systems recycle process numbers, so pid existence alone can point at an unrelated newcomer after the real owner exits.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-idle-liveness" data-q="daemon-port-ownership-ttl/q-idle-liveness" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>Why does idle TTL count usable sessions instead of registry rows?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">A faulted tombstone would hold the daemon open forever.</button></li><li><button type="button" class="opt" data-i="2">It makes every stopped session restart before idle-out.</button></li><li><button type="button" class="opt" data-i="3">It prevents a warming session from receiving new clients.</button></li><li><button type="button" class="opt" data-i="4">It treats a session with tests as live even when its worker died.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. A faulted tombstone would hold the daemon open forever.</p><div class="why-answer"><b>why</b><p>The registry keeps dead sessions for diagnosis, so liveness needs the lifecycle status rather than map membership.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="daemon-port-ownership-ttl"><span class="path-position">step 11 of 36</span> <span class="foot-before">before this: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span> <span class="foot-next">next in the cave: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

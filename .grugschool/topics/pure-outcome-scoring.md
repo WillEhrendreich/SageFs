@@ -1,0 +1,55 @@
+---
+tier: 3
+requires: oracle-verdict
+concepts: pure-classification, recovery-standing, eval-red-step, setup-blocked
+covers: scripts/lemmings/LemScore/Classify.fs, scripts/lemmings/LemScore/Types.fs, scripts/lemmings/LemScore.Tests/ClassifyTests.fs
+---
+
+# scoring stays pure so failure and recovery stay separate
+
+## why
+
+The classifier turns measured facts into one closed outcome. It reads no files and opens no network connection, so a test can supply the whole situation and check the decision (`scripts/lemmings/LemScore/Classify.fs:2#Pure`). `RunFacts` carries the parsed stream, process exit, oracle output, cleanup state and leftover sessions (`scripts/lemmings/LemScore/Classify.fs:16#kept`). The outcome vocabulary stays closed (`scripts/lemmings/LemScore/Types.fs:1#closed`).
+
+`outcomeOf` gives the oracle authority while keeping other failures visible. A provider error becomes `ProviderQuota` only when the oracle has not passed (`scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`). A provider error wins only when the oracle has not passed. `OraclePassed` becomes `PassWithRecovery` when the run needed recovery and `Pass` when it did not (`scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery`). `OracleNotRun` becomes `HarnessError`. A failed oracle after a clean finish becomes `Fail`.
+
+A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
+
+## what breaks
+
+Counting every eval error as a product error turns ordinary red steps into recovery and hides the distinction the score exists to keep. Treating a setup failure as a generic lemming failure loses the fact that SageFs blocked the run before evaluation. Provider quota also needs its own outcome because the provider stopped the run. Editor harnesses need one more adjustment: `forHarness` removes the MCP registration finding because an editor lemming may reach SageFs through its editor (`scripts/lemmings/LemScore/Classify.fs:374#forHarness`).
+
+## where it fits
+
+Read `scripts/lemmings/LemScore/Types.fs` for the closed vocabulary, then `scripts/lemmings/LemScore/Classify.fs` for the decision. `scripts/lemmings/LemScore.Tests/ClassifyTests.fs` pins clean passes, recovery, quota, setup blocks and eval errors. `oracle-owns-the-verdict` supplies the verdict that enters `RunFacts`. `sandbox-tripwire-and-version-skew` explains the limits recorded beside the score.
+
+## try it
+
+Start with the outcome decision. The first proof shows the provider, authentication and oracle branches that run before the detailed failure classification.
+
+the decisive line is `scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`.
+
+```proof
+grep -n 'let private timedOut' scripts/lemmings/LemScore/Classify.fs
+---
+296:let private timedOut (facts: RunFacts) : bool =
+```
+
+The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.
+
+the decisive line is `scripts/lemmings/LemScore/Classify.fs:95#ToolErrored`.
+
+```proof
+sed -n '92,101p' scripts/lemmings/LemScore/Classify.fs
+---
+let isSagefsError (call: ToolCall) : bool =
+  match call.Outcome with
+  | _ when isEvalFailure call -> false
+  | ToolErrored | ToolDeniedByPolicy -> true
+  | ToolNeverFinished -> false
+  | ToolSucceeded ->
+    let text = call.Text.TrimStart()
+    errorPrefixes |> List.exists (fun p -> text.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+    || call.Text.Contains nextHint
+    || jsonSaysFailed call.Text
+```

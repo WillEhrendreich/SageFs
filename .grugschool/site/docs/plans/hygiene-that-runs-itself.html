@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Workspace hygiene that runs itself</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="workspace-hygiene-that-runs-itself">Workspace hygiene that runs itself</h1>
+<p>Roadmap item: <code>hygiene-that-runs-itself</code> (Next, Platform). Plan written 2026-11-07 against master <code>1f4daeee</code>. The reasons, with the
+numbers measured that day, are in the findings the plan came from (summarised under &ldquo;Why the pile grew&rdquo;).</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done on branch <code>cohort/p7-hygiene</code> (2026-11-07 night, phase A of the cohort fan-out): steps 1 to 8, 9 (the CLI half) and 10, and the three found since (a grace of 0, stale <code>*.tiers</code> directories, checkouts a cohort holds). The one piece left is the MCP tool for the rescue, which waits for the tool-list work.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;"><code>cohort/p7-hygiene</code> in <code>$SCRATCH/cohort/p7-hygiene</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">See <code>git log</code> on <code>cohort/p7-hygiene</code>. Filtered runs only, on a machine at load average 50: the <code>Workspace hygiene</code> lists (the sweep, rescue, ownership, grace, ledger gate and both DSTs) and <code>--ratchets</code>. The unfiltered default suite was not run.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Land through the cohort. After the tool-list work, add an MCP tool for <code>--rescue</code> (the logic is <code>HygieneRescue.rescue</code>, which the CLI already calls). Nothing else is open.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, agent on Will's brief: the daemon is the owner of hygiene, not the orchestrator. A merged worktree waits <code>Timeouts.finishedWorktreeGrace</code> (24 hours; the variable is <code>SAGEFS_FINISHED_WORKTREE_GRACE_DAYS</code>, and 0 means no grace) after it was last in use before the automatic tidy takes it, and only once the ledger has a record of it quiet for that long. A <code>*.tiers</code> directory beside a repository is listed, never removed by SageFs. A restore ref that already exists under another commit gets the commit's first eight characters added. A rescue branch that already exists is never moved.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">Built in this pass: <code>HygieneEdge.effectsWith</code> (tip, merge state and a line per removal, <code>refs/sagefs/removed/&lt;name&gt;</code> before a commit the base only has by content is let go, and no removal if that ref cannot be made), <code>Ledger.clearance</code> and <code>Ledger.holdBack</code> (agent worktrees need a ledger entry), <code>HygieneSweep</code> (observe, salvage, tidy), the <code>hygiene.autoTidy</code> setting (default on, live), the daemon timer and <code>CohortHolds</code> (the daemon registers them; <code>GET /api/sessions</code> carries them as <code>cohortHeld</code>, which is how <code>sagefs hygiene</code> in a shell learns them), git evidence for worktrees outside the managed directory (named when they hold work, never removed, never salvaged), <code>HygieneRescue</code>, the shared <code>heldLine</code>, the agent-worktree note in session replies, and <code>HygieneSweepSim</code> with three twins. Earlier: the grace rule (<code>standingOf</code>, <code>Retention.KeepFor</code> on an agent worktree, <code>LastTouched</code> from git's admin files and the ledger, <code>Locations.WorktreeGrace</code>, <code>DataRetention.finishedWorktreeGrace</code>), <code>Summary.Held</code> and the <code>nudge</code> that leads with held work, <code>HygieneLedger</code> (pure), <code>HygieneLedgerStore</code>, <code>HygieneSalvage</code> (real git, worktree untouched), <code>HygieneAuto</code> (the closed list). Before this pass nothing called salvage, the ledger store or <code>HygieneAuto.plan</code>, so the product behaved as before apart from the grace and the status line. The roast of 2026-11-08 found the sweep unlocking a person's lock and removing ignored files, and its other items are fixed on top: only the harness's exact lock format is released (<code>LockMaker</code>, <code>InUseReason.LockedByPerson</code>); ignored files count (<code>status --ignored</code>, salvage <code>add -f</code>); the edge reads &ldquo;git could not say&rdquo; as <code>MergeState.Undecided</code> and refuses; the ledger writes <code>Vanished</code> for a worktree removed by hand; a shell asks the daemon and tells <code>NoDaemon</code> from <code>DidNotAnswer</code>; salvage refs moved to <code>refs/sagefs/salvage</code> and are listed and reaped (<code>SalvageRefs</code>); one failing repository no longer ends a pass; a lost ledger line or a temporary rescue worktree left behind is said, not dropped; and <code>HygieneSweepSim</code> now drives the real edge over a fake git (<code>HygieneSweepSimEdge</code>), under git faults, with its grace injected. The domain-budget ratchet forced unions in place of options and bools (<code>Tip</code>, <code>MergeState</code>, <code>RecordedActivity</code>, <code>Presence</code>, <code>HeldWork</code>); do not undo that. <code>git status</code> rewrites a worktree's index, so every hygiene git call now sets <code>GIT_OPTIONAL_LOCKS=0</code> (the index mtime is one of the activity signals). Will, 2026-11-07: agent worktrees are the exception and should be cheap to avoid (see Design). The plan id is a hash of every step, so it changes between two dry runs minutes apart. The <code>workspace:</code> line is shown today and ignored: it quotes 2084 &ldquo;safe&rdquo; items (logs and registry files) and no count of work that exists nowhere else.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="why-the-pile-grew">Why the pile grew</h2>
+<ol>
+<li>Nothing runs the tidy. <code>HygieneService.tidy</code> has three callers (the <code>tidy_workspace</code> tool, <code>sagefs hygiene --tidy</code>, the dashboard
+button), each a person or an agent asking. The daemon prunes only the host cache by itself.</li>
+<li>A merged worktree is Reclaimable the second <code>git cherry</code> shows no <code>+</code>. There is no age and no record of whether the agent that
+made it may be resumed (memory <code>feedback_dont_prune_worktrees_of_agents_you_may_resume</code>). So the safe class is both too eager
+(a 58-minute-old worktree is on it) and never run.</li>
+<li>The plan id hashes ~3400 steps (logs, registry files, temp runs) and a tidy is refused when it moved. Two dry runs a few minutes
+apart gave <code>3ad46ed0bdde</code> and <code>382366a435db</code>.</li>
+<li>Work that exists nowhere else is <code>PresentedOnly</code>: a line of text with a command. Nothing commits uncommitted files, nothing says
+how old the oldest held work is, and the <code>workspace:</code> line counts &ldquo;safe&rdquo; items (2084, nearly all log and registry noise) rather
+than worktrees that hold work.</li>
+<li>Ownership is &ldquo;mcp&rdquo;: 450 of 633 owner ledger records carry that name. The harness's own identity (<code>agent-&lt;id&gt;</code> in the directory
+name and in the git lock reason) is never read.</li>
+<li>Worktrees outside <code>.claude/worktrees</code> (13 on the measuring machine, 15 GB) are listed <code>Unknown</code> and never checked for commits or
+uncommitted files.</li>
+</ol>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<ul>
+<li>The daemon runs a sweep at start and every <code>Timeouts.hygieneSweepInterval</code>, for every repository it has a record of (a live
+session, or an owner ledger record whose directory still exists). A setting <code>hygiene.autoTidy</code> (default on, <code>Live</code>) turns the
+tidy half off; the salvage half and the surfaces stay on.</li>
+<li>The sweep first salvages: every worktree whose tree has uncommitted real files gets a commit on <code>refs/sagefs/salvage/&lt;name&gt;</code> (not a branch: <code>git push --all</code> must not publish a <code>.env</code>), made with a
+temporary index so the worktree's own files, index and HEAD are not touched. A second sweep with nothing changed makes no commit.</li>
+<li>The sweep then tidies the provably safe class and only that: merged (ancestor, patch-equivalent or tree-equal) clean worktrees
+that have been quiet for the grace, expired worker logs, orphaned or expired temp runs, orphaned spawned-daemon registry entries,
+and merged agent branches. Each step looks at its target again right before acting (<code>Executor.afterLook</code>), the path gate and the
+<code>Confirmation</code> still apply, and a plan that changed is refused for the manual tidy exactly as before.</li>
+<li>Every action is a line in <code>&lt;data dir&gt;/hygiene-ledger.jsonl</code> (append-only): what, where, tip sha, merged how, why. A worktree is
+also recorded when first seen, when it stops being in use (a &ldquo;finished&rdquo; line) and when it is resumed. <code>resumable</code> is read from
+that record.</li>
+<li>Work that exists nowhere else is named the same way on every surface: &ldquo;N worktrees hold work that is nowhere else, oldest 38d&rdquo;. It
+leads the <code>workspace:</code> line of <code>get_daemon_status</code> and the <code>create_*_session</code> replies, the first line of the dashboard hygiene
+card, and the top of <code>sagefs hygiene</code>.</li>
+<li><code>sagefs hygiene --rescue &lt;name&gt;</code> makes <code>rescue/&lt;name&gt;</code>, the worktree's branch (and its salvage commit) rebased on the base, and
+reports whether the base already has the change, by patch id and by content.</li>
+<li>Never touched, ever: a worktree a session, lease, process or live harness lock is using; anything outside the managed directories;
+a worktree whose branch has commits the base lacks; a worktree with uncommitted real files (salvaged, but still held).</li>
+<li>Outcome gates: a <code>SageFs.Simulation</code> case over seeded worlds of worktrees in every state with the invariant &ldquo;no commit and no
+uncommitted byte is ever lost&rdquo;, and a twin that tidies something unsafe so the invariant is shown to bite; real-git tests on
+throwaway repositories for salvage, the ledger, the sweep and rescue.</li>
+</ul>
+<h2 id="measure-first">Measure first</h2>
+<p>Done on 2026-11-07, before any code (read-only, nothing tidied): the numbers under &ldquo;Why the pile grew&rdquo;, plus <code>git cherry</code> and
+<code>git merge-tree --write-tree master &lt;branch&gt;</code> over every unmerged branch: 3 of 24 are patch-equivalent or content-contained,
+21 hold commits master has no equivalent for. So a tidy that waits for &ldquo;merged&rdquo; would still leave most of the pile, which is why
+the surfaces and salvage matter as much as the sweep. These numbers move; re-derive them rather than quoting them.</p>
+<h2 id="design">Design</h2>
+<p>Pure core, edge at the sides, the same shape as the rest of hygiene.</p>
+<ul>
+<li><code>WorkspaceHygiene.fs</code> (pure) gets the grace rule (<code>standingOf</code>: a merged worktree whose <code>LastTouched</code> is inside its
+<code>Retention.KeepFor</code> is <code>WithinRetention</code>), the &ldquo;holds work&rdquo; reading of a standing (<code>Standing.holdsWork</code>), the <code>Summary</code> fields
+(<code>HoldsWork</code>, <code>HoldsWorkOldest</code>) and the <code>nudge</code> that leads with them.</li>
+<li><code>HygieneLedger.fs</code> (pure, Core) is the event type, the JSON lines codec, the fold into per-worktree records, and <code>resumable</code>.
+The file store and the clock are at the edge (<code>SageFs/HygieneLedgerStore.fs</code>).</li>
+<li><code>AutoTidy</code> (pure, Core) is the one function that says which plan steps the daemon may run by itself: a closed list of kinds,
+<code>Risk.Safe</code> only, never a process, never a gate checkout or host cache entry (those have their own reapers).</li>
+<li><code>HygieneSalvage.fs</code> (edge) is git plumbing: temporary <code>GIT_INDEX_FILE</code>, <code>read-tree HEAD</code>, <code>add -A -- &lt;real paths&gt;</code>, <code>write-tree</code>,
+<code>commit-tree</code> with the worktree's HEAD (and the previous salvage tip) as parents, <code>update-ref</code>. Idempotent by tree id.</li>
+<li><code>HygieneSweep.fs</code> (edge) is the sweep: observe (ledger), salvage, gather, auto plan, run through <code>Executor.runAsync</code> with a ledger
+recording <code>HygieneEdge</code> context, refresh the cache. It takes the same <code>Locations</code> and <code>LiveFacts</code> the manual path takes.</li>
+<li><code>DaemonMode.fs</code> owns one timer, rooted like the others and disposed at shutdown, plus a run at start and on <code>SessionStopped</code>.</li>
+</ul>
+<p>Agent worktrees are the exception, not the default (Will, 2026-11-07: they are why the pile exists). The design therefore treats a
+worktree as something that needs a ledger entry: the sweep writes <code>FirstSeen</code> for each one with its maker, and a worktree the
+ledger has no record of is not eligible for the automatic tidy until the ledger has seen it quiet for the grace. Avoiding them is
+made cheap in the same plan: an agent that only reads or edits one file can work in the shared checkout under a claim (the cohort
+scope claims already exist), and the briefs (<code>skills/sagefs/agents.md</code>) should say &ldquo;no worktree unless the work must not touch the
+trunk&rdquo;. That brief change and a <code>create_*_session</code> hint (&ldquo;this directory is an agent worktree; the daemon will salvage and tidy it,
+and <code>sagefs hygiene</code> lists it&rdquo;) are step 10.</p>
+<p>Decisions:</p>
+<ol>
+<li>Grace is 24 hours after the worktree was last in use, as the record or the git admin files say. Named <code>Timeouts.finishedWorktreeGrace</code>,
+<code>SAGEFS_FINISHED_WORKTREE_GRACE_DAYS</code> overrides (a count of days, 0.5 is twelve hours), 0 means no grace.</li>
+<li>The restore point of a removed branch that was merged by patch or tree equivalence is <code>refs/sagefs/removed/&lt;branch&gt;</code>, so its commits
+stay reachable. A branch that is an ancestor of the base needs none.</li>
+<li>The salvage commit holds Real files only. Generated files (build output, lock files) are regenerated by definition and are what the
+existing forced removal already drops.</li>
+</ol>
+<h2 id="steps">Steps</h2>
+<p>Each step is RED first, committed on its own, green on its own.</p>
+<ol>
+<li>The grace rule in <code>standingOf</code>, and <code>LastTouched</code> for a worktree read from the git admin files.</li>
+<li><code>Standing.holdsWork</code>, <code>Summary.HoldsWork</code> and <code>HoldsWorkOldest</code>, and the <code>nudge</code> that leads with them.</li>
+<li><code>HygieneLedger</code>: events, codec, fold, <code>resumable</code>.</li>
+<li>The ledger store and recording in the edge: first sight, finished, resumed, and each removal with its tip sha.</li>
+<li><code>HygieneSalvage</code> on real throwaway repositories: a modified file, a deleted file, an untracked file, no commit when nothing
+changed, the worktree's own files and index untouched.</li>
+<li><code>AutoTidy</code> and <code>HygieneSweep</code>, with the <code>hygiene.autoTidy</code> setting, and the daemon timer.</li>
+<li>The <code>SageFs.Simulation</code> case: seeded worlds, the invariant, a twin.</li>
+<li>The surfaces: the dashboard card and <code>sagefs hygiene</code> say the same thing the <code>workspace:</code> line does; worktrees outside the
+managed root get git evidence (still never removed).</li>
+<li><code>sagefs hygiene --rescue &lt;name&gt;</code> and the MCP tool for it.</li>
+<li>Make a worktree the exception: the brief rule in <code>skills/sagefs/agents.md</code> (&ldquo;no worktree unless the work must not touch the
+trunk&rdquo;), and the <code>create_*_session</code> hint for an agent worktree.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Whether 24 hours is the right grace. The memory says &ldquo;after the release containing its work shipped&rdquo;; the daemon cannot see a
+release, so a clock stands in for it.</li>
+<li>Whether the automatic tidy should also take merged branches that no worktree holds (it does in this plan: nothing is lost, the
+tip is in the ledger).</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

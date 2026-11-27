@@ -31,7 +31,7 @@ you remember or not.
 
 ## 2. Railway-Oriented Programming Eliminates Try/Catch Spaghetti
 
-SageFs uses `Result<'T, SageFsError>` throughout. Errors are values, not exceptions.
+SageFs represents domain errors as `Result<'T, SageFsError>` values and still uses exceptions at the runtime and I/O edges.
 The standard `Result` combinators compose:
 
 ```fsharp
@@ -112,7 +112,7 @@ safety for a whole class of numerical mistakes I'd otherwise make eventually.
 
 ## 5. Pattern Matching Replaces If/Else Chains
 
-Every control-flow decision in SageFs goes through pattern matching:
+SageFs uses pattern matching for decisions over closed unions and records:
 
 ```fsharp
 match response.EvaluationResult with

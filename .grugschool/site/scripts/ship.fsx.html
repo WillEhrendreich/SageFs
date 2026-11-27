@@ -1,0 +1,371 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/ship.fsx</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>scripts/ship.fsx</h1>
+<pre>
+<a id="L1"></a>   1  // scripts/ship.fsx [&lt;commit&gt;] [--fresh]   run it as: dotnet fsi scripts/ship.fsx [-- &lt;commit&gt;] [--fresh]
+<a id="L2"></a>   2  //
+<a id="L3"></a>   3  // A rerun of a commit whose gate failed does not rerun the tiers that were green (pass records, see
+<a id="L4"></a>   4  // local-gate.fsx); `--fresh` runs every tier.
+<a id="L5"></a>   5  //
+<a id="L6"></a>   6  // A gate for a DIFFERENT commit that is already running is left alone: this ship stops with exit 65 and a message
+<a id="L7"></a>   7  // naming that gate&#39;s commit and pid. `--supersede` stops that gate and gates this commit instead.
+<a id="L8"></a>   8  //
+<a id="L9"></a>   9  // Bump the version, gate that commit on this machine, then push exactly it to master.
+<a id="L10"></a>  10  //
+<a id="L11"></a>  11  // Pushes the GATED sha, never a moving HEAD: other agents may commit while
+<a id="L12"></a>  12  // the gate runs, and their commits were not gated. Publish follows from the
+<a id="L13"></a>  13  // self-hosted &quot;main build&quot; job, which promotes this gate&#39;s release bundle.
+<a id="L14"></a>  14  //
+<a id="L15"></a>  15  // The bump lives here, not in a commit hook, so an ordinary commit never
+<a id="L16"></a>  16  // touches Directory.Build.props and parallel worktrees never collide on it.
+<a id="L17"></a>  17  // One push to master is one release, so one ship is one bump. A failed gate leaves its bump commit on master,
+<a id="L18"></a>  18  // and a plain rerun after the fix looks at the release commits in origin/master..HEAD first
+<a id="L19"></a>  19  // (ReleaseRules.planBump): none, it bumps; exactly one that raises the published version, it keeps that bump
+<a id="L20"></a>  20  // and gates HEAD; several, it stops before any gate and prints the commands that drop the extra ones.
+<a id="L21"></a>  21  // Pass a commit to gate and push something that already carries its bump (a commit made elsewhere); the bump
+<a id="L22"></a>  22  // is skipped then, and the pre-push hook still refuses anything that doesn&#39;t raise the version.
+<a id="L23"></a>  23  //
+<a id="L24"></a>  24  // Before it bumps anything or calls the gate it builds SageFs.Tests in Release and runs the ratchet lane
+<a id="L25"></a>  25  // (`SageFs.Tests.dll --ratchets`) on the working tree, which has to be exactly the commit being shipped.
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  #load &quot;ReleaseRules.fs&quot;
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  open System
+<a id="L30"></a>  30  open System.Diagnostics
+<a id="L31"></a>  31  open System.IO
+<a id="L32"></a>  32  open System.Text.RegularExpressions
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  // Every build this script starts (the test build, the pack, the child fsi scripts) is one-shot, and MSBuild node reuse
+<a id="L35"></a>  35  // made them die with MSB4223 under load. Children inherit this, so recovery never depends on remembering a shell variable.
+<a id="L36"></a>  36  Environment.SetEnvironmentVariable(&quot;MSBUILDDISABLENODEREUSE&quot;, &quot;1&quot;)
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  // ---- running things ------------------------------------------------------------------------------------
+<a id="L39"></a>  39  
+<a id="L40"></a>  40  /// What a finished process left behind.
+<a id="L41"></a>  41  type Outcome = { Code: int; Output: string }
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  let private start (cwd: string) (exe: string) (args: string list) (capture: bool) : Outcome =
+<a id="L44"></a>  44    let psi = ProcessStartInfo(exe)
+<a id="L45"></a>  45    args |&gt; List.iter psi.ArgumentList.Add
+<a id="L46"></a>  46    psi.WorkingDirectory &lt;- cwd
+<a id="L47"></a>  47    psi.UseShellExecute &lt;- false
+<a id="L48"></a>  48    psi.RedirectStandardOutput &lt;- capture
+<a id="L49"></a>  49    psi.RedirectStandardError &lt;- capture
+<a id="L50"></a>  50    use p = Process.Start psi
+<a id="L51"></a>  51    match capture with
+<a id="L52"></a>  52    | false -&gt;
+<a id="L53"></a>  53      p.WaitForExit()
+<a id="L54"></a>  54      { Code = p.ExitCode; Output = &quot;&quot; }
+<a id="L55"></a>  55    | true -&gt;
+<a id="L56"></a>  56      let stdout = p.StandardOutput.ReadToEndAsync()
+<a id="L57"></a>  57      let stderr = p.StandardError.ReadToEndAsync()
+<a id="L58"></a>  58      p.WaitForExit()
+<a id="L59"></a>  59      { Code = p.ExitCode; Output = stdout.Result + stderr.Result }
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  /// Stop the ship with a reason, the way `set -e` plus an echo to stderr did.
+<a id="L62"></a>  62  let private die (lines: string list) : &#39;a =
+<a id="L63"></a>  63    lines |&gt; List.iter (eprintfn &quot;%s&quot;)
+<a id="L64"></a>  64    exit 1
+<a id="L65"></a>  65  
+<a id="L66"></a>  66  // Locate the repo at RUNTIME, walking up from this script&#39;s own location until we
+<a id="L67"></a>  67  // find the solution file. A build-time constant would bake in the directory the
+<a id="L68"></a>  68  // script was COMPILED, which is not where it RUNS.
+<a id="L69"></a>  69  let repoRoot =
+<a id="L70"></a>  70    let rec walk (dir: string) (depth: int) : string =
+<a id="L71"></a>  71      if depth &gt; 24 then &quot;&quot; else
+<a id="L72"></a>  72      let full =
+<a id="L73"></a>  73        try
+<a id="L74"></a>  74          let f = Path.GetFullPath dir
+<a id="L75"></a>  75          let r = Path.GetPathRoot f
+<a id="L76"></a>  76          if f = r then f else Path.TrimEndingDirectorySeparator f
+<a id="L77"></a>  77        with _ -&gt; dir
+<a id="L78"></a>  78      if File.Exists(Path.Combine(full, &quot;SageFs.slnx&quot;)) then full
+<a id="L79"></a>  79      else
+<a id="L80"></a>  80        let parent = Path.GetDirectoryName full
+<a id="L81"></a>  81        if String.IsNullOrEmpty parent || parent = full then &quot;&quot;
+<a id="L82"></a>  82        else walk parent (depth + 1)
+<a id="L83"></a>  83    // Start from the directory this script lives in, so the walk up finds the repo root at run time
+<a id="L84"></a>  84    // rather than a build-time constant naming where it was compiled.
+<a id="L85"></a>  85    let start =
+<a id="L86"></a>  86      try Path.GetDirectoryName __SOURCE_DIRECTORY__ with _ -&gt; &quot;.&quot;
+<a id="L87"></a>  87    walk start 0
+<a id="L88"></a>  88  let repo =
+<a id="L89"></a>  89    if repoRoot = &quot;&quot; then die [ &quot;ship: could not locate the SageFs repository (no SageFs.slnx found walking up from this script).&quot; ]
+<a id="L90"></a>  90    else repoRoot
+<a id="L91"></a>  91  
+<a id="L92"></a>  92  /// The scripts directory, from the repo root, so the sibling scripts ship drives are found by name at
+<a id="L93"></a>  93  /// run time rather than at a directory baked in when this file was compiled.
+<a id="L94"></a>  94  let scriptsDir = Path.Combine(repo, &quot;scripts&quot;)
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  /// A git command in the repo, output captured and trimmed. Fails the ship when git does.
+<a id="L97"></a>  97  let private git (args: string list) : string =
+<a id="L98"></a>  98    match start repo &quot;git&quot; (&quot;-C&quot; :: repo :: args) true with
+<a id="L99"></a>  99    | { Code = 0; Output = text } -&gt; text.Trim()
+<a id="L100"></a> 100    | { Output = text } -&gt; die [ sprintf &quot;ship: git %s failed: %s&quot; (String.Join(&quot; &quot;, args)) (text.Trim()) ]
+<a id="L101"></a> 101  
+<a id="L102"></a> 102  /// A command that talks to the terminal as it runs; a non-zero exit stops the ship.
+<a id="L103"></a> 103  let private mustRun (what: string) (cwd: string) (exe: string) (args: string list) : unit =
+<a id="L104"></a> 104    match (start cwd exe args false).Code with
+<a id="L105"></a> 105    | 0 -&gt; ()
+<a id="L106"></a> 106    | code -&gt; die [ sprintf &quot;ship: %s failed (exit %d).&quot; what code ]
+<a id="L107"></a> 107  
+<a id="L108"></a> 108  // ---- the ratchet lane ------------------------------------------------------------------------------------
+<a id="L109"></a> 109  
+<a id="L110"></a> 110  let private testDll = &quot;SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll&quot;
+<a id="L111"></a> 111  
+<a id="L112"></a> 112  /// The failures in a lane&#39;s output by name: each `[E]` line, then the message line under it.
+<a id="L113"></a> 113  let private failuresIn (output: string) : string list =
+<a id="L114"></a> 114    let lines = output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;)
+<a id="L115"></a> 115    [ for i in 0 .. lines.Length - 1 do
+<a id="L116"></a> 116        match lines[i].StartsWith &quot;[E] &quot; with
+<a id="L117"></a> 117        | false -&gt; ()
+<a id="L118"></a> 118        | true -&gt;
+<a id="L119"></a> 119          yield lines[i]
+<a id="L120"></a> 120          if i + 1 &lt; lines.Length then yield &quot;    &quot; + lines[i + 1] ]
+<a id="L121"></a> 121  
+<a id="L122"></a> 122  /// The ratchets (line and blocking-call budgets, literal counts, a stale generated page, CI wiring) are pure
+<a id="L123"></a> 123  /// reads of the tree, so they run here, seconds after one Release build, instead of twenty minutes into the
+<a id="L124"></a> 124  /// gate. They read the WORKING TREE, so it has to be exactly the commit being shipped: a green run on some
+<a id="L125"></a> 125  /// other tree proves nothing about it.
+<a id="L126"></a> 126  let runRatchets (target: string) : unit =
+<a id="L127"></a> 127    let head = git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
+<a id="L128"></a> 128    let tracked = git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--untracked-files=no&quot; ]
+<a id="L129"></a> 129    match head = target &amp;&amp; tracked = &quot;&quot; with
+<a id="L130"></a> 130    | false -&gt;
+<a id="L131"></a> 131      die
+<a id="L132"></a> 132        [ sprintf &quot;ship: the ratchets read the working tree, which must be exactly %s (HEAD, no tracked changes).&quot; (target.Substring(0, 8))
+<a id="L133"></a> 133          &quot;      commit or stash the rest, or ship from a clean worktree of that commit.&quot; ]
+<a id="L134"></a> 134    | true -&gt; ()
+<a id="L135"></a> 135    // The ratchets that read only source text (file-size and blocking-call budgets) run first, in seconds, with
+<a id="L136"></a> 136    // nothing built: an over-budget file is reported before the Release build, not after it. The compiled lane below
+<a id="L137"></a> 137    // reads the same table, so this is the same check run earlier, not a different one.
+<a id="L138"></a> 138    printfn &quot;ship: source ratchets, before any build&quot;
+<a id="L139"></a> 139    mustRun &quot;the source-only ratchets&quot; repo &quot;dotnet&quot; [ &quot;fsi&quot;; Path.Combine(scriptsDir, &quot;ratchets-source.fsx&quot;); &quot;--&quot;; repo ]
+<a id="L140"></a> 140    printfn &quot;ship: building SageFs.Tests (Release), then the ratchets&quot;
+<a id="L141"></a> 141    mustRun &quot;the SageFs.Tests build&quot; repo &quot;dotnet&quot; [ &quot;build&quot;; Path.Combine(repo, &quot;SageFs.Tests&quot;); &quot;-c&quot;; &quot;Release&quot;; &quot;--nologo&quot;; &quot;-v&quot;; &quot;minimal&quot; ]
+<a id="L142"></a> 142    // From the repo root: three ratchets find the repo by walking up from the working directory.
+<a id="L143"></a> 143    // The output is kept so a red run can name the failing ratchets without the lane&#39;s other noise.
+<a id="L144"></a> 144    let lane = start repo &quot;dotnet&quot; [ testDll; &quot;--ratchets&quot; ] true
+<a id="L145"></a> 145    let trustLine = lane.Output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.tryFind (fun l -&gt; l.StartsWith &quot;TRUST&quot;)
+<a id="L146"></a> 146    match lane.Code with
+<a id="L147"></a> 147    | 0 -&gt; trustLine |&gt; Option.iter (printfn &quot;%s&quot;)
+<a id="L148"></a> 148    | _ -&gt;
+<a id="L149"></a> 149      let failures = failuresIn lane.Output
+<a id="L150"></a> 150      die
+<a id="L151"></a> 151        ([ &quot;ship: a ratchet is red; nothing was bumped or gated. The failing ratchets:&quot; ]
+<a id="L152"></a> 152         @ (match failures with
+<a id="L153"></a> 153            | [] -&gt; lane.Output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.rev |&gt; Array.truncate 40 |&gt; Array.rev |&gt; List.ofArray
+<a id="L154"></a> 154            | named -&gt; named)
+<a id="L155"></a> 155         @ (trustLine |&gt; Option.toList)
+<a id="L156"></a> 156         @ [ sprintf &quot;      reproduce: dotnet %s --ratchets&quot; testDll
+<a id="L157"></a> 157             &quot;      a budget that only went DOWN is fixed by adding --tighten to that command.&quot; ])
+<a id="L158"></a> 158  
+<a id="L159"></a> 159  // ---- the ship -------------------------------------------------------------------------------------------
+<a id="L160"></a> 160  
+<a id="L161"></a> 161  // `--fresh` runs every tier even if the gate has a green record for it from an earlier run of this commit.
+<a id="L162"></a> 162  let reuse, withSupersede =
+<a id="L163"></a> 163    fsi.CommandLineArgs |&gt; Array.skip 1 |&gt; Array.filter (fun a -&gt; a &lt;&gt; &quot;--&quot;) |&gt; List.ofArray |&gt; ReleaseRules.splitFresh
+<a id="L164"></a> 164  
+<a id="L165"></a> 165  // `--supersede` lets this ship stop a gate that is running a different commit. Without it the gate refuses (exit 65)
+<a id="L166"></a> 166  // and leaves the other gate alone.
+<a id="L167"></a> 167  let supersede, shipArguments = ReleaseRules.splitSupersede withSupersede
+<a id="L168"></a> 168  
+<a id="L169"></a> 169  let private given = shipArguments |&gt; List.tryHead
+<a id="L170"></a> 170  
+<a id="L171"></a> 171  match reuse with
+<a id="L172"></a> 172  | ReleaseRules.ForceFresh -&gt; Environment.SetEnvironmentVariable(&quot;SAGEFS_FRESH&quot;, &quot;1&quot;)
+<a id="L173"></a> 173  | ReleaseRules.AllowReuse -&gt; ()
+<a id="L174"></a> 174  
+<a id="L175"></a> 175  /// The arguments for `dotnet` to run one of the sibling scripts.
+<a id="L176"></a> 176  let private fsiScript (name: string) (args: string list) = &quot;fsi&quot; :: Path.Combine(scriptsDir, name) :: args
+<a id="L177"></a> 177  
+<a id="L178"></a> 178  /// Bump the version (scripts/bump-version.fsx prints it and stages nothing), then commit exactly the two files.
+<a id="L179"></a> 179  /// The version is the last line of what the script printed that reads as one: fsi may print its own notes
+<a id="L180"></a> 180  /// around the script&#39;s output, and a note must never become a commit message.
+<a id="L181"></a> 181  let private bumpAndCommit () : unit =
+<a id="L182"></a> 182    let isVersion (line: string) = Regex.IsMatch(line, @&quot;^\d+\.\d+\.\d+$&quot;)
+<a id="L183"></a> 183    let version =
+<a id="L184"></a> 184      match start repo &quot;dotnet&quot; (fsiScript &quot;bump-version.fsx&quot; []) true with
+<a id="L185"></a> 185      | { Code = 0; Output = text } -&gt;
+<a id="L186"></a> 186        match text.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.map (fun l -&gt; l.Trim()) |&gt; Array.filter isVersion |&gt; Array.tryLast with
+<a id="L187"></a> 187        | Some v -&gt; v
+<a id="L188"></a> 188        | None -&gt; die [ sprintf &quot;ship: bump-version printed no version: %s&quot; (text.Trim()) ]
+<a id="L189"></a> 189      | { Output = text } -&gt; die [ sprintf &quot;ship: bump-version failed: %s&quot; (text.Trim()) ]
+<a id="L190"></a> 190    git [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;--no-verify&quot;; &quot;-m&quot;; ReleaseRules.releaseSubject version; &quot;--&quot;; &quot;Directory.Build.props&quot;; &quot;sagefs-vscode/package.json&quot; ] |&gt; ignore
+<a id="L191"></a> 191    printfn &quot;ship: bumped to %s&quot; version
+<a id="L192"></a> 192  
+<a id="L193"></a> 193  /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.
+<a id="L194"></a> 194  /// A failed gate leaves its bump commit there; the rule (ReleaseRules.planBump) reuses one and refuses several.
+<a id="L195"></a> 195  /// The fetch keeps a release somebody else pushed meanwhile out of the range.
+<a id="L196"></a> 196  let private planTheBump () : ReleaseRules.BumpPlan =
+<a id="L197"></a> 197    match (start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;fetch&quot;; &quot;--quiet&quot;; &quot;origin&quot;; &quot;master&quot; ] true).Code with
+<a id="L198"></a> 198    | 0 -&gt; ()
+<a id="L199"></a> 199    | _ -&gt; eprintfn &quot;ship: could not fetch origin/master, so the unpushed range is read against the last fetch.&quot;
+<a id="L200"></a> 200    let versionAt (rev: string) : ReleaseRules.VersionRead =
+<a id="L201"></a> 201      match start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;show&quot;; rev + &quot;:Directory.Build.props&quot; ] true with
+<a id="L202"></a> 202      | { Code = 0; Output = props } -&gt;
+<a id="L203"></a> 203        match ReleaseRules.versionIn props with
+<a id="L204"></a> 204        | Some version -&gt; ReleaseRules.Read version
+<a id="L205"></a> 205        | None -&gt; ReleaseRules.Unreadable
+<a id="L206"></a> 206      | _ -&gt; ReleaseRules.Unreadable
+<a id="L207"></a> 207    let waiting = git [ &quot;log&quot;; &quot;--reverse&quot;; &quot;--format=%H %s&quot;; &quot;origin/master..HEAD&quot; ] |&gt; ReleaseRules.releaseShasIn
+<a id="L208"></a> 208    ReleaseRules.planBump waiting versionAt (versionAt &quot;origin/master&quot;)
+<a id="L209"></a> 209  
+<a id="L210"></a> 210  let private sha : string =
+<a id="L211"></a> 211    match given with
+<a id="L212"></a> 212    | Some commit -&gt;
+<a id="L213"></a> 213      // STEP ratchets given
+<a id="L214"></a> 214      let resolved = git [ &quot;rev-parse&quot;; commit + &quot;^{commit}&quot; ]
+<a id="L215"></a> 215      runRatchets resolved
+<a id="L216"></a> 216      resolved
+<a id="L217"></a> 217    | None -&gt;
+<a id="L218"></a> 218      // STEP plan: before the roadmap refresh, the ratchets or any gate, so a stack is refused in seconds.
+<a id="L219"></a> 219      let plan = planTheBump ()
+<a id="L220"></a> 220      let said = ReleaseRules.bumpPlanMessages plan
+<a id="L221"></a> 221      match plan with
+<a id="L222"></a> 222      | ReleaseRules.BumpAnew
+<a id="L223"></a> 223      | ReleaseRules.ReuseBump _ -&gt; said |&gt; List.iter (printfn &quot;%s&quot;)
+<a id="L224"></a> 224      | ReleaseRules.RefuseStacked _
+<a id="L225"></a> 225      | ReleaseRules.RefuseNotRaised _
+<a id="L226"></a> 226      | ReleaseRules.RefuseUnreadable _ -&gt; die said
+<a id="L227"></a> 227      match git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--&quot;; &quot;Directory.Build.props&quot;; &quot;sagefs-vscode/package.json&quot; ] with
+<a id="L228"></a> 228      | &quot;&quot; -&gt; ()
+<a id="L229"></a> 229      | _ -&gt;
+<a id="L230"></a> 230        die
+<a id="L231"></a> 231          [ &quot;ship: Directory.Build.props or sagefs-vscode/package.json has uncommitted changes.&quot;
+<a id="L232"></a> 232            &quot;      commit or revert them first, so the bump lands on a clean version.&quot; ]
+<a id="L233"></a> 233      // The roadmap page moves items to Built when their landmark is in the tree, so a ship refreshes it.
+<a id="L234"></a> 234      // RoadmapDocTests (a ratchet) fails on a stale page, which is why it is regenerated here and committed
+<a id="L235"></a> 235      // BEFORE the ratchets run: the page a ship refreshes is not a failure of the commit being shipped.
+<a id="L236"></a> 236      mustRun &quot;the roadmap refresh&quot; repo &quot;dotnet&quot; [ &quot;fsi&quot;; Path.Combine(scriptsDir, &quot;gen-roadmap.fsx&quot;) ]
+<a id="L237"></a> 237      match git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--&quot;; &quot;docs/roadmap.md&quot; ] with
+<a id="L238"></a> 238      | &quot;&quot; -&gt; ()
+<a id="L239"></a> 239      | _ -&gt;
+<a id="L240"></a> 240        git [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;--no-verify&quot;; &quot;-m&quot;; &quot;docs(roadmap): refresh the roadmap&quot;; &quot;--&quot;; &quot;docs/roadmap.md&quot; ] |&gt; ignore
+<a id="L241"></a> 241        printfn &quot;ship: roadmap refreshed&quot;
+<a id="L242"></a> 242      // STEP ratchets head
+<a id="L243"></a> 243      runRatchets (git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ])
+<a id="L244"></a> 244      // STEP bump
+<a id="L245"></a> 245      match plan with
+<a id="L246"></a> 246      | ReleaseRules.BumpAnew -&gt; bumpAndCommit ()
+<a id="L247"></a> 247      | ReleaseRules.ReuseBump _ -&gt; ()
+<a id="L248"></a> 248      | ReleaseRules.RefuseStacked _
+<a id="L249"></a> 249      | ReleaseRules.RefuseNotRaised _
+<a id="L250"></a> 250      | ReleaseRules.RefuseUnreadable _ -&gt; die said
+<a id="L251"></a> 251      git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
+<a id="L252"></a> 252  
+<a id="L253"></a> 253  // The plugin reaches users commit by commit, so a daemon change that moves the wire contract has to land
+<a id="L254"></a> 254  // with its plugin change first. This refuses a release the current sagefs.nvim cannot talk to.
+<a id="L255"></a> 255  mustRun &quot;the plugin compatibility check&quot; repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; &quot;--compat&quot; ])
+<a id="L256"></a> 256  mustRun &quot;the plugin impact check&quot; repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; &quot;--impact&quot;; sha ])
+<a id="L257"></a> 257  
+<a id="L258"></a> 258  // STEP gate
+<a id="L259"></a> 259  let gateFailureFile : string =
+<a id="L260"></a> 260    let home =
+<a id="L261"></a> 261      match Environment.GetEnvironmentVariable &quot;SAGEFS_GATE_HOME&quot; with
+<a id="L262"></a> 262      | null | &quot;&quot; -&gt; Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, &quot;.local&quot;, &quot;share&quot;, &quot;sagefs-gate&quot;)
+<a id="L263"></a> 263      | path -&gt; path
+<a id="L264"></a> 264    Path.Combine(home, &quot;logs&quot;, sha.Substring(0, 8) + &quot;.failure.txt&quot;)
+<a id="L265"></a> 265  
+<a id="L266"></a> 266  let private gateArguments =
+<a id="L267"></a> 267    [ &quot;--&quot;; sha ]
+<a id="L268"></a> 268    @ (match supersede with
+<a id="L269"></a> 269       | ReleaseRules.StopOtherCommit -&gt; [ &quot;--supersede&quot; ]
+<a id="L270"></a> 270       | ReleaseRules.RefuseOtherCommit -&gt; [])
+<a id="L271"></a> 271  
+<a id="L272"></a> 272  match (start repo &quot;dotnet&quot; (fsiScript &quot;local-gate.fsx&quot; gateArguments) false).Code with
+<a id="L273"></a> 273  | 0 -&gt; ()
+<a id="L274"></a> 274  | 65 -&gt;
+<a id="L275"></a> 275    die
+<a id="L276"></a> 276      [ &quot;ship: another gate, for a different commit, is running, so this ship stopped before it gated anything; nothing was installed or pushed.&quot;
+<a id="L277"></a> 277        &quot;      the gate&#39;s message above names that gate&#39;s commit and pid. Wait for it, stop it yourself, or run ship again with --supersede.&quot; ]
+<a id="L278"></a> 278  | code -&gt;
+<a id="L279"></a> 279    die
+<a id="L280"></a> 280      [ sprintf &quot;ship: the local gate failed (exit %d); nothing was installed or pushed.&quot; code
+<a id="L281"></a> 281        (match File.Exists gateFailureFile with
+<a id="L282"></a> 282         | true -&gt; sprintf &quot;      the first failure is printed above and kept in %s&quot; gateFailureFile
+<a id="L283"></a> 283         | false -&gt; &quot;      no per-case failure was captured; the gate log named above has the reason&quot;) ]
+<a id="L284"></a> 284  
+<a id="L285"></a> 285  // The daemon this machine runs must be the build being shipped: install the nupkg the gate just built and
+<a id="L286"></a> 286  // restart the daemon on it, and prove the daemon reports that version, before anything is pushed. Open
+<a id="L287"></a> 287  // sessions on the daemon are dropped on purpose (Will: knocking other agents out so they get the upgraded
+<a id="L288"></a> 288  // SageFs is always the right call). A version-skewed daemon costs signal, so this is not optional.
+<a id="L289"></a> 289  mustRun &quot;the local install&quot; repo &quot;dotnet&quot; (fsiScript &quot;install-local.fsx&quot; [ &quot;--&quot;; sha; &quot;--force&quot; ])
+<a id="L290"></a> 290  
+<a id="L291"></a> 291  mustRun &quot;the push&quot; repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;push&quot;; &quot;origin&quot;; sprintf &quot;%s:refs/heads/master&quot; sha ]
+<a id="L292"></a> 292  let pushedAt = DateTimeOffset.UtcNow
+<a id="L293"></a> 293  printfn &quot;ship: pushed %s; the self-hosted runner promotes its bundle to publish&quot; (sha.Substring(0, 8))
+<a id="L294"></a> 294  
+<a id="L295"></a> 295  // sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and
+<a id="L296"></a> 296  // pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo
+<a id="L297"></a> 297  // that is dirty, off master or red says so and is left alone (see scripts/sync-nvim-version.fsx).
+<a id="L298"></a> 298  let released =
+<a id="L299"></a> 299    match start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;show&quot;; sprintf &quot;%s:Directory.Build.props&quot; sha ] true with
+<a id="L300"></a> 300    | { Code = 0; Output = props } -&gt;
+<a id="L301"></a> 301      let m = Regex.Match(props, &quot;&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;&quot;)
+<a id="L302"></a> 302      match m.Success with
+<a id="L303"></a> 303      | true -&gt; m.Groups[1].Value
+<a id="L304"></a> 304      | false -&gt; &quot;&quot;
+<a id="L305"></a> 305    | _ -&gt; &quot;&quot;
+<a id="L306"></a> 306  
+<a id="L307"></a> 307  // The one wait after a green publish nobody had measured: push to the version being downloadable from nuget.org&#39;s
+<a id="L308"></a> 308  // flat container. A poller, detached and bounded (it gives up after 15 minutes), appends one line to
+<a id="L309"></a> 309  // &lt;gate home&gt;/nuget-lag.log. It does not hold the ship up and it changes nothing; it only records the number.
+<a id="L310"></a> 310  match released with
+<a id="L311"></a> 311  | &quot;&quot; -&gt; ()
+<a id="L312"></a> 312  | version -&gt;
+<a id="L313"></a> 313    let gateHome = Path.GetDirectoryName(Path.GetDirectoryName gateFailureFile)
+<a id="L314"></a> 314    let psi = ProcessStartInfo(&quot;dotnet&quot;)
+<a id="L315"></a> 315    for a in fsiScript &quot;nuget-visible.fsx&quot; [ &quot;SageFs&quot;; version; &quot;--since&quot;; pushedAt.ToString &quot;o&quot;; &quot;--log&quot;; Path.Combine(gateHome, &quot;nuget-lag.log&quot;) ] do
+<a id="L316"></a> 316      psi.ArgumentList.Add a
+<a id="L317"></a> 317    psi.WorkingDirectory &lt;- repo
+<a id="L318"></a> 318    psi.UseShellExecute &lt;- false
+<a id="L319"></a> 319    // Output is NOT redirected: a pipe closed by the ship&#39;s exit would kill the poller before it wrote its line.
+<a id="L320"></a> 320    try Process.Start psi |&gt; ignore with _ -&gt; ()
+<a id="L321"></a> 321  
+<a id="L322"></a> 322  match released with
+<a id="L323"></a> 323  | &quot;&quot; -&gt; ()
+<a id="L324"></a> 324  | version -&gt;
+<a id="L325"></a> 325    match (start repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; version ]) false).Code with
+<a id="L326"></a> 326    | 0 -&gt; ()
+<a id="L327"></a> 327    | _ -&gt; eprintfn &quot;ship: the sagefs.nvim version sync failed; run dotnet fsi scripts/sync-nvim-version.fsx -- %s&quot; version
+<a id="L328"></a> 328  
+<a id="L329"></a> 329  // Last act: reap any fixture daemon orphaned by ANY stage. The gate sweeps at its own start and end, but the
+<a id="L330"></a> 330  // packaged-tool smoke and install stages run after it and can leave a `sagefs --no-resume` daemon reparented
+<a id="L331"></a> 331  // to systemd — one survived 0.6.949 at ~700% CPU for the next gate to inherit. Nothing in a finished ship
+<a id="L332"></a> 332  // depends on a live fixture daemon, so reaping here is always safe. The same tested predicate decides which
+<a id="L333"></a> 333  // processes are ours: a no-resume daemon whose parent is systemd or init.
+<a id="L334"></a> 334  let rec killTree pid =
+<a id="L335"></a> 335    match start repo &quot;pgrep&quot; [ &quot;-P&quot;; string pid ] true with
+<a id="L336"></a> 336    | { Code = 0; Output = out } -&gt;
+<a id="L337"></a> 337      for line in out.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries) do
+<a id="L338"></a> 338        match Int32.TryParse(line.Trim()) with
+<a id="L339"></a> 339        | true, child -&gt; killTree child
+<a id="L340"></a> 340        | _ -&gt; ()
+<a id="L341"></a> 341    | _ -&gt; ()
+<a id="L342"></a> 342    start repo &quot;kill&quot; [ &quot;-TERM&quot;; string pid ] false |&gt; ignore
+<a id="L343"></a> 343  
+<a id="L344"></a> 344  match start repo &quot;pgrep&quot; [ &quot;-f&quot;; &quot;sagefs --no-resume&quot; ] true with
+<a id="L345"></a> 345  | { Code = 0; Output = out } -&gt;
+<a id="L346"></a> 346    for line in out.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries) do
+<a id="L347"></a> 347      match Int32.TryParse(line.Trim()) with
+<a id="L348"></a> 348      | false, _ -&gt; ()
+<a id="L349"></a> 349      | true, pid -&gt;
+<a id="L350"></a> 350        let parentName =
+<a id="L351"></a> 351          match start repo &quot;ps&quot; [ &quot;-o&quot;; &quot;ppid=&quot;; &quot;-p&quot;; string pid ] true with
+<a id="L352"></a> 352          | { Code = 0; Output = ppid } -&gt;
+<a id="L353"></a> 353            match Int32.TryParse(ppid.Trim()) with
+<a id="L354"></a> 354            | true, parent -&gt;
+<a id="L355"></a> 355              (match start repo &quot;ps&quot; [ &quot;-o&quot;; &quot;comm=&quot;; &quot;-p&quot;; string parent ] true with
+<a id="L356"></a> 356               | { Code = 0; Output = name } -&gt; name.Trim()
+<a id="L357"></a> 357               | _ -&gt; &quot;&quot;)
+<a id="L358"></a> 358            | _ -&gt; &quot;&quot;
+<a id="L359"></a> 359          | _ -&gt; &quot;&quot;
+<a id="L360"></a> 360        match ReleaseRules.isOrphanFixtureDaemon &quot;sagefs --no-resume&quot; parentName with
+<a id="L361"></a> 361        | true -&gt;
+<a id="L362"></a> 362          printfn &quot;ship: reaped an orphaned fixture daemon (pid %d) left by a stage&quot; pid
+<a id="L363"></a> 363          killTree pid
+<a id="L364"></a> 364        | false -&gt; ()
+<a id="L365"></a> 365  | _ -&gt; ()
+<a id="L366"></a> 366  
+</pre></body></html>

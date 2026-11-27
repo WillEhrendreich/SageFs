@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Integration tier: two live-testing baseline tests fail only under the full tier</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="integration-tier-two-live-testing-baseline-tests-fail-only-under-the-full-tier">Integration tier: two live-testing baseline tests fail only under the full tier</h1>
+<blockquote>
+<p><strong>Update, 2026-10-01: this page describes a state that has changed.</strong> The <code>--integration-host</code> tier ran on 2026-10-01 with the metadata-delta route on and the commit that made it the default (<code>09947d2d</code>) records the result as 312 tests, 307 passed, 5 ignored by design, none failed or errored, <code>verdict=Trusted</code>. That is the same tier that errored two tests on 2026-09-25, below. I haven't re-run it for this page, and I don't know which change stopped the two from erroring, so I can't tell you the root cause below was found and fixed. Treat everything under &ldquo;Current state&rdquo; as the record of 2026-09-25, and run the tier before relying on any of it.</p>
+</blockquote>
+<h2 id="current-state-2026-09-25">Current state (2026-09-25)</h2>
+<table>
+<thead>
+<tr>
+<th>Run</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>each test alone</strong>, <code>--filter-test-case</code></td>
+<td><strong>passed</strong>, ~10s</td>
+</tr>
+<tr>
+<td>full <code>--integration-host</code> (250 tests)</td>
+<td>2 errored, 246 passed</td>
+</tr>
+</tbody>
+</table>
+<p>The two:</p>
+<ul>
+<li><code>[Integration] HTTP API compiled live testing — editing a compiled F# file reruns tests against rebuilt output without an explicit rerun</code></li>
+<li><code>[Integration] MCP tool outcome gates — list_tests, explain_test_failure and diagnose report what live testing actually found</code></li>
+</ul>
+<p>Both die on their baseline assertion with</p>
+<pre><code class="language-json">{&quot;Summary&quot;:{&quot;Total&quot;:3,&quot;Passed&quot;:0,&quot;Failed&quot;:0,&quot;Stale&quot;:3,&quot;Running&quot;:0}}
+</code></pre>
+<h2 id="what-has-been-established-and-how">What has been established, and how</h2>
+<ol>
+<li><p><strong>Not a timeout.</strong> Raising the status budget 60s → 180s made it worse, not
+better (69s/129s → 188s/368s). Each test consumed its whole budget with
+nothing in flight.</p>
+</li>
+<li><p><strong>Not a regression from the type-migration work.</strong> The same tests pass on
+the unmodified release commit <code>1b685a3d</code> when run alone.</p>
+</li>
+<li><p><strong>The run is dispatched and the proxy is not merely slow.</strong> <code>Stale: 3</code> with
+<code>Running: 0</code> means three tests are discovered and none started.</p>
+</li>
+<li><p><strong>The port collision was real and is fixed</strong> (<code>ed9220c1</code>). The suite's own
+message blamed &ldquo;the port taken between reservation and bind&rdquo;, which sent me
+looking for a timing race that does not exist. 120 concurrent reservations
+produced zero collisions. The actual fault: <code>TestPorts.tryReservePair</code>
+proved a port free by binding IPv4 <code>127.0.0.1</code>, but the dashboard binds IPv6
+<code>[::1]</code>. Different address, same port number. That produced three
+<code>address already in use</code> failures; after the fix there are <strong>zero</strong> of them
+and the tier went from 245 to 246 passed.</p>
+</li>
+<li><p><strong>The mechanism is not broken.</strong> Both tests pass alone in ~10 seconds, on
+the current tree, repeatedly.</p>
+</li>
+</ol>
+<h2 id="what-is-left-the-baseline-has-it-too">What is left: the baseline has it too</h2>
+<p><strong>Measured on the unmodified release commit <code>1b685a3d</code> (no work of mine
+checked out), full tier:</strong></p>
+<pre><code>248 tests run in 00:19:17.8620972 for Integration (host)
+  – 246 passed, 2 ignored, 0 failed, 2 errored.
+TRUST tier=--integration-host registered=250 ran=250 passed=246
+  failed=0 errored=2 ignored=2 verdict=TestsFailed (0 failed, 2 errored)
+</code></pre>
+<p>That is <strong>byte-identical to the result on my tree</strong> (246 passed, 2 errored,
+19m07s vs 19m25s). So this failure is pre-existing at v0.6.831 and is not a
+regression from any of the type-migration work. It is recorded rather than
+silently carried, because the number the gate demands is &ldquo;no tier other than
+default is worse than it was&rdquo;.</p>
+<h2 id="what-is-established-about-the-mechanism">What is established about the mechanism</h2>
+<ol>
+<li><strong>Not a timeout.</strong> Budget 60s → 180s made it worse (69s/129s → 188s/368s).</li>
+<li><strong>Not CPU saturation.</strong> Under 48 CPU spinners on 16 cores the test still
+passes. 39.6s instead of 10s, green. So the machine being busy is not it.</li>
+<li><strong>Not a regression from the type-migration work.</strong> The unmodified release
+commit fails identically, above.</li>
+<li><strong>Not a port race.</strong> <code>TestPorts</code> proved a port free on IPv4 while the
+dashboard binds IPv6 <code>[::1]</code>; fixed in <code>ed9220c1</code>, which took
+<code>address already in use</code> from 4 occurrences to 0 and the tier from 245 to
+246 passed. Real bug, real fix, not this one.</li>
+<li><strong>The starved resource is the worker's test proxy.</strong> Both suites WAIT for a
+worker to reach a ready state; the other 250-real-daemon suites pay a 94MB
+private <code>SageFs.Core</code> adoption each (<code>HostCoreAdoption</code>), and that is the
+contention. Sequencing the two suites against each other (<code>72979fd9</code>) did
+<strong>not</strong> fix it, because the pressure comes from the other 248 suites, not
+from each other.</li>
+</ol>
+<h2 id="the-targeted-next-step-and-what-has-been-eliminated-since">The targeted next step, and what has been ELIMINATED since</h2>
+<p>Measured on real paths and real logs, in the live REPL where possible:</p>
+<ul>
+<li><strong>Not a timeout.</strong> Budget 60s → 180s made it worse (69s/129s → 188s/368s).</li>
+<li><strong>Not CPU saturation.</strong> 48 CPU spinners on 16 cores: still passes, 39.6s.</li>
+<li><strong>Not a regression from this work.</strong> Unmodified <code>1b685a3d</code> fails identically.</li>
+<li><strong>Not a port race.</strong> <code>ed9220c1</code> took <code>address already in use</code> from 4 → 0.</li>
+<li><strong>Not <code>HostCoreAdoption</code>.</strong> This was my next hypothesis and it is wrong.
+Replaying <code>findCandidates</code>' exact predicate in the REPL: <strong>0 of the 4 fixture
+projects have a <code>SageFs.Core.dll</code> under their <code>bin</code></strong>, including both failing
+suites' fixtures. Only <strong>2 adoptions happen in the entire tier</strong> (not 58), and
+the machine has 38GB RAM free. Adoption is a rounding error here, not the cause.</li>
+<li><strong>Not the session being unready.</strong> The test's own earlier waits succeed in the
+failing run: <code>waitForReadySession</code> passes and discovery reports
+<code>ready_with_tests</code>, <code>Total=3</code>, <code>DiscoveryRequiresEval=false</code>,
+<code>CoverageBitmapStats.TestsWithCoverage=3</code>. The worker IS up and the tests ARE
+instrumented and runnable.</li>
+</ul>
+<p>So the gap is narrow and specific: the session is Ready, the three tests are
+discovered and instrumented, <code>RunRequestedTests</code> is dispatched (the API replies
+<code>Queued 3 test(s)</code>, <code>success: true</code>), and the status then sits at
+<code>Passed=0 Stale=3 Running=0</code>, nothing in flight, nothing ever reported.</p>
+<p><code>SageFsApp.fs:2919</code> handles the effect and calls
+<code>deps.GetStreamingTestProxy sid</code>; on <code>None</code> it dispatches every test as
+<code>NotRun</code>, which is what the state LOOKS like. <strong>So I instrumented that branch
+and the hypothesis is wrong</strong>: the new <code>Log.warn</code> in <code>DaemonMode.fs:1845</code>
+fired <strong>zero times</strong> across a full failing tier run. The proxy is never absent.
+Whatever happens, it happens after the proxy resolves.</p>
+<h2 id="what-the-instrumentation-actually-showed">What the instrumentation actually showed</h2>
+<p>The failing test is NOT the same test every run. Six full <code>--integration-host</code>
+runs, same command, same tree:</p>
+<table>
+<thead>
+<tr>
+<th>Run</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>18:48</td>
+<td>246 passed, 0 failed, 2 errored: live testing + MCP outcome gates</td>
+</tr>
+<tr>
+<td>19:13</td>
+<td>246 passed, 0 failed, 2 errored: same two</td>
+</tr>
+<tr>
+<td>19:42</td>
+<td>246 passed, 0 failed, 2 errored: same two</td>
+</tr>
+<tr>
+<td>22:00</td>
+<td>246 passed, 0 failed, 2 errored: same two</td>
+</tr>
+<tr>
+<td>23:01</td>
+<td>246 passed, 0 failed, 2 errored: same two</td>
+</tr>
+<tr>
+<td>00:50</td>
+<td>246 passed, <strong>1 failed, 1 errored</strong>: live testing + <strong>Daemon lifecycle</strong></td>
+</tr>
+</tbody>
+</table>
+<p>The COUNT is rock stable at 246 passed / 2 failed. The IDENTITY of the second
+failure is not: it changed to a completely different suite in the last run.
+That is the signature of <strong>load-ordering</strong>, not one deterministic bug, the
+same two things are always being starved, but which of them loses the race
+depends on scheduling.</p>
+<h2 id="what-this-means-for-the-fix">What this means for the fix</h2>
+<p>So the right target is the tier's concurrency, not any one test:</p>
+<ul>
+<li><code>--integration-host</code> runs 250 real-daemon suites in parallel on a 16-core
+box, and exactly two of them consistently lose. Both are the ones that must
+wait on a worker rather than assert on in-memory state.</li>
+<li><code>testSequencedGroup</code> (<code>72979fd9</code>) only sequenced those two against EACH
+OTHER, which cannot help when the pressure is the other 248.</li>
+<li>The fix belongs in how the tier schedules worker-dependent suites: bound the
+tier's parallelism, or run the worker-waiting suites in a low-contention
+phase. Expecto exposes no parallelism CLI flag, so this is a code change in
+the tier's composition, with its own test.</li>
+</ul>
+<h2 id="how-to-re-check">How to re-check</h2>
+<pre><code class="language-bash"># passes alone (~10s)
+dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll \
+  --integration-host \
+  --filter-test-case &quot;editing a compiled F# file reruns tests against rebuilt output without an explicit rerun&quot;
+
+# 246 passed / 2 failed, on my tree AND on the unmodified release commit
+dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

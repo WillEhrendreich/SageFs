@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the worker asks a session port, not a compiler service</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="session-seam">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the worker asks a session port, not a compiler service</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/FsiSession.fs:51#inherit</code></li>
+            <li><code>SageFs.Core/FsiSession.fs:5#Nothing</code></li>
+            <li><code>docs/architecture-decisions.md:11#IFsiSession</code></li>
+            <li><code>docs/architecture-decisions.md:174#boundaries</code></li>
+            <li><code>SageFs.Core/FsiSession.fs:37#dies</code></li>
+            <li><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-worker-asks-a-session-port-not-a-compiler-service">the worker asks a session port, not a compiler service</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval</span><span class="tag">needs: shared-wire-boundary</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiSession.fs</code>:</p><ul><li>reflection in 3 place(s) (line 12, 55, 57): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (SageFs.Core/FsiSession.fs:51#inherit). nothing above the seam touches a compiler-service type (SageFs.Core/FsiSession.fs:5#Nothing).</p>
+<p>the decisive line is SageFs.Core/FsiSession.fs:51#inherit.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;51,62p&#39; SageFs.Core/FsiSession.fs</code></p>
+<p>It prints:</p><pre><code>  inherit IDisposable
+  /// Where the session&#39;s FSI lives, and the way to watch it die.
+  abstract HostLifetime: HostLifetime
+  /// Evaluate a submission without throwing. Cancelling the token interrupts the eval.
+  abstract Eval: code: string * cancellationToken: CancellationToken -&gt; FsiEval
+  /// Read a boolean feature gate.
+  abstract ReadFlag: name: string -&gt; FlagValue
+  /// The session&#39;s bound values as a serialized LiveValueSnapshot (increments the generation).
+  abstract LiveValuesJson: generation: int64 ref -&gt; string
+  /// Run ONE getter the live-values walk listed as &quot;not evaluated&quot;, under containment, and answer with the JSON of a
+  /// FsiProtocol.MemberOutcome: the binding walked again, or why the click was not run. Only an isolated host can contain a
+  /// getter, so an in-process session answers MemberUnavailable.</code></pre>
+<p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
+</div>
+<p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:174#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
+<p>HostLifetime says whether FSI shares the worker or lives in a separate process (SageFs.Core/FsiSession.fs:37#dies). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (SageFs.Core/FsiSession.fs:143#interruptWorkerThread). RemoteFsiSession exposes the host's Ended task through SeparateHost (SageFs.Core/RemoteFsiSession.fs:92#host.Ended).</p>
+<p>the decisive line is SageFs.Core/FsiSession.fs:143#interruptWorkerThread.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;143,148p&#39; SageFs.Core/FsiSession.fs</code></p>
+<p>It prints:</p><pre><code>let interruptWorkerThread (session: IFsiSession) (thread: System.Threading.Thread) : unit =
+  match session.HostLifetime with
+  | SharesTheWorkerProcess -&gt; thread.Interrupt()
+  | SeparateHost _ -&gt; ()
+/// Evaluate and raise on failure: the throwing form, for startup scripts whose failure must abort.</code></pre>
+<p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
+</div>
+<p>the live-value walk is a separate read. captureLiveValueSnapshotJson increments a generation and reflects bound values when the caller asks (SageFs.Core/FsiSession.fs:157#AFTER). the walk used to sit between eval completion and the caller's result, so it moved after the reply (SageFs.Core/FsiSession.fs:157#Pulled). the remote implementation sends ReadLiveValues with that generation and serializes the returned snapshot (SageFs.Core/RemoteFsiSession.fs:131#_.LiveValuesJson).</p>
+<p>the decisive line is SageFs.Core/FsiSession.fs:157#AFTER.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;157,161p&#39; SageFs.Core/FsiSession.fs</code></p>
+<p>It prints:</p><pre><code>/// for the dashboard&#39;s watch window. Pulled on demand AFTER an eval reply, never attached to it — the walk used to
+/// sit between the eval finishing and the caller getting its result (roast-4 #2).
+let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: LiveValueTree.WalkMode) (generationRef: int64 ref) : string =
+  try
+    let boundValues =</code></pre>
+<p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
+</div>
+<p>a clicked getter needs containment. only the isolated host can run one under its syscall filter and deadline, so the in-process implementation returns NoIsolatedHost (SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost). the remote implementation sends EvaluateMember and turns a lost host into HostNotRunning (SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember).</p>
+<p>these windows prove the worker boundary and the two implementations' answers. they do not turn an in-process FSI into an isolated host.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service. the remote host cannot satisfy that type, and a compiler upgrade becomes a worker-wide change. IFsiSession keeps the compiler type behind the implementation (SageFs.Core/FsiSession.fs:5#Nothing).</p>
+<p>attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith).</p>
+<p>cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (SageFs.Core/FsiSession.fs:144#session.HostLifetime).</p>
+<p>returning an empty agent report when the host is gone says nothing was found. RemoteFsiSession returns AgentUnavailable with the host reason so a lost process cannot look like a clean test run (SageFs.Core/RemoteFsiSession.fs:177#standing).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> first for the wire values. then read IFsiSession in FsiSession.fs and compare InProcessFsiSession with RemoteFsiSession. <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> owns the pending-call mechanics underneath the remote implementation. <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> consumes the snapshot that this seam pulls after eval.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>ask an in-process session for LiveValuesJson and find the generation increment in captureLiveValueSnapshotJson.</li>
+<li>ask the same port on RemoteFsiSession and follow ReadLiveValues over the host.</li>
+<li>click a getter on each implementation. the in-process answer names NoIsolatedHost, while the remote answer carries the host's MemberOutcome.</li>
+</ol>
+<p>the decisive line is SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;220,231p&#39; SageFs.Core/FsiSession.fs</code></p>
+<p>It prints:</p><pre><code>      WorkerProtocol.Serialization.serialize (SageFs.FsiHost.FsiProtocol.MemberUnavailable SageFs.FsiHost.FsiProtocol.NoIsolatedHost)
+    member _.SetWalkMode(mode) =
+      Volatile.Write(&amp;walkMode.contents, mode)
+      WalkModeNow mode
+    member _.Completions(text, caret, word, limit) = AutoCompletion.getCompletions session limit text caret (AutoCompletion.EnteredWord word)
+    member _.Diagnose(text) = Diagnostics.getDiagnostics session text
+    member _.TypeCheckWithSymbols(filePath, text) = Diagnostics.getTypeCheckWithSymbols session filePath text</code></pre>
+<p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
+</div>
+<p>the decisive line is SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;138,149p&#39; SageFs.Core/RemoteFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>    member _.EvaluateMember(binding, path) =
+      let outcome =
+        match wait (host.EvaluateMember(binding, path)) with
+        | Answered outcome -&gt; outcome
+        | HostGone reason -&gt; MemberUnavailable(HostNotRunning reason)
+      WorkerProtocol.Serialization.serialize outcome
+    member _.SetWalkMode(mode) =
+      match wait (host.SetWalkMode mode) with
+      | Answered held -&gt; WalkModeNow held
+      | HostGone reason -&gt; WalkModeNotSet(HostNotRunning reason)</code></pre>
+<p>The cited file <code>SageFs.Core/RemoteFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RemoteFsiSession.fs">open SageFs.Core/RemoteFsiSession.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></p><pre class="mermaid">
+flowchart LR
+  A0["one wire shape, one plan per type, one first error"]
+  H["you are here: the worker asks a session port, not a compiler service"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="session-seam" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-session-port-boundary" data-q="session-seam/q-session-port-boundary" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>why does the worker depend on IFsiSession instead of FsiEvaluationSession?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the interface gives in-process and isolated sessions one worker-facing contract without exposing compiler types</button></li><li><button type="button" class="opt" data-i="2">the interface removes the need to map diagnostics at the remote boundary and keeps every compiler object identical</button></li><li><button type="button" class="opt" data-i="3">the interface lets the worker load the SDK compiler service into its own process for every session</button></li><li><button type="button" class="opt" data-i="4">the interface turns every remote call into a synchronous in-process method with no transport failure</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the interface gives in-process and isolated sessions one worker-facing contract without exposing compiler types</p><div class="why-answer"><b>why</b><p>compiler types belong to the SDK that runs FSI. keeping them behind the port lets the worker keep one contract when that work moves across a process boundary.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-host-lifetime-cancel" data-q="session-seam/q-host-lifetime-cancel" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a remote eval blocks a worker thread. what should cancellation do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">interrupt that worker thread because it owns the eval and can stop the host directly</button></li><li><button type="button" class="opt" data-i="2">send an Interrupt for the eval id and wait for the host answer or grace</button></li><li><button type="button" class="opt" data-i="3">close the host socket and abandon the pending request while the eval keeps running</button></li><li><button type="button" class="opt" data-i="4">mark the eval complete while the host keeps running it and queues later work behind it</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. send an Interrupt for the eval id and wait for the host answer or grace</p><div class="why-answer"><b>why</b><p>the blocked worker thread only owns the wait. the host owns the running eval, so cancellation must travel as a message that names the request.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-snapshot-after-eval" data-q="session-seam/q-snapshot-after-eval" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>why is the live-value snapshot pulled after the eval reply?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so every eval pays for a full value walk before the session reads Ready</button></li><li><button type="button" class="opt" data-i="2">so the snapshot can share the eval request id and its cancellation token</button></li><li><button type="button" class="opt" data-i="3">so the host can attach bound values to EvalResult without another message</button></li><li><button type="button" class="opt" data-i="4">so reflection over bindings does not delay the caller's eval result</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. so reflection over bindings does not delay the caller's eval result</p><div class="why-answer"><b>why</b><p>reflection can invoke expensive user members. a separate pull keeps that cost outside the interval between eval completion and the caller receiving its result.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-member-containment" data-q="session-seam/q-member-containment" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>a person clicks a getter in an in-process session. what should EvaluateMember return?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">EveryGetterAlreadyRan because Safe mode always evaluates every member</button></li><li><button type="button" class="opt" data-i="2">NoIsolatedHost because only a separate host can contain the getter</button></li><li><button type="button" class="opt" data-i="3">the getter result because the worker process already contains user code</button></li><li><button type="button" class="opt" data-i="4">HostNotRunning because the in-process FSI has no socket</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. NoIsolatedHost because only a separate host can contain the getter</p><div class="why-answer"><b>why</b><p>the in-process worker has no separate syscall-filtered host for the getter. a typed unavailable reason says that limit without inventing a containment guarantee.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/tools/fsharp-interactive">F# Interactive (dotnet) Reference - .NET | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The reference lists the FSI directives and command line switches a reader needs to drive sessions outside the repository&#39;s scripts.</p></li>
+<li><a href="https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive">What is F# Interactive? - Training | Microsoft Learn</a> <span class="resource-kind">course</span><p>The module gives a short guided first session to a reader who has never typed into dotnet fsi.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="session-seam"><span class="path-position">step 22 of 36</span> <span class="foot-before">before this: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span> <span class="foot-next">next in the cave: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

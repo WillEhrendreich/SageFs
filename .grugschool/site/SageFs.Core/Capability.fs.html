@@ -1,0 +1,1078 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Capability.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/Capability.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open SageFs.Cohort
+<a id="L5"></a>   5  open SageFs.MemberTable
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  /// Per-run member capabilities: tokens the conductor mints so an orchestrator
+<a id="L8"></a>   8  /// (Nehemiah) can run N agents as N distinct cohort members, scoped, expiring
+<a id="L9"></a>   9  /// and revocable. Phase 2 of cohort-member-identity-as-capability.md, but not
+<a id="L10"></a>  10  /// built the way that doc sketched it.
+<a id="L11"></a>  11  ///
+<a id="L12"></a>  12  /// The doc minted the token inside `Cohort.decide` from its entropy. Every
+<a id="L13"></a>  13  /// ledger row stores the entropy that command used, so that design would write
+<a id="L14"></a>  14  /// the token in plaintext to the persisted ledger, its exports and the replay
+<a id="L15"></a>  15  /// files. Here the token is drawn at the edge, shown once, and only its SHA-256
+<a id="L16"></a>  16  /// reaches this module. The capability table is its own pure reducer, outside
+<a id="L17"></a>  17  /// the event ledger, and the cohort sees a token holder as an ordinary member
+<a id="L18"></a>  18  /// whose id is `MemberId.Capability &lt;fingerprint&gt;`.
+<a id="L19"></a>  19  ///
+<a id="L20"></a>  20  /// What this module decides, all of it pure (time is a parameter, randomness
+<a id="L21"></a>  21  /// never enters):
+<a id="L22"></a>  22  ///   - a grant is a closed role preset, a canonical scope prefix, a route binding (the session or
+<a id="L23"></a>  23  ///     checkout it may act on, never &quot;anything&quot;) and an expiry;
+<a id="L24"></a>  24  ///   - a grant can never be wider than its minter&#39;s (`Grant.isNarrowerOrEqual`,
+<a id="L25"></a>  25  ///     a partial order the property tests check), and a request that is wider
+<a id="L26"></a>  26  ///     is refused with the widenings named, never clamped;
+<a id="L27"></a>  27  ///   - a revoked token stays revoked, whatever happens to it afterwards;
+<a id="L28"></a>  28  ///   - a token that is not used for a cohort lease window lapses, the way a
+<a id="L29"></a>  29  ///     silent member&#39;s seat does, and no token outlives its own expiry;
+<a id="L30"></a>  30  ///   - the tool allow-list is the preset&#39;s set of tool CLASSES, a closed DU.
+<a id="L31"></a>  31  ///     There is no free-form allow-list, and a tool nobody classified is refused.
+<a id="L32"></a>  32  ///
+<a id="L33"></a>  33  /// A scope prefix is policy, not containment: it refuses a claim, an eval
+<a id="L34"></a>  34  /// routed by the daemon and a landing outside it, but a process that can write
+<a id="L35"></a>  35  /// the files can still write them. Nehemiah&#39;s sandbox is the containment. And
+<a id="L36"></a>  36  /// any grant that includes `Eval` can run arbitrary code as the daemon&#39;s OS
+<a id="L37"></a>  37  /// user, so the narrow presets are the ones that mean something against a
+<a id="L38"></a>  38  /// hostile agent.
+<a id="L39"></a>  39  module Capability =
+<a id="L40"></a>  40  
+<a id="L41"></a>  41    // ── Scope prefix ──────────────────────────────────────────────────────────
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    /// A canonical repo-relative directory a grant is confined to. The empty
+<a id="L44"></a>  44    /// prefix is the whole repo. Constructed only by `ScopePrefix.tryParse`, so
+<a id="L45"></a>  45    /// a prefix is always canonical and `src/Foo/../Bar` cannot be one.
+<a id="L46"></a>  46    type ScopePrefix = private ScopePrefix of string
+<a id="L47"></a>  47  
+<a id="L48"></a>  48    /// Why a scope is not a prefix. The one decision every mint surface (the `mint_member` tool, `POST
+<a id="L49"></a>  49    /// /api/members/mint` and `sagefs member mint --scope`) shares, because none of them can build a
+<a id="L50"></a>  50    /// `ScopePrefix` any other way.
+<a id="L51"></a>  51    [&lt;RequireQualifiedAccess&gt;]
+<a id="L52"></a>  52    type ScopeParseRefusal =
+<a id="L53"></a>  53      /// A list: the text holds a `,` or `;`. A prefix is ONE directory and neither character separates paths,
+<a id="L54"></a>  54      /// so a list read as one prefix names a directory that exists nowhere and covers no claim.
+<a id="L55"></a>  55      | ListOfPrefixes of given: string
+<a id="L56"></a>  56      /// Not a repo-relative path at all (rooted, or it climbs out of the repo).
+<a id="L57"></a>  57      | Path of PathRefusal
+<a id="L58"></a>  58  
+<a id="L59"></a>  59    module ScopePrefix =
+<a id="L60"></a>  60      let repoRoot : ScopePrefix = ScopePrefix &quot;&quot;
+<a id="L61"></a>  61  
+<a id="L62"></a>  62      /// The characters that make a scope a list. A directory whose name holds one cannot be a scope.
+<a id="L63"></a>  63      let listSeparators : char array = [| &#39;,&#39;; &#39;;&#39; |]
+<a id="L64"></a>  64  
+<a id="L65"></a>  65      /// The one canonical directory `raw` names, or why it is not one. Every prefix this returns covers at
+<a id="L66"></a>  66      /// least a file directly under its own directory.
+<a id="L67"></a>  67      let tryParse (raw: string) : Result&lt;ScopePrefix, ScopeParseRefusal&gt; =
+<a id="L68"></a>  68        match raw.IndexOfAny listSeparators with
+<a id="L69"></a>  69        | -1 -&gt; ClaimPath.tryCanonical raw |&gt; Result.map ScopePrefix |&gt; Result.mapError ScopeParseRefusal.Path
+<a id="L70"></a>  70        | _ -&gt; Error(ScopeParseRefusal.ListOfPrefixes raw)
+<a id="L71"></a>  71  
+<a id="L72"></a>  72      let value (ScopePrefix canonical) : string = canonical
+<a id="L73"></a>  73  
+<a id="L74"></a>  74      let private pathWithin (path: string) (prefix: string) =
+<a id="L75"></a>  75        PathContainment.isWithinCanonical prefix path
+<a id="L76"></a>  76  
+<a id="L77"></a>  77      /// `inner` is `outer` or a directory under it. A partial order.
+<a id="L78"></a>  78      let isWithin (ScopePrefix inner) (ScopePrefix outer) : bool = pathWithin inner outer
+<a id="L79"></a>  79  
+<a id="L80"></a>  80      let private directoryOf (canonicalFsproj: string) : string =
+<a id="L81"></a>  81        match canonicalFsproj.LastIndexOf &#39;/&#39; with
+<a id="L82"></a>  82        | -1 -&gt; &quot;&quot;
+<a id="L83"></a>  83        | i -&gt; canonicalFsproj.Substring(0, i)
+<a id="L84"></a>  84  
+<a id="L85"></a>  85      /// Whether a claim over `scope` stays inside the prefix. A file is covered
+<a id="L86"></a>  86      /// when its path is under the prefix; a project claim covers its whole
+<a id="L87"></a>  87      /// directory, so the project&#39;s directory must be. A path that cannot be
+<a id="L88"></a>  88      /// canonicalized (it escapes the repo, or is rooted) is covered by nothing.
+<a id="L89"></a>  89      let covers (ScopePrefix prefix) (scope: ClaimScope) : bool =
+<a id="L90"></a>  90        match ClaimScope.tryCanonical scope with
+<a id="L91"></a>  91        | Error _ -&gt; false
+<a id="L92"></a>  92        | Ok(ClaimScope.File path) -&gt; pathWithin path prefix
+<a id="L93"></a>  93        | Ok(ClaimScope.Project path) -&gt; pathWithin (directoryOf path) prefix
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    /// A name that is not one of a closed set, with the names that are.
+<a id="L96"></a>  96    type UnknownName = { Given: string; Expected: string list }
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    // ── Roles: closed presets over closed tool classes ────────────────────────
+<a id="L99"></a>  99  
+<a id="L100"></a> 100    /// What a tool does, coarsely. A role is a set of these, never a list of tool
+<a id="L101"></a> 101    /// names, so a new tool forces one decision (its class) and every role then
+<a id="L102"></a> 102    /// has an answer for it.
+<a id="L103"></a> 103    [&lt;RequireQualifiedAccess&gt;]
+<a id="L104"></a> 104    type ToolClass =
+<a id="L105"></a> 105      /// Read the cohort: members, claims, landings.
+<a id="L106"></a> 106      | CohortRead
+<a id="L107"></a> 107      /// Join or leave the cohort.
+<a id="L108"></a> 108      | CohortMembership
+<a id="L109"></a> 109      /// Claim a scope, release it, queue a landing, withdraw your own landing.
+<a id="L110"></a> 110      | CohortWork
+<a id="L111"></a> 111      /// Object to a landing with a reason. A verdict on someone else&#39;s work, so
+<a id="L112"></a> 112      /// the Verifier preset holds it and the Observer and Analysis presets do not.
+<a id="L113"></a> 113      | CohortReview
+<a id="L114"></a> 114      /// Reassign claims, hand the conductor seat on, clear a veto, configure the
+<a id="L115"></a> 115      /// integration, mint and revoke members. Conductor only: no preset holds it.
+<a id="L116"></a> 116      | CohortAdmin
+<a id="L117"></a> 117      /// Read daemon, session and project status; point at a session.
+<a id="L118"></a> 118      | SessionRead
+<a id="L119"></a> 119      /// Tell SageFs what was confusing. Writes only the local friction store.
+<a id="L120"></a> 120      | Feedback
+<a id="L121"></a> 121      /// Read analysis of code and of the session&#39;s history. Runs nothing.
+<a id="L122"></a> 122      | CodeAnalysis
+<a id="L123"></a> 123      /// Run the project&#39;s tests. That runs user code.
+<a id="L124"></a> 124      | TestRun
+<a id="L125"></a> 125      /// Ask for build, test and run-app leases.
+<a id="L126"></a> 126      | Leases
+<a id="L127"></a> 127      /// Evaluate F# in the session: arbitrary code as the daemon&#39;s OS user.
+<a id="L128"></a> 128      | Eval
+<a id="L129"></a> 129      /// Create, reset, switch and stop sessions, and toggle hot reload.
+<a id="L130"></a> 130      | SessionLifecycle
+<a id="L131"></a> 131      /// Start and stop the session&#39;s application.
+<a id="L132"></a> 132      | AppControl
+<a id="L133"></a> 133      /// SageFs&#39;s own local data and the machine&#39;s leftover worktrees. Conductor only.
+<a id="L134"></a> 134      | Maintenance
+<a id="L135"></a> 135  
+<a id="L136"></a> 136    module ToolClass =
+<a id="L137"></a> 137      let all : ToolClass list =
+<a id="L138"></a> 138        [ ToolClass.CohortRead
+<a id="L139"></a> 139          ToolClass.CohortMembership
+<a id="L140"></a> 140          ToolClass.CohortWork
+<a id="L141"></a> 141          ToolClass.CohortReview
+<a id="L142"></a> 142          ToolClass.CohortAdmin
+<a id="L143"></a> 143          ToolClass.SessionRead
+<a id="L144"></a> 144          ToolClass.Feedback
+<a id="L145"></a> 145          ToolClass.CodeAnalysis
+<a id="L146"></a> 146          ToolClass.TestRun
+<a id="L147"></a> 147          ToolClass.Leases
+<a id="L148"></a> 148          ToolClass.Eval
+<a id="L149"></a> 149          ToolClass.SessionLifecycle
+<a id="L150"></a> 150          ToolClass.AppControl
+<a id="L151"></a> 151          ToolClass.Maintenance ]
+<a id="L152"></a> 152  
+<a id="L153"></a> 153      let toToken =
+<a id="L154"></a> 154        function
+<a id="L155"></a> 155        | ToolClass.CohortRead -&gt; &quot;CohortRead&quot;
+<a id="L156"></a> 156        | ToolClass.CohortMembership -&gt; &quot;CohortMembership&quot;
+<a id="L157"></a> 157        | ToolClass.CohortWork -&gt; &quot;CohortWork&quot;
+<a id="L158"></a> 158        | ToolClass.CohortReview -&gt; &quot;CohortReview&quot;
+<a id="L159"></a> 159        | ToolClass.CohortAdmin -&gt; &quot;CohortAdmin&quot;
+<a id="L160"></a> 160        | ToolClass.SessionRead -&gt; &quot;SessionRead&quot;
+<a id="L161"></a> 161        | ToolClass.Feedback -&gt; &quot;Feedback&quot;
+<a id="L162"></a> 162        | ToolClass.CodeAnalysis -&gt; &quot;CodeAnalysis&quot;
+<a id="L163"></a> 163        | ToolClass.TestRun -&gt; &quot;TestRun&quot;
+<a id="L164"></a> 164        | ToolClass.Leases -&gt; &quot;Leases&quot;
+<a id="L165"></a> 165        | ToolClass.Eval -&gt; &quot;Eval&quot;
+<a id="L166"></a> 166        | ToolClass.SessionLifecycle -&gt; &quot;SessionLifecycle&quot;
+<a id="L167"></a> 167        | ToolClass.AppControl -&gt; &quot;AppControl&quot;
+<a id="L168"></a> 168        | ToolClass.Maintenance -&gt; &quot;Maintenance&quot;
+<a id="L169"></a> 169  
+<a id="L170"></a> 170      /// The registered tools of a class. Total over the DU, so a class cannot be
+<a id="L171"></a> 171      /// added without saying which tools it holds. The tool names are the MCP
+<a id="L172"></a> 172      /// registration names (`Affordances.gatingDomain` declares the same set, and
+<a id="L173"></a> 173      /// a test holds the two together).
+<a id="L174"></a> 174      let toolsOf =
+<a id="L175"></a> 175        function
+<a id="L176"></a> 176        | ToolClass.CohortRead -&gt; [ &quot;get_cohort_status&quot; ]
+<a id="L177"></a> 177        | ToolClass.CohortMembership -&gt; [ &quot;join_cohort&quot;; &quot;leave_cohort&quot; ]
+<a id="L178"></a> 178        | ToolClass.CohortWork -&gt; [ &quot;acquire_claim&quot;; &quot;release_claim&quot;; &quot;request_landing&quot;; &quot;withdraw_landing&quot; ]
+<a id="L179"></a> 179        | ToolClass.CohortReview -&gt; [ &quot;veto_landing&quot; ]
+<a id="L180"></a> 180        | ToolClass.CohortAdmin -&gt;
+<a id="L181"></a> 181          [ &quot;reassign_claim&quot;; &quot;delegate_conductor&quot;; &quot;resolve_veto&quot;; &quot;set_integration_ref&quot;; &quot;mint_member&quot;; &quot;revoke_member&quot;
+<a id="L182"></a> 182            &quot;seat_conductor&quot; ]
+<a id="L183"></a> 183        | ToolClass.SessionRead -&gt;
+<a id="L184"></a> 184          [ &quot;get_daemon_status&quot;; &quot;get_session_status&quot;; &quot;list_sessions&quot;; &quot;get_available_projects&quot;
+<a id="L185"></a> 185            &quot;list_runnable_projects&quot;; &quot;get_friction_report&quot;; &quot;get_friction_summary&quot;; &quot;discover_features&quot;
+<a id="L186"></a> 186            &quot;get_recent_fsi_events&quot;; &quot;switch_session&quot;; &quot;list_members&quot;; &quot;list_references&quot; ]
+<a id="L187"></a> 187        | ToolClass.Feedback -&gt; [ &quot;report_friction&quot; ]
+<a id="L188"></a> 188        | ToolClass.CodeAnalysis -&gt;
+<a id="L189"></a> 189          [ &quot;check_fsharp_code&quot;; &quot;signature_at_caret&quot;; &quot;diagnose&quot;; &quot;coverage_intel&quot;; &quot;impact_forecast&quot;; &quot;suggest_next_action&quot;; &quot;plan_ripple&quot;
+<a id="L190"></a> 190            &quot;preview_what_if&quot;; &quot;suggest_next_cell&quot;; &quot;get_cell_dependencies&quot;; &quot;decompose_pipeline&quot;; &quot;explain_test_failure&quot;
+<a id="L191"></a> 191            &quot;list_tests&quot;; &quot;suggest_repair&quot;; &quot;get_session_filmstrip&quot;; &quot;get_eval_timeline&quot;; &quot;get_eval_diff&quot;
+<a id="L192"></a> 192            &quot;get_message_journal&quot;; &quot;export_notebook&quot;; &quot;export_session_transcript&quot; ]
+<a id="L193"></a> 193        | ToolClass.TestRun -&gt; [ &quot;run_tests&quot;; &quot;targeted_verify&quot; ]
+<a id="L194"></a> 194        | ToolClass.Leases -&gt;
+<a id="L195"></a> 195          [ &quot;acquire_full_build_lease&quot;; &quot;acquire_test_suite_lease&quot;; &quot;acquire_run_app_lease&quot;; &quot;release_work_lease&quot; ]
+<a id="L196"></a> 196        | ToolClass.Eval -&gt; [ &quot;send_fsharp_code&quot;; &quot;write_back&quot;; &quot;cancel_eval&quot;; &quot;manage_scratch_pad&quot;; &quot;profile&quot; ]
+<a id="L197"></a> 197        | ToolClass.SessionLifecycle -&gt;
+<a id="L198"></a> 198          [ &quot;create_project_session&quot;; &quot;create_solution_session&quot;; &quot;create_bare_session&quot;; &quot;reset_fsi_session&quot;
+<a id="L199"></a> 199            &quot;hard_reset_fsi_session&quot;; &quot;switch_workflow&quot;; &quot;stop_session&quot;; &quot;enable_hot_reload&quot;; &quot;disable_hot_reload&quot;
+<a id="L200"></a> 200            &quot;reset_hot_reload_state&quot;; &quot;set_reflection_read_mode&quot;; &quot;nudge_value&quot; ]
+<a id="L201"></a> 201        | ToolClass.AppControl -&gt; [ &quot;run_app&quot;; &quot;stop_app&quot; ]
+<a id="L202"></a> 202        | ToolClass.Maintenance -&gt; [ &quot;manage_local_data&quot;; &quot;get_workspace_hygiene&quot;; &quot;tidy_workspace&quot; ]
+<a id="L203"></a> 203  
+<a id="L204"></a> 204      let private classByTool : Map&lt;string, ToolClass&gt; =
+<a id="L205"></a> 205        all |&gt; List.collect (fun c -&gt; toolsOf c |&gt; List.map (fun tool -&gt; tool, c)) |&gt; Map.ofList
+<a id="L206"></a> 206  
+<a id="L207"></a> 207      /// The class of a registered tool, or `None` for a name nobody classified.
+<a id="L208"></a> 208      let ofTool (toolName: string) : ToolClass option = Map.tryFind toolName classByTool
+<a id="L209"></a> 209  
+<a id="L210"></a> 210    /// The roles the conductor can mint, narrowest first. A closed set: there is
+<a id="L211"></a> 211    /// no way to ask for an arbitrary list of tools.
+<a id="L212"></a> 212    [&lt;RequireQualifiedAccess&gt;]
+<a id="L213"></a> 213    type RolePreset =
+<a id="L214"></a> 214      /// Reads the cohort and the session&#39;s status. Calls nothing that analyses or runs.
+<a id="L215"></a> 215      | Observer
+<a id="L216"></a> 216      /// Observer plus read-only analysis of code and history. No eval, no tests.
+<a id="L217"></a> 217      | Analysis
+<a id="L218"></a> 218      /// Analysis plus running tests and taking build and test leases. No eval.
+<a id="L219"></a> 219      | Verifier
+<a id="L220"></a> 220      /// Everything a working member does: eval, sessions, apps, claims, landings.
+<a id="L221"></a> 221      | Implementer
+<a id="L222"></a> 222  
+<a id="L223"></a> 223    module RolePreset =
+<a id="L224"></a> 224      let all : RolePreset list = [ RolePreset.Observer; RolePreset.Analysis; RolePreset.Verifier; RolePreset.Implementer ]
+<a id="L225"></a> 225  
+<a id="L226"></a> 226      let toToken =
+<a id="L227"></a> 227        function
+<a id="L228"></a> 228        | RolePreset.Observer -&gt; &quot;Observer&quot;
+<a id="L229"></a> 229        | RolePreset.Analysis -&gt; &quot;Analysis&quot;
+<a id="L230"></a> 230        | RolePreset.Verifier -&gt; &quot;Verifier&quot;
+<a id="L231"></a> 231        | RolePreset.Implementer -&gt; &quot;Implementer&quot;
+<a id="L232"></a> 232  
+<a id="L233"></a> 233      let tryParse (raw: string) : Result&lt;RolePreset, UnknownName&gt; =
+<a id="L234"></a> 234        let wanted = if isNull raw then &quot;&quot; else raw.Trim()
+<a id="L235"></a> 235        match all |&gt; List.tryFind (fun p -&gt; String.Equals(toToken p, wanted, StringComparison.OrdinalIgnoreCase)) with
+<a id="L236"></a> 236        | Some preset -&gt; Ok preset
+<a id="L237"></a> 237        | None -&gt; Error { Given = wanted; Expected = all |&gt; List.map toToken }
+<a id="L238"></a> 238  
+<a id="L239"></a> 239      /// The cohort role the seat is created with.
+<a id="L240"></a> 240      let joinableRole =
+<a id="L241"></a> 241        function
+<a id="L242"></a> 242        | RolePreset.Observer -&gt; JoinableRole.Observer
+<a id="L243"></a> 243        | RolePreset.Analysis -&gt; JoinableRole.Observer
+<a id="L244"></a> 244        | RolePreset.Verifier -&gt; JoinableRole.Verifier
+<a id="L245"></a> 245        | RolePreset.Implementer -&gt; JoinableRole.Implementer
+<a id="L246"></a> 246  
+<a id="L247"></a> 247      let private observerClasses =
+<a id="L248"></a> 248        set [ ToolClass.CohortRead; ToolClass.CohortMembership; ToolClass.SessionRead; ToolClass.Feedback ]
+<a id="L249"></a> 249  
+<a id="L250"></a> 250      let private analysisClasses = Set.add ToolClass.CodeAnalysis observerClasses
+<a id="L251"></a> 251  
+<a id="L252"></a> 252      let private verifierClasses =
+<a id="L253"></a> 253        analysisClasses |&gt; Set.add ToolClass.TestRun |&gt; Set.add ToolClass.Leases |&gt; Set.add ToolClass.CohortReview
+<a id="L254"></a> 254  
+<a id="L255"></a> 255      let private implementerClasses =
+<a id="L256"></a> 256        verifierClasses
+<a id="L257"></a> 257        |&gt; Set.add ToolClass.Eval
+<a id="L258"></a> 258        |&gt; Set.add ToolClass.SessionLifecycle
+<a id="L259"></a> 259        |&gt; Set.add ToolClass.AppControl
+<a id="L260"></a> 260        |&gt; Set.add ToolClass.CohortWork
+<a id="L261"></a> 261  
+<a id="L262"></a> 262      /// Every class a preset may call. `CohortAdmin` and `Maintenance` are in none.
+<a id="L263"></a> 263      let toolClasses =
+<a id="L264"></a> 264        function
+<a id="L265"></a> 265        | RolePreset.Observer -&gt; observerClasses
+<a id="L266"></a> 266        | RolePreset.Analysis -&gt; analysisClasses
+<a id="L267"></a> 267        | RolePreset.Verifier -&gt; verifierClasses
+<a id="L268"></a> 268        | RolePreset.Implementer -&gt; implementerClasses
+<a id="L269"></a> 269  
+<a id="L270"></a> 270      /// The order on roles is inclusion of tool classes, so it can never disagree with what a role may call.
+<a id="L271"></a> 271      let isNarrowerOrEqual (a: RolePreset) (b: RolePreset) : bool =
+<a id="L272"></a> 272        Set.isSubset (toolClasses a) (toolClasses b)
+<a id="L273"></a> 273  
+<a id="L274"></a> 274    // ── Route binding: where a token may route ────────────────────────────────
+<a id="L275"></a> 275    //
+<a id="L276"></a> 276    // The role says WHICH tools a token may call and the scope says which FILES it may claim.
+<a id="L277"></a> 277    // Neither said which SESSION or CHECKOUT the call may act on, so any tool that takes a
+<a id="L278"></a> 278    // `session_id` or a `working_directory` honored whichever the caller named: an Analysis token
+<a id="L279"></a> 279    // minted for one session could read another&#39;s. A grant now names exactly one of three things,
+<a id="L280"></a> 280    // a closed DU and not a bool or an option, so &quot;bound to nothing&quot; is not a state a minted
+<a id="L281"></a> 281    // token can be in.
+<a id="L282"></a> 282    //
+<a id="L283"></a> 283    // WHAT THIS IS NOT. It decides what the MCP tool surface will do for a caller holding the
+<a id="L284"></a> 284    // token. It does not stop a process the token&#39;s holder runs (an `Implementer` token can eval
+<a id="L285"></a> 285    // arbitrary F# as the daemon&#39;s OS user, and that code can call the daemon&#39;s loopback with any
+<a id="L286"></a> 286    // session id). Like the scope prefix and the role, it is policy that makes the wrong call
+<a id="L287"></a> 287    // refused and named, and it is not containment. The long form is in `ToolAuthorityGate.fs`.
+<a id="L288"></a> 288  
+<a id="L289"></a> 289    /// Why a directory is not a checkout root.
+<a id="L290"></a> 290    [&lt;RequireQualifiedAccess&gt;]
+<a id="L291"></a> 291    type RootRefusal =
+<a id="L292"></a> 292      | Blank
+<a id="L293"></a> 293      /// Not an absolute path, so it names no directory on this machine.
+<a id="L294"></a> 294      | NotAbsolute of raw: string
+<a id="L295"></a> 295      /// The root of the file system names everything, which is not a checkout.
+<a id="L296"></a> 296      | FilesystemRoot of raw: string
+<a id="L297"></a> 297  
+<a id="L298"></a> 298    /// A canonical absolute directory a token is confined to. Constructed only by
+<a id="L299"></a> 299    /// `CheckoutRoot.tryParse`, so `/work/x/../a` and `/work/a/` are the same root.
+<a id="L300"></a> 300    type CheckoutRoot = private CheckoutRoot of string
+<a id="L301"></a> 301  
+<a id="L302"></a> 302    module CheckoutRoot =
+<a id="L303"></a> 303      /// The canonical spelling of an absolute directory: separators normalized, `.` and `..`
+<a id="L304"></a> 304      /// resolved, no trailing separator. `None` for text that is not an absolute path. Pure string
+<a id="L305"></a> 305      /// work: it never touches the disk, so a directory that does not exist has a spelling too.
+<a id="L306"></a> 306      let canonical (raw: string) : string option =
+<a id="L307"></a> 307        match String.IsNullOrWhiteSpace raw with
+<a id="L308"></a> 308        | true -&gt; None
+<a id="L309"></a> 309        | false -&gt;
+<a id="L310"></a> 310          let text = raw.Trim()
+<a id="L311"></a> 311          match IO.Path.IsPathRooted text with
+<a id="L312"></a> 312          | false -&gt; None
+<a id="L313"></a> 313          | true -&gt;
+<a id="L314"></a> 314            let full = IO.Path.GetFullPath text
+<a id="L315"></a> 315            match IO.Path.GetPathRoot full = full with
+<a id="L316"></a> 316            | true -&gt; Some full
+<a id="L317"></a> 317            | false -&gt; Some(full.TrimEnd(&#39;/&#39;, &#39;\\&#39;))
+<a id="L318"></a> 318  
+<a id="L319"></a> 319      let tryParse (raw: string) : Result&lt;CheckoutRoot, RootRefusal&gt; =
+<a id="L320"></a> 320        match String.IsNullOrWhiteSpace raw with
+<a id="L321"></a> 321        | true -&gt; Error RootRefusal.Blank
+<a id="L322"></a> 322        | false -&gt;
+<a id="L323"></a> 323          match canonical raw with
+<a id="L324"></a> 324          | None -&gt; Error(RootRefusal.NotAbsolute raw)
+<a id="L325"></a> 325          | Some path when IO.Path.GetPathRoot path = path -&gt; Error(RootRefusal.FilesystemRoot raw)
+<a id="L326"></a> 326          | Some path -&gt; Ok(CheckoutRoot path)
+<a id="L327"></a> 327  
+<a id="L328"></a> 328      let value (CheckoutRoot canonical) : string = canonical
+<a id="L329"></a> 329  
+<a id="L330"></a> 330    /// Where a grant may route.
+<a id="L331"></a> 331    [&lt;RequireQualifiedAccess&gt;]
+<a id="L332"></a> 332    type RouteBinding =
+<a id="L333"></a> 333      /// Every session the daemon serves. The conductor&#39;s authority and the identity of a connection
+<a id="L334"></a> 334      /// with no token. NO MINT CAN HAND THIS OUT (`MintRefusal.UnboundNotMintable`), so a token is
+<a id="L335"></a> 335      /// always bound to something.
+<a id="L336"></a> 336      | Unbound
+<a id="L337"></a> 337      /// One session, by id.
+<a id="L338"></a> 338      | BoundToSession of sessionId: string
+<a id="L339"></a> 339      /// Every session whose working directory is this checkout, a git worktree nested under it excluded.
+<a id="L340"></a> 340      | BoundToCheckout of CheckoutRoot
+<a id="L341"></a> 341  
+<a id="L342"></a> 342    /// Why a mint request names no usable binding.
+<a id="L343"></a> 343    [&lt;RequireQualifiedAccess&gt;]
+<a id="L344"></a> 344    type BindRefusal =
+<a id="L345"></a> 345      | NothingNamed
+<a id="L346"></a> 346      | BothNamed
+<a id="L347"></a> 347      | NotAbsolute of raw: string
+<a id="L348"></a> 348      | FilesystemRoot of raw: string
+<a id="L349"></a> 349  
+<a id="L350"></a> 350    module RouteBinding =
+<a id="L351"></a> 351      /// `a` routes nowhere `b` does not. `Unbound` is the top; two bound grants are related only when
+<a id="L352"></a> 352      /// they are the same binding, because whether a session is inside a checkout is a fact about the
+<a id="L353"></a> 353      /// registry, not about the grants, and an order that guessed would be a widening waiting to happen.
+<a id="L354"></a> 354      let isNarrowerOrEqual (a: RouteBinding) (b: RouteBinding) : bool =
+<a id="L355"></a> 355        match b with
+<a id="L356"></a> 356        | RouteBinding.Unbound -&gt; true
+<a id="L357"></a> 357        | RouteBinding.BoundToSession _
+<a id="L358"></a> 358        | RouteBinding.BoundToCheckout _ -&gt; a = b
+<a id="L359"></a> 359  
+<a id="L360"></a> 360      /// The binding a mint request asks for: a session OR a working directory, never both, never neither.
+<a id="L361"></a> 361      /// The result is never `Unbound`.
+<a id="L362"></a> 362      let ofRequest (sessionId: string option) (workingDirectory: string option) : Result&lt;RouteBinding, BindRefusal&gt; =
+<a id="L363"></a> 363        let present (text: string option) = text |&gt; Option.map (fun s -&gt; s.Trim()) |&gt; Option.filter (fun s -&gt; s &lt;&gt; &quot;&quot;)
+<a id="L364"></a> 364        match present sessionId, present workingDirectory with
+<a id="L365"></a> 365        | None, None -&gt; Error BindRefusal.NothingNamed
+<a id="L366"></a> 366        | Some _, Some _ -&gt; Error BindRefusal.BothNamed
+<a id="L367"></a> 367        | Some id, None -&gt; Ok(RouteBinding.BoundToSession id)
+<a id="L368"></a> 368        | None, Some directory -&gt;
+<a id="L369"></a> 369          match CheckoutRoot.tryParse directory with
+<a id="L370"></a> 370          | Ok root -&gt; Ok(RouteBinding.BoundToCheckout root)
+<a id="L371"></a> 371          | Error RootRefusal.Blank -&gt; Error BindRefusal.NothingNamed
+<a id="L372"></a> 372          | Error(RootRefusal.NotAbsolute raw) -&gt; Error(BindRefusal.NotAbsolute raw)
+<a id="L373"></a> 373          | Error(RootRefusal.FilesystemRoot raw) -&gt; Error(BindRefusal.FilesystemRoot raw)
+<a id="L374"></a> 374  
+<a id="L375"></a> 375      /// In words, for a refusal or the mint reply.
+<a id="L376"></a> 376      let describe (binding: RouteBinding) : string =
+<a id="L377"></a> 377        match binding with
+<a id="L378"></a> 378        | RouteBinding.Unbound -&gt; &quot;any session the daemon serves&quot;
+<a id="L379"></a> 379        | RouteBinding.BoundToSession id -&gt; sprintf &quot;session %s&quot; id
+<a id="L380"></a> 380        | RouteBinding.BoundToCheckout root -&gt; sprintf &quot;the checkout %s&quot; (CheckoutRoot.value root)
+<a id="L381"></a> 381  
+<a id="L382"></a> 382    /// How a tool uses the session or directory it is given, closed. A binding means something
+<a id="L383"></a> 383    /// different for each: a tool that acts on a session is held to the sessions the binding allows, a
+<a id="L384"></a> 384    /// tool that picks a cohort by directory must be told which directory, and so on. A tool with no
+<a id="L385"></a> 385    /// kind is refused to a bound token, so a tool added tomorrow cannot be forgotten into the gate.
+<a id="L386"></a> 386    [&lt;RequireQualifiedAccess&gt;]
+<a id="L387"></a> 387    type RouteKind =
+<a id="L388"></a> 388      /// Acts on one session: `session_id`, else `working_directory`, else the caller&#39;s own active session.
+<a id="L389"></a> 389      | OnSession
+<a id="L390"></a> 390      /// Lists the sessions the daemon serves. What it shows is cut to the binding underneath it.
+<a id="L391"></a> 391      | ListsSessions
+<a id="L392"></a> 392      /// Starts a new session rooted at `working_directory`.
+<a id="L393"></a> 393      | CreatesSession
+<a id="L394"></a> 394      /// `working_directory` picks the repository&#39;s cohort. Omitted, it means the DAEMON&#39;s own repository.
+<a id="L395"></a> 395      | InCohort
+<a id="L396"></a> 396      /// Lists files under `working_directory` on disk.
+<a id="L397"></a> 397      | ReadsDirectory
+<a id="L398"></a> 398      /// Acts on the daemon or on the caller&#39;s own state, and names no session. Leases, friction and the
+<a id="L399"></a> 399      /// daemon&#39;s own status. A directory or session id it is given anyway is still held to the binding.
+<a id="L400"></a> 400      | DaemonWide
+<a id="L401"></a> 401  
+<a id="L402"></a> 402    module RouteKind =
+<a id="L403"></a> 403      let all : RouteKind list =
+<a id="L404"></a> 404        [ RouteKind.OnSession
+<a id="L405"></a> 405          RouteKind.ListsSessions
+<a id="L406"></a> 406          RouteKind.CreatesSession
+<a id="L407"></a> 407          RouteKind.InCohort
+<a id="L408"></a> 408          RouteKind.ReadsDirectory
+<a id="L409"></a> 409          RouteKind.DaemonWide ]
+<a id="L410"></a> 410  
+<a id="L411"></a> 411      let toToken =
+<a id="L412"></a> 412        function
+<a id="L413"></a> 413        | RouteKind.OnSession -&gt; &quot;OnSession&quot;
+<a id="L414"></a> 414        | RouteKind.ListsSessions -&gt; &quot;ListsSessions&quot;
+<a id="L415"></a> 415        | RouteKind.CreatesSession -&gt; &quot;CreatesSession&quot;
+<a id="L416"></a> 416        | RouteKind.InCohort -&gt; &quot;InCohort&quot;
+<a id="L417"></a> 417        | RouteKind.ReadsDirectory -&gt; &quot;ReadsDirectory&quot;
+<a id="L418"></a> 418        | RouteKind.DaemonWide -&gt; &quot;DaemonWide&quot;
+<a id="L419"></a> 419  
+<a id="L420"></a> 420      /// One entry per registered tool. The same names `ToolClass.toolsOf` lists, held to them by a test.
+<a id="L421"></a> 421      let private tagged (kind: RouteKind) (tools: string list) : (string * RouteKind) list =
+<a id="L422"></a> 422        tools |&gt; List.map (fun tool -&gt; tool, kind)
+<a id="L423"></a> 423  
+<a id="L424"></a> 424      let assignments : (string * RouteKind) list =
+<a id="L425"></a> 425        tagged
+<a id="L426"></a> 426          RouteKind.InCohort
+<a id="L427"></a> 427          [ &quot;get_cohort_status&quot;; &quot;join_cohort&quot;; &quot;leave_cohort&quot;; &quot;acquire_claim&quot;; &quot;release_claim&quot;
+<a id="L428"></a> 428            &quot;request_landing&quot;; &quot;withdraw_landing&quot;; &quot;veto_landing&quot;; &quot;reassign_claim&quot;; &quot;delegate_conductor&quot;
+<a id="L429"></a> 429            &quot;resolve_veto&quot;; &quot;set_integration_ref&quot;; &quot;mint_member&quot;; &quot;revoke_member&quot;; &quot;seat_conductor&quot; ]
+<a id="L430"></a> 430        @ tagged
+<a id="L431"></a> 431            RouteKind.OnSession
+<a id="L432"></a> 432            [ &quot;get_session_status&quot;; &quot;list_runnable_projects&quot;; &quot;discover_features&quot;; &quot;get_recent_fsi_events&quot;
+<a id="L433"></a> 433              &quot;switch_session&quot;; &quot;check_fsharp_code&quot;; &quot;signature_at_caret&quot;; &quot;diagnose&quot;; &quot;coverage_intel&quot;; &quot;impact_forecast&quot;
+<a id="L434"></a> 434              &quot;suggest_next_action&quot;; &quot;plan_ripple&quot;; &quot;preview_what_if&quot;; &quot;suggest_next_cell&quot;
+<a id="L435"></a> 435              &quot;get_cell_dependencies&quot;; &quot;explain_test_failure&quot;; &quot;list_tests&quot;; &quot;suggest_repair&quot;
+<a id="L436"></a> 436              &quot;get_session_filmstrip&quot;; &quot;get_eval_timeline&quot;; &quot;get_eval_diff&quot;; &quot;get_message_journal&quot;
+<a id="L437"></a> 437              &quot;export_notebook&quot;; &quot;export_session_transcript&quot;; &quot;run_tests&quot;; &quot;targeted_verify&quot;
+<a id="L438"></a> 438              &quot;send_fsharp_code&quot;; &quot;write_back&quot;; &quot;cancel_eval&quot;; &quot;manage_scratch_pad&quot;; &quot;reset_fsi_session&quot;
+<a id="L439"></a> 439              &quot;hard_reset_fsi_session&quot;; &quot;switch_workflow&quot;; &quot;stop_session&quot;; &quot;enable_hot_reload&quot;
+<a id="L440"></a> 440              &quot;disable_hot_reload&quot;; &quot;reset_hot_reload_state&quot;; &quot;set_reflection_read_mode&quot;; &quot;run_app&quot;
+<a id="L441"></a> 441              &quot;stop_app&quot;; &quot;nudge_value&quot;; &quot;list_members&quot;; &quot;list_references&quot;; &quot;profile&quot; ]
+<a id="L442"></a> 442        @ tagged RouteKind.CreatesSession [ &quot;create_project_session&quot;; &quot;create_solution_session&quot;; &quot;create_bare_session&quot; ]
+<a id="L443"></a> 443        @ tagged RouteKind.ListsSessions [ &quot;list_sessions&quot; ]
+<a id="L444"></a> 444        @ tagged RouteKind.ReadsDirectory [ &quot;get_available_projects&quot; ]
+<a id="L445"></a> 445        @ tagged
+<a id="L446"></a> 446            RouteKind.DaemonWide
+<a id="L447"></a> 447            [ &quot;get_daemon_status&quot;; &quot;get_friction_report&quot;; &quot;get_friction_summary&quot;; &quot;report_friction&quot;
+<a id="L448"></a> 448              &quot;decompose_pipeline&quot;; &quot;acquire_full_build_lease&quot;; &quot;acquire_test_suite_lease&quot;
+<a id="L449"></a> 449              &quot;acquire_run_app_lease&quot;; &quot;release_work_lease&quot;; &quot;manage_local_data&quot;
+<a id="L450"></a> 450              &quot;get_workspace_hygiene&quot;; &quot;tidy_workspace&quot; ]
+<a id="L451"></a> 451  
+<a id="L452"></a> 452      let private kindByTool : Map&lt;string, RouteKind&gt; = Map.ofList assignments
+<a id="L453"></a> 453  
+<a id="L454"></a> 454      /// The kind of a registered tool, or `None` for a name nobody classified.
+<a id="L455"></a> 455      let ofTool (toolName: string) : RouteKind option = Map.tryFind toolName kindByTool
+<a id="L456"></a> 456  
+<a id="L457"></a> 457    /// What the gate knows of a call before its body runs: the tool, and the two parameters that route.
+<a id="L458"></a> 458    type RouteCall = {
+<a id="L459"></a> 459      Tool: string
+<a id="L460"></a> 460      SessionId: string option
+<a id="L461"></a> 461      WorkingDirectory: string option
+<a id="L462"></a> 462    }
+<a id="L463"></a> 463  
+<a id="L464"></a> 464    /// What the registry says about the call, read by the edge and handed in, so the decision is pure.
+<a id="L465"></a> 465    type RouteFacts = {
+<a id="L466"></a> 466      /// The working directory of the session `session_id` names, when the daemon serves it.
+<a id="L467"></a> 467      NamedSessionDirectory: string option
+<a id="L468"></a> 468      /// The working directory of the bound session, when the binding is `BoundToSession` and it is served.
+<a id="L469"></a> 469      BoundSessionDirectory: string option
+<a id="L470"></a> 470      /// Whether `directory` lies inside checkout `root`. A git worktree nested under `root` is its own
+<a id="L471"></a> 471      /// checkout, so it is NOT inside. Both arguments are canonical.
+<a id="L472"></a> 472      Within: string -&gt; string -&gt; bool
+<a id="L473"></a> 473    }
+<a id="L474"></a> 474  
+<a id="L475"></a> 475    [&lt;RequireQualifiedAccess&gt;]
+<a id="L476"></a> 476    type RouteRefusal =
+<a id="L477"></a> 477      /// The call names a session the binding does not allow (or one the daemon does not serve, which
+<a id="L478"></a> 478      /// is not told apart from one outside the binding, so the refusal is no oracle for other sessions).
+<a id="L479"></a> 479      | SessionOutsideBinding of requested: string * binding: RouteBinding
+<a id="L480"></a> 480      /// The call names a directory that is not inside the binding.
+<a id="L481"></a> 481      | DirectoryOutsideBinding of requested: string * binding: RouteBinding
+<a id="L482"></a> 482      /// The binding names a session the daemon no longer serves, so no directory can be shown to be inside it.
+<a id="L483"></a> 483      | BoundSessionNotServed of sessionId: string
+<a id="L484"></a> 484      /// The tool picks a cohort or reads a directory and the call named none. Defaulting it would act in
+<a id="L485"></a> 485      /// the daemon&#39;s own repository, which is outside the binding.
+<a id="L486"></a> 486      | DirectoryRequired of tool: string * binding: RouteBinding
+<a id="L487"></a> 487      /// A token bound to one session creates none: a new session is one it is not bound to.
+<a id="L488"></a> 488      | CannotCreateSessions of binding: RouteBinding
+<a id="L489"></a> 489      /// The tool has no routing kind, so the gate cannot say where it acts.
+<a id="L490"></a> 490      | UnclassifiedRouting of tool: string
+<a id="L491"></a> 491  
+<a id="L492"></a> 492    module RouteRefusal =
+<a id="L493"></a> 493      /// One sentence: what was refused and by what rule.
+<a id="L494"></a> 494      let describe (refusal: RouteRefusal) : string =
+<a id="L495"></a> 495        match refusal with
+<a id="L496"></a> 496        | RouteRefusal.SessionOutsideBinding(requested, binding) -&gt;
+<a id="L497"></a> 497          sprintf &quot;This member token is bound to %s, and session %s is not inside that.&quot; (RouteBinding.describe binding) requested
+<a id="L498"></a> 498        | RouteRefusal.DirectoryOutsideBinding(requested, binding) -&gt;
+<a id="L499"></a> 499          sprintf &quot;This member token is bound to %s, and the directory &#39;%s&#39; is not inside that.&quot; (RouteBinding.describe binding) requested
+<a id="L500"></a> 500        | RouteRefusal.BoundSessionNotServed id -&gt;
+<a id="L501"></a> 501          sprintf &quot;This member token is bound to session %s, which the daemon no longer serves, so no directory can be shown to be inside it.&quot; id
+<a id="L502"></a> 502        | RouteRefusal.DirectoryRequired(tool, binding) -&gt;
+<a id="L503"></a> 503          sprintf &quot;%s acts in the repository of the directory it is given, and this call named none, which would mean the daemon&#39;s own repository. This member token is bound to %s.&quot; tool (RouteBinding.describe binding)
+<a id="L504"></a> 504        | RouteRefusal.CannotCreateSessions binding -&gt;
+<a id="L505"></a> 505          sprintf &quot;This member token is bound to %s, and creating a session routes to one it is not bound to.&quot; (RouteBinding.describe binding)
+<a id="L506"></a> 506        | RouteRefusal.UnclassifiedRouting tool -&gt;
+<a id="L507"></a> 507          sprintf &quot;SageFs has no routing rule for the tool %s, so a bound member token may not call it.&quot; tool
+<a id="L508"></a> 508  
+<a id="L509"></a> 509      /// The next action, so a refusal says how to proceed and not only that it stopped.
+<a id="L510"></a> 510      let nextAction (refusal: RouteRefusal) : string =
+<a id="L511"></a> 511        let useInstead (binding: RouteBinding) =
+<a id="L512"></a> 512          match binding with
+<a id="L513"></a> 513          | RouteBinding.BoundToSession id -&gt; sprintf &quot;Pass session_id %s, or no session at all to act on it.&quot; id
+<a id="L514"></a> 514          | RouteBinding.BoundToCheckout root -&gt; sprintf &quot;Pass a working_directory inside %s, or none to act on a session there.&quot; (CheckoutRoot.value root)
+<a id="L515"></a> 515          | RouteBinding.Unbound -&gt; &quot;This token is not bound, so nothing is outside it.&quot;
+<a id="L516"></a> 516        match refusal with
+<a id="L517"></a> 517        | RouteRefusal.SessionOutsideBinding(_, binding)
+<a id="L518"></a> 518        | RouteRefusal.DirectoryOutsideBinding(_, binding) -&gt;
+<a id="L519"></a> 519          sprintf &quot;%s To reach another session, ask the conductor to mint a token bound to it (mint_member).&quot; (useInstead binding)
+<a id="L520"></a> 520        | RouteRefusal.BoundSessionNotServed id -&gt;
+<a id="L521"></a> 521          sprintf &quot;Session %s is gone. Ask the conductor to mint a token for the session or checkout you are working in (mint_member).&quot; id
+<a id="L522"></a> 522        | RouteRefusal.DirectoryRequired(_, binding) -&gt;
+<a id="L523"></a> 523          match binding with
+<a id="L524"></a> 524          | RouteBinding.BoundToSession id -&gt; sprintf &quot;Pass working_directory: the directory of session %s, which list_sessions shows.&quot; id
+<a id="L525"></a> 525          | RouteBinding.BoundToCheckout root -&gt; sprintf &quot;Pass working_directory %s (or a directory inside it).&quot; (CheckoutRoot.value root)
+<a id="L526"></a> 526          | RouteBinding.Unbound -&gt; &quot;This token is not bound, so a directory is not required.&quot;
+<a id="L527"></a> 527        | RouteRefusal.CannotCreateSessions binding -&gt;
+<a id="L528"></a> 528          sprintf &quot;Use the session you are bound to (%s). A token bound to a checkout can create sessions inside it: ask the conductor for one (mint_member with working_directory).&quot; (RouteBinding.describe binding)
+<a id="L529"></a> 529        | RouteRefusal.UnclassifiedRouting tool -&gt;
+<a id="L530"></a> 530          sprintf &quot;Use the conductor&#39;s own connection, or report this: every registered tool must have a routing kind (%s has none).&quot; tool
+<a id="L531"></a> 531  
+<a id="L532"></a> 532    /// A session as routing sees it: its id and the directory it is rooted at.
+<a id="L533"></a> 533    type RoutedSession = { RoutedId: string; RoutedDirectory: string }
+<a id="L534"></a> 534  
+<a id="L535"></a> 535    module Route =
+<a id="L536"></a> 536      /// May a caller bound by `binding` act on `session`?
+<a id="L537"></a> 537      /// The one rule the confinement of the registry and the gate share.
+<a id="L538"></a> 538      let permitsSession (binding: RouteBinding) (within: string -&gt; string -&gt; bool) (session: RoutedSession) : bool =
+<a id="L539"></a> 539        match binding with
+<a id="L540"></a> 540        | RouteBinding.Unbound -&gt; true
+<a id="L541"></a> 541        | RouteBinding.BoundToSession bound -&gt; session.RoutedId = bound
+<a id="L542"></a> 542        | RouteBinding.BoundToCheckout root -&gt; within (CheckoutRoot.value root) session.RoutedDirectory
+<a id="L543"></a> 543  
+<a id="L544"></a> 544      /// The directory a binding confines directories to. `Unbound` has none: every directory is inside it.
+<a id="L545"></a> 545      let private regionOf (binding: RouteBinding) (facts: RouteFacts) : Result&lt;string option, RouteRefusal&gt; =
+<a id="L546"></a> 546        match binding with
+<a id="L547"></a> 547        | RouteBinding.Unbound -&gt; Ok None
+<a id="L548"></a> 548        | RouteBinding.BoundToCheckout root -&gt; Ok(Some(CheckoutRoot.value root))
+<a id="L549"></a> 549        | RouteBinding.BoundToSession id -&gt;
+<a id="L550"></a> 550          match facts.BoundSessionDirectory |&gt; Option.bind CheckoutRoot.canonical with
+<a id="L551"></a> 551          | Some directory -&gt; Ok(Some directory)
+<a id="L552"></a> 552          | None -&gt; Error(RouteRefusal.BoundSessionNotServed id)
+<a id="L553"></a> 553  
+<a id="L554"></a> 554      let private checkSession (binding: RouteBinding) (call: RouteCall) (facts: RouteFacts) : Result&lt;unit, RouteRefusal&gt; =
+<a id="L555"></a> 555        match call.SessionId with
+<a id="L556"></a> 556        | None -&gt; Ok()
+<a id="L557"></a> 557        | Some id -&gt;
+<a id="L558"></a> 558          let inside =
+<a id="L559"></a> 559            match binding with
+<a id="L560"></a> 560            | RouteBinding.Unbound -&gt; true
+<a id="L561"></a> 561            | RouteBinding.BoundToSession bound -&gt; id = bound
+<a id="L562"></a> 562            | RouteBinding.BoundToCheckout root -&gt; facts.NamedSessionDirectory |&gt; Option.exists (facts.Within(CheckoutRoot.value root))
+<a id="L563"></a> 563          match inside with
+<a id="L564"></a> 564          | true -&gt; Ok()
+<a id="L565"></a> 565          | false -&gt; Error(RouteRefusal.SessionOutsideBinding(id, binding))
+<a id="L566"></a> 566  
+<a id="L567"></a> 567      let private checkDirectory (binding: RouteBinding) (call: RouteCall) (facts: RouteFacts) : Result&lt;unit, RouteRefusal&gt; =
+<a id="L568"></a> 568        match call.WorkingDirectory with
+<a id="L569"></a> 569        | None -&gt; Ok()
+<a id="L570"></a> 570        | Some raw -&gt;
+<a id="L571"></a> 571          match regionOf binding facts with
+<a id="L572"></a> 572          | Error refusal -&gt; Error refusal
+<a id="L573"></a> 573          | Ok None -&gt; Ok()
+<a id="L574"></a> 574          | Ok(Some region) -&gt;
+<a id="L575"></a> 575            // Resolved before it is compared, so `/work/a/../b` is `/work/b`. A directory that is not
+<a id="L576"></a> 576            // absolute cannot be shown to be inside anything.
+<a id="L577"></a> 577            match CheckoutRoot.canonical raw |&gt; Option.exists (facts.Within region) with
+<a id="L578"></a> 578            | true -&gt; Ok()
+<a id="L579"></a> 579            | false -&gt; Error(RouteRefusal.DirectoryOutsideBinding(raw, binding))
+<a id="L580"></a> 580  
+<a id="L581"></a> 581      let private checkKind (binding: RouteBinding) (kind: RouteKind) (call: RouteCall) : Result&lt;unit, RouteRefusal&gt; =
+<a id="L582"></a> 582        let directoryRequired () =
+<a id="L583"></a> 583          match call.WorkingDirectory with
+<a id="L584"></a> 584          | Some _ -&gt; Ok()
+<a id="L585"></a> 585          | None -&gt; Error(RouteRefusal.DirectoryRequired(call.Tool, binding))
+<a id="L586"></a> 586        match kind with
+<a id="L587"></a> 587        | RouteKind.OnSession
+<a id="L588"></a> 588        | RouteKind.ListsSessions
+<a id="L589"></a> 589        | RouteKind.DaemonWide -&gt; Ok()
+<a id="L590"></a> 590        | RouteKind.InCohort
+<a id="L591"></a> 591        | RouteKind.ReadsDirectory -&gt; directoryRequired ()
+<a id="L592"></a> 592        | RouteKind.CreatesSession -&gt;
+<a id="L593"></a> 593          match binding with
+<a id="L594"></a> 594          | RouteBinding.BoundToSession _ -&gt; Error(RouteRefusal.CannotCreateSessions binding)
+<a id="L595"></a> 595          | RouteBinding.BoundToCheckout _
+<a id="L596"></a> 596          | RouteBinding.Unbound -&gt; directoryRequired ()
+<a id="L597"></a> 597  
+<a id="L598"></a> 598      /// THE decision every call from a bound token passes through. Pure. `Unbound` admits everything,
+<a id="L599"></a> 599      /// because it is the conductor&#39;s authority and a connection with no token. For a bound token a
+<a id="L600"></a> 600      /// session id or directory the call names is held to the binding on EVERY tool, a tool with no
+<a id="L601"></a> 601      /// routing kind is refused, and the kind says what a call that names nothing may do.
+<a id="L602"></a> 602      let admit (binding: RouteBinding) (call: RouteCall) (facts: RouteFacts) : Result&lt;unit, RouteRefusal&gt; =
+<a id="L603"></a> 603        match binding with
+<a id="L604"></a> 604        | RouteBinding.Unbound -&gt; Ok()
+<a id="L605"></a> 605        | RouteBinding.BoundToSession _
+<a id="L606"></a> 606        | RouteBinding.BoundToCheckout _ -&gt;
+<a id="L607"></a> 607          match RouteKind.ofTool call.Tool with
+<a id="L608"></a> 608          | None -&gt; Error(RouteRefusal.UnclassifiedRouting call.Tool)
+<a id="L609"></a> 609          | Some kind -&gt;
+<a id="L610"></a> 610            match checkSession binding call facts with
+<a id="L611"></a> 611            | Error refusal -&gt; Error refusal
+<a id="L612"></a> 612            | Ok() -&gt;
+<a id="L613"></a> 613              match checkDirectory binding call facts with
+<a id="L614"></a> 614              | Error refusal -&gt; Error refusal
+<a id="L615"></a> 615              | Ok() -&gt; checkKind binding kind call
+<a id="L616"></a> 616  
+<a id="L617"></a> 617    // ── Grant: what a token may do ────────────────────────────────────────────
+<a id="L618"></a> 618  
+<a id="L619"></a> 619    type Grant = {
+<a id="L620"></a> 620      Preset: RolePreset
+<a id="L621"></a> 621      Scope: ScopePrefix
+<a id="L622"></a> 622      /// Where the token may route. A minted token is never `Unbound`.
+<a id="L623"></a> 623      Route: RouteBinding
+<a id="L624"></a> 624      /// The token never works at or after this instant.
+<a id="L625"></a> 625      NotAfter: DateTime
+<a id="L626"></a> 626    }
+<a id="L627"></a> 627  
+<a id="L628"></a> 628    /// One way a requested grant is wider than its minter&#39;s.
+<a id="L629"></a> 629    [&lt;RequireQualifiedAccess&gt;]
+<a id="L630"></a> 630    type Widening =
+<a id="L631"></a> 631      | Role of requested: RolePreset * minter: RolePreset
+<a id="L632"></a> 632      | Scope of requested: ScopePrefix * minter: ScopePrefix
+<a id="L633"></a> 633      | Route of requested: RouteBinding * minter: RouteBinding
+<a id="L634"></a> 634      | Expiry of requested: DateTime * minter: DateTime
+<a id="L635"></a> 635  
+<a id="L636"></a> 636    module Grant =
+<a id="L637"></a> 637      /// What the conductor may hand out: everything, everywhere, for ever. A
+<a id="L638"></a> 638      /// minted token is always narrower than this, because mint caps a lifetime
+<a id="L639"></a> 639      /// and refuses to hand out `Unbound`.
+<a id="L640"></a> 640      let conductorAuthority : Grant =
+<a id="L641"></a> 641        { Preset = RolePreset.Implementer
+<a id="L642"></a> 642          Scope = ScopePrefix.repoRoot
+<a id="L643"></a> 643          Route = RouteBinding.Unbound
+<a id="L644"></a> 644          NotAfter = DateTime.MaxValue }
+<a id="L645"></a> 645  
+<a id="L646"></a> 646      /// `a` grants nothing `b` does not: a role that calls no more tools, a scope
+<a id="L647"></a> 647      /// that is the same directory or under it, a route that is no wider, an expiry no later. A partial
+<a id="L648"></a> 648      /// order, so &quot;narrower than the minter&quot; means something the tests can check.
+<a id="L649"></a> 649      let isNarrowerOrEqual (a: Grant) (b: Grant) : bool =
+<a id="L650"></a> 650        RolePreset.isNarrowerOrEqual a.Preset b.Preset
+<a id="L651"></a> 651        &amp;&amp; ScopePrefix.isWithin a.Scope b.Scope
+<a id="L652"></a> 652        &amp;&amp; RouteBinding.isNarrowerOrEqual a.Route b.Route
+<a id="L653"></a> 653        &amp;&amp; a.NotAfter &lt;= b.NotAfter
+<a id="L654"></a> 654  
+<a id="L655"></a> 655      /// Each way `requested` is wider than `minter`. Empty exactly when it is narrower or equal.
+<a id="L656"></a> 656      let wideningsOf (requested: Grant) (minter: Grant) : Widening list =
+<a id="L657"></a> 657        [ if not (RolePreset.isNarrowerOrEqual requested.Preset minter.Preset) then
+<a id="L658"></a> 658            Widening.Role(requested.Preset, minter.Preset)
+<a id="L659"></a> 659          if not (ScopePrefix.isWithin requested.Scope minter.Scope) then
+<a id="L660"></a> 660            Widening.Scope(requested.Scope, minter.Scope)
+<a id="L661"></a> 661          if not (RouteBinding.isNarrowerOrEqual requested.Route minter.Route) then
+<a id="L662"></a> 662            Widening.Route(requested.Route, minter.Route)
+<a id="L663"></a> 663          if requested.NotAfter &gt; minter.NotAfter then
+<a id="L664"></a> 664            Widening.Expiry(requested.NotAfter, minter.NotAfter) ]
+<a id="L665"></a> 665  
+<a id="L666"></a> 666    // ── Token: shown once, only its hash is kept ──────────────────────────────
+<a id="L667"></a> 667  
+<a id="L668"></a> 668    /// SHA-256 of a token, lowercase hex. The only form of a token the daemon
+<a id="L669"></a> 669    /// keeps, and the only form a command carries. The token is 256 bits of
+<a id="L670"></a> 670    /// entropy, so a plain hash is enough: there is nothing to brute-force.
+<a id="L671"></a> 671    type TokenHash = private TokenHash of string
+<a id="L672"></a> 672  
+<a id="L673"></a> 673    module TokenHash =
+<a id="L674"></a> 674      let ofToken (rawToken: string) : TokenHash =
+<a id="L675"></a> 675        let digest = Security.Cryptography.SHA256.HashData(Text.Encoding.UTF8.GetBytes rawToken)
+<a id="L676"></a> 676        TokenHash(digest |&gt; Array.map (fun b -&gt; b.ToString &quot;x2&quot;) |&gt; String.concat &quot;&quot;)
+<a id="L677"></a> 677  
+<a id="L678"></a> 678      let value (TokenHash hex) : string = hex
+<a id="L679"></a> 679  
+<a id="L680"></a> 680      /// A hash read back from its hex form (the HTTP edge hands it over as a claim). Only a
+<a id="L681"></a> 681      /// well-formed SHA-256 hex string is a hash, so nothing else can reach the table.
+<a id="L682"></a> 682      let tryOfHex (hex: string) : TokenHash option =
+<a id="L683"></a> 683        match isNull hex || hex.Length &lt;&gt; 64 with
+<a id="L684"></a> 684        | true -&gt; None
+<a id="L685"></a> 685        | false -&gt;
+<a id="L686"></a> 686          match hex |&gt; Seq.forall (fun c -&gt; Uri.IsHexDigit c &amp;&amp; not (Char.IsUpper c)) with
+<a id="L687"></a> 687          | true -&gt; Some(TokenHash hex)
+<a id="L688"></a> 688          | false -&gt; None
+<a id="L689"></a> 689  
+<a id="L690"></a> 690    module Token =
+<a id="L691"></a> 691      /// How many random bytes a token is made of.
+<a id="L692"></a> 692      let entropyBytes : int = 32
+<a id="L693"></a> 693  
+<a id="L694"></a> 694      /// Every token starts with this, so a leaked one is recognizable in a log or a scanner.
+<a id="L695"></a> 695      let prefix = &quot;sfm_&quot;
+<a id="L696"></a> 696  
+<a id="L697"></a> 697      /// The token text for `entropy`. Pure: the edge draws the bytes from a
+<a id="L698"></a> 698      /// cryptographic source, shows the result once, and keeps only its hash.
+<a id="L699"></a> 699      let ofEntropy (entropy: byte[]) : string =
+<a id="L700"></a> 700        prefix + Convert.ToBase64String(entropy).TrimEnd(&#39;=&#39;).Replace(&#39;+&#39;, &#39;-&#39;).Replace(&#39;/&#39;, &#39;_&#39;)
+<a id="L701"></a> 701  
+<a id="L702"></a> 702    /// The public, non-secret name of a token: a prefix of its hash. It is what
+<a id="L703"></a> 703    /// the cohort shows as the member (`cap:&lt;id&gt;`) and what revoke takes.
+<a id="L704"></a> 704    type CapabilityId = CapabilityId of string
+<a id="L705"></a> 705  
+<a id="L706"></a> 706    module CapabilityId =
+<a id="L707"></a> 707      let private fingerprintLength = 16
+<a id="L708"></a> 708  
+<a id="L709"></a> 709      let ofHash (hash: TokenHash) : CapabilityId = CapabilityId((TokenHash.value hash).Substring(0, fingerprintLength))
+<a id="L710"></a> 710  
+<a id="L711"></a> 711      let value (CapabilityId id) : string = id
+<a id="L712"></a> 712  
+<a id="L713"></a> 713      let memberId (CapabilityId id) : MemberId = MemberId.Capability id
+<a id="L714"></a> 714  
+<a id="L715"></a> 715      let tryOfMemberId (who: MemberId) : CapabilityId option =
+<a id="L716"></a> 716        match who with
+<a id="L717"></a> 717        | MemberId.Capability fingerprint -&gt; Some(CapabilityId fingerprint)
+<a id="L718"></a> 718        | MemberId.Browser _
+<a id="L719"></a> 719        | MemberId.Mcp _
+<a id="L720"></a> 720        | MemberId.Operator
+<a id="L721"></a> 721        | MemberId.Minted _ -&gt; None
+<a id="L722"></a> 722  
+<a id="L723"></a> 723    /// The member a capability is, and the text of its public id. Plain functions beside the module
+<a id="L724"></a> 724    /// because `CapabilityId` is also a union case, and a caller outside this file that writes
+<a id="L725"></a> 725    /// `Capability.CapabilityId.memberId` gets the case, not the module.
+<a id="L726"></a> 726    let memberIdOf (id: CapabilityId) : MemberId = CapabilityId.memberId id
+<a id="L727"></a> 727  
+<a id="L728"></a> 728    let idText (id: CapabilityId) : string = CapabilityId.value id
+<a id="L729"></a> 729  
+<a id="L730"></a> 730    // ── State, commands, the pure reducer ─────────────────────────────────────
+<a id="L731"></a> 731  
+<a id="L732"></a> 732    [&lt;RequireQualifiedAccess&gt;]
+<a id="L733"></a> 733    type CapabilityStatus =
+<a id="L734"></a> 734      | Active
+<a id="L735"></a> 735      /// Terminal. A revoked token is never active again, and its hash cannot be minted again.
+<a id="L736"></a> 736      | Revoked of at: DateTime
+<a id="L737"></a> 737  
+<a id="L738"></a> 738    type CapabilityRecord = {
+<a id="L739"></a> 739      Id: CapabilityId
+<a id="L740"></a> 740      MintedBy: MemberId
+<a id="L741"></a> 741      MintedAt: DateTime
+<a id="L742"></a> 742      /// The last time the token was presented and accepted. A token unused for a cohort lease window lapses.
+<a id="L743"></a> 743      LastSeen: DateTime
+<a id="L744"></a> 744      Grant: Grant
+<a id="L745"></a> 745      Status: CapabilityStatus
+<a id="L746"></a> 746    }
+<a id="L747"></a> 747  
+<a id="L748"></a> 748    /// The capability table, keyed by token hash. In memory only: a daemon restart
+<a id="L749"></a> 749    /// drops every token, and the orchestrator mints new ones. Not the cohort
+<a id="L750"></a> 750    /// ledger, so a token&#39;s existence is never in a ledger row.
+<a id="L751"></a> 751    type CapabilityState = { Records: Map&lt;TokenHash, CapabilityRecord&gt; }
+<a id="L752"></a> 752  
+<a id="L753"></a> 753    module CapabilityState =
+<a id="L754"></a> 754      let empty : CapabilityState = { Records = Map.empty }
+<a id="L755"></a> 755  
+<a id="L756"></a> 756    /// Who is minting and the grant they hold themselves. A conductor with no
+<a id="L757"></a> 757    /// token holds `Grant.conductorAuthority`; one acting under a token holds that token&#39;s grant.
+<a id="L758"></a> 758    type Minter = { Authority: Authority&lt;MemberId&gt;; Grant: Grant }
+<a id="L759"></a> 759  
+<a id="L760"></a> 760    [&lt;RequireQualifiedAccess&gt;]
+<a id="L761"></a> 761    type CapabilityCommand =
+<a id="L762"></a> 762      /// The command carries the HASH. The raw token never enters this module.
+<a id="L763"></a> 763      | Mint of minter: Minter * requested: Grant * hash: TokenHash
+<a id="L764"></a> 764      /// The token was presented and accepted: keep it alive.
+<a id="L765"></a> 765      | Touch of hash: TokenHash
+<a id="L766"></a> 766      | Revoke of by: Authority&lt;MemberId&gt; * target: CapabilityId
+<a id="L767"></a> 767  
+<a id="L768"></a> 768    [&lt;RequireQualifiedAccess&gt;]
+<a id="L769"></a> 769    type CapabilityEvent =
+<a id="L770"></a> 770      | Minted of CapabilityId * Grant
+<a id="L771"></a> 771      | Touched of CapabilityId
+<a id="L772"></a> 772      | Revoked of CapabilityId
+<a id="L773"></a> 773  
+<a id="L774"></a> 774    [&lt;RequireQualifiedAccess&gt;]
+<a id="L775"></a> 775    type MintRefusal =
+<a id="L776"></a> 776      | NotConductor
+<a id="L777"></a> 777      | DuplicateToken
+<a id="L778"></a> 778      | NotInTheFuture of notAfter: DateTime
+<a id="L779"></a> 779      /// The request asks for `RouteBinding.Unbound`. No token routes anywhere: even the conductor&#39;s
+<a id="L780"></a> 780      /// own authority is not something a mint can hand out, so a token always names where it routes.
+<a id="L781"></a> 781      | UnboundNotMintable
+<a id="L782"></a> 782      | WouldWiden of Widening list
+<a id="L783"></a> 783      | LifetimeTooLong of requested: TimeSpan * max: TimeSpan
+<a id="L784"></a> 784  
+<a id="L785"></a> 785    [&lt;RequireQualifiedAccess&gt;]
+<a id="L786"></a> 786    type RevokeRefusal =
+<a id="L787"></a> 787      | NotConductor
+<a id="L788"></a> 788      | UnknownCapability of CapabilityId
+<a id="L789"></a> 789      | AlreadyRevoked of at: DateTime
+<a id="L790"></a> 790  
+<a id="L791"></a> 791    [&lt;RequireQualifiedAccess&gt;]
+<a id="L792"></a> 792    type CapabilityRefusal =
+<a id="L793"></a> 793      | Mint of MintRefusal
+<a id="L794"></a> 794      | Revoke of RevokeRefusal
+<a id="L795"></a> 795  
+<a id="L796"></a> 796    /// Why a presented token does not resolve. There is no case that falls back
+<a id="L797"></a> 797    /// to the connection&#39;s own identity: a bad token is a refusal.
+<a id="L798"></a> 798    [&lt;RequireQualifiedAccess&gt;]
+<a id="L799"></a> 799    type PresentRefusal =
+<a id="L800"></a> 800      | Unknown
+<a id="L801"></a> 801      | Expired of notAfter: DateTime
+<a id="L802"></a> 802      | LeaseLapsed of lastSeen: DateTime
+<a id="L803"></a> 803      | Revoked of at: DateTime
+<a id="L804"></a> 804  
+<a id="L805"></a> 805    /// Whether the token behind `hash` is good at `now`. Revocation outranks
+<a id="L806"></a> 806    /// expiry, which outranks idleness, so the reason named is the most final one.
+<a id="L807"></a> 807    let resolve (now: DateTime) (state: CapabilityState) (hash: TokenHash) : Result&lt;CapabilityRecord, PresentRefusal&gt; =
+<a id="L808"></a> 808      match Map.tryFind hash state.Records with
+<a id="L809"></a> 809      | None -&gt; Error PresentRefusal.Unknown
+<a id="L810"></a> 810      | Some record -&gt;
+<a id="L811"></a> 811        match record.Status with
+<a id="L812"></a> 812        | CapabilityStatus.Revoked at -&gt; Error(PresentRefusal.Revoked at)
+<a id="L813"></a> 813        | CapabilityStatus.Active -&gt;
+<a id="L814"></a> 814          if now &gt;= record.Grant.NotAfter then Error(PresentRefusal.Expired record.Grant.NotAfter)
+<a id="L815"></a> 815          elif now - record.LastSeen &gt;= Cohort.leaseWindow then Error(PresentRefusal.LeaseLapsed record.LastSeen)
+<a id="L816"></a> 816          else Ok record
+<a id="L817"></a> 817  
+<a id="L818"></a> 818    /// A mint is allowed only for the conductor, only for a new hash, only into
+<a id="L819"></a> 819    /// the future and no further than the maximum lifetime, and only for a grant
+<a id="L820"></a> 820    /// that widens nothing the minter holds. `Ok` names who is minting.
+<a id="L821"></a> 821    let private checkMint (now: DateTime) (state: CapabilityState) (minter: Minter) (requested: Grant) (hash: TokenHash) : Result&lt;MemberId, MintRefusal&gt; =
+<a id="L822"></a> 822      match minter.Authority with
+<a id="L823"></a> 823      | Authority.Member _
+<a id="L824"></a> 824      | Authority.Anonymous -&gt; Error MintRefusal.NotConductor
+<a id="L825"></a> 825      | Authority.Conductor by -&gt;
+<a id="L826"></a> 826        if Map.containsKey hash state.Records then Error MintRefusal.DuplicateToken
+<a id="L827"></a> 827        elif requested.NotAfter &lt;= now then Error(MintRefusal.NotInTheFuture requested.NotAfter)
+<a id="L828"></a> 828        elif requested.Route = RouteBinding.Unbound then Error MintRefusal.UnboundNotMintable
+<a id="L829"></a> 829        else
+<a id="L830"></a> 830          match Grant.wideningsOf requested minter.Grant with
+<a id="L831"></a> 831          | _ :: _ as widenings -&gt; Error(MintRefusal.WouldWiden widenings)
+<a id="L832"></a> 832          | [] -&gt;
+<a id="L833"></a> 833            let lifetime = requested.NotAfter - now
+<a id="L834"></a> 834            if lifetime &gt; Timeouts.capabilityMaxLifetime then
+<a id="L835"></a> 835              Error(MintRefusal.LifetimeTooLong(lifetime, Timeouts.capabilityMaxLifetime))
+<a id="L836"></a> 836            else Ok by
+<a id="L837"></a> 837  
+<a id="L838"></a> 838    let decide (now: DateTime) (state: CapabilityState) (command: CapabilityCommand)
+<a id="L839"></a> 839        : Result&lt;CapabilityState * CapabilityEvent list, CapabilityRefusal&gt; =
+<a id="L840"></a> 840      match command with
+<a id="L841"></a> 841      | CapabilityCommand.Mint(minter, requested, hash) -&gt;
+<a id="L842"></a> 842        match checkMint now state minter requested hash with
+<a id="L843"></a> 843        | Error refusal -&gt; Error(CapabilityRefusal.Mint refusal)
+<a id="L844"></a> 844        | Ok by -&gt;
+<a id="L845"></a> 845          let id = CapabilityId.ofHash hash
+<a id="L846"></a> 846          let record =
+<a id="L847"></a> 847            { Id = id
+<a id="L848"></a> 848              MintedBy = by
+<a id="L849"></a> 849              MintedAt = now
+<a id="L850"></a> 850              LastSeen = now
+<a id="L851"></a> 851              Grant = requested
+<a id="L852"></a> 852              Status = CapabilityStatus.Active }
+<a id="L853"></a> 853          Ok({ state with Records = Map.add hash record state.Records }, [ CapabilityEvent.Minted(id, requested) ])
+<a id="L854"></a> 854      | CapabilityCommand.Touch hash -&gt;
+<a id="L855"></a> 855        match resolve now state hash with
+<a id="L856"></a> 856        | Ok record -&gt;
+<a id="L857"></a> 857          let touched = { record with LastSeen = now }
+<a id="L858"></a> 858          Ok({ state with Records = Map.add hash touched state.Records }, [ CapabilityEvent.Touched record.Id ])
+<a id="L859"></a> 859        // A token that does not resolve is not kept alive: Touch never revives a lapsed, expired or revoked one.
+<a id="L860"></a> 860        | Error _ -&gt; Ok(state, [])
+<a id="L861"></a> 861      | CapabilityCommand.Revoke(by, target) -&gt;
+<a id="L862"></a> 862        match by with
+<a id="L863"></a> 863        | Authority.Conductor _ -&gt;
+<a id="L864"></a> 864          match state.Records |&gt; Map.tryFindKey (fun _ r -&gt; r.Id = target) with
+<a id="L865"></a> 865          | None -&gt; Error(CapabilityRefusal.Revoke(RevokeRefusal.UnknownCapability target))
+<a id="L866"></a> 866          | Some hash -&gt;
+<a id="L867"></a> 867            let record = state.Records.[hash]
+<a id="L868"></a> 868            match record.Status with
+<a id="L869"></a> 869            | CapabilityStatus.Revoked at -&gt; Error(CapabilityRefusal.Revoke(RevokeRefusal.AlreadyRevoked at))
+<a id="L870"></a> 870            | CapabilityStatus.Active -&gt;
+<a id="L871"></a> 871              let revoked = { record with Status = CapabilityStatus.Revoked now }
+<a id="L872"></a> 872              Ok({ state with Records = Map.add hash revoked state.Records }, [ CapabilityEvent.Revoked target ])
+<a id="L873"></a> 873        | Authority.Member _
+<a id="L874"></a> 874        | Authority.Anonymous -&gt; Error(CapabilityRefusal.Revoke RevokeRefusal.NotConductor)
+<a id="L875"></a> 875  
+<a id="L876"></a> 876    // ── What a grant lets a call do ───────────────────────────────────────────
+<a id="L877"></a> 877  
+<a id="L878"></a> 878    [&lt;RequireQualifiedAccess&gt;]
+<a id="L879"></a> 879    type ToolRefusal =
+<a id="L880"></a> 880      | NotInRole of tool: string * toolClass: ToolClass * preset: RolePreset
+<a id="L881"></a> 881      | Unclassified of tool: string
+<a id="L882"></a> 882  
+<a id="L883"></a> 883    [&lt;RequireQualifiedAccess&gt;]
+<a id="L884"></a> 884    type ScopeRefusal =
+<a id="L885"></a> 885      | OutsideScope of requested: ClaimScope * granted: ScopePrefix
+<a id="L886"></a> 886      | MalformedPath of PathRefusal
+<a id="L887"></a> 887  
+<a id="L888"></a> 888    /// May a call to `toolName` run under this grant? Fails closed: a tool with no class is refused.
+<a id="L889"></a> 889    let admitTool (grant: Grant) (toolName: string) : Result&lt;unit, ToolRefusal&gt; =
+<a id="L890"></a> 890      match ToolClass.ofTool toolName with
+<a id="L891"></a> 891      | None -&gt; Error(ToolRefusal.Unclassified toolName)
+<a id="L892"></a> 892      | Some toolClass -&gt;
+<a id="L893"></a> 893        match Set.contains toolClass (RolePreset.toolClasses grant.Preset) with
+<a id="L894"></a> 894        | true -&gt; Ok()
+<a id="L895"></a> 895        | false -&gt; Error(ToolRefusal.NotInRole(toolName, toolClass, grant.Preset))
+<a id="L896"></a> 896  
+<a id="L897"></a> 897    /// May this grant claim `scope`? The scope is canonicalized first, so a `..` detour cannot step outside the prefix.
+<a id="L898"></a> 898    let admitClaim (grant: Grant) (scope: ClaimScope) : Result&lt;unit, ScopeRefusal&gt; =
+<a id="L899"></a> 899      match ClaimScope.tryCanonical scope with
+<a id="L900"></a> 900      | Error refusal -&gt; Error(ScopeRefusal.MalformedPath refusal)
+<a id="L901"></a> 901      | Ok canonical -&gt;
+<a id="L902"></a> 902        match ScopePrefix.covers grant.Scope canonical with
+<a id="L903"></a> 903        | true -&gt; Ok()
+<a id="L904"></a> 904        | false -&gt; Error(ScopeRefusal.OutsideScope(canonical, grant.Scope))
+<a id="L905"></a> 905  
+<a id="L906"></a> 906    /// `tools/list` for a token: the registered tools it could call.
+<a id="L907"></a> 907    let visibleTools (grant: Grant) (registered: string list) : string list =
+<a id="L908"></a> 908      registered |&gt; List.filter (fun tool -&gt; Result.isOk (admitTool grant tool))
+<a id="L909"></a> 909  
+<a id="L910"></a> 910    // ── Identity policy: what a connection with no token is ───────────────────
+<a id="L911"></a> 911  
+<a id="L912"></a> 912    [&lt;RequireQualifiedAccess&gt;]
+<a id="L913"></a> 913    type IdentityPolicy =
+<a id="L914"></a> 914      /// A connection without a token is a plain member, as before tokens existed. The default.
+<a id="L915"></a> 915      | ConnectionsAllowed
+<a id="L916"></a> 916      /// A connection without a token may read status, and the conductor may act.
+<a id="L917"></a> 917      /// Everyone else needs a token. Without this, the narrow tokens would sit
+<a id="L918"></a> 918      /// beside an unrestricted door and the allow-list would be advice.
+<a id="L919"></a> 919      | TokenRequired
+<a id="L920"></a> 920  
+<a id="L921"></a> 921    module IdentityPolicy =
+<a id="L922"></a> 922      let all : IdentityPolicy list = [ IdentityPolicy.ConnectionsAllowed; IdentityPolicy.TokenRequired ]
+<a id="L923"></a> 923  
+<a id="L924"></a> 924      let toToken =
+<a id="L925"></a> 925        function
+<a id="L926"></a> 926        | IdentityPolicy.ConnectionsAllowed -&gt; &quot;ConnectionsAllowed&quot;
+<a id="L927"></a> 927        | IdentityPolicy.TokenRequired -&gt; &quot;TokenRequired&quot;
+<a id="L928"></a> 928  
+<a id="L929"></a> 929      let tryParse (raw: string) : Result&lt;IdentityPolicy, UnknownName&gt; =
+<a id="L930"></a> 930        let wanted = if isNull raw then &quot;&quot; else raw.Trim()
+<a id="L931"></a> 931        match all |&gt; List.tryFind (fun p -&gt; String.Equals(toToken p, wanted, StringComparison.OrdinalIgnoreCase)) with
+<a id="L932"></a> 932        | Some policy -&gt; Ok policy
+<a id="L933"></a> 933        | None -&gt; Error { Given = wanted; Expected = all |&gt; List.map toToken }
+<a id="L934"></a> 934  
+<a id="L935"></a> 935      /// Nothing existing breaks: a token-less connection stays a plain member.
+<a id="L936"></a> 936      let defaultPolicy : IdentityPolicy = IdentityPolicy.ConnectionsAllowed
+<a id="L937"></a> 937  
+<a id="L938"></a> 938      /// The only tools a token-less caller may use under `TokenRequired` unless it is the conductor.
+<a id="L939"></a> 939      let tokenlessReadable : string list = [ &quot;get_cohort_status&quot;; &quot;get_daemon_status&quot; ]
+<a id="L940"></a> 940  
+<a id="L941"></a> 941      /// The one other tool a token-less caller may use, and only while the cohort has no conductor: the
+<a id="L942"></a> 942      /// first member to join is the conductor, and the conductor is who mints.
+<a id="L943"></a> 943      let bootstrapTool : string = &quot;join_cohort&quot; 
+<a id="L944"></a> 944  
+<a id="L945"></a> 945    [&lt;RequireQualifiedAccess&gt;]
+<a id="L946"></a> 946    type PolicyRefusal = TokenRequired of tool: string
+<a id="L947"></a> 947  
+<a id="L948"></a> 948    /// Whether the cohort has a conductor yet. Under `TokenRequired` the first joiner still becomes the
+<a id="L949"></a> 949    /// conductor, because without one nobody can mint a token, so joining is admitted until a seat is bound.
+<a id="L950"></a> 950    [&lt;RequireQualifiedAccess&gt;]
+<a id="L951"></a> 951    type ConductorSeat =
+<a id="L952"></a> 952      | NotBoundYet
+<a id="L953"></a> 953      | Bound
+<a id="L954"></a> 954  
+<a id="L955"></a> 955    /// May a call that presented no token run? `authority` is the connection&#39;s own.
+<a id="L956"></a> 956    let admitTokenless (policy: IdentityPolicy) (seat: ConductorSeat) (authority: Authority&lt;MemberId&gt;) (toolName: string) : Result&lt;unit, PolicyRefusal&gt; =
+<a id="L957"></a> 957      match policy with
+<a id="L958"></a> 958      | IdentityPolicy.ConnectionsAllowed -&gt; Ok()
+<a id="L959"></a> 959      | IdentityPolicy.TokenRequired -&gt;
+<a id="L960"></a> 960        match authority with
+<a id="L961"></a> 961        | Authority.Conductor _ -&gt; Ok()
+<a id="L962"></a> 962        | Authority.Member _
+<a id="L963"></a> 963        | Authority.Anonymous -&gt;
+<a id="L964"></a> 964          match seat, List.contains toolName IdentityPolicy.tokenlessReadable with
+<a id="L965"></a> 965          | _, true -&gt; Ok()
+<a id="L966"></a> 966          | ConductorSeat.NotBoundYet, false when toolName = IdentityPolicy.bootstrapTool -&gt; Ok()
+<a id="L967"></a> 967          | ConductorSeat.NotBoundYet, false
+<a id="L968"></a> 968          | ConductorSeat.Bound, false -&gt; Error(PolicyRefusal.TokenRequired toolName)
+<a id="L969"></a> 969  
+<a id="L970"></a> 970    /// What a `tools/list` request presented, and nothing about where it came from. The list is judged by this alone:
+<a id="L971"></a> 971    /// the MCP 2026-07-28 Tools page says it &quot;MUST NOT vary per-connection or as a side effect of other requests on the
+<a id="L972"></a> 972    /// connection&quot; and &quot;MAY vary by the authorization presented on the request&quot; (#181). The conductor seat and the
+<a id="L973"></a> 973    /// caller&#39;s cohort authority are not here on purpose: they are judged when a tool is called.
+<a id="L974"></a> 974    [&lt;RequireQualifiedAccess&gt;]
+<a id="L975"></a> 975    type ListedFor =
+<a id="L976"></a> 976      /// The daemon&#39;s own operator credential: the person, or a launcher acting for them.
+<a id="L977"></a> 977      | Operator
+<a id="L978"></a> 978      /// A member token that resolved, held to its grant.
+<a id="L979"></a> 979      | Member of Grant
+<a id="L980"></a> 980      /// Nothing was presented.
+<a id="L981"></a> 981      | NoCredential
+<a id="L982"></a> 982  
+<a id="L983"></a> 983    /// The tools a request is shown. Under `TokenRequired` a caller that presented nothing sees status and the join tool
+<a id="L984"></a> 984    /// whether or not a conductor has joined since, so a join cannot change what the next list holds. Order is the
+<a id="L985"></a> 985    /// registered order.
+<a id="L986"></a> 986    let listedTools (policy: IdentityPolicy) (listedFor: ListedFor) (registered: string list) : string list =
+<a id="L987"></a> 987      match listedFor with
+<a id="L988"></a> 988      | ListedFor.Operator -&gt; registered
+<a id="L989"></a> 989      | ListedFor.Member grant -&gt; visibleTools grant registered
+<a id="L990"></a> 990      | ListedFor.NoCredential -&gt;
+<a id="L991"></a> 991        match policy with
+<a id="L992"></a> 992        | IdentityPolicy.ConnectionsAllowed -&gt; registered
+<a id="L993"></a> 993        | IdentityPolicy.TokenRequired -&gt;
+<a id="L994"></a> 994          registered
+<a id="L995"></a> 995          |&gt; List.filter (fun tool -&gt; tool = IdentityPolicy.bootstrapTool || List.contains tool IdentityPolicy.tokenlessReadable)
+<a id="L996"></a> 996  
+<a id="L997"></a> 997    // ── Transport: how a token reaches the daemon ─────────────────────────────
+<a id="L998"></a> 998  
+<a id="L999"></a> 999    /// A token travels in an HTTP header or in MCP `_meta`, set by whatever sits
+<a id="L1000"></a>1000    /// between the model and the daemon, and never in a tool argument: an agent
+<a id="L1001"></a>1001    /// transcript stores every argument, and so would the bridge&#39;s warning log.
+<a id="L1002"></a>1002    /// The daemon hashes it at the edge, so the raw value goes no further than
+<a id="L1003"></a>1003    /// the request that carried it.
+<a id="L1004"></a>1004    module CapabilityTransport =
+<a id="L1005"></a>1005      /// The HTTP request header. Per connection.
+<a id="L1006"></a>1006      let headerName = &quot;X-SageFs-Member-Token&quot;
+<a id="L1007"></a>1007      /// The key in a request&#39;s `_meta`. Per call, so one connection can carry many members.
+<a id="L1008"></a>1008      let metaKey = &quot;sagefs/memberToken&quot;
+<a id="L1009"></a>1009      /// The environment variable `sagefs mcp` (the stdio bridge) reads and sends as `headerName`.
+<a id="L1010"></a>1010      let bridgeEnvVar = &quot;SAGEFS_MEMBER_TOKEN&quot;
+<a id="L1011"></a>1011      /// The environment variable `sagefs mcp` reads for the daemon&#39;s operator credential (the contents of
+<a id="L1012"></a>1012      /// `operator.token`), sent as `Authorization: Bearer` so `tools/list` shows the full list (#181).
+<a id="L1013"></a>1013      let operatorEnvVar = &quot;SAGEFS_OPERATOR_TOKEN&quot;
+<a id="L1014"></a>1014      /// The standard header the operator credential travels in.
+<a id="L1015"></a>1015      let authorizationHeaderName = &quot;Authorization&quot;
+<a id="L1016"></a>1016      /// The environment variable that sets the daemon&#39;s `IdentityPolicy`.
+<a id="L1017"></a>1017      let policyEnvVar = &quot;SAGEFS_IDENTITY_POLICY&quot;
+<a id="L1018"></a>1018      /// The claim the daemon&#39;s HTTP edge puts the token&#39;s HASH in, for the MCP request filter to read.
+<a id="L1019"></a>1019      let hashClaimType = &quot;urn:sagefs:member-token-hash&quot;
+<a id="L1020"></a>1020  
+<a id="L1021"></a>1021      /// How a call presented a token. There is no case that carries a raw token.
+<a id="L1022"></a>1022      [&lt;RequireQualifiedAccess&gt;]
+<a id="L1023"></a>1023      type Presentation =
+<a id="L1024"></a>1024        | NoToken
+<a id="L1025"></a>1025        | Presented of TokenHash
+<a id="L1026"></a>1026        /// A token was presented but is not a token at all (blank, or absurdly long).
+<a id="L1027"></a>1027        | Unreadable of reason: string
+<a id="L1028"></a>1028  
+<a id="L1029"></a>1029      /// The longest a token may be. A real one is `Token.prefix` plus 43 characters; anything far past
+<a id="L1030"></a>1030      /// that is not a token, and is refused before it is hashed.
+<a id="L1031"></a>1031      let maxTokenLength = 512
+<a id="L1032"></a>1032  
+<a id="L1033"></a>1033      let private hasText (value: string) = not (String.IsNullOrWhiteSpace value)
+<a id="L1034"></a>1034  
+<a id="L1035"></a>1035      /// The header the stdio bridge sends, when its environment names a token.
+<a id="L1036"></a>1036      let headerFromEnvironment (getEnv: string -&gt; string) : (string * string) option =
+<a id="L1037"></a>1037        match getEnv bridgeEnvVar with
+<a id="L1038"></a>1038        | value when hasText value -&gt; Some(headerName, value.Trim())
+<a id="L1039"></a>1039        | _ -&gt; None
+<a id="L1040"></a>1040  
+<a id="L1041"></a>1041      /// The header the stdio bridge sends for the operator credential, when its environment names one. The value is
+<a id="L1042"></a>1042      /// sent as given apart from its edges: the daemon&#39;s edge judges its shape and refuses one that is cut short.
+<a id="L1043"></a>1043      let operatorHeaderFromEnvironment (getEnv: string -&gt; string) : (string * string) option =
+<a id="L1044"></a>1044        match getEnv operatorEnvVar with
+<a id="L1045"></a>1045        | value when hasText value -&gt; Some(authorizationHeaderName, sprintf &quot;Bearer %s&quot; (value.Trim()))
+<a id="L1046"></a>1046        | _ -&gt; None
+<a id="L1047"></a>1047  
+<a id="L1048"></a>1048      /// Which token a call presents. `_meta` is per call and wins over the per-connection header, so
+<a id="L1049"></a>1049      /// a gateway holding one connection can speak for many members. A blank or absurd value is a
+<a id="L1050"></a>1050      /// token that cannot be one, not the absence of a token: it must be refused, never ignored.
+<a id="L1051"></a>1051      let presentationOf (headerHash: string option) (metaToken: string option) : Presentation =
+<a id="L1052"></a>1052        match metaToken, headerHash with
+<a id="L1053"></a>1053        | Some meta, _ -&gt;
+<a id="L1054"></a>1054          match hasText meta, meta.Length &lt;= maxTokenLength with
+<a id="L1055"></a>1055          | true, true -&gt; Presentation.Presented(TokenHash.ofToken (meta.Trim()))
+<a id="L1056"></a>1056          | false, _ -&gt; Presentation.Unreadable &quot;the token in _meta is blank&quot;
+<a id="L1057"></a>1057          | true, false -&gt; Presentation.Unreadable &quot;the token in _meta is far longer than any token&quot;
+<a id="L1058"></a>1058        | None, Some hex -&gt;
+<a id="L1059"></a>1059          match TokenHash.tryOfHex hex with
+<a id="L1060"></a>1060          | Some hash -&gt; Presentation.Presented hash
+<a id="L1061"></a>1061          | None -&gt; Presentation.Unreadable &quot;the token header could not be read&quot;
+<a id="L1062"></a>1062        | None, None -&gt; Presentation.NoToken
+<a id="L1063"></a>1063  
+<a id="L1064"></a>1064      /// The daemon&#39;s identity policy for `getEnv`. Unset is the default, so nothing existing changes.
+<a id="L1065"></a>1065      /// Set but unreadable fails closed: a typo must not open the door the setting was meant to shut.
+<a id="L1066"></a>1066      let policyFromEnvironment (getEnv: string -&gt; string) : IdentityPolicy =
+<a id="L1067"></a>1067        match getEnv policyEnvVar with
+<a id="L1068"></a>1068        | value when hasText value -&gt;
+<a id="L1069"></a>1069          match IdentityPolicy.tryParse value with
+<a id="L1070"></a>1070          | Ok policy -&gt; policy
+<a id="L1071"></a>1071          | Error _ -&gt; IdentityPolicy.TokenRequired
+<a id="L1072"></a>1072        | _ -&gt; IdentityPolicy.defaultPolicy
+<a id="L1073"></a>1073  
+</pre></body></html>

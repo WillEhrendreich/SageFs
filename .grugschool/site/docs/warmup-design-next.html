@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Warmup Design: Next Steps</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="warmup-design-next-steps">Warmup Design: Next Steps</h1>
+<p>Two design proposals for reducing SageFs warmup latency: extending the replay cache, and measuring ReadyToRun impact. There used to be a third, eager prewarming of a standby worker. It is gone, and the end of this page says why.</p>
+<p>I checked this page against the tree on 2026-10-01. It names functions and types instead of line numbers, because the line numbers in the first version of this page had all moved. Where I say a thing exists, I looked at it that day.</p>
+<p><strong>Baseline architecture</strong> (read <a href="fsi%20warmup.md"><code>fsi warmup.md</code></a> for the full analysis):</p>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Function</th>
+<th>Cost Profile</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>creating_fsi</code></td>
+<td><code>FsiEvaluationSession.Create(...)</code> in <code>SageFs.Core/AppState.fs</code></td>
+<td>JIT-dominated, 5 to 15 s</td>
+</tr>
+<tr>
+<td><code>scanning_sources</code></td>
+<td><code>discoverWarmupReplayPlan</code> in <code>SageFs.Core/AppState.fs</code></td>
+<td>I/O-bound, about 100 ms with parallel scan</td>
+</tr>
+<tr>
+<td><code>loading_assemblies</code></td>
+<td>Reflection over the project's assemblies, same function</td>
+<td>I/O and reflection, variable</td>
+</tr>
+<tr>
+<td><code>opening_namespaces</code></td>
+<td><code>WarmUp.openWithRetryRichBatched</code> in <code>SageFs.Core/WarmUp.fs</code></td>
+<td>FSI eval-bound, 60 to 90% of total</td>
+</tr>
+</tbody>
+</table>
+<p>The per-phase timing is a <code>WarmupPhaseTiming</code> record in <code>SageFs.Core/WarmUp.fs</code> (scan sources, scan assemblies, open namespaces, total), and <code>AppState.fs</code> logs the total when warmup finishes. The 5 to 15 s and 60 to 90% figures in the table are the first version's estimates. I haven't re-measured them for this edit.</p>
+<hr />
+<h2 id="replay-cache-design">1. Replay Cache Design</h2>
+<h3 id="what-exists-today">What Exists Today</h3>
+<p>The warmup replay cache is already implemented in <code>SageFs.Core/WarmupReplayCache.fs</code>. It caches the discovery result, the list of namespaces and modules to open, so a later startup skips the source-file scanning and assembly reflection phases.</p>
+<p><strong>Current flow</strong> (<code>resolveWarmupReplayPlan</code> in <code>AppState.fs</code>):</p>
+<pre><code>buildFingerprintForSolution -&gt; fingerprint
+resolveWarmupReplayPlan(fingerprint):
+  cache hit?  -&gt; return the cached ReplayPlan
+  cache miss? -&gt; discoverWarmupReplayPlan() -&gt; save -&gt; return
+</code></pre>
+<p><strong>What's cached</strong> (<code>WarmupReplayCache.ReplayPlan</code>):</p>
+<ul>
+<li><code>Fingerprint</code>: the schema version (5 today), whether namespaces are auto-opened, the FSI args, file stamps (path, size, mtime) for startup files, source files and assembly files, and a content hash for each project-definition file</li>
+<li><code>SourceFilesScanned</code>: a count</li>
+<li><code>AssembliesLoaded</code>: the assemblies with their namespace and module counts</li>
+<li><code>NamesToOpen</code>: each name with whether it is a module</li>
+<li><code>ProjectFileNames</code> and <code>DiscoveryWarnings</code></li>
+</ul>
+<p><strong>Cache key</strong>: structural equality on <code>Fingerprint</code>. A change to any stamped file, or to the content of a project file (a package version bump leaves path, size and mtime alone and still changes what a build exposes), makes the fingerprint differ and discovery runs again.</p>
+<p><strong>Storage</strong>: JSON at <code>{projectDir}/.SageFs/warmup-replay-cache.json</code>, from <code>tryGetCachePath</code>.</p>
+<h3 id="whats-not-cached">What's NOT Cached</h3>
+<p>The cache saves which namespaces to open. The <code>open X;;</code> evaluations themselves still happen on every startup, so the opening phase, the biggest one, isn't helped.</p>
+<h3 id="proposed-extension-pre-compiled-warmup-assembly">Proposed Extension: Pre-Compiled Warmup Assembly</h3>
+<p>Nothing like this exists in the tree: I searched for it on 2026-10-01 and found no precompiled-warmup code.</p>
+<p><strong>Concept</strong>: after a successful warmup, compile the whole <code>open</code> sequence into a DLL. On the next startup, replace the N individual <code>open X;;</code> evals with one <code>#r &quot;warmup-precompiled.dll&quot;</code>.</p>
+<p><strong>Cache key</strong>: the same fingerprint as the replay cache. The DLL would sit next to the JSON plan, at <code>{projectDir}/.SageFs/warmup-precompiled.dll</code>.</p>
+<p><strong>Invalidation</strong>: any file in the fingerprint changes, the .NET SDK changes (visible as assembly stamps changing after a rebuild), or <code>WarmupReplayCache.SchemaVersion</code> is bumped.</p>
+<p><strong>Compilation step</strong>: after warmup completes, emit a script like:</p>
+<pre><code class="language-fsharp">namespace WarmupPrecompiled
+open System
+open System.IO
+open MyProject.Domain
+// ... all opened namespaces
+</code></pre>
+<p>and compile it with <code>fsc --target:library --out:warmup-precompiled.dll warmup-script.fsx --reference:...</code> in the background, so it doesn't slow the first start.</p>
+<p><strong>On the next startup</strong>: if the DLL exists and the fingerprint matches, do <code>#r &quot;{path}/warmup-precompiled.dll&quot;</code> and <code>open WarmupPrecompiled</code> in place of the individual opens.</p>
+<h3 id="risks">Risks</h3>
+<ol>
+<li><p><strong>Assembly version mismatches.</strong> If project DLLs are rebuilt and the fingerprint somehow misses it, the precompiled DLL references stale types. File stamps and project-file hashes make that unlikely.</p>
+</li>
+<li><p><strong><code>open</code> side effects.</strong> Some modules have <code>do</code> bindings that run on open, and a precompiled assembly won't run them the way FSI does. The plan would be to cache only the <code>open</code> list and never init scripts. The startup profile (<code>StartupProfile.fs</code>) runs after warmup whatever the cache does.</p>
+</li>
+<li><p><strong>Compilation latency.</strong> Running <code>fsc</code> in the background adds CPU load after warmup, and on a low-core machine that could slow your first interaction. Lower its priority and cancel it if the session restarts first.</p>
+</li>
+</ol>
+<h3 id="recommendation">Recommendation</h3>
+<p>Worth pursuing, as a second step. The replay cache already removes the scanning phase and the precompiled assembly would go after the opening phase, which is the real bottleneck. The work is not small, though: a background <code>fsc</code>, DLL management, and a plan for stale DLLs.</p>
+<p><strong>Concrete next step</strong>: measure how much of the opening phase is <code>EvalInteractionNonThrowing</code> against FSI's own overhead. If the per-open cost is FSI compilation, a precompiled DLL won't help much. If it's type resolution, the DLL could cut opening time a lot. I haven't measured it.</p>
+<p>A histogram per open batch and one for the whole phase, next to the other meters in <code>SageFs.Core/Instrumentation.fs</code>, would give that data:</p>
+<pre><code class="language-fsharp">let warmupOpenPhaseMs =
+  sessionMeter.CreateHistogram&lt;float&gt;(
+    &quot;sagefs.warmup.open_phase_ms&quot;, &quot;ms&quot;,
+    &quot;Warmup namespace-opening phase duration&quot;)
+let warmupOpenBatchMs =
+  sessionMeter.CreateHistogram&lt;float&gt;(
+    &quot;sagefs.warmup.open_batch_ms&quot;, &quot;ms&quot;,
+    &quot;Per-batch open duration during warmup&quot;)
+</code></pre>
+<p>They'd be recorded around the batch opener and around the whole opening phase in <code>AppState.fs</code>. Neither metric exists yet.</p>
+<hr />
+<h2 id="eager-prewarm-superseded">2. Eager Prewarm: superseded</h2>
+<p>The first version of this page described a standby worker pool as implemented and proposed warming standbys at daemon boot. The pool was removed (see &ldquo;No standby worker pool&rdquo; in <a href="decisions.html#no-standby-worker-pool">decisions.md</a>): the spares cost memory and held ports, the boot contention cost startup time, and the restart path they were meant for was never wired to use them. A restart is now spawn-first: the replacement starts, the old worker keeps serving until the new one is ready, and then they swap. There is no <code>StandbyPool.fs</code> and nothing to prewarm into, so I removed the design instead of leaving it to describe code that isn't there.</p>
+<p>If cold-start time becomes the main complaint, <code>decisions.md</code> says to reopen it from measurements, and the pool would be a design to write again, not a page to revive.</p>
+<hr />
+<h2 id="readytorun-measurement-plan">3. ReadyToRun Measurement Plan</h2>
+<h3 id="what-readytorun-does">What ReadyToRun Does</h3>
+<p><code>PublishReadyToRun</code> (R2R) pre-JITs IL to native code at publish time. The assemblies carry both IL and native code. The JIT still runs for methods the R2R image doesn't cover, but the hot startup path is precompiled.</p>
+<p>SageFs ships as a global dotnet tool (<code>PackAsTool</code> in <code>SageFs/SageFs.fsproj</code>). R2R works with tools, and the NuGet package would include platform-specific native images.</p>
+<h3 id="current-state">Current State</h3>
+<p>No R2R configuration exists. I grepped every <code>.fsproj</code> and <code>.props</code> in the repo for <code>ReadyToRun</code> on 2026-10-01 and found nothing, so the tool runs with full JIT on every invocation.</p>
+<h3 id="what-to-measure">What to Measure</h3>
+<p><strong>Milestone 1: process startup to FSI session creation.</strong> From the entry point in <code>Program.fs</code> to <code>FsiEvaluationSession.Create</code> returning. That captures runtime init, SageFs bootstrap and the F# compiler's JIT.</p>
+<p><strong>Milestone 2: JIT time during warmup.</strong> <code>System.Runtime.JitInfo.GetCompiledMethodCount()</code> and <code>GetCompiledILBytes()</code> before and after warmup. The delta is the JIT work in the opening phase, and R2R should shrink it.</p>
+<p><strong>Milestone 3: total warmup wall clock.</strong> From <code>warmupStartedAt</code> to <code>warmupCtx.PhaseTiming.TotalMs</code>, both in <code>AppState.fs</code>. <code>Instrumentation.startupDurationMs</code> is a different thing, the daemon's startup to ready, so don't use it for this.</p>
+<p><strong>Milestone 4: binary size.</strong> The nupkg size after <code>dotnet pack</code>, with and without R2R. R2R typically makes the affected assemblies 2 to 3 times larger.</p>
+<h3 id="test-procedure">Test Procedure</h3>
+<p><strong>Baseline (no R2R)</strong>:</p>
+<pre><code class="language-bash"># Build and pack without R2R
+dotnet pack SageFs -o nupkg -c Release
+ls -l nupkg/*.nupkg
+# Install it
+dotnet tool install --global SageFs --add-source nupkg --no-cache
+</code></pre>
+<p>Then time a cold start three times and take the median. There is no <code>--headless --quit-after-warmup</code> flag (I checked the CLI on 2026-10-01), so the experiment needs a temporary flag that runs the full warmup and exits with the timing, or it can read the total that <code>WarmupPhaseTiming</code> logs.</p>
+<p><strong>With R2R</strong>: add this to <code>SageFs/SageFs.fsproj</code> and repeat the measurement. R2R applies to Release builds, so Debug is unaffected.</p>
+<pre><code class="language-xml">&lt;PropertyGroup Condition=&quot;'$(Configuration)' == 'Release'&quot;&gt;
+  &lt;PublishReadyToRun&gt;true&lt;/PublishReadyToRun&gt;
+&lt;/PropertyGroup&gt;
+</code></pre>
+<p><strong>Platforms</strong>: CI runs on Linux only, so a Windows number would need a Windows machine. JIT behaviour and tiered compilation defaults differ between platforms, so I wouldn't carry a Linux figure over.</p>
+<h3 id="expected-impact">Expected Impact</h3>
+<p>These are guesses I wrote before measuring anything:</p>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Expected Change</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Process startup to FSI create</td>
+<td>20 to 40% faster</td>
+<td>High. R2R removes first-invocation JIT for SageFs code</td>
+</tr>
+<tr>
+<td>JIT bytes during warmup</td>
+<td>10 to 30% less</td>
+<td>Medium. FSI's own JIT isn't covered by R2R</td>
+</tr>
+<tr>
+<td>Total warmup wall clock</td>
+<td>5 to 15% faster</td>
+<td>Low to medium. Most of the time is FSI eval, not SageFs JIT</td>
+</tr>
+<tr>
+<td>Binary size</td>
+<td>2 to 3 times larger nupkg</td>
+<td>High. Standard R2R overhead</td>
+</tr>
+</tbody>
+</table>
+<h3 id="why-this-might-not-help-much">Why This Might NOT Help Much</h3>
+<p>The F# compiler (<code>FSharp.Compiler.Service.dll</code>) is the biggest JIT consumer during warmup, and it's a NuGet dependency. R2R only precompiles assemblies in the SageFs tool package, so FCS would need its own R2R treatment, which the F# team hasn't shipped.</p>
+<h3 id="recommendation-1">Recommendation</h3>
+<p>Run the experiment before committing R2R to the build. If process startup improves by more than 20% but total warmup by under 5%, it may not be worth a nupkg 2 to 3 times the size for a tool that's installed once and run often. If the data is good, enable it for Release only. A stretch goal would be <code>crossgen2</code> in composite mode to precompile FCS as well, which needs more build work and goes at the real JIT bottleneck.</p>
+<hr />
+<h2 id="summary-priority-order">Summary: Priority Order</h2>
+<table>
+<thead>
+<tr>
+<th>Design</th>
+<th>Effort</th>
+<th>Expected Gain</th>
+<th>Existing Foundation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>R2R measurement</strong></td>
+<td>Low: add one property, run benchmarks</td>
+<td>5 to 15% of total warmup (a guess)</td>
+<td>None, a clean experiment</td>
+</tr>
+<tr>
+<td><strong>Replay cache extension</strong></td>
+<td>Medium: background <code>fsc</code>, DLL management</td>
+<td>50 to 80% of the opening phase (a guess)</td>
+<td>The replay cache JSON exists</td>
+</tr>
+</tbody>
+</table>
+<p>Run the R2R experiment first, since it's cheap and touches nothing else. Do the replay cache extension only if the instrumentation above shows the opening phase is the bottleneck and FSI eval overhead is the cause.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>The landing's claim and head checks run before git moves</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="the-landings-claim-and-head-checks-run-before-git-moves">The landing's claim and head checks run before git moves</h1>
+<p>Found by the cohort roast (2026-11-10, finding C2). Left as a work order by the fix pass on 2026-11-11: the change moves a check that
+property 11, the exhaustive spec and the landing sim all pin at <code>FastForwardCompleted</code>, and it was not finished with a proof in that pass.
+The owner-restart half of the same roast (C3) did land; see <code>CohortLandingLoopTests.fs</code>, <code>cohortOwnerRestartTests</code>.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>A landing whose claim is cleared, released or reassigned, or whose integration head is moved by the conductor, while it is being verified
+is blocked before git is touched. Today <code>refs/heads/&lt;integration&gt;</code> moves first and the ledger then says the landing did not land, so git
+is ahead of the cohort's <code>IntegrationHead</code> and every later landing fails its fast-forward three times and ends
+<code>Blocked(Inconclusive &quot;fast-forward failed 3 times&quot;)</code> until the conductor runs <code>set_integration_ref</code>. Afterwards git and the ledger agree
+about what landed in every history. The gate: a property over histories with a clear, a lease lapse or a <code>SetIntegrationHead</code> between
+<code>TestsCompleted</code> and <code>FastForwardCompleted</code>, plus a git-world twin in <code>CohortLandingSim</code> whose branch the <code>FastForward</code> effect moves.
+Linux only today; nothing here is platform-specific.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>SageFs.Core/Cohort.fs</code>, <code>TestsCompleted</code> arm (search <code>| CohortCommand.TestsCompleted(id, failing, scope) -&gt;</code>): with no failing tests it
+sets <code>Verifying(..., 0)</code> and emits <code>CohortEffect.FastForward(id, rebasedHead)</code> with no claim check and no head check.</li>
+<li>Same file, <code>FastForwardCompleted</code> arm: compares <code>base'</code> with <code>state.IntegrationHead</code> (<code>HeadMoved</code>), then <code>claimHeldOk</code> over
+<code>req.Claims</code> (<code>StaleClaimFence</code>), then lands. Both checks run after the performer has moved the branch.</li>
+<li><code>CohortEffect.FastForward of LandingId * toSha: string</code> (<code>Cohort.fs</code>, <code>type CohortEffect</code>) carries no expected old value.</li>
+<li><code>SageFs/CohortGit.fs:494</code> <code>fastForwardBranch</code> reads the branch, checks ancestry, and runs <code>update-ref &lt;branch&gt; &lt;toSha&gt; &lt;currentSha&gt;</code> with
+the sha it read one subprocess earlier. That guards a sub-second race only; it never compares with the cohort's head.</li>
+<li>The performer: <code>SageFs.Core/Features/CohortOwner.fs:307</code> dispatches <code>FastForward</code>; <code>SageFs/DaemonMode.fs:3377</code> <code>cohortLandingPerformer</code>.</li>
+<li>Models that reach the arm: <code>SageFs.Simulation/CohortSpec.fs:344</code> (maps a pending <code>FastForward</code> straight to <code>FastForwardCompleted</code>),
+<code>SageFs.Simulation/CohortLandingSim.fs:123</code> (same, no git world), <code>SageFs.Tests/CohortPropertyTests.fs:695</code>
+<code>fastForwardAfterHeadMoved</code> and property 11 at <code>:986</code>, property 6 (<code>Landed implies every claim was Held by the requester at land time</code>).</li>
+<li><code>genIntent</code> now includes <code>IClear</code> (2026-11-11), so property 6 meets a clear under a live landing; it reads the pure state, so it cannot
+see the git half.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>RED, sim (domain + sim). In <code>SageFs.Simulation/CohortLandingSim.fs</code> add <code>BranchAt: string</code> to the world; the <code>FastForward</code> effect sets it
+to <code>toSha</code> before the completion is posted. New invariant <code>GIT-AGREES-WITH-LEDGER</code>: after every step, <code>BranchAt</code> equals
+<code>state.IntegrationHead</code> or a landing is mid fast-forward. Add <code>ClearClaim</code> and <code>Tick</code> to the landing alphabet. Run it: it must find
+the C2 sequence (clear between <code>TestsCompleted</code> and <code>FastForwardCompleted</code>) and shrink it.</li>
+<li>RED, property. In <code>CohortPropertyTests.fs</code> add a fixed history next to <code>clearHistory</code>: seat, acquire, request, rebase ok, affected,
+tests pass, <code>IClear</code> (after the silence window), fast-forward. Assert the effect list of the <code>TestsCompleted</code> step contains no
+<code>FastForward</code> when the clear came first, and that a <code>FastForward</code> once emitted is always followed by <code>Landed</code>.</li>
+<li>GREEN (domain). In the <code>TestsCompleted</code> arm, before emitting <code>FastForward</code>, run the same two checks <code>FastForwardCompleted</code> runs, with
+<code>blockAndPop</code> and the same blockers. Extract them into one private function so the two arms cannot disagree.</li>
+<li>DECISION: what <code>FastForwardCompleted</code> does once git has moved. Options: (a) keep the checks there too (the roast's shape; leaves the
+in-flight window of one <code>update-ref</code>); (b) land unconditionally, since the completion reports what git did, and release whatever claims
+still back it; (c) make the effect <code>FastForward(id, toSha, expectedOld = base')</code> so git's own compare-and-swap refuses when the
+cohort's head moved, and keep the claim check only at <code>TestsCompleted</code>. Recommendation: (c) plus (b): git refuses a stale head by
+itself, and a completion that reports success is a fact the ledger records.</li>
+<li>GREEN (edge). Add the expected old value to <code>CohortEffect.FastForward</code> and <code>LandingPerformer.FastForward</code>, pass it to
+<code>fastForwardBranch</code> as the <code>update-ref</code> old value. Every pattern on <code>CohortEffect.FastForward</code> changes: <code>CohortOwner.fs</code>,
+<code>CohortSpec.fs</code>, <code>CohortLandingSim.fs</code>, <code>DaemonMode.fs</code> (daemon-tail's file when this was written: coordinate).</li>
+<li>Update property 11 and <code>fastForwardAfterHeadMoved</code> to put the head move before <code>TestsCompleted</code>, and its teeth test.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<p>REPL session on <code>SageFs.Tests</code> first (eval the new <code>TestsCompleted</code> arm against the fixed history). Then
+<code>dotnet build SageFs.Tests -c Release</code>, <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>, the inner loop
+<code>--filter-test-list &quot;cohort&quot;</code>, and the acceptance run unfiltered <code>--summary</code> (the sims run in the default suite).</p>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>No new <code>CohortCommand</code> case is needed; if one appears, it needs a <code>SageFs.Tests/cohorts/*.ledger.jsonl</code> fixture and a property history.</li>
+<li>Changing <code>CohortEffect</code> is not a ledger change (effects are not stored), but the corpus replay test must still drop nothing.</li>
+<li><code>DaemonMode.fs</code> is shared and large; keep the edge change to the one performer field.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>About a day. Steps 1 and 2 first and together (they are the RED), then 3, then the decision, then 5 and 6.</p>
+<h3 id="not-now">7. Not now</h3>
+<p>The roast's I9 (a ledger JSON profile apart from the worker wire) is related to durability, not to this ordering.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">About a day (section 6)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Steps 1 and 2 together, run red: the <code>GIT-AGREES-WITH-LEDGER</code> invariant in <code>SageFs.Simulation/CohortLandingSim.fs</code>, and the fixed history next to <code>clearHistory</code> in <code>SageFs.Tests/CohortPropertyTests.fs</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (step 4, what <code>FastForwardCompleted</code> does once git has moved, is open; the plan recommends (c) plus (b))</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The owner-restart half of the same roast (C3) landed in the 2026-11-11 pass. This half was left because it moves a check that property 11, the exhaustive spec and the landing sim all pin at <code>FastForwardCompleted</code>.</td>
+</tr>
+</tbody>
+</table>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

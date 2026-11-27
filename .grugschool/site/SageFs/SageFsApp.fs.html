@@ -1,0 +1,2461 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/SageFsApp.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/SageFsApp.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open SageFs.WorkerProtocol
+<a id="L5"></a>   5  open SageFs.WarmUp
+<a id="L6"></a>   6  open SageFs.Features.Diagnostics
+<a id="L7"></a>   7  open SageFs.Features.LiveTesting
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  /// Converts TestRunResult[] into OutputLine list for the session output pane.
+<a id="L10"></a>  10  /// Shows per-test name, pass/fail status, duration, and failure messages.
+<a id="L11"></a>  11  module TestOutputFormatter =
+<a id="L12"></a>  12    let formatDuration (ts: TimeSpan) =
+<a id="L13"></a>  13      match ts.TotalMilliseconds &lt; 1000.0 with
+<a id="L14"></a>  14      | true -&gt; sprintf &quot;%dms&quot; (int ts.TotalMilliseconds)
+<a id="L15"></a>  15      | false -&gt; sprintf &quot;%.1fs&quot; ts.TotalSeconds
+<a id="L16"></a>  16  
+<a id="L17"></a>  17    let private resultLine (r: TestRunResult) : OutputLine =
+<a id="L18"></a>  18      let now = DateTime.UtcNow
+<a id="L19"></a>  19      match r.Result with
+<a id="L20"></a>  20      | TestResult.Passed duration -&gt;
+<a id="L21"></a>  21        { Kind = OutputKind.Info
+<a id="L22"></a>  22          Text = sprintf &quot;  %s %s (%s)&quot; (Glyphs.text Glyph.Pass) r.TestName (formatDuration duration)
+<a id="L23"></a>  23          Timestamp = now; SessionId = &quot;&quot; }
+<a id="L24"></a>  24      | TestResult.Failed (failure, duration) -&gt;
+<a id="L25"></a>  25        let failMsg =
+<a id="L26"></a>  26          match failure with
+<a id="L27"></a>  27          | TestFailure.AssertionFailed msg -&gt; msg
+<a id="L28"></a>  28          | TestFailure.ExceptionThrown (msg, _) -&gt; msg
+<a id="L29"></a>  29          | TestFailure.TimedOut after -&gt; sprintf &quot;Timed out after %s&quot; (formatDuration after)
+<a id="L30"></a>  30        { Kind = OutputKind.Failure
+<a id="L31"></a>  31          Text = sprintf &quot;  %s %s (%s)\n     %s&quot; (Glyphs.text Glyph.Fail) r.TestName (formatDuration duration) failMsg
+<a id="L32"></a>  32          Timestamp = now; SessionId = &quot;&quot; }
+<a id="L33"></a>  33      | TestResult.Skipped reason -&gt;
+<a id="L34"></a>  34        { Kind = OutputKind.System
+<a id="L35"></a>  35          Text = sprintf &quot;  %s %s — %s&quot; (Glyphs.text Glyph.Skip) r.TestName reason
+<a id="L36"></a>  36          Timestamp = now; SessionId = &quot;&quot; }
+<a id="L37"></a>  37      | TestResult.NotRun -&gt;
+<a id="L38"></a>  38        { Kind = OutputKind.System
+<a id="L39"></a>  39          Text = sprintf &quot;  ⊘ %s (not run)&quot; r.TestName
+<a id="L40"></a>  40          Timestamp = now; SessionId = &quot;&quot; }
+<a id="L41"></a>  41      | TestResult.NoResult reason -&gt;
+<a id="L42"></a>  42        { Kind = OutputKind.System
+<a id="L43"></a>  43          Text = sprintf &quot;  %s %s — never reported: %s&quot; (Glyphs.text Glyph.NotRun) r.TestName (NoResultReason.describe reason)
+<a id="L44"></a>  44          Timestamp = now; SessionId = &quot;&quot; }
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    let private resultLines (r: TestRunResult) : OutputLine list =
+<a id="L47"></a>  47      let now = DateTime.UtcNow
+<a id="L48"></a>  48      let main = resultLine r
+<a id="L49"></a>  49      match r.Output with
+<a id="L50"></a>  50      | Some output when not (String.IsNullOrWhiteSpace output) -&gt;
+<a id="L51"></a>  51        let outputLine =
+<a id="L52"></a>  52          { Kind = OutputKind.System
+<a id="L53"></a>  53            Text = sprintf &quot;     │ %s&quot; (output.Replace(&quot;\n&quot;, &quot;\n     │ &quot;))
+<a id="L54"></a>  54            Timestamp = now; SessionId = &quot;&quot; }
+<a id="L55"></a>  55        [main; outputLine]
+<a id="L56"></a>  56      | _ -&gt; [main]
+<a id="L57"></a>  57  
+<a id="L58"></a>  58    let toOutputLines (results: TestRunResult array) : OutputLine list =
+<a id="L59"></a>  59      results |&gt; Array.toList |&gt; List.collect resultLines
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  
+<a id="L62"></a>  62  /// Running aggregate of a live-test run&#39;s outcomes. Its ONLY consumer is the
+<a id="L63"></a>  63  /// run-complete summary line, so it keeps O(1) counts instead of retaining every
+<a id="L64"></a>  64  /// TestRunResult (each carrying a potentially large Output string). Memory use is
+<a id="L65"></a>  65  /// therefore constant regardless of how many results stream in OR whether the
+<a id="L66"></a>  66  /// run&#39;s completion event ever fires — the old `TestRunResult array list` grew
+<a id="L67"></a>  67  /// without bound whenever completion never drained it (the live-testing
+<a id="L68"></a>  68  /// discovery-completion gap), which is how the daemon reached ~16 GB. The
+<a id="L69"></a>  69  /// authoritative per-test results already live in LiveTesting.TestState (keyed by
+<a id="L70"></a>  70  /// TestId, bounded by test count); this aggregate never needed to double-store
+<a id="L71"></a>  71  /// them — it only ever counted them.
+<a id="L72"></a>  72  type PendingRunSummary = {
+<a id="L73"></a>  73    Passed: int
+<a id="L74"></a>  74    Failed: int
+<a id="L75"></a>  75    Skipped: int
+<a id="L76"></a>  76    /// Total results observed this run — the &quot;N of M never reported&quot; denominator.
+<a id="L77"></a>  77    Total: int
+<a id="L78"></a>  78    TotalDurationMs: float
+<a id="L79"></a>  79    /// Count of results that ended without reporting (NoResult).
+<a id="L80"></a>  80    NeverReportedCount: int
+<a id="L81"></a>  81    /// Distinct never-reported reasons for the summary text, capped so a run that
+<a id="L82"></a>  82    /// produces many distinct TransportFailed messages cannot grow this unbounded.
+<a id="L83"></a>  83    NeverReportedReasons: Features.LiveTesting.NoResultReason list
+<a id="L84"></a>  84  }
+<a id="L85"></a>  85  
+<a id="L86"></a>  86  module PendingRunSummary =
+<a id="L87"></a>  87    /// Max distinct never-reported reasons retained for the summary display.
+<a id="L88"></a>  88    let private maxReasons = 16
+<a id="L89"></a>  89  
+<a id="L90"></a>  90    let empty : PendingRunSummary =
+<a id="L91"></a>  91      { Passed = 0; Failed = 0; Skipped = 0; Total = 0
+<a id="L92"></a>  92        TotalDurationMs = Timeouts.notRun.TotalMilliseconds; NeverReportedCount = 0; NeverReportedReasons = [] }
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    let private addResult (agg: PendingRunSummary) (r: Features.LiveTesting.TestRunResult) : PendingRunSummary =
+<a id="L95"></a>  95      let agg = { agg with Total = agg.Total + 1 }
+<a id="L96"></a>  96      match r.Result with
+<a id="L97"></a>  97      | Features.LiveTesting.TestResult.Passed d -&gt;
+<a id="L98"></a>  98        { agg with Passed = agg.Passed + 1; TotalDurationMs = agg.TotalDurationMs + d.TotalMilliseconds }
+<a id="L99"></a>  99      | Features.LiveTesting.TestResult.Failed (_, d) -&gt;
+<a id="L100"></a> 100        { agg with Failed = agg.Failed + 1; TotalDurationMs = agg.TotalDurationMs + d.TotalMilliseconds }
+<a id="L101"></a> 101      | Features.LiveTesting.TestResult.Skipped _ -&gt;
+<a id="L102"></a> 102        { agg with Skipped = agg.Skipped + 1 }
+<a id="L103"></a> 103      | Features.LiveTesting.TestResult.NoResult reason -&gt;
+<a id="L104"></a> 104        let reasons =
+<a id="L105"></a> 105          match List.contains reason agg.NeverReportedReasons
+<a id="L106"></a> 106                || List.length agg.NeverReportedReasons &gt;= maxReasons with
+<a id="L107"></a> 107          | true -&gt; agg.NeverReportedReasons
+<a id="L108"></a> 108          | false -&gt; agg.NeverReportedReasons @ [ reason ]
+<a id="L109"></a> 109        { agg with
+<a id="L110"></a> 110            NeverReportedCount = agg.NeverReportedCount + 1
+<a id="L111"></a> 111            NeverReportedReasons = reasons }
+<a id="L112"></a> 112      | Features.LiveTesting.TestResult.NotRun -&gt; agg
+<a id="L113"></a> 113  
+<a id="L114"></a> 114    /// Fold one streamed batch of results into the aggregate — O(batch), no retention.
+<a id="L115"></a> 115    let addBatch (batch: Features.LiveTesting.TestRunResult array) (agg: PendingRunSummary) : PendingRunSummary =
+<a id="L116"></a> 116      Array.fold addResult agg batch
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    /// Fold several streamed batches, skipping empties (matches the old buffer&#39;s filter).
+<a id="L119"></a> 119    let addBatches (batches: Features.LiveTesting.TestRunResult array list) (agg: PendingRunSummary) : PendingRunSummary =
+<a id="L120"></a> 120      batches
+<a id="L121"></a> 121      |&gt; List.fold
+<a id="L122"></a> 122        (fun acc batch -&gt;
+<a id="L123"></a> 123          match Array.isEmpty batch with
+<a id="L124"></a> 124          | true -&gt; acc
+<a id="L125"></a> 125          | false -&gt; addBatch batch acc)
+<a id="L126"></a> 126        agg
+<a id="L127"></a> 127  
+<a id="L128"></a> 128    /// Total results observed this run (the count the old buffer&#39;s `count` returned).
+<a id="L129"></a> 129    let count (agg: PendingRunSummary) : int = agg.Total
+<a id="L130"></a> 130  
+<a id="L131"></a> 131    /// Render the run-complete summary line from the aggregate — byte-identical text
+<a id="L132"></a> 132    /// to the old array-based summaryLine, computed from O(1) counts.
+<a id="L133"></a> 133    let toOutputLine (agg: PendingRunSummary) : OutputLine =
+<a id="L134"></a> 134      let incomplete =
+<a id="L135"></a> 135        match agg.NeverReportedCount with
+<a id="L136"></a> 136        | 0 -&gt; &quot;&quot;
+<a id="L137"></a> 137        | n -&gt;
+<a id="L138"></a> 138          sprintf &quot;, %d of %d never reported — %s&quot;
+<a id="L139"></a> 139            n
+<a id="L140"></a> 140            agg.Total
+<a id="L141"></a> 141            (agg.NeverReportedReasons
+<a id="L142"></a> 142             |&gt; List.map Features.LiveTesting.NoResultReason.describe
+<a id="L143"></a> 143             |&gt; String.concat &quot;; &quot;)
+<a id="L144"></a> 144      let kind =
+<a id="L145"></a> 145        match agg.Failed, agg.NeverReportedCount with
+<a id="L146"></a> 146        | 0, 0 -&gt; OutputKind.Info
+<a id="L147"></a> 147        | _ -&gt; OutputKind.Failure
+<a id="L148"></a> 148      { Kind = kind
+<a id="L149"></a> 149        Text =
+<a id="L150"></a> 150          sprintf &quot;%s Test run complete: %d passed, %d failed, %d skipped%s (%s)&quot;
+<a id="L151"></a> 151            (Glyphs.text Glyph.Test) agg.Passed agg.Failed agg.Skipped incomplete
+<a id="L152"></a> 152            (TestOutputFormatter.formatDuration (TimeSpan.FromMilliseconds agg.TotalDurationMs))
+<a id="L153"></a> 153        Timestamp = DateTime.UtcNow; SessionId = &quot;&quot; }
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  /// The unified message type for the SageFs Elm loop.
+<a id="L156"></a> 156  /// All state changes flow through here — user actions and system events.
+<a id="L157"></a> 157  type BufferedTestResultsPayload = {
+<a id="L158"></a> 158    /// The session every batch below belongs to — batches from a different
+<a id="L159"></a> 159    /// session are never absorbed into the same payload (see
+<a id="L160"></a> 160    /// `SageFsMsgQueueCoalescing`/`SageFsDispatchReduction`), so this is a
+<a id="L161"></a> 161    /// single value, not a per-batch one.
+<a id="L162"></a> 162    SessionId: string option
+<a id="L163"></a> 163    TotalResultCount: int
+<a id="L164"></a> 164    Batches: Features.LiveTesting.TestRunResult array list
+<a id="L165"></a> 165  }
+<a id="L166"></a> 166  
+<a id="L167"></a> 167  [&lt;RequireQualifiedAccess&gt;]
+<a id="L168"></a> 168  type SageFsMsg =
+<a id="L169"></a> 169    | Editor of EditorAction
+<a id="L170"></a> 170    | Event of TuiEvent
+<a id="L171"></a> 171    /// Internal only: queue buffering for several streamed TestResultsBatch payloads.
+<a id="L172"></a> 172    /// Lets one Elm drain pay one derived-state refresh while preserving every raw result.
+<a id="L173"></a> 173    | BufferedTestResults of BufferedTestResultsPayload
+<a id="L174"></a> 174    | CycleTheme
+<a id="L175"></a> 175    | EnableLiveTesting
+<a id="L176"></a> 176    | DisableLiveTesting
+<a id="L177"></a> 177    /// Session-scoped enable/disable (roast UX-6 keystone): targets exactly
+<a id="L178"></a> 178    /// this session&#39;s own cycle (auto-vivifying `PerSessionLiveTesting` when
+<a id="L179"></a> 179    /// it&#39;s not Primary), so a background session runs its own independent
+<a id="L180"></a> 180    /// live-testing loop without ever being switched to. `EnableLiveTesting`/
+<a id="L181"></a> 181    /// `DisableLiveTesting` stay Primary-only for call sites with no session.
+<a id="L182"></a> 182    | EnableLiveTestingForSession of sessionId: string
+<a id="L183"></a> 183    | DisableLiveTestingForSession of sessionId: string
+<a id="L184"></a> 184    /// The cohort made this session to verify landings. From now on its worktree&#39;s saves and its buffers&#39; keystrokes do not drive
+<a id="L185"></a> 185    /// its live loop: the landing gate evaluates files into it and runs its tests itself (`LiveTestFileRouting.SessionPurpose`).
+<a id="L186"></a> 186    | SessionVerifiesLandings of sessionId: string
+<a id="L187"></a> 187    | CycleRunPolicy
+<a id="L188"></a> 188    | ToggleCoverage
+<a id="L189"></a> 189    | TestCycleTick of now: DateTimeOffset
+<a id="L190"></a> 190    /// Reaches the named session&#39;s live testing when it has it on, whichever session is primary. `None` is the primary.
+<a id="L191"></a> 191    | BufferContentChanged of targetSession: string option * filePath: string * content: string
+<a id="L192"></a> 192    /// Reaches each session owning the file that has live testing on (`LiveTestFileRouting.route`).
+<a id="L193"></a> 193    | FileContentChanged of filePath: string * content: string
+<a id="L194"></a> 194    /// A build input changed under a watched directory (a project file, props, targets, a lock file, a data file):
+<a id="L195"></a> 195    /// each session owning it that has live testing on rebuilds and runs the selection (`LiveTestBuildInput.decide`).
+<a id="L196"></a> 196    | BuildInputChanged of filePath: string * selection: Features.ProjectFileChange.Selection
+<a id="L197"></a> 197    | FcsTypeCheckCompleted of string option * Features.LiveTesting.AnalysisIdentity option * Features.LiveTesting.FcsTypeCheckResult
+<a id="L198"></a> 198    | RestoreTestCache of Features.LiveTesting.LiveTestState
+<a id="L199"></a> 199    | MarkAllTestsStale
+<a id="L200"></a> 200    | WorkflowSuggestionReceived of WorkflowTypes.WorkflowSuggestion
+<a id="L201"></a> 201    | WorkflowSuggestionDismissed
+<a id="L202"></a> 202    | WorkflowSuggestionAccepted
+<a id="L203"></a> 203    | RebuildCompleted of string option * int64 * Result&lt;unit, string&gt;
+<a id="L204"></a> 204  
+<a id="L205"></a> 205  /// Side effects the Elm loop can request.
+<a id="L206"></a> 206  /// Wraps EditorEffect and TestCycleEffect for async execution.
+<a id="L207"></a> 207  [&lt;RequireQualifiedAccess&gt;]
+<a id="L208"></a> 208  type SageFsEffect =
+<a id="L209"></a> 209    | Editor of EditorEffect
+<a id="L210"></a> 210    | TestCycle of Features.LiveTesting.TestCycleEffect
+<a id="L211"></a> 211    | SwitchWorkflow of WorkflowTypes.SessionWorkflow
+<a id="L212"></a> 212    /// What the confirmation of an evaluated run against a real build asks the world to do.
+<a id="L213"></a> 213    | Confirm of sessionId: string * Features.LiveTesting.ConfirmationEffect
+<a id="L214"></a> 214    /// Run a confirmation&#39;s tests in the throwaway worker built for this generation, and report them as an ordinary run.
+<a id="L215"></a> 215    | RunInThrowaway of sessionId: string * generation: int64 * Features.LiveTesting.TestRunRequest
+<a id="L216"></a> 216  
+<a id="L217"></a> 217  /// The complete application state managed by the Elm loop.
+<a id="L218"></a> 218  type SageFsModel = {
+<a id="L219"></a> 219    Editor: EditorState
+<a id="L220"></a> 220    Sessions: SessionRegistryView
+<a id="L221"></a> 221    RecentOutput: SessionOutputStore
+<a id="L222"></a> 222    Diagnostics: Map&lt;string, Features.Diagnostics.Diagnostic list&gt;
+<a id="L223"></a> 223    CreatingSession: bool
+<a id="L224"></a> 224    Theme: ThemeConfig
+<a id="L225"></a> 225    ThemeName: string
+<a id="L226"></a> 226    SessionContext: SessionContext option
+<a id="L227"></a> 227    LiveTesting: Features.LiveTesting.LiveTestCycleState
+<a id="L228"></a> 228    /// Accumulates streamed result batches for the summary on TestRunCompleted
+<a id="L229"></a> 229    /// without flattening every batch on the hot path.
+<a id="L230"></a> 230    PendingRunSummary: PendingRunSummary
+<a id="L231"></a> 231    /// Latest resolved test source locations — populated after each discovery pass.
+<a id="L232"></a> 232    ResolvedSourceLocations: Features.LiveTesting.TestSourceLocation list
+<a id="L233"></a> 233    /// Pending workflow suggestion from project detection — cleared on dismiss or accept.
+<a id="L234"></a> 234    PendingSuggestion: WorkflowTypes.WorkflowSuggestion option
+<a id="L235"></a> 235    /// Per-session live test cycle state for non-active sessions.
+<a id="L236"></a> 236    /// The active session&#39;s state lives in LiveTesting; background sessions are tracked here.
+<a id="L237"></a> 237    PerSessionLiveTesting: Map&lt;string, Features.LiveTesting.LiveTestCycleState&gt;
+<a id="L238"></a> 238    /// The sessions the cohort made to verify landings. The landing gate drives them; a save or a keystroke does not
+<a id="L239"></a> 239    /// (`LiveTestFileRouting.SessionPurpose.Verifying`).
+<a id="L240"></a> 240    VerifyingSessions: Set&lt;string&gt;
+<a id="L241"></a> 241    EvalsFinished: EvalTally
+<a id="L242"></a> 242  }
+<a id="L243"></a> 243  
+<a id="L244"></a> 244  module SageFsModel =
+<a id="L245"></a> 245    /// Whether the live-testing test-cycle tick has anything to fire: a pending
+<a id="L246"></a> 246    /// tree-sitter or FCS debounce in the primary or any background session. The
+<a id="L247"></a> 247    /// tick only fires debounces, so without one the daemon&#39;s timer idles — it
+<a id="L248"></a> 248    /// used to run at 40 Hz for as long as any test had ever been discovered.
+<a id="L249"></a> 249    let needsLiveTestTick (model: SageFsModel) =
+<a id="L250"></a> 250      Features.LiveTesting.TestCycleDebounce.hasPending model.LiveTesting.Debounce
+<a id="L251"></a> 251      || (model.PerSessionLiveTesting
+<a id="L252"></a> 252          |&gt; Map.exists (fun _ cycle -&gt; Features.LiveTesting.TestCycleDebounce.hasPending cycle.Debounce))
+<a id="L253"></a> 253  
+<a id="L254"></a> 254    let initial () = {
+<a id="L255"></a> 255      Editor = EditorState.initial
+<a id="L256"></a> 256      Sessions = {
+<a id="L257"></a> 257        Sessions = []
+<a id="L258"></a> 258        ActiveSessionId = ActiveSession.AwaitingSession
+<a id="L259"></a> 259        TotalEvals = 0
+<a id="L260"></a> 260        WatchStatus = None
+<a id="L261"></a> 261      }
+<a id="L262"></a> 262      RecentOutput = SessionOutputStore.empty
+<a id="L263"></a> 263      Diagnostics = Map.empty
+<a id="L264"></a> 264      CreatingSession = false
+<a id="L265"></a> 265      Theme =
+<a id="L266"></a> 266        match ThemePresets.tryFind &quot;Kanagawa&quot; with
+<a id="L267"></a> 267        | Some t -&gt; t
+<a id="L268"></a> 268        | None -&gt; Theme.defaults
+<a id="L269"></a> 269      ThemeName = &quot;Kanagawa&quot;
+<a id="L270"></a> 270      SessionContext = None
+<a id="L271"></a> 271      LiveTesting = Features.LiveTesting.LiveTestCycleState.empty
+<a id="L272"></a> 272      PendingRunSummary = PendingRunSummary.empty
+<a id="L273"></a> 273      ResolvedSourceLocations = []
+<a id="L274"></a> 274      PendingSuggestion = None
+<a id="L275"></a> 275      PerSessionLiveTesting = Map.empty
+<a id="L276"></a> 276      VerifyingSessions = Set.empty
+<a id="L277"></a> 277      EvalsFinished = EvalTally.empty
+<a id="L278"></a> 278    }
+<a id="L279"></a> 279  
+<a id="L280"></a> 280    /// Where a given session&#39;s live-testing cycle lives: `Primary` (`LiveTesting`)
+<a id="L281"></a> 281    /// when it&#39;s the currently-active session, its own slot in
+<a id="L282"></a> 282    /// `PerSessionLiveTesting` (`Background`) otherwise. The single source of
+<a id="L283"></a> 283    /// truth for this resolution — both the write side (`SageFsUpdate`&#39;s
+<a id="L284"></a> 284    /// `tryUpdateLiveTestingState`) and every read side (dashboard/cohort
+<a id="L285"></a> 285    /// per-session queries) go through it, so a session&#39;s tests/discovery/results
+<a id="L286"></a> 286    /// always land in, and are always read from, the same cycle.
+<a id="L287"></a> 287    [&lt;RequireQualifiedAccess&gt;]
+<a id="L288"></a> 288    type LiveTestingTarget =
+<a id="L289"></a> 289      | Primary
+<a id="L290"></a> 290      | Background of string
+<a id="L291"></a> 291  
+<a id="L292"></a> 292    let tryResolveLiveTestingTarget
+<a id="L293"></a> 293      (targetSession: string option)
+<a id="L294"></a> 294      (model: SageFsModel)
+<a id="L295"></a> 295      : LiveTestingTarget option =
+<a id="L296"></a> 296      // An empty id names no session: it is the &quot;no particular session&quot; query
+<a id="L297"></a> 297      // (e.g. MCP status with nothing active), which has always meant Primary.
+<a id="L298"></a> 298      let targetSession = targetSession |&gt; Option.filter (fun sid -&gt; sid &lt;&gt; &quot;&quot;)
+<a id="L299"></a> 299      let activeSessionId =
+<a id="L300"></a> 300        ActiveSession.sessionId model.Sessions.ActiveSessionId |&gt; Option.map SessionId.value
+<a id="L301"></a> 301      let primaryCycleOwnsSession sid =
+<a id="L302"></a> 302        let cycle = model.LiveTesting
+<a id="L303"></a> 303        cycle.TestState.RunPhases |&gt; Map.containsKey sid
+<a id="L304"></a> 304        || (cycle.TestState.SessionDiscovery |&gt; Map.containsKey sid)
+<a id="L305"></a> 305        || (cycle.PendingRebuild |&gt; Option.exists (fun pending -&gt; pending.SessionId = Some sid))
+<a id="L306"></a> 306        || (cycle.QueuedRebuild |&gt; Option.exists (fun queued -&gt; queued.SessionId = Some sid))
+<a id="L307"></a> 307      // Primary holds NO session&#39;s data yet. With no active pointer, Primary is
+<a id="L308"></a> 308      // only ever given to a session it already owns or to the FIRST session into
+<a id="L309"></a> 309      // an unowned Primary, so it has at most one owner by construction. The old
+<a id="L310"></a> 310      // rule (`PerSessionLiveTesting.IsEmpty`) let a SECOND session write into a
+<a id="L311"></a> 311      // Primary that already belonged to another, where TestsDiscovered&#39;s
+<a id="L312"></a> 312      // wholesale replace erased the first session&#39;s tests (found by
+<a id="L313"></a> 313      // CohortLandingVerifyDstTests: a daemon-owned integration session plus an
+<a id="L314"></a> 314      // agent session with no dashboard viewer).
+<a id="L315"></a> 315      let primaryUnowned =
+<a id="L316"></a> 316        let cycle = model.LiveTesting
+<a id="L317"></a> 317        cycle.TestState.SessionDiscovery.IsEmpty
+<a id="L318"></a> 318        &amp;&amp; cycle.TestState.RunPhases.IsEmpty
+<a id="L319"></a> 319        &amp;&amp; cycle.PendingRebuild.IsNone
+<a id="L320"></a> 320        &amp;&amp; cycle.QueuedRebuild.IsNone
+<a id="L321"></a> 321      match targetSession with
+<a id="L322"></a> 322      | Some sid when activeSessionId = Some sid -&gt;
+<a id="L323"></a> 323        Some LiveTestingTarget.Primary
+<a id="L324"></a> 324      | Some sid -&gt;
+<a id="L325"></a> 325        match model.PerSessionLiveTesting |&gt; Map.containsKey sid with
+<a id="L326"></a> 326        | true -&gt; Some (LiveTestingTarget.Background sid)
+<a id="L327"></a> 327        | false -&gt;
+<a id="L328"></a> 328            match activeSessionId with
+<a id="L329"></a> 329            | None when primaryCycleOwnsSession sid -&gt; Some LiveTestingTarget.Primary
+<a id="L330"></a> 330            | None when primaryUnowned -&gt; Some LiveTestingTarget.Primary
+<a id="L331"></a> 331            | _ -&gt; None
+<a id="L332"></a> 332      | None -&gt;
+<a id="L333"></a> 333        Some LiveTestingTarget.Primary
+<a id="L334"></a> 334  
+<a id="L335"></a> 335    let cycleFor (target: LiveTestingTarget) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
+<a id="L336"></a> 336      match target with
+<a id="L337"></a> 337      | LiveTestingTarget.Primary -&gt; model.LiveTesting
+<a id="L338"></a> 338      | LiveTestingTarget.Background sid -&gt;
+<a id="L339"></a> 339        // Total, not `Map.find`: a write to a freshly-resolved `Background sid`
+<a id="L340"></a> 340        // (see `resolveOrCreateLiveTestingTarget`) has no map entry yet.
+<a id="L341"></a> 341        model.PerSessionLiveTesting
+<a id="L342"></a> 342        |&gt; Map.tryFind sid
+<a id="L343"></a> 343        |&gt; Option.defaultValue Features.LiveTesting.LiveTestCycleState.empty
+<a id="L344"></a> 344  
+<a id="L345"></a> 345    /// WRITE-path resolution (roast UX-6 keystone): an explicit, daemon-verified
+<a id="L346"></a> 346    /// sessionId always lands somewhere, unlike `tryResolveLiveTestingTarget`
+<a id="L347"></a> 347    /// (used for reads), which returns `None` for a background session with no
+<a id="L348"></a> 348    /// `PerSessionLiveTesting` entry yet — silently dropping its own
+<a id="L349"></a> 349    /// warmup-discovered tests/results. Reads never auto-vivify; only writes do.
+<a id="L350"></a> 350    let resolveOrCreateLiveTestingTarget
+<a id="L351"></a> 351      (targetSession: string option)
+<a id="L352"></a> 352      (model: SageFsModel)
+<a id="L353"></a> 353      : LiveTestingTarget =
+<a id="L354"></a> 354      match tryResolveLiveTestingTarget targetSession model with
+<a id="L355"></a> 355      | Some target -&gt; target
+<a id="L356"></a> 356      | None -&gt;
+<a id="L357"></a> 357        match targetSession with
+<a id="L358"></a> 358        | Some sid -&gt; LiveTestingTarget.Background sid
+<a id="L359"></a> 359        | None -&gt; LiveTestingTarget.Primary
+<a id="L360"></a> 360  
+<a id="L361"></a> 361    /// The `LiveTestCycleState` that belongs to `sessionId`, for reads (dashboard
+<a id="L362"></a> 362    /// per-session summaries, cohort outcome queries, SSE activity). Falls back to
+<a id="L363"></a> 363    /// an EMPTY cycle — never Primary — when the session can&#39;t be resolved, so
+<a id="L364"></a> 364    /// querying an unrelated/unknown session can never leak another session&#39;s data.
+<a id="L365"></a> 365    let cycleForSession (sessionId: string) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
+<a id="L366"></a> 366      match tryResolveLiveTestingTarget (Some sessionId) model with
+<a id="L367"></a> 367      | Some target -&gt; cycleFor target model
+<a id="L368"></a> 368      | None -&gt; Features.LiveTesting.LiveTestCycleState.empty
+<a id="L369"></a> 369  
+<a id="L370"></a> 370    /// The cycle that OWNS `sessionId`&#39;s data, resolved INDEPENDENTLY of the active
+<a id="L371"></a> 371    /// pointer (so a cohort-landing verdict survives a pointer diverge): Primary
+<a id="L372"></a> 372    /// when it CARRIES this session&#39;s discovery (containsKey, NOT the tryHead
+<a id="L373"></a> 373    /// `ownerSessionId`), else the session&#39;s own background slot.
+<a id="L374"></a> 374    let cycleOwnedBySession (sessionId: string) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
+<a id="L375"></a> 375      match model.LiveTesting.TestState.SessionDiscovery |&gt; Map.containsKey sessionId with
+<a id="L376"></a> 376      | true -&gt; model.LiveTesting
+<a id="L377"></a> 377      | false -&gt;
+<a id="L378"></a> 378        model.PerSessionLiveTesting
+<a id="L379"></a> 379        |&gt; Map.tryFind sessionId
+<a id="L380"></a> 380        |&gt; Option.defaultValue Features.LiveTesting.LiveTestCycleState.empty
+<a id="L381"></a> 381  
+<a id="L382"></a> 382    /// The one live-testing state for a session, as every surface shows it —
+<a id="L383"></a> 383    /// tests, discovery, activation, compile block and pending rebuild all come
+<a id="L384"></a> 384    /// from that session&#39;s own cycle now (see `cycleForSession`).
+<a id="L385"></a> 385    let liveTestActivityFor (sessionId: string) (model: SageFsModel) : Features.LiveTestActivity.LiveTestActivity =
+<a id="L386"></a> 386      let cycle = cycleForSession sessionId model
+<a id="L387"></a> 387      Features.LiveTestActivity.LiveTestActivity.activityInput sessionId cycle
+<a id="L388"></a> 388      |&gt; Features.LiveTestActivity.LiveTestActivity.decide
+<a id="L389"></a> 389  
+<a id="L390"></a> 390    /// Project the current workflow from the session context.
+<a id="L391"></a> 391    /// Defaults to Interactive when no session is active.
+<a id="L392"></a> 392    let currentWorkflow (model: SageFsModel) : WorkflowTypes.SessionWorkflow =
+<a id="L393"></a> 393      match model.SessionContext with
+<a id="L394"></a> 394      | Some ctx -&gt; ctx.Workflow
+<a id="L395"></a> 395      | None -&gt; WorkflowTypes.SessionWorkflow.Interactive
+<a id="L396"></a> 396    let addOutputLine (line: OutputLine) (store: SessionOutputStore) = store.Add(line); store
+<a id="L397"></a> 397  
+<a id="L398"></a> 398    /// Add multiple output lines, routing each to the correct session buffer.
+<a id="L399"></a> 399    let addOutput (lines: OutputLine list) (store: SessionOutputStore) =
+<a id="L400"></a> 400      store.AddRange(lines)
+<a id="L401"></a> 401      store
+<a id="L402"></a> 402  
+<a id="L403"></a> 403  module SageFsMsgQueueCoalescing =
+<a id="L404"></a> 404    let [&lt;Literal&gt;] private MaxBufferedTestResultCount = 400
+<a id="L405"></a> 405  
+<a id="L406"></a> 406    type private PendingSearch&lt;&#39;Msg&gt; =
+<a id="L407"></a> 407      | Replace of &#39;Msg
+<a id="L408"></a> 408      | Continue
+<a id="L409"></a> 409      | Stop
+<a id="L410"></a> 410  
+<a id="L411"></a> 411    let private tryReplaceLast
+<a id="L412"></a> 412      (pending: ResizeArray&lt;SageFsMsg&gt;)
+<a id="L413"></a> 413      (chooseReplacement: SageFsMsg -&gt; PendingSearch&lt;SageFsMsg&gt;)
+<a id="L414"></a> 414      =
+<a id="L415"></a> 415      let rec loop index =
+<a id="L416"></a> 416        match index &lt; 0 with
+<a id="L417"></a> 417        | true -&gt; false
+<a id="L418"></a> 418        | false -&gt;
+<a id="L419"></a> 419          match chooseReplacement pending[index] with
+<a id="L420"></a> 420          | Replace replacement -&gt;
+<a id="L421"></a> 421            pending[index] &lt;- replacement
+<a id="L422"></a> 422            true
+<a id="L423"></a> 423          | Continue -&gt;
+<a id="L424"></a> 424            loop (index - 1)
+<a id="L425"></a> 425          | Stop -&gt;
+<a id="L426"></a> 426            false
+<a id="L427"></a> 427      loop (pending.Count - 1)
+<a id="L428"></a> 428  
+<a id="L429"></a> 429    let private tryCreateBufferedTestResults
+<a id="L430"></a> 430      (sessionId: string option)
+<a id="L431"></a> 431      (existing: Features.LiveTesting.TestRunResult array)
+<a id="L432"></a> 432      (incoming: Features.LiveTesting.TestRunResult array)
+<a id="L433"></a> 433      =
+<a id="L434"></a> 434      let total = existing.Length + incoming.Length
+<a id="L435"></a> 435      match total &lt;= MaxBufferedTestResultCount with
+<a id="L436"></a> 436      | true -&gt;
+<a id="L437"></a> 437        Some {
+<a id="L438"></a> 438          SessionId = sessionId
+<a id="L439"></a> 439          TotalResultCount = total
+<a id="L440"></a> 440          Batches = [ existing; incoming ]
+<a id="L441"></a> 441        }
+<a id="L442"></a> 442      | false -&gt;
+<a id="L443"></a> 443        None
+<a id="L444"></a> 444  
+<a id="L445"></a> 445    let private tryAppendBufferedTestResults
+<a id="L446"></a> 446      (buffered: BufferedTestResultsPayload)
+<a id="L447"></a> 447      (incoming: Features.LiveTesting.TestRunResult array)
+<a id="L448"></a> 448      =
+<a id="L449"></a> 449      let total = buffered.TotalResultCount + incoming.Length
+<a id="L450"></a> 450      match total &lt;= MaxBufferedTestResultCount with
+<a id="L451"></a> 451      | true -&gt;
+<a id="L452"></a> 452        Some {
+<a id="L453"></a> 453          buffered with
+<a id="L454"></a> 454            TotalResultCount = total
+<a id="L455"></a> 455            Batches = buffered.Batches @ [ incoming ]
+<a id="L456"></a> 456        }
+<a id="L457"></a> 457      | false -&gt;
+<a id="L458"></a> 458        None
+<a id="L459"></a> 459  
+<a id="L460"></a> 460    let tryAbsorbPending
+<a id="L461"></a> 461      (pending: ResizeArray&lt;SageFsMsg&gt;)
+<a id="L462"></a> 462      (incoming: SageFsMsg)
+<a id="L463"></a> 463      =
+<a id="L464"></a> 464      match incoming with
+<a id="L465"></a> 465      | SageFsMsg.TestCycleTick _ -&gt;
+<a id="L466"></a> 466        tryReplaceLast pending (function
+<a id="L467"></a> 467          | SageFsMsg.TestCycleTick _ -&gt; Replace incoming
+<a id="L468"></a> 468          | _ -&gt; Continue)
+<a id="L469"></a> 469      | SageFsMsg.Editor EditorAction.ListSessions -&gt;
+<a id="L470"></a> 470        tryReplaceLast pending (function
+<a id="L471"></a> 471          | SageFsMsg.Editor EditorAction.ListSessions -&gt; Replace incoming
+<a id="L472"></a> 472          | _ -&gt; Continue)
+<a id="L473"></a> 473      | SageFsMsg.Event (TuiEvent.SessionsRefreshed _) -&gt;
+<a id="L474"></a> 474        tryReplaceLast pending (function
+<a id="L475"></a> 475          | SageFsMsg.Event (TuiEvent.SessionsRefreshed _) -&gt; Replace incoming
+<a id="L476"></a> 476          | _ -&gt; Continue)
+<a id="L477"></a> 477      | SageFsMsg.Event (TuiEvent.WarmupContextUpdated _) -&gt;
+<a id="L478"></a> 478        tryReplaceLast pending (function
+<a id="L479"></a> 479          | SageFsMsg.Event (TuiEvent.WarmupContextUpdated _) -&gt; Replace incoming
+<a id="L480"></a> 480          | _ -&gt; Continue)
+<a id="L481"></a> 481      | SageFsMsg.Event (TuiEvent.WarmupProgress (sessionId, _, _, _)) -&gt;
+<a id="L482"></a> 482        tryReplaceLast pending (function
+<a id="L483"></a> 483          | SageFsMsg.Event (TuiEvent.WarmupProgress (existingSid, _, _, _)) when existingSid = sessionId -&gt; Replace incoming
+<a id="L484"></a> 484          | SageFsMsg.Event (TuiEvent.WarmupCompleted _) -&gt; Stop
+<a id="L485"></a> 485          | _ -&gt; Continue)
+<a id="L486"></a> 486      | SageFsMsg.Event (TuiEvent.TestResultsBatch (sessionId, results)) -&gt;
+<a id="L487"></a> 487        tryReplaceLast pending (function
+<a id="L488"></a> 488          // Never absorb across sessions — each session&#39;s results merge into
+<a id="L489"></a> 489          // its own cycle (SageFsUpdate), so a batch belonging to a different
+<a id="L490"></a> 490          // session must stay a separate message.
+<a id="L491"></a> 491          | SageFsMsg.Event (TuiEvent.TestResultsBatch (existingSid, existing)) when existingSid = sessionId -&gt;
+<a id="L492"></a> 492            match tryCreateBufferedTestResults sessionId existing results with
+<a id="L493"></a> 493            | Some buffered -&gt; Replace (SageFsMsg.BufferedTestResults buffered)
+<a id="L494"></a> 494            | None -&gt; Stop
+<a id="L495"></a> 495          | SageFsMsg.BufferedTestResults buffered when buffered.SessionId = sessionId -&gt;
+<a id="L496"></a> 496            match tryAppendBufferedTestResults buffered results with
+<a id="L497"></a> 497            | Some updated -&gt; Replace (SageFsMsg.BufferedTestResults updated)
+<a id="L498"></a> 498            | None -&gt; Stop
+<a id="L499"></a> 499          | SageFsMsg.Event (TuiEvent.TestResultsBatch _)
+<a id="L500"></a> 500          | SageFsMsg.BufferedTestResults _
+<a id="L501"></a> 501          | SageFsMsg.Event (TuiEvent.TestRunCompleted _)
+<a id="L502"></a> 502          | SageFsMsg.Event (TuiEvent.TestRunStarted _)
+<a id="L503"></a> 503          // A requested run&#39;s start is a run boundary too: results must never
+<a id="L504"></a> 504          // merge across it, or they are stamped with the wrong run&#39;s generation.
+<a id="L505"></a> 505          | SageFsMsg.Event (TuiEvent.TestRunStartedAt _) -&gt;
+<a id="L506"></a> 506            Stop
+<a id="L507"></a> 507          | _ -&gt;
+<a id="L508"></a> 508            Continue)
+<a id="L509"></a> 509      | _ -&gt;
+<a id="L510"></a> 510        false
+<a id="L511"></a> 511  
+<a id="L512"></a> 512  /// Pure update function: routes SageFsMsg through the right handler.
+<a id="L513"></a> 513  module SageFsUpdate =
+<a id="L514"></a> 514    let resolveSessionId (model: SageFsModel) : string option =
+<a id="L515"></a> 515      match model.Editor.SelectedSessionIndex with
+<a id="L516"></a> 516      | None -&gt; None
+<a id="L517"></a> 517      | Some idx -&gt;
+<a id="L518"></a> 518        let sessions = model.Sessions.Sessions
+<a id="L519"></a> 519        match idx &gt;= 0 &amp;&amp; idx &lt; sessions.Length with
+<a id="L520"></a> 520        | true -&gt; Some (SessionId.value sessions.[idx].Id)
+<a id="L521"></a> 521        | false -&gt; None
+<a id="L522"></a> 522  
+<a id="L523"></a> 523    let resolveConfigWorkingDirectory (model: SageFsModel) =
+<a id="L524"></a> 524      let tryPromptDir =
+<a id="L525"></a> 525        match model.Editor.Prompt with
+<a id="L526"></a> 526        | Some prompt when prompt.Purpose = PromptPurpose.CreateSessionDir &amp;&amp; not (String.IsNullOrWhiteSpace prompt.Input) -&gt;
+<a id="L527"></a> 527          Some prompt.Input
+<a id="L528"></a> 528        | _ -&gt; None
+<a id="L529"></a> 529  
+<a id="L530"></a> 530      let trySelectedSessionDir =
+<a id="L531"></a> 531        match model.Editor.SelectedSessionIndex with
+<a id="L532"></a> 532        | Some idx when idx &gt;= 0 &amp;&amp; idx &lt; model.Sessions.Sessions.Length -&gt;
+<a id="L533"></a> 533          let dir = model.Sessions.Sessions.[idx].WorkingDirectory
+<a id="L534"></a> 534          match String.IsNullOrWhiteSpace dir with
+<a id="L535"></a> 535          | true -&gt; None
+<a id="L536"></a> 536          | false -&gt; Some dir
+<a id="L537"></a> 537        | _ -&gt; None
+<a id="L538"></a> 538  
+<a id="L539"></a> 539      let tryActiveSessionDir =
+<a id="L540"></a> 540        match model.Sessions.ActiveSessionId with
+<a id="L541"></a> 541        | ActiveSession.Viewing sessionId -&gt;
+<a id="L542"></a> 542          model.Sessions.Sessions
+<a id="L543"></a> 543          |&gt; List.tryFind (fun session -&gt; session.Id = sessionId)
+<a id="L544"></a> 544          |&gt; Option.bind (fun session -&gt;
+<a id="L545"></a> 545            match String.IsNullOrWhiteSpace session.WorkingDirectory with
+<a id="L546"></a> 546            | true -&gt; None
+<a id="L547"></a> 547            | false -&gt; Some session.WorkingDirectory)
+<a id="L548"></a> 548        | ActiveSession.AwaitingSession -&gt; None
+<a id="L549"></a> 549  
+<a id="L550"></a> 550      [ tryPromptDir; trySelectedSessionDir; tryActiveSessionDir; Some Environment.CurrentDirectory ]
+<a id="L551"></a> 551      |&gt; List.tryPick id
+<a id="L552"></a> 552      |&gt; Option.defaultValue Environment.CurrentDirectory
+<a id="L553"></a> 553  
+<a id="L554"></a> 554    /// When a prompt is active, remap editor input actions to prompt actions.
+<a id="L555"></a> 555    let remapForPrompt (action: EditorAction) (prompt: PromptState option) : EditorAction =
+<a id="L556"></a> 556      match prompt with
+<a id="L557"></a> 557      | None -&gt; action
+<a id="L558"></a> 558      | Some _ -&gt;
+<a id="L559"></a> 559        match action with
+<a id="L560"></a> 560        | EditorAction.InsertChar c -&gt; EditorAction.PromptChar c
+<a id="L561"></a> 561        | EditorAction.DeleteBackward -&gt; EditorAction.PromptBackspace
+<a id="L562"></a> 562        | EditorAction.NewLine -&gt; EditorAction.PromptConfirm
+<a id="L563"></a> 563        | EditorAction.Submit -&gt; EditorAction.PromptConfirm
+<a id="L564"></a> 564        | EditorAction.Cancel -&gt; EditorAction.PromptCancel
+<a id="L565"></a> 565        | EditorAction.DismissCompletion -&gt; EditorAction.PromptCancel
+<a id="L566"></a> 566        | other -&gt; other
+<a id="L567"></a> 567  
+<a id="L568"></a> 568    [&lt;RequireQualifiedAccess&gt;]
+<a id="L569"></a> 569    type private LiveTestingStatusRefresh =
+<a id="L570"></a> 570      | Recompute
+<a id="L571"></a> 571      | KeepExisting
+<a id="L572"></a> 572      | PatchChangedEntries of Features.LiveTesting.TestStatusEntry array
+<a id="L573"></a> 573  
+<a id="L574"></a> 574    type private BufferedRefreshTimings = {
+<a id="L575"></a> 575      SummaryMs: float
+<a id="L576"></a> 576      NarrativesMs: float
+<a id="L577"></a> 577      AnnotationsMs: float
+<a id="L578"></a> 578    }
+<a id="L579"></a> 579  
+<a id="L580"></a> 580    let private finalizeLiveTestingState
+<a id="L581"></a> 581      (refresh: LiveTestingStatusRefresh)
+<a id="L582"></a> 582      (lt: Features.LiveTesting.LiveTestCycleState)
+<a id="L583"></a> 583      (updated: Features.LiveTesting.LiveTestState)
+<a id="L584"></a> 584      =
+<a id="L585"></a> 585      let isBufferedRefresh =
+<a id="L586"></a> 586        match refresh with
+<a id="L587"></a> 587        | LiveTestingStatusRefresh.PatchChangedEntries _ -&gt; true
+<a id="L588"></a> 588        | _ -&gt; false
+<a id="L589"></a> 589      let recordBufferedPhase (histogram: System.Diagnostics.Metrics.Histogram&lt;float&gt;) (sw: System.Diagnostics.Stopwatch) =
+<a id="L590"></a> 590        match isBufferedRefresh with
+<a id="L591"></a> 591        | true -&gt;
+<a id="L592"></a> 592          sw.Stop()
+<a id="L593"></a> 593          histogram.Record(sw.Elapsed.TotalMilliseconds)
+<a id="L594"></a> 594        | false -&gt; ()
+<a id="L595"></a> 595      let withStatuses =
+<a id="L596"></a> 596        match refresh with
+<a id="L597"></a> 597        | LiveTestingStatusRefresh.Recompute -&gt;
+<a id="L598"></a> 598          let previous =
+<a id="L599"></a> 599            Features.LiveTesting.LiveTestState.orderedStatusEntries lt.TestState
+<a id="L600"></a> 600            |&gt; Array.map (fun e -&gt; e.TestId, e.Status)
+<a id="L601"></a> 601            |&gt; Map.ofArray
+<a id="L602"></a> 602          Features.LiveTesting.LiveTestState.withStatusEntries
+<a id="L603"></a> 603            (Features.LiveTesting.LiveTesting.computeStatusEntriesWithHistory previous updated)
+<a id="L604"></a> 604            updated
+<a id="L605"></a> 605        | LiveTestingStatusRefresh.KeepExisting -&gt;
+<a id="L606"></a> 606          updated
+<a id="L607"></a> 607        | LiveTestingStatusRefresh.PatchChangedEntries _ -&gt;
+<a id="L608"></a> 608          updated
+<a id="L609"></a> 609      let summarySw =
+<a id="L610"></a> 610        match isBufferedRefresh with
+<a id="L611"></a> 611        | true -&gt; Some (System.Diagnostics.Stopwatch.StartNew())
+<a id="L612"></a> 612        | false -&gt; None
+<a id="L613"></a> 613      let summary =
+<a id="L614"></a> 614        match refresh with
+<a id="L615"></a> 615        | LiveTestingStatusRefresh.PatchChangedEntries changedEntries -&gt;
+<a id="L616"></a> 616          Features.LiveTesting.TestSummary.applyStatusEntryChanges
+<a id="L617"></a> 617            withStatuses.Activation
+<a id="L618"></a> 618             lt.TestState.Cached.TestSummary
+<a id="L619"></a> 619            changedEntries
+<a id="L620"></a> 620        | _ -&gt;
+<a id="L621"></a> 621          Features.LiveTesting.TestSummary.fromStatuses withStatuses.Activation (withStatuses.StatusIndex.Entries |&gt; Array.map (fun e -&gt; e.Status))
+<a id="L622"></a> 622      let summaryMs =
+<a id="L623"></a> 623        match summarySw with
+<a id="L624"></a> 624        | Some sw -&gt;
+<a id="L625"></a> 625          recordBufferedPhase Instrumentation.liveTestingBufferedSummaryMs sw
+<a id="L626"></a> 626          sw.Elapsed.TotalMilliseconds
+<a id="L627"></a> 627        | None -&gt; 0.0
+<a id="L628"></a> 628      let withCache = { withStatuses with Cached = { withStatuses.Cached with StateVersion = lt.TestState.Cached.StateVersion + 1L; TestSummary = summary } }
+<a id="L629"></a> 629      let narrativesSw =
+<a id="L630"></a> 630        match isBufferedRefresh with
+<a id="L631"></a> 631        | true -&gt; Some (System.Diagnostics.Stopwatch.StartNew())
+<a id="L632"></a> 632        | false -&gt; None
+<a id="L633"></a> 633      let withNarratives =
+<a id="L634"></a> 634        let narratives =
+<a id="L635"></a> 635          match refresh with
+<a id="L636"></a> 636          | LiveTestingStatusRefresh.PatchChangedEntries changedEntries -&gt;
+<a id="L637"></a> 637            Features.LiveTesting.LiveTesting.applyFailureNarrativeChanges
+<a id="L638"></a> 638              System.DateTimeOffset.UtcNow
+<a id="L639"></a> 639              lt.ChangedSymbols
+<a id="L640"></a> 640              []
+<a id="L641"></a> 641              lt.TestState.Cached.FailureNarratives
+<a id="L642"></a> 642              changedEntries
+<a id="L643"></a> 643              withCache
+<a id="L644"></a> 644          | _ -&gt;
+<a id="L645"></a> 645            Features.LiveTesting.LiveTesting.computeFailureNarratives
+<a id="L646"></a> 646              System.DateTimeOffset.UtcNow lt.ChangedSymbols [] lt.TestState.Cached.FailureNarratives withCache
+<a id="L647"></a> 647        { withCache with Cached = { withCache.Cached with FailureNarratives = narratives } }
+<a id="L648"></a> 648      let narrativesMs =
+<a id="L649"></a> 649        match narrativesSw with
+<a id="L650"></a> 650        | Some sw -&gt;
+<a id="L651"></a> 651          recordBufferedPhase Instrumentation.liveTestingBufferedNarrativesMs sw
+<a id="L652"></a> 652          sw.Elapsed.TotalMilliseconds
+<a id="L653"></a> 653        | None -&gt; 0.0
+<a id="L654"></a> 654      let annotationsSw =
+<a id="L655"></a> 655        match isBufferedRefresh with
+<a id="L656"></a> 656        | true -&gt; Some (System.Diagnostics.Stopwatch.StartNew())
+<a id="L657"></a> 657        | false -&gt; None
+<a id="L658"></a> 658      let withAnnotations = { withNarratives with Cached = { withNarratives.Cached with EditorAnnotations = Features.LiveTesting.LiveTesting.recomputeEditorAnnotations lt.ActiveFile withNarratives } }
+<a id="L659"></a> 659      let annotationsMs =
+<a id="L660"></a> 660        match annotationsSw with
+<a id="L661"></a> 661        | Some sw -&gt;
+<a id="L662"></a> 662          recordBufferedPhase Instrumentation.liveTestingBufferedAnnotationsMs sw
+<a id="L663"></a> 663          sw.Elapsed.TotalMilliseconds
+<a id="L664"></a> 664        | None -&gt; 0.0
+<a id="L665"></a> 665      let timings =
+<a id="L666"></a> 666        match isBufferedRefresh with
+<a id="L667"></a> 667        | true -&gt;
+<a id="L668"></a> 668          Some {
+<a id="L669"></a> 669            SummaryMs = summaryMs
+<a id="L670"></a> 670            NarrativesMs = narrativesMs
+<a id="L671"></a> 671            AnnotationsMs = annotationsMs
+<a id="L672"></a> 672          }
+<a id="L673"></a> 673        | false -&gt; None
+<a id="L674"></a> 674      { lt with TestState = withAnnotations }, timings
+<a id="L675"></a> 675  
+<a id="L676"></a> 676    /// Every LiveTestState mutation that affects test lifecycle MUST finalize cached
+<a id="L677"></a> 677    /// live-testing views. Most mutations need a full status recompute; a few hot paths
+<a id="L678"></a> 678    /// can reuse incrementally prepared StatusEntries and only refresh the cached views.
+<a id="L679"></a> 679    let recomputeStatuses (lt: Features.LiveTesting.LiveTestCycleState) (updateState: Features.LiveTesting.LiveTestState -&gt; Features.LiveTesting.LiveTestState) =
+<a id="L680"></a> 680      updateState lt.TestState
+<a id="L681"></a> 681      |&gt; finalizeLiveTestingState LiveTestingStatusRefresh.Recompute lt
+<a id="L682"></a> 682      |&gt; fst
+<a id="L683"></a> 683  
+<a id="L684"></a> 684    let refreshStatusesKeepingEntries
+<a id="L685"></a> 685      (lt: Features.LiveTesting.LiveTestCycleState)
+<a id="L686"></a> 686      (updateState: Features.LiveTesting.LiveTestState -&gt; Features.LiveTesting.LiveTestState)
+<a id="L687"></a> 687      =
+<a id="L688"></a> 688      updateState lt.TestState
+<a id="L689"></a> 689      |&gt; finalizeLiveTestingState LiveTestingStatusRefresh.KeepExisting lt
+<a id="L690"></a> 690      |&gt; fst
+<a id="L691"></a> 691  
+<a id="L692"></a> 692    let refreshStatusesForChangedIds
+<a id="L693"></a> 693      (lt: Features.LiveTesting.LiveTestCycleState)
+<a id="L694"></a> 694      (changedIds: Set&lt;Features.LiveTesting.TestId&gt;)
+<a id="L695"></a> 695      (updateState: Features.LiveTesting.LiveTestState -&gt; Features.LiveTesting.LiveTestState)
+<a id="L696"></a> 696      =
+<a id="L697"></a> 697      let priorState = lt.TestState
+<a id="L698"></a> 698      let updatedState = updateState priorState
+<a id="L699"></a> 699      match Set.isEmpty changedIds, Array.isEmpty priorState.StatusIndex.Entries with
+<a id="L700"></a> 700      | true, _ -&gt;
+<a id="L701"></a> 701        finalizeLiveTestingState
+<a id="L702"></a> 702          LiveTestingStatusRefresh.KeepExisting
+<a id="L703"></a> 703          lt
+<a id="L704"></a> 704          updatedState
+<a id="L705"></a> 705        |&gt; fst
+<a id="L706"></a> 706      | _, true -&gt;
+<a id="L707"></a> 707        finalizeLiveTestingState
+<a id="L708"></a> 708          LiveTestingStatusRefresh.Recompute
+<a id="L709"></a> 709          lt
+<a id="L710"></a> 710          updatedState
+<a id="L711"></a> 711        |&gt; fst
+<a id="L712"></a> 712      | _ -&gt;
+<a id="L713"></a> 713        let patchedState, changedEntries =
+<a id="L714"></a> 714          Features.LiveTesting.LiveTesting.patchStatusEntriesForChangedIds
+<a id="L715"></a> 715            priorState
+<a id="L716"></a> 716            updatedState
+<a id="L717"></a> 717            changedIds
+<a id="L718"></a> 718        finalizeLiveTestingState
+<a id="L719"></a> 719          (LiveTestingStatusRefresh.PatchChangedEntries changedEntries)
+<a id="L720"></a> 720          lt
+<a id="L721"></a> 721          patchedState
+<a id="L722"></a> 722        |&gt; fst
+<a id="L723"></a> 723  
+<a id="L724"></a> 724    let private activeLiveTestingSessionId (model: SageFsModel) =
+<a id="L725"></a> 725      ActiveSession.sessionId model.Sessions.ActiveSessionId
+<a id="L726"></a> 726      |&gt; Option.map SessionId.value
+<a id="L727"></a> 727  
+<a id="L728"></a> 728    // Resolution of &quot;which cycle does this session own&quot; is shared with the read
+<a id="L729"></a> 729    // side (`SageFsModel.tryResolveLiveTestingTarget`/`cycleForSession`) — one
+<a id="L730"></a> 730    // source of truth for where a session&#39;s live-testing state lives.
+<a id="L731"></a> 731  
+<a id="L732"></a> 732    let private setLiveTestingState
+<a id="L733"></a> 733      (target: SageFsModel.LiveTestingTarget)
+<a id="L734"></a> 734      (cycle: Features.LiveTesting.LiveTestCycleState)
+<a id="L735"></a> 735      (model: SageFsModel)
+<a id="L736"></a> 736      =
+<a id="L737"></a> 737      match target with
+<a id="L738"></a> 738      | SageFsModel.LiveTestingTarget.Primary -&gt;
+<a id="L739"></a> 739        { model with LiveTesting = cycle }
+<a id="L740"></a> 740      | SageFsModel.LiveTestingTarget.Background sid -&gt;
+<a id="L741"></a> 741        { model with
+<a id="L742"></a> 742            PerSessionLiveTesting =
+<a id="L743"></a> 743              model.PerSessionLiveTesting
+<a id="L744"></a> 744              |&gt; Map.add sid cycle }
+<a id="L745"></a> 745  
+<a id="L746"></a> 746    /// Whether live testing is on for a session, read from that session&#39;s OWN cycle wherever it
+<a id="L747"></a> 747    /// lives (Primary or its background slot). Never from the primary cycle on its behalf.
+<a id="L748"></a> 748    let private sessionActivation (model: SageFsModel) (sessionId: SessionId) =
+<a id="L749"></a> 749      (SageFsModel.cycleForSession (SessionId.value sessionId) model).TestState.Activation
+<a id="L750"></a> 750  
+<a id="L751"></a> 751    /// The sessions as the live-testing router sees them: where each lives, and whether the cohort made it to verify landings.
+<a id="L752"></a> 752    let private liveTestRoots (model: SageFsModel) : LiveTestFileRouting.SessionRoot list =
+<a id="L753"></a> 753      model.Sessions.Sessions
+<a id="L754"></a> 754      |&gt; List.map (fun s -&gt;
+<a id="L755"></a> 755        { SessionId = s.Id
+<a id="L756"></a> 756          WorkingDirectory = s.WorkingDirectory
+<a id="L757"></a> 757          Purpose =
+<a id="L758"></a> 758            (match Set.contains (SessionId.value s.Id) model.VerifyingSessions with
+<a id="L759"></a> 759             | true -&gt; LiveTestFileRouting.SessionPurpose.Verifying
+<a id="L760"></a> 760             | false -&gt; LiveTestFileRouting.SessionPurpose.Working) })
+<a id="L761"></a> 761  
+<a id="L762"></a> 762    /// Whether a session&#39;s file watcher should exist: the primary cycle is on (the global enable) or the session&#39;s own is.
+<a id="L763"></a> 763    let private watchingActivation (sessionId: string) (model: SageFsModel) =
+<a id="L764"></a> 764      LiveTestFileRouting.eitherOn
+<a id="L765"></a> 765        model.LiveTesting.TestState.Activation
+<a id="L766"></a> 766        (SageFsModel.cycleForSession sessionId model).TestState.Activation
+<a id="L767"></a> 767  
+<a id="L768"></a> 768    let private tryUpdateLiveTestingState
+<a id="L769"></a> 769      (targetSession: string option)
+<a id="L770"></a> 770      (updateCycle: Features.LiveTesting.LiveTestCycleState -&gt; Features.LiveTesting.LiveTestCycleState * &#39;result)
+<a id="L771"></a> 771      (model: SageFsModel)
+<a id="L772"></a> 772      =
+<a id="L773"></a> 773      // Auto-vivifies (roast UX-6 keystone) — see resolveOrCreateLiveTestingTarget.
+<a id="L774"></a> 774      let target = SageFsModel.resolveOrCreateLiveTestingTarget targetSession model
+<a id="L775"></a> 775      let current = SageFsModel.cycleFor target model
+<a id="L776"></a> 776      let cycle&#39;, result = updateCycle current
+<a id="L777"></a> 777      setLiveTestingState target cycle&#39; model, Some result
+<a id="L778"></a> 778  
+<a id="L779"></a> 779    let private retagRequestFcsTypeCheck
+<a id="L780"></a> 780      (targetSession: string option)
+<a id="L781"></a> 781      (effect: Features.LiveTesting.TestCycleEffect)
+<a id="L782"></a> 782      =
+<a id="L783"></a> 783      match effect with
+<a id="L784"></a> 784      | Features.LiveTesting.TestCycleEffect.RequestFcsTypeCheck req -&gt;
+<a id="L785"></a> 785        Features.LiveTesting.TestCycleEffect.RequestFcsTypeCheck { req with SessionId = targetSession }
+<a id="L786"></a> 786      | _ -&gt;
+<a id="L787"></a> 787        effect
+<a id="L788"></a> 788  
+<a id="L789"></a> 789    let private cycleTickChanged
+<a id="L790"></a> 790      (original: Features.LiveTesting.LiveTestCycleState)
+<a id="L791"></a> 791      (updated: Features.LiveTesting.LiveTestCycleState)
+<a id="L792"></a> 792      (effects: Features.LiveTesting.TestCycleEffect list)
+<a id="L793"></a> 793      =
+<a id="L794"></a> 794      not effects.IsEmpty
+<a id="L795"></a> 795      || not (obj.ReferenceEquals(updated, original))
+<a id="L796"></a> 796  
+<a id="L797"></a> 797    let private pendingRebuildCancellationEffects
+<a id="L798"></a> 798      (cycle: Features.LiveTesting.LiveTestCycleState)
+<a id="L799"></a> 799      =
+<a id="L800"></a> 800      cycle
+<a id="L801"></a> 801      |&gt; Features.LiveTesting.LiveTestCycleState.pendingRebuildCancellationEffect
+<a id="L802"></a> 802      |&gt; Option.toList
+<a id="L803"></a> 803      |&gt; List.map SageFsEffect.TestCycle
+<a id="L804"></a> 804  
+<a id="L805"></a> 805    /// Run `edit` on the cycle at `target`. Returns the same model when the edit changed nothing.
+<a id="L806"></a> 806    /// A real change cancels the rebuild that cycle had pending, because it was about older text.
+<a id="L807"></a> 807    let private editCycleAt
+<a id="L808"></a> 808      (target: SageFsModel.LiveTestingTarget)
+<a id="L809"></a> 809      (edit: Features.LiveTesting.LiveTestCycleState -&gt; Features.LiveTesting.LiveTestCycleState)
+<a id="L810"></a> 810      (model: SageFsModel)
+<a id="L811"></a> 811      : SageFsModel * SageFsEffect list =
+<a id="L812"></a> 812      let current = SageFsModel.cycleFor target model
+<a id="L813"></a> 813      let cycle&#39; = edit current
+<a id="L814"></a> 814      match obj.ReferenceEquals(cycle&#39;, current) with
+<a id="L815"></a> 815      | true -&gt; model, []
+<a id="L816"></a> 816      | false -&gt; setLiveTestingState target cycle&#39; model, pendingRebuildCancellationEffects current
+<a id="L817"></a> 817  
+<a id="L818"></a> 818    /// Drop a gone or stopped session&#39;s live-testing state (see `SessionTestAttribution.retire`).
+<a id="L819"></a> 819    let private retireSessionLiveTesting (sessionId: string) (newActive: ActiveSession) (model: SageFsModel) =
+<a id="L820"></a> 820      SessionTestAttribution.retire sessionId (ActiveSession.sessionId newActive |&gt; Option.map SessionId.value) model.LiveTesting model.PerSessionLiveTesting
+<a id="L821"></a> 821      |&gt; Option.map (fun (primary, background) -&gt; { model with LiveTesting = primary; PerSessionLiveTesting = background })
+<a id="L822"></a> 822      |&gt; Option.defaultValue model
+<a id="L823"></a> 823  
+<a id="L824"></a> 824    let private switchActiveLiveTestingState
+<a id="L825"></a> 825      (fromId: string option)
+<a id="L826"></a> 826      (toId: string)
+<a id="L827"></a> 827      (model: SageFsModel)
+<a id="L828"></a> 828      =
+<a id="L829"></a> 829      // With no active pointer, Primary may still hold a session&#39;s data (the
+<a id="L830"></a> 830      // first session to write with nobody viewing); its single owner (see
+<a id="L831"></a> 831      // `tryResolveLiveTestingTarget`) is the session to PARK. Without this a
+<a id="L832"></a> 832      // switch made while nothing was active dropped that session&#39;s discovery,
+<a id="L833"></a> 833      // which is the same wipe the pre-9a73197a landing performer triggered.
+<a id="L834"></a> 834      let currentActiveId =
+<a id="L835"></a> 835        activeLiveTestingSessionId model
+<a id="L836"></a> 836        |&gt; Option.orElse fromId
+<a id="L837"></a> 837        |&gt; Option.orElse (Features.LiveTesting.LiveTestState.ownerSessionId model.LiveTesting.TestState)
+<a id="L838"></a> 838  
+<a id="L839"></a> 839      match currentActiveId with
+<a id="L840"></a> 840      | Some current when current = toId -&gt;
+<a id="L841"></a> 841        model
+<a id="L842"></a> 842      | _ -&gt;
+<a id="L843"></a> 843        let promotedState =
+<a id="L844"></a> 844          model.PerSessionLiveTesting
+<a id="L845"></a> 845          |&gt; Map.tryFind toId
+<a id="L846"></a> 846          |&gt; Option.defaultValue Features.LiveTesting.LiveTestCycleState.empty
+<a id="L847"></a> 847  
+<a id="L848"></a> 848        let parkedBackground =
+<a id="L849"></a> 849          model.PerSessionLiveTesting
+<a id="L850"></a> 850          |&gt; Map.remove toId
+<a id="L851"></a> 851          |&gt; fun background -&gt;
+<a id="L852"></a> 852            match currentActiveId with
+<a id="L853"></a> 853            | Some current when current &lt;&gt; toId -&gt;
+<a id="L854"></a> 854              background |&gt; Map.add current model.LiveTesting
+<a id="L855"></a> 855            | _ -&gt;
+<a id="L856"></a> 856              background
+<a id="L857"></a> 857  
+<a id="L858"></a> 858        { model with
+<a id="L859"></a> 859            LiveTesting = promotedState
+<a id="L860"></a> 860            PerSessionLiveTesting = parkedBackground }
+<a id="L861"></a> 861  
+<a id="L862"></a> 862    // ── Confirming an evaluated run against a real build ────────────────────────────────────────────────
+<a id="L863"></a> 863    // A keystroke&#39;s tests run against code the live session EVALUATED. Every row says which kind of code
+<a id="L864"></a> 864    // produced its verdict, and an evaluated verdict is confirmed (or contradicted) by a real build once the
+<a id="L865"></a> 865    // editing has gone quiet. The decision is the pure `BuildConfirmation.step`; this is only the wiring.
+<a id="L866"></a> 866  
+<a id="L867"></a> 867    /// Carry out what a confirmation step asked for: mark the rows it names, and hand the world the effects it
+<a id="L868"></a> 868    /// cannot do itself. The run against a finished build is an ordinary run effect, with the basis recorded first.
+<a id="L869"></a> 869    let private applyConfirmation
+<a id="L870"></a> 870      (sessionId: string)
+<a id="L871"></a> 871      (effects: Features.LiveTesting.ConfirmationEffect list)
+<a id="L872"></a> 872      (model: SageFsModel)
+<a id="L873"></a> 873      : SageFsModel * SageFsEffect list =
+<a id="L874"></a> 874      effects
+<a id="L875"></a> 875      |&gt; List.fold
+<a id="L876"></a> 876        (fun (current: SageFsModel, emitted: SageFsEffect list) effect -&gt;
+<a id="L877"></a> 877          match effect with
+<a id="L878"></a> 878          | Features.LiveTesting.ConfirmationEffect.Mark (_, marks) -&gt;
+<a id="L879"></a> 879            let changed = marks |&gt; Map.keys |&gt; Set.ofSeq
+<a id="L880"></a> 880            let marked, _ =
+<a id="L881"></a> 881              tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L882"></a> 882                refreshStatusesForChangedIds cycle changed (fun state -&gt;
+<a id="L883"></a> 883                  { state with
+<a id="L884"></a> 884                      Provenances = marks |&gt; Map.fold (fun all id mark -&gt; Map.add id mark all) state.Provenances }),
+<a id="L885"></a> 885                ()) current
+<a id="L886"></a> 886            marked, emitted
+<a id="L887"></a> 887          | Features.LiveTesting.ConfirmationEffect.RunAgainstBuild (generation, tests, target) -&gt;
+<a id="L888"></a> 888            let wanted = Set.ofList tests
+<a id="L889"></a> 889            let running, planned =
+<a id="L890"></a> 890              tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L891"></a> 891                let toRun = cycle.TestState.DiscoveredTests |&gt; Array.filter (fun tc -&gt; wanted.Contains tc.Id)
+<a id="L892"></a> 892                let sessionMaps =
+<a id="L893"></a> 893                  cycle.InstrumentationMaps |&gt; Map.tryFind sessionId |&gt; Option.defaultValue [||]
+<a id="L894"></a> 894                { cycle with RunBasis = Features.LiveTesting.RunBasis.ConfirmingBuild generation },
+<a id="L895"></a> 895                (toRun, sessionMaps)) current
+<a id="L896"></a> 896            let toRun, sessionMaps = planned |&gt; Option.defaultValue ([||], [||])
+<a id="L897"></a> 897            // A throwaway worker instrumented its own copy, so its run carries no maps and reports no coverage.
+<a id="L898"></a> 898            let request : Features.LiveTesting.TestRunRequest =
+<a id="L899"></a> 899              { Tests = toRun; Trigger = Features.LiveTesting.RunTrigger.ExplicitRun; TreeSitterElapsed = TimeSpan.Zero; FcsElapsed = TimeSpan.Zero; SessionId = Some sessionId
+<a id="L900"></a> 900                InstrumentationMaps = (match target with Features.LiveTesting.RunTarget.Throwaway -&gt; [||] | Features.LiveTesting.RunTarget.SessionWorker -&gt; sessionMaps) }
+<a id="L901"></a> 901            let run =
+<a id="L902"></a> 902              match Array.isEmpty toRun with
+<a id="L903"></a> 903              | true -&gt; []
+<a id="L904"></a> 904              | false -&gt;
+<a id="L905"></a> 905                match target with
+<a id="L906"></a> 906                | Features.LiveTesting.RunTarget.Throwaway -&gt; [ SageFsEffect.RunInThrowaway (sessionId, generation, request) ]
+<a id="L907"></a> 907                | Features.LiveTesting.RunTarget.SessionWorker -&gt; [ SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.RunAffectedTests request) ]
+<a id="L908"></a> 908            running, emitted @ [ SageFsEffect.Confirm (sessionId, effect) ] @ run
+<a id="L909"></a> 909          | other -&gt; current, emitted @ [ SageFsEffect.Confirm (sessionId, other) ])
+<a id="L910"></a> 910        (model, [])
+<a id="L911"></a> 911  
+<a id="L912"></a> 912    /// A run just finished. If it ran against evaluated code, the evaluated verdicts are what a real build is
+<a id="L913"></a> 913    /// asked to confirm; if it ran against a confirming build, the build has now answered.
+<a id="L914"></a> 914    let private confirmFinishedRun (sessionId: string option) (model: SageFsModel) : SageFsModel * SageFsEffect list =
+<a id="L915"></a> 915      let stepped, outcome =
+<a id="L916"></a> 916        tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L917"></a> 917          let owner =
+<a id="L918"></a> 918            Features.LiveTesting.LiveTestState.ownerSessionId cycle.TestState
+<a id="L919"></a> 919            |&gt; Option.orElse sessionId
+<a id="L920"></a> 920            |&gt; Option.defaultValue &quot;&quot;
+<a id="L921"></a> 921          let event =
+<a id="L922"></a> 922            match cycle.RunBasis with
+<a id="L923"></a> 923            | Features.LiveTesting.RunBasis.Compiled -&gt; ValueNone
+<a id="L924"></a> 924            // A session the landing gate drives is never confirmed by a build of its own: the gate runs its files itself.
+<a id="L925"></a> 925            | Features.LiveTesting.RunBasis.Evaluated _ when Set.contains owner model.VerifyingSessions -&gt; ValueNone
+<a id="L926"></a> 926            | Features.LiveTesting.RunBasis.Evaluated (content, tests) -&gt;
+<a id="L927"></a> 927              ValueSome (
+<a id="L928"></a> 928                Features.LiveTesting.ConfirmationEvent.EvaluatedRunFinished
+<a id="L929"></a> 929                  { Content = content
+<a id="L930"></a> 930                    File = cycle.ActiveFile |&gt; Option.defaultValue &quot;&quot;
+<a id="L931"></a> 931                    Evaluated = Features.LiveTesting.RunVerdict.ofTests tests cycle.TestState })
+<a id="L932"></a> 932            | Features.LiveTesting.RunBasis.ConfirmingBuild generation -&gt;
+<a id="L933"></a> 933              match cycle.Confirmation.Phase with
+<a id="L934"></a> 934              | Features.LiveTesting.ConfirmationPhase.RunningBuilt (confirmation, running) when running = generation -&gt;
+<a id="L935"></a> 935                ValueSome (
+<a id="L936"></a> 936                  Features.LiveTesting.ConfirmationEvent.BuiltRunFinished
+<a id="L937"></a> 937                    (generation, Features.LiveTesting.RunVerdict.ofTests (Map.keys confirmation.Evaluated) cycle.TestState))
+<a id="L938"></a> 938              | _ -&gt; ValueNone
+<a id="L939"></a> 939          match event with
+<a id="L940"></a> 940          | ValueNone -&gt; { cycle with RunBasis = Features.LiveTesting.RunBasis.Compiled }, ([], owner)
+<a id="L941"></a> 941          | ValueSome event -&gt;
+<a id="L942"></a> 942            let machine, effects = Features.LiveTesting.BuildConfirmation.step cycle.Confirmation event
+<a id="L943"></a> 943            { cycle with Confirmation = machine; RunBasis = Features.LiveTesting.RunBasis.Compiled }, (effects, owner)) model
+<a id="L944"></a> 944      match outcome with
+<a id="L945"></a> 945      | Some (effects, owner) -&gt; applyConfirmation owner effects stepped
+<a id="L946"></a> 946      | None -&gt; model, []
+<a id="L947"></a> 947  
+<a id="L948"></a> 948    /// A run just finished: when it ran against anything but compiled binaries, there is something to confirm
+<a id="L949"></a> 949    /// or to judge. Every ordinary run is Compiled and returns the model as it came.
+<a id="L950"></a> 950    let private completeRunBasis (sessionId: string option) (model: SageFsModel) : SageFsModel * SageFsEffect list =
+<a id="L951"></a> 951      let basisBefore =
+<a id="L952"></a> 952        match sessionId with
+<a id="L953"></a> 953        | Some sid -&gt; (SageFsModel.cycleForSession sid model).RunBasis
+<a id="L954"></a> 954        | None -&gt; model.LiveTesting.RunBasis
+<a id="L955"></a> 955      match basisBefore with
+<a id="L956"></a> 956      | Features.LiveTesting.RunBasis.Compiled -&gt; model, []
+<a id="L957"></a> 957      | _ -&gt; confirmFinishedRun sessionId model
+<a id="L958"></a> 958  
+<a id="L959"></a> 959    /// One step of the confirmation machine of a session, from outside the run (the quiet window ending, a build
+<a id="L960"></a> 960    /// answering, a deadline passing, a newer buffer arriving).
+<a id="L961"></a> 961    let private stepConfirmation
+<a id="L962"></a> 962      (sessionId: string option)
+<a id="L963"></a> 963      (event: Features.LiveTesting.ConfirmationEvent)
+<a id="L964"></a> 964      (model: SageFsModel)
+<a id="L965"></a> 965      : SageFsModel * SageFsEffect list =
+<a id="L966"></a> 966      let before =
+<a id="L967"></a> 967        match sessionId with
+<a id="L968"></a> 968        | Some sid -&gt; (SageFsModel.cycleForSession sid model).Confirmation
+<a id="L969"></a> 969        | None -&gt; model.LiveTesting.Confirmation
+<a id="L970"></a> 970      let machine, effects = Features.LiveTesting.BuildConfirmation.step before event
+<a id="L971"></a> 971      // Nothing to do is the common case (every keystroke asks): the model is returned as it came.
+<a id="L972"></a> 972      match obj.ReferenceEquals(machine, before) with
+<a id="L973"></a> 973      | true -&gt; model, []
+<a id="L974"></a> 974      | false -&gt;
+<a id="L975"></a> 975        let stepped, owner =
+<a id="L976"></a> 976          tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L977"></a> 977            { cycle with Confirmation = machine },
+<a id="L978"></a> 978            (Features.LiveTesting.LiveTestState.ownerSessionId cycle.TestState
+<a id="L979"></a> 979             |&gt; Option.orElse sessionId
+<a id="L980"></a> 980             |&gt; Option.defaultValue &quot;&quot;)) model
+<a id="L981"></a> 981        applyConfirmation (owner |&gt; Option.defaultValue &quot;&quot;) effects stepped
+<a id="L982"></a> 982  
+<a id="L983"></a> 983    /// A buffer arrived: a build of any other text is not worth finishing. Quiet when there is nothing to stop.
+<a id="L984"></a> 984    let private confirmContentEdited
+<a id="L985"></a> 985      (targetSession: string option)
+<a id="L986"></a> 986      (content: Features.LiveTesting.AnalysisIdentity)
+<a id="L987"></a> 987      (model: SageFsModel)
+<a id="L988"></a> 988      : SageFsEffect list * SageFsModel =
+<a id="L989"></a> 989      let stepped, effects = stepConfirmation targetSession (Features.LiveTesting.ConfirmationEvent.ContentEdited content) model
+<a id="L990"></a> 990      effects, stepped
+<a id="L991"></a> 991  
+<a id="L992"></a> 992    let private applyBufferedTestResults
+<a id="L993"></a> 993      (sessionId: string option)
+<a id="L994"></a> 994      (batches: Features.LiveTesting.TestRunResult array list)
+<a id="L995"></a> 995      (model: SageFsModel)
+<a id="L996"></a> 996      =
+<a id="L997"></a> 997      let nonEmptyBatches =
+<a id="L998"></a> 998        batches |&gt; List.filter (fun batch -&gt; not (Array.isEmpty batch))
+<a id="L999"></a> 999      match nonEmptyBatches with
+<a id="L1000"></a>1000      | [] -&gt;
+<a id="L1001"></a>1001        model, []
+<a id="L1002"></a>1002      | _ -&gt;
+<a id="L1003"></a>1003        let applySw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L1004"></a>1004        let mergeSw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L1005"></a>1005        // Merge into the TARGET session&#39;s own cycle — never the shared primary
+<a id="L1006"></a>1006        // unconditionally — so two sessions&#39; results (even for colliding TestIds
+<a id="L1007"></a>1007        // across two checkouts of one repo) can never clobber each other.
+<a id="L1008"></a>1008        let model&#39;, outcome =
+<a id="L1009"></a>1009          tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1010"></a>1010            // A run the code was edited under judged older code: its verdicts never become the rows.
+<a id="L1011"></a>1011            let batches = nonEmptyBatches |&gt; List.map (Features.LiveTesting.SupersededResults.mark cycle.TestState.RunPhases)
+<a id="L1012"></a>1012            let allResults = batches |&gt; List.collect Array.toList
+<a id="L1013"></a>1013            // Each result is marked with what the run it belongs to ran against, BEFORE the rows are
+<a id="L1014"></a>1014            // computed from it, so a row never shows a verdict with the wrong provenance.
+<a id="L1015"></a>1015            let provenance = Features.LiveTesting.RunBasis.provenanceOf cycle.RunBasis
+<a id="L1016"></a>1016            // Each sample carries the input epoch it ran under, and the quarantine is decided before the rows are
+<a id="L1017"></a>1017            // computed, so a quarantined row never shows its last verdict.
+<a id="L1018"></a>1018            let history =
+<a id="L1019"></a>1019              allResults
+<a id="L1020"></a>1020              |&gt; List.fold (fun h r -&gt; Features.LiveTesting.FlakyDetection.recordResult cycle.TestState.InputEpoch r.TestId r.Result h) cycle.TestState.FlakyHistory
+<a id="L1021"></a>1021            let latest = allResults |&gt; List.fold (fun m r -&gt; Map.add r.TestId r m) cycle.TestState.LastResults
+<a id="L1022"></a>1022            let stamped =
+<a id="L1023"></a>1023              { cycle.TestState with
+<a id="L1024"></a>1024                  FlakyHistory = history
+<a id="L1025"></a>1025                  Quarantined = Features.LiveTesting.QuarantineLogic.evaluateBatch allResults history latest DateTimeOffset.UtcNow cycle.TestState.Quarantined
+<a id="L1026"></a>1026                  Provenances =
+<a id="L1027"></a>1027                    allResults
+<a id="L1028"></a>1028                    |&gt; List.fold (fun all result -&gt; Map.add result.TestId provenance all) cycle.TestState.Provenances }
+<a id="L1029"></a>1029            let merged, changedEntries =
+<a id="L1030"></a>1030              Features.LiveTesting.LiveTesting.mergeBufferedResultsWithUpdatedStatusEntriesAndChangedEntries
+<a id="L1031"></a>1031                stamped
+<a id="L1032"></a>1032                batches
+<a id="L1033"></a>1033            let mergedWithHistory = Features.LiveTesting.RequestedRuns.stampResults sessionId allResults merged
+<a id="L1034"></a>1034            let refresh =
+<a id="L1035"></a>1035              match Array.isEmpty changedEntries with
+<a id="L1036"></a>1036              | true -&gt; LiveTestingStatusRefresh.KeepExisting
+<a id="L1037"></a>1037              | false -&gt; LiveTestingStatusRefresh.PatchChangedEntries changedEntries
+<a id="L1038"></a>1038            let cycle&#39;, timings = finalizeLiveTestingState refresh cycle mergedWithHistory
+<a id="L1039"></a>1039            cycle&#39;, (timings, changedEntries, batches)) model
+<a id="L1040"></a>1040        mergeSw.Stop()
+<a id="L1041"></a>1041        Instrumentation.liveTestingBufferedMergeMs.Record(mergeSw.Elapsed.TotalMilliseconds)
+<a id="L1042"></a>1042        let pendingResults =
+<a id="L1043"></a>1043          PendingRunSummary.addBatches (outcome |&gt; Option.map (fun (_, _, batches) -&gt; batches) |&gt; Option.defaultValue nonEmptyBatches) model.PendingRunSummary
+<a id="L1044"></a>1044        applySw.Stop()
+<a id="L1045"></a>1045        Instrumentation.liveTestingBufferedApplyMs.Record(applySw.Elapsed.TotalMilliseconds)
+<a id="L1046"></a>1046        match outcome with
+<a id="L1047"></a>1047        | None -&gt; model, []
+<a id="L1048"></a>1048        | Some (timings, changedEntries, _) -&gt;
+<a id="L1049"></a>1049          match timings with
+<a id="L1050"></a>1050          | Some phaseTimings when applySw.Elapsed.TotalMilliseconds &gt;= 100.0 -&gt;
+<a id="L1051"></a>1051            Utils.Log.warn
+<a id="L1052"></a>1052              &quot;[LiveTesting] Slow buffered apply: total=%.1fms merge=%.1fms summary=%.1fms narratives=%.1fms annotations=%.1fms batches=%d changed=%d&quot;
+<a id="L1053"></a>1053              applySw.Elapsed.TotalMilliseconds
+<a id="L1054"></a>1054              mergeSw.Elapsed.TotalMilliseconds
+<a id="L1055"></a>1055              phaseTimings.SummaryMs
+<a id="L1056"></a>1056              phaseTimings.NarrativesMs
+<a id="L1057"></a>1057              phaseTimings.AnnotationsMs
+<a id="L1058"></a>1058              nonEmptyBatches.Length
+<a id="L1059"></a>1059              changedEntries.Length
+<a id="L1060"></a>1060          | _ -&gt; ()
+<a id="L1061"></a>1061          { model&#39; with PendingRunSummary = pendingResults }, []
+<a id="L1062"></a>1062  
+<a id="L1063"></a>1063    let update (msg: SageFsMsg) (model: SageFsModel) : SageFsModel * SageFsEffect list =
+<a id="L1064"></a>1064      match msg with
+<a id="L1065"></a>1065      | SageFsMsg.Editor action -&gt;
+<a id="L1066"></a>1066        let action = remapForPrompt action model.Editor.Prompt
+<a id="L1067"></a>1067        match action with
+<a id="L1068"></a>1068        | EditorAction.SessionSelect -&gt;
+<a id="L1069"></a>1069          match resolveSessionId model with
+<a id="L1070"></a>1070          | Some sid -&gt;
+<a id="L1071"></a>1071            let newEditor, _ = EditorUpdate.update action model.Editor
+<a id="L1072"></a>1072            { model with Editor = newEditor },
+<a id="L1073"></a>1073            [SageFsEffect.Editor (EditorEffect.RequestSessionSwitch sid)]
+<a id="L1074"></a>1074          | None -&gt; model, []
+<a id="L1075"></a>1075        | EditorAction.SessionDelete -&gt;
+<a id="L1076"></a>1076          match resolveSessionId model with
+<a id="L1077"></a>1077          | Some sid -&gt;
+<a id="L1078"></a>1078            let newEditor, _ = EditorUpdate.update action model.Editor
+<a id="L1079"></a>1079            { model with Editor = newEditor },
+<a id="L1080"></a>1080            [SageFsEffect.Editor (EditorEffect.RequestSessionStop sid)]
+<a id="L1081"></a>1081          | None -&gt; model, []
+<a id="L1082"></a>1082        | EditorAction.SessionStopOthers -&gt;
+<a id="L1083"></a>1083          let activeId = ActiveSession.sessionId model.Sessions.ActiveSessionId
+<a id="L1084"></a>1084          let others =
+<a id="L1085"></a>1085            model.Sessions.Sessions
+<a id="L1086"></a>1086            |&gt; List.filter (fun s -&gt; Some s.Id &lt;&gt; activeId)
+<a id="L1087"></a>1087            |&gt; List.map (fun s -&gt; SageFsEffect.Editor (EditorEffect.RequestSessionStop (SessionId.value s.Id)))
+<a id="L1088"></a>1088          model, others
+<a id="L1089"></a>1089        | EditorAction.SessionCycleNext -&gt;
+<a id="L1090"></a>1090          let count = model.Sessions.Sessions.Length
+<a id="L1091"></a>1091          match count &lt;= 1 with
+<a id="L1092"></a>1092          | true -&gt; model, []
+<a id="L1093"></a>1093          | false -&gt;
+<a id="L1094"></a>1094            let currentIdx = model.Editor.SelectedSessionIndex |&gt; Option.defaultValue 0
+<a id="L1095"></a>1095            let nextIdx = (currentIdx + 1) % count
+<a id="L1096"></a>1096            let sid = model.Sessions.Sessions.[nextIdx].Id
+<a id="L1097"></a>1097            let newEditor = { model.Editor with SelectedSessionIndex = Some nextIdx }
+<a id="L1098"></a>1098            { model with Editor = newEditor },
+<a id="L1099"></a>1099            [SageFsEffect.Editor (EditorEffect.RequestSessionSwitch (SessionId.value sid))]
+<a id="L1100"></a>1100        | EditorAction.SessionCyclePrev -&gt;
+<a id="L1101"></a>1101          let count = model.Sessions.Sessions.Length
+<a id="L1102"></a>1102          match count &lt;= 1 with
+<a id="L1103"></a>1103          | true -&gt; model, []
+<a id="L1104"></a>1104          | false -&gt;
+<a id="L1105"></a>1105            let currentIdx = model.Editor.SelectedSessionIndex |&gt; Option.defaultValue 0
+<a id="L1106"></a>1106            let prevIdx = (currentIdx - 1 + count) % count
+<a id="L1107"></a>1107            let sid = model.Sessions.Sessions.[prevIdx].Id
+<a id="L1108"></a>1108            let newEditor = { model.Editor with SelectedSessionIndex = Some prevIdx }
+<a id="L1109"></a>1109            { model with Editor = newEditor },
+<a id="L1110"></a>1110            [SageFsEffect.Editor (EditorEffect.RequestSessionSwitch (SessionId.value sid))]
+<a id="L1111"></a>1111        | EditorAction.ClearOutput -&gt;
+<a id="L1112"></a>1112          // Clear active session&#39;s buffer; new store instance for ref inequality (triggers render)
+<a id="L1113"></a>1113          let activeId =
+<a id="L1114"></a>1114            match model.Sessions.ActiveSessionId with
+<a id="L1115"></a>1115            | ActiveSession.Viewing sid -&gt; SessionId.value sid
+<a id="L1116"></a>1116            | ActiveSession.AwaitingSession -&gt; &quot;&quot;
+<a id="L1117"></a>1117          model.RecentOutput.Clear(activeId)
+<a id="L1118"></a>1118          { model with RecentOutput = SessionOutputStore.empty },
+<a id="L1119"></a>1119          []
+<a id="L1120"></a>1120        | EditorAction.ConfigureWarmupAutoOpen -&gt;
+<a id="L1121"></a>1121          let workingDir = resolveConfigWorkingDirectory model
+<a id="L1122"></a>1122          model,
+<a id="L1123"></a>1123          [SageFsEffect.Editor (EditorEffect.RequestConfigureWarmupAutoOpen workingDir)]
+<a id="L1124"></a>1124        | EditorAction.SessionNavDown | EditorAction.SessionSetIndex _ -&gt;
+<a id="L1125"></a>1125          let newEditor, effects = EditorUpdate.update action model.Editor
+<a id="L1126"></a>1126          // Clamp index to session count
+<a id="L1127"></a>1127          let clamped =
+<a id="L1128"></a>1128            match newEditor.SelectedSessionIndex with
+<a id="L1129"></a>1129            | Some idx -&gt; { newEditor with SelectedSessionIndex = Some (min idx (max 0 (model.Sessions.Sessions.Length - 1))) }
+<a id="L1130"></a>1130            | None -&gt; newEditor
+<a id="L1131"></a>1131          { model with Editor = clamped },
+<a id="L1132"></a>1132          effects |&gt; List.map SageFsEffect.Editor
+<a id="L1133"></a>1133        | EditorAction.CreateSession _ when model.CreatingSession -&gt;
+<a id="L1134"></a>1134          // Prevent duplicate session creation while one is in progress
+<a id="L1135"></a>1135          model, []
+<a id="L1136"></a>1136        | _ -&gt;
+<a id="L1137"></a>1137          let newEditor, effects = EditorUpdate.update action model.Editor
+<a id="L1138"></a>1138          let isCreating =
+<a id="L1139"></a>1139            effects |&gt; List.exists (function EditorEffect.RequestSessionCreate _ -&gt; true | _ -&gt; false)
+<a id="L1140"></a>1140          let creatingSession = model.CreatingSession || isCreating
+<a id="L1141"></a>1141          let updatedModel =
+<a id="L1142"></a>1142            match obj.ReferenceEquals(newEditor, model.Editor) &amp;&amp; creatingSession = model.CreatingSession with
+<a id="L1143"></a>1143            | true -&gt; model
+<a id="L1144"></a>1144            | false -&gt;
+<a id="L1145"></a>1145              { model with
+<a id="L1146"></a>1146                  Editor = newEditor
+<a id="L1147"></a>1147                  CreatingSession = creatingSession }
+<a id="L1148"></a>1148          updatedModel,
+<a id="L1149"></a>1149          effects |&gt; List.map SageFsEffect.Editor
+<a id="L1150"></a>1150  
+<a id="L1151"></a>1151      | SageFsMsg.BufferedTestResults buffered -&gt;
+<a id="L1152"></a>1152        applyBufferedTestResults buffered.SessionId buffered.Batches model
+<a id="L1153"></a>1153  
+<a id="L1154"></a>1154      | SageFsMsg.Event event -&gt;
+<a id="L1155"></a>1155        match event with
+<a id="L1156"></a>1156        | TuiEvent.EvalCompleted (sid, output, diags) -&gt;
+<a id="L1157"></a>1157          let line = {
+<a id="L1158"></a>1158            Kind = OutputKind.Result
+<a id="L1159"></a>1159            Text = output
+<a id="L1160"></a>1160            Timestamp = DateTime.UtcNow
+<a id="L1161"></a>1161            SessionId = sid
+<a id="L1162"></a>1162          }
+<a id="L1163"></a>1163          { model with
+<a id="L1164"></a>1164              RecentOutput = SageFsModel.addOutputLine line model.RecentOutput
+<a id="L1165"></a>1165              Diagnostics = model.Diagnostics |&gt; Map.add sid diags; EvalsFinished = EvalTally.record sid model.EvalsFinished }, []
+<a id="L1166"></a>1166  
+<a id="L1167"></a>1167        | TuiEvent.EvalFailed (sid, error) -&gt;
+<a id="L1168"></a>1168          let line = {
+<a id="L1169"></a>1169            Kind = OutputKind.Failure
+<a id="L1170"></a>1170            Text = error
+<a id="L1171"></a>1171            Timestamp = DateTime.UtcNow
+<a id="L1172"></a>1172            SessionId = sid
+<a id="L1173"></a>1173          }
+<a id="L1174"></a>1174          let clearCreating = error.Contains &quot;Create failed:&quot;
+<a id="L1175"></a>1175          { model with
+<a id="L1176"></a>1176              RecentOutput = SageFsModel.addOutputLine line model.RecentOutput
+<a id="L1177"></a>1177              CreatingSession = (match clearCreating with | true -&gt; false | false -&gt; model.CreatingSession); EvalsFinished = EvalTally.record sid model.EvalsFinished }, []
+<a id="L1178"></a>1178  
+<a id="L1179"></a>1179        | TuiEvent.EvalStarted (sid, code) -&gt;
+<a id="L1180"></a>1180          let line = {
+<a id="L1181"></a>1181            Kind = OutputKind.Info
+<a id="L1182"></a>1182            Text = code
+<a id="L1183"></a>1183            Timestamp = DateTime.UtcNow
+<a id="L1184"></a>1184            SessionId = sid
+<a id="L1185"></a>1185          }
+<a id="L1186"></a>1186          { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput }, []
+<a id="L1187"></a>1187  
+<a id="L1188"></a>1188        | TuiEvent.EvalCancelled sid -&gt;
+<a id="L1189"></a>1189          let line = {
+<a id="L1190"></a>1190            Kind = OutputKind.Info
+<a id="L1191"></a>1191            Text = &quot;Eval cancelled&quot;
+<a id="L1192"></a>1192            Timestamp = DateTime.UtcNow
+<a id="L1193"></a>1193            SessionId = sid
+<a id="L1194"></a>1194          }
+<a id="L1195"></a>1195          { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput; EvalsFinished = EvalTally.record sid model.EvalsFinished }, []
+<a id="L1196"></a>1196  
+<a id="L1197"></a>1197        | TuiEvent.OutputEmitted line -&gt;
+<a id="L1198"></a>1198          { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput }, []
+<a id="L1199"></a>1199  
+<a id="L1200"></a>1200        | TuiEvent.CompletionReady items -&gt;
+<a id="L1201"></a>1201          let menu = {
+<a id="L1202"></a>1202            Items = items
+<a id="L1203"></a>1203            SelectedIndex = 0
+<a id="L1204"></a>1204            FilterText = &quot;&quot;
+<a id="L1205"></a>1205          }
+<a id="L1206"></a>1206          { model with
+<a id="L1207"></a>1207              Editor = { model.Editor with CompletionMenu = Some menu } }, []
+<a id="L1208"></a>1208  
+<a id="L1209"></a>1209        | TuiEvent.DiagnosticsUpdated (sid, diags) -&gt;
+<a id="L1210"></a>1210          { model with Diagnostics = model.Diagnostics |&gt; Map.add sid diags }, []
+<a id="L1211"></a>1211  
+<a id="L1212"></a>1212        | TuiEvent.SessionCreated snap -&gt;
+<a id="L1213"></a>1213          let isFirst = model.Sessions.ActiveSessionId = ActiveSession.AwaitingSession
+<a id="L1214"></a>1214          let existing = model.Sessions.Sessions |&gt; List.exists (fun s -&gt; s.Id = snap.Id)
+<a id="L1215"></a>1215          let sessions =
+<a id="L1216"></a>1216            match existing with
+<a id="L1217"></a>1217            | true -&gt;
+<a id="L1218"></a>1218              model.Sessions.Sessions |&gt; List.map (fun s -&gt; match s.Id = snap.Id with | true -&gt; snap | false -&gt; s)
+<a id="L1219"></a>1219            | false -&gt;
+<a id="L1220"></a>1220              snap :: model.Sessions.Sessions
+<a id="L1221"></a>1221          let watcherEffects =
+<a id="L1222"></a>1222            match watchingActivation (SessionId.value snap.Id) model with
+<a id="L1223"></a>1223            | Features.LiveTesting.LiveTestingActivation.Active -&gt;
+<a id="L1224"></a>1224              [ SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.RegisterFileWatcher
+<a id="L1225"></a>1225                  (SessionId.value snap.Id, snap.WorkingDirectory)) ]
+<a id="L1226"></a>1226            | Features.LiveTesting.LiveTestingActivation.Inactive -&gt; []
+<a id="L1227"></a>1227          { model with
+<a id="L1228"></a>1228              CreatingSession = false
+<a id="L1229"></a>1229              Sessions = {
+<a id="L1230"></a>1230                model.Sessions with
+<a id="L1231"></a>1231                  Sessions = sessions
+<a id="L1232"></a>1232                  ActiveSessionId =
+<a id="L1233"></a>1233                    match isFirst with
+<a id="L1234"></a>1234                    | true -&gt; ActiveSession.Viewing snap.Id
+<a id="L1235"></a>1235                    | false -&gt; model.Sessions.ActiveSessionId } }, watcherEffects
+<a id="L1236"></a>1236  
+<a id="L1237"></a>1237        | TuiEvent.SessionsRefreshed snaps -&gt;
+<a id="L1238"></a>1238          let activeId = model.Sessions.ActiveSessionId
+<a id="L1239"></a>1239          let merged = snaps
+<a id="L1240"></a>1240          let activeVanished =
+<a id="L1241"></a>1241            ActiveSession.sessionId activeId
+<a id="L1242"></a>1242            |&gt; Option.exists (fun id -&gt; not (List.exists (fun (s: SessionSnapshot) -&gt; s.Id = id) merged))
+<a id="L1243"></a>1243          let activeId&#39; =
+<a id="L1244"></a>1244            match activeId, merged with
+<a id="L1245"></a>1245            | ActiveSession.AwaitingSession, head :: _ -&gt; ActiveSession.Viewing head.Id
+<a id="L1246"></a>1246            | ActiveSession.Viewing _, head :: _ when activeVanished -&gt; ActiveSession.Viewing head.Id
+<a id="L1247"></a>1247            | ActiveSession.Viewing _, [] when activeVanished -&gt; ActiveSession.AwaitingSession
+<a id="L1248"></a>1248            | _ -&gt; activeId
+<a id="L1249"></a>1249          let retired =
+<a id="L1250"></a>1250            SessionTestAttribution.retiring model.Sessions.Sessions merged
+<a id="L1251"></a>1251            |&gt; List.fold (fun m sid -&gt; retireSessionLiveTesting sid activeId&#39; m) model
+<a id="L1252"></a>1252          // Short-circuit: if sessions and active ID are unchanged, return same model (no render)
+<a id="L1253"></a>1253          match merged = model.Sessions.Sessions &amp;&amp; activeId&#39; = activeId &amp;&amp; obj.ReferenceEquals(retired, model) with
+<a id="L1254"></a>1254          | true -&gt; model, []
+<a id="L1255"></a>1255          | false -&gt;
+<a id="L1256"></a>1256            { retired with
+<a id="L1257"></a>1257                Sessions = {
+<a id="L1258"></a>1258                  retired.Sessions with
+<a id="L1259"></a>1259                    Sessions = merged
+<a id="L1260"></a>1260                    ActiveSessionId = activeId&#39; } }, []
+<a id="L1261"></a>1261  
+<a id="L1262"></a>1262        | TuiEvent.SessionStatusChanged (sessionId, status) -&gt;
+<a id="L1263"></a>1263          let priorSession =
+<a id="L1264"></a>1264            model.Sessions.Sessions
+<a id="L1265"></a>1265            |&gt; List.tryFind (fun s -&gt; SessionId.value s.Id = sessionId)
+<a id="L1266"></a>1266  
+<a id="L1267"></a>1267          let isWatcherEligible sessionStatus =
+<a id="L1268"></a>1268            match sessionStatus with
+<a id="L1269"></a>1269            | SessionDisplayStatus.Running
+<a id="L1270"></a>1270            | SessionDisplayStatus.Idle -&gt; true
+<a id="L1271"></a>1271            | _ -&gt; false
+<a id="L1272"></a>1272  
+<a id="L1273"></a>1273          let watcherEffects =
+<a id="L1274"></a>1274            match watchingActivation sessionId model, priorSession with
+<a id="L1275"></a>1275            | LiveTestingActivation.Active, Some session when not (isWatcherEligible session.Status) &amp;&amp; isWatcherEligible status -&gt;
+<a id="L1276"></a>1276                [ SageFsEffect.TestCycle (
+<a id="L1277"></a>1277                    Features.LiveTesting.TestCycleEffect.RegisterFileWatcher (
+<a id="L1278"></a>1278                      sessionId,
+<a id="L1279"></a>1279                      session.WorkingDirectory)) ]
+<a id="L1280"></a>1280            // Phase 3.6 dispose/recreate lifecycle: a hard reset emits
+<a id="L1281"></a>1281            // SessionStatusChanged(Running -&gt; Restarting); the worker is being
+<a id="L1282"></a>1282            // torn down, so the watcher claim must be released or the fresh
+<a id="L1283"></a>1283            // worker&#39;s registration doubles up on a stale FileSystemWatcher.
+<a id="L1284"></a>1284            // Register-on-Running (above) recreates the claim after restart.
+<a id="L1285"></a>1285            | LiveTestingActivation.Active, Some session when isWatcherEligible session.Status &amp;&amp; not (isWatcherEligible status) -&gt;
+<a id="L1286"></a>1286                [ SageFsEffect.TestCycle (
+<a id="L1287"></a>1287                    Features.LiveTesting.TestCycleEffect.DisposeFileWatcher (
+<a id="L1288"></a>1288                      sessionId,
+<a id="L1289"></a>1289                      session.WorkingDirectory)) ]
+<a id="L1290"></a>1290            | _ -&gt; []
+<a id="L1291"></a>1291  
+<a id="L1292"></a>1292          { model with
+<a id="L1293"></a>1293              Sessions = {
+<a id="L1294"></a>1294                model.Sessions with
+<a id="L1295"></a>1295                  Sessions =
+<a id="L1296"></a>1296                    model.Sessions.Sessions
+<a id="L1297"></a>1297                    |&gt; List.map (fun s -&gt;
+<a id="L1298"></a>1298                      match SessionId.value s.Id = sessionId with
+<a id="L1299"></a>1299                      | true -&gt; { s with Status = status }
+<a id="L1300"></a>1300                      | false -&gt; s) } }, watcherEffects
+<a id="L1301"></a>1301  
+<a id="L1302"></a>1302        | TuiEvent.SessionSwitched (fromIdStr, toIdStr) -&gt;
+<a id="L1303"></a>1303          match SessionId.validate toIdStr with
+<a id="L1304"></a>1304          | Error _ -&gt; model, []
+<a id="L1305"></a>1305          | Ok toId -&gt;
+<a id="L1306"></a>1306          let liveTestingSwapped =
+<a id="L1307"></a>1307            switchActiveLiveTestingState fromIdStr toIdStr model
+<a id="L1308"></a>1308  
+<a id="L1309"></a>1309          { liveTestingSwapped with
+<a id="L1310"></a>1310              SessionContext = None
+<a id="L1311"></a>1311              Sessions = {
+<a id="L1312"></a>1312                liveTestingSwapped.Sessions with
+<a id="L1313"></a>1313                  ActiveSessionId = ActiveSession.Viewing toId } }, []
+<a id="L1314"></a>1314  
+<a id="L1315"></a>1315        | TuiEvent.SessionStopped sessionId -&gt;
+<a id="L1316"></a>1316          model.RecentOutput.Remove(sessionId)
+<a id="L1317"></a>1317          let stoppedSession =
+<a id="L1318"></a>1318            model.Sessions.Sessions |&gt; List.tryFind (fun s -&gt; SessionId.value s.Id = sessionId)
+<a id="L1319"></a>1319          let remaining =
+<a id="L1320"></a>1320            model.Sessions.Sessions
+<a id="L1321"></a>1321            |&gt; List.filter (fun s -&gt; SessionId.value s.Id &lt;&gt; sessionId)
+<a id="L1322"></a>1322          let wasActive =
+<a id="L1323"></a>1323            match model.Sessions.ActiveSessionId with
+<a id="L1324"></a>1324            | ActiveSession.Viewing id -&gt; SessionId.value id = sessionId
+<a id="L1325"></a>1325            | ActiveSession.AwaitingSession -&gt; false
+<a id="L1326"></a>1326          let newActive =
+<a id="L1327"></a>1327            match wasActive with
+<a id="L1328"></a>1328            | true -&gt;
+<a id="L1329"></a>1329              remaining
+<a id="L1330"></a>1330              |&gt; List.tryHead
+<a id="L1331"></a>1331              |&gt; Option.map (fun s -&gt; ActiveSession.Viewing s.Id)
+<a id="L1332"></a>1332              |&gt; Option.defaultValue ActiveSession.AwaitingSession
+<a id="L1333"></a>1333            | false -&gt; model.Sessions.ActiveSessionId
+<a id="L1334"></a>1334          let watcherEffects =
+<a id="L1335"></a>1335            match stoppedSession with
+<a id="L1336"></a>1336            | Some s -&gt;
+<a id="L1337"></a>1337              [ SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.DisposeFileWatcher
+<a id="L1338"></a>1338                  (sessionId, s.WorkingDirectory)) ]
+<a id="L1339"></a>1339            | None -&gt; []
+<a id="L1340"></a>1340          // Discards the stopped session&#39;s tests, including from Primary if it owned it.
+<a id="L1341"></a>1341          let retired = retireSessionLiveTesting sessionId newActive model
+<a id="L1342"></a>1342          { retired with
+<a id="L1343"></a>1343              Sessions = {
+<a id="L1344"></a>1344                retired.Sessions with
+<a id="L1345"></a>1345                  Sessions = remaining
+<a id="L1346"></a>1346                  ActiveSessionId = newActive }
+<a id="L1347"></a>1347              Diagnostics = model.Diagnostics |&gt; Map.remove sessionId }, watcherEffects
+<a id="L1348"></a>1348  
+<a id="L1349"></a>1349        | TuiEvent.SessionStale (sessionId, _) -&gt;
+<a id="L1350"></a>1350          { model with
+<a id="L1351"></a>1351              Sessions = {
+<a id="L1352"></a>1352                model.Sessions with
+<a id="L1353"></a>1353                  Sessions =
+<a id="L1354"></a>1354                    model.Sessions.Sessions
+<a id="L1355"></a>1355                    |&gt; List.map (fun s -&gt;
+<a id="L1356"></a>1356                      match SessionId.value s.Id = sessionId with
+<a id="L1357"></a>1357                      | true -&gt; { s with Status = SessionDisplayStatus.Idle }
+<a id="L1358"></a>1358                      | false -&gt; s) } }, []
+<a id="L1359"></a>1359  
+<a id="L1360"></a>1360        | TuiEvent.FileChanged _ -&gt; model, []
+<a id="L1361"></a>1361  
+<a id="L1362"></a>1362        | TuiEvent.FileReloaded (path, _, result) -&gt;
+<a id="L1363"></a>1363          let activeId = ActiveSession.sessionId model.Sessions.ActiveSessionId |&gt; Option.map SessionId.value |&gt; Option.defaultValue &quot;&quot;
+<a id="L1364"></a>1364          let line =
+<a id="L1365"></a>1365            match result with
+<a id="L1366"></a>1366            | Ok msg -&gt;
+<a id="L1367"></a>1367              { Kind = OutputKind.Info
+<a id="L1368"></a>1368                Text = sprintf &quot;Reloaded %s: %s&quot; path msg
+<a id="L1369"></a>1369                Timestamp = DateTime.UtcNow
+<a id="L1370"></a>1370                SessionId = activeId }
+<a id="L1371"></a>1371            | Error err -&gt;
+<a id="L1372"></a>1372              { Kind = OutputKind.Failure
+<a id="L1373"></a>1373                Text = sprintf &quot;Reload failed %s: %s&quot; path err
+<a id="L1374"></a>1374                Timestamp = DateTime.UtcNow
+<a id="L1375"></a>1375                SessionId = activeId }
+<a id="L1376"></a>1376          { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput }, []
+<a id="L1377"></a>1377  
+<a id="L1378"></a>1378        | TuiEvent.WarmupProgress(sid, step, total, msg) -&gt;
+<a id="L1379"></a>1379          let line = { Kind = OutputKind.Info; Text = sprintf &quot;[%d/%d] %s&quot; step total msg; Timestamp = DateTime.UtcNow; SessionId = SessionId.value sid }
+<a id="L1380"></a>1380          { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput }, []
+<a id="L1381"></a>1381  
+<a id="L1382"></a>1382        | TuiEvent.WarmupCompleted (_, failures) -&gt;
+<a id="L1383"></a>1383          let activeId = ActiveSession.sessionId model.Sessions.ActiveSessionId |&gt; Option.map SessionId.value |&gt; Option.defaultValue &quot;&quot;
+<a id="L1384"></a>1384          match failures.IsEmpty with
+<a id="L1385"></a>1385          | true -&gt;
+<a id="L1386"></a>1386            let line = {
+<a id="L1387"></a>1387              Kind = OutputKind.Info
+<a id="L1388"></a>1388              Text = &quot;Warmup complete&quot;
+<a id="L1389"></a>1389              Timestamp = DateTime.UtcNow
+<a id="L1390"></a>1390              SessionId = activeId
+<a id="L1391"></a>1391            }
+<a id="L1392"></a>1392            { model with RecentOutput = SageFsModel.addOutputLine line model.RecentOutput }, []
+<a id="L1393"></a>1393          | false -&gt;
+<a id="L1394"></a>1394            let lines =
+<a id="L1395"></a>1395              failures |&gt; List.map (fun f -&gt;
+<a id="L1396"></a>1396                { Kind = OutputKind.Failure
+<a id="L1397"></a>1397                  Text = sprintf &quot;Warmup failure: %s&quot; f
+<a id="L1398"></a>1398                  Timestamp = DateTime.UtcNow
+<a id="L1399"></a>1399                  SessionId = activeId })
+<a id="L1400"></a>1400            { model with RecentOutput = SageFsModel.addOutput lines model.RecentOutput }, []
+<a id="L1401"></a>1401  
+<a id="L1402"></a>1402        | TuiEvent.WarmupContextUpdated ctx -&gt;
+<a id="L1403"></a>1403          // Short-circuit: if warmup context is identical for every Elm-observable
+<a id="L1404"></a>1404          // hot-path field, skip update and avoid rerender/remap churn.
+<a id="L1405"></a>1405          match model.SessionContext with
+<a id="L1406"></a>1406          | Some existing when SessionContext.equivalentForElmHotPath existing ctx -&gt; model, []
+<a id="L1407"></a>1407          | _ -&gt;
+<a id="L1408"></a>1408            // Only show banner on first arrival; repeated dispatches (from periodic
+<a id="L1409"></a>1409            // RequestSessionList) just update context silently to avoid flooding output.
+<a id="L1410"></a>1410            let bannerLines =
+<a id="L1411"></a>1411              match model.SessionContext with
+<a id="L1412"></a>1412              | None -&gt; WarmupBanner.toOutputLines ctx
+<a id="L1413"></a>1413              | Some _ -&gt; []
+<a id="L1414"></a>1414            // Re-map any ReflectionOnly tests now that we have source file paths
+<a id="L1415"></a>1415            let sourceFiles = SessionTestAttribution.warmupFilesFor model.Sessions.Sessions model.LiveTesting.TestState ctx
+<a id="L1416"></a>1416            let lt =
+<a id="L1417"></a>1417              match Array.isEmpty sourceFiles with
+<a id="L1418"></a>1418              | true -&gt; model.LiveTesting
+<a id="L1419"></a>1419              | false -&gt;
+<a id="L1420"></a>1420                recomputeStatuses model.LiveTesting (fun s -&gt;
+<a id="L1421"></a>1421                  let remapped = Features.LiveTesting.SourceMapping.mapFromProjectFiles sourceFiles s.DiscoveredTests
+<a id="L1422"></a>1422                  { s with DiscoveredTests = remapped })
+<a id="L1423"></a>1423            let output =
+<a id="L1424"></a>1424              match bannerLines with
+<a id="L1425"></a>1425              | [] -&gt; model.RecentOutput
+<a id="L1426"></a>1426              | lines -&gt; SageFsModel.addOutput (List.rev lines) model.RecentOutput
+<a id="L1427"></a>1427            { model with
+<a id="L1428"></a>1428                SessionContext = Some ctx
+<a id="L1429"></a>1429                LiveTesting = lt
+<a id="L1430"></a>1430                RecentOutput = output }, []
+<a id="L1431"></a>1431  
+<a id="L1432"></a>1432        // ── Live testing events ──
+<a id="L1433"></a>1433        | TuiEvent.TestLocationsDetected (sessionId, detected, cases) -&gt;
+<a id="L1434"></a>1434          // Routed to the session that found them, not always Primary.
+<a id="L1435"></a>1435          let locations = SessionTestAttribution.locationsFor model.Sessions.Sessions sessionId detected
+<a id="L1436"></a>1436          let model&#39;, changed =
+<a id="L1437"></a>1437            tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L1438"></a>1438              let state = cycle.TestState
+<a id="L1439"></a>1439              let (sourceLocations, discovered) =
+<a id="L1440"></a>1440                Features.LiveTesting.TestLocationsApplied.apply locations cases state.DiscoveredTests
+<a id="L1441"></a>1441              match state.SourceLocations = sourceLocations &amp;&amp; state.DiscoveredTests = discovered with
+<a id="L1442"></a>1442              | true -&gt; cycle, false
+<a id="L1443"></a>1443              | false -&gt;
+<a id="L1444"></a>1444                recomputeStatuses cycle (fun s -&gt;
+<a id="L1445"></a>1445                  { s with SourceLocations = sourceLocations; DiscoveredTests = discovered }), true) model
+<a id="L1446"></a>1446          match changed with
+<a id="L1447"></a>1447          | Some true -&gt; model&#39;, []
+<a id="L1448"></a>1448          | _ -&gt; model, []
+<a id="L1449"></a>1449  
+<a id="L1450"></a>1450        | TuiEvent.TestsDiscovered (sessionId, tests) -&gt;
+<a id="L1451"></a>1451          // Discovery is routed to THIS session&#39;s own cycle (Primary when it&#39;s the
+<a id="L1452"></a>1452          // active session, its own Background cycle otherwise — see
+<a id="L1453"></a>1453          // `tryUpdateLiveTestingState`/`tryResolveLiveTestingTarget`). Two sessions
+<a id="L1454"></a>1454          // never share a `LiveTestState` any more, so two checkouts of the same repo
+<a id="L1455"></a>1455          // producing identical `TestId`s can no longer clobber each other&#39;s
+<a id="L1456"></a>1456          // attribution (the bug `TestSessionMap` used to paper over).
+<a id="L1457"></a>1457          let model&#39;, outcome =
+<a id="L1458"></a>1458            tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L1459"></a>1459              let state = cycle.TestState
+<a id="L1460"></a>1460              // This cycle belongs wholly to `sessionId` (see above), so a fresh
+<a id="L1461"></a>1461              // discovery pass WHOLESALE REPLACES its prior discovered tests —
+<a id="L1462"></a>1462              // matching the old TestSessionMap-era code&#39;s net effect (which
+<a id="L1463"></a>1463              // dropped every entry attributed to `sessionId` before merging in
+<a id="L1464"></a>1464              // the new ones). `mergeDiscoveredTests` itself only unions by
+<a id="L1465"></a>1465              // TestId and never expires anything, so passing `[||]` as
+<a id="L1466"></a>1466              // &quot;existing&quot; is what makes a renamed/removed test actually
+<a id="L1467"></a>1467              // disappear instead of accumulating forever.
+<a id="L1468"></a>1468              let withSourceMap =
+<a id="L1469"></a>1469                SessionTestAttribution.mapDiscovered model.Sessions.Sessions sessionId model.SessionContext state.SourceLocations
+<a id="L1470"></a>1470                  (Features.LiveTesting.LiveTesting.mergeDiscoveredTests [||] tests)
+<a id="L1471"></a>1471              let sessionDiscovery =
+<a id="L1472"></a>1472                Map.add sessionId Features.LiveTesting.DiscoveryProgress.Completed state.SessionDiscovery
+<a id="L1473"></a>1473              let locs =
+<a id="L1474"></a>1474                let emptyGraph : Features.CellDependencyGraph.CellGraph = { Cells = Map.empty; Edges = [] }
+<a id="L1475"></a>1475                Features.TestSourceResolver.resolveTestLocations emptyGraph (Array.toList tests)
+<a id="L1476"></a>1476              // Zero-test discovery defect: completing discovery with zero tests must
+<a id="L1477"></a>1477              // be observable. When discovery has NEVER completed (LastDiscoveryTime
+<a id="L1478"></a>1478              // still MinValue), stamping it now is a meaningful change even if the
+<a id="L1479"></a>1479              // test lists are both empty — it flips the derived discovery state from
+<a id="L1480"></a>1480              // Discovering to ReadyZeroTests. Without this, a zero-test discovery
+<a id="L1481"></a>1481              // against an empty state short-circuits and no client can ever learn
+<a id="L1482"></a>1482              // that discovery finished.
+<a id="L1483"></a>1483              let firstCompletion = state.LastDiscoveryTime = System.DateTimeOffset.MinValue
+<a id="L1484"></a>1484              let meaningfulChange =
+<a id="L1485"></a>1485                state.DiscoveredTests &lt;&gt; withSourceMap
+<a id="L1486"></a>1486                || state.SessionDiscovery &lt;&gt; sessionDiscovery
+<a id="L1487"></a>1487                || model.ResolvedSourceLocations &lt;&gt; locs
+<a id="L1488"></a>1488                || (firstCompletion &amp;&amp; state.Activation = Features.LiveTesting.LiveTestingActivation.Active)
+<a id="L1489"></a>1489              match meaningfulChange with
+<a id="L1490"></a>1490              | false -&gt; cycle, None
+<a id="L1491"></a>1491              | true -&gt;
+<a id="L1492"></a>1492                let cycle&#39; = recomputeStatuses cycle (fun s -&gt;
+<a id="L1493"></a>1493                  { s with
+<a id="L1494"></a>1494                      DiscoveredTests = withSourceMap
+<a id="L1495"></a>1495                      LastDiscoveryTime = System.DateTimeOffset.UtcNow
+<a id="L1496"></a>1496                      DiscoveryGeneration = s.DiscoveryGeneration + 1L
+<a id="L1497"></a>1497                      SessionDiscovery = sessionDiscovery })
+<a id="L1498"></a>1498                let effects =
+<a id="L1499"></a>1499                  match cycle&#39;.TestState.Activation = Features.LiveTesting.LiveTestingActivation.Active
+<a id="L1500"></a>1500                        &amp;&amp; not (Array.isEmpty tests) with
+<a id="L1501"></a>1501                  | true -&gt;
+<a id="L1502"></a>1502                    // Only trigger execution for the INCOMING session&#39;s tests, not all discovered.
+<a id="L1503"></a>1503                    // Other sessions&#39; tests belong to different workers and would return NotRun.
+<a id="L1504"></a>1504                    let incomingIds = tests |&gt; Array.map (fun tc -&gt; tc.Id)
+<a id="L1505"></a>1505                    Features.LiveTesting.LiveTestCycleState.triggerExecutionForAffected
+<a id="L1506"></a>1506                      incomingIds Features.LiveTesting.RunTrigger.FileSave (Some sessionId) cycle&#39;
+<a id="L1507"></a>1507                    |&gt; List.map SageFsEffect.TestCycle
+<a id="L1508"></a>1508                  | false -&gt; []
+<a id="L1509"></a>1509                cycle&#39;, Some (effects, locs)) model
+<a id="L1510"></a>1510          match outcome with
+<a id="L1511"></a>1511          | Some (Some (effects, locs)) -&gt; { model&#39; with ResolvedSourceLocations = locs }, effects
+<a id="L1512"></a>1512          | Some None -&gt; model, []
+<a id="L1513"></a>1513          | None -&gt; model, []
+<a id="L1514"></a>1514  
+<a id="L1515"></a>1515        | TuiEvent.LiveDiscoveryMerged (sessionId, tests) -&gt;
+<a id="L1516"></a>1516          // Same merge as `TestsDiscovered` immediately above (source mapping,
+<a id="L1517"></a>1517          // DiscoveryGeneration bump, zero-test completion) — deliberately
+<a id="L1518"></a>1518          // WITHOUT its auto-run-every-discovered-test effect, which exists
+<a id="L1519"></a>1519          // for the one-time activation baseline, not the per-keystroke
+<a id="L1520"></a>1520          // eval-then-affected loop (Brief 4 — see the TuiEvent doc comment).
+<a id="L1521"></a>1521          let model&#39;, outcome =
+<a id="L1522"></a>1522            tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L1523"></a>1523              let state = cycle.TestState
+<a id="L1524"></a>1524              let withSourceMap =
+<a id="L1525"></a>1525                SessionTestAttribution.mapDiscovered model.Sessions.Sessions sessionId model.SessionContext state.SourceLocations
+<a id="L1526"></a>1526                  (Features.LiveTesting.LiveTesting.mergeDiscoveredTests [||] tests)
+<a id="L1527"></a>1527              let sessionDiscovery =
+<a id="L1528"></a>1528                Map.add sessionId Features.LiveTesting.DiscoveryProgress.Completed state.SessionDiscovery
+<a id="L1529"></a>1529              let locs =
+<a id="L1530"></a>1530                let emptyGraph : Features.CellDependencyGraph.CellGraph = { Cells = Map.empty; Edges = [] }
+<a id="L1531"></a>1531                Features.TestSourceResolver.resolveTestLocations emptyGraph (Array.toList tests)
+<a id="L1532"></a>1532              let firstCompletion = state.LastDiscoveryTime = System.DateTimeOffset.MinValue
+<a id="L1533"></a>1533              let meaningfulChange =
+<a id="L1534"></a>1534                state.DiscoveredTests &lt;&gt; withSourceMap
+<a id="L1535"></a>1535                || state.SessionDiscovery &lt;&gt; sessionDiscovery
+<a id="L1536"></a>1536                || model.ResolvedSourceLocations &lt;&gt; locs
+<a id="L1537"></a>1537                || (firstCompletion &amp;&amp; state.Activation = Features.LiveTesting.LiveTestingActivation.Active)
+<a id="L1538"></a>1538              match meaningfulChange with
+<a id="L1539"></a>1539              | false -&gt; cycle, None
+<a id="L1540"></a>1540              | true -&gt;
+<a id="L1541"></a>1541                let cycle&#39; = recomputeStatuses cycle (fun s -&gt;
+<a id="L1542"></a>1542                  { s with
+<a id="L1543"></a>1543                      DiscoveredTests = withSourceMap
+<a id="L1544"></a>1544                      LastDiscoveryTime = System.DateTimeOffset.UtcNow
+<a id="L1545"></a>1545                      DiscoveryGeneration = s.DiscoveryGeneration + 1L
+<a id="L1546"></a>1546                      SessionDiscovery = sessionDiscovery })
+<a id="L1547"></a>1547                cycle&#39;, Some locs) model
+<a id="L1548"></a>1548          match outcome with
+<a id="L1549"></a>1549          | Some (Some locs) -&gt; { model&#39; with ResolvedSourceLocations = locs }, []
+<a id="L1550"></a>1550          | Some None -&gt; model, []
+<a id="L1551"></a>1551          | None -&gt; model, []
+<a id="L1552"></a>1552  
+<a id="L1553"></a>1553        | TuiEvent.TestSourceLocations locations -&gt;
+<a id="L1554"></a>1554          { model with ResolvedSourceLocations = locations }, []
+<a id="L1555"></a>1555  
+<a id="L1556"></a>1556        | TuiEvent.TestRunStarted (testIds, sessionId) -&gt;
+<a id="L1557"></a>1557          let model&#39;, _ =
+<a id="L1558"></a>1558            tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1559"></a>1559              let nextAffected = Set.ofArray testIds
+<a id="L1560"></a>1560              let changedIds = Set.union cycle.TestState.AffectedTests nextAffected
+<a id="L1561"></a>1561              let cycle&#39; =
+<a id="L1562"></a>1562                refreshStatusesForChangedIds cycle changedIds (fun priorState -&gt;
+<a id="L1563"></a>1563                  let phase, gen = TestRunPhase.startRun priorState.LastGeneration
+<a id="L1564"></a>1564                  let phases, displaced =
+<a id="L1565"></a>1565                    match sessionId with
+<a id="L1566"></a>1566                    | Some sid -&gt;
+<a id="L1567"></a>1567                      priorState.RunPhases |&gt; Map.add sid phase,
+<a id="L1568"></a>1568                      Features.LiveTesting.RequestedRuns.supersede sid gen priorState
+<a id="L1569"></a>1569                    | None -&gt; priorState.RunPhases, priorState
+<a id="L1570"></a>1570                  { displaced with LastGeneration = gen; AffectedTests = nextAffected; RunPhases = phases })
+<a id="L1571"></a>1571              cycle&#39;, ()) model
+<a id="L1572"></a>1572          model&#39;, []
+<a id="L1573"></a>1573  
+<a id="L1574"></a>1574        | TuiEvent.TestRunStartedAt (testIds, sessionId, generation) -&gt;
+<a id="L1575"></a>1575          let model&#39;, _ =
+<a id="L1576"></a>1576            tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L1577"></a>1577              let nextAffected = Set.ofArray testIds
+<a id="L1578"></a>1578              let changedIds = Set.union cycle.TestState.AffectedTests nextAffected
+<a id="L1579"></a>1579              let cycle&#39; =
+<a id="L1580"></a>1580                refreshStatusesForChangedIds cycle changedIds (fun priorState -&gt;
+<a id="L1581"></a>1581                  { Features.LiveTesting.RequestedRuns.started sessionId generation priorState with
+<a id="L1582"></a>1582                      AffectedTests = nextAffected })
+<a id="L1583"></a>1583              cycle&#39;, ()) model
+<a id="L1584"></a>1584          model&#39;, []
+<a id="L1585"></a>1585  
+<a id="L1586"></a>1586        | TuiEvent.TestResultsBatch (sessionId, results) -&gt;
+<a id="L1587"></a>1587          applyBufferedTestResults sessionId [ results ] model
+<a id="L1588"></a>1588  
+<a id="L1589"></a>1589        // A debug run&#39;s verdict lands on the row of the session that held the test. It is not a flake sample, a line of
+<a id="L1590"></a>1590        // the run summary or a discovery, and a ticket records once (DebugRunRecord).
+<a id="L1591"></a>1591        | TuiEvent.DebugRunFinished record -&gt;
+<a id="L1592"></a>1592          let recorded, _ =
+<a id="L1593"></a>1593            tryUpdateLiveTestingState (Some record.OwnerSession) (fun cycle -&gt;
+<a id="L1594"></a>1594              match Features.LiveTesting.DebugRunRecord.plan record cycle.DebugTickets with
+<a id="L1595"></a>1595              | None -&gt; cycle, ()
+<a id="L1596"></a>1596              | Some (changedIds, update, tickets) -&gt;
+<a id="L1597"></a>1597                { refreshStatusesForChangedIds cycle changedIds update with DebugTickets = tickets }, ()) model
+<a id="L1598"></a>1598          recorded, []
+<a id="L1599"></a>1599  
+<a id="L1600"></a>1600        | TuiEvent.TestRunCompleted sessionId -&gt;
+<a id="L1601"></a>1601          let model&#39;, replayEffects =
+<a id="L1602"></a>1602            tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1603"></a>1603              let priorState =
+<a id="L1604"></a>1604                match sessionId with
+<a id="L1605"></a>1605                | Some sid -&gt; Features.LiveTesting.RequestedRuns.completed sid cycle.TestState
+<a id="L1606"></a>1606                | None -&gt; cycle.TestState
+<a id="L1607"></a>1607              let changedIds = priorState.AffectedTests
+<a id="L1608"></a>1608              let updatedState =
+<a id="L1609"></a>1609                let phases =
+<a id="L1610"></a>1610                  match sessionId with
+<a id="L1611"></a>1611                  | Some sid -&gt; priorState.RunPhases |&gt; Map.add sid Features.LiveTesting.TestRunPhase.Idle
+<a id="L1612"></a>1612                  | None -&gt; priorState.RunPhases
+<a id="L1613"></a>1613                { priorState with AffectedTests = Set.empty; RunPhases = phases }
+<a id="L1614"></a>1614              let cycle&#39; =
+<a id="L1615"></a>1615                match Array.isEmpty priorState.StatusIndex.Entries with
+<a id="L1616"></a>1616                | true -&gt;
+<a id="L1617"></a>1617                  finalizeLiveTestingState
+<a id="L1618"></a>1618                    LiveTestingStatusRefresh.Recompute
+<a id="L1619"></a>1619                    cycle
+<a id="L1620"></a>1620                    updatedState
+<a id="L1621"></a>1621                  |&gt; fst
+<a id="L1622"></a>1622                | false -&gt;
+<a id="L1623"></a>1623                  let patchedState, changedEntries =
+<a id="L1624"></a>1624                    Features.LiveTesting.LiveTesting.patchStatusEntriesForChangedIds
+<a id="L1625"></a>1625                      priorState
+<a id="L1626"></a>1626                      updatedState
+<a id="L1627"></a>1627                      changedIds
+<a id="L1628"></a>1628                  finalizeLiveTestingState
+<a id="L1629"></a>1629                    (LiveTestingStatusRefresh.PatchChangedEntries changedEntries)
+<a id="L1630"></a>1630                    cycle
+<a id="L1631"></a>1631                    patchedState
+<a id="L1632"></a>1632                  |&gt; fst
+<a id="L1633"></a>1633              let replayEffects, cycle&#39;&#39; =
+<a id="L1634"></a>1634                Features.LiveTesting.LiveTestCycleState.promoteQueuedRebuild sessionId cycle&#39;
+<a id="L1635"></a>1635              cycle&#39;&#39;, replayEffects) model
+<a id="L1636"></a>1636          let summary =
+<a id="L1637"></a>1637            model&#39;.PendingRunSummary
+<a id="L1638"></a>1638            |&gt; PendingRunSummary.toOutputLine
+<a id="L1639"></a>1639          let completedModel =
+<a id="L1640"></a>1640            { model&#39; with
+<a id="L1641"></a>1641                PendingRunSummary = PendingRunSummary.empty
+<a id="L1642"></a>1642                RecentOutput = SageFsModel.addOutputLine summary model&#39;.RecentOutput }
+<a id="L1643"></a>1643          let completedEffects =
+<a id="L1644"></a>1644            replayEffects
+<a id="L1645"></a>1645            |&gt; Option.defaultValue []
+<a id="L1646"></a>1646            |&gt; List.map SageFsEffect.TestCycle
+<a id="L1647"></a>1647          // The run&#39;s results have all landed: confirm what ran against evaluated code, or judge what ran
+<a id="L1648"></a>1648          // against a build.
+<a id="L1649"></a>1649          let confirmedModel, confirmationEffects = completeRunBasis sessionId completedModel
+<a id="L1650"></a>1650          confirmedModel, completedEffects @ confirmationEffects
+<a id="L1651"></a>1651  
+<a id="L1652"></a>1652        | TuiEvent.EvaluatedRunBegan (sessionId, content, testIds) -&gt;
+<a id="L1653"></a>1653          let began, _ =
+<a id="L1654"></a>1654            tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt;
+<a id="L1655"></a>1655              { cycle with RunBasis = Features.LiveTesting.RunBasis.Evaluated (content, List.ofArray testIds) }, ()) model
+<a id="L1656"></a>1656          began, []
+<a id="L1657"></a>1657  
+<a id="L1658"></a>1658        | TuiEvent.BuildConfirmation (sessionId, event) -&gt;
+<a id="L1659"></a>1659          stepConfirmation (Some sessionId) event model
+<a id="L1660"></a>1660  
+<a id="L1661"></a>1661        | TuiEvent.LivePauseChanged (sessionId, pause) -&gt;
+<a id="L1662"></a>1662          let changed, planned =
+<a id="L1663"></a>1663            tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1664"></a>1664              let wasPaused = cycle.TestState.Pause
+<a id="L1665"></a>1665              let cycle&#39; = { cycle with TestState = { cycle.TestState with Pause = pause } }
+<a id="L1666"></a>1666              match wasPaused, pause with
+<a id="L1667"></a>1667              | Features.LiveTesting.LivePause.Paused, Features.LiveTesting.LivePause.Live -&gt;
+<a id="L1668"></a>1668                // Resuming judges what went stale while paused. The session&#39;s evaluated code followed every
+<a id="L1669"></a>1669                // edit meanwhile, so these run against it: the rows say so, and a real build confirms them.
+<a id="L1670"></a>1670                let toRun = Features.LiveTesting.PolicyFilter.resumeSelection cycle&#39;.TestState
+<a id="L1671"></a>1671                match Array.isEmpty toRun with
+<a id="L1672"></a>1672                | true -&gt; cycle&#39;, []
+<a id="L1673"></a>1673                | false -&gt;
+<a id="L1674"></a>1674                  let owner = Features.LiveTesting.LiveTestState.ownerSessionId cycle&#39;.TestState |&gt; Option.orElse sessionId
+<a id="L1675"></a>1675                  let sessionMaps =
+<a id="L1676"></a>1676                    owner
+<a id="L1677"></a>1677                    |&gt; Option.bind (fun sid -&gt; Map.tryFind sid cycle&#39;.InstrumentationMaps)
+<a id="L1678"></a>1678                    |&gt; Option.defaultValue [||]
+<a id="L1679"></a>1679                  let run =
+<a id="L1680"></a>1680                    Features.LiveTesting.TestCycleEffect.RunAffectedTests
+<a id="L1681"></a>1681                      { Tests = toRun
+<a id="L1682"></a>1682                        Trigger = Features.LiveTesting.RunTrigger.FileSave
+<a id="L1683"></a>1683                        TreeSitterElapsed = TimeSpan.Zero
+<a id="L1684"></a>1684                        FcsElapsed = TimeSpan.Zero
+<a id="L1685"></a>1685                        SessionId = owner
+<a id="L1686"></a>1686                        InstrumentationMaps = sessionMaps }
+<a id="L1687"></a>1687                  // The tests that run are the ones the eval just produced: the session&#39;s copies of them are
+<a id="L1688"></a>1688                  // the compiled ones, which do not know about the edits made while paused. So the run goes
+<a id="L1689"></a>1689                  // through the same eval-then-run the keystroke path uses, when there is a buffer to eval;
+<a id="L1690"></a>1690                  // that path also records that the verdicts are evaluated ones.
+<a id="L1691"></a>1691                  cycle&#39;,
+<a id="L1692"></a>1692                  Features.LiveTesting.TestCycleEffects.redirectToEvalBuffer
+<a id="L1693"></a>1693                    cycle&#39;.LatestContent
+<a id="L1694"></a>1694                    (cycle&#39;.ActiveFile |&gt; Option.defaultValue &quot;&quot;)
+<a id="L1695"></a>1695                    [ run ]
+<a id="L1696"></a>1696              | _ -&gt; cycle&#39;, []) model
+<a id="L1697"></a>1697          changed, (planned |&gt; Option.defaultValue [] |&gt; List.map SageFsEffect.TestCycle)
+<a id="L1698"></a>1698  
+<a id="L1699"></a>1699        | TuiEvent.LiveScopeChanged (sessionId, scope) -&gt;
+<a id="L1700"></a>1700          let scoped, _ =
+<a id="L1701"></a>1701            tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1702"></a>1702              { cycle with TestState = { cycle.TestState with Scope = scope } }, ()) model
+<a id="L1703"></a>1703          scoped, []
+<a id="L1704"></a>1704  
+<a id="L1705"></a>1705        | TuiEvent.LiveTestingEnabled -&gt;
+<a id="L1706"></a>1706          let lt =
+<a id="L1707"></a>1707            refreshStatusesKeepingEntries model.LiveTesting (fun s -&gt;
+<a id="L1708"></a>1708              { s with Activation = Features.LiveTesting.LiveTestingActivation.Active })
+<a id="L1709"></a>1709          { model with LiveTesting = lt }, []
+<a id="L1710"></a>1710  
+<a id="L1711"></a>1711        | TuiEvent.LiveTestingDisabled -&gt;
+<a id="L1712"></a>1712          let lt =
+<a id="L1713"></a>1713            refreshStatusesKeepingEntries model.LiveTesting (fun s -&gt;
+<a id="L1714"></a>1714              { s with Activation = Features.LiveTesting.LiveTestingActivation.Inactive })
+<a id="L1715"></a>1715          { model with LiveTesting = lt }, []
+<a id="L1716"></a>1716  
+<a id="L1717"></a>1717        | TuiEvent.AffectedTestsComputed (testIds, changedSymbolNames) -&gt;
+<a id="L1718"></a>1718          // Augment the worker&#39;s NAME-matched set with the live FCS symbol-use
+<a id="L1719"></a>1719          // graph so a test in another module that USES a changed symbol is not
+<a id="L1720"></a>1720          // missed (roast-7 &#167;4 follow-up). Fail-safe: augmentAffectedWithGraph
+<a id="L1721"></a>1721          // returns a superset — it can only add correct tests, never drop one.
+<a id="L1722"></a>1722          let testIds =
+<a id="L1723"></a>1723            Features.LiveTesting.LiveTestingHook.augmentAffectedWithGraph
+<a id="L1724"></a>1724              testIds changedSymbolNames model.LiveTesting.DepGraph
+<a id="L1725"></a>1725          let changedIds = Set.ofArray testIds
+<a id="L1726"></a>1726          let lt =
+<a id="L1727"></a>1727            refreshStatusesForChangedIds model.LiveTesting changedIds (fun s -&gt;
+<a id="L1728"></a>1728              { Features.LiveTesting.LiveTestState.noteReload s with AffectedTests = changedIds })
+<a id="L1729"></a>1729          // Primary belongs wholly to one session (see `LiveTestState.ownerSessionId`).
+<a id="L1730"></a>1730          let targetSession = Features.LiveTesting.LiveTestState.ownerSessionId lt.TestState
+<a id="L1731"></a>1731          // Quarantine gate: a test QuarantineLogic.evaluate quarantined (see
+<a id="L1732"></a>1732          // `evaluateQuarantineForBatch`) is excluded from the next selection —
+<a id="L1733"></a>1733          // closing the gap where QuarantineLogic had zero non-test callers.
+<a id="L1734"></a>1734          // Never silent: excluded ids are recorded on the cycle&#39;s LastDecision
+<a id="L1735"></a>1735          // (the existing suppressed/deferred reporting channel used for
+<a id="L1736"></a>1736          // policy-deferred tests) and echoed to the session output.
+<a id="L1737"></a>1737          let runIds, quarantinedIds =
+<a id="L1738"></a>1738            testIds
+<a id="L1739"></a>1739            |&gt; Array.partition (fun id -&gt; not (Features.LiveTesting.QuarantineLogic.isQuarantined id lt.TestState.Quarantined))
+<a id="L1740"></a>1740          let fullNameOf id =
+<a id="L1741"></a>1741            lt.TestState.DiscoveredTests
+<a id="L1742"></a>1742            |&gt; Array.tryFind (fun tc -&gt; tc.Id = id)
+<a id="L1743"></a>1743            |&gt; Option.map (fun tc -&gt; tc.FullName)
+<a id="L1744"></a>1744          let effects =
+<a id="L1745"></a>1745            Features.LiveTesting.LiveTestCycleState.triggerExecutionForAffected
+<a id="L1746"></a>1746              runIds Features.LiveTesting.RunTrigger.FileSave targetSession lt
+<a id="L1747"></a>1747            |&gt; List.map SageFsEffect.TestCycle
+<a id="L1748"></a>1748          // A busy session owes this run: the save that asked for it will not ask again.
+<a id="L1749"></a>1749          let lt = Features.LiveTesting.LiveTestCycleState.queueAffectedWhenBusy runIds Features.LiveTesting.RunTrigger.FileSave targetSession lt
+<a id="L1750"></a>1750          match Array.isEmpty quarantinedIds with
+<a id="L1751"></a>1751          | true -&gt; { model with LiveTesting = lt }, effects
+<a id="L1752"></a>1752          | false -&gt;
+<a id="L1753"></a>1753            let quarantinedNames = quarantinedIds |&gt; Array.choose fullNameOf
+<a id="L1754"></a>1754            let decision =
+<a id="L1755"></a>1755              Features.LiveTesting.LiveTestingDecision.fromSelection
+<a id="L1756"></a>1756                (Features.LiveTesting.RerunCause.FileSaved &quot;&quot;)
+<a id="L1757"></a>1757                Features.LiveTesting.SelectionPrecision.SuppressedByPolicy
+<a id="L1758"></a>1758                changedSymbolNames
+<a id="L1759"></a>1759                (runIds |&gt; Array.choose fullNameOf)
+<a id="L1760"></a>1760                quarantinedNames
+<a id="L1761"></a>1761                (sprintf &quot;%d test(s) quarantined for flakiness — excluded from this run.&quot; quarantinedNames.Length)
+<a id="L1762"></a>1762            let lt&#39; = { lt with TestState = { lt.TestState with LastDecision = Some decision } }
+<a id="L1763"></a>1763            let quarantineLine : OutputLine =
+<a id="L1764"></a>1764              { Kind = OutputKind.System
+<a id="L1765"></a>1765                Text = sprintf &quot;%s Quarantined (flaky), skipped: %s&quot; (Glyphs.text Glyph.Warn) (String.concat &quot;, &quot; quarantinedNames)
+<a id="L1766"></a>1766                Timestamp = DateTime.UtcNow
+<a id="L1767"></a>1767                SessionId = targetSession |&gt; Option.defaultValue &quot;&quot; }
+<a id="L1768"></a>1768            { model with
+<a id="L1769"></a>1769                LiveTesting = lt&#39;
+<a id="L1770"></a>1770                RecentOutput = SageFsModel.addOutputLine quarantineLine model.RecentOutput },
+<a id="L1771"></a>1771            effects
+<a id="L1772"></a>1772  
+<a id="L1773"></a>1773        | TuiEvent.RunTestsRequested (requestedSession, tests, requestId) -&gt;
+<a id="L1774"></a>1774          // Routed to its own cycle (Primary/Background — mirrors
+<a id="L1775"></a>1775          // CoverageBitmapCollected/TestRunStarted). `None` -&gt; Primary as before.
+<a id="L1776"></a>1776          let testIds = tests |&gt; Array.map (fun t -&gt; t.Id)
+<a id="L1777"></a>1777          let changedIds = Set.ofArray testIds
+<a id="L1778"></a>1778          let model&#39;, effects =
+<a id="L1779"></a>1779            tryUpdateLiveTestingState requestedSession (fun cycle -&gt;
+<a id="L1780"></a>1780              // Explicit session id wins; else the cycle&#39;s own owner, as before.
+<a id="L1781"></a>1781              let targetSession =
+<a id="L1782"></a>1782                match requestedSession with
+<a id="L1783"></a>1783                | Some _ -&gt; requestedSession
+<a id="L1784"></a>1784                | None -&gt; Features.LiveTesting.LiveTestState.ownerSessionId cycle.TestState
+<a id="L1785"></a>1785              let request (sessionMaps: Features.LiveTesting.InstrumentationMap array) : Features.LiveTesting.TestRunRequest =
+<a id="L1786"></a>1786                { Tests = tests
+<a id="L1787"></a>1787                  Trigger = Features.LiveTesting.RunTrigger.ExplicitRun
+<a id="L1788"></a>1788                  TreeSitterElapsed = System.TimeSpan.Zero
+<a id="L1789"></a>1789                  FcsElapsed = System.TimeSpan.Zero
+<a id="L1790"></a>1790                  SessionId = targetSession
+<a id="L1791"></a>1791                  InstrumentationMaps = sessionMaps }
+<a id="L1792"></a>1792              let mapsFor (lt: Features.LiveTesting.LiveTestCycleState) =
+<a id="L1793"></a>1793                match targetSession |&gt; Option.bind (fun s -&gt; Map.tryFind s lt.InstrumentationMaps) with
+<a id="L1794"></a>1794                | Some maps -&gt; maps
+<a id="L1795"></a>1795                | None -&gt; lt.InstrumentationMaps |&gt; Map.values |&gt; Seq.collect id |&gt; Array.ofSeq
+<a id="L1796"></a>1796              match targetSession, Array.isEmpty tests with
+<a id="L1797"></a>1797              | _, true -&gt; cycle, []
+<a id="L1798"></a>1798              | Some sid, false -&gt;
+<a id="L1799"></a>1799                // The run&#39;s generation is allocated ONCE, here, and carried by the
+<a id="L1800"></a>1800                // run (RunRequestedTests -&gt; TestRunStartedAt). The phase is not
+<a id="L1801"></a>1801                // set until the worker actually starts it: until then another
+<a id="L1802"></a>1802                // run&#39;s results may still be arriving and must not be stamped
+<a id="L1803"></a>1803                // with this run&#39;s generation.
+<a id="L1804"></a>1804                let requested, allocated = Features.LiveTesting.RequestedRuns.request requestId sid (List.ofArray testIds) cycle.TestState
+<a id="L1805"></a>1805                let lt =
+<a id="L1806"></a>1806                  refreshStatusesForChangedIds cycle changedIds (fun _ -&gt; { requested with AffectedTests = changedIds })
+<a id="L1807"></a>1807                lt,
+<a id="L1808"></a>1808                [ Features.LiveTesting.TestCycleEffect.RunRequestedTests (request (mapsFor lt), allocated)
+<a id="L1809"></a>1809                  |&gt; SageFsEffect.TestCycle ]
+<a id="L1810"></a>1810              | None, false -&gt;
+<a id="L1811"></a>1811                // No session to own the run&#39;s identity: the legacy path, bumped
+<a id="L1812"></a>1812                // when the worker starts it.
+<a id="L1813"></a>1813                let lt =
+<a id="L1814"></a>1814                  refreshStatusesForChangedIds cycle changedIds (fun s -&gt; { s with AffectedTests = changedIds })
+<a id="L1815"></a>1815                lt,
+<a id="L1816"></a>1816                [ Features.LiveTesting.TestCycleEffect.RunAffectedTests (request (mapsFor lt))
+<a id="L1817"></a>1817                  |&gt; SageFsEffect.TestCycle ]) model
+<a id="L1818"></a>1818          model&#39;, (effects |&gt; Option.defaultValue [])
+<a id="L1819"></a>1819  
+<a id="L1820"></a>1820        | TuiEvent.CoverageUpdated coverage -&gt;
+<a id="L1821"></a>1821          let lt = model.LiveTesting
+<a id="L1822"></a>1822          // Aggregate per file+line: multiple sequence points on same line → single annotation
+<a id="L1823"></a>1823          let annotations : Features.LiveTesting.CoverageAnnotation array =
+<a id="L1824"></a>1824            coverage.Slots
+<a id="L1825"></a>1825            |&gt; Array.mapi (fun i slot -&gt; slot, coverage.Hits.[i])
+<a id="L1826"></a>1826            |&gt; Array.groupBy (fun (slot, _) -&gt; slot.File, slot.Line)
+<a id="L1827"></a>1827            |&gt; Array.map (fun ((file, line), slots) -&gt;
+<a id="L1828"></a>1828              let total = slots.Length
+<a id="L1829"></a>1829              let covered = slots |&gt; Array.filter snd |&gt; Array.length
+<a id="L1830"></a>1830              let status =
+<a id="L1831"></a>1831                match covered with
+<a id="L1832"></a>1832                | 0 -&gt;
+<a id="L1833"></a>1833                  Features.LiveTesting.CoverageStatus.NotCovered
+<a id="L1834"></a>1834                | c when c = total -&gt;
+<a id="L1835"></a>1835                  Features.LiveTesting.CoverageStatus.Covered (total, Features.LiveTesting.CoverageHealth.AllPassing)
+<a id="L1836"></a>1836                | _ -&gt;
+<a id="L1837"></a>1837                  Features.LiveTesting.CoverageStatus.Covered (covered, Features.LiveTesting.CoverageHealth.SomeFailing)
+<a id="L1838"></a>1838              { Symbol = sprintf &quot;%s:%d&quot; file line
+<a id="L1839"></a>1839                FilePath = file
+<a id="L1840"></a>1840                DefinitionLine = line
+<a id="L1841"></a>1841                Status = status
+<a id="L1842"></a>1842                BranchCoverage = Features.LiveTesting.BranchCoverage.Unknown })
+<a id="L1843"></a>1843          { model with
+<a id="L1844"></a>1844              LiveTesting = { lt with TestState = { lt.TestState with CoverageAnnotations = annotations } } }, []
+<a id="L1845"></a>1845  
+<a id="L1846"></a>1846        | TuiEvent.CoverageBitmapCollected (sessionId, testIds, bitmap) -&gt;
+<a id="L1847"></a>1847          Instrumentation.coverageBitmapsCollected.Add(1L)
+<a id="L1848"></a>1848          let model&#39;, _ =
+<a id="L1849"></a>1849            tryUpdateLiveTestingState sessionId (fun cycle -&gt;
+<a id="L1850"></a>1850              let bitmaps = Features.LiveTesting.CoverageReading.store cycle.RunBasis testIds bitmap cycle.TestState.TestCoverageBitmaps
+<a id="L1851"></a>1851              { cycle with TestState = { cycle.TestState with TestCoverageBitmaps = bitmaps } }, ()) model
+<a id="L1852"></a>1852          model&#39;, []
+<a id="L1853"></a>1853  
+<a id="L1854"></a>1854        | TuiEvent.RunPolicyChanged (category, policy) -&gt;
+<a id="L1855"></a>1855          let lt = recomputeStatuses model.LiveTesting (fun s -&gt; { s with RunPolicies = Map.add category policy s.RunPolicies })
+<a id="L1856"></a>1856          { model with LiveTesting = lt }, []
+<a id="L1857"></a>1857  
+<a id="L1858"></a>1858        | TuiEvent.InstrumentationMapsReady (sessionId, maps) -&gt;
+<a id="L1859"></a>1859          Instrumentation.coverageMapsReceived.Add(1L)
+<a id="L1860"></a>1860          let totalProbes = maps |&gt; Array.sumBy (fun m -&gt; m.TotalProbes) |&gt; int64
+<a id="L1861"></a>1861          Instrumentation.coverageProbesTotal.Add(totalProbes)
+<a id="L1862"></a>1862          let model&#39;, _ = tryUpdateLiveTestingState (Some sessionId) (fun cycle -&gt; { cycle with InstrumentationMaps = Map.add sessionId maps cycle.InstrumentationMaps }, ()) model
+<a id="L1863"></a>1863          model&#39;, []
+<a id="L1864"></a>1864  
+<a id="L1865"></a>1865        | TuiEvent.TestDiscoveryFailed (sessionId, reason) -&gt;
+<a id="L1866"></a>1866          let lt = recomputeStatuses model.LiveTesting (fun s -&gt;
+<a id="L1867"></a>1867            { s with
+<a id="L1868"></a>1868                SessionDiscovery =
+<a id="L1869"></a>1869                  Map.add sessionId (Features.LiveTesting.DiscoveryProgress.Failed reason) s.SessionDiscovery })
+<a id="L1870"></a>1870          { model with LiveTesting = lt }, []
+<a id="L1871"></a>1871  
+<a id="L1872"></a>1872        | TuiEvent.ProvidersDetected providers -&gt;
+<a id="L1873"></a>1873          let lt = model.LiveTesting
+<a id="L1874"></a>1874          { model with
+<a id="L1875"></a>1875              LiveTesting = { lt with TestState = { lt.TestState with DetectedProviders = providers } } }, []
+<a id="L1876"></a>1876  
+<a id="L1877"></a>1877        | TuiEvent.TestCycleTimingRecorded timing -&gt;
+<a id="L1878"></a>1878          { model with
+<a id="L1879"></a>1879              LiveTesting = { model.LiveTesting with LastTiming = Some timing } }, []
+<a id="L1880"></a>1880  
+<a id="L1881"></a>1881        | TuiEvent.AssemblyLoadFailed errors -&gt;
+<a id="L1882"></a>1882          let lt = recomputeStatuses model.LiveTesting (fun s -&gt;
+<a id="L1883"></a>1883            { s with AssemblyLoadErrors = errors })
+<a id="L1884"></a>1884          { model with LiveTesting = lt }, []
+<a id="L1885"></a>1885  
+<a id="L1886"></a>1886      | SageFsMsg.CycleTheme -&gt;
+<a id="L1887"></a>1887        let name, theme = ThemePresets.cycleNext model.Theme
+<a id="L1888"></a>1888        { model with Theme = theme; ThemeName = name }, []
+<a id="L1889"></a>1889  
+<a id="L1890"></a>1890      | SageFsMsg.EnableLiveTesting -&gt;
+<a id="L1891"></a>1891        match model.LiveTesting.TestState.Activation = Features.LiveTesting.LiveTestingActivation.Active with
+<a id="L1892"></a>1892        | true -&gt;
+<a id="L1893"></a>1893          model, []
+<a id="L1894"></a>1894        | false -&gt;
+<a id="L1895"></a>1895          let pendingDiscoverySessions =
+<a id="L1896"></a>1896            model.Sessions.Sessions
+<a id="L1897"></a>1897            |&gt; List.choose (fun session -&gt;
+<a id="L1898"></a>1898              match session.Status with
+<a id="L1899"></a>1899              | SessionDisplayStatus.Running
+<a id="L1900"></a>1900              | SessionDisplayStatus.Idle -&gt; Some (SessionId.value session.Id)
+<a id="L1901"></a>1901              | _ -&gt; None)
+<a id="L1902"></a>1902            |&gt; Set.ofList
+<a id="L1903"></a>1903          // Discovery is requested only when no tests are known yet; otherwise they just re-run.
+<a id="L1904"></a>1904          let markDiscovering discovery =
+<a id="L1905"></a>1905            match Array.isEmpty model.LiveTesting.TestState.DiscoveredTests with
+<a id="L1906"></a>1906            | true -&gt;
+<a id="L1907"></a>1907              pendingDiscoverySessions
+<a id="L1908"></a>1908              |&gt; Set.fold (fun progress sessionId -&gt; Map.add sessionId Features.LiveTesting.DiscoveryProgress.InProgress progress) discovery
+<a id="L1909"></a>1909            | false -&gt; discovery
+<a id="L1910"></a>1910          let lt =
+<a id="L1911"></a>1911            refreshStatusesKeepingEntries model.LiveTesting (fun s -&gt;
+<a id="L1912"></a>1912              { s with
+<a id="L1913"></a>1913                  Activation = Features.LiveTesting.LiveTestingActivation.Active
+<a id="L1914"></a>1914                  SessionDiscovery = markDiscovering s.SessionDiscovery })
+<a id="L1915"></a>1915          let effects =
+<a id="L1916"></a>1916            match Array.isEmpty lt.TestState.DiscoveredTests with
+<a id="L1917"></a>1917            | true -&gt; [SageFsEffect.TestCycle Features.LiveTesting.TestCycleEffect.RequestInitialDiscovery]
+<a id="L1918"></a>1918            | false -&gt;
+<a id="L1919"></a>1919              // Primary belongs wholly to one session (see `LiveTestState.ownerSessionId`).
+<a id="L1920"></a>1920              let targetSession = Features.LiveTesting.LiveTestState.ownerSessionId lt.TestState
+<a id="L1921"></a>1921              let allIds = lt.TestState.DiscoveredTests |&gt; Array.map (fun tc -&gt; tc.Id)
+<a id="L1922"></a>1922              Features.LiveTesting.LiveTestCycleState.triggerExecutionForAffected
+<a id="L1923"></a>1923                allIds Features.LiveTesting.RunTrigger.ExplicitRun targetSession lt
+<a id="L1924"></a>1924              |&gt; List.map SageFsEffect.TestCycle
+<a id="L1925"></a>1925          let watcherEffects =
+<a id="L1926"></a>1926            model.Sessions.Sessions
+<a id="L1927"></a>1927            |&gt; List.choose (fun session -&gt;
+<a id="L1928"></a>1928              match session.Status with
+<a id="L1929"></a>1929              | SessionDisplayStatus.Running
+<a id="L1930"></a>1930              | SessionDisplayStatus.Idle -&gt;
+<a id="L1931"></a>1931                Some (SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.RegisterFileWatcher
+<a id="L1932"></a>1932                  (SessionId.value session.Id, session.WorkingDirectory)))
+<a id="L1933"></a>1933              | _ -&gt; None)
+<a id="L1934"></a>1934          { model with LiveTesting = lt }, effects @ watcherEffects
+<a id="L1935"></a>1935  
+<a id="L1936"></a>1936      | SageFsMsg.DisableLiveTesting -&gt;
+<a id="L1937"></a>1937        match model.LiveTesting.TestState.Activation = Features.LiveTesting.LiveTestingActivation.Inactive with
+<a id="L1938"></a>1938        | true -&gt;
+<a id="L1939"></a>1939          model, []
+<a id="L1940"></a>1940        | false -&gt;
+<a id="L1941"></a>1941          let lt =
+<a id="L1942"></a>1942            refreshStatusesKeepingEntries model.LiveTesting (fun s -&gt;
+<a id="L1943"></a>1943              { s with Activation = Features.LiveTesting.LiveTestingActivation.Inactive })
+<a id="L1944"></a>1944          // Dispose the watcher claims that EnableLiveTesting registered for
+<a id="L1945"></a>1945          // every running/stale session. Without this, each enable/disable
+<a id="L1946"></a>1946          // cycle leaks a FileSystemWatcher per session (OS handles + stale
+<a id="L1947"></a>1947          // FileReloaded attribution after re-enable). A session that was switched on by itself
+<a id="L1948"></a>1948          // keeps its watcher: this message turns off the primary cycle, not that session.
+<a id="L1949"></a>1949          let disabled = { model with LiveTesting = lt }
+<a id="L1950"></a>1950          let watcherEffects =
+<a id="L1951"></a>1951            model.Sessions.Sessions
+<a id="L1952"></a>1952            |&gt; List.choose (fun session -&gt;
+<a id="L1953"></a>1953              match session.Status, sessionActivation disabled session.Id with
+<a id="L1954"></a>1954              | SessionDisplayStatus.Running, Features.LiveTesting.LiveTestingActivation.Inactive
+<a id="L1955"></a>1955              | SessionDisplayStatus.Idle, Features.LiveTesting.LiveTestingActivation.Inactive -&gt;
+<a id="L1956"></a>1956                Some (SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.DisposeFileWatcher
+<a id="L1957"></a>1957                  (SessionId.value session.Id, session.WorkingDirectory)))
+<a id="L1958"></a>1958              | _ -&gt; None)
+<a id="L1959"></a>1959          disabled, watcherEffects
+<a id="L1960"></a>1960  
+<a id="L1961"></a>1961      | SageFsMsg.SessionVerifiesLandings sessionId -&gt;
+<a id="L1962"></a>1962        { model with VerifyingSessions = Set.add sessionId model.VerifyingSessions }, []
+<a id="L1963"></a>1963  
+<a id="L1964"></a>1964      | SageFsMsg.EnableLiveTestingForSession sessionId -&gt;
+<a id="L1965"></a>1965        // Mirrors `EnableLiveTesting`, targeting this session&#39;s own cycle.
+<a id="L1966"></a>1966        let target = SageFsModel.resolveOrCreateLiveTestingTarget (Some sessionId) model
+<a id="L1967"></a>1967        let cycle = SageFsModel.cycleFor target model
+<a id="L1968"></a>1968        match cycle.TestState.Activation = Features.LiveTesting.LiveTestingActivation.Active with
+<a id="L1969"></a>1969        | true -&gt;
+<a id="L1970"></a>1970          model, []
+<a id="L1971"></a>1971        | false -&gt;
+<a id="L1972"></a>1972          let sessionInfo =
+<a id="L1973"></a>1973            model.Sessions.Sessions |&gt; List.tryFind (fun s -&gt; SessionId.value s.Id = sessionId)
+<a id="L1974"></a>1974          let markDiscovering discovery =
+<a id="L1975"></a>1975            match Array.isEmpty cycle.TestState.DiscoveredTests with
+<a id="L1976"></a>1976            | true -&gt; discovery |&gt; Map.add sessionId Features.LiveTesting.DiscoveryProgress.InProgress
+<a id="L1977"></a>1977            | false -&gt; discovery
+<a id="L1978"></a>1978          let cycle&#39; =
+<a id="L1979"></a>1979            refreshStatusesKeepingEntries cycle (fun s -&gt;
+<a id="L1980"></a>1980              { s with
+<a id="L1981"></a>1981                  Activation = Features.LiveTesting.LiveTestingActivation.Active
+<a id="L1982"></a>1982                  SessionDiscovery = markDiscovering s.SessionDiscovery })
+<a id="L1983"></a>1983          let effects =
+<a id="L1984"></a>1984            match Array.isEmpty cycle&#39;.TestState.DiscoveredTests with
+<a id="L1985"></a>1985            | true -&gt;
+<a id="L1986"></a>1986              // Rare: warmup discovery hasn&#39;t landed yet. Same broadcast
+<a id="L1987"></a>1987              // request `EnableLiveTesting` uses — harmless for other sessions.
+<a id="L1988"></a>1988              [SageFsEffect.TestCycle Features.LiveTesting.TestCycleEffect.RequestInitialDiscovery]
+<a id="L1989"></a>1989            | false -&gt;
+<a id="L1990"></a>1990              let allIds = cycle&#39;.TestState.DiscoveredTests |&gt; Array.map (fun tc -&gt; tc.Id)
+<a id="L1991"></a>1991              Features.LiveTesting.LiveTestCycleState.triggerExecutionForAffected
+<a id="L1992"></a>1992                allIds Features.LiveTesting.RunTrigger.ExplicitRun (Some sessionId) cycle&#39;
+<a id="L1993"></a>1993              |&gt; List.map SageFsEffect.TestCycle
+<a id="L1994"></a>1994          let watcherEffects =
+<a id="L1995"></a>1995            match sessionInfo with
+<a id="L1996"></a>1996            | Some session -&gt;
+<a id="L1997"></a>1997              [ SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.RegisterFileWatcher
+<a id="L1998"></a>1998                  (sessionId, session.WorkingDirectory)) ]
+<a id="L1999"></a>1999            | None -&gt; []
+<a id="L2000"></a>2000          setLiveTestingState target cycle&#39; model, effects @ watcherEffects
+<a id="L2001"></a>2001  
+<a id="L2002"></a>2002      | SageFsMsg.DisableLiveTestingForSession sessionId -&gt;
+<a id="L2003"></a>2003        let target = SageFsModel.resolveOrCreateLiveTestingTarget (Some sessionId) model
+<a id="L2004"></a>2004        let cycle = SageFsModel.cycleFor target model
+<a id="L2005"></a>2005        match cycle.TestState.Activation = Features.LiveTesting.LiveTestingActivation.Inactive with
+<a id="L2006"></a>2006        | true -&gt;
+<a id="L2007"></a>2007          model, []
+<a id="L2008"></a>2008        | false -&gt;
+<a id="L2009"></a>2009          let cycle&#39; =
+<a id="L2010"></a>2010            refreshStatusesKeepingEntries cycle (fun s -&gt;
+<a id="L2011"></a>2011              { s with Activation = Features.LiveTesting.LiveTestingActivation.Inactive })
+<a id="L2012"></a>2012          let watcherEffects =
+<a id="L2013"></a>2013            model.Sessions.Sessions
+<a id="L2014"></a>2014            |&gt; List.tryFind (fun s -&gt; SessionId.value s.Id = sessionId)
+<a id="L2015"></a>2015            |&gt; Option.map (fun session -&gt;
+<a id="L2016"></a>2016              SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.DisposeFileWatcher
+<a id="L2017"></a>2017                (sessionId, session.WorkingDirectory)))
+<a id="L2018"></a>2018            |&gt; Option.toList
+<a id="L2019"></a>2019          setLiveTestingState target cycle&#39; model, watcherEffects
+<a id="L2020"></a>2020  
+<a id="L2021"></a>2021      | SageFsMsg.CycleRunPolicy -&gt;
+<a id="L2022"></a>2022        let lt = model.LiveTesting
+<a id="L2023"></a>2023        let nextPolicy (p: Features.LiveTesting.RunPolicy) =
+<a id="L2024"></a>2024          match p with
+<a id="L2025"></a>2025          | Features.LiveTesting.RunPolicy.OnEveryChange -&gt; Features.LiveTesting.RunPolicy.OnSaveOnly
+<a id="L2026"></a>2026          | Features.LiveTesting.RunPolicy.OnSaveOnly -&gt; Features.LiveTesting.RunPolicy.OnDemand
+<a id="L2027"></a>2027          | Features.LiveTesting.RunPolicy.OnDemand -&gt; Features.LiveTesting.RunPolicy.Disabled
+<a id="L2028"></a>2028          | Features.LiveTesting.RunPolicy.Disabled -&gt; Features.LiveTesting.RunPolicy.OnEveryChange
+<a id="L2029"></a>2029        let unitPolicy =
+<a id="L2030"></a>2030          lt.TestState.RunPolicies
+<a id="L2031"></a>2031          |&gt; Map.tryFind Features.LiveTesting.TestCategory.Unit
+<a id="L2032"></a>2032          |&gt; Option.defaultValue Features.LiveTesting.RunPolicy.OnEveryChange
+<a id="L2033"></a>2033        let lt&#39; = recomputeStatuses lt (fun s -&gt;
+<a id="L2034"></a>2034          { s with RunPolicies = s.RunPolicies |&gt; Map.add Features.LiveTesting.TestCategory.Unit (nextPolicy unitPolicy) })
+<a id="L2035"></a>2035        { model with LiveTesting = lt&#39; }, []
+<a id="L2036"></a>2036  
+<a id="L2037"></a>2037      | SageFsMsg.ToggleCoverage -&gt;
+<a id="L2038"></a>2038        let lt = model.LiveTesting
+<a id="L2039"></a>2039        let newDisplay =
+<a id="L2040"></a>2040          match lt.TestState.CoverageDisplay with
+<a id="L2041"></a>2041          | Features.LiveTesting.CoverageVisibility.Shown -&gt; Features.LiveTesting.CoverageVisibility.Hidden
+<a id="L2042"></a>2042          | Features.LiveTesting.CoverageVisibility.Hidden -&gt; Features.LiveTesting.CoverageVisibility.Shown
+<a id="L2043"></a>2043        let ts = { lt.TestState with CoverageDisplay = newDisplay }
+<a id="L2044"></a>2044        { model with LiveTesting = { lt with TestState = ts } }, []
+<a id="L2045"></a>2045  
+<a id="L2046"></a>2046      | SageFsMsg.TestCycleTick now -&gt;
+<a id="L2047"></a>2047        let activeSessionId = activeLiveTestingSessionId model
+<a id="L2048"></a>2048        let primaryEffects, primaryCycle&#39; =
+<a id="L2049"></a>2049          model.LiveTesting
+<a id="L2050"></a>2050          |&gt; Features.LiveTesting.LiveTestCycleState.tick now
+<a id="L2051"></a>2051        let primaryTagged =
+<a id="L2052"></a>2052          primaryEffects
+<a id="L2053"></a>2053          |&gt; List.map (retagRequestFcsTypeCheck activeSessionId)
+<a id="L2054"></a>2054        let perSessionResults =
+<a id="L2055"></a>2055          model.PerSessionLiveTesting
+<a id="L2056"></a>2056          |&gt; Map.toList
+<a id="L2057"></a>2057          |&gt; List.map (fun (sid, cycle) -&gt;
+<a id="L2058"></a>2058            let effects, cycle&#39; =
+<a id="L2059"></a>2059              cycle
+<a id="L2060"></a>2060              |&gt; Features.LiveTesting.LiveTestCycleState.tick now
+<a id="L2061"></a>2061            sid, cycle, cycle&#39;, effects |&gt; List.map (retagRequestFcsTypeCheck (Some sid)))
+<a id="L2062"></a>2062        let perSessionChanged =
+<a id="L2063"></a>2063          perSessionResults
+<a id="L2064"></a>2064          |&gt; List.exists (fun (_, original, updated, effects) -&gt;
+<a id="L2065"></a>2065            cycleTickChanged original updated effects)
+<a id="L2066"></a>2066        let perSessionState&#39; =
+<a id="L2067"></a>2067          match perSessionChanged with
+<a id="L2068"></a>2068          | true -&gt;
+<a id="L2069"></a>2069            perSessionResults
+<a id="L2070"></a>2070            |&gt; List.fold (fun acc (sid, _, cycle&#39;, _) -&gt;
+<a id="L2071"></a>2071              acc |&gt; Map.add sid cycle&#39;) Map.empty
+<a id="L2072"></a>2072          | false -&gt;
+<a id="L2073"></a>2073            model.PerSessionLiveTesting
+<a id="L2074"></a>2074        let perSessionEffects =
+<a id="L2075"></a>2075          perSessionResults
+<a id="L2076"></a>2076          |&gt; List.collect (fun (_, _, _, effects) -&gt; effects)
+<a id="L2077"></a>2077        // Return same model reference when every cycle tick is a no-op (enables ElmLoop skip)
+<a id="L2078"></a>2078        match cycleTickChanged model.LiveTesting primaryCycle&#39; primaryTagged || perSessionChanged with
+<a id="L2079"></a>2079        | false -&gt; model, []
+<a id="L2080"></a>2080        | true -&gt;
+<a id="L2081"></a>2081          let mappedEffects =
+<a id="L2082"></a>2082            primaryTagged @ perSessionEffects
+<a id="L2083"></a>2083            |&gt; List.map SageFsEffect.TestCycle
+<a id="L2084"></a>2084          { model with
+<a id="L2085"></a>2085              LiveTesting = primaryCycle&#39;
+<a id="L2086"></a>2086              PerSessionLiveTesting = perSessionState&#39; }, mappedEffects
+<a id="L2087"></a>2087  
+<a id="L2088"></a>2088      | SageFsMsg.BufferContentChanged (targetSession, filePath, content) -&gt;
+<a id="L2089"></a>2089        // The buffer reaches the session it names when that session has live testing on; primary does not matter.
+<a id="L2090"></a>2090        let afterKeystroke : SageFsModel * SageFsEffect list =
+<a id="L2091"></a>2091          let keystroke = Features.LiveTesting.LiveTestCycleState.onKeystroke content filePath DateTimeOffset.UtcNow
+<a id="L2092"></a>2092          match targetSession with
+<a id="L2093"></a>2093          | None -&gt;
+<a id="L2094"></a>2094              // No session named: the primary cycle, as before.
+<a id="L2095"></a>2095              match model.LiveTesting.TestState.Activation with
+<a id="L2096"></a>2096              | Features.LiveTesting.LiveTestingActivation.Active -&gt;
+<a id="L2097"></a>2097                  editCycleAt SageFsModel.LiveTestingTarget.Primary keystroke model
+<a id="L2098"></a>2098              | Features.LiveTesting.LiveTestingActivation.Inactive -&gt; model, []
+<a id="L2099"></a>2099          | Some sid -&gt;
+<a id="L2100"></a>2100              let namedSession =
+<a id="L2101"></a>2101                ActiveSession.sessionId model.Sessions.ActiveSessionId
+<a id="L2102"></a>2102                |&gt; Option.filter (fun active -&gt; SessionId.value active = sid)
+<a id="L2103"></a>2103                |&gt; Option.orElse (
+<a id="L2104"></a>2104                  model.Sessions.Sessions
+<a id="L2105"></a>2105                  |&gt; List.tryFind (fun session -&gt; SessionId.value session.Id = sid)
+<a id="L2106"></a>2106                  |&gt; Option.map (fun session -&gt; session.Id))
+<a id="L2107"></a>2107              match namedSession with
+<a id="L2108"></a>2108              | None -&gt; model, []
+<a id="L2109"></a>2109              | Some known -&gt;
+<a id="L2110"></a>2110                  // A verifying session is driven by the landing gate, not by keystrokes (`drivenByEdits`).
+<a id="L2111"></a>2111                  let driven = LiveTestFileRouting.drivenByEdits (liveTestRoots model) [ known ]
+<a id="L2112"></a>2112                  match LiveTestFileRouting.withLiveTestingOn (sessionActivation model) driven with
+<a id="L2113"></a>2113                  | [] -&gt; model, []
+<a id="L2114"></a>2114                  | _ -&gt;
+<a id="L2115"></a>2115                      let target = SageFsModel.resolveOrCreateLiveTestingTarget (Some sid) model
+<a id="L2116"></a>2116                      editCycleAt target keystroke model
+<a id="L2117"></a>2117        // A buffer other than the one a real build is confirming: that confirmation is about text no longer being
+<a id="L2118"></a>2118        // edited, so it stops here instead of spending a build on it.
+<a id="L2119"></a>2119        let editedModel, editedEffects = afterKeystroke
+<a id="L2120"></a>2120        let confirmationEffects, editedModel&#39; =
+<a id="L2121"></a>2121          confirmContentEdited targetSession (Features.LiveTesting.AnalysisIdentity.ofContent content) editedModel
+<a id="L2122"></a>2122        editedModel&#39;, editedEffects @ confirmationEffects
+<a id="L2123"></a>2123  
+<a id="L2124"></a>2124      | SageFsMsg.FileContentChanged (filePath, content) -&gt;
+<a id="L2125"></a>2125        // Each session owning the file that has live testing on, read from its own cycle, gets the save.
+<a id="L2126"></a>2126        let save = Features.LiveTesting.LiveTestCycleState.onFileSaveWithContent content filePath DateTimeOffset.UtcNow
+<a id="L2127"></a>2127        match LiveTestFileRouting.route (sessionActivation model) (liveTestRoots model) filePath with
+<a id="L2128"></a>2128        | LiveTestFileRouting.FileRoute.SessionLess -&gt;
+<a id="L2129"></a>2129          // No session owns the file (it came from the daemon&#39;s fallback watch directory), so the
+<a id="L2130"></a>2130          // primary cycle takes it, and only while the primary has live testing on.
+<a id="L2131"></a>2131          match model.LiveTesting.TestState.Activation with
+<a id="L2132"></a>2132          | Features.LiveTesting.LiveTestingActivation.Active -&gt;
+<a id="L2133"></a>2133            editCycleAt SageFsModel.LiveTestingTarget.Primary save model
+<a id="L2134"></a>2134          | Features.LiveTesting.LiveTestingActivation.Inactive -&gt; model, []
+<a id="L2135"></a>2135        | LiveTestFileRouting.FileRoute.ToSessions receivers -&gt;
+<a id="L2136"></a>2136          receivers
+<a id="L2137"></a>2137          |&gt; List.fold
+<a id="L2138"></a>2138            (fun (accModel, accEffects) receiver -&gt;
+<a id="L2139"></a>2139              let target = SageFsModel.resolveOrCreateLiveTestingTarget (Some (SessionId.value receiver)) accModel
+<a id="L2140"></a>2140              let model&#39;, effects = editCycleAt target save accModel
+<a id="L2141"></a>2141              model&#39;, accEffects @ effects)
+<a id="L2142"></a>2142            (model, [])
+<a id="L2143"></a>2143  
+<a id="L2144"></a>2144      | SageFsMsg.BuildInputChanged (filePath, selection) -&gt;
+<a id="L2145"></a>2145        // The session is rebuilt and the selected tests run against what it built. The selected tests go stale at once,
+<a id="L2146"></a>2146        // so the status says what the rebuild is about to check.
+<a id="L2147"></a>2147        let rebuildAndRun (target: SageFsModel.LiveTestingTarget) (current: SageFsModel) =
+<a id="L2148"></a>2148          let cycle = SageFsModel.cycleFor target current
+<a id="L2149"></a>2149          let covered =
+<a id="L2150"></a>2150            LiveTestBuildInput.coveredFilesOf [] (cycle.InstrumentationMaps |&gt; Map.values |&gt; Seq.collect id |&gt; Array.ofSeq) cycle.TestState.TestCoverageBitmaps
+<a id="L2151"></a>2151          let tests = LiveTestBuildInput.testsFor selection covered cycle.TestState.DiscoveredTests
+<a id="L2152"></a>2152          let effects, cycle&#39; = Features.LiveTesting.LiveTestCycleState.onBuildInputChanged filePath tests cycle
+<a id="L2153"></a>2153          let ids = tests |&gt; Array.map (fun test -&gt; test.Id) |&gt; Set.ofArray
+<a id="L2154"></a>2154          let marked = refreshStatusesForChangedIds cycle&#39; ids (fun state -&gt; { state with AffectedTests = Set.union state.AffectedTests ids })
+<a id="L2155"></a>2155          let cancelled =
+<a id="L2156"></a>2156            match effects with
+<a id="L2157"></a>2157            | [] -&gt; []
+<a id="L2158"></a>2158            | _ -&gt; pendingRebuildCancellationEffects cycle
+<a id="L2159"></a>2159          setLiveTestingState target marked current, cancelled @ (effects |&gt; List.map SageFsEffect.TestCycle)
+<a id="L2160"></a>2160        Utils.Log.info &quot;[watcher] %s changed: %s&quot; filePath (Features.ProjectFileChange.describeSelection selection)
+<a id="L2161"></a>2161        match LiveTestFileRouting.route (sessionActivation model) (liveTestRoots model) filePath with
+<a id="L2162"></a>2162        | LiveTestFileRouting.FileRoute.SessionLess -&gt;
+<a id="L2163"></a>2163          match model.LiveTesting.TestState.Activation with
+<a id="L2164"></a>2164          | Features.LiveTesting.LiveTestingActivation.Active -&gt; rebuildAndRun SageFsModel.LiveTestingTarget.Primary model
+<a id="L2165"></a>2165          | Features.LiveTesting.LiveTestingActivation.Inactive -&gt; model, []
+<a id="L2166"></a>2166        | LiveTestFileRouting.FileRoute.ToSessions receivers -&gt;
+<a id="L2167"></a>2167          receivers
+<a id="L2168"></a>2168          |&gt; List.fold
+<a id="L2169"></a>2169            (fun (accModel, accEffects) receiver -&gt;
+<a id="L2170"></a>2170              let target = SageFsModel.resolveOrCreateLiveTestingTarget (Some (SessionId.value receiver)) accModel
+<a id="L2171"></a>2171              let model&#39;, effects = rebuildAndRun target accModel
+<a id="L2172"></a>2172              model&#39;, accEffects @ effects)
+<a id="L2173"></a>2173            (model, [])
+<a id="L2174"></a>2174  
+<a id="L2175"></a>2175      | SageFsMsg.FcsTypeCheckCompleted (targetSession, analysisIdentity, result) -&gt;
+<a id="L2176"></a>2176        let model&#39;, maybeEffects =
+<a id="L2177"></a>2177          tryUpdateLiveTestingState targetSession (fun cycle -&gt;
+<a id="L2178"></a>2178            match Features.LiveTesting.LiveTestCycleState.acceptsFcsResult analysisIdentity cycle with
+<a id="L2179"></a>2179            | true -&gt;
+<a id="L2180"></a>2180                let effects, cycle&#39; =
+<a id="L2181"></a>2181                  cycle
+<a id="L2182"></a>2182                  |&gt; Features.LiveTesting.LiveTestCycleState.handleFcsResult result
+<a id="L2183"></a>2183                // While paused, the tests an edit reaches are held back: they go stale, so resuming knows what to run.
+<a id="L2184"></a>2184                let heldBack =
+<a id="L2185"></a>2185                  match cycle&#39;.TestState.Pause, cycle&#39;.TestState.LastDecision with
+<a id="L2186"></a>2186                  | Features.LiveTesting.LivePause.Paused, Some decision -&gt;
+<a id="L2187"></a>2187                    let names = Set.ofArray decision.Explanation.DeferredTests
+<a id="L2188"></a>2188                    cycle&#39;.TestState.DiscoveredTests
+<a id="L2189"></a>2189                    |&gt; Array.filter (fun test -&gt; names.Contains test.FullName)
+<a id="L2190"></a>2190                    |&gt; Array.map (fun test -&gt; test.Id)
+<a id="L2191"></a>2191                    |&gt; Set.ofArray
+<a id="L2192"></a>2192                  | _ -&gt; Set.empty
+<a id="L2193"></a>2193                match Set.isEmpty heldBack with
+<a id="L2194"></a>2194                | true -&gt; cycle&#39;, effects
+<a id="L2195"></a>2195                | false -&gt;
+<a id="L2196"></a>2196                  refreshStatusesForChangedIds cycle&#39; heldBack (fun state -&gt;
+<a id="L2197"></a>2197                    { state with AffectedTests = Set.union state.AffectedTests heldBack }),
+<a id="L2198"></a>2198                  effects
+<a id="L2199"></a>2199            | false -&gt;
+<a id="L2200"></a>2200                cycle, []) model
+<a id="L2201"></a>2201        match maybeEffects with
+<a id="L2202"></a>2202        | Some effects -&gt;
+<a id="L2203"></a>2203          // OTEL: track dep graph match vs fallback rate
+<a id="L2204"></a>2204          match effects with
+<a id="L2205"></a>2205          | [] -&gt;
+<a id="L2206"></a>2206            Features.LiveTesting.LiveTestingInstrumentation.depGraphFallbackTotal.Add(1L)
+<a id="L2207"></a>2207          | _ -&gt;
+<a id="L2208"></a>2208            Features.LiveTesting.LiveTestingInstrumentation.depGraphMatchTotal.Add(1L)
+<a id="L2209"></a>2209            let affectedCount =
+<a id="L2210"></a>2210              effects |&gt; List.sumBy (fun e -&gt;
+<a id="L2211"></a>2211                match e with
+<a id="L2212"></a>2212                | Features.LiveTesting.TestCycleEffect.RunAffectedTests req
+<a id="L2213"></a>2213                | Features.LiveTesting.TestCycleEffect.RunRequestedTests (req, _) -&gt; req.Tests.Length
+<a id="L2214"></a>2214                | _ -&gt; 0)
+<a id="L2215"></a>2215            Features.LiveTesting.LiveTestingInstrumentation.depGraphAffectedCount.Record(affectedCount)
+<a id="L2216"></a>2216          let mappedEffects = effects |&gt; List.map SageFsEffect.TestCycle
+<a id="L2217"></a>2217          model&#39;, mappedEffects
+<a id="L2218"></a>2218        | None -&gt;
+<a id="L2219"></a>2219          model, []
+<a id="L2220"></a>2220  
+<a id="L2221"></a>2221      | SageFsMsg.RestoreTestCache cachedState -&gt;
+<a id="L2222"></a>2222        let lt = recomputeStatuses model.LiveTesting (fun s -&gt;
+<a id="L2223"></a>2223          { s with
+<a id="L2224"></a>2224              TestCoverageBitmaps = cachedState.TestCoverageBitmaps
+<a id="L2225"></a>2225              LastResults = cachedState.LastResults
+<a id="L2226"></a>2226              FlakyHistory = cachedState.FlakyHistory
+<a id="L2227"></a>2227              Quarantined = cachedState.Quarantined
+<a id="L2228"></a>2228              LastGeneration = cachedState.LastGeneration })
+<a id="L2229"></a>2229        { model with LiveTesting = lt }, []
+<a id="L2230"></a>2230  
+<a id="L2231"></a>2231      | SageFsMsg.WorkflowSuggestionReceived suggestion -&gt;
+<a id="L2232"></a>2232        { model with PendingSuggestion = Some suggestion }, []
+<a id="L2233"></a>2233  
+<a id="L2234"></a>2234      | SageFsMsg.WorkflowSuggestionDismissed -&gt;
+<a id="L2235"></a>2235        { model with PendingSuggestion = None }, []
+<a id="L2236"></a>2236  
+<a id="L2237"></a>2237      | SageFsMsg.WorkflowSuggestionAccepted -&gt;
+<a id="L2238"></a>2238        let effects =
+<a id="L2239"></a>2239          match model.PendingSuggestion with
+<a id="L2240"></a>2240          | Some s -&gt; [ SageFsEffect.SwitchWorkflow s.SuggestedWorkflow ]
+<a id="L2241"></a>2241          | None -&gt; []
+<a id="L2242"></a>2242        { model with PendingSuggestion = None }, effects
+<a id="L2243"></a>2243  
+<a id="L2244"></a>2244      | SageFsMsg.RebuildCompleted (targetSession, generation, result) -&gt;
+<a id="L2245"></a>2245        let model&#39;, maybeEffects =
+<a id="L2246"></a>2246          tryUpdateLiveTestingState targetSession (fun cycle -&gt;
+<a id="L2247"></a>2247            match cycle.PendingRebuild with
+<a id="L2248"></a>2248            | Some pending when pending.Generation = generation -&gt;
+<a id="L2249"></a>2249              let compile =
+<a id="L2250"></a>2250                match result with
+<a id="L2251"></a>2251                | Ok () -&gt; Features.LiveTesting.CompileBlock.NoCompileErrors
+<a id="L2252"></a>2252                | Error msg -&gt; Features.LiveTesting.CompileBlock.RebuildFailed msg
+<a id="L2253"></a>2253              let cycle&#39; = { cycle with PendingRebuild = None; Compile = compile }
+<a id="L2254"></a>2254              let effects =
+<a id="L2255"></a>2255                match result with
+<a id="L2256"></a>2256                | Ok () -&gt;
+<a id="L2257"></a>2257                  let effect =
+<a id="L2258"></a>2258                    Features.LiveTesting.TestCycleEffect.RunAffectedTests {
+<a id="L2259"></a>2259                      Tests = pending.Tests
+<a id="L2260"></a>2260                      Trigger = pending.Trigger
+<a id="L2261"></a>2261                      TreeSitterElapsed = pending.TreeSitterElapsed
+<a id="L2262"></a>2262                      FcsElapsed = pending.FcsElapsed
+<a id="L2263"></a>2263                      SessionId = pending.SessionId
+<a id="L2264"></a>2264                      InstrumentationMaps = pending.InstrumentationMaps
+<a id="L2265"></a>2265                    }
+<a id="L2266"></a>2266                  [ SageFsEffect.TestCycle effect ]
+<a id="L2267"></a>2267                | Error msg -&gt;
+<a id="L2268"></a>2268                  Utils.Log.warn &quot;[rebuild] Build failed, not running tests: %s&quot; (msg.Substring(0, min 200 msg.Length))
+<a id="L2269"></a>2269                  []
+<a id="L2270"></a>2270              cycle&#39;, effects
+<a id="L2271"></a>2271            | Some pending -&gt;
+<a id="L2272"></a>2272              Utils.Log.warn
+<a id="L2273"></a>2273                &quot;[rebuild] RebuildCompleted(gen=%d) ignored; pending rebuild is gen=%d for %A&quot;
+<a id="L2274"></a>2274                generation
+<a id="L2275"></a>2275                pending.Generation
+<a id="L2276"></a>2276                targetSession
+<a id="L2277"></a>2277              cycle, []
+<a id="L2278"></a>2278            | None -&gt;
+<a id="L2279"></a>2279              Utils.Log.warn &quot;[rebuild] RebuildCompleted(gen=%d) with no PendingRebuild for %A — stale dispatch?&quot; generation targetSession
+<a id="L2280"></a>2280              cycle, []) model
+<a id="L2281"></a>2281        match maybeEffects with
+<a id="L2282"></a>2282        | Some effects -&gt;
+<a id="L2283"></a>2283          model&#39;, effects
+<a id="L2284"></a>2284        | None -&gt;
+<a id="L2285"></a>2285          Utils.Log.warn &quot;[rebuild] RebuildCompleted(gen=%d) for unknown session %A — stale dispatch?&quot; generation targetSession
+<a id="L2286"></a>2286          model, []
+<a id="L2287"></a>2287  
+<a id="L2288"></a>2288      | SageFsMsg.MarkAllTestsStale -&gt;
+<a id="L2289"></a>2289        let lt = model.LiveTesting
+<a id="L2290"></a>2290        let allTestIds = lt.TestState.DiscoveredTests |&gt; Array.map (fun t -&gt; t.Id) |&gt; Set.ofArray
+<a id="L2291"></a>2291        let lt&#39; = recomputeStatuses lt (fun s -&gt; { s with AffectedTests = Set.union s.AffectedTests allTestIds })
+<a id="L2292"></a>2292        { model with LiveTesting = lt&#39; }, []
+<a id="L2293"></a>2293  
+<a id="L2294"></a>2294    let updateWithInvariant (msg: SageFsMsg) (model: SageFsModel) : SageFsModel * SageFsEffect list =
+<a id="L2295"></a>2295      let model&#39;, effects = update msg model
+<a id="L2296"></a>2296      #if DEBUG
+<a id="L2297"></a>2297      match SessionInvariant.validate model&#39;.LiveTesting.TestState model&#39;.LiveTesting.InstrumentationMaps with
+<a id="L2298"></a>2298      | Some violation -&gt;
+<a id="L2299"></a>2299        System.Diagnostics.Debug.WriteLine(
+<a id="L2300"></a>2300          sprintf &quot;SESSION INVARIANT VIOLATION after %A: %s&quot; msg violation.Message)
+<a id="L2301"></a>2301      | None -&gt; ()
+<a id="L2302"></a>2302      #endif
+<a id="L2303"></a>2303      model&#39;, effects
+<a id="L2304"></a>2304  
+<a id="L2305"></a>2305  /// Pure render function: produces RenderRegion list from model.
+<a id="L2306"></a>2306  /// Every frontend consumes these regions — terminal, web, Neovim, etc.
+<a id="L2307"></a>2307  module SageFsRender =
+<a id="L2308"></a>2308    let render (model: SageFsModel) : RenderRegion list =
+<a id="L2309"></a>2309      let bufCursor = ValidatedBuffer.cursor model.Editor.Buffer
+<a id="L2310"></a>2310      let editorCompletions =
+<a id="L2311"></a>2311        model.Editor.CompletionMenu
+<a id="L2312"></a>2312        |&gt; Option.map (fun menu -&gt;
+<a id="L2313"></a>2313          { Items = menu.Items |&gt; List.map (fun i -&gt; i.Label)
+<a id="L2314"></a>2314            SelectedIndex = menu.SelectedIndex })
+<a id="L2315"></a>2315      let editorContent =
+<a id="L2316"></a>2316        let bufText = ValidatedBuffer.text model.Editor.Buffer
+<a id="L2317"></a>2317        match model.Editor.Prompt with
+<a id="L2318"></a>2318        | Some prompt -&gt;
+<a id="L2319"></a>2319          sprintf &quot;%s\n─── %s: %s█&quot; bufText prompt.Label prompt.Input
+<a id="L2320"></a>2320        | None -&gt; bufText
+<a id="L2321"></a>2321      let editorAnnotations = model.LiveTesting.TestState.Cached.EditorAnnotations
+<a id="L2322"></a>2322      let editorRegion = {
+<a id="L2323"></a>2323        Id = &quot;editor&quot;
+<a id="L2324"></a>2324        Flags = RegionFlags.Focusable ||| RegionFlags.LiveUpdate
+<a id="L2325"></a>2325        Content = editorContent
+<a id="L2326"></a>2326        Affordances = []
+<a id="L2327"></a>2327        Cursor = Some { Line = bufCursor.Line; Col = bufCursor.Column }
+<a id="L2328"></a>2328        Completions = editorCompletions
+<a id="L2329"></a>2329        LineAnnotations = editorAnnotations
+<a id="L2330"></a>2330      }
+<a id="L2331"></a>2331  
+<a id="L2332"></a>2332      let activeSessionId =
+<a id="L2333"></a>2333        match model.Sessions.ActiveSessionId with
+<a id="L2334"></a>2334        | ActiveSession.Viewing sid -&gt; SessionId.value sid
+<a id="L2335"></a>2335        | ActiveSession.AwaitingSession -&gt; &quot;&quot;
+<a id="L2336"></a>2336      let outputRegion =
+<a id="L2337"></a>2337        let buf = model.RecentOutput.GetActiveBuffer(model.Sessions.ActiveSessionId)
+<a id="L2338"></a>2338        { Id = &quot;output&quot;
+<a id="L2339"></a>2339          Flags = RegionFlags.Scrollable ||| RegionFlags.LiveUpdate
+<a id="L2340"></a>2340          Content = buf.RenderAllCached()
+<a id="L2341"></a>2341          Affordances = []
+<a id="L2342"></a>2342          Cursor = None
+<a id="L2343"></a>2343          Completions = None
+<a id="L2344"></a>2344          LineAnnotations = [||] }
+<a id="L2345"></a>2345  
+<a id="L2346"></a>2346      let diagnosticsRegion = {
+<a id="L2347"></a>2347        Id = &quot;diagnostics&quot;
+<a id="L2348"></a>2348        Flags = RegionFlags.LiveUpdate
+<a id="L2349"></a>2349        Content =
+<a id="L2350"></a>2350          model.Diagnostics
+<a id="L2351"></a>2351          |&gt; Map.tryFind activeSessionId
+<a id="L2352"></a>2352          |&gt; Option.defaultValue []
+<a id="L2353"></a>2353          |&gt; List.map (fun d -&gt;
+<a id="L2354"></a>2354            sprintf &quot;[%s] (%d,%d) %s&quot;
+<a id="L2355"></a>2355              (Features.Diagnostics.DiagnosticSeverity.label d.Severity)
+<a id="L2356"></a>2356              d.Range.StartLine d.Range.StartColumn d.Message)
+<a id="L2357"></a>2357          |&gt; String.concat &quot;\n&quot;
+<a id="L2358"></a>2358        Affordances = []
+<a id="L2359"></a>2359        Cursor = None
+<a id="L2360"></a>2360        Completions = None
+<a id="L2361"></a>2361        LineAnnotations = [||]
+<a id="L2362"></a>2362      }
+<a id="L2363"></a>2363  
+<a id="L2364"></a>2364      let sessionsRegion = {
+<a id="L2365"></a>2365        Id = &quot;sessions&quot;
+<a id="L2366"></a>2366        Flags = RegionFlags.Clickable ||| RegionFlags.LiveUpdate
+<a id="L2367"></a>2367        Content =
+<a id="L2368"></a>2368          let now = DateTime.UtcNow
+<a id="L2369"></a>2369          let activeId = model.Sessions.ActiveSessionId
+<a id="L2370"></a>2370          model.Sessions.Sessions
+<a id="L2371"></a>2371          |&gt; List.mapi (fun i s -&gt;
+<a id="L2372"></a>2372            let statusLabel =
+<a id="L2373"></a>2373              match s.Status with
+<a id="L2374"></a>2374              | SessionDisplayStatus.Running -&gt; &quot;running&quot;
+<a id="L2375"></a>2375              | SessionDisplayStatus.Starting -&gt; &quot;starting&quot;
+<a id="L2376"></a>2376              | SessionDisplayStatus.Faulted r -&gt; sprintf &quot;error: %s&quot; r
+<a id="L2377"></a>2377              | SessionDisplayStatus.Lost -&gt; &quot;lost&quot;
+<a id="L2378"></a>2378              | SessionDisplayStatus.Stopped -&gt; &quot;suspended&quot;
+<a id="L2379"></a>2379              | SessionDisplayStatus.Idle -&gt; &quot;idle&quot;
+<a id="L2380"></a>2380              | SessionDisplayStatus.Restarting -&gt; &quot;restarting&quot;
+<a id="L2381"></a>2381            let active = match activeId with | ActiveSession.Viewing id when id = s.Id -&gt; &quot; *&quot; | _ -&gt; &quot;&quot;
+<a id="L2382"></a>2382            let selected = match model.Editor.SelectedSessionIndex = Some i with | true -&gt; &quot;&gt;&quot; | false -&gt; &quot; &quot;
+<a id="L2383"></a>2383            let projects =
+<a id="L2384"></a>2384              match s.Projects.IsEmpty with
+<a id="L2385"></a>2385              | true -&gt; &quot;&quot;
+<a id="L2386"></a>2386              | false -&gt; sprintf &quot; (%s)&quot; (s.Projects |&gt; List.map System.IO.Path.GetFileNameWithoutExtension |&gt; String.concat &quot;, &quot;)
+<a id="L2387"></a>2387            let evals =
+<a id="L2388"></a>2388              match s.EvalCount &gt; 0 with
+<a id="L2389"></a>2389              | true -&gt; sprintf &quot; evals:%d&quot; s.EvalCount
+<a id="L2390"></a>2390              | false -&gt; &quot;&quot;
+<a id="L2391"></a>2391            let uptime =
+<a id="L2392"></a>2392              let ts = now - s.UpSince
+<a id="L2393"></a>2393              match ts with
+<a id="L2394"></a>2394              | ts when ts.TotalDays &gt;= 1.0 -&gt; sprintf &quot; up:%dd%dh&quot; (int ts.TotalDays) ts.Hours
+<a id="L2395"></a>2395              | ts when ts.TotalHours &gt;= 1.0 -&gt; sprintf &quot; up:%dh%dm&quot; (int ts.TotalHours) ts.Minutes
+<a id="L2396"></a>2396              | ts when ts.TotalMinutes &gt;= 1.0 -&gt; sprintf &quot; up:%dm&quot; (int ts.TotalMinutes)
+<a id="L2397"></a>2397              | _ -&gt; &quot; up:just now&quot;
+<a id="L2398"></a>2398            let dir =
+<a id="L2399"></a>2399              match s.WorkingDirectory.Length &gt; 0 with
+<a id="L2400"></a>2400              | true -&gt; sprintf &quot; dir:%s&quot; s.WorkingDirectory
+<a id="L2401"></a>2401              | false -&gt; &quot;&quot;
+<a id="L2402"></a>2402            let lastAct =
+<a id="L2403"></a>2403              let diff = now - s.LastActivity
+<a id="L2404"></a>2404              match diff with
+<a id="L2405"></a>2405              | diff when diff.TotalSeconds &lt; 60.0 -&gt; &quot; last:just now&quot;
+<a id="L2406"></a>2406              | diff when diff.TotalMinutes &lt; 60.0 -&gt; sprintf &quot; last:%dm ago&quot; (int diff.TotalMinutes)
+<a id="L2407"></a>2407              | diff when diff.TotalHours &lt; 24.0 -&gt; sprintf &quot; last:%dh ago&quot; (int diff.TotalHours)
+<a id="L2408"></a>2408              | _ -&gt; sprintf &quot; last:%dd ago&quot; (int diff.TotalDays)
+<a id="L2409"></a>2409            sprintf &quot;%s %s [%s]%s%s%s%s%s%s&quot; selected (SessionId.value s.Id) statusLabel active projects evals uptime dir lastAct)
+<a id="L2410"></a>2410          |&gt; String.concat &quot;\n&quot;
+<a id="L2411"></a>2411          |&gt; fun s -&gt;
+<a id="L2412"></a>2412            let creatingLine =
+<a id="L2413"></a>2413              match model.CreatingSession with
+<a id="L2414"></a>2414              | true -&gt; &quot;\n&quot; + Glyphs.lead Glyph.Busy + &quot;Creating session...&quot;
+<a id="L2415"></a>2415              | false -&gt; &quot;&quot;
+<a id="L2416"></a>2416            match s.Length &gt; 0 with
+<a id="L2417"></a>2417            | true -&gt; sprintf &quot;%s%s\n↑↓ nav  ↵ switch  Del stop  ^N new&quot; s creatingLine
+<a id="L2418"></a>2418            | false -&gt;
+<a id="L2419"></a>2419              match model.CreatingSession with
+<a id="L2420"></a>2420              | true -&gt; Glyphs.lead Glyph.Busy + &quot;Creating session...&quot;
+<a id="L2421"></a>2421              | false -&gt; &quot;No sessions yet.\nCtrl+N new &#183; Ctrl+Alt+A auto-open off&quot;
+<a id="L2422"></a>2422        Affordances = []
+<a id="L2423"></a>2423        Cursor = None
+<a id="L2424"></a>2424        Completions = None
+<a id="L2425"></a>2425        LineAnnotations = [||]
+<a id="L2426"></a>2426      }
+<a id="L2427"></a>2427  
+<a id="L2428"></a>2428      let contextRegion = {
+<a id="L2429"></a>2429        Id = &quot;context&quot;
+<a id="L2430"></a>2430        Flags = RegionFlags.LiveUpdate
+<a id="L2431"></a>2431        Content =
+<a id="L2432"></a>2432          match model.SessionContext with
+<a id="L2433"></a>2433          | Some ctx -&gt; SessionContextTui.renderContent ctx
+<a id="L2434"></a>2434          | None -&gt; &quot;&quot;
+<a id="L2435"></a>2435        Affordances = []
+<a id="L2436"></a>2436        Cursor = None
+<a id="L2437"></a>2437        Completions = None
+<a id="L2438"></a>2438        LineAnnotations = [||]
+<a id="L2439"></a>2439      }
+<a id="L2440"></a>2440  
+<a id="L2441"></a>2441      let testsRegion = {
+<a id="L2442"></a>2442        Id = &quot;tests&quot;
+<a id="L2443"></a>2443        Flags = RegionFlags.Scrollable ||| RegionFlags.LiveUpdate
+<a id="L2444"></a>2444        Content =
+<a id="L2445"></a>2445          TestsPane.buildContent
+<a id="L2446"></a>2446            80
+<a id="L2447"></a>2447            (Features.LiveTesting.LiveTestState.statusEntriesForSession &quot;&quot; model.LiveTesting.TestState)
+<a id="L2448"></a>2448        Affordances = []
+<a id="L2449"></a>2449        Cursor = None
+<a id="L2450"></a>2450        Completions = None
+<a id="L2451"></a>2451        LineAnnotations = [||]
+<a id="L2452"></a>2452      }
+<a id="L2453"></a>2453  
+<a id="L2454"></a>2454      [ editorRegion; outputRegion; diagnosticsRegion; sessionsRegion; contextRegion; testsRegion ]
+<a id="L2455"></a>2455  
+<a id="L2456"></a>2456  
+</pre></body></html>

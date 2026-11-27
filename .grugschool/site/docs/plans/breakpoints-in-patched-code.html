@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Breakpoints in patched code</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="breakpoints-in-patched-code">Breakpoints in patched code</h1>
+<p>Roadmap item: <code>breakpoints-in-patched-code</code> (Exploring, hot reload). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master <code>8975e898</code>; every <code>path:line</code> below was read on that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Piece A, which ships first and alone: after a hot reload save with a debugger attached, the reload report says whether a breakpoint in the new body will bind. Today it says nothing, and on the detour route the honest answer is no (the patch lives in a Reflection.Emit assembly with no PDB). Piece C: a save that lands while the debugger has the process stopped is held, reported as held with the stop location, and applied in order on continue; today the eval cannot run and the save is reported as whatever the timeout produces. Piece B, only if experiment E3 says a debugger can bind in an in-memory PDB: the new body is bindable. Outcome gate for A: <code>PatchSymbolsTests</code> on the wire plus a <code>HotReloadDebuggerTests</code> assertion that each of its four rows reports <code>NoSymbolsInPatch</code>. Gate for C: <code>DebugSaveSim</code> invariants plus a host-tier row that saves while stopped. Gate for B: <code>DebuggerBreakpointJourneyTests</code>, netcoredbg, the four rows times (breakpoint before save, after save) on net10 and net11, every cell stopping at the new line. Linux x64 only: the harness downloads <code>netcoredbg-linux-amd64</code> (<code>SageFs.Tests/HotReloadDebuggerTests.fs:44-59</code>) and refuses other platforms by name.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The attached-debugger journey: <code>SageFs.Tests/HotReloadDebuggerTests.fs:43-45</code> (netcoredbg 3.2.0-1092 pinned), <code>:50</code> (<code>rowNames</code>), <code>:86</code> (<code>fsiHostPid</code>), <code>:112</code> (<code>--interpreter=cli --attach</code>), <code>:139</code> (<code>Debugger.IsAttached</code> asked through <code>WorkerMessage.EvalCode</code>), <code>:151</code> (<code>waitUntilAttached</code>, still a <code>Task.Delay</code> poll), <code>:268</code> (<code>Integration.hostList</code>). It sets no breakpoint.</li>
+<li><strong>A harness that sets breakpoints already exists</strong> (the old plan said none did): <code>SageFs.Tests/DebugAttachJourneyTests.fs:95</code> (<code>DebuggerOutput</code>), <code>:325</code> (<code>send debugger &quot;break &lt;file&gt;:&lt;line&gt;&quot;</code>), <code>:329</code> (waits for the bind line), <code>:339</code> (<code>Output.Await ... &quot;stopped, reason: breakpoint&quot;</code>). It drives netcoredbg against a held TEST in the FSI host, not against a hot-reloaded method. Reuse <code>DebuggerOutput</code> and <code>Await</code> for E1 to E4; do not write a new poll.</li>
+<li>What SageFs already says about symbols: <code>SageFs.Core/HostAgent.fs:313-318</code> (<code>SymbolSupport = CompiledWithSymbols | DefinedByEval</code>), pinned by <code>SageFs.Tests/TestDebugTests.fs</code>. Nothing on the reload report carries it.</li>
+<li>The delta route refuses under a debugger: <code>SageFs.Core/Features/MetadataDelta/DeltaApply.fs:51</code> and <code>:76</code> (<code>DebuggerAttached</code> in <code>CapabilityGap</code> and <code>ApplyOutcome</code>), <code>:134</code> (the message), <code>:159</code>, <code>:269</code>. Empty PDB delta at <code>:272</code>.</li>
+<li>FSI arguments: <code>SageFs.Core/ProjectLoading.fs:1520-1556</code> pass <code>--multiemit-</code> (<code>:1542</code>) and <code>--optimize-</code> (<code>:1550</code>) and no <code>--debug</code> flag of any kind, so E3's expectation is that the host emits no PDB for evaluated code today. The single-assembly constraint is <code>SageFs.Core/WorkflowTypes.fs:5</code>.</li>
+<li>Detours: <code>SageFs.Core/Middleware/HotReloadCore.fs:310</code> (<code>detourMethodObserved</code>, with canary), <code>:1689</code> (<code>handleNewAsmFromRepl</code>, the pairing Piece B would break). Tiering off: <code>SageFs.Core/Middleware/ValueReadTracking.fs:1644</code> (<code>processEnvironment</code>).</li>
+<li>Wire: <code>mechanism</code> read at <code>SageFs.Core/SessionReload.fs:177</code>, written <code>:212</code>; <code>PatchMechanism.wireName</code> <code>SageFs.Core/Features/ReloadOutcome.fs:256</code>. <code>apiVersion = 4</code>, <code>SageFs.Core/EndpointContracts.fs:38</code>.</li>
+<li>Pure state-machine pattern to copy: <code>SageFs.Core/DebugTestRequest.fs</code> and <code>HostAgent.TestDebug.step</code>.</li>
+<li>Budgets: <code>SageFs.Host/WorkerMain.fs</code> is at its <code>RatchetBudgets.fileSize</code> budget (2503 lines) and so is <code>HotReloadCore.fs</code> (1963). New logic goes in new files.</li>
+<li>The <code>--integration-lt</code> tier is the list at <code>SageFs.Tests/LiveTestingShards.fs:28-36</code>; a journey joins it by being added to that list, so &ldquo;registered by reference&rdquo; there means editing the list.</li>
+<li><code>docs/hot-reload.md:228-235</code> is the debugger paragraph to rewrite from results.</li>
+<li><code>[not verified]</code>: whether netcoredbg can read an in-memory portable PDB (E3), whether it implements edit-and-continue (E5), what VS Code's C# extension uses on this machine.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>RED test 1, Piece A.</strong> New <code>SageFs.Tests/PatchSymbolsTests.fs</code> (module <code>SageFs.Tests.PatchSymbolsTests</code>, <code>&lt;Compile Include=.../&gt;</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code> before <code>Program.fs</code>): the reload payload for a detour save carries <code>symbols</code> with the Reflection.Emit cause, and it round-trips through <code>SageFs.Json</code>. Compile-red. Then new <code>SageFs.Core/PatchSymbols.fs</code> with the <code>PatchSymbols</code> DU and one <code>wireName</code>; the worker puts it on the payload (one line in <code>WorkerMain.fs</code>, the building in the new file), the daemon reads it in <code>SessionReload.fs</code> beside <code>mechanism</code> (<code>:177</code>, <code>:212</code>). Additive field, <code>apiVersion</code> stays 4, trailer <code>Plugin: n/a, additive field; the plugin may show it later</code>. Pure plus two edge lines.</li>
+<li><strong>Assertion on the existing rows.</strong> <code>HotReloadDebuggerTests.fs:268</code> list: each row's report says <code>NoSymbolsInPatch</code>. Edge; host tier.</li>
+<li><strong>Experiments E1 to E5</strong> as <code>SageFs.Tests/DebuggerBreakpointExperiments.fs</code>, registered with <code>Integration.hostList</code> but printing, not asserting, built on <code>DebugAttachJourneyTests.DebuggerOutput</code> and the <code>HotReloadDebuggerTests</code> attach. Delete the file when the results are in the plan. Parallel with 1 and 2 (file-disjoint). Results into &ldquo;Measure first&rdquo; with the date, and <code>docs/hot-reload.md:228-235</code>.</li>
+<li><strong>RED test 2, Piece C pure.</strong> <code>SageFs.Tests/DebugSaveTests.fs</code> and <code>SageFs.Core/Features/DebugSave.fs</code> (<code>DebuggerStand</code>, <code>HeldSave</code>, <code>step</code>). <code>SageFs.Simulation/DebugSaveSim.fs</code> with the invariants and the twin in Tests; <code>DebugSaveSimTests.fs</code>. Pure. Parallel with 1 to 3.</li>
+<li><strong>Piece C wire.</strong> <code>DECISION:</code> 2 first. <code>POST /api/sessions/{id}/debugger-stand</code> in <code>SageFs.Core/EndpointContracts.fs</code>; the stand on <code>get_session_status</code> (<code>SageFs/McpTools.fs</code>) as one field; the fold per session in a new daemon file; the held-save gate in the worker's save path (new file, one call from <code>WorkerMain.fs</code>). Wire change: plugin first (<code>sagefs.nvim</code> nvim-dap <code>event_stopped</code>/<code>event_continued</code> listeners), then <code>sagefs-vscode</code> (a debug adapter tracker), <code>Plugin: done ...</code> on the commit. After 1 and 4.</li>
+<li><strong>Piece B or B2</strong>, by E2, E3 and E5. RED test 3 (<code>DebuggerBreakpointJourneyTests.fs</code>, host tier). B compiles the patch with <code>--multiemit+ --debug+</code> only while a debugger is attached, behind one setting, with <code>HotReloadParityTests</code> run with the setting forced on. Do not start before step 3 reports.</li>
+<li><strong>Docs</strong> from the measured results, dated.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: <code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;PatchSymbols&quot; --summary</code>, <code>--filter-test-list &quot;DebugSave&quot;</code>; host tier <code>--integration-host --summary --filter-test-list &quot;managed debugger&quot;</code> (read <code>ran=</code>).</li>
+<li><code>--ratchets</code> after each edit (file sizes, timeout literals, skip sites).</li>
+<li>Acceptance: unfiltered <code>--summary</code>, <code>--integration-host --summary</code> (<code>SAGEFS_HOST_SHARDS=5</code>); for the stopped-save row, <code>--integration-lt --summary</code> if it joins <code>LiveTestingShards.tree</code>. Needs netcoredbg on this machine; <code>SAGEFS_REQUIRE_DEBUGGER=1</code> makes a machine without one fail instead of pass.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>WorkerMain.fs</code> and <code>HotReloadCore.fs</code> are at their line budgets: new files, one call each.</li>
+<li>No timing: wait on netcoredbg's output lines (<code>DebuggerOutput.Await</code>) and on the reload report; bounds from <code>TestTimeouts</code> (<code>debugAttach</code>, <code>patience</code>), never a literal. <code>waitUntilAttached</code>'s poll is the pattern not to copy.</li>
+<li>SAGE-005: <code>StoppedAt of file: string * line: int</code> is fine; a function taking two strings (file and route) is not.</li>
+<li><code>StandUnknown</code> fails closed: the save proceeds as today and the report says it could not tell.</li>
+<li>Wire change in step 5: plugin first, <code>Plugin:</code> trailer, dashboard and both editors in the same commit; <code>apiVersion</code> stays 4 (additive).</li>
+<li>A new test file has a <code>skipSites</code> budget of zero; a platform refusal is a named failure, not a skip. Module names unique.</li>
+<li>Commit <code>SageFs.Tests.fsproj</code> and <code>SageFs.Core.fsproj</code> whole, by pathspec. No new NuGet package. Linux-only machine.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Piece A (steps 1, 2): two days. Experiments (step 3): two days, parallel. Piece C (steps 4, 5): a week here plus client work in two repos. Piece B: unsized until E3. First commit: the RED <code>PatchSymbolsTests.fs</code> with its fsproj line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Stepping through a frame that was running the old body when the save landed: a detour cannot move a running frame; only edit-and-continue proper (B2) could, and that waits on <code>use-the-fsharp-compilers-deltas</code> S3.</li>
+<li>vsdbg: not licensed outside Microsoft products; netcoredbg is the only debugger tested.</li>
+<li>Fixing <code>waitUntilAttached</code>'s poll in <code>HotReloadDebuggerTests.fs:151</code>: worth doing, separate commit, not this item's outcome.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">A is S, C is M, B is M to L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Work order step 1: RED <code>PatchSymbolsTests.fs</code>, a detour save reports <code>NoSymbolsInPatch</code>. Step 3 (experiments E1 to E5 on the <code>DebugAttachJourneyTests</code> harness) in parallel.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>With a debugger attached to the process that runs a hot-reloaded app, a user sets a breakpoint on a line of a function they just saved, makes a request, and the debugger stops in the new body on the new source line with the locals of that frame. A breakpoint set before the save keeps working after it. If SageFs cannot make that true for a given save, the save's report says so before the user sets a breakpoint (as <code>SymbolSupport</code> already does for a held test). A save that arrives while the debugger has the process stopped is not lost and is not reported <code>Patched</code> until the process has resumed and the new body has run. The outcome gate is a netcoredbg journey over the four shapes <code>HotReloadDebuggerTests</code> already attaches for (<code>inlineLambda</code>, <code>instanceState</code>, <code>taskNamed</code>, <code>signature</code>), on .NET 10 and .NET 11, across the matrix breakpoint-set-before-save and breakpoint-set-after-save, each cell asserting a stop at the new line. Nothing in it is a skip.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>SageFs.Tests/HotReloadDebuggerTests.fs</code> attaches a pinned netcoredbg (3.2.0-1092, SHA-256 in the file) to the FSI host (<code>fsiHostPid</code>, <code>attach</code>, <code>waitUntilAttached</code>), asks the process <code>Debugger.IsAttached</code>, then saves the four rows and expects <code>Patched</code>. Its header says what it does not do: no breakpoint is set, nothing steps, nothing edits a method the debugger is stopped in. The harness starts netcoredbg with <code>--interpreter=cli</code> and writes commands to its stdin (<code>continue</code>).</li>
+<li><code>docs/decisions.md</code> (&quot;The debugger row downloads a pinned debugger&hellip;&quot;) names this item as the reason to reopen the row: a detour rewrites the first bytes of the code a breakpoint may sit in.</li>
+<li>The patch body lives in an FSI assembly that SageFs forces to single-assembly mode (<code>--multiemit-</code>, <code>SageFs.Core/ProjectLoading.fs:1542</code> on 2026-11-11; <code>SageFs.Core/WorkflowTypes.fs:5</code> explains the constraint). The compiler's own doc (<code>~/Work/fsharp-compiler-services/docs/fsi-emit.md</code>) says Reflection.Emit on .NET Core cannot write debug symbols for dynamic assemblies, which is why FSI moved to <code>--multiemit+</code> (separate in-memory assemblies loaded with <code>Assembly.Load(bytes, pdbBytes)</code>, <code>Interactive/fsi.fs</code> around line 1976). So a patched body has no PDB on today's route.</li>
+<li>SageFs already says this for tests: <code>HostAgent.TestDebug.SymbolSupport</code> has <code>CompiledWithSymbols | DefinedByEval</code>, with the comment that evaluated code &ldquo;lives in a dynamic assembly, which has no PDB: the debugger runs it but breakpoints in it do not bind&rdquo; (<code>SageFs.Core/HostAgent.fs:313-318</code> on 2026-11-11), pinned by <code>TestDebugTests.fs</code> (&ldquo;a test an eval defined is held with DefinedByEval&rdquo;). Nothing carries that fact on a reload report.</li>
+<li><code>SageFs.Core/DebugTestRequest.fs</code> and the <code>HostAgent.TestDebug.step</code> transition (Hold, HoldEvent, HoldEffect) are the house pattern for a pure state machine around an attached debugger; <code>DebugAttachJourneyTests.fs</code> (<code>--integration-lt</code>) runs a real attach end to end.</li>
+<li>The delta route refuses under a debugger. <code>DeltaApply.moduleGaps</code> yields <code>CapabilityGap.DebuggerAttached</code> and <code>DeltaApply.apply</code> returns <code>ApplyOutcome.DebuggerAttached</code>; the save restarts and names it (<code>docs/hot-reload.md</code>, &quot;A debugger on the app's process&hellip;&quot;). The delta is applied with an empty PDB delta (<code>DeltaApply.fs</code> line 272).</li>
+<li>Detours are MonoMod native detours through <code>HotReloadCore.detourMethodObserved</code>, with a canary that compares machine code before and after. The host runs with tiering off by default (<code>ValueReadTracking.processEnvironment</code>), and SageFs builds with <code>Optimize=false</code>, which stamps <code>DebuggableAttribute</code> (<code>SageFs.Core/SessionBuild.fs</code>, <code>BuildOptimization.fs</code>), so JIT output for project code is debuggable.</li>
+</ul>
+<p>What I could not find: any test or doc that binds a breakpoint in a hot-reloaded method, and any signal from an editor to the daemon saying the debuggee is stopped. (Update 2026-11-11: <code>SageFs.Tests/DebugAttachJourneyTests.fs:325-339</code> does bind a breakpoint with netcoredbg and waits on its <code>stopped, reason: breakpoint</code> line, against a test held in the FSI host. That is the harness to reuse; it still binds nothing in patched code.)</p>
+<h2 id="design">Design</h2>
+<p>Three separable pieces. Each can land and be useful alone.</p>
+<p>Piece A, say what binds (honesty first). A closed set on the reload report:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type PatchSymbols =
+  /// The patched body is in an assembly with a PDB the debugger can read.
+  | BindsInPatch
+  /// Breakpoints in the new body will not bind; the old body is bypassed. `why` names the cause.
+  | NoSymbolsInPatch of why: string
+</code></pre>
+<p>The worker puts it on the reload payload next to <code>mechanism</code>. One function spells it for the wire. This is true today on the detour route (<code>NoSymbolsInPatch &quot;the patch is in a Reflection.Emit assembly, which has no PDB&quot;</code>) and costs one additive field.</p>
+<p>Piece B, make the new body bindable. Candidate: when a debugger is attached, compile the patch with <code>--multiemit+ --debug+</code> so FSI loads the patch as a real in-memory assembly with portable PDB bytes. This breaks the single-assembly assumption in <code>HotReloadCore.handleNewAsmFromRepl</code> (pairing by <code>FSI_NNNN</code>-stripped names across assemblies) and the <code>WorkflowTypes</code> constraint. Whether it is even needed depends on experiments E2 and E3 below. If the debugger cannot read an in-memory PDB, Piece B is dead and Piece A is the whole deliverable on this route.</p>
+<p>Alternative B2: the delta route keeps the edited method in the original file-backed module, whose PDB the debugger already has. It needs the debugger to drive the edit (the runtime refuses <code>ApplyUpdate</code> under a debugger), a PDB delta from the producer, and a debugger that implements edit-and-continue. SageFs's emitter writes no PDB delta. The F# compiler work in <code>use-the-fsharp-compilers-deltas</code> writes portable PDB deltas, so B2 waits on that item's signal S3 and on E5.</p>
+<p>Piece C, a save while the process is stopped. A debugger stop suspends managed threads in the process (to confirm, E4), and FCS compiles inside the FSI host, so the eval cannot run. The save must be held and reported honestly. New pure module <code>SageFs.Core/Features/DebugSave.fs</code>:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type DebuggerStand =
+  | NoDebugger
+  | Running
+  | StoppedAt of file: string * line: int
+  | StandUnknown of why: string
+
+[&lt;RequireQualifiedAccess&gt;]
+type HeldSave =
+  | Nothing
+  | Held of files: string list      // saved while stopped, applied in order on resume
+
+val step : DebuggerStand -&gt; HeldSave -&gt; DebugSaveEvent -&gt; (HeldSave * DebugSaveEffect)
+</code></pre>
+<p>Events: <code>SaveArrived of file</code>, <code>StandChanged of DebuggerStand</code>, <code>SaveFinished of verdict</code>. Effects: <code>ApplyNow</code>, <code>HoldAndSay</code>, <code>DrainHeld</code>. A save arriving at <code>StoppedAt</code> becomes <code>HoldAndSay</code>; the report says &ldquo;held: the debugger has the process stopped at Pages.fs:42; the save applies when you continue&rdquo;. <code>StandUnknown</code> is fail-closed: the save proceeds as today and the report says it could not tell. The stand comes from the editor, because the daemon cannot see a DAP <code>stopped</code> event any other way: <code>sagefs-vscode</code> forwards it from a debug adapter tracker, <code>sagefs.nvim</code> from nvim-dap's <code>event_stopped</code> and <code>event_continued</code> listeners. New route <code>POST /api/sessions/{id}/debugger-stand</code> in <code>SageFs.Core/EndpointContracts.fs</code>. No new MCP tool: the stand rides on <code>get_session_status</code> as one field, so the catalog (already about 28,000 tokens) grows by one short line.</p>
+<p>A frame that is already running the old body when a save lands keeps running it to the end; the next call takes the new body. <code>docs/how-hot-reload-works.md</code> says the same of a delta (&ldquo;a method that is running when the update lands keeps its old frames&rdquo;), untested there too. The report says &ldquo;frames already inside X finish on the old body&rdquo; while a stop exists in a function the save patched. Stepping through a patched frame is not promised.</p>
+<p>Wire and clients: additive fields on <code>lastReload</code> (<code>symbols</code>) and a new route, so <code>apiVersion</code> does not move. Plugin trailer on every wire commit: <code>Plugin: done</code> with what each client sends, once those exist. Persistence: none.</p>
+<h2 id="tests">Tests</h2>
+<p>RED tests, in order:</p>
+<ol>
+<li><code>PatchSymbolsTests</code>: &ldquo;WHY - a detour save on a hot reload session reports NoSymbolsInPatch with the Reflection.Emit cause&rdquo;. Asserts the worker payload for a detour save carries <code>symbols = none</code> and the cause text; wire round-trip through <code>SageFs.Json</code>. RED: the field does not exist.</li>
+<li><code>DebugSaveTests</code>: &ldquo;WHY - a save that arrives while the debugger has the process stopped is held, not applied, and not lost&rdquo;. Asserts <code>step (StoppedAt ..) Nothing (SaveArrived f)</code> is <code>Held [f]</code> with <code>HoldAndSay</code>, and <code>StandChanged Running</code> drains it in arrival order.</li>
+<li><code>DebuggerBreakpointJourneyTests</code> (host tier, <code>--integration-lt</code> or a new registered tier, by reference): for each row, attach netcoredbg, set <code>break &lt;file&gt;:&lt;line&gt;</code> on the edited line before the save, save, request, assert the stop line and file. Variant with the break set after. Compile-green, behavior-red until Piece B or its negative result is in.</li>
+</ol>
+<p>Simulation <code>DebugSaveSim</code> in <code>SageFs.Simulation</code>: seeded events (saves on several files, stand changes at any point, a save finishing, the editor disconnecting so the stand goes <code>StandUnknown</code>). Invariants: no save is ever lost; a held save applies exactly once and after the stand left <code>StoppedAt</code>; <code>Patched</code> is reported only after the new body ran (reuse <code>PatchConfirmation</code>); order of application equals order of arrival. Twin: a step function that applies the save at arrival regardless of the stand (the wrong behaviour); the sim must catch it.</p>
+<p>Property test (FsCheck): any sequence of events leaves <code>HeldSave.Held []</code> empty after <code>StandChanged Running</code> followed by enough <code>SaveFinished</code>.</p>
+<p>Waiting: the journey waits on the debugger's stopped event line and on the daemon's reload report, never a sleep. <code>DebugAttachJourneyTests.DebuggerOutput.Await</code> already reads netcoredbg's output stream for a marker line; use it. <code>waitUntilAttached</code> in <code>HotReloadDebuggerTests.fs:151</code> still polls with <code>Task.Delay</code> and is the pattern not to copy.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED test 1 and the <code>PatchSymbols</code> field. Files: new <code>PatchSymbols.fs</code> in <code>SageFs.Core</code>, the worker payload in <code>SageFs.Host/WorkerMain.fs</code>, the daemon's <code>lastReload</code> in <code>SageFs.Core/SessionReload.fs</code>. Green when the field round-trips and the detour save carries <code>none</code>.</li>
+<li>Experiments E1 to E5 below, as one throwaway journey test file <code>DebuggerBreakpointExperiments.fs</code> that prints, not asserts. Parallel with step 1 (file-disjoint: only the new test file and its fsproj line). No product change.</li>
+<li>RED test 2, <code>DebugSave.fs</code> pure module, <code>DebugSaveSim</code>. File-disjoint from 1 and 2.</li>
+<li>Route and field: <code>EndpointContracts.fs</code>, <code>McpTools.fs</code> status field, daemon fold of the stand per session, held-save plumbing in the worker's save pipeline (<code>WorkerMain.fs</code>; collides with step 1, so after it).</li>
+<li>Client senders: <code>sagefs-vscode</code> tracker, <code>sagefs.nvim</code> listeners. Parallel after 4; separate repos, separate owners. Plugin first, per the wire rule.</li>
+<li>Piece B or B2, chosen by E2, E3 and E5, with RED test 3. Do not start before step 2 reports.</li>
+<li>Docs: <code>docs/hot-reload.md</code> debugger paragraph and the comparison-table row in <code>docs/how-hot-reload-works.md</code> rewritten from the measured results, with dates.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>All five run against the pinned netcoredbg through the existing harness, on Linux x64, net10 and net11. They decide which pieces get built.</p>
+<table>
+<thead>
+<tr>
+<th>Experiment</th>
+<th>Do</th>
+<th>If yes</th>
+<th>If no</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>E1: breakpoint in the original body, then save</td>
+<td>Bind a bp on a compiled method (it has a PDB), save an edit to that method, request it. Record: hit or not, any crash, whether the debugger still lists the bp as bound.</td>
+<td>Hit means the old body still runs somewhere, which would contradict the detour; investigate.</td>
+<td>Expected: the detour bypasses it. The bp is dead after the save. Then Piece A must tell the user the old bp is bypassed.</td>
+</tr>
+<tr>
+<td>E2: bp bound after the save on the same source line</td>
+<td>After the save, <code>break &lt;file&gt;:&lt;line&gt;</code>. Where does the debugger bind it (original module or patch)?</td>
+<td>Binds in the original module only: it never hits. Piece A message stands.</td>
+<td>Binds in the patch: Piece B is already partly true; re-run E3 for the PDB source.</td>
+</tr>
+<tr>
+<td>E3: does netcoredbg read an in-memory PDB</td>
+<td>In an Interactive-workflow session (<code>--multiemit+</code>) attach netcoredbg to the FSI host, eval a function from a file with <code>#line</code>, bind a bp on it. I expect a PDB only if FSI is started with <code>--debug+</code>; check the host's <code>FsiArgs</code> first.</td>
+<td>A bind means Piece B is feasible. Next measure the cost of <code>--multiemit+</code> on a hot reload save.</td>
+<td>No bind means Piece B is dead on netcoredbg; the VS Code C# debugger (vsdbg) is not licensed for use outside Microsoft products, so it is not a substitute. Ship Piece A and C only.</td>
+</tr>
+<tr>
+<td>E4: stop-the-world</td>
+<td>Stop at a bp in a request thread, post a save, watch whether the host evaluates it before <code>continue</code>.</td>
+<td>The eval completes: the process is not fully stopped; Piece C's premise is wrong and the held save is unnecessary.</td>
+<td>The eval waits: Piece C is needed as designed.</td>
+</tr>
+<tr>
+<td>E5: does netcoredbg implement edit-and-continue</td>
+<td>Read its <code>--help</code> and strings in the pinned release; try its hot reload request if it has one. I could not verify this from the repository and have not run it.</td>
+<td>B2 becomes plannable against netcoredbg.</td>
+<td>B2 is limited to debuggers that implement the protocol.</td>
+</tr>
+</tbody>
+</table>
+<p>Numbers I need and do not have: the save-latency cost of <code>--multiemit+ --debug+</code> against today's p50 of about 260 ms; the cost of the PDB write per save.</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Piece B changes the pairing of old and new methods, the most fragile part of <code>HotReloadCore</code>. Gate it behind &ldquo;a debugger is attached&rdquo; so the normal path is untouched, and run the whole parity matrix (<code>HotReloadParityTests</code>) with the setting forced on as a regression.</li>
+<li>A debugger can attach after the app started. The stand and the compile mode can then disagree with the already-loaded patch assemblies; the report must say &ldquo;attached after the last save; your first save from now on is bindable&rdquo;.</li>
+<li>Depends on <code>use-the-fsharp-compilers-deltas</code> (S3) for B2. Shares the <code>HotReloadDebuggerTests</code> harness with nothing else in this group.</li>
+<li>Only netcoredbg is tested. VS Code's C# extension ships the same Samsung debugger or vsdbg depending on setup; I have not checked which the extension uses here.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>Piece A: S (days). Piece C with its sim and the wire: M (a week or two), mostly client work in two other repos. Piece B: M to L, and decided by E3; B2: L and blocked.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Ship Piece A alone first, even if E3 is negative? Recommend yes: it is the cheapest true thing and it removes the surprise.</li>
+<li>Is an editor-sent stand signal acceptable as the only source for &ldquo;the debugger has the process stopped&rdquo;? Recommend yes, with <code>StandUnknown</code> failing closed, because the daemon has no other event to wait on and a heartbeat timeout would be a wall-clock guess.</li>
+<li>Accept &ldquo;a frame already running the old body finishes on it&rdquo;? Recommend yes; a detour cannot move a running frame, so a promise of stepping through a patched frame is not buildable on it. E-and-C proper (B2) is the only route to that.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>
