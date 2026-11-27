@@ -218,7 +218,6 @@ SageFs.Core/LiveTestFileRouting.fs	SageFs.Core/LiveTestFileRouting.fs
 sagefs-vscode/README.md	sagefs-vscode/README.md
 SageFs.Core/WorkflowTypes.fs	SageFs.Core/WorkflowTypes.fs
 SageFs.Core/WorkflowErrorContext.fs	SageFs.Core/WorkflowErrorContext.fs
-reference.html	reference.html
 SageFs/DashboardTypes.fs	SageFs/DashboardTypes.fs
 SageFs/Mcp.fs	SageFs/Mcp.fs
 SageFs.Core/DaemonPort.fs	SageFs.Core/DaemonPort.fs

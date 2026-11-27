@@ -12,4 +12,8 @@ The supervisor serializes mutations, and the published snapshot lets readers avo
 
 ## q-fsi-host
 
-User assemblies and interactive definitions need a process boundary so one session can reset without replacing the daemon or another session.
+The worker already keeps the session out of the daemon. The isolated host adds the second boundary, so one session's user code and interactive definitions stay out of the worker that supervises it and out of every other session.
+
+## q-fsihost-spawn
+
+`IsolatedFsiSession` builds the options and calls start; `FsiHostClient` answers by launching the host DLL with dotnet as a child process of the worker and handing the running host back to be attached. Nothing in the chain loads the host into the worker's own process.

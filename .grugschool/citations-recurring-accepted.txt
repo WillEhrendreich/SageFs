@@ -1,2 +1,5 @@
 SageFs/Mcp.fs:642#requireToolFor
 SageFs.Core/IsolatedFsiSession.fs:191#hostLen
+SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort
+SageFs.Core/Timeouts.fs:531#agentActivityFresh
+scripts/lemmings/LemScore/Classify.fs:326#oraclePassed

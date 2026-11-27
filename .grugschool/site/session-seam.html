@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/FsiSession.fs:51#inherit</code></li>
-            <li><code>SageFs.Core/FsiSession.fs:5#Nothing</code></li>
-            <li><code>docs/architecture-decisions.md:11#IFsiSession</code></li>
-            <li><code>docs/architecture-decisions.md:174#boundaries</code></li>
-            <li><code>SageFs.Core/FsiSession.fs:37#dies</code></li>
-            <li><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></li>
+            <li><a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a></li>
+            <li><a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a></li>
+            <li><a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a></li>
+            <li><a href="docs/architecture-decisions.md.html#L174"><code>docs/architecture-decisions.md:174#boundaries</code></a></li>
+            <li><a href="SageFs.Core/FsiSession.fs.html#L37"><code>SageFs.Core/FsiSession.fs:37#dies</code></a></li>
+            <li><a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -36,11 +36,11 @@
 <h1 id="the-worker-asks-a-session-port-not-a-compiler-service">the worker asks a session port, not a compiler service</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval</span><span class="tag">needs: shared-wire-boundary</span></p>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
-<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiSession.fs</code>:</p><ul><li>reflection in 3 place(s) (line 12, 55, 57): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiSession.fs</code>:</p><ul><li>reflection in 3 places (line 12, 55, 57): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (SageFs.Core/FsiSession.fs:51#inherit). nothing above the seam touches a compiler-service type (SageFs.Core/FsiSession.fs:5#Nothing).</p>
-<p>the decisive line is SageFs.Core/FsiSession.fs:51#inherit.</p>
+<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;51,62p&#39; SageFs.Core/FsiSession.fs</code></p>
 <p>It prints:</p><pre><code>  inherit IDisposable
   /// Where the session&#39;s FSI lives, and the way to watch it die.
@@ -56,9 +56,9 @@
   /// getter, so an in-process session answers MemberUnavailable.</code></pre>
 <p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
 </div>
-<p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:174#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
-<p>HostLifetime says whether FSI shares the worker or lives in a separate process (SageFs.Core/FsiSession.fs:37#dies). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (SageFs.Core/FsiSession.fs:143#interruptWorkerThread). RemoteFsiSession exposes the host's Ended task through SeparateHost (SageFs.Core/RemoteFsiSession.fs:92#host.Ended).</p>
-<p>the decisive line is SageFs.Core/FsiSession.fs:143#interruptWorkerThread.</p>
+<p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (<a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a>, <a href="docs/architecture-decisions.md.html#L174"><code>docs/architecture-decisions.md:174#boundaries</code></a>). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
+<p>HostLifetime says whether FSI shares the worker or lives in a separate process (<a href="SageFs.Core/FsiSession.fs.html#L37"><code>SageFs.Core/FsiSession.fs:37#dies</code></a>). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (<a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></a>). RemoteFsiSession exposes the host's Ended task through SeparateHost (<a href="SageFs.Core/RemoteFsiSession.fs.html#L92"><code>SageFs.Core/RemoteFsiSession.fs:92#host.Ended</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;143,148p&#39; SageFs.Core/FsiSession.fs</code></p>
 <p>It prints:</p><pre><code>let interruptWorkerThread (session: IFsiSession) (thread: System.Threading.Thread) : unit =
   match session.HostLifetime with
@@ -67,8 +67,8 @@
 /// Evaluate and raise on failure: the throwing form, for startup scripts whose failure must abort.</code></pre>
 <p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
 </div>
-<p>the live-value walk is a separate read. captureLiveValueSnapshotJson increments a generation and reflects bound values when the caller asks (SageFs.Core/FsiSession.fs:157#AFTER). the walk used to sit between eval completion and the caller's result, so it moved after the reply (SageFs.Core/FsiSession.fs:157#Pulled). the remote implementation sends ReadLiveValues with that generation and serializes the returned snapshot (SageFs.Core/RemoteFsiSession.fs:131#_.LiveValuesJson).</p>
-<p>the decisive line is SageFs.Core/FsiSession.fs:157#AFTER.</p>
+<p>the live-value walk is a separate read. captureLiveValueSnapshotJson increments a generation and reflects bound values when the caller asks (<a href="SageFs.Core/FsiSession.fs.html#L157"><code>SageFs.Core/FsiSession.fs:157#AFTER</code></a>). the walk used to sit between eval completion and the caller's result, so it moved after the reply (<a href="SageFs.Core/FsiSession.fs.html#L157"><code>SageFs.Core/FsiSession.fs:157#Pulled</code></a>). the remote implementation sends ReadLiveValues with that generation and serializes the returned snapshot (<a href="SageFs.Core/RemoteFsiSession.fs.html#L131"><code>SageFs.Core/RemoteFsiSession.fs:131#_.LiveValuesJson</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L157"><code>SageFs.Core/FsiSession.fs:157#AFTER.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;157,161p&#39; SageFs.Core/FsiSession.fs</code></p>
 <p>It prints:</p><pre><code>/// for the dashboard&#39;s watch window. Pulled on demand AFTER an eval reply, never attached to it — the walk used to
 /// sit between the eval finishing and the caller getting its result (roast-4 #2).
@@ -77,13 +77,13 @@ let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: 
     let boundValues =</code></pre>
 <p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
 </div>
-<p>a clicked getter needs containment. only the isolated host can run one under its syscall filter and deadline, so the in-process implementation returns NoIsolatedHost (SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost). the remote implementation sends EvaluateMember and turns a lost host into HostNotRunning (SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember).</p>
+<p>a clicked getter needs containment. only the isolated host can run one under its syscall filter and deadline, so the in-process implementation returns NoIsolatedHost (<a href="SageFs.Core/FsiSession.fs.html#L220"><code>SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost</code></a>). the remote implementation sends EvaluateMember and turns a lost host into HostNotRunning (<a href="SageFs.Core/RemoteFsiSession.fs.html#L138"><code>SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember</code></a>).</p>
 <p>these windows prove the worker boundary and the two implementations' answers. they do not turn an in-process FSI into an isolated host.</p>
 <h2 id="what-breaks">what breaks</h2>
-<p>leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service. the remote host cannot satisfy that type, and a compiler upgrade becomes a worker-wide change. IFsiSession keeps the compiler type behind the implementation (SageFs.Core/FsiSession.fs:5#Nothing).</p>
-<p>attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith).</p>
-<p>cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (SageFs.Core/FsiSession.fs:144#session.HostLifetime).</p>
-<p>returning an empty agent report when the host is gone says nothing was found. RemoteFsiSession returns AgentUnavailable with the host reason so a lost process cannot look like a clean test run (SageFs.Core/RemoteFsiSession.fs:177#standing).</p>
+<p>leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service. the remote host cannot satisfy that type, and a compiler upgrade becomes a worker-wide change. IFsiSession keeps the compiler type behind the implementation (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
+<p>attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (<a href="SageFs.Core/FsiSession.fs.html#L175"><code>SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith</code></a>).</p>
+<p>cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (<a href="SageFs.Core/FsiSession.fs.html#L144"><code>SageFs.Core/FsiSession.fs:144#session.HostLifetime</code></a>).</p>
+<p>returning an empty agent report when the host is gone says nothing was found. RemoteFsiSession returns AgentUnavailable with the host reason so a lost process cannot look like a clean test run (<a href="SageFs.Core/RemoteFsiSession.fs.html#L177"><code>SageFs.Core/RemoteFsiSession.fs:177#standing</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>read <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> first for the wire values. then read IFsiSession in FsiSession.fs and compare InProcessFsiSession with RemoteFsiSession. <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> owns the pending-call mechanics underneath the remote implementation. <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> consumes the snapshot that this seam pulls after eval.</p>
 <h2 id="try-it">try it</h2>
@@ -92,7 +92,7 @@ let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: 
 <li>ask the same port on RemoteFsiSession and follow ReadLiveValues over the host.</li>
 <li>click a getter on each implementation. the in-process answer names NoIsolatedHost, while the remote answer carries the host's MemberOutcome.</li>
 </ol>
-<p>the decisive line is SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost.</p>
+<p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L220"><code>SageFs.Core/FsiSession.fs:220#SageFs.FsiHost.FsiProtocol.NoIsolatedHost.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;220,231p&#39; SageFs.Core/FsiSession.fs</code></p>
 <p>It prints:</p><pre><code>      WorkerProtocol.Serialization.serialize (SageFs.FsiHost.FsiProtocol.MemberUnavailable SageFs.FsiHost.FsiProtocol.NoIsolatedHost)
     member _.SetWalkMode(mode) =
@@ -103,7 +103,7 @@ let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: 
     member _.TypeCheckWithSymbols(filePath, text) = Diagnostics.getTypeCheckWithSymbols session filePath text</code></pre>
 <p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
 </div>
-<p>the decisive line is SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember.</p>
+<p>the decisive line is <a href="SageFs.Core/RemoteFsiSession.fs.html#L138"><code>SageFs.Core/RemoteFsiSession.fs:138#_.EvaluateMember.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;138,149p&#39; SageFs.Core/RemoteFsiSession.fs</code></p>
 <p>It prints:</p><pre><code>    member _.EvaluateMember(binding, path) =
       let outcome =
@@ -176,7 +176,7 @@ flowchart LR
 <li><a href="https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive">What is F# Interactive? - Training | Microsoft Learn</a> <span class="resource-kind">course</span><p>The module gives a short guided first session to a reader who has never typed into dotnet fsi.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="session-seam"><span class="path-position">step 22 of 36</span> <span class="foot-before">before this: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span> <span class="foot-next">next in the cave: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></span></div>
+        <div class="next" id="next-mount" data-page="session-seam"><span class="path-position">step 23 of 44</span> <span class="foot-before">before this: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span> <span class="foot-next">next in the cave: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

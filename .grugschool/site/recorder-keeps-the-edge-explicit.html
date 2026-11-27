@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> senior grug (level 3 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Demos/Program.fs:5#Standalone</code></li>
-            <li><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></li>
-            <li><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></li>
-            <li><code>SageFs.Demos/Domain.fs:1090#Spawn</code></li>
-            <li><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></li>
-            <li><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></li>
+            <li><a href="SageFs.Demos/Program.fs.html#L5"><code>SageFs.Demos/Program.fs:5#Standalone</code></a></li>
+            <li><a href="SageFs.Demos/SageFs.Demos.fsproj.html#L13"><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></a></li>
+            <li><a href="SageFs.Demos/SageFs.Demos.fsproj.html#L14"><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></a></li>
+            <li><a href="SageFs.Demos/Domain.fs.html#L1090"><code>SageFs.Demos/Domain.fs:1090#Spawn</code></a></li>
+            <li><a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></a></li>
+            <li><a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,17 +38,17 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (<a href="SageFs.Demos/Program.fs.html#L5"><code><code>SageFs.Demos/Program.fs:5#Standalone</code></code></a>). The project file carries <code>FSharp.Core</code> and <code>Microsoft.Playwright</code> and has no SageFs project reference (<a href="SageFs.Demos/SageFs.Demos.fsproj.html#L13"><code><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></code></a>, <a href="SageFs.Demos/SageFs.Demos.fsproj.html#L14"><code><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></code></a>).</p>
-<p>The domain model takes data and returns data. <code>DemoRuntime</code> gathers process spawning, sandbox control, input delivery, Playwright, editor RPC, ffmpeg, the clock and filesystem access into one injected record (<a href="SageFs.Demos/Domain.fs.html#L1090"><code><code>SageFs.Demos/Domain.fs:1090#Spawn</code></code></a>). Planners can be checked without a display, a daemon or a process.</p>
-<p>The browser boundary uses live evidence. The dashboard actor waits for <code>LoadState.Load</code> and never waits for <code>NetworkIdle</code> because its SSE <code>EventSource</code> stays open (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></code></a>). It resolves a target through Playwright's live <code>BoundingBoxAsync()</code> read (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></code></a>). <code>PageShows</code> checks selector presence. A claim about rendered text uses <code>PageTextContains</code> (<a href="SageFs.Demos/Domain.fs.html#L711"><code><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></code></a>).</p>
-<p>The record command fails only on a step whose outcome is <code>Failed</code>. A beat with no expectation stays <code>Skipped</code>, remains visible in the step log and does not fail the record (<a href="SageFs.Demos/Program.fs.html#L92"><code><code>SageFs.Demos/Program.fs:92#Skipped</code></code></a>, <a href="SageFs.Demos/Program.fs.html#L95"><code><code>SageFs.Demos/Program.fs:95#forall</code></code></a>). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (<a href="SageFs.Demos/Program.fs.html#L118"><code><code>SageFs.Demos/Program.fs:118#serializeStepLog</code></code></a>).</p>
+<p>The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (<a href="SageFs.Demos/Program.fs.html#L5"><code>SageFs.Demos/Program.fs:5#Standalone</code></a>). The project file carries <code>FSharp.Core</code> and <code>Microsoft.Playwright</code> and has no SageFs project reference (<a href="SageFs.Demos/SageFs.Demos.fsproj.html#L13"><code>SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core</code></a>, <a href="SageFs.Demos/SageFs.Demos.fsproj.html#L14"><code>SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright</code></a>).</p>
+<p>The domain model takes data and returns data. <code>DemoRuntime</code> gathers process spawning, sandbox control, input delivery, Playwright, editor RPC, ffmpeg, the clock and filesystem access into one injected record (<a href="SageFs.Demos/Domain.fs.html#L1090"><code>SageFs.Demos/Domain.fs:1090#Spawn</code></a>). Planners can be checked without a display, a daemon or a process.</p>
+<p>The browser boundary uses live evidence. The dashboard actor waits for <code>LoadState.Load</code> and never waits for <code>NetworkIdle</code> because its SSE <code>EventSource</code> stays open (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></a>). It resolves a target through Playwright's live <code>BoundingBoxAsync()</code> read (<a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></a>). <code>PageShows</code> checks selector presence. A claim about rendered text uses <code>PageTextContains</code> (<a href="SageFs.Demos/Domain.fs.html#L711"><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></a>).</p>
+<p>The record command fails only on a step whose outcome is <code>Failed</code>. A beat with no expectation stays <code>Skipped</code>, remains visible in the step log and does not fail the record (<a href="SageFs.Demos/Program.fs.html#L92"><code>SageFs.Demos/Program.fs:92#Skipped</code></a>, <a href="SageFs.Demos/Program.fs.html#L95"><code>SageFs.Demos/Program.fs:95#forall</code></a>). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (<a href="SageFs.Demos/Program.fs.html#L118"><code>SageFs.Demos/Program.fs:118#serializeStepLog</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Adding a SageFs.Core reference couples the recorder to the host closure that this design avoids. Calling a process or reading a file inside a planner makes a pure check depend on the machine. <code>NetworkIdle</code> times out while the dashboard's SSE stream remains open. Guessed coordinates can miss the live element. <code>PageShows</code> can pass before an eval result appears because it proves presence rather than text. Counting <code>Skipped</code> as a pass claims evidence that the beat never gathered. Counting it as a failure punishes a missing expectation. Letting an exception escape the cell agent loses the step log that explains where the record stopped.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>SageFs.Demos/SageFs.Demos.fsproj</code> for the dependency boundary, <code>SageFs.Demos/Domain.fs</code> for the injected effects and expectation vocabulary, then <code>SageFs.Demos/Actors/Dashboard.fs</code> for the live browser wait and geometry. Read <code>SageFs.Demos/Program.fs</code> for result and exception handling. <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> shows a demo that uses real daemon responses as evidence. <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> covers the separate lemming sandbox and its stated limits.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof opens the record verdict. It rejects Failed steps while leaving Skipped steps visible.</p>
-<p>the decisive line is <a href="SageFs.Demos/Program.fs.html#L92"><code><code>SageFs.Demos/Program.fs:92#Skipped</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Demos/Program.fs.html#L92"><code>SageFs.Demos/Program.fs:92#Skipped</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;92,100p&#39; SageFs.Demos/Program.fs</code></p>
 <p>It prints:</p><pre><code>    // Fail only on a real Failed beat; a Skipped (no-expectation) beat is
     // honestly unverified, visible as not-Passed in the manifest, and does not
@@ -61,7 +61,7 @@
 <p>The cited file <code>SageFs.Demos/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Program.fs">open SageFs.Demos/Program.fs</a>.</p>
 </div>
 <p>The second proof opens the injected edge. Each field names a side effect that the pure domain receives rather than starts.</p>
-<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L1090"><code><code>SageFs.Demos/Domain.fs:1090#Spawn</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L1090"><code>SageFs.Demos/Domain.fs:1090#Spawn</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1090,1098p&#39; SageFs.Demos/Domain.fs</code></p>
 <p>It prints:</p><pre><code>  { Spawn: string -&gt; string list -&gt; Async&lt;int&gt;
     Sandbox: Isolation -&gt; Async&lt;Cell&gt;
@@ -75,7 +75,7 @@
 <p>The cited file <code>SageFs.Demos/Domain.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Domain.fs">open SageFs.Demos/Domain.fs</a>.</p>
 </div>
 <p>The third proof opens the browser wait. The open SSE stream explains why <code>Load</code> is the usable readiness signal.</p>
-<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L36"><code>SageFs.Demos/Actors/Dashboard.fs:36#NEVER</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;35,39p&#39; SageFs.Demos/Actors/Dashboard.fs</code></p>
 <p>It prints:</p><pre><code>/// Launches Chromium `--app=&lt;pageUrl&gt;` placed at `rect`. &#167;4.12: waits on
 /// `LoadState.Load`, NEVER `LoadState.NetworkIdle` — the dashboard holds a
@@ -85,7 +85,7 @@
 <p>The cited file <code>SageFs.Demos/Actors/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Actors/Dashboard.fs">open SageFs.Demos/Actors/Dashboard.fs</a>.</p>
 </div>
 <p>The fourth proof opens the coordinate resolver. Playwright measures the element before the recorder turns it into a screen rectangle.</p>
-<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Demos/Actors/Dashboard.fs.html#L75"><code>SageFs.Demos/Actors/Dashboard.fs:75#Resolves</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;75,85p&#39; SageFs.Demos/Actors/Dashboard.fs</code></p>
 <p>It prints:</p><pre><code>/// Resolves a `DashboardElement` target to the `ScreenRect` Playwright itself
 /// measured. `--app` mode has no browser chrome, so page coordinates equal
@@ -100,7 +100,7 @@ let resolve (handle: Handle) (dashboardId: DashboardId) : Async&lt;ScreenRect op
 <p>The cited file <code>SageFs.Demos/Actors/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Demos/Actors/Dashboard.fs">open SageFs.Demos/Actors/Dashboard.fs</a>.</p>
 </div>
 <p>The fifth proof opens the expectation vocabulary. It separates selector presence from a text-content claim.</p>
-<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L711"><code><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Demos/Domain.fs.html#L711"><code>SageFs.Demos/Domain.fs:711#PageTextContains</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;697,711p&#39; SageFs.Demos/Domain.fs</code></p>
 <p>It prints:</p><pre><code>[&lt;RequireQualifiedAccess&gt;]
 type Expectation =
@@ -178,7 +178,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="recorder-keeps-the-edge-explicit"><span class="path-position">step 5 of 36</span> <span class="foot-before">before this: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span> <span class="foot-next">next in the cave: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span></div>
+        <div class="next" id="next-mount" data-page="recorder-keeps-the-edge-explicit"><span class="path-position">step 5 of 44</span> <span class="foot-before">before this: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span> <span class="foot-next">next in the cave: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

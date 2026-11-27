@@ -12,10 +12,10 @@ Grug is a practical cave teacher: broad, sturdy silhouette; warm stone-brown ski
 - Fire `#ee7048`, warnings, broken assumptions, skepticism
 
 ## Line and surface
-Use dark, confident outlines around 5-8 px at a 1200 px canvas scale. Secondary rock contours are 2-4 px. Prefer slightly irregular curves, small hatching marks, sparse stipple and layered translucent washes. Avoid perfectly uniform strokes, glossy gradients, bevels, 3D lighting and sterile geometry. Texture stays behind content at low contrast; body text always sits on a quiet, solid or nearly solid surface.
+The shipped art is authored as SVG in `assets/art/source/` and rasterised to flat PNGs with heavy dark outlines and warm torchlight. The four job poses are trimmed to their alpha bounds so each one reads as a different action at the displayed 80 px size; `grug-pong.png` is the 512 px paddle pose. `chapter-vignettes.png` is three 800x880 panels: a pong cabinet behind a cave door, a floorplan whose straight corridors meet door centres at right angles, and a grug pointing from code to a claim at a stone bench. Every mark is a recognisable object doing something; no abstract dots, arcs or decorative sweeps. Avoid glossy gradients, bevels, 3D lighting and sterile geometry. The rock texture stays in the frame margins; body text sits on the cave-coloured main surface.
 
 ## Typography
-Pair a sturdy humanist sans for interface and body copy (e.g. Atkinson Hyperlegible or Source Sans 3) with a warm editorial serif for chapter titles (e.g. Literata or Alegreya). Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.
+The site ships Public Sans for interface and body copy and Source Serif 4 for headings. Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.
 
 ## Grug voice rules
 - Grug gets short labels, marginal notes, reactions and occasional punchlines.
@@ -26,4 +26,4 @@ Pair a sturdy humanist sans for interface and body copy (e.g. Atkinson Hyperlegi
 - Let diagrams and source references do the teaching. Grug is the guide, not the whole show.
 
 ## Layout
-Use the hero as a wide banner with headline space on the left and the schoolhouse on the right. Keep diagrams and code excerpts crisp and high contrast. Use the rock texture sparingly and never beneath dense prose. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.
+The hero is a 1600x720 SVG: an empty dark left half for the page's single h1 and lede, and a cave schoolroom on the right with a pong cabinet carved into the rock, uneven timber beams, a hide banner, two grugs and a fire pit. Narrow screens stack the copy above the drawing. Keep diagrams and code excerpts crisp and high contrast. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.

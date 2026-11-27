@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -28,9 +28,9 @@
 <li>Fire <code>#ee7048</code>, warnings, broken assumptions, skepticism</li>
 </ul>
 <h2 id="line-and-surface">Line and surface</h2>
-<p>Use dark, confident outlines around 5-8 px at a 1200 px canvas scale. Secondary rock contours are 2-4 px. Prefer slightly irregular curves, small hatching marks, sparse stipple and layered translucent washes. Avoid perfectly uniform strokes, glossy gradients, bevels, 3D lighting and sterile geometry. Texture stays behind content at low contrast; body text always sits on a quiet, solid or nearly solid surface.</p>
+<p>The shipped art is authored as SVG in <code>assets/art/source/</code> and rasterised to flat PNGs with heavy dark outlines and warm torchlight. The four job poses are trimmed to their alpha bounds so each one reads as a different action at the displayed 80 px size; <code>grug-pong.png</code> is the 512 px paddle pose. <code>chapter-vignettes.png</code> is three 800x880 panels: a pong cabinet behind a cave door, a floorplan whose straight corridors meet door centres at right angles, and a grug pointing from code to a claim at a stone bench. Every mark is a recognisable object doing something; no abstract dots, arcs or decorative sweeps. Avoid glossy gradients, bevels, 3D lighting and sterile geometry. The rock texture stays in the frame margins; body text sits on the cave-coloured main surface.</p>
 <h2 id="typography">Typography</h2>
-<p>Pair a sturdy humanist sans for interface and body copy (e.g. Atkinson Hyperlegible or Source Sans 3) with a warm editorial serif for chapter titles (e.g. Literata or Alegreya). Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.</p>
+<p>The site ships Public Sans for interface and body copy and Source Serif 4 for headings. Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.</p>
 <h2 id="grug-voice-rules">Grug voice rules</h2>
 <ul>
 <li>Grug gets short labels, marginal notes, reactions and occasional punchlines.</li>
@@ -41,7 +41,7 @@
 <li>Let diagrams and source references do the teaching. Grug is the guide, not the whole show.</li>
 </ul>
 <h2 id="layout">Layout</h2>
-<p>Use the hero as a wide banner with headline space on the left and the schoolhouse on the right. Keep diagrams and code excerpts crisp and high contrast. Use the rock texture sparingly and never beneath dense prose. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.</p>
+<p>The hero is a 1600x720 SVG: an empty dark left half for the page's single h1 and lede, and a cave schoolroom on the right with a pong cabinet carved into the rock, uneven timber beams, a hide banner, two grugs and a fire pit. Narrow screens stack the copy above the drawing. Keep diagrams and code excerpts crisp and high contrast. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.</p>
 
 </div>      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

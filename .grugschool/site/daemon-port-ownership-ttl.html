@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/DaemonPort.fs:37#invocation</code></li>
-            <li><code>SageFs.Core/DaemonPort.fs:49#Stated</code></li>
-            <li><code>SageFs/Program.fs:366#construction</code></li>
-            <li><code>SageFs.Core/DaemonOwnership.fs:90#recycled</code></li>
-            <li><code>SageFs.Core/DaemonOwnership.fs:219#wrong</code></li>
-            <li><code>SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate</code></li>
+            <li><a href="SageFs.Core/DaemonPort.fs.html#L37"><code>SageFs.Core/DaemonPort.fs:37#invocation</code></a></li>
+            <li><a href="SageFs.Core/DaemonPort.fs.html#L49"><code>SageFs.Core/DaemonPort.fs:49#Stated</code></a></li>
+            <li><a href="SageFs/Program.fs.html#L366"><code>SageFs/Program.fs:366#construction</code></a></li>
+            <li><a href="SageFs.Core/DaemonOwnership.fs.html#L90"><code>SageFs.Core/DaemonOwnership.fs:90#recycled</code></a></li>
+            <li><a href="SageFs.Core/DaemonOwnership.fs.html#L219"><code>SageFs.Core/DaemonOwnership.fs:219#wrong</code></a></li>
+            <li><a href="SageFs.Core/DaemonOwnership.fs.html#L295"><code>SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,10 +38,48 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process. <code>DaemonPort.resolveWith</code> applies the command line over the configured port, and the configured port already holds the environment and saved setting (SageFs.Core/DaemonPort.fs:37#invocation). A second resolver gives one client a different answer from the process it supervises.</p>
-<p>The ownership line comes from the resolved port. <code>hasOwnPortWith</code> compares that port with the configured port, so a flag that repeats the configured value still means the shared daemon (SageFs.Core/DaemonPort.fs:49#Stated). A different port refuses startup without an owner or a TTL (SageFs/Program.fs:366#construction). The temporary daemon must name who will miss it or when it may leave.</p>
-<p>An owner pid can be recycled. <code>OwnerFence.StartedAtTicks</code> pins the owner to one process start, and a bad ownership flag returns an error instead of starting an unowned daemon (SageFs.Core/DaemonOwnership.fs:90#recycled, SageFs.Core/DaemonOwnership.fs:219#wrong). Grug wants the refusal at the command line, before the leak exists.</p>
-<p>Idle TTL asks whether anything usable remains. <code>shouldSelfTerminate</code> requires no live sessions and no clients for the full TTL (SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate). Client freshness uses a small fixed window rather than the TTL itself (SageFs.Core/DaemonOwnership.fs:316#ttlClientActivityWindow). A faulted tombstone does not count as a usable session (SageFs.Core/DaemonOwnership.fs:329#isUsableSessionStatus). A daemon inside another checkout gets the nested-checkout default when no owner or TTL was supplied (SageFs.Core/DaemonOwnership.fs:278#Timeouts.nestedCheckoutDaemonTtl).</p>
+<p>Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process. <code>DaemonPort.resolveWith</code> applies the command line over the configured port, and the configured port already holds the environment and saved setting (<a href="SageFs.Core/DaemonPort.fs.html#L37"><code>SageFs.Core/DaemonPort.fs:37#invocation</code></a>). A second resolver gives one client a different answer from the process it supervises.</p>
+<p>The ownership line comes from the resolved port. <code>hasOwnPortWith</code> compares that port with the configured port, so a flag that repeats the configured value still means the shared daemon (<a href="SageFs.Core/DaemonPort.fs.html#L49"><code>SageFs.Core/DaemonPort.fs:49#Stated</code></a>). A different port refuses startup without an owner or a TTL (<a href="SageFs/Program.fs.html#L366"><code>SageFs/Program.fs:366#construction</code></a>). The temporary daemon must name who will miss it or when it may leave.</p>
+<p>An owner pid can be recycled. <code>OwnerFence.StartedAtTicks</code> pins the owner to one process start, and a bad ownership flag returns an error instead of starting an unowned daemon (<a href="SageFs.Core/DaemonOwnership.fs.html#L90"><code>SageFs.Core/DaemonOwnership.fs:90#recycled</code></a>, <a href="SageFs.Core/DaemonOwnership.fs.html#L219"><code>SageFs.Core/DaemonOwnership.fs:219#wrong</code></a>). Grug wants the refusal at the command line, before the leak exists.</p>
+<p>Idle TTL asks whether anything usable remains. <code>shouldSelfTerminate</code> requires no live sessions and no clients for the full TTL (<a href="SageFs.Core/DaemonOwnership.fs.html#L295"><code>SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate</code></a>). Client freshness uses a small fixed window rather than the TTL itself (<a href="SageFs.Core/DaemonOwnership.fs.html#L316"><code>SageFs.Core/DaemonOwnership.fs:316#ttlClientActivityWindow</code></a>). A faulted tombstone does not count as a usable session (<a href="SageFs.Core/DaemonOwnership.fs.html#L329"><code>SageFs.Core/DaemonOwnership.fs:329#isUsableSessionStatus</code></a>). A daemon inside another checkout gets the nested-checkout default when no owner or TTL was supplied (<a href="SageFs.Core/DaemonOwnership.fs.html#L278"><code>SageFs.Core/DaemonOwnership.fs:278#Timeouts.nestedCheckoutDaemonTtl</code></a>).</p>
+<p>These are the numbers that govern the mechanism, and they are the ones a prediction needs:</p>
+<table>
+<thead>
+<tr>
+<th>number</th>
+<th>value</th>
+<th>where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>port precedence</td>
+<td><code>--mcp-port</code> → <code>SAGEFS_MCP_PORT</code> → saved setting → default</td>
+<td><a href="SageFs.Core/DaemonPort.fs.html#L3"><code>SageFs.Core/DaemonPort.fs:3#SAGEFS_MCP_PORT</code></a></td>
+</tr>
+<tr>
+<td>default ports</td>
+<td>37749 for MCP, 37750 for the dashboard</td>
+<td><a href="SageFs.Core/SageFsConfig.fs.html#L53"><code>SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort</code></a>, <a href="SageFs.Core/SageFsConfig.fs.html#L57"><code>SageFs.Core/SageFsConfig.fs:57#DefaultDashboardPort</code></a></td>
+</tr>
+<tr>
+<td>nested-checkout TTL default</td>
+<td>30 minutes</td>
+<td><a href="SageFs.Core/Timeouts.fs.html#L957"><code>SageFs.Core/Timeouts.fs:957#nestedCheckoutDaemonTtl</code></a></td>
+</tr>
+<tr>
+<td>client freshness window</td>
+<td><code>min</code> of the TTL and 2 minutes</td>
+<td><a href="SageFs.Core/DaemonOwnership.fs.html#L317"><code>SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh</code></a>, <a href="SageFs.Core/Timeouts.fs.html#L531"><code>SageFs.Core/Timeouts.fs:531#agentActivityFresh</code></a></td>
+</tr>
+<tr>
+<td>idle-TTL check cadence</td>
+<td>4 checks per TTL, interval clamped to 1 to 30 seconds</td>
+<td><a href="SageFs.Core/Timeouts.fs.html#L818"><code>SageFs.Core/Timeouts.fs:818#ttlChecksPerTtl</code></a></td>
+</tr>
+</tbody>
+</table>
+<p>The freshness row is the one to reason from. The window is capped at <code>Timeouts.agentActivityFresh</code>, the same 2 minutes the cohort reaper uses, and capped at the TTL itself so a short custom TTL never sits under a longer window (<a href="SageFs.Core/DaemonOwnership.fs.html#L317"><code>SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh</code></a>). The check cadence row is why a TTL-governed daemon exits close to its deadline: with 4 checks per TTL, the longest a healthy idle daemon overshoots is about a quarter of the TTL.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A copied port order sends the bridge to one daemon while the watchdog watches another. The person sees a live client and a dead supervisor.</p>
 <p>A pid without its start fence can keep the daemon alive after the operating system gives that number to a new process. The owner is gone, but the number still exists.</p>
@@ -51,7 +89,7 @@
 <p>Read SageFs.Core/DaemonPort.fs first, then SageFs.Core/DaemonOwnership.fs, then the ownership decision in SageFs/Program.fs. Grug reads <a href="worktree-session-roots.html">a worktree is a session boundary</a> next because a nested checkout changes both routing and the default lifetime. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> shows how the bridge uses the same port and heals a dead session id.</p>
 <h2 id="try-it">try it</h2>
 <p>Follow <code>hasOwnPortWith</code> from the resolved port to the ownership decision. The saved output names the function that draws the line.</p>
-<p>The decisive line is SageFs.Core/DaemonPort.fs:49#Stated.</p>
+<p>The decisive line is <a href="SageFs.Core/DaemonPort.fs.html#L49"><code>SageFs.Core/DaemonPort.fs:49#Stated.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;49,55p&#39; SageFs.Core/DaemonPort.fs</code></p>
 <p>It prints:</p><pre><code>  /// somebody&#39;s own, which has to say who owns it or when it gives up. Stated against the resolved port
   /// so there is one answer to &quot;is this mine&quot;, not a second reading of the flag.
@@ -78,13 +116,13 @@ flowchart LR
 <h2 id="grill">grill: say it out loud, then tap</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
-<section class="round" data-topic="daemon-port-ownership-ttl" data-total="4"><p class="grill-score"></p>
+<section class="round" data-topic="daemon-port-ownership-ttl" data-total="5"><p class="grill-score"></p>
           <div class="q" id="q-port-order" data-q="daemon-port-ownership-ttl/q-port-order" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
             <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>What does the shared port resolver protect when the command line, environment and saved setting disagree?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives the daemon, watchdog and bridge one precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives every client the same precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives the daemon, watchdog and bridge one precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives every client the same precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
 </div></div></details>
           </div>
           <div class="q" id="q-custom-port" data-q="daemon-port-ownership-ttl/q-custom-port" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
@@ -111,9 +149,17 @@ flowchart LR
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. A faulted tombstone would hold the daemon open forever.</p><div class="why-answer"><b>why</b><p>The registry keeps dead sessions for diagnosis, so liveness needs the lifecycle status rather than map membership.</p>
 </div></div></details>
           </div>
+          <div class="q" id="q-freshness-window" data-q="daemon-port-ownership-ttl/q-freshness-window" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>A nested-checkout daemon runs on the default 30-minute TTL, and one tool call lands at minute 29. If the client freshness window were the TTL itself instead of `min` of TTL and 2 minutes, how long can that one call keep the daemon up past its deadline?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">No extra time; the TTL deadline is absolute and fires on schedule.</button></li><li><button type="button" class="opt" data-i="2">Roughly 1 more minute; the call ages out when the TTL expires.</button></li><li><button type="button" class="opt" data-i="3">Roughly 30 more minutes; the call stays fresh for a full TTL after it happens.</button></li><li><button type="button" class="opt" data-i="4">Roughly 60 more minutes; the stale call re-stamps the activity time on every idle check, so the daemon may not go idle until about 2 TTLs after the call.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. Roughly 60 more minutes; the stale call re-stamps the activity time on every idle check, so the daemon may not go idle until about 2 TTLs after the call.</p><div class="why-answer"><b>why</b><p>Using the TTL as the freshness window is the bug the window closes: one tool call stays fresh for a full TTL after it happens, and the idle check re-stamps <code>lastActiveAt</code> to now on every tick while the window still reads fresh. That is why the real window is capped at 2 minutes and at the TTL itself, and why the answer is about 2 TTLs (60 minutes), not one.</p>
+</div></div></details>
+          </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="daemon-port-ownership-ttl"><span class="path-position">step 11 of 36</span> <span class="foot-before">before this: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span> <span class="foot-next">next in the cave: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span></div>
+        <div class="next" id="next-mount" data-page="daemon-port-ownership-ttl"><span class="path-position">step 11 of 44</span> <span class="foot-before">before this: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span> <span class="foot-next">next in the cave: <a href="http-api-version-gate.html">a package version is not a wire contract</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

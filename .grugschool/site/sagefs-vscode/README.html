@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -309,7 +309,7 @@
 </tbody>
 </table>
 <p>Click the daemon status item to open the session menu.</p>
-<p>The daemon item's tooltip is also its accessible name. It reads <code>SageFs: MyProject [Hot Reload] - session 7c8bec06 - 4 session(s)</code>, so it names the workflow and which session this window is talking to. The test summary item's accessible name is its headline only, and the tooltip adds what the last run was and why, each on its own line.</p>
+<p>The daemon item's tooltip is also its accessible name. It reads <code>SageFs: MyProject [Hot Reload] - session 7c8bec06 - 4 sessions</code>, so it names the workflow and which session this window is talking to. The test summary item's accessible name is its headline only, and the tooltip adds what the last run was and why, each on its own line.</p>
 <h4 id="the-hot-reload-item">The hot reload item</h4>
 <p>After a save in a Hot Reload session, the item shows the daemon's verdict for that save, and I show one message when the save is settled:</p>
 <table>

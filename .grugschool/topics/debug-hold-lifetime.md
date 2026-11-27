@@ -13,6 +13,17 @@ A debug hold has a physical lifetime. The host holds one test and returns a pid 
 
 A silent host is still alive and still holds the test. `continue` ends with `host_not_answering` after a bounded park, and the ticket remains valid (SageFs.Core/DebugTestRequest.fs:89#host_not_answering, SageFs.Core/Timeouts.fs:745#debugContinuePark). The daemon bounds its own wait on the worker with one more grace (SageFs.Core/DebugTestRequest.fs:429#bounds, SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor).
 
+These are the numbers that govern the hold, and they are the ones a stuck test needs:
+
+| number | value | where |
+| --- | --- | --- |
+| hold lifetime | 2 minutes, scaled by machine tier | SageFs.Core/Timeouts.fs:728#debugHold |
+| continue park | 20 seconds per request | SageFs.Core/Timeouts.fs:745#debugContinuePark |
+| relay grace | 5 seconds on a fast machine, scaled by machine tier | SageFs.Core/Timeouts.fs:751#debugHostAnswerGrace |
+| silent-host answer | `host_not_answering` with HTTP 504, and the ticket stays valid | docs/LIVE_TESTING_GUIDE.md:342#valid |
+
+Two different clocks live in this table. The hold row is how long the test stays parked for a debugger to arrive; the park and grace rows are how long one `continue` waits before it gives a verdict. A frozen host answers a `continue` after the 20-second park plus the fast-tier grace, about 25 seconds, and the same ticket answers again once the host thaws. The 2-minute hold is the clock that drops the test, and a stuck client runs it out; the 504 is the clock that keeps the person informed, and it costs the ticket nothing.
+
 ## what breaks
 
 Swapping the worker during a debug hold destroys the process the debugger attached to. The ticket then answers `no_such_hold`.

@@ -17,41 +17,41 @@
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>what goes wrong for this kind of app</h1>
         <p class="lede">Every app of this kind meets the same hard questions. This list names what grug asks before trusting the app: the answer the code gives, or "missing" when it gives none. A missing answer stays visible, so a reader can plan around the gap. The list is a prompt, never a complete one: the school adds what else it finds.</p>
-        <p>21 question(s) from the catalog: 8 answer(s) in code, 12 partial, 0 missing, 1 not applicable.</p>
+        <p>21 questions from the catalog: 8 answers in code, 12 partial, 0 missing, 1 not applicable.</p>
 <h2 id="what-goes-wrong-for-this-kind-of-app">what goes wrong for this kind of app</h2>
 <p>classes: universal</p>
-<p>This ledger covers SageFs as it stands in this tree. Each verdict follows the code in this working tree. A citation gives a repo-relative file, a line and a token that occurs on that line once in the file. Proof blocks give commands run from the repo root. Every citation was checked against the working tree by opening the file, reading the cited line and counting the token. Proof output was re-run and matches.</p>
+<p>This ledger covers SageFs as it stands in this tree. Each verdict follows the code in this working tree. A citation gives a repo-relative file, a line and a token that appears on that line and occurs once in the file. Proof blocks give commands run from the repo root. Every citation was checked against the working tree by opening the file, reading the cited line and counting the token. Proof output was re-run and matches.</p>
 <p><strong>standing: dirty tree.</strong> This is not a claim of a clean release. <code>git rev-parse HEAD</code> prints <code>ef6f6a57a38ffae1d4b5efd349d8b8e95266fa95</code>. <code>git status --porcelain</code> includes uncommitted edits: <code>M AGENTS.md</code>, <code>M SageFs.Demos/packages.lock.json</code>, <code>M SageFs/LiveBindingsDock.fs</code>, <code>M SageFs/dashboard.css</code>, staged <code>A docs/_librarian/docs-freshness-findings.md</code>, <code>M docs/ecosystem-compatibility.md</code>, <code>M docs/progress.md</code>, <code>M docs/vs-dotnet-watch.md</code>, <code>M docs/workflow-modes.md</code>, untracked <code>.grugschool/</code>, <code>owner-decisions.html</code>, <code>screenshots/</code>, <code>video/</code>. Cited lines were verified against the working tree, not against HEAD. <strong>what this ledger does not claim:</strong> the tree is committed; it is pushed; it is gated; CI passed on this state; coverage exists for unshipped work outside cited lines; runtime behaviour under load; a live daemon; a real <code>git</code>, <code>dotnet</code>, NuGet or browser. Not-applicable rows name why the failure mode cannot reach this app. Partial rows name what is left.</p>
 <h2 id="network-loss">network-loss</h2>
 <p><span class="verdict v-handled">handled</span></p>
-<p>Dashboard shows a hard banner for a dead daemon and a soft banner for a late stream. The stdio bridge names unreachable, rejected, stale-session and timed-out answers separately. A late heartbeat is a suspicion. It is never a verdict. A direct probe to the daemon is independent proof of life. Boundary: hard banner means nothing answered. Soft banner means the daemon answers but the live stream is late. A refused connection is down at once. A timed-out probe needs <code>probeFailuresBeforeDown</code> (= 2) in a row. <code>SessionInvalid</code> (stale id after daemon restart) is recovered by re-handshake, distinct from rejected. This says what the person is told. It does not claim no network error can occur.</p>
-<p><a href="SageFs/DashboardConnection.fs.html#L177"><code><code>SageFs/DashboardConnection.fs:177#hardBanner</code></code></a>
-<a href="SageFs/DashboardConnection.fs.html#L188"><code><code>SageFs/DashboardConnection.fs:188#softBanner</code></code></a>
-<code>SageFs/DashboardConnection.fs:108#busy-looking</code> probeFailuresBeforeDown
-<a href="SageFs/McpStdioBridge.fs.html#L54"><code><code>SageFs/McpStdioBridge.fs:54#Stays</code></code></a> of reason
-<a href="SageFs/McpStdioBridge.fs.html#L64"><code><code>SageFs/McpStdioBridge.fs:64#untouched</code></code></a> of reason
-<a href="SageFs/McpStdioBridge.fs.html#L69"><code><code>SageFs/McpStdioBridge.fs:69#passed</code></code></a> of reason
-<a href="SageFs/McpStdioBridge.fs.html#L70"><code><code>SageFs/McpStdioBridge.fs:70#outage</code></code></a> of reason</p>
+<p>Dashboard shows a hard banner for a dead daemon and a soft banner for a late stream. The stdio bridge names unreachable, rejected, stale-session and timed-out answers separately. A late heartbeat is a suspicion. It is never a verdict. A direct probe to the daemon is independent proof of life. Boundary: hard banner means nothing answered. Soft banner means the daemon answers but the live stream is late. A refused probe marks the daemon as down at once. A timed-out probe needs <code>probeFailuresBeforeDown</code> (= 2) in a row. <code>SessionInvalid</code> (stale id after daemon restart) is recovered by re-handshake, distinct from rejected. This says what the person is told. It does not claim no network error can occur.</p>
+<p><a href="SageFs/DashboardConnection.fs.html#L177"><code>SageFs/DashboardConnection.fs:177#hardBanner</code></a>
+<a href="SageFs/DashboardConnection.fs.html#L188"><code>SageFs/DashboardConnection.fs:188#softBanner</code></a>
+<a href="SageFs/DashboardConnection.fs.html#L108"><code>SageFs/DashboardConnection.fs:108#busy-looking</code></a> probeFailuresBeforeDown
+<a href="SageFs/McpStdioBridge.fs.html#L54"><code>SageFs/McpStdioBridge.fs:54#Stays</code></a> of reason
+<a href="SageFs/McpStdioBridge.fs.html#L64"><code>SageFs/McpStdioBridge.fs:64#untouched</code></a> of reason
+<a href="SageFs/McpStdioBridge.fs.html#L69"><code>SageFs/McpStdioBridge.fs:69#passed</code></a> of reason
+<a href="SageFs/McpStdioBridge.fs.html#L70"><code>SageFs/McpStdioBridge.fs:70#outage</code></a> of reason</p>
 <h2 id="retries-and-backoff">retries-and-backoff</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Real retries happen. Dashboard live stream retries with no cap. Vendored Datastar default cap is 10. The stream passes <code>RetryMaxCount = Int32.MaxValue</code>. Stream backoff is 1 s doubling to 30 s ceiling. Workers restart with exponential backoff, jitter, cap, a startup-crash ceiling of 3, a 4x startup backoff, max 5 restarts then <code>RestartLimitExceeded</code>. The stdio bridge re-runs handshake and re-sends once on <code>SessionInvalid</code>. A <code>TimedOut</code> request alone is answered; bridge stays. Expensive-work leases queue and hand back <code>retryAfter</code> with jitter. NuGet update check is one attempt; errors become plain strings. <strong>what is missing:</strong> <code>SageFs.Core/RetryPolicy</code> (<code>MaxRetries = 3</code>, backoff <code>base*(attempt+1)</code> +/-50%, <code>decide</code> -&gt; <code>RetryAfter</code>/<code>GiveUp</code>, <code>retryBaseDelay</code> = 50 ms) is pure and tested but has no production caller. Ordinary MCP tool calls are not retried. What shows when retries run out differs per path. Boundary: generic request retry policy exists; it is not wired. Per-path retry counts are not one shared number.</p>
-<p><a href="SageFs.Core/RetryPolicy.fs.html#L16"><code><code>SageFs.Core/RetryPolicy.fs:16#Timeouts.retryBaseDelay.TotalMilliseconds</code></code></a> defaults
-<a href="SageFs.Core/RetryPolicy.fs.html#L26"><code><code>SageFs.Core/RetryPolicy.fs:26#available</code></code></a> shouldRetry
-<a href="SageFs.Core/RetryPolicy.fs.html#L28"><code><code>SageFs.Core/RetryPolicy.fs:28#config.MaxRetries</code></code></a> &lt; config.MaxRetries
-<a href="SageFs.Core/RetryPolicy.fs.html#L30"><code><code>SageFs.Core/RetryPolicy.fs:30#retryability</code></code></a> decide
-<a href="SageFs.Core/RestartPolicy.fs.html#L55"><code><code>SageFs.Core/RestartPolicy.fs:55#defaultPolicy</code></code></a> = 5
-<a href="SageFs.Core/RestartPolicy.fs.html#L60"><code><code>SageFs.Core/RestartPolicy.fs:60#Timeouts.restartStartupCrashWindow</code></code></a> = 3
-<a href="SageFs.Core/RestartPolicy.fs.html#L150"><code><code>SageFs.Core/RestartPolicy.fs:150#SageFsError.RestartLimitExceeded</code></code></a>
-<a href="SageFs/DashboardConnection.fs.html#L87"><code><code>SageFs/DashboardConnection.fs:87#Int32.MaxValue</code></code></a> streamRetryMaxCount
-<a href="SageFs/DashboardConnection.fs.html#L91"><code><code>SageFs/DashboardConnection.fs:91#RequestOptions.Defaults</code></code></a> = streamRetryMaxCount
-<a href="SageFs/DaemonClient.fs.html#L300"><code><code>SageFs/DaemonClient.fs:300#30000</code></code></a> maxRetryDelay
-<a href="SageFs/DaemonClient.fs.html#L328"><code><code>SageFs/DaemonClient.fs:328#Threading.Tasks.Task.Delay</code></code></a> &lt;- min (retryDelay * 2) maxRetryDelay
-<a href="SageFs.Core/Timeouts.fs.html#L759"><code><code>SageFs.Core/Timeouts.fs:759#retryBaseDelay</code></code></a> retryBaseDelay
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></code></a> maxConcurrentFor
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></code></a> maxPerHolder
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L447"><code><code>SageFs.Core/ExpensiveWorkLease.fs:447#measures</code></code></a> = retryAfter
-<a href="SageFs/McpStdioBridge.fs.html#L64"><code><code>SageFs/McpStdioBridge.fs:64#untouched</code></code></a> of reason
-<a href="SageFs/McpStdioBridge.fs.html#L70"><code><code>SageFs/McpStdioBridge.fs:70#outage</code></code></a> of reason</p>
+<p><a href="SageFs.Core/RetryPolicy.fs.html#L16"><code>SageFs.Core/RetryPolicy.fs:16#Timeouts.retryBaseDelay.TotalMilliseconds</code></a> defaults
+<a href="SageFs.Core/RetryPolicy.fs.html#L26"><code>SageFs.Core/RetryPolicy.fs:26#available</code></a> shouldRetry
+<a href="SageFs.Core/RetryPolicy.fs.html#L28"><code>SageFs.Core/RetryPolicy.fs:28#config.MaxRetries</code></a> &lt; config.MaxRetries
+<a href="SageFs.Core/RetryPolicy.fs.html#L30"><code>SageFs.Core/RetryPolicy.fs:30#retryability</code></a> decide
+<a href="SageFs.Core/RestartPolicy.fs.html#L55"><code>SageFs.Core/RestartPolicy.fs:55#defaultPolicy</code></a> = 5
+<a href="SageFs.Core/RestartPolicy.fs.html#L60"><code>SageFs.Core/RestartPolicy.fs:60#Timeouts.restartStartupCrashWindow</code></a> = 3
+<a href="SageFs.Core/RestartPolicy.fs.html#L150"><code>SageFs.Core/RestartPolicy.fs:150#SageFsError.RestartLimitExceeded</code></a>
+<a href="SageFs/DashboardConnection.fs.html#L87"><code>SageFs/DashboardConnection.fs:87#Int32.MaxValue</code></a> streamRetryMaxCount
+<a href="SageFs/DashboardConnection.fs.html#L91"><code>SageFs/DashboardConnection.fs:91#RequestOptions.Defaults</code></a> = streamRetryMaxCount
+<a href="SageFs/DaemonClient.fs.html#L300"><code>SageFs/DaemonClient.fs:300#30000</code></a> maxRetryDelay
+<a href="SageFs/DaemonClient.fs.html#L328"><code>SageFs/DaemonClient.fs:328#Threading.Tasks.Task.Delay</code></a> &lt;- min (retryDelay * 2) maxRetryDelay
+<a href="SageFs.Core/Timeouts.fs.html#L759"><code>SageFs.Core/Timeouts.fs:759#retryBaseDelay</code></a> retryBaseDelay
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></a> maxConcurrentFor
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></a> maxPerHolder
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L447"><code>SageFs.Core/ExpensiveWorkLease.fs:447#measures</code></a> = retryAfter
+<a href="SageFs/McpStdioBridge.fs.html#L64"><code>SageFs/McpStdioBridge.fs:64#untouched</code></a> of reason
+<a href="SageFs/McpStdioBridge.fs.html#L70"><code>SageFs/McpStdioBridge.fs:70#outage</code></a> of reason</p>
 <pre><code class="language-text">$ grep -oE 'retryMaxCount:le=10|retries-failed|Max retries reached\.' SageFs/datastar.js
 retryMaxCount:le=10
 retries-failed
@@ -61,63 +61,63 @@ Max retries reached.
 (no output)
 SageFs.Core/Timeouts.fs:757:  /// The base of the generic retry backoff (`RetryPolicy.defaults`): attempt n
 </code></pre>
-<p>The match in <a href="SageFs.Core/Timeouts.fs.html#L757"><code><code>SageFs.Core/Timeouts.fs:757#RetryPolicy.defaults</code></code></a> is a comment, not a production caller. <code>RetryPolicy.defaults</code>, <code>RetryPolicy.decide</code> and <code>RetryPolicy.shouldRetry</code> have no production call site.</p>
+<p>The match in <a href="SageFs.Core/Timeouts.fs.html#L757"><code>SageFs.Core/Timeouts.fs:757#RetryPolicy.defaults</code></a> is a comment, not a production caller. <code>RetryPolicy.defaults</code>, <code>RetryPolicy.decide</code> and <code>RetryPolicy.shouldRetry</code> have no production call site.</p>
 <h2 id="duplicate-submits">duplicate-submits</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>One-use tickets stop replayed Seat clicks. The ticket names a button this daemon rendered, for that member, not long ago, unused. It is removed on first presentation whether or not the presentation was right. <code>NonceRefusal</code> is <code>Missing</code>, <code>NotIssuedOrUsed</code>, <code>ForAnotherMember</code>, <code>Expired</code>. Seat route has no credential. It cannot know a person clicked. A process that can read the page can read a ticket. Creating the same session twice returns <code>DuplicateSession</code>. <strong>what is missing:</strong> ordinary tool calls carry no idempotency key. <code>send_fsharp_code</code> runs arbitrary F#. A retry after a timeout can repeat side effects. Boundary: dedupe exists only for the Seat/Replace nonce and duplicate-session names. It is not general exactly-once.</p>
-<p><a href="SageFs/SeatNonces.fs.html#L90"><code><code>SageFs/SeatNonces.fs:90#_.Redeem</code></code></a> _.Redeem
-<a href="SageFs/SeatNonces.fs.html#L99"><code><code>SageFs/SeatNonces.fs:99#ticket.Expires</code></code></a> nonce
-<code>SageFs/SeatNonces.fs:25#Nobody#|</code> Missing
-<code>SageFs/SeatNonces.fs:25#Nobody#|</code> NotIssuedOrUsed
-<code>SageFs/SeatNonces.fs:29#up#|</code> ForAnotherMember
-<code>SageFs/SeatNonces.fs:29#up#|</code> Expired
-<a href="SageFs/SeatNonces.fs.html#L95"><code><code>SageFs/SeatNonces.fs:95#tickets.TryGetValue</code></code></a> NonceRefusal.NotIssuedOrUsed
-<a href="SageFs/SeatNonces.fs.html#L9"><code><code>SageFs/SeatNonces.fs:9#because</code></code></a> to any process
-<a href="SageFs.Core/SessionManager.fs.html#L658"><code><code>SageFs.Core/SessionManager.fs:658#DuplicateSession</code></code></a></p>
+<p><a href="SageFs/SeatNonces.fs.html#L90"><code>SageFs/SeatNonces.fs:90#_.Redeem</code></a> _.Redeem
+<a href="SageFs/SeatNonces.fs.html#L99"><code>SageFs/SeatNonces.fs:99#ticket.Expires</code></a> nonce
+<a href="SageFs/SeatNonces.fs.html#L25"><code>SageFs/SeatNonces.fs:25#Nobody</code></a> Missing
+<a href="SageFs/SeatNonces.fs.html#L25"><code>SageFs/SeatNonces.fs:25#Nobody</code></a> NotIssuedOrUsed
+<a href="SageFs/SeatNonces.fs.html#L29"><code>SageFs/SeatNonces.fs:29#up</code></a> ForAnotherMember
+<a href="SageFs/SeatNonces.fs.html#L29"><code>SageFs/SeatNonces.fs:29#up</code></a> Expired
+<a href="SageFs/SeatNonces.fs.html#L95"><code>SageFs/SeatNonces.fs:95#tickets.TryGetValue</code></a> NonceRefusal.NotIssuedOrUsed
+<a href="SageFs/SeatNonces.fs.html#L9"><code>SageFs/SeatNonces.fs:9#because</code></a> to any process
+<a href="SageFs.Core/SessionManager.fs.html#L658"><code>SageFs.Core/SessionManager.fs:658#DuplicateSession</code></a></p>
 <pre><code class="language-text">$ grep -rn -i 'idempotency.?key' --include='*.fs' SageFs SageFs.Core
 (no output)
 </code></pre>
 <h2 id="partial-failure">partial-failure</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>File writes go to a temp file, then rename over the target. On failure the temp file is discarded and the path is as it was. Manifest save writes a unique temp, best-effort <code>.bak</code>, rename, cleanup. <code>.sagefm</code> is old or new. It is never torn. <code>AtomicWrite.writeInPlaceTwin</code> writes in place. It is never wired. It is kept so simulation can show the invariant would catch a torn write. <strong>what is missing:</strong> no transaction spans several files or steps. Multi-step operations (tidy workspace, <code>install-local</code>, <code>hard_reset_fsi_session rebuild=true</code>, session creation, release ship) can stop halfway. Per-file atomicity holds. Cross-file atomicity does not. <code>tidy_workspace</code> refuses a changed plan and re-judges each target before acting. That reduces partial state. It does not remove it. Boundary: single-file atomic rename yes. Multi-file transaction no.</p>
-<p><a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L115"><code><code>SageFs.Core/Features/Tweak/NudgeIo.fs:115#discarded</code></code></a> write (steps
-<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L132"><code><code>SageFs.Core/Features/Tweak/NudgeIo.fs:132#writeInPlaceTwin</code></code></a> writeInPlaceTwin
-<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L129"><code><code>SageFs.Core/Features/Tweak/NudgeIo.fs:129#production</code></code></a> wired
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L299"><code><code>SageFs.Core/Features/ManifestPersistence.fs:299#unique</code></code></a> per write
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L300"><code><code>SageFs.Core/Features/ManifestPersistence.fs:300#complete</code></code></a> is removed if the write does not complete
-<code>SageFs.Core/Features/ManifestPersistence.fs:310#Best-effort</code> backup
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></code></a></p>
+<p><a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L115"><code>SageFs.Core/Features/Tweak/NudgeIo.fs:115#discarded</code></a> write (steps
+<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L132"><code>SageFs.Core/Features/Tweak/NudgeIo.fs:132#writeInPlaceTwin</code></a> writeInPlaceTwin
+<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L129"><code>SageFs.Core/Features/Tweak/NudgeIo.fs:129#production</code></a> wired
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L299"><code>SageFs.Core/Features/ManifestPersistence.fs:299#unique</code></a> per write
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L300"><code>SageFs.Core/Features/ManifestPersistence.fs:300#complete</code></a> is removed if the write does not complete
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L310"><code>SageFs.Core/Features/ManifestPersistence.fs:310#Best-effort</code></a> backup
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></a></p>
 <pre><code class="language-text">$ grep -rnF 'TransactionScope' --include='*.fs' SageFs SageFs.Core
 (no output)
 </code></pre>
 <h2 id="concurrent-writers">concurrent-writers</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>One mailbox owns every session write. <code>SessionCommand</code> serializes all mutations through a single agent loop. Worker spawning happens inside it. Reads use an immutable <code>QuerySnapshot</code> published after each command for lock-free CQRS. Losers get a named refusal. <code>ResilientActor.wrapLoopAnswering</code> answers once. A throwing step returns previous state. <code>onFault</code> answers caller with typed failure. <code>replyOnce</code> runs <code>TrySetResult</code> once. <code>awaitReply</code> bounds wait with <code>PostAndTryAsyncReply</code>. <code>awaitFlush</code> faults <code>TimeoutException</code>. Expensive work: one lease per holder. <code>maxPerHolder = 1</code>. Hold-and-wait removed. <code>maxConcurrentFor</code> drops 4/1/0 by memory pressure. <code>Queued</code>, <code>Refused</code>, <code>AlreadyHeld</code>, <code>Granted</code>. A second daemon on the same ports attaches or reports already running. <code>DuplicateSession</code> refuses duplicate working dir. Boundary: single-process serialization. No multi-user web session. <code>.sagefm</code> rename is atomic. It is not a cross-process write lock. A <code>tidy_workspace</code> plan that changed since you looked is refused and re-judged.</p>
-<p><a href="SageFs.Core/SessionManager.fs.html#L12"><code><code>SageFs.Core/SessionManager.fs:12#serializes</code></code></a>
-<a href="SageFs.Core/SessionManager.fs.html#L12"><code><code>SageFs.Core/SessionManager.fs:12#serializes</code></code></a> after each command
-<a href="SageFs.Core/ResilientActor.fs.html#L24"><code><code>SageFs.Core/ResilientActor.fs:24#replyOnce</code></code></a> replyOnce
-<a href="SageFs.Core/ResilientActor.fs.html#L39"><code><code>SageFs.Core/ResilientActor.fs:39#swallowed</code></code></a> inline wrapLoopAnswering
-<a href="SageFs.Core/ResilientActor.fs.html#L80"><code><code>SageFs.Core/ResilientActor.fs:80#PostAndAsyncReply</code></code></a> awaitReply
-<a href="SageFs.Core/ResilientActor.fs.html#L90"><code><code>SageFs.Core/ResilientActor.fs:90#awaitFlush</code></code></a> awaitFlush
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></code></a> maxConcurrentFor
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></code></a> maxPerHolder
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L263"><code><code>SageFs.Core/ExpensiveWorkLease.fs:263#deliberately</code></code></a>
-<a href="SageFs.Core/SessionManager.fs.html#L658"><code><code>SageFs.Core/SessionManager.fs:658#DuplicateSession</code></code></a>
-<a href="SageFs/Program.fs.html#L1430"><code><code>SageFs/Program.fs:1430#Args.UnimplementedFlag.text</code></code></a> daemon already running</p>
+<p><a href="SageFs.Core/SessionManager.fs.html#L12"><code>SageFs.Core/SessionManager.fs:12#serializes</code></a>
+<a href="SageFs.Core/SessionManager.fs.html#L12"><code>SageFs.Core/SessionManager.fs:12#serializes</code></a> after each command
+<a href="SageFs.Core/ResilientActor.fs.html#L24"><code>SageFs.Core/ResilientActor.fs:24#replyOnce</code></a> replyOnce
+<a href="SageFs.Core/ResilientActor.fs.html#L39"><code>SageFs.Core/ResilientActor.fs:39#swallowed</code></a> inline wrapLoopAnswering
+<a href="SageFs.Core/ResilientActor.fs.html#L80"><code>SageFs.Core/ResilientActor.fs:80#PostAndAsyncReply</code></a> awaitReply
+<a href="SageFs.Core/ResilientActor.fs.html#L90"><code>SageFs.Core/ResilientActor.fs:90#awaitFlush</code></a> awaitFlush
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></a> maxConcurrentFor
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></a> maxPerHolder
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L263"><code>SageFs.Core/ExpensiveWorkLease.fs:263#deliberately</code></a>
+<a href="SageFs.Core/SessionManager.fs.html#L658"><code>SageFs.Core/SessionManager.fs:658#DuplicateSession</code></a>
+<a href="SageFs/Program.fs.html#L1430"><code>SageFs/Program.fs:1430#Args.UnimplementedFlag.text</code></a> daemon already running</p>
 <h2 id="clocks-and-time-zones">clocks-and-time-zones</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Most code reads UTC. Counts in this tree: <code>DateTime.UtcNow</code> 154, <code>DateTimeOffset.UtcNow</code> 75, <code>DateTime.Now</code> 1 real code use (plus one comment). <code>DateTime.Now</code> real use is log-file rollover by local calendar day. No <code>TimeProvider</code> is injected. No global clock. <code>RestartPolicy.decide</code> takes <code>now</code> as a pure argument. <code>RestartPolicyTests</code> pass fixed time. <code>SeatNonces.Store</code> takes <code>clock</code>. Tests use a movable test clock. <code>EvalCost</code> uses monotonic <code>Stopwatch.GetTimestamp</code>, <code>Stopwatch.GetElapsedTime</code>. A reading that went backwards (clock stepped or counter restarted) is clamped to zero. Never negative. <code>measured</code> is pure. <code>EvalCost</code> prints invariant culture. <code>TweakLog</code> uses caller clock / virtual sim clock ticks. <code>TweakLog</code> never uses <code>DateTime.Now</code>. <strong>what is missing:</strong> no global injectable clock. One local-time log rollover. Dashboard compares browser <code>Date.now()</code> on both sides. Server heartbeat value is never compared with client clock. Server heartbeat seed uses <code>DateTimeOffset.UtcNow</code>. Boundary: tests can fix clock per pure call or per store. Not globally. &ldquo;today&rdquo; for logs is local. Everything else is UTC.</p>
-<p><a href="SageFs.Core/DaemonState.fs.html#L154"><code><code>SageFs.Core/DaemonState.fs:154#DateTime.Now</code></code></a>
-<a href="SageFs.Core/Features/Tweak/TweakLog.fs.html#L67"><code><code>SageFs.Core/Features/Tweak/TweakLog.fs:67#DateTime.Now</code></code></a> COUNT
-<a href="SageFs.Core/EvalCost.fs.html#L92"><code><code>SageFs.Core/EvalCost.fs:92#Stopwatch.GetTimestamp</code></code></a>
-<a href="SageFs.Core/EvalCost.fs.html#L101"><code><code>SageFs.Core/EvalCost.fs:101#Stopwatch.GetElapsedTime</code></code></a>
-<a href="SageFs.Core/EvalCost.fs.html#L68"><code><code>SageFs.Core/EvalCost.fs:68#restarted</code></code></a> = max TimeSpan.Zero elapsed
-<a href="SageFs.Core/EvalCost.fs.html#L68"><code><code>SageFs.Core/EvalCost.fs:68#restarted</code></code></a> 0L (after - before)
-<a href="SageFs.Core/EvalCost.fs.html#L108"><code><code>SageFs.Core/EvalCost.fs:108#bool</code></code></a> isNotable
-<a href="SageFs.Core/EvalCost.fs.html#L111"><code><code>SageFs.Core/EvalCost.fs:111#CultureInfo.InvariantCulture</code></code></a> inv
-<a href="SageFs.Tests/RestartPolicyTests.fs.html#L12"><code><code>SageFs.Tests/RestartPolicyTests.fs:12#DateTime</code></code></a> now
-<a href="SageFs/SeatNonces.fs.html#L55"><code><code>SageFs/SeatNonces.fs:55#TimeSpan</code></code></a> Store(clock
-<a href="SageFs/SeatNonces.fs.html#L112"><code><code>SageFs/SeatNonces.fs:112#DateTime.UtcNow</code></code></a></p>
+<p><a href="SageFs.Core/DaemonState.fs.html#L154"><code>SageFs.Core/DaemonState.fs:154#DateTime.Now</code></a>
+<a href="SageFs.Core/Features/Tweak/TweakLog.fs.html#L67"><code>SageFs.Core/Features/Tweak/TweakLog.fs:67#DateTime.Now</code></a> COUNT
+<a href="SageFs.Core/EvalCost.fs.html#L92"><code>SageFs.Core/EvalCost.fs:92#Stopwatch.GetTimestamp</code></a>
+<a href="SageFs.Core/EvalCost.fs.html#L101"><code>SageFs.Core/EvalCost.fs:101#Stopwatch.GetElapsedTime</code></a>
+<a href="SageFs.Core/EvalCost.fs.html#L68"><code>SageFs.Core/EvalCost.fs:68#restarted</code></a> = max TimeSpan.Zero elapsed
+<a href="SageFs.Core/EvalCost.fs.html#L68"><code>SageFs.Core/EvalCost.fs:68#restarted</code></a> 0L (after - before)
+<a href="SageFs.Core/EvalCost.fs.html#L108"><code>SageFs.Core/EvalCost.fs:108#bool</code></a> isNotable
+<a href="SageFs.Core/EvalCost.fs.html#L111"><code>SageFs.Core/EvalCost.fs:111#CultureInfo.InvariantCulture</code></a> inv
+<a href="SageFs.Tests/RestartPolicyTests.fs.html#L12"><code>SageFs.Tests/RestartPolicyTests.fs:12#DateTime</code></a> now
+<a href="SageFs/SeatNonces.fs.html#L55"><code>SageFs/SeatNonces.fs:55#TimeSpan</code></a> Store(clock
+<a href="SageFs/SeatNonces.fs.html#L112"><code>SageFs/SeatNonces.fs:112#DateTime.UtcNow</code></a></p>
 <pre><code class="language-text">$ grep -nF 'TimeProvider' -r SageFs SageFs.Core SageFs.Host SageFs.FsiHost --include='*.fs'
 (no output)
 </code></pre>
@@ -130,12 +130,12 @@ DateTime.Now 2
 <h2 id="money-and-rounding">money-and-rounding</h2>
 <p><span class="verdict v-not-applicable">not-applicable</span></p>
 <p>SageFs tracks no money. There is no currency type, no price, no amount, no fraction of a cent. Words <code>money</code>, <code>price</code>, <code>cent</code>, <code>currency</code> appear only in prose about cost or freshness. Words <code>price</code> and <code>currency</code> in code comments are metaphor. <strong>what it does track:</strong> <code>EvalCost</code> measures eval wall time and allocated bytes (<code>int64</code>), GC counts, decimal <code>BytesPerKilobyte = 1000</code>, <code>HeavyAllocationBytes = 100_000_000</code>, <code>measured</code> clamps a reading that went backwards to zero. Never negative. <code>isNotable</code> uses <code>&gt;=</code> threshold. <code>PerfBudget</code> uses CPU time. That is not money. No rounding of currency exists. This app cannot meet money-and-rounding because it has no money to store, round, or print. Boundary: numeric cost clamping exists. Currency does not.</p>
-<p><a href="SageFs.Core/EvalCost.fs.html#L16"><code><code>SageFs.Core/EvalCost.fs:16#without</code></code></a> the process allocated
-<a href="SageFs.Core/EvalCost.fs.html#L35"><code><code>SageFs.Core/EvalCost.fs:35#1000L</code></code></a> BytesPerKilobyte
-<a href="SageFs.Core/EvalCost.fs.html#L41"><code><code>SageFs.Core/EvalCost.fs:41#annotated</code></code></a> HeavyAllocationBytes
-<a href="SageFs.Core/EvalCost.fs.html#L68"><code><code>SageFs.Core/EvalCost.fs:68#restarted</code></code></a> measured
-<a href="SageFs.Core/EvalCost.fs.html#L68"><code><code>SageFs.Core/EvalCost.fs:68#restarted</code></code></a> 0L (after - before)
-<a href="SageFs.Core/EvalCost.fs.html#L108"><code><code>SageFs.Core/EvalCost.fs:108#bool</code></code></a> isNotable</p>
+<p><a href="SageFs.Core/EvalCost.fs.html#L16"><code>SageFs.Core/EvalCost.fs:16#without</code></a> the process allocated
+<a href="SageFs.Core/EvalCost.fs.html#L35"><code>SageFs.Core/EvalCost.fs:35#1000L</code></a> BytesPerKilobyte
+<a href="SageFs.Core/EvalCost.fs.html#L41"><code>SageFs.Core/EvalCost.fs:41#annotated</code></a> HeavyAllocationBytes
+<a href="SageFs.Core/EvalCost.fs.html#L68"><code>SageFs.Core/EvalCost.fs:68#restarted</code></a> measured
+<a href="SageFs.Core/EvalCost.fs.html#L68"><code>SageFs.Core/EvalCost.fs:68#restarted</code></a> 0L (after - before)
+<a href="SageFs.Core/EvalCost.fs.html#L108"><code>SageFs.Core/EvalCost.fs:108#bool</code></a> isNotable</p>
 <pre><code class="language-text">$ grep -rniE '\b(money|price|cent|currency)\b' --include='*.fs' SageFs SageFs.Core | grep -vE '/bin/|/obj/'
 SageFs/Mcp.fs:1920:  /// those DO describe a session with a build whose currency nobody could
 SageFs.Core/Features/TestRunReceipt.fs:159:  /// the files, mid-rebuild, or of unknown currency is never spelled AllPassed.
@@ -144,241 +144,241 @@ SageFs.Core/EvalCost.fs:81:  /// for them. The thread-local counter misses those
 <h2 id="input-at-the-boundary">input-at-the-boundary</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Bodies have hard byte caps. MCP HTTP max request body <code>4_194_304L</code> (4 MB). Over <code>Content-Length</code> or actual UTF-8 byte count <code>RequestTooLarge</code>, 413. <code>writeRequestTooLargeResponse</code>. Swallowed after 413 committed. <code>HttpOriginGuard.decide</code> checks loopback host, <code>Origin</code>, <code>Sec-Fetch-Site</code>. Rejects foreign origin, cross-site, unknown. Requires JSON content type for unsafe methods. <code>Body.Present</code>. <code>SafeDirectoryWalk</code> bounded <code>MaxDepth = 64</code>, <code>MaxEntries = 50000</code>. Does not follow directory symlinks. <code>Truncated</code> surfaced. MCP JSON parsed. Unknown tool refused. <code>Affordances.ToolName.tryParse</code>. Worker unknown route <code>DaemonOnly</code>. Eval itself is not sandboxed. This is not an input-validation claim. Boundary: size, origin, content-type, path checks at edge. Code submitted is arbitrary F# by design.</p>
-<p><a href="SageFs/McpServer.fs.html#L996"><code><code>SageFs/McpServer.fs:996#4_194_304L</code></code></a> private maxRequestBodyBytes
-<a href="SageFs/McpServer.fs.html#L993"><code><code>SageFs/McpServer.fs:993#swallows</code></code></a> RequestTooLarge
-<a href="SageFs/McpServer.fs.html#L1121"><code><code>SageFs/McpServer.fs:1121#satisfies</code></code></a> private writeRequestTooLargeResponse
-<a href="SageFs/McpServer.fs.html#L1168"><code><code>SageFs/McpServer.fs:1168#SageFsError.JsonParseError</code></code></a> -&gt; ()
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L229"><code><code>SageFs.Core/HttpOriginGuard.fs:229#decision</code></code></a> decide
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L231"><code><code>SageFs.Core/HttpOriginGuard.fs:231#request.Host</code></code></a> h
+<p><a href="SageFs/McpServer.fs.html#L996"><code>SageFs/McpServer.fs:996#4_194_304L</code></a> private maxRequestBodyBytes
+<a href="SageFs/McpServer.fs.html#L993"><code>SageFs/McpServer.fs:993#swallows</code></a> RequestTooLarge
+<a href="SageFs/McpServer.fs.html#L1121"><code>SageFs/McpServer.fs:1121#satisfies</code></a> private writeRequestTooLargeResponse
+<a href="SageFs/McpServer.fs.html#L1168"><code>SageFs/McpServer.fs:1168#SageFsError.JsonParseError</code></a> -&gt; ()
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L229"><code>SageFs.Core/HttpOriginGuard.fs:229#decision</code></a> decide
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L231"><code>SageFs.Core/HttpOriginGuard.fs:231#request.Host</code></a> h
 <code>SageFs.Core/HttpOriginGuard.fs:135#absent:</code> string option
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L199"><code><code>SageFs.Core/HttpOriginGuard.fs:199#parameters</code></code></a> isJsonContentType
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L253"><code><code>SageFs.Core/HttpOriginGuard.fs:253#Body.Present</code></code></a>
-<code>SageFs.Core/HttpOriginGuard.fs:190#contract#|</code> Reject of Rejection
-<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></code></a> = 64
-<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></code></a> = 50000
-<code>SageFs.Core/SafeDirectoryWalk.fs:60#one-line</code> isSymlinkDir
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L199"><code>SageFs.Core/HttpOriginGuard.fs:199#parameters</code></a> isJsonContentType
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L253"><code>SageFs.Core/HttpOriginGuard.fs:253#Body.Present</code></a>
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L190"><code>SageFs.Core/HttpOriginGuard.fs:190#contract</code></a> Reject of Rejection
+<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></a> = 64
+<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></a> = 50000
+<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L60"><code>SageFs.Core/SafeDirectoryWalk.fs:60#one-line</code></a> isSymlinkDir
 <code>SageFs.Core/SafeDirectoryWalk.fs:46#silently:</code> bool
-<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></code></a> IS NOT A SANDBOX</p>
+<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></a> IS NOT A SANDBOX</p>
 <h2 id="authentication">authentication</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>The daemon binds loopback because it has no login. <code>SAGEFS_BIND_HOST</code> rejects non-loopback. Only <code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>. Anyone who can reach its HTTP ports can use it. <code>send_fsharp_code</code> runs arbitrary F# as same OS user. Loopback + <code>HttpOriginGuard</code>. Two credential kinds exist. Operator <code>sfo_</code> + 43 base64url. SHA-256 hash only in memory. <code>operator.token</code> owner-only. <code>CryptographicOperations.FixedTimeEquals</code>. Member <code>sfm_</code>. <code>EdgeAccess.Open</code> vs <code>OperatorOnly</code>. <code>EdgeCredential.decide</code> total. <code>OperatorOnly</code> 401/403 <code>no_credential</code>. <code>unreadable_*</code>. <code>insufficient_scope</code>. Ratchet counts <code>Open</code> routes. <code>Endpoint.create</code> <code>Open</code>. Worker secret <code>SAGEFS_WORKER_SECRET</code>. Read once then removed. <code>WorkerAuth</code> <code>FixedTimeEquals</code>. <code>BrowserStream</code> exempt. <code>DaemonOnly</code>. <code>Unsecured</code> if not configured. 401. Seat route open to any process reaching dashboard port. One-use nonce. <strong>what is missing:</strong> no app-level login. Four endpoint contracts are <code>OperatorOnly</code> today and their handlers enforce the operator credential, while the rest are <code>Open</code>. <code>SAGEFS_SKIP_GATE</code>. Boundary: authentication partial. Safe only because loopback + same-user.</p>
-<p><a href="SageFs.Core/SageFsConfig.fs.html#L185"><code><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></code></a>
-<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></code></a> authentication, so it only listens
-<a href="SageFs.Core/EdgeCredential.fs.html#L21"><code><code>SageFs.Core/EdgeCredential.fs:21#recognizable</code></code></a> prefix = &ldquo;sfo_&rdquo;
-<a href="SageFs.Core/EdgeCredential.fs.html#L25"><code><code>SageFs.Core/EdgeCredential.fs:25#entropyBytes</code></code></a> entropyBytes
-<a href="SageFs.Core/EdgeCredential.fs.html#L27"><code><code>SageFs.Core/EdgeCredential.fs:27#without</code></code></a> encodedLength
-<a href="SageFs.Core/EdgeCredential.fs.html#L48"><code><code>SageFs.Core/EdgeCredential.fs:48#private</code></code></a> OperatorHash
-<a href="SageFs.Core/EdgeCredential.fs.html#L52"><code><code>SageFs.Core/EdgeCredential.fs:52#SHA256.HashData</code></code></a>
-<a href="SageFs.Core/EdgeCredential.fs.html#L103"><code><code>SageFs.Core/EdgeCredential.fs:103#moved</code></code></a> route is <code>Open</code> today
-<code>SageFs.Core/EdgeCredential.fs:104#ratchet#|</code> Open
-<code>SageFs.Core/EdgeCredential.fs:110#Who#|</code> OperatorOnly
-<a href="SageFs.Core/EdgeCredential.fs.html#L184"><code><code>SageFs.Core/EdgeCredential.fs:184#no_credential</code></code></a>
-<a href="SageFs.Core/WorkerAuth.fs.html#L130"><code><code>SageFs.Core/WorkerAuth.fs:130#CryptographicOperations.FixedTimeEquals</code></code></a>
+<p><a href="SageFs.Core/SageFsConfig.fs.html#L185"><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></a>
+<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></a> authentication, so it only listens
+<a href="SageFs.Core/EdgeCredential.fs.html#L21"><code>SageFs.Core/EdgeCredential.fs:21#recognizable</code></a> prefix = &ldquo;sfo_&rdquo;
+<a href="SageFs.Core/EdgeCredential.fs.html#L25"><code>SageFs.Core/EdgeCredential.fs:25#entropyBytes</code></a> entropyBytes
+<a href="SageFs.Core/EdgeCredential.fs.html#L27"><code>SageFs.Core/EdgeCredential.fs:27#without</code></a> encodedLength
+<a href="SageFs.Core/EdgeCredential.fs.html#L48"><code>SageFs.Core/EdgeCredential.fs:48#private</code></a> OperatorHash
+<a href="SageFs.Core/EdgeCredential.fs.html#L52"><code>SageFs.Core/EdgeCredential.fs:52#SHA256.HashData</code></a>
+<a href="SageFs.Core/EdgeCredential.fs.html#L103"><code>SageFs.Core/EdgeCredential.fs:103#moved</code></a> route is <code>Open</code> today
+<a href="SageFs.Core/EdgeCredential.fs.html#L104"><code>SageFs.Core/EdgeCredential.fs:104#ratchet</code></a> Open
+<a href="SageFs.Core/EdgeCredential.fs.html#L110"><code>SageFs.Core/EdgeCredential.fs:110#Who</code></a> OperatorOnly
+<a href="SageFs.Core/EdgeCredential.fs.html#L184"><code>SageFs.Core/EdgeCredential.fs:184#no_credential</code></a>
+<a href="SageFs.Core/WorkerAuth.fs.html#L130"><code>SageFs.Core/WorkerAuth.fs:130#CryptographicOperations.FixedTimeEquals</code></a>
 <code>SageFs.Core/WorkerAuth.fs:173#SetEnvironmentVariable(secretEnvVar,</code> null)
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L26"><code><code>SageFs.Core/ProcessEnvironment.fs:26#SAGEFS_WORKER_SECRET</code></code></a>
-<a href="SageFs/OperatorStore.fs.html#L17"><code><code>SageFs/OperatorStore.fs:17#Literal</code></code></a> FileName
-<a href="SageFs/OperatorStore.fs.html#L22"><code><code>SageFs/OperatorStore.fs:22#UserWrite</code></code></a>
-<code>SageFs/OperatorStore.fs:49#owner-only</code> writeOwnerOnly
-<a href="SageFs.Core/EndpointContracts.fs.html#L20"><code><code>SageFs.Core/EndpointContracts.fs:20#ratchet</code></code></a> Endpoint
-<a href="SageFs.Core/EndpointContracts.fs.html#L20"><code><code>SageFs.Core/EndpointContracts.fs:20#ratchet</code></code></a> ratchet counts these
-<a href="SageFs.Core/EndpointContracts.fs.html#L49"><code><code>SageFs.Core/EndpointContracts.fs:49#Load</code></code></a> GET &ldquo;/health&rdquo;
-<a href="SageFs/SeatNonces.fs.html#L9"><code><code>SageFs/SeatNonces.fs:9#because</code></code></a> to any process
-<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></code></a> IS NOT A SANDBOX
-<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></code></a>
-<a href="scripts/pre-push.fsx.html#L36"><code><code>scripts/pre-push.fsx:36#overrides.log</code></code></a> skipGate</p>
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L26"><code>SageFs.Core/ProcessEnvironment.fs:26#SAGEFS_WORKER_SECRET</code></a>
+<a href="SageFs/OperatorStore.fs.html#L17"><code>SageFs/OperatorStore.fs:17#Literal</code></a> FileName
+<a href="SageFs/OperatorStore.fs.html#L22"><code>SageFs/OperatorStore.fs:22#UserWrite</code></a>
+<a href="SageFs/OperatorStore.fs.html#L49"><code>SageFs/OperatorStore.fs:49#owner-only</code></a> writeOwnerOnly
+<a href="SageFs.Core/EndpointContracts.fs.html#L20"><code>SageFs.Core/EndpointContracts.fs:20#ratchet</code></a> Endpoint
+<a href="SageFs.Core/EndpointContracts.fs.html#L20"><code>SageFs.Core/EndpointContracts.fs:20#ratchet</code></a> ratchet counts these
+<a href="SageFs.Core/EndpointContracts.fs.html#L49"><code>SageFs.Core/EndpointContracts.fs:49#Load</code></a> GET &ldquo;/health&rdquo;
+<a href="SageFs/SeatNonces.fs.html#L9"><code>SageFs/SeatNonces.fs:9#because</code></a> to any process
+<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></a> IS NOT A SANDBOX
+<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></a>
+<a href="scripts/pre-push.fsx.html#L36"><code>scripts/pre-push.fsx:36#overrides.log</code></a> skipGate</p>
 <h2 id="authorization">authorization</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Roles decide which tools a caller may use. <code>ToolAuthorityGate.decideIn</code> over closed <code>Affordances.ToolName</code>. <code>Authority</code> from owner frame bound identity. <code>AuthorityRefusal</code> <code>NotSeated</code>/<code>RoleForbids</code>/<code>NotInGrant</code>/<code>CapabilityRequired</code>. Reason + nextAction. Fail closed unknown tool. <code>RouteGate</code>. <code>SessionAccess.decide</code>: operator + unbound + no-record + conductor + maker allowed. Different bound member <code>Refused</code>. 403. <code>SessionAction</code>. Operator may always act. <strong>what is missing:</strong> role table is not a sandbox. <code>send_fsharp_code</code> runs arbitrary F# as same OS user. Can read data dir, call loopback any session, <code>/proc</code>. <code>run_tests</code> runs user test binary. <code>run_app</code>. &ldquo;Role is policy, not a sandbox; a role that can eval can run code that routes around both.&rdquo; Containment is process/credential boundary. Boundary: authorization partial. Not a hostile-agent sandbox. <code>Anonymous</code> maps to <code>Working</code> for own session.</p>
-<p><code>SageFs/ToolAuthorityGate.fs:24#well-mannered-agent</code> convention
-<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></code></a> IS NOT A SANDBOX
-<a href="SageFs/ToolAuthorityGate.fs.html#L46"><code><code>SageFs/ToolAuthorityGate.fs:46#register</code></code></a> closed
-<a href="SageFs/ToolAuthorityGate.fs.html#L70"><code><code>SageFs/ToolAuthorityGate.fs:70#seated</code></code></a> decideIn
-<a href="SageFs/ToolAuthorityGate.fs.html#L72"><code><code>SageFs/ToolAuthorityGate.fs:72#ToolName.tryParse</code></code></a>
-<a href="SageFs/ToolAuthorityGate.fs.html#L108"><code><code>SageFs/ToolAuthorityGate.fs:108#ofAuthority</code></code></a>
-<a href="SageFs.Core/SessionAccess.fs.html#L110"><code><code>SageFs.Core/SessionAccess.fs:110#ForbiddenStatus</code></code></a> ForbiddenStatus
-<a href="SageFs.Core/SessionAccess.fs.html#L114"><code><code>SageFs.Core/SessionAccess.fs:114#different</code></code></a> decide
+<p><a href="SageFs/ToolAuthorityGate.fs.html#L24"><code>SageFs/ToolAuthorityGate.fs:24#well-mannered-agent</code></a> convention
+<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></a> IS NOT A SANDBOX
+<a href="SageFs/ToolAuthorityGate.fs.html#L46"><code>SageFs/ToolAuthorityGate.fs:46#register</code></a> closed
+<a href="SageFs/ToolAuthorityGate.fs.html#L70"><code>SageFs/ToolAuthorityGate.fs:70#seated</code></a> decideIn
+<a href="SageFs/ToolAuthorityGate.fs.html#L72"><code>SageFs/ToolAuthorityGate.fs:72#ToolName.tryParse</code></a>
+<a href="SageFs/ToolAuthorityGate.fs.html#L108"><code>SageFs/ToolAuthorityGate.fs:108#ofAuthority</code></a>
+<a href="SageFs.Core/SessionAccess.fs.html#L110"><code>SageFs.Core/SessionAccess.fs:110#ForbiddenStatus</code></a> ForbiddenStatus
+<a href="SageFs.Core/SessionAccess.fs.html#L114"><code>SageFs.Core/SessionAccess.fs:114#different</code></a> decide
 <code>SageFs.Core/SessionAccess.fs:117#AccessReason.ByOperator,</code> _
 <code>SageFs.Core/SessionAccess.fs:118#AccessReason.NotOnAConnection,</code> _
-<a href="SageFs.Core/SessionAccess.fs.html#L122"><code><code>SageFs.Core/SessionAccess.fs:122#SessionAccess.Refused</code></code></a> owner</p>
+<a href="SageFs.Core/SessionAccess.fs.html#L122"><code>SageFs.Core/SessionAccess.fs:122#SessionAccess.Refused</code></a> owner</p>
 <h2 id="secrets-and-config">secrets-and-config</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Credentials are stripped from spawned processes. <code>ProcessEnvironment.poisonedVariables</code> removes MSBuild poisoners + <code>credentialVariables</code> (<code>SAGEFS_OPERATOR_TOKEN</code>, <code>SAGEFS_MEMBER_TOKEN</code>, <code>SAGEFS_WORKER_SECRET</code>). <code>sanitize</code>. <code>applyTo</code>. <code>removeCredentials</code>. Explicit override wins. Worker secret read once + <code>Environment.SetEnvironmentVariable(secretEnvVar, null)</code>. Worker secret explicit override wins. Operator credential only SHA-256 in memory. <code>operator.token</code> owner-only Unix <code>0600</code>. Windows ACL current user. Created owner-only. Anything running same user can read file. <code>SAGEFS_DATA_DIR</code> isolation. <code>SAGEFS_FORWARD_PREFIXES</code> forwards any prefixed env to every spawned process. Opaque. No validation. <strong>what is missing:</strong> env prefix forwarding can carry secrets to workers/user code. Not a log scrubber proof. <code>SAGEFS_SKIP_GATE</code>. No claim nothing can reach log/browser. Boundary: stripped credentials + owner-only token. Forwarded prefixes can still leak by operator choice. <code>SAGEFS_BIND_HOST</code> non-loopback refused.</p>
-<p><a href="SageFs.Core/ProcessEnvironment.fs.html#L33"><code><code>SageFs.Core/ProcessEnvironment.fs:33#Capability.CapabilityTransport.operatorEnvVar</code></code></a> credentialVariables
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L33"><code><code>SageFs.Core/ProcessEnvironment.fs:33#Capability.CapabilityTransport.operatorEnvVar</code></code></a>
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L34"><code><code>SageFs.Core/ProcessEnvironment.fs:34#Capability.CapabilityTransport.bridgeEnvVar</code></code></a>
-<a href="SageFs.Core/Capability.fs.html#L1013"><code><code>SageFs.Core/Capability.fs:1013#SAGEFS_OPERATOR_TOKEN</code></code></a>
-<a href="SageFs.Core/Capability.fs.html#L1010"><code><code>SageFs.Core/Capability.fs:1010#SAGEFS_MEMBER_TOKEN</code></code></a>
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L26"><code><code>SageFs.Core/ProcessEnvironment.fs:26#SAGEFS_WORKER_SECRET</code></code></a>
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L39"><code><code>SageFs.Core/ProcessEnvironment.fs:39#removeCredentials</code></code></a> removeCredentials
-<code>SageFs.Core/ProcessEnvironment.fs:45#newly-discovered</code> poisonedVariables
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L66"><code><code>SageFs.Core/ProcessEnvironment.fs:66#pointing</code></code></a> sanitize
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L79"><code><code>SageFs.Core/ProcessEnvironment.fs:79#straight</code></code></a> applyTo (psi
-<a href="SageFs.Core/ProcessEnvironment.fs.html#L104"><code><code>SageFs.Core/ProcessEnvironment.fs:104#declaration</code></code></a> forwardPrefixesEnvVar
+<p><a href="SageFs.Core/ProcessEnvironment.fs.html#L33"><code>SageFs.Core/ProcessEnvironment.fs:33#Capability.CapabilityTransport.operatorEnvVar</code></a> credentialVariables
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L33"><code>SageFs.Core/ProcessEnvironment.fs:33#Capability.CapabilityTransport.operatorEnvVar</code></a>
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L34"><code>SageFs.Core/ProcessEnvironment.fs:34#Capability.CapabilityTransport.bridgeEnvVar</code></a>
+<a href="SageFs.Core/Capability.fs.html#L1013"><code>SageFs.Core/Capability.fs:1013#SAGEFS_OPERATOR_TOKEN</code></a>
+<a href="SageFs.Core/Capability.fs.html#L1010"><code>SageFs.Core/Capability.fs:1010#SAGEFS_MEMBER_TOKEN</code></a>
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L26"><code>SageFs.Core/ProcessEnvironment.fs:26#SAGEFS_WORKER_SECRET</code></a>
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L39"><code>SageFs.Core/ProcessEnvironment.fs:39#removeCredentials</code></a> removeCredentials
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L45"><code>SageFs.Core/ProcessEnvironment.fs:45#newly-discovered</code></a> poisonedVariables
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L66"><code>SageFs.Core/ProcessEnvironment.fs:66#pointing</code></a> sanitize
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L79"><code>SageFs.Core/ProcessEnvironment.fs:79#straight</code></a> applyTo (psi
+<a href="SageFs.Core/ProcessEnvironment.fs.html#L104"><code>SageFs.Core/ProcessEnvironment.fs:104#declaration</code></a> forwardPrefixesEnvVar
 <code>SageFs.Core/WorkerAuth.fs:173#SetEnvironmentVariable(secretEnvVar,</code> null)
-<a href="SageFs/OperatorStore.fs.html#L17"><code><code>SageFs/OperatorStore.fs:17#Literal</code></code></a> FileName
-<a href="SageFs/OperatorStore.fs.html#L22"><code><code>SageFs/OperatorStore.fs:22#UserWrite</code></code></a>
-<code>SageFs/OperatorStore.fs:49#owner-only</code> writeOwnerOnly
-<a href="SageFs.Core/EdgeCredential.fs.html#L48"><code><code>SageFs.Core/EdgeCredential.fs:48#private</code></code></a> OperatorHash
-<a href="SageFs.Core/EdgeCredential.fs.html#L52"><code><code>SageFs.Core/EdgeCredential.fs:52#SHA256.HashData</code></code></a>
-<a href="SageFs.Core/DataDirChoice.fs.html#L21"><code><code>SageFs.Core/DataDirChoice.fs:21#Literal</code></code></a> envVar
-<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></code></a>
-<a href="scripts/pre-push.fsx.html#L36"><code><code>scripts/pre-push.fsx:36#overrides.log</code></code></a> skipGate</p>
+<a href="SageFs/OperatorStore.fs.html#L17"><code>SageFs/OperatorStore.fs:17#Literal</code></a> FileName
+<a href="SageFs/OperatorStore.fs.html#L22"><code>SageFs/OperatorStore.fs:22#UserWrite</code></a>
+<a href="SageFs/OperatorStore.fs.html#L49"><code>SageFs/OperatorStore.fs:49#owner-only</code></a> writeOwnerOnly
+<a href="SageFs.Core/EdgeCredential.fs.html#L48"><code>SageFs.Core/EdgeCredential.fs:48#private</code></a> OperatorHash
+<a href="SageFs.Core/EdgeCredential.fs.html#L52"><code>SageFs.Core/EdgeCredential.fs:52#SHA256.HashData</code></a>
+<a href="SageFs.Core/DataDirChoice.fs.html#L21"><code>SageFs.Core/DataDirChoice.fs:21#Literal</code></a> envVar
+<a href="SageFs.Core/SageFsConfig.fs.html#L185"><code>SageFs.Core/SageFsConfig.fs:185#forwardPorts</code></a>
+<a href="scripts/pre-push.fsx.html#L36"><code>scripts/pre-push.fsx:36#overrides.log</code></a> skipGate</p>
 <h2 id="schema-changes">schema-changes</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Manifest files carry magic <code>SFM1</code>, <code>currentFormatVersion = 1us</code>, <code>minReaderVersion</code>, <code>format_version</code>, <code>section_count</code>, total size, <code>Crc32</code>, <code>header_crc</code>. <code>Invalid magic bytes</code>. <code>Format requires reader v%d</code>. <code>minReaderVersion &gt; readerVersion</code>. <code>Declared total size</code>. <code>section count exceeds directory capacity</code>. <code>CRC mismatch</code>. <code>.sagefm.bak</code>. A newer format is refused. CRC protects corruption. It does not protect a consistent hostile rewrite. HTTP <code>apiVersion = 5</code>. <code>EndpointContracts</code>. <code>GET /api</code> min version. Wire change lands plugin first. <code>api_range</code>. <code>sync-nvim-version --compat</code>. <code>Plugin:</code> trailer. Binary manifest version <code>1</code>. Not a migration framework. Boundary: older <code>minReaderVersion</code> reader accepted if <code>&lt;=</code>. Newer format refused. No arbitrary schema migration. Data written by older code read back if CRC valid + version ok.</p>
-<p><a href="SageFs.Core/Features/ManifestPersistence.fs.html#L60"><code><code>SageFs.Core/Features/ManifestPersistence.fs:60#dto.ToUnixTimeMilliseconds</code></code></a> currentFormatVersion
+<p><a href="SageFs.Core/Features/ManifestPersistence.fs.html#L60"><code>SageFs.Core/Features/ManifestPersistence.fs:60#dto.ToUnixTimeMilliseconds</code></a> currentFormatVersion
 <code>SageFs.Core/Features/ManifestPersistence.fs:83#format_version;</code> 0x46uy; 0x4Duy; 0x31uy
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L83"><code><code>SageFs.Core/Features/ManifestPersistence.fs:83#format_version</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L84"><code><code>SageFs.Core/Features/ManifestPersistence.fs:84#min_reader_version</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L85"><code><code>SageFs.Core/Features/ManifestPersistence.fs:85#section_count</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L88"><code><code>SageFs.Core/Features/ManifestPersistence.fs:88#total_file_size</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L90"><code><code>SageFs.Core/Features/ManifestPersistence.fs:90#header_crc</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L128"><code><code>SageFs.Core/Features/ManifestPersistence.fs:128#small</code></code></a> readerVersion
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L132"><code><code>SageFs.Core/Features/ManifestPersistence.fs:132#Invalid</code></code></a> magic bytes
-<code>SageFs.Core/Features/ManifestPersistence.fs:165#whole-file</code> integrity CRC mismatch
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L169"><code><code>SageFs.Core/Features/ManifestPersistence.fs:169#CONSISTENT</code></code></a> gate protects against corruption
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L190"><code><code>SageFs.Core/Features/ManifestPersistence.fs:190#requires</code></code></a> &gt; readerVersion
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L190"><code><code>SageFs.Core/Features/ManifestPersistence.fs:190#requires</code></code></a> requires reader v%d
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L325"><code><code>SageFs.Core/Features/ManifestPersistence.fs:325#falling</code></code></a> back to .sagefm.bak
-<a href="SageFs.Core/EndpointContracts.fs.html#L41"><code><code>SageFs.Core/EndpointContracts.fs:41#apiVersion</code></code></a> apiVersion = 5</p>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L83"><code>SageFs.Core/Features/ManifestPersistence.fs:83#format_version</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L84"><code>SageFs.Core/Features/ManifestPersistence.fs:84#min_reader_version</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L85"><code>SageFs.Core/Features/ManifestPersistence.fs:85#section_count</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L88"><code>SageFs.Core/Features/ManifestPersistence.fs:88#total_file_size</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L90"><code>SageFs.Core/Features/ManifestPersistence.fs:90#header_crc</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L128"><code>SageFs.Core/Features/ManifestPersistence.fs:128#small</code></a> readerVersion
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L132"><code>SageFs.Core/Features/ManifestPersistence.fs:132#Invalid</code></a> magic bytes
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L165"><code>SageFs.Core/Features/ManifestPersistence.fs:165#whole-file</code></a> integrity CRC mismatch
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L169"><code>SageFs.Core/Features/ManifestPersistence.fs:169#CONSISTENT</code></a> gate protects against corruption
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L190"><code>SageFs.Core/Features/ManifestPersistence.fs:190#requires</code></a> &gt; readerVersion
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L190"><code>SageFs.Core/Features/ManifestPersistence.fs:190#requires</code></a> requires reader v%d
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L325"><code>SageFs.Core/Features/ManifestPersistence.fs:325#falling</code></a> back to .sagefm.bak
+<a href="SageFs.Core/EndpointContracts.fs.html#L41"><code>SageFs.Core/EndpointContracts.fs:41#apiVersion</code></a> apiVersion = 5</p>
 <h2 id="backup-and-restore">backup-and-restore</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>One <code>.bak</code> generation backs up the manifest. <code>ManifestFile.save</code> writes unique temp. Best-effort <code>.sagefm.bak</code>. Rename. <code>ManifestSource</code> Primary/Backup. <code>load</code> falls back <code>.sagefm.bak</code> on corrupt/missing. <code>Crc32</code>. <code>NotFound</code>/<code>CorruptData</code>. <code>ManifestBackupRecoveryTests</code>: corrupt primary falls back; corrupt+corrupt <code>CorruptData</code>; <code>multiple saves maintain only 1 backup generation</code>; <code>backup file passes CRC validation</code>; <code>corrupting 1 byte in primary triggers backup fallback</code>; <code>save then load</code>; <code>save twice then corrupt primary recovers first save from backup</code>. Best-effort <code>.bak</code> failure does not fail save. <strong>what is missing:</strong> no whole-data-dir backup. No restore tool. No scheduled backup. No proof a full data-dir restore works. Boundary: one manifest <code>.sagefm.bak</code> + atomic temp rename. Not full backup-and-restore. No test named full data-dir restore.</p>
-<p><a href="SageFs.Core/Features/ManifestPersistence.fs.html#L298"><code><code>SageFs.Core/Features/ManifestPersistence.fs:298#Creates</code></code></a> a .bak backup
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L299"><code><code>SageFs.Core/Features/ManifestPersistence.fs:299#unique</code></code></a> per write
-<code>SageFs.Core/Features/ManifestPersistence.fs:310#Best-effort</code> backup
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L325"><code><code>SageFs.Core/Features/ManifestPersistence.fs:325#falling</code></code></a> back to .sagefm.bak
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L39"><code><code>SageFs.Core/Features/ManifestPersistence.fs:39#RequireQualifiedAccess</code></code></a> ManifestSource
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L110"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:110#falls</code></code></a> from corrupt primary falls back to valid backup
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L149"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:149#both</code></code></a> from corrupt primary + corrupt backup returns CorruptData
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L201"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:201#multiple</code></code></a> saves maintain only 1 backup generation
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L224"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:224#passes</code></code></a> file passes CRC validation
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L237"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:237#corrupting</code></code></a> 1 byte in primary triggers backup fallback
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L182"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:182#recovers</code></code></a> twice then corrupt primary</p>
+<p><a href="SageFs.Core/Features/ManifestPersistence.fs.html#L298"><code>SageFs.Core/Features/ManifestPersistence.fs:298#Creates</code></a> a .bak backup
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L299"><code>SageFs.Core/Features/ManifestPersistence.fs:299#unique</code></a> per write
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L310"><code>SageFs.Core/Features/ManifestPersistence.fs:310#Best-effort</code></a> backup
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L325"><code>SageFs.Core/Features/ManifestPersistence.fs:325#falling</code></a> back to .sagefm.bak
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L39"><code>SageFs.Core/Features/ManifestPersistence.fs:39#RequireQualifiedAccess</code></a> ManifestSource
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L110"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:110#falls</code></a> from corrupt primary falls back to valid backup
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L149"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:149#both</code></a> from corrupt primary + corrupt backup returns CorruptData
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L201"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:201#multiple</code></a> saves maintain only 1 backup generation
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L224"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:224#passes</code></a> file passes CRC validation
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L237"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:237#corrupting</code></a> 1 byte in primary triggers backup fallback
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L182"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:182#recovers</code></a> twice then corrupt primary</p>
 <pre><code class="language-text">$ grep -rniE 'backup.*data.?dir|data.?dir.*backup' --include='*.fs' --include='*.fsx' SageFs scripts
 (no output)
 </code></pre>
 <h2 id="observability">observability</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Logs, counters and health endpoints record failures. Serilog file sink rolls daily + size. Retained files. Flush interval. Category levels. <code>SourceContext</code>. Exception. <code>{Timestamp:o}</code>. <code>OpenTelemetry.Logs</code>. <code>Instrumentation</code> <code>actorErrors</code>, <code>fireAndForgetErrors</code>, <code>persistenceCrcErrors</code>. Spans. <code>mcp.friction</code>. <code>WorkerLogFile</code> size-capped. Owner-only. <code>DroppedEntries</code>. Truncation. <code>SizeCappedLogWriter</code>. <code>/health</code>. <code>/api/sessions</code>. <code>SupervisorHealth</code>. <code>SessionHealth.classify</code>. <code>MemoryPressureWatch</code>. <code>HealthWatch</code>. <code>HealthAnomaly</code>. <code>RestartLimitExceeded</code> LogLevel.Critical. 409. <code>SAGEFS_TRUST_LEDGER</code>. <code>TrustSignal</code> <code>TRUST tier=...</code>. CI <code>trust report</code>. <code>FsiHostCrash</code> bounded output 40 lines/4000 chars. <code>recovery</code>. <code>worker log</code>. <code>McpStdioBridge</code> stderr diagnostics. Stdout protocol. Boundary: no claim night-pager configured. Logs hold messages/exception/source. Secrets stripped. <code>DroppedEntries</code> reveals dropped logs. No full WCAG.</p>
-<p><a href="SageFs/DaemonLogging.fs.html#L41"><code><code>SageFs/DaemonLogging.fs:41#SourceContext</code></code></a> private outputTemplate
-<a href="SageFs.Core/Instrumentation.fs.html#L218"><code><code>SageFs.Core/Instrumentation.fs:218#actorErrors</code></code></a> actorErrors
-<a href="SageFs.Core/Instrumentation.fs.html#L222"><code><code>SageFs.Core/Instrumentation.fs:222#fireAndForgetErrors</code></code></a> fireAndForgetErrors
-<a href="SageFs.Core/Instrumentation.fs.html#L251"><code><code>SageFs.Core/Instrumentation.fs:251#persistenceCrcErrors</code></code></a> persistenceCrcErrors
-<a href="SageFs.Core/WorkerLogFile.fs.html#L99"><code><code>SageFs.Core/WorkerLogFile.fs:99#_.DroppedEntries</code></code></a> _.DroppedEntries
-<a href="SageFs.Core/EndpointContracts.fs.html#L49"><code><code>SageFs.Core/EndpointContracts.fs:49#Load</code></code></a> GET &ldquo;/health&rdquo;
-<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></code></a> maxOutputLines
-<a href="SageFs.Core/FsiHostCrash.fs.html#L36"><code><code>SageFs.Core/FsiHostCrash.fs:36#4000</code></code></a> maxOutputChars
-<a href="SageFs/McpStdioBridge.fs.html#L24"><code><code>SageFs/McpStdioBridge.fs:24#RAW</code></code></a> stdout</p>
+<p><a href="SageFs/DaemonLogging.fs.html#L41"><code>SageFs/DaemonLogging.fs:41#SourceContext</code></a> private outputTemplate
+<a href="SageFs.Core/Instrumentation.fs.html#L218"><code>SageFs.Core/Instrumentation.fs:218#actorErrors</code></a> actorErrors
+<a href="SageFs.Core/Instrumentation.fs.html#L222"><code>SageFs.Core/Instrumentation.fs:222#fireAndForgetErrors</code></a> fireAndForgetErrors
+<a href="SageFs.Core/Instrumentation.fs.html#L251"><code>SageFs.Core/Instrumentation.fs:251#persistenceCrcErrors</code></a> persistenceCrcErrors
+<a href="SageFs.Core/WorkerLogFile.fs.html#L99"><code>SageFs.Core/WorkerLogFile.fs:99#_.DroppedEntries</code></a> _.DroppedEntries
+<a href="SageFs.Core/EndpointContracts.fs.html#L49"><code>SageFs.Core/EndpointContracts.fs:49#Load</code></a> GET &ldquo;/health&rdquo;
+<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></a> maxOutputLines
+<a href="SageFs.Core/FsiHostCrash.fs.html#L36"><code>SageFs.Core/FsiHostCrash.fs:36#4000</code></a> maxOutputChars
+<a href="SageFs/McpStdioBridge.fs.html#L24"><code>SageFs/McpStdioBridge.fs:24#RAW</code></a> stdout</p>
 <h2 id="limits-and-load">limits-and-load</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Body caps, walk bounds and replay limits bound work. 4 MB body. <code>SafeDirectoryWalk</code> 64 depth / 50000 entries. <code>SseReplay</code> <code>MaxFrames</code> + <code>MaxBytes</code>, <code>catchUp</code>, <code>Epoch</code>, trim. <code>SizeCappedLogWriter</code>. <code>DroppedEntries</code>. Truncation. <code>FsiHostCrash</code> 40 lines/4000 chars. Output truncation. Automation 32 KB cap. <code>FrictionSqlite</code> <code>frictionMaxRows</code>, <code>frictionMaxAge</code>. Under memory pressure daemon sheds. <code>MemorySupervisor</code> <code>Normal</code>/<code>Tight</code>/<code>Critical</code>. Hysteresis. Reap dead. Stop idle oldest. <code>Critical</code> new sessions <code>refused</code>. <code>MemoryPressureRefused</code>. Never stops <code>IsUserActive</code>. <code>ExpensiveWorkLease</code> <code>maxConcurrentFor</code> 4/1/0. <code>maxPerHolder=1</code>. <code>Timeouts</code>. <code>StartBudget</code>. <code>RestartPolicy</code> reset window. <code>DaemonMode</code> <code>NeedsRebuild</code>. Slow dependency <code>Timeouts</code>. <code>workerHttpRequest</code>. <code>Timeouts.dashboardProbe</code>. <code>sseKeepAlive</code>. <code>updateCheckFetch</code>. <code>AbortSignal.timeout</code>. Full disk: <code>SizeCappedLogWriter</code>. <code>CannotOpen</code>. <code>DroppedEntries</code>. <code>CapTooSmall</code>. Manifest <code>Failed to save</code>. <code>Cannot create</code>. No unbounded growth in named stores. Not a full-disk reserve. Many users: single local daemon. <code>MailboxProcessor</code>. <code>awaitReply</code>. <code>awaitFlush</code>. <code>MaxRestarts</code>. Boundary: bounds named. Not a load test. Not multi-tenant scaling.</p>
-<p><a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></code></a> = 64
-<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></code></a> = 50000
-<a href="SageFs.Core/MemorySupervisor.fs.html#L192"><code><code>SageFs.Core/MemorySupervisor.fs:192#restart</code></code></a> -&gt;
-<a href="SageFs.Core/MemorySupervisor.fs.html#L70"><code><code>SageFs.Core/MemorySupervisor.fs:70#0.20</code></code></a> = 0.20
-<a href="SageFs.Core/SseReplay.fs.html#L63"><code><code>SageFs.Core/SseReplay.fs:63#megabytes</code></code></a> ReplayLimits
-<a href="SageFs.Core/SessionManager.fs.html#L12"><code><code>SageFs.Core/SessionManager.fs:12#serializes</code></code></a>
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></code></a> maxConcurrentFor
-<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></code></a> maxPerHolder
-<a href="SageFs.Core/ResilientActor.fs.html#L80"><code><code>SageFs.Core/ResilientActor.fs:80#PostAndAsyncReply</code></code></a> awaitReply
-<a href="SageFs.Core/ResilientActor.fs.html#L90"><code><code>SageFs.Core/ResilientActor.fs:90#awaitFlush</code></code></a> awaitFlush
-<a href="SageFs/McpServer.fs.html#L996"><code><code>SageFs/McpServer.fs:996#4_194_304L</code></code></a> private maxRequestBodyBytes
-<a href="SageFs.Core/WorkerLogFile.fs.html#L99"><code><code>SageFs.Core/WorkerLogFile.fs:99#_.DroppedEntries</code></code></a> _.DroppedEntries
-<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></code></a> maxOutputLines</p>
+<p><a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></a> = 64
+<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L40"><code>SageFs.Core/SafeDirectoryWalk.fs:40#50000</code></a> = 50000
+<a href="SageFs.Core/MemorySupervisor.fs.html#L192"><code>SageFs.Core/MemorySupervisor.fs:192#restart</code></a> -&gt;
+<a href="SageFs.Core/MemorySupervisor.fs.html#L70"><code>SageFs.Core/MemorySupervisor.fs:70#0.20</code></a> = 0.20
+<a href="SageFs.Core/SseReplay.fs.html#L63"><code>SageFs.Core/SseReplay.fs:63#megabytes</code></a> ReplayLimits
+<a href="SageFs.Core/SessionManager.fs.html#L12"><code>SageFs.Core/SessionManager.fs:12#serializes</code></a>
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L254"><code>SageFs.Core/ExpensiveWorkLease.fs:254#everything</code></a> maxConcurrentFor
+<a href="SageFs.Core/ExpensiveWorkLease.fs.html#L269"><code>SageFs.Core/ExpensiveWorkLease.fs:269#concurrency</code></a> maxPerHolder
+<a href="SageFs.Core/ResilientActor.fs.html#L80"><code>SageFs.Core/ResilientActor.fs:80#PostAndAsyncReply</code></a> awaitReply
+<a href="SageFs.Core/ResilientActor.fs.html#L90"><code>SageFs.Core/ResilientActor.fs:90#awaitFlush</code></a> awaitFlush
+<a href="SageFs/McpServer.fs.html#L996"><code>SageFs/McpServer.fs:996#4_194_304L</code></a> private maxRequestBodyBytes
+<a href="SageFs.Core/WorkerLogFile.fs.html#L99"><code>SageFs.Core/WorkerLogFile.fs:99#_.DroppedEntries</code></a> _.DroppedEntries
+<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></a> maxOutputLines</p>
 <h2 id="dependency-outage">dependency-outage</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Crashed workers restart. Then stop after five tries. <code>RestartPolicy</code>. <code>RestartLimitExceeded</code>. Isolated FSI host crash <code>FsiHostCrash</code> <code>HostExit</code> <code>HostCrash</code>. <code>ExitedWith</code>/<code>ConnectionClosed</code>/<code>OverflowedStack</code>/<code>StoppedAfterCancel</code>. Bounded output. <code>recovery hard_reset_fsi_session</code>. <code>HostEnd</code> <code>Retired</code> vs <code>Crashed</code>. <code>ResilientActor</code>. <code>SafeFireAndForget</code>. <code>dotnet</code> worker spawn failure. <code>NeedsRebuild</code>. <code>MemoryPressureRefused</code>. <code>Timeouts.StartBudget</code>. <code>workerHttpRequest</code>. NuGet <code>UpdateCheckService.fetchLatestVersion</code>: offline/DNS/timeout/<code>updateCheckFetch</code>/non-JSON/no versions -&gt; <code>Error</code>. <code>timed out contacting NuGet</code>. <code>could not reach NuGet</code>. <code>SkipReason.TooSoonSinceLastCheck</code>. Never escapes. <code>UpdateCheck</code> not release gate. NuGet restore inside <code>dotnet build</code> failure surfaces. <code>ship</code> ratchet + gate. <code>dotnet</code> itself down -&gt; worker spawn <code>NeedsRebuild</code>/<code>RestartLimitExceeded</code>. No SageFs-specific circuit breaker on <code>dotnet</code>. <code>DaemonMode</code> <code>NeedsRebuild</code>. Boundary: worker + NuGet update + FSI host outage handled. External <code>dotnet</code>/git not wrapped beyond error. No separate retry of <code>dotnet</code> restore.</p>
-<p><a href="SageFs.Core/RestartPolicy.fs.html#L55"><code><code>SageFs.Core/RestartPolicy.fs:55#defaultPolicy</code></code></a> = 5
-<a href="SageFs.Core/RestartPolicy.fs.html#L150"><code><code>SageFs.Core/RestartPolicy.fs:150#SageFsError.RestartLimitExceeded</code></code></a>
-<code>SageFs.Core/FsiHostCrash.fs:9#before#|</code> ConnectionClosed
-<code>SageFs.Core/FsiHostCrash.fs:10#survive#|</code> OverflowedStack
-<code>SageFs.Core/FsiHostCrash.fs:14#System.TimeSpan#|</code> StoppedAfterCancel of waited
-<code>SageFs.Core/FsiHostCrash.fs:24#HostEnd#|</code> Retired
-<code>SageFs.Core/FsiHostCrash.fs:24#HostEnd#|</code> Crashed of HostCrash
-<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></code></a> maxOutputLines
-<a href="SageFs.Core/FsiHostCrash.fs.html#L86"><code><code>SageFs.Core/FsiHostCrash.fs:86#recovery</code></code></a> recovery
-<a href="SageFs.Core/ResilientActor.fs.html#L39"><code><code>SageFs.Core/ResilientActor.fs:39#swallowed</code></code></a> inline wrapLoopAnswering
-<a href="SageFs/UpdateCheckService.fs.html#L132"><code><code>SageFs/UpdateCheckService.fs:132#timed</code></code></a> out contacting NuGet
-<a href="SageFs/UpdateCheckService.fs.html#L133"><code><code>SageFs/UpdateCheckService.fs:133#HttpRequestException</code></code></a> not reach NuGet
-<a href="SageFs/UpdateCheckService.fs.html#L111"><code><code>SageFs/UpdateCheckService.fs:111#becomes</code></code></a> <code>Error</code>, never
-<a href="SageFs/UpdateCheckService.fs.html#L139"><code><code>SageFs/UpdateCheckService.fs:139#UpdateOutcome.CheckSkipped</code></code></a> SkipReason.TooSoonSinceLastCheck
-<a href="SageFs/DaemonMode.fs.html#L455"><code><code>SageFs/DaemonMode.fs:455#MemoryPressureRefused</code></code></a></p>
+<p><a href="SageFs.Core/RestartPolicy.fs.html#L55"><code>SageFs.Core/RestartPolicy.fs:55#defaultPolicy</code></a> = 5
+<a href="SageFs.Core/RestartPolicy.fs.html#L150"><code>SageFs.Core/RestartPolicy.fs:150#SageFsError.RestartLimitExceeded</code></a>
+<a href="SageFs.Core/FsiHostCrash.fs.html#L9"><code>SageFs.Core/FsiHostCrash.fs:9#before</code></a> ConnectionClosed
+<a href="SageFs.Core/FsiHostCrash.fs.html#L10"><code>SageFs.Core/FsiHostCrash.fs:10#survive</code></a> OverflowedStack
+<a href="SageFs.Core/FsiHostCrash.fs.html#L14"><code>SageFs.Core/FsiHostCrash.fs:14#System.TimeSpan</code></a> StoppedAfterCancel of waited
+<a href="SageFs.Core/FsiHostCrash.fs.html#L24"><code>SageFs.Core/FsiHostCrash.fs:24#HostEnd</code></a> Retired
+<a href="SageFs.Core/FsiHostCrash.fs.html#L24"><code>SageFs.Core/FsiHostCrash.fs:24#HostEnd</code></a> Crashed of HostCrash
+<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></a> maxOutputLines
+<a href="SageFs.Core/FsiHostCrash.fs.html#L86"><code>SageFs.Core/FsiHostCrash.fs:86#recovery</code></a> recovery
+<a href="SageFs.Core/ResilientActor.fs.html#L39"><code>SageFs.Core/ResilientActor.fs:39#swallowed</code></a> inline wrapLoopAnswering
+<a href="SageFs/UpdateCheckService.fs.html#L132"><code>SageFs/UpdateCheckService.fs:132#timed</code></a> out contacting NuGet
+<a href="SageFs/UpdateCheckService.fs.html#L133"><code>SageFs/UpdateCheckService.fs:133#HttpRequestException</code></a> not reach NuGet
+<a href="SageFs/UpdateCheckService.fs.html#L111"><code>SageFs/UpdateCheckService.fs:111#becomes</code></a> <code>Error</code>, never
+<a href="SageFs/UpdateCheckService.fs.html#L139"><code>SageFs/UpdateCheckService.fs:139#UpdateOutcome.CheckSkipped</code></a> SkipReason.TooSoonSinceLastCheck
+<a href="SageFs/DaemonMode.fs.html#L455"><code>SageFs/DaemonMode.fs:455#MemoryPressureRefused</code></a></p>
 <h2 id="data-retention-and-privacy">data-retention-and-privacy</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Retention + local-only storage are real. Data dir <code>~/.SageFs</code> or <code>SAGEFS_DATA_DIR</code>. Owner-only Unix <code>0700</code>. Windows ACL current user. Best-effort. Local stores have age caps. <code>frictionMaxAge</code> 30 days rolled + deleted. <code>frictionMaxRows</code> 5000. <code>frictionMaxAggregateVersions</code> 20. <code>cohortLedgerRetention</code> 7 days. <code>pruneInterval</code> 1 h + startup. <code>SAGEFS_*</code> overrides. Stopped sessions older than 7 days pruned. <code>cutoff UtcNow.AddDays(-7)</code>. <code>StoppedAt</code> not <code>CreatedAt</code>. Logs daily + size + retained. <code>SAGEFS_DATA_DIR</code> isolated. <code>.sagefm.bak</code>. No separate PII store. <strong>what personal data:</strong> working dirs, session ids, member names, <code>AgentKey</code>, source code in session/friction/logs. No claim none. Friction telemetry sanitized before leaving machine. <code>FrictionSanitize</code> strips paths/IPs/emails/session-ids, caps. Cloudflare Worker re-applies. <code>SentReport</code>. <code>DestinationKind=cloudflare-worker</code>. <code>DestinationUrlHash</code>. User sends. Not claimed off by default. <strong>what is missing / boundary:</strong> retention strong. &ldquo;who can read it&rdquo; = same OS user on disk + any local process reaching loopback open routes + member/operator token holders on operator-only. No app-level read restriction beyond that. No GDPR/compliance claim. <code>FrictionReviewView</code>. <code>StoreUsage</code>.</p>
-<p><a href="SageFs.Core/Timeouts.fs.html#L1061"><code><code>SageFs.Core/Timeouts.fs:1061#rolled</code></code></a>
-<a href="SageFs.Core/Timeouts.fs.html#L1062"><code><code>SageFs.Core/Timeouts.fs:1062#deleted</code></code></a> =
-<a href="SageFs.Core/Timeouts.fs.html#L1065"><code><code>SageFs.Core/Timeouts.fs:1065#5_000</code></code></a> =
-<a href="SageFs.Core/Timeouts.fs.html#L1066"><code><code>SageFs.Core/Timeouts.fs:1066#versions</code></code></a> =
-<a href="SageFs.Core/Timeouts.fs.html#L1070"><code><code>SageFs.Core/Timeouts.fs:1070#7.0</code></code></a> =
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L385"><code><code>SageFs.Core/Features/ManifestPersistence.fs:385#DateTimeOffset.UtcNow.AddDays</code></code></a>
-<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L391"><code><code>SageFs.Core/Features/ManifestPersistence.fs:391#Option.exists</code></code></a> |&gt; Option.exists
-<code>SageFs.Core/DaemonState.fs:163#owner-only</code> on Unix
-<a href="SageFs.Core/DaemonState.fs.html#L173"><code><code>SageFs.Core/DaemonState.fs:173#SetUnixFileMode</code></code></a>
+<p><a href="SageFs.Core/Timeouts.fs.html#L1061"><code>SageFs.Core/Timeouts.fs:1061#rolled</code></a>
+<a href="SageFs.Core/Timeouts.fs.html#L1062"><code>SageFs.Core/Timeouts.fs:1062#deleted</code></a> =
+<a href="SageFs.Core/Timeouts.fs.html#L1065"><code>SageFs.Core/Timeouts.fs:1065#5_000</code></a> =
+<a href="SageFs.Core/Timeouts.fs.html#L1066"><code>SageFs.Core/Timeouts.fs:1066#versions</code></a> =
+<a href="SageFs.Core/Timeouts.fs.html#L1070"><code>SageFs.Core/Timeouts.fs:1070#7.0</code></a> =
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L385"><code>SageFs.Core/Features/ManifestPersistence.fs:385#DateTimeOffset.UtcNow.AddDays</code></a>
+<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L391"><code>SageFs.Core/Features/ManifestPersistence.fs:391#Option.exists</code></a> |&gt; Option.exists
+<a href="SageFs.Core/DaemonState.fs.html#L163"><code>SageFs.Core/DaemonState.fs:163#owner-only</code></a> on Unix
+<a href="SageFs.Core/DaemonState.fs.html#L173"><code>SageFs.Core/DaemonState.fs:173#SetUnixFileMode</code></a>
 <code>SageFs.Core/DataDirChoice.fs:34#process#~/.SageFs</code>
-<a href="SageFs.Core/DataDirChoice.fs.html#L21"><code><code>SageFs.Core/DataDirChoice.fs:21#Literal</code></code></a> envVar
-<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L3"><code><code>SageFs.Core/Features/FrictionSanitize.fs:3#Sanitization</code></code></a> they leave the user's machine
-<code>SageFs.Core/Features/FrictionSanitize.fs:34#0-5</code> private EmailRegex
-<a href="SageFs/FrictionSqlite.fs.html#L5"><code><code>SageFs/FrictionSqlite.fs:5#SageFs.Features.FrictionTelemetryTypes</code></code></a> SentReport
-<code>SageFs/Dashboard.fs:3080#cloudflare-worker</code>
-<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L1"><code><code>SageFs.Core/Features/FrictionSanitize.fs:1#SageFs.Features.FrictionSanitize</code></code></a></p>
+<a href="SageFs.Core/DataDirChoice.fs.html#L21"><code>SageFs.Core/DataDirChoice.fs:21#Literal</code></a> envVar
+<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L3"><code>SageFs.Core/Features/FrictionSanitize.fs:3#Sanitization</code></a> they leave the user's machine
+<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L34"><code>SageFs.Core/Features/FrictionSanitize.fs:34#0-5</code></a> private EmailRegex
+<a href="SageFs/FrictionSqlite.fs.html#L5"><code>SageFs/FrictionSqlite.fs:5#SageFs.Features.FrictionTelemetryTypes</code></a> SentReport
+<a href="SageFs/Dashboard.fs.html#L3080"><code>SageFs/Dashboard.fs:3080#cloudflare-worker</code></a>
+<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L1"><code>SageFs.Core/Features/FrictionSanitize.fs:1#SageFs.Features.FrictionSanitize</code></a></p>
 <h2 id="deployment-and-rollback">deployment-and-rollback</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Releases are versioned and gated before push. <code>Directory.Build.props</code> <code>&lt;Version&gt;0.6.959&lt;/Version&gt;</code>. No bump on commit. <code>scripts/ship.fsx</code> bumps once. <code>ReleaseRules</code>. Ratchet lane. Full gate on exact commit. Pushes gated sha. <code>origin/master</code>. <code>main build</code> publishes + promotes release bundle. <code>--skip-duplicate</code>. <code>scripts/pre-push.fsx</code> refuses master not gated + must RAISE version + one release commit. <code>SAGEFS_SKIP_GATE=1</code> logged override. <code>scripts/install-local.fsx</code>. <code>scripts/sync-nvim-version.fsx</code>. <code>scripts/sync-plugin-impact</code>. <code>Plugin:</code> trailer. <strong>what is missing:</strong> no script rolls a published version back. Rollback = re-pin/reinstall previous version or <code>SAGEFS_SKIP_GATE</code> + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. <code>SAGEFS_SKIP_GATE</code> is not rollback.</p>
 <p><code>Directory.Build.props:29#0.6.959#&lt;Version&gt;0.6.959</code>
-<code>scripts/pre-push.fsx:11#skip-duplicate</code> master push must also RAISE
-<a href="scripts/pre-push.fsx.html#L15"><code><code>scripts/pre-push.fsx:15#Emergency</code></code></a> override
-<a href="scripts/pre-push.fsx.html#L36"><code><code>scripts/pre-push.fsx:36#overrides.log</code></code></a> skipGate
-<a href="scripts/ship.fsx.html#L11"><code><code>scripts/ship.fsx:11#Pushes</code></code></a> the GATED sha
-<a href="scripts/ship.fsx.html#L12"><code><code>scripts/ship.fsx:12#Publish</code></code></a> follows from
+<a href="scripts/pre-push.fsx.html#L11"><code>scripts/pre-push.fsx:11#skip-duplicate</code></a> master push must also RAISE
+<a href="scripts/pre-push.fsx.html#L15"><code>scripts/pre-push.fsx:15#Emergency</code></a> override
+<a href="scripts/pre-push.fsx.html#L36"><code>scripts/pre-push.fsx:36#overrides.log</code></a> skipGate
+<a href="scripts/ship.fsx.html#L11"><code>scripts/ship.fsx:11#Pushes</code></a> the GATED sha
+<a href="scripts/ship.fsx.html#L12"><code>scripts/ship.fsx:12#Publish</code></a> follows from
 <code>scripts/ship.fsx:20#commands,</code> it stops
-<a href="scripts/ship.fsx.html#L24"><code><code>scripts/ship.fsx:24#Before</code></code></a> lane</p>
+<a href="scripts/ship.fsx.html#L24"><code>scripts/ship.fsx:24#Before</code></a> lane</p>
 <pre><code class="language-text">$ grep -rniE '\brollback\b' --include='*.fsx' scripts
 (no output)
 </code></pre>
 <h2 id="security-basics">security-basics</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Origin checks, parameterised SQL and path containment are present. <code>HttpOriginGuard</code> loopback host + Origin + Sec-Fetch-Site + JSON CSRF. <code>FetchSite</code>. <code>Rejection</code>. <code>MethodKind</code>. <code>FrictionSqlite</code> <code>command.Parameters.AddWithValue</code>. No string-concat SQL. <code>FrictionSanitize</code>. <code>SafeDirectoryWalk</code> no symlink + bounds. <code>Falco.Markup</code> <code>Text.enc</code>. <code>Text.raw</code> only named. <code>McpStdioBridge</code> protocol-clean stdout. No injection-into-F#-sandbox claim. <strong>what is missing:</strong> no TLS. <code>UseHttps</code> absent. <code>http://localhost</code>. <code>SAGEFS_BIND_HOST</code> non-loopback refused. Transport encryption relies on loopback. <code>send_fsharp_code</code> arbitrary F# same OS user. Role not sandbox. No CSRF token. Relies on origin/fetch-site + JSON + loopback + open route. Boundary: injection/XSS/CSRF partial. Transport encryption not handled. Eval not sandboxed.</p>
-<p><a href="SageFs.Core/HttpOriginGuard.fs.html#L229"><code><code>SageFs.Core/HttpOriginGuard.fs:229#decision</code></code></a> decide
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L199"><code><code>SageFs.Core/HttpOriginGuard.fs:199#parameters</code></code></a> isJsonContentType
+<p><a href="SageFs.Core/HttpOriginGuard.fs.html#L229"><code>SageFs.Core/HttpOriginGuard.fs:229#decision</code></a> decide
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L199"><code>SageFs.Core/HttpOriginGuard.fs:199#parameters</code></a> isJsonContentType
 <code>SageFs.Core/HttpOriginGuard.fs:135#absent:</code> string option
-<a href="SageFs.Core/HttpOriginGuard.fs.html#L231"><code><code>SageFs.Core/HttpOriginGuard.fs:231#request.Host</code></code></a> h
-<code>SageFs.Core/HttpOriginGuard.fs:190#contract#|</code> Reject of Rejection
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L231"><code>SageFs.Core/HttpOriginGuard.fs:231#request.Host</code></a> h
+<a href="SageFs.Core/HttpOriginGuard.fs.html#L190"><code>SageFs.Core/HttpOriginGuard.fs:190#contract</code></a> Reject of Rejection
 <code>SageFs/FrictionSqlite.fs:365#event.Session(&quot;$session_id&quot;,</code> SessionRef.value event.Session
-<code>SageFs.Core/Features/FrictionSanitize.fs:34#0-5</code> private EmailRegex
-<code>SageFs.Core/SafeDirectoryWalk.fs:60#one-line</code> isSymlinkDir
-<a href="SageFs/DashboardConnection.fs.html#L185"><code><code>SageFs/DashboardConnection.fs:185#Glyph.Fail</code></code></a>
-<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></code></a> IS NOT A SANDBOX
+<a href="SageFs.Core/Features/FrictionSanitize.fs.html#L34"><code>SageFs.Core/Features/FrictionSanitize.fs:34#0-5</code></a> private EmailRegex
+<a href="SageFs.Core/SafeDirectoryWalk.fs.html#L60"><code>SageFs.Core/SafeDirectoryWalk.fs:60#one-line</code></a> isSymlinkDir
+<a href="SageFs/DashboardConnection.fs.html#L185"><code>SageFs/DashboardConnection.fs:185#Glyph.Fail</code></a>
+<a href="SageFs/ToolAuthorityGate.fs.html#L25"><code>SageFs/ToolAuthorityGate.fs:25#arbitrary</code></a> IS NOT A SANDBOX
 <code>SageFs/DaemonClient.fs:278#http://localhost</code>
-<a href="SageFs.Core/SageFsConfig.fs.html#L1"><code><code>SageFs.Core/SageFsConfig.fs:1#Centralised</code></code></a></p>
+<a href="SageFs.Core/SageFsConfig.fs.html#L1"><code>SageFs.Core/SageFsConfig.fs:1#Centralised</code></a></p>
 <pre><code class="language-text">$ grep -nF 'UseHttps' -r SageFs SageFs.Core --include='*.fs'
 (no output)
 </code></pre>
 <h2 id="accessibility">accessibility</h2>
 <p><span class="verdict v-partial">partial</span></p>
 <p>Dashboard has keyboard help and ARIA roles. Keyboard shortcuts, font-size adjustment, session navigation, sidebar resize, Escape. Not when typing. Not Ctrl/Alt/Meta. <code>sr-only</code> <code>role=status</code> <code>aria-live=polite</code> <code>aria-atomic</code>. <code>role=alert</code> hard banner. <code>role=status</code> soft. <code>data-connected</code>. <code>hardBanner</code>. <code>softBanner</code>. <code>prefers-reduced-motion</code>. Contrast. <code>DashboardAccessibilityTests</code> checks WCAG 2.x AA <code>4.5</code>. Secondary <code>0.65</code>-<code>0.75 rem</code>. <code>prefers-reduced-motion</code>. Banners screen reader. VS Code extension native. <strong>what is missing:</strong> no full WCAG audit. No shipped screen-reader test. No claim keyboard/screen-reader parity complete. No no-overflow automated test cited. Boundary: partial. Contrast + reduced motion + roles + keyboard tested.</p>
-<p><a href="SageFs/Dashboard.fs.html#L284"><code><code>SageFs/Dashboard.fs:284#adjustment</code></code></a> shortcuts
-<code>SageFs/Dashboard.fs:407#sr-only</code>
-<code>SageFs/Dashboard.fs:407#aria-live</code>
+<p><a href="SageFs/Dashboard.fs.html#L284"><code>SageFs/Dashboard.fs:284#adjustment</code></a> shortcuts
+<a href="SageFs/Dashboard.fs.html#L407"><code>SageFs/Dashboard.fs:407#sr-only</code></a>
+<a href="SageFs/Dashboard.fs.html#L407"><code>SageFs/Dashboard.fs:407#aria-live</code></a>
 <code>SageFs/DashboardConnection.fs:182#alert#&quot;role&quot;</code> &ldquo;alert&rdquo;
 <code>SageFs/DashboardConnection.fs:192#interrupting#&quot;role&quot;</code> &ldquo;status&rdquo;
-<code>SageFs.Tests/DashboardAccessibilityTests.fs:12#normal-size</code> 2.x AA
-<a href="SageFs.Tests/DashboardAccessibilityTests.fs.html#L13"><code><code>SageFs.Tests/DashboardAccessibilityTests.fs:13#apply</code></code></a> private minimumContrast
-<code>SageFs/dashboard.css:4122#prefers-reduced-motion</code></p>
+<a href="SageFs.Tests/DashboardAccessibilityTests.fs.html#L12"><code>SageFs.Tests/DashboardAccessibilityTests.fs:12#normal-size</code></a> 2.x AA
+<a href="SageFs.Tests/DashboardAccessibilityTests.fs.html#L13"><code>SageFs.Tests/DashboardAccessibilityTests.fs:13#apply</code></a> private minimumContrast
+<a href="SageFs/dashboard.css.html#L4122"><code>SageFs/dashboard.css:4122#prefers-reduced-motion</code></a></p>
 <h2 id="tests-of-the-risky-parts">tests-of-the-risky-parts</h2>
 <p><span class="verdict v-handled">handled</span></p>
 <p>Test files cover the risky paths. The trust signal fails a run that executed nothing. <code>TrustSignalTests</code>. <code>Verdict.NothingRan</code> exit 3. <code>CountMismatch</code>. <code>NarrowedRun</code>. <code>Trusted</code>. <code>TestsFailed</code>. <code>TRUST</code>. <code>SAGEFS_TRUST_LEDGER</code>. Unfiltered acceptance. <code>RestartPolicyTests</code>. <code>RestartPolicyBoundaryMutationTests</code>. <code>RestartPolicyCircuitBreakerTests</code>. <code>RestartJitterTests</code>. <code>GranularRestart*</code>. <code>SessionManagerRestart*</code>. <code>RestartScope*</code>. <code>SessionLifecycle*</code>. <code>SessionManagerCqrsTests</code>. <code>ActorReplyContractTests</code>. <code>SessionManagerDuplicate*</code>. <code>SeatNonceTests</code>. <code>ManifestBackupRecoveryTests</code>. <code>ManifestPersistence*</code>. <code>DashboardAccessibilityTests</code>. <code>RetryPolicyTests</code>. <code>FsiHost*</code>. <code>NuGet</code>/<code>UpdateCheck*</code>. <code>MemorySupervisor</code>. <code>ExpensiveWorkLease</code>. <code>SseReplay</code>. <code>SafeDirectoryWalk</code>. <code>HttpOriginGuard</code>. <code>EdgeCredential</code>. <code>WorkerAuth</code>. <code>Operator*</code>. <code>ProcessEnvironment</code>. <code>FrictionSanitize</code>. <code>TimeoutLiteralsTests</code>. <code>JsonCentralizationTests</code>. <code>PoolDeadlineRatchetTests</code>. <code>Ratchet</code>. <code>--ratchets</code>. <code>--mutation-score</code>. <code>TrustSignalTests</code>. <strong>shows a check failing as well as passing:</strong> <code>TrustSignalTests</code> <code>NothingRan and CountMismatch never exit 0</code>. <code>AtomicWrite.writeInPlaceTwin</code> NOT wired. Kept so simulation shows torn-write invariant would catch it. <code>RestartPolicyBoundaryMutationTests</code> kills <code>&lt;</code>/<code>&lt;=</code>/<code>&gt;</code>/<code>&gt;=</code>/<code>min</code>/<code>max</code> swap mutants. <code>--mutation-score</code>. Ratchets fail on over-budget. Boundary: test presence + trust signal. No claim every failure mode has a dedicated end-to-end test. <code>RetryPolicy</code> tested not wired. Filtered run never acceptance. <code>--mutation-score</code> gate in <code>ci</code>. Not every local run. Dirty tree not a gate.</p>
-<p><a href="SageFs.Tests/TrustSignalTests.fs.html#L46"><code><code>SageFs.Tests/TrustSignalTests.fs:46#whatever</code></code></a> and CountMismatch never exit 0
-<a href="SageFs.Tests/TrustSignalTests.fs.html#L46"><code><code>SageFs.Tests/TrustSignalTests.fs:46#whatever</code></code></a> run fails closed
-<code>SageFs.Tests/TrustSignalTests.fs:48#under-run</code> fails closed
-<a href="SageFs.Tests/RestartPolicyBoundaryMutationTests.fs.html#L9"><code><code>SageFs.Tests/RestartPolicyBoundaryMutationTests.fs:9#killed</code></code></a>
-<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L110"><code><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:110#falls</code></code></a> from corrupt primary falls back to valid backup
-<a href="SageFs.Tests/SeatNonceTests.fs.html#L20"><code><code>SageFs.Tests/SeatNonceTests.fs:20#moves</code></code></a> store on a clock
-<a href="SageFs.Tests/RetryPolicyTests.fs.html#L12"><code><code>SageFs.Tests/RetryPolicyTests.fs:12#retryPolicyTests</code></code></a> &ldquo;RetryPolicy&rdquo;
-<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L132"><code><code>SageFs.Core/Features/Tweak/NudgeIo.fs:132#writeInPlaceTwin</code></code></a> writeInPlaceTwin
-<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L129"><code><code>SageFs.Core/Features/Tweak/NudgeIo.fs:129#production</code></code></a> wired</p>
+<p><a href="SageFs.Tests/TrustSignalTests.fs.html#L46"><code>SageFs.Tests/TrustSignalTests.fs:46#whatever</code></a> and CountMismatch never exit 0
+<a href="SageFs.Tests/TrustSignalTests.fs.html#L46"><code>SageFs.Tests/TrustSignalTests.fs:46#whatever</code></a> run fails closed
+<a href="SageFs.Tests/TrustSignalTests.fs.html#L48"><code>SageFs.Tests/TrustSignalTests.fs:48#under-run</code></a> fails closed
+<a href="SageFs.Tests/RestartPolicyBoundaryMutationTests.fs.html#L9"><code>SageFs.Tests/RestartPolicyBoundaryMutationTests.fs:9#killed</code></a>
+<a href="SageFs.Tests/ManifestBackupRecoveryTests.fs.html#L110"><code>SageFs.Tests/ManifestBackupRecoveryTests.fs:110#falls</code></a> from corrupt primary falls back to valid backup
+<a href="SageFs.Tests/SeatNonceTests.fs.html#L20"><code>SageFs.Tests/SeatNonceTests.fs:20#moves</code></a> store on a clock
+<a href="SageFs.Tests/RetryPolicyTests.fs.html#L12"><code>SageFs.Tests/RetryPolicyTests.fs:12#retryPolicyTests</code></a> &ldquo;RetryPolicy&rdquo;
+<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L132"><code>SageFs.Core/Features/Tweak/NudgeIo.fs:132#writeInPlaceTwin</code></a> writeInPlaceTwin
+<a href="SageFs.Core/Features/Tweak/NudgeIo.fs.html#L129"><code>SageFs.Core/Features/Tweak/NudgeIo.fs:129#production</code></a> wired</p>
 <pre><code class="language-text">$ ls SageFs.Tests --ignore=bin --ignore=obj | grep -iE 'tests\.fs$' | wc -l
 1100
 </code></pre>

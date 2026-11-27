@@ -25,7 +25,7 @@
           </ul>
           </div>
         <h1>tools/agent-hooks</h1>
-        <p class="meta"><span class="tag">F#</span><span class="tag">4 source file(s)</span><span class="tag">661 line(s) of code</span></p>
+        <p class="meta"><span class="tag">F#</span><span class="tag">4 source files</span><span class="tag">661 lines of code</span></p>
         <p class="lede">grug measure this project from its own files. nobody write this page, so it cannot go stale. why the code is shaped so is for the topics.</p>
         <h2 id="what">what this repository says it is</h2>
         <blockquote><q>The IO around ReplGuard.decide: stdin, the project scan, the /health probe, the lease ask, stdout. The decision itself is ReplGuard.fs and the run around it is Verdict.fs, the files SageFs.Tests compiles and tests.</q> <small><code>tools/agent-hooks/Hook.fs:1</code></small></blockquote>
@@ -35,7 +35,7 @@
         <p>the project file lists these in compile order, and in F# a file can use only what came before it. read from the top and each file stand on the ones above. lines count code only, with comments and blanks left out.</p>
         <table class="land"><thead><tr><th>#</th><th>file</th><th>lines</th><th>what the file say about itself</th></tr></thead><tbody><tr><td>1</td><td><code>tools/agent-hooks/ReplGuard.fs</code></td><td>368</td><td><q>The decision behind the sagefs-repl-guard Claude Code hook.</q> <small><code>tools/agent-hooks/ReplGuard.fs:1</code></small></td></tr><tr><td>2</td><td><code>tools/agent-hooks/Verdict.fs</code></td><td>110</td><td><q>The hook's whole run, minus the parts that touch the machine.</q> <small><code>tools/agent-hooks/Verdict.fs:1</code></small></td></tr><tr><td>3</td><td><code>tools/agent-hooks/Hook.fs</code></td><td>95</td><td><q>The IO around ReplGuard.decide: stdin, the project scan, the /health probe, the lease ask, stdout. The decision itself is ReplGuard.fs and the run around it is Verdict.fs, the files SageFs.Tests compiles and tests.</q> <small><code>tools/agent-hooks/Hook.fs:1</code></small></td></tr><tr><td>4</td><td><code>tools/agent-hooks/publish.fsx</code></td><td>88</td><td><q>tools/agent-hooks/publish.fsx   build the Claude Code hook programs where settings.json can point at them Run with: dotnet fsi tools/agent-hooks/publish.fsx</q> <small><code>tools/agent-hooks/publish.fsx:1</code></small></td></tr></tbody></table>
         <h2 id="uses">what it use and who use it</h2>
-        <p>1 package(s) named in <code>SageFs.AgentHooks.fsproj</code>: FSharp.Core.</p>
+        <p>1 package named in <code>SageFs.AgentHooks.fsproj</code>: FSharp.Core.</p>
         <p>it reference no other project of this repo.</p>
         <p>no other project of this repo reference it.</p>
         <h2 id="tests">what test it</h2>

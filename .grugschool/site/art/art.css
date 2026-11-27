@@ -5,8 +5,20 @@ body {
   background-size: 320px 320px;
   background-blend-mode: soft-light;
 }
-.art-hero { margin: 1.2rem 0 1.6rem; padding: 0; }
+/* Dense prose sits on a quiet surface; the texture stays in the frame margins. */
+main { background: var(--cave); }
+.art-hero { position: relative; margin: 1.2rem 0 1.6rem; padding: 0; }
 .art-hero img { display: block; width: 100%; height: auto; border: 2px solid var(--line); border-radius: 14px 6px 12px 8px; }
+.hero-copy { position: absolute; left: 5%; top: 10%; max-width: 52%; color: var(--bone); }
+.hero-copy h1 { margin: 0 0 .6rem; font: 700 clamp(1.9rem, 3.4vw, 3rem)/1.08 var(--serif); letter-spacing: -.02em; }
+.hero-copy .lede { margin: 0; font-size: 1rem; line-height: 1.5; }
 .art-hero figcaption { margin-top: .4rem; text-align: right; font: .78rem var(--serif); color: var(--grug-amber); }
 .art-note { display: flex; align-items: center; gap: .6rem; margin: 1.2rem 0; padding: .5rem .8rem; border: 2px dashed var(--line); border-radius: 12px 6px 10px 8px; background: var(--rock); }
-.art-note img { width: 56px; height: 56px; flex: none; object-fit: contain; }
+.art-note img { width: 80px; height: auto; flex: none; object-fit: contain; }
+/* The three chapter landmarks and the pong teacher, sized for a column of prose. */
+.art-chapter-strip { display: block; width: 100%; aspect-ratio: 2400 / 880; background-image: url("chapter-vignettes.png"); background-size: cover; border: 2px solid var(--line); border-radius: 12px 6px 10px 8px; }
+.art-pong-pose { display: inline-block; width: 80px; aspect-ratio: 420 / 512; background-image: url("grug-pong.png"); background-size: contain; background-repeat: no-repeat; vertical-align: middle; }
+@media (max-width: 50rem) {
+  .art-hero { display: flex; flex-direction: column; }
+  .hero-copy { order: -1; position: static; max-width: none; margin: 0 0 .6rem; }
+}

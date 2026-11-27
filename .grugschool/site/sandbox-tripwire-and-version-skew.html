@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></li>
-            <li><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></li>
-            <li><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></li>
-            <li><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></li>
-            <li><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></li>
-            <li><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></li>
+            <li><a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Sandbox.fs.html#L91"><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></a></li>
+            <li><a href="scripts/lemmings/LemScore/Provenance.fs.html#L72"><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></a></li>
+            <li><a href="scripts/lemmings/LemScore/Summary.fs.html#L177"><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></a></li>
+            <li><a href="scripts/lemmings/LemScore/Provenance.fs.html#L93"><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></a></li>
+            <li><a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,18 +38,18 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>The sandbox is a set of bubblewrap arguments that a test can read. It clears the environment, creates private process and system namespaces, mounts the toolchain read-only and leaves the work directory, scratch area and run-owned NuGet cache writable (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></code></a>). The model's network stays open so its bridge can reach the daemon. An oracle that runs the lemming's code asks for network isolation instead (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L91"><code><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></code></a>).</p>
-<p>That wall covers the lemming's processes. Code sent through <code>send_fsharp_code</code>, <code>check_fsharp_code</code>, hot reload or session creation runs in the shared daemon's FSI host and build processes. Those processes sit outside the sandbox and hold the daemon owner's file access (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L72"><code><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></code></a>). The summary combines skew, assessment and path findings (<a href="scripts/lemmings/LemScore/Summary.fs.html#L177"><code><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></code></a>).</p>
-<p>The path scanner is a tripwire over five daemon-facing tools. It reads paths from the recorded input and reports a hit without stopping the call (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L93"><code><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></code></a>, <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></code></a>). A path built at runtime can evade the scan. A path inside a comment can trigger it. The finding says that a path was named, so it does not claim that a read or write happened.</p>
-<p>Containment uses the exact directory or a slash after it. The test with a home directory that only shares a string prefix pins that boundary (<a href="scripts/lemmings/LemScore.Tests/ProvenanceTests.fs.html#L82"><code><code>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs:82#containment</code></code></a>).</p>
-<p>Bridge and daemon versions also belong in preflight. <code>compareBuilds</code> treats matching commit prefixes as the same build, compares plain versions when neither side has a hash and returns <code>UnknownBuild</code> when only one side has a hash (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></code></a>). The bridge prints <code>VERSION SKEW</code> before it copies a build, and <code>LEM_REQUIRE_SAME_VERSION</code> turns that warning into a refusal (<a href="scripts/lemmings/LemRun/Bridge.fs.html#L64"><code><code>scripts/lemmings/LemRun/Bridge.fs:64#SKEW</code></code></a>, <a href="scripts/lemmings/LemRun/Bridge.fs.html#L67"><code><code>scripts/lemmings/LemRun/Bridge.fs:67#refusing</code></code></a>).</p>
+<p>The sandbox is a set of bubblewrap arguments that a test can read. It clears the environment, creates private process and system namespaces, mounts the toolchain read-only and leaves the work directory, scratch area and run-owned NuGet cache writable (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></a>). The model's network stays open so its bridge can reach the daemon. An oracle that runs the lemming's code asks for network isolation instead (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L91"><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></a>).</p>
+<p>That wall covers the lemming's processes. Code sent through <code>send_fsharp_code</code>, <code>check_fsharp_code</code>, hot reload or session creation runs in the shared daemon's FSI host and build processes. Those processes sit outside the sandbox and hold the daemon owner's file access (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L72"><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></a>). The summary combines skew, assessment and path findings (<a href="scripts/lemmings/LemScore/Summary.fs.html#L177"><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></a>).</p>
+<p>The path scanner is a tripwire over five daemon-facing tools. It reads paths from the recorded input and reports a hit without stopping the call (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L93"><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></a>, <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></a>). A path built at runtime can evade the scan. A path inside a comment can trigger it. The finding says that a path was named, so it does not claim that a read or write happened.</p>
+<p>Containment uses the exact directory or a slash after it. The test with a home directory that only shares a string prefix pins that boundary (<a href="scripts/lemmings/LemScore.Tests/ProvenanceTests.fs.html#L82"><code>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs:82#containment</code></a>).</p>
+<p>Bridge and daemon versions also belong in preflight. <code>compareBuilds</code> treats matching commit prefixes as the same build, compares plain versions when neither side has a hash and returns <code>UnknownBuild</code> when only one side has a hash (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></a>). The bridge prints <code>VERSION SKEW</code> before it copies a build, and <code>LEM_REQUIRE_SAME_VERSION</code> turns that warning into a refusal (<a href="scripts/lemmings/LemRun/Bridge.fs.html#L64"><code>scripts/lemmings/LemRun/Bridge.fs:64#SKEW</code></a>, <a href="scripts/lemmings/LemRun/Bridge.fs.html#L67"><code>scripts/lemmings/LemRun/Bridge.fs:67#refusing</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Treating the sandbox as total containment hides the daemon's owner access. Treating the scanner as a wall creates a stronger claim than its evidence supports. A raw string-prefix check marks a sibling directory as contained. Calling an unknown version pair equal also hides a possible protocol difference. Version skew can explain a tool-surface failure before the model or product gets blamed.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>scripts/lemmings/LemRun/Sandbox.fs</code> for the process wall, <code>scripts/lemmings/LemScore/Provenance.fs</code> for its limits and detectors, then <code>scripts/lemmings/LemRun/Bridge.fs</code> for preflight. <code>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</code> pins containment and version cases. <code>scripts/lemmings/LemScore/Summary.fs</code> places skew, isolation findings and known limits in the report. <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a> shows why these facts stay separate from the oracle verdict.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof opens the core argument builder. Its mounts and namespace flags describe the process boundary.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;46,57p&#39; scripts/lemmings/LemRun/Sandbox.fs</code></p>
 <p>It prints:</p><pre><code>  [ [ &quot;--die-with-parent&quot;; &quot;--unshare-pid&quot;; &quot;--unshare-ipc&quot;; &quot;--unshare-uts&quot;; &quot;--clearenv&quot; ]
     roBind &quot;/usr&quot; @ roBind &quot;/etc&quot;
@@ -66,7 +66,7 @@
 <p>The cited file <code>scripts/lemmings/LemRun/Sandbox.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Sandbox.fs">open scripts/lemmings/LemRun/Sandbox.fs</a>.</p>
 </div>
 <p>The second proof opens the scanner. It filters daemon tools, extracts watched paths and applies the containment check.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;96,107p&#39; scripts/lemmings/LemScore/Provenance.fs</code></p>
 <p>It prints:</p><pre><code>let outsideRunDir (runDir: string) (calls: ToolCall list) : FellOver list =
   let hits =
@@ -83,7 +83,7 @@
 <p>The cited file <code>scripts/lemmings/LemScore/Provenance.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemScore/Provenance.fs">open scripts/lemmings/LemScore/Provenance.fs</a>.</p>
 </div>
 <p>The third proof opens the build comparison. Hash evidence takes precedence over the version string.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;53,58p&#39; scripts/lemmings/LemScore/Provenance.fs</code></p>
 <p>It prints:</p><pre><code>      | true -&gt; SameBuild
       | false -&gt; SkewedBuild
@@ -153,7 +153,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sandbox-tripwire-and-version-skew"><span class="path-position">step 26 of 36</span> <span class="foot-before">before this: <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a></span> <span class="foot-next">next in the cave: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span></div>
+        <div class="next" id="next-mount" data-page="sandbox-tripwire-and-version-skew"><span class="path-position">step 30 of 44</span> <span class="foot-before">before this: <a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a></span> <span class="foot-next">next in the cave: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

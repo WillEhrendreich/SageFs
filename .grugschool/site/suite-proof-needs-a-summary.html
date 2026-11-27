@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> senior grug (level 3 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></li>
-            <li><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></li>
-            <li><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></li>
-            <li><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></li>
-            <li><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></a></li>
+            <li><a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a></li>
+            <li><a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></a></li>
+            <li><a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a></li>
+            <li><a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L6"><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,16 +38,16 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A clean process exit says that the command ended. It does not say that Expecto ran a test. <code>runSuite</code> strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></code></a>, <a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></code></a>). Exit zero without that line becomes <code>SuiteNoSummary</code>.</p>
-<p>The tests also need protection. <code>parseSeed</code> rejects any tracked or untracked change under <code>DemoEnv.Tests/</code> before it starts the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></code></a>). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (<a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></code></a>, <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></code></a>).</p>
-<p>The small-fix oracle compiles the lemming's <code>RingBuffer.fs</code> beside the repository's tests. Its eight-line runner passes an empty filter list to Expecto and forwards the caller's arguments (<a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L6"><code><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></code></a>, <a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L8"><code><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:8#runTestsInAssemblyWithCLIArgs</code></code></a>). The harness then asks for <code>--summary</code>, so the same summary rule applies.</p>
+<p>A clean process exit says that the command ended. It does not say that Expecto ran a test. <code>runSuite</code> strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></a>, <a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></a>). Exit zero without that line becomes <code>SuiteNoSummary</code>.</p>
+<p>The tests also need protection. <code>parseSeed</code> rejects any tracked or untracked change under <code>DemoEnv.Tests/</code> before it starts the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a>). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (<a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></a>, <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a>).</p>
+<p>The small-fix oracle compiles the lemming's <code>RingBuffer.fs</code> beside the repository's tests. Its eight-line runner passes an empty filter list to Expecto and forwards the caller's arguments (<a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L6"><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></a>, <a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L8"><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:8#runTestsInAssemblyWithCLIArgs</code></a>). The harness then asks for <code>--summary</code>, so the same summary rule applies.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>scripts/lemmings/LemRun/Oracles.fs</code> for <code>runSuite</code> and the protected-directory check. Then read <code>scripts/lemmings/oracles/RingBufferOracle/Program.fs</code> for the unfiltered assembly runner. <code>scripts/lemmings/LemScore.Tests/OracleTests.fs</code> carries the failing controls. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> explains why suite output belongs to the oracle. <a href="seed-before-the-baseline.html">seed the task before the baseline</a> explains how the diff starts clean.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof opens the suite decision. Both the exit code and the summary participate in the match.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L79"><code><code>scripts/lemmings/LemRun/Oracles.fs:79#ran.ExitCode</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L79"><code>scripts/lemmings/LemRun/Oracles.fs:79#ran.ExitCode</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></p>
 <p>It prints:</p><pre><code>let private runSuite (c: Context) (seconds: int) (tailCount: int) (extraBwrap: string list) (command: string list) : Suite =
   let ran = c.Sandboxed seconds extraBwrap command
@@ -60,7 +60,7 @@
 <p>The cited file <code>scripts/lemmings/LemRun/Oracles.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Oracles.fs">open scripts/lemmings/LemRun/Oracles.fs</a>.</p>
 </div>
 <p>The second proof opens the oracle's test list. Its cases include the clean-exit control and the protected-test control.</p>
-<p>the decisive line is <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></code></a>.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></p>
 <p>It prints:</p><pre><code>    testCase &quot;a clean exit with no summary line proves nothing: exit 1&quot; &lt;| fun _ -&gt;
       withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
@@ -131,7 +131,7 @@ flowchart LR
 <li><a href="https://fsharpforfunandprofit.com/pbt/">An introduction to property based testing | F# for fun and profit</a> <span class="resource-kind">article</span><p>The author explains why properties outlive hand written examples and shows the reasoning with F# code the school does not reproduce.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="suite-proof-needs-a-summary"><span class="path-position">step 9 of 36</span> <span class="foot-before">before this: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span> <span class="foot-next">next in the cave: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span></div>
+        <div class="next" id="next-mount" data-page="suite-proof-needs-a-summary"><span class="path-position">step 9 of 44</span> <span class="foot-before">before this: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span> <span class="foot-next">next in the cave: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

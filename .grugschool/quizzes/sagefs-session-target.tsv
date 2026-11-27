@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-connection-retarget	4	connection-retarget	choice	a tab switches from session A to session B. what must the stream clear?	only the rendered #main node, because the browser creates fresh signals for a new session|the worker cache, fetch time and live-bindings subscription for A|the daemon's session registry, because B needs a clean list of available workers|every other tab's cohort scrub position, because all views share one stream	2
+q-viewing-signal	4	viewing-signal	choice	a reader asks which session this tab is showing. what is the source of truth?	the daemon's global active-session accessor|the URL query string|the last session any tab clicked|the per-connection viewingSessionId signal	4

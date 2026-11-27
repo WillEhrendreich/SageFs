@@ -17,3 +17,7 @@ A silent host still owns its hold, so the daemon keeps the ticket valid until th
 ## q-debug-confirm
 
 The debugger and the held test live in the same process, so a confirmation must avoid replacing that process.
+
+## q-frozen-answer-time
+
+The park and the grace are the clocks that bound one request: 20 seconds of park plus the 5-second fast-machine grace, answered `host_not_answering` with HTTP 504 while the ticket stays valid. The 2-minute hold is a different clock, the one that drops the test when the client never releases it, and a frozen host on a fast machine answers well before that.

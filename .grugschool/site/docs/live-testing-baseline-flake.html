@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -122,7 +122,7 @@ instrumented and runnable.</li>
 </ul>
 <p>So the gap is narrow and specific: the session is Ready, the three tests are
 discovered and instrumented, <code>RunRequestedTests</code> is dispatched (the API replies
-<code>Queued 3 test(s)</code>, <code>success: true</code>), and the status then sits at
+<code>Queued 3 tests</code>, <code>success: true</code>), and the status then sits at
 <code>Passed=0 Stale=3 Running=0</code>, nothing in flight, nothing ever reported.</p>
 <p><code>SageFsApp.fs:2919</code> handles the effect and calls
 <code>deps.GetStreamingTestProxy sid</code>; on <code>None</code> it dispatches every test as

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a package version is not a wire contract</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="http-api-version-gate">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a package version is not a wire contract</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="AGENTS.md.html#L326"><code>AGENTS.md:326#api_range</code></a></li>
+            <li><a href="SageFs.Core/EndpointContracts.fs.html#L41"><code>SageFs.Core/EndpointContracts.fs:41#apiVersion</code></a></li>
+            <li><a href="SageFs.Core/EndpointContracts.fs.html#L38"><code>SageFs.Core/EndpointContracts.fs:38#writeBack</code></a></li>
+            <li><a href="scripts/sync-nvim-version.fsx.html#L145"><code>scripts/sync-nvim-version.fsx:145#understands</code></a></li>
+            <li><a href="scripts/sync-nvim-version.fsx.html#L149"><code>scripts/sync-nvim-version.fsx:149#Update</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-package-version-is-not-a-wire-contract">a package version is not a wire contract</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: api-version-contract, plugin-first-wire, compat-release-refusal</span><span class="tag">needs: daemon-worker-model</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>The release version and the wire compatibility live on two different ledgers, and grug keeps them apart. The package version is a marker: it moves with each release, and matching versions prove nothing about the routes. What decides compatibility is the daemon's <code>apiVersion</code> against the <code>api_range</code> the client plugin declares, and a wire change lands in the plugin first (<a href="AGENTS.md.html#L326"><code>AGENTS.md:326#api_range</code></a>).</p>
+<p>The number itself is one constant in the endpoint contracts, and it moves when a route is added, removed or reshaped (<a href="SageFs.Core/EndpointContracts.fs.html#L41"><code>SageFs.Core/EndpointContracts.fs:41#apiVersion</code></a>). Each bump carries its reason in the comment above it: version 5 exists because <code>POST /exec</code> gained a <code>writeBack</code> field, so an editor can say whether a submission changed the file without parsing the result text (<a href="SageFs.Core/EndpointContracts.fs.html#L38"><code>SageFs.Core/EndpointContracts.fs:38#writeBack</code></a>). A client that speaks version 4 does not know that field, and the gate catches exactly that gap.</p>
+<p>The gate is a script, not a hope. <code>scripts/sync-nvim-version.fsx -- --compat</code> reads the daemon's <code>apiVersion</code> and the plugin's declared <code>min</code> and <code>max</code>, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (<a href="scripts/sync-nvim-version.fsx.html#L145"><code>scripts/sync-nvim-version.fsx:145#understands</code></a>), and the release is refused when it does not (<a href="scripts/sync-nvim-version.fsx.html#L149"><code>scripts/sync-nvim-version.fsx:149#Update</code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Shipping on package version equality breaks the Neovim user first. The NuGet version can match while the daemon added a breaking route, and a plugin built for the old shape answers requests the new daemon refuses, or reads fields that are no longer there.</p>
+<p>Treating a missing range as checked is the quiet failure. When the script cannot read the plugin's <code>api_range</code>, it warns that the plugin was NOT checked and lets the release through; a green exit with that warning means nobody compared anything.</p>
+<p>Updating the daemon first breaks the plugin in the gap between releases. The order is fixed: change what the plugin calls, move its <code>api_range</code>, test it in a real editor, push it, then ship SageFs.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first: the HTTP endpoints this version names are the daemon edge that lesson draws. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult <code>apiVersion</code> to do it.</p>
+<h2 id="try-it">try it</h2>
+<p>Find the constant the plugins read, then find the refusal that guards it.</p>
+<p>The decisive line is <a href="SageFs.Core/EndpointContracts.fs.html#L41"><code>SageFs.Core/EndpointContracts.fs:41#apiVersion.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;41,52p&#39; SageFs.Core/EndpointContracts.fs</code></p>
+<p>It prints:</p><pre><code>  let apiVersion = 5
+  /// All daemon endpoints grouped by category.
+  let coreEndpoints = [
+    Endpoint.create POST &quot;/exec&quot; &quot;Execution&quot; &quot;Execute F# code in session&quot;
+    Endpoint.create POST &quot;/reset&quot; &quot;Session&quot; &quot;Reset FSI session (soft)&quot;
+    Endpoint.create POST &quot;/hard-reset&quot; &quot;Session&quot; &quot;Hard reset FSI session&quot;
+    Endpoint.create POST &quot;/cancel&quot; &quot;Execution&quot; &quot;Cancel ongoing evaluation&quot;
+    Endpoint.create POST &quot;/load-script&quot; &quot;Execution&quot; &quot;Load an F# script file&quot;
+    Endpoint.create GET &quot;/health&quot; &quot;Health&quot; &quot;Health check&quot;
+    Endpoint.create GET &quot;/version&quot; &quot;Health&quot; &quot;Get daemon version&quot;
+    Endpoint.create GET &quot;/events&quot; &quot;SSE&quot; &quot;SSE stream for state changes&quot;</code></pre>
+<p>The cited file <code>SageFs.Core/EndpointContracts.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/EndpointContracts.fs">open SageFs.Core/EndpointContracts.fs</a>.</p>
+</div>
+<p>The build widens that line to its history: the comment above it names what version 4 and version 5 changed, so a plugin author can tell at a glance which routes moved. Then read the refusal itself.</p>
+<p>The decisive line for the refusal is <a href="scripts/sync-nvim-version.fsx.html#L149"><code>scripts/sync-nvim-version.fsx:149#Update.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;149,153p&#39; scripts/sync-nvim-version.fsx</code></p>
+<p>It prints:</p><pre><code>    warn (sprintf &quot;  Update the plugin first: change what it calls and lua/sagefs/compat.lua api_range in %s, test it, push it, then ship SageFs.&quot; nvimDir)
+    1
+// ── --impact ─────────────────────────────────────────────────────────────────</code></pre>
+<p>The cited file <code>scripts/sync-nvim-version.fsx</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/sync-nvim-version.fsx">open scripts/sync-nvim-version.fsx</a>.</p>
+</div>
+<p>The build widens that line to the whole comparison: <code>compat</code> reads <code>apiVersion</code> from the endpoint contracts and <code>min</code> and <code>max</code> from the plugin's <code>lua/sagefs/compat.lua</code>, prints the range it verified when the version sits inside, and refuses the release with exit 1 when it does not. Run <code>dotnet fsi scripts/sync-nvim-version.fsx -- --compat</code> from the repository root to see the real answer; the plugin checkout it reads lives outside this repository.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><pre class="mermaid">
+flowchart LR
+  A0["the daemon owns sessions and workers do the work"]
+  H["you are here: a package version is not a wire contract"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="http-api-version-gate" data-total="3"><p class="grill-score"></p>
+          <div class="q" id="q-version-marker" data-q="http-api-version-gate/q-version-marker" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>The NuGet package version of the daemon and the plugin match, but the daemon added a breaking route. May the plugin ship unchanged?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</button></li><li><button type="button" class="opt" data-i="2">Yes; matching package versions mean the wire matches too.</button></li><li><button type="button" class="opt" data-i="3">Yes; `apiVersion` only changes when endpoints are removed, so a newly added route stays compatible with an old plugin.</button></li><li><button type="button" class="opt" data-i="4">No; rewrite the whole plugin from the endpoint list in `SageFs.Core/EndpointContracts.fs` before anything ships at all.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</p><div class="why-answer"><b>why</b><p>The package version moves with every release, including releases that change nothing on the wire. Compatibility is decided by the daemon's <code>apiVersion</code> inside the plugin's declared range, so matching package versions prove nothing and the plugin's range must be checked against the new number before the release.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-compat-range" data-q="http-api-version-gate/q-compat-range" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What does `scripts/sync-nvim-version.fsx -- --compat` actually compare?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The daemon's package version against the plugin's package version.</button></li><li><button type="button" class="opt" data-i="2">The daemon's `apiVersion` against the `min` and `max` the plugin declares in `lua/sagefs/compat.lua`.</button></li><li><button type="button" class="opt" data-i="3">The number of routes in `SageFs.Core/EndpointContracts.fs` against the number of routes the plugin calls.</button></li><li><button type="button" class="opt" data-i="4">The daemon's `apiVersion` against the Neovim core version the plugin was built for.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The daemon's `apiVersion` against the `min` and `max` the plugin declares in `lua/sagefs/compat.lua`.</p><div class="why-answer"><b>why</b><p>The script reads one number from each side: <code>apiVersion</code> from <code>SageFs.Core/EndpointContracts.fs</code> and the declared <code>min</code> and <code>max</code> from the plugin's <code>lua/sagefs/compat.lua</code>. Package versions, route counts and editor versions never enter the comparison.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-release-refusal" data-q="http-api-version-gate/q-release-refusal" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>The daemon speaks `apiVersion` 6 and the plugin declares the range 3 to 5. What does the release gate do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It refuses the release and says to change what the plugin calls, move its range, test it and push it, then ship SageFs.</button></li><li><button type="button" class="opt" data-i="2">It lets the release through and logs the gap as a warning only.</button></li><li><button type="button" class="opt" data-i="3">It bumps the plugin's range automatically so the versions agree.</button></li><li><button type="button" class="opt" data-i="4">It holds the release until the plugin's maintainer approves a version bump in writing, and meanwhile the plugin ships nothing.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It refuses the release and says to change what the plugin calls, move its range, test it and push it, then ship SageFs.</p><div class="why-answer"><b>why</b><p>When the daemon's number sits outside the plugin's range, the script exits 1 and the release stops. The message names the order that clears it: change what the plugin calls, move the range in <code>compat.lua</code>, test it, push it, and only then ship SageFs.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="http-api-version-gate"><span class="path-position">step 12 of 44</span> <span class="foot-before">before this: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a></span> <span class="foot-next">next in the cave: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

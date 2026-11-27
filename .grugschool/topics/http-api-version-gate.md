@@ -1,0 +1,52 @@
+---
+tier: 4
+requires: daemon-worker-model
+concepts: api-version-contract, plugin-first-wire, compat-release-refusal
+covers: SageFs.Core/EndpointContracts.fs, scripts/sync-nvim-version.fsx
+---
+
+# a package version is not a wire contract
+
+## why
+
+The release version and the wire compatibility live on two different ledgers, and grug keeps them apart. The package version is a marker: it moves with each release, and matching versions prove nothing about the routes. What decides compatibility is the daemon's `apiVersion` against the `api_range` the client plugin declares, and a wire change lands in the plugin first (AGENTS.md:396#api_range).
+
+The number itself is one constant in the endpoint contracts, and it moves when a route is added, removed or reshaped (SageFs.Core/EndpointContracts.fs:41#apiVersion). Each bump carries its reason in the comment above it: version 5 exists because `POST /exec` gained a `writeBack` field, so an editor can say whether a submission changed the file without parsing the result text (SageFs.Core/EndpointContracts.fs:38#writeBack). A client that speaks version 4 does not know that field, and the gate catches exactly that gap.
+
+The gate is a script, not a hope. `scripts/sync-nvim-version.fsx -- --compat` reads the daemon's `apiVersion` and the plugin's declared `min` and `max`, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (scripts/sync-nvim-version.fsx:145#understands), and the release is refused when it does not (scripts/sync-nvim-version.fsx:149#Update).
+
+## what breaks
+
+Shipping on package version equality breaks the Neovim user first. The NuGet version can match while the daemon added a breaking route, and a plugin built for the old shape answers requests the new daemon refuses, or reads fields that are no longer there.
+
+Treating a missing range as checked is the quiet failure. When the script cannot read the plugin's `api_range`, it warns that the plugin was NOT checked and lets the release through; a green exit with that warning means nobody compared anything.
+
+Updating the daemon first breaks the plugin in the gap between releases. The order is fixed: change what the plugin calls, move its `api_range`, test it in a real editor, push it, then ship SageFs.
+
+## where it fits
+
+Read `daemon-worker-process-model` first: the HTTP endpoints this version names are the daemon edge that lesson draws. `mcp-bridge-and-test-contracts` comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult `apiVersion` to do it.
+
+## try it
+
+Find the constant the plugins read, then find the refusal that guards it.
+
+The decisive line is SageFs.Core/EndpointContracts.fs:41#apiVersion.
+
+```proof
+grep -n "let apiVersion = 5" SageFs.Core/EndpointContracts.fs
+---
+41:  let apiVersion = 5
+```
+
+The build widens that line to its history: the comment above it names what version 4 and version 5 changed, so a plugin author can tell at a glance which routes moved. Then read the refusal itself.
+
+The decisive line for the refusal is scripts/sync-nvim-version.fsx:149#Update.
+
+```proof
+grep -n "Update the plugin first" scripts/sync-nvim-version.fsx
+---
+149:    warn (sprintf "  Update the plugin first: change what it calls and lua/sagefs/compat.lua api_range in %s, test it, push it, then ship SageFs." nvimDir)
+```
+
+The build widens that line to the whole comparison: `compat` reads `apiVersion` from the endpoint contracts and `min` and `max` from the plugin's `lua/sagefs/compat.lua`, prints the range it verified when the version sits inside, and refuses the release with exit 1 when it does not. Run `dotnet fsi scripts/sync-nvim-version.fsx -- --compat` from the repository root to see the real answer; the plugin checkout it reads lives outside this repository.

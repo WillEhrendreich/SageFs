@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -136,7 +136,7 @@ curl -s &quot;http://localhost:37749/api/live-testing/status?session=&lt;id&gt;&
 </tr>
 </tbody>
 </table>
-<p>Below the headline the tooltip gives two more lines. <code>Last run:</code> says how SageFs picked the tests, in one of these phrasings: <code>exact dependency match (3 selected)</code>, <code>coverage widened the rerun (3 selected)</code>, <code>conservative fallback rebuild (3 selected)</code>, <code>no impacted tests were identified</code>, or <code>run policy deferred 3 test(s)</code>. <code>Why:</code> is the daemon's full sentence for that choice (<a href="../sagefs-vscode/src/LiveTestingTypes.fs"><code>LiveTestingTypes.fs</code></a>). When a failing test makes you ask &ldquo;why did that one run&rdquo;, read these.</p>
+<p>Below the headline the tooltip gives two more lines. <code>Last run:</code> says how SageFs picked the tests, in one of these phrasings: <code>exact dependency match (3 selected)</code>, <code>coverage widened the rerun (3 selected)</code>, <code>conservative fallback rebuild (3 selected)</code>, <code>no impacted tests were identified</code>, or <code>run policy deferred 3 tests</code>. <code>Why:</code> is the daemon's full sentence for that choice (<a href="../sagefs-vscode/src/LiveTestingTypes.fs"><code>LiveTestingTypes.fs</code></a>). When a failing test makes you ask &ldquo;why did that one run&rdquo;, read these.</p>
 <p>In the editor itself, VS Code shows:</p>
 <ul>
 <li>A mark at the end of each test's line: a green <code>✓</code>, a red <code>✗</code> with a faint red line background, or a <code>●</code> while it runs. Hover it for the detail. A failure reads <code>✗ add infers int: &lt;message&gt;</code>. A stale one gets a <code>◌</code> and says that your code changed since the test last ran.</li>

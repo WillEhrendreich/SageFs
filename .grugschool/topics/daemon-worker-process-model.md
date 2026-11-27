@@ -16,6 +16,8 @@ Clients read through HTTP and SSE without waiting behind every worker mutation. 
 
 The FSI host is a separate process again. `SageFs.Host.Program` calls itself the minimal FSI host, and the daemon's supervisor spawns it with a session id and HTTP port (SageFs.Host/Program.fs:3#minimal, SageFs.Host/Program.fs:5#Spawned). Its entry point waits for `WorkerMain.run` (SageFs.Host/Program.fs:63#SageFs.Server.WorkerMain.run). User code and interactive state stay isolated from the daemon and from other sessions.
 
+Inside the worker, `IsolatedFsiSession` builds the host start options and starts the host, then attaches the session agent to it (SageFs.Core/IsolatedFsiSession.fs:820#ProcessId, SageFs.Core/IsolatedFsiSession.fs:821#attach). The start it calls is `FsiHostClient.start`, and that start launches the host DLL as a child process of the worker, with the muxer options for the project's libraries in front of it (SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo). The worker supervises and relays; the isolated host is the process that runs FSI. The literal trace is `daemon` → `SageFs.Host` worker → isolated `FsiHost`.
+
 ## what breaks
 
 Running every FSI session inside the daemon couples unrelated projects. One broken eval or slow build can disturb the process that serves every client.
@@ -40,4 +42,24 @@ grep -n "let main args" SageFs.Host/Program.fs
 12:let main args =
 ```
 
-The build widens the entry point to its argument contract. The first argument names the session. The second names the worker's HTTP port. The FSI host runs in that worker process.
+The build widens the entry point to its argument contract. The first argument names the session. The second names the worker's HTTP port. The worker supervises a separate isolated FSI host; user code and interactive state run in that host, one process further out than the worker.
+
+The decisive line for the spawn is SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo.
+
+```proof
+grep -n "let psi = ProcessStartInfo" SageFs.Core/FsiHostClient.fs
+---
+624:    let psi = ProcessStartInfo(options.Dotnet)
+```
+
+The build widens that line to the launch: the host client runs `dotnet` with the host DLL as its last argument, after the muxer options for the project's libraries. The host is a child process of the worker, and the worker never evaluates user code itself.
+
+The decisive line for the attach is SageFs.Core/IsolatedFsiSession.fs:820#ProcessId.
+
+```proof
+grep -n "Isolated FSI host started" SageFs.Core/IsolatedFsiSession.fs
+---
+820:            logger.LogInfo(sprintf "  Isolated FSI host started: %s, FSharp.Core %s (pid %d)" host.Runtime host.FSharpCoreVersion host.ProcessId)
+```
+
+The build widens that line to the hand-off: the isolated host reports its pid and FSharp.Core version, and `IsolatedFsiSession` attaches the session agent to it. Trace one session end to end: the daemon spawns the `SageFs.Host` worker, the worker launches the isolated host, and the host answers for that one session until it is replaced.

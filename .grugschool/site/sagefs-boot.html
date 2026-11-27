@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> senior grug (level 3 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></li>
-            <li><code>SageFs.Core/DaemonPort.fs:46#Whether</code></li>
-            <li><code>SageFs/Program.fs:203#union</code></li>
-            <li><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></li>
-            <li><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></li>
-            <li><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></li>
+            <li><a href="SageFs/Program.fs.html#L36"><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></a></li>
+            <li><a href="SageFs.Core/DaemonPort.fs.html#L46"><code>SageFs.Core/DaemonPort.fs:46#Whether</code></a></li>
+            <li><a href="SageFs/Program.fs.html#L203"><code>SageFs/Program.fs:203#union</code></a></li>
+            <li><a href="SageFs/Program.fs.html#L205"><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></a></li>
+            <li><a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></a></li>
+            <li><a href="SageFs.Core/OrphanTempDirSweep.fs.html#L67"><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,10 +38,10 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level <code>do</code> in <code>Program.fs</code> runs before <code>main</code>, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read <code>Timeouts</code> before the tier exists (<a href="SageFs/Program.fs.html#L36"><code><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></code></a>).</p>
-<p>The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain <code>sagefs</code> reaches the shared daemon even when <code>SAGEFS_MCP_PORT</code> names its port (<a href="SageFs.Core/DaemonPort.fs.html#L46"><code><code>SageFs.Core/DaemonPort.fs:46#Whether</code></code></a>).</p>
-<p>The command line is a closed set. <code>Verb.all</code> reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (<a href="SageFs/Program.fs.html#L203"><code><code>SageFs/Program.fs:203#union</code></code></a>, <a href="SageFs/Program.fs.html#L205"><code><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></code></a>). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.</p>
-<p>Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (<a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></code></a>, <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L67"><code><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></code></a>). The daemon writes its own marker and runs the sweep at startup and on a timer (<a href="SageFs/DaemonMode.fs.html#L143"><code><code>SageFs/DaemonMode.fs:143#daemon.pid</code></code></a>).</p>
+<p>SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level <code>do</code> in <code>Program.fs</code> runs before <code>main</code>, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read <code>Timeouts</code> before the tier exists (<a href="SageFs/Program.fs.html#L36"><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></a>).</p>
+<p>The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain <code>sagefs</code> reaches the shared daemon even when <code>SAGEFS_MCP_PORT</code> names its port (<a href="SageFs.Core/DaemonPort.fs.html#L46"><code>SageFs.Core/DaemonPort.fs:46#Whether</code></a>).</p>
+<p>The command line is a closed set. <code>Verb.all</code> reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (<a href="SageFs/Program.fs.html#L203"><code>SageFs/Program.fs:203#union</code></a>, <a href="SageFs/Program.fs.html#L205"><code>SageFs/Program.fs:205#FSharpType.GetUnionCases</code></a>). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.</p>
+<p>Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (<a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></a>, <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L67"><code>SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown</code></a>). The daemon writes its own marker and runs the sweep at startup and on a timer (<a href="SageFs/DaemonMode.fs.html#L143"><code>SageFs/DaemonMode.fs:143#daemon.pid</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A module-level value that reads <code>Timeouts</code> freezes the default tier for the whole process. The settings snapshot arrives later and cannot repair that first read. A slow machine then runs with fast-machine waits.</p>
 <p>A second port resolver lets the bridge, watchdog and daemon disagree. A client reaches one port while the supervisor watches another. A machine-wide port variable also starts a second daemon when plain <code>sagefs</code> treats that variable as a request for a private port.</p>
@@ -51,7 +51,7 @@
 <p>Read <code>.grugschool/start.md</code> first, then <code>SageFs/Program.fs</code> for the top-level <code>do</code>, <code>DaemonPort</code> and <code>Verb</code>. Read <code>SageFs.Core/OrphanTempDirSweep.fs</code> for the ownership proof. This page sits before <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a>, which explains the model and effect edge that boot brings to life. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> later shows how tool calls reach the workers that boot starts.</p>
 <h2 id="try-it">try it</h2>
 <p>Run the first proof from the repository root. The sequence is directory, saved settings, tier, snapshot. The help and version branch returns before the probe.</p>
-<p>the decisive line is <a href="SageFs/Program.fs.html#L36"><code><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs/Program.fs.html#L36"><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></p>
 <p>It prints:</p><pre><code>do
   let asksForNothing =
@@ -75,7 +75,7 @@
 <p>The cited file <code>SageFs/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Program.fs">open SageFs/Program.fs</a>.</p>
 </div>
 <p>The sweep reaches <code>Gone</code> as the only removing answer. <code>Running</code> and <code>Unknown</code> both return false.</p>
-<p>the decisive line is <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></code></a>.</p>
+<p>the decisive line is <a href="SageFs.Core/OrphanTempDirSweep.fs.html#L65"><code>SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone</code></a>.</p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></p>
 <p>It prints:</p><pre><code>    match readMarker dir with
     | None -&gt; false
@@ -141,7 +141,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-boot"><span class="path-position">step 4 of 36</span> <span class="foot-before">before this: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></span> <span class="foot-next">next in the cave: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-boot"><span class="path-position">step 4 of 44</span> <span class="foot-before">before this: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></span> <span class="foot-next">next in the cave: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -45,7 +45,7 @@ runs on a thread in the worker, and the reload agent lives in the FSI host
 assemblies</a>,
 and for an isolated session that's the host). So a patch landed in the host's
 copy of the function and the app never called it. Until 0.6.845, a save to a
-<code>run_app</code> app said <code>Hot reloaded 1 of 1 changed definition(s)</code> and changed
+<code>run_app</code> app said <code>Hot reloaded 1 of 1 changed definition</code> and changed
 nothing you could see. I caught it by editing the ticker demo and watching the
 output not change, on a build SageFs had made itself with optimizations off, so
 the usual caveat below didn't explain it. A web route did the same thing.</p>

@@ -67,6 +67,8 @@ a:hover { color: var(--fire); }
 
 /* ───────── frame ───────── */
 .frame { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr) 15rem; min-height: 100vh; }
+/* A page with no headings has no table of contents. Do not hold an empty 15rem rail open beside its copy. */
+.frame.no-toc { grid-template-columns: 17.5rem minmax(0, 1fr); }
 .side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
 .toc  { position: sticky; top: 4.6rem; align-self: start; max-height: calc(100vh - 5.5rem); overflow: auto; padding: 0 1.2rem 2rem 0.4rem; font-size: 0.86rem; }
 main  { padding: 1.5rem 2.2rem 6rem; max-width: 56rem; width: 100%; margin-inline: auto; }

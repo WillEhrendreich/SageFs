@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
       <main id="main">
@@ -218,70 +218,13 @@ out with the <code>omitNulls</code> profile. <code>JsonCentralizationTests</code
 <li>Types: <code>feat</code>, <code>fix</code>, <code>refactor</code>, <code>docs</code>, <code>test</code>, <code>chore</code>, <code>perf</code>, <code>style</code>, <code>ci</code>, <code>build</code></li>
 </ul>
 <h3 id="writing-no-slop">Writing: no slop</h3>
-<p>Will hates AI slop, and these are the shapes that read as machine-made. The full catalogue with
-replacements lives in the <code>plain-english</code> skill (<code>~/.agents/skills/plain-english/SKILL.md</code>). The
-rules below are the ones that matter while writing, and they apply to every kind of prose an agent
-writes: docs, README and release notes, commit messages, code comments, issue text, PR
-descriptions, chat replies, and what an agent says back to the user.</p>
-<p>The No AI Slop manifesto (<code>https://www.slopmanifesto.com/</code>) is written by the speakers and attendees of AIE Code Summit 2026. Its five values govern work with AI: outcomes over output, understanding over speed, our own thinking over a model's first draft, better work over easier work, and improving the system over patching the output.</p>
-<p>Keep the human role in the loop. A swarm of agents can produce more work in a day than a person can review in a lifetime. Slop is passing AI output along without taking responsibility for its quality or the reader's experience. AI amplifies judgement, so the person sending work owns its intent, taste and consequences. A draft from a model gets read before it goes out. Explore resources, code and prior art before the work starts. Fix the cause when a mistake shows up twice.</p>
-<p><strong>No negative parallelisms.</strong> Never build a sentence as a thing-this-is-not followed by a
-thing-this-is. &ldquo;It's not this, it's that.&rdquo; &ldquo;This isn't about correctness, it's about trust.&rdquo;
-&ldquo;Not just X, but Y.&rdquo; &ldquo;X, not Y.&rdquo; The second clause usually repeats the first clause's meaning in
-more words, so the reader has to undo the setup before reaching the point. Say the thing itself.</p>
-<ul>
-<li>&ldquo;This isn't a bug, it's a missing feature.&rdquo; becomes &ldquo;The feature is missing.&rdquo;</li>
-<li>&ldquo;The gate fails on a slow save, not on a broken one.&rdquo; becomes &ldquo;A slow save fails the gate. A broken save fails at once.&rdquo;
-A plain negative stays fine (&ldquo;the gate does not retry&rdquo;). The banned shape is the pair: a rejected
-framing and a preferred one, in the same sentence. When a reader might hold the wrong reading, say
-what it is in one plain sentence and put the other fact in the next one.</li>
-</ul>
-<p><strong>No staged openers.</strong> &ldquo;In today's fast-paced world&rdquo;, &ldquo;In an era of&rdquo;, &ldquo;In a world where&rdquo;, &ldquo;Ever
-wondered&rdquo;, &ldquo;Have you ever&rdquo;, &ldquo;What if I told you&rdquo;, &ldquo;Did you know&rdquo;, &ldquo;Picture this&rdquo;, &ldquo;Imagine a world
-where&rdquo;, &ldquo;Let's dive in&rdquo;, &ldquo;Let's explore&rdquo;.</p>
-<p><strong>No staged emphasis.</strong> &ldquo;the key takeaway&rdquo;, &ldquo;the real question is&rdquo;, &ldquo;at its core&rdquo;, &ldquo;fundamentally
-speaking&rdquo;, &ldquo;the truth is&rdquo;, &ldquo;in reality&rdquo;, &ldquo;the heart of the matter&rdquo;, &ldquo;let that sink in&rdquo;, &ldquo;read that
-again&rdquo;, &ldquo;it's important to note&rdquo;, &ldquo;it's worth noting&rdquo;, &ldquo;one thing to consider&rdquo;, &ldquo;it cannot be
-overstated&rdquo;.</p>
-<p><strong>No closing beats.</strong> &ldquo;in conclusion&rdquo;, &ldquo;in summary&rdquo;, &ldquo;to sum up&rdquo;, &ldquo;all in all&rdquo;, &ldquo;and that changes
-everything&rdquo;, &ldquo;hope this helps&rdquo;, &ldquo;feel free to reach out&rdquo;, &ldquo;let me know if you'd like&rdquo;, &ldquo;if you
-want, I can&rdquo;.</p>
-<p><strong>No weasel attribution.</strong> &ldquo;experts agree&rdquo;, &ldquo;studies show&rdquo;, &ldquo;research suggests&rdquo;, &ldquo;scientists
-believe&rdquo;, &ldquo;it is widely believed&rdquo;, &ldquo;critics note&rdquo;, &ldquo;observers note&rdquo;. Name the source or drop the
-attribution.</p>
-<p><strong>No fake-insight tails.</strong> &ldquo;, highlighting&rdquo;, &ldquo;, reflecting&rdquo;, &ldquo;, underscoring&rdquo;, &ldquo;, demonstrating&rdquo;,
-&ldquo;, showcasing&rdquo;, &ldquo;, paving the way for&rdquo;, &ldquo;, raising questions about&rdquo;, &ldquo;, sparking debate&rdquo;,
-&ldquo;, prompting reflection&rdquo;, &ldquo;, reshaping our understanding&rdquo;. Name the thing itself.</p>
-<p><strong>No marketing register.</strong> delve, tapestry, testament, landscape, realm, synergy, seamless, robust,
-transformative, game-changer, cutting-edge, pivotal, crucial, holistic, multifaceted, comprehensive,
-invaluable, unprecedented, vibrant, innovative, unlock, unleash, elevate, empower, foster,
-streamline, supercharge, revolutionize, amplify, bolster, catalyze, cultivate, showcase, embark,
-enhance, beacon, cornerstone, ecosystem, deep dive, key takeaways, valuable insights, paradigm
-shift, leverage. Some are fine when they name a real action: &ldquo;end-to-end&rdquo; for a test that really
-goes end to end, &ldquo;harness&rdquo; for a thing that really harnesses, &ldquo;leverage&rdquo; only when it names what
-was applied.</p>
-<p><strong>No stock phrases.</strong> &ldquo;thrilled to announce&rdquo;, &ldquo;excited to share&rdquo;, &ldquo;in today's fast-paced world&rdquo;,
-&ldquo;let's dive in&rdquo;, &ldquo;picture this&rdquo;, &ldquo;imagine a world where&rdquo;, &ldquo;it's important to note&rdquo;, &ldquo;it's worth
-noting&rdquo;, &ldquo;at the end of the day&rdquo;, &ldquo;here's the thing&rdquo;, &ldquo;make no mistake&rdquo;, &ldquo;let's be honest&rdquo;, &ldquo;the
-truth is&rdquo;, &ldquo;in reality&rdquo;, &ldquo;at its core&rdquo;, &ldquo;the real question is&rdquo;, &ldquo;let that sink in&rdquo;, &ldquo;hope this
-helps&rdquo;, &ldquo;great question&rdquo;.</p>
-<p><strong>No transition crutches.</strong> moreover, furthermore, additionally, consequently, hence, nevertheless,
-nonetheless, notably, ultimately, overall, when it comes to, in terms of, generally speaking,
-needless to say, it goes without saying.</p>
-<p><strong>No filler grammar.</strong> in order to, has the ability to, a large number of, in close proximity to,
-prior to the start of, during the course of, on a regular basis, in spite of the fact that, for all
-intents and purposes, with regard to, the fact of the matter is, conduct an investigation, provide
-assistance to, make a decision on.</p>
-<p><strong>No hyphenated clichés.</strong> mission-critical, battle-tested, out-of-the-box, enterprise-grade,
-plug-and-play, turn-key, future-proof, results-driven, customer-centric, next-generation,
-best-of-breed, laser-focused, value-added, tried-and-true, ready-made.</p>
-<p><strong>No business jargon.</strong> unpack, lean into, double down, take a step back, moving forward, circle
-back, on the same page, socialize, bandwidth, low-hanging fruit, move the needle.</p>
-<p><strong>No template residue.</strong> &quot;[Your Name]&quot;, &quot;[TODO]&quot;, &quot;[insert X]&quot;, &quot;[company]&quot;, &quot;[date]&quot;, &quot;[email]&quot;,
-&quot;[url]&quot;.</p>
-<p><strong>Nothing to sell, no landing beat.</strong> Rule of three for cadence, em-dash stacks, bolded lead-in
-labels on prose paragraphs, and a closing aphorism (&ldquo;that's the whole ballgame&rdquo;) are all the same
-kind of tell: shape with nothing in it.</p>
+<p>Will finds every Claude-ism gross, and none of them outranks another: negative parallelisms,
+staged openers, staged emphasis, closing beats, weasel attribution, fake-insight tails, marketing
+register, stock phrases, transition crutches, filler grammar, hyphenated clichés, business jargon,
+template residue, and the landing beat. The full rules with examples are in <code>~/.claude/CLAUDE.md</code>
+under &ldquo;Writing: no slop&rdquo;, and the catalogue with replacements is the <code>plain-english</code> skill
+(<code>~/.agents/skills/plain-english/SKILL.md</code>). They apply to every kind of prose an agent writes: docs,
+release notes, commit messages, code comments, issue text, PR descriptions, chat replies.</p>
 <h3 id="f-style">F# Style</h3>
 <ul>
 <li>Favor immutable types, discriminated unions, pattern matching, and pipeline operators (<code>|&gt;</code>)</li>

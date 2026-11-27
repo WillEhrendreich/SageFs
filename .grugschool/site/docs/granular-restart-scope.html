@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
       <main id="main">
@@ -1439,7 +1439,7 @@ time: seven runs out of seven (six at once, then one alone).</p>
 session holds (<code>951754a0</code>), it read <code>this session holds no projects</code>. So the
 worker really had nothing to run. Running the worker by hand with its stderr
 captured showed why:</p>
-<pre><code>Loaded 0 project(s).
+<pre><code>Loaded 0 projects.
 Loader returned 0 projects, attempting manual fsproj parse
 </code></pre>
 <p>An Interactive worker and a HotReload worker behaved identically, line for line
@@ -1455,7 +1455,7 @@ the project as loaded (so the session reaches Ready) but has no built assembly
 for it, so <code>run_app</code> has no target. In the gate's clean checkout Core has never
 been built, so it happened every time there. The fix (<code>f56ff077</code>) skips the
 target during a design-time load. With it, the same worker logs
-<code>Loaded 1 project(s).</code> and the test passes.</p>
+<code>Loaded 1 project.</code> and the test passes.</p>
 <p>Dogfooding the released 0.6.842 turned up a second bug in the same target, which
 the first one had been hiding. When SageFs itself rebuilds the project (a hard
 reset, <code>run_app</code>) it injects SageFs.Core as a reference through

@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/Cohort.fs:570#PRESENCE</code></li>
-            <li><code>SageFs.Core/Cohort.fs:305#conflated</code></li>
-            <li><code>SageFs.Core/Cohort.fs:323#beside</code></li>
-            <li><code>SageFs.Core/Cohort.fs:1426#Another</code></li>
-            <li><code>SageFs.Core/Cohort.fs:1998#WHO</code></li>
-            <li><code>SageFs.Core/Cohort.fs:2025#JoinableRole.Observer</code></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L570"><code>SageFs.Core/Cohort.fs:570#PRESENCE</code></a></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L305"><code>SageFs.Core/Cohort.fs:305#conflated</code></a></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L323"><code>SageFs.Core/Cohort.fs:323#beside</code></a></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L1426"><code>SageFs.Core/Cohort.fs:1426#Another</code></a></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L1998"><code>SageFs.Core/Cohort.fs:1998#WHO</code></a></li>
+            <li><a href="SageFs.Core/Cohort.fs.html#L2025"><code>SageFs.Core/Cohort.fs:2025#JoinableRole.Observer</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,11 +38,11 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug checks presence before authority. <code>Authority.present</code> returns <code>Anonymous</code> for a departed or unknown member, and only a present member bound to the conductor seat gets <code>Conductor</code> (SageFs.Core/Cohort.fs:570#PRESENCE). The old lookup read the seat first, so a departed conductor kept every conductor-only command.</p>
-<p><code>ConductorBinding</code> makes the seat a closed set. <code>Bound</code> means the member is present, <code>Vacant</code> records who left, when and why, and <code>NeverBound</code> means nobody has held the seat (SageFs.Core/Cohort.fs:305#conflated). There is no automatic promotion. A person fills an empty seat, and a sitting conductor delegates a held seat.</p>
-<p>Claim ownership sits inside <code>ClaimState</code>, and every mutation moves a fence (SageFs.Core/Cohort.fs:323#beside). Acquire refuses overlapping held scope (SageFs.Core/Cohort.fs:1426#Another). Release compares the presented fence before holder identity. A stale writer cannot release a newer claim by naming its old fence.</p>
-<p>A veto needs standing and a live landing. The core admits a seated conductor, implementer or verifier, rejects an observer or stranger, and requires a reason (SageFs.Core/Cohort.fs:1998#WHO, SageFs.Core/Cohort.fs:2025#JoinableRole.Observer). A veto pops the blocked landing from the serial queue (SageFs.Core/Cohort.fs:2051#NEXT). Only the conductor resolves it, and resolution re-queues the original request (SageFs.Core/Cohort.fs:2066#CONDUCTOR, SageFs.Core/Cohort.fs:2075#SAFE).</p>
-<p>The simulations bound the claim. <code>CohortVacancySpec</code> deduplicates on the projection its rules read and explores planted defects (SageFs.Simulation/CohortVacancySpec.fs:253#above, SageFs.Simulation/CohortVacancySpec.fs:360#FIX). <code>CohortVetoSpec</code> checks state rules and accepted or refused steps, then runs a twin for each removed rule (SageFs.Simulation/CohortVetoSpec.fs:24#STATE, SageFs.Simulation/CohortVetoSpec.fs:25#including, SageFs.Simulation/CohortVetoSpec.fs:582#twins). <code>CohortSpec</code> states the commands its own proof leaves out (SageFs.Simulation/CohortSpec.fs:43#COVERAGE).</p>
+<p>Grug checks presence before authority. <code>Authority.present</code> returns <code>Anonymous</code> for a departed or unknown member, and only a present member bound to the conductor seat gets <code>Conductor</code> (<a href="SageFs.Core/Cohort.fs.html#L570"><code>SageFs.Core/Cohort.fs:570#PRESENCE</code></a>). The old lookup read the seat first, so a departed conductor kept every conductor-only command.</p>
+<p><code>ConductorBinding</code> makes the seat a closed set. <code>Bound</code> means the member is present, <code>Vacant</code> records who left, when and why, and <code>NeverBound</code> means nobody has held the seat (<a href="SageFs.Core/Cohort.fs.html#L305"><code>SageFs.Core/Cohort.fs:305#conflated</code></a>). There is no automatic promotion. A person fills an empty seat, and a sitting conductor delegates a held seat.</p>
+<p>Claim ownership sits inside <code>ClaimState</code>, and every mutation moves a fence (<a href="SageFs.Core/Cohort.fs.html#L323"><code>SageFs.Core/Cohort.fs:323#beside</code></a>). Acquire refuses overlapping held scope (<a href="SageFs.Core/Cohort.fs.html#L1426"><code>SageFs.Core/Cohort.fs:1426#Another</code></a>). Release compares the presented fence before holder identity. A stale writer cannot release a newer claim by naming its old fence.</p>
+<p>A veto needs standing and a live landing. The core admits a seated conductor, implementer or verifier, rejects an observer or stranger, and requires a reason (<a href="SageFs.Core/Cohort.fs.html#L1998"><code>SageFs.Core/Cohort.fs:1998#WHO</code></a>, <a href="SageFs.Core/Cohort.fs.html#L2025"><code>SageFs.Core/Cohort.fs:2025#JoinableRole.Observer</code></a>). A veto pops the blocked landing from the serial queue (<a href="SageFs.Core/Cohort.fs.html#L2051"><code>SageFs.Core/Cohort.fs:2051#NEXT</code></a>). Only the conductor resolves it, and resolution re-queues the original request (<a href="SageFs.Core/Cohort.fs.html#L2066"><code>SageFs.Core/Cohort.fs:2066#CONDUCTOR</code></a>, <a href="SageFs.Core/Cohort.fs.html#L2075"><code>SageFs.Core/Cohort.fs:2075#SAFE</code></a>).</p>
+<p>The simulations bound the claim. <code>CohortVacancySpec</code> deduplicates on the projection its rules read and explores planted defects (<a href="SageFs.Simulation/CohortVacancySpec.fs.html#L253"><code>SageFs.Simulation/CohortVacancySpec.fs:253#above</code></a>, <a href="SageFs.Simulation/CohortVacancySpec.fs.html#L360"><code>SageFs.Simulation/CohortVacancySpec.fs:360#FIX</code></a>). <code>CohortVetoSpec</code> checks state rules and accepted or refused steps, then runs a twin for each removed rule (<a href="SageFs.Simulation/CohortVetoSpec.fs.html#L24"><code>SageFs.Simulation/CohortVetoSpec.fs:24#STATE</code></a>, <a href="SageFs.Simulation/CohortVetoSpec.fs.html#L25"><code>SageFs.Simulation/CohortVetoSpec.fs:25#including</code></a>, <a href="SageFs.Simulation/CohortVetoSpec.fs.html#L582"><code>SageFs.Simulation/CohortVetoSpec.fs:582#twins</code></a>). <code>CohortSpec</code> states the commands its own proof leaves out (<a href="SageFs.Simulation/CohortSpec.fs.html#L43"><code>SageFs.Simulation/CohortSpec.fs:43#COVERAGE</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>An option-valued seat can say both departed and conductor. The transport stays alive, so the stale authority keeps deciding work after the member stopped renewing.</p>
 <p>Auto-promotion gives a timer the power to choose a conductor. A silent lease lapse becomes a political decision.</p>
@@ -53,7 +53,7 @@
 <p>Read SageFs.Core/Cohort.fs first, then the rule lists in CohortSpec, CohortVacancySpec and CohortVetoSpec. Grug reads <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> for the tool boundary that issues these commands. <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> shows the same use of bounded simulation and planted twins.</p>
 <h2 id="try-it">try it</h2>
 <p>Seat a conductor, acquire a claim and request a landing. Let an implementer veto the live landing with a reason. The landing waits for the conductor and leaves the queue. Ask an observer to veto and the command is refused. Ask the implementer to resolve the veto and the command is refused. Let the conductor resolve it and the original request returns to the queue.</p>
-<p>The decisive line is SageFs.Simulation/CohortVetoSpec.fs:197#object.</p>
+<p>The decisive line is <a href="SageFs.Simulation/CohortVetoSpec.fs.html#L197"><code>SageFs.Simulation/CohortVetoSpec.fs:197#object.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;197,208p&#39; SageFs.Simulation/CohortVetoSpec.fs</code></p>
 <p>It prints:</p><pre><code>  /// Whether `by` may object to a landing at all: a seated member who is not an observer.
   let hasStanding (state: CohortState&lt;Member&gt;) (by: Member) : bool =
@@ -72,17 +72,15 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><p>goes on to: <a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a>, <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a>, <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><p>goes on to: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a>, <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p><pre class="mermaid">
 flowchart LR
   A0["a worktree is a session boundary"]
   H["you are here: cohort authority lives in state that can tell the truth"]
-  B0["cohort panels count seats and prove the stream is alive"]
-  B1["a request owns its id, its cancel, and its ending"]
-  B2["issue 141 needs a narrow rewrite on the shadow copy"]
+  B0["a request owns its id, its cancel, and its ending"]
+  B1["issue 141 needs a narrow rewrite on the shadow copy"]
   A0 --> H
   H --> B0
   H --> B1
-  H --> B2
 </pre>
 </div>
         </details>
@@ -142,7 +140,7 @@ flowchart LR
 <li><a href="https://youtu.be/IYzDFHx6QPY">The lazy programmer&#39;s guide to writing thousands of tests - Scott Wlaschin - YouTube</a> <span class="resource-kind">video</span><p>The talk shows the speaker building thousands of generated cases from one property, giving a spoken argument the written lesson cannot carry.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="cohort-state-and-veto-proofs"><span class="path-position">step 27 of 36</span> <span class="foot-before">before this: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a></span></div>
+        <div class="next" id="next-mount" data-page="cohort-state-and-veto-proofs"><span class="path-position">step 31 of 44</span> <span class="foot-before">before this: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></span> <span class="foot-next">next in the cave: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

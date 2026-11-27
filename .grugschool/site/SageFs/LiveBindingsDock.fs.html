@@ -920,257 +920,290 @@
 <a id="L916"></a> 916      Moved: int
 <a id="L917"></a> 917      Watched: int }
 <a id="L918"></a> 918  
-<a id="L919"></a> 919  /// Which bindings are listed, as ONE picker instead of five buttons. The counts stay in the option labels,
-<a id="L920"></a> 920  /// so the same facts are reachable without five boxes competing with the values for space. The open tab is a
-<a id="L921"></a> 921  /// signal, so a push never changes it, and the post tells the server which view to draw.
-<a id="L922"></a> 922  let tabSelect (counts: TabCounts) : XmlNode =
-<a id="L923"></a> 923    Elem.select
-<a id="L924"></a> 924      [ Attr.class&#39; &quot;live-tab-select&quot;
-<a id="L925"></a> 925        Attr.create &quot;aria-label&quot; &quot;Which bindings to list&quot;
-<a id="L926"></a> 926        Attr.title &quot;Which bindings to list&quot;
-<a id="L927"></a> 927        testid &quot;live-tabs&quot;
-<a id="L928"></a> 928        Ds.bind DockSignals.LiveTab
-<a id="L929"></a> 929        Ds.onEvent (
-<a id="L930"></a> 930          &quot;change&quot;,
-<a id="L931"></a> 931          sprintf &quot;var t=event.target.value; $%s=t; %s&quot; DockSignals.LiveTab (Sink.post DockSignals.LiveTabEndpoint)
-<a id="L932"></a> 932        ) ]
-<a id="L933"></a> 933      [ for tab in WatchTab.all -&gt;
-<a id="L934"></a> 934          let count =
-<a id="L935"></a> 935            match tab with
-<a id="L936"></a> 936            | WatchTab.All -&gt; string counts.Bindings
-<a id="L937"></a> 937            | WatchTab.Changes -&gt; string counts.Changed
-<a id="L938"></a> 938            | WatchTab.SinceGreen -&gt; string counts.Moved
-<a id="L939"></a> 939            | WatchTab.Watch -&gt; string counts.Watched
-<a id="L940"></a> 940            | WatchTab.Pinned -&gt; &quot;0&quot;
-<a id="L941"></a> 941          Elem.option [ Attr.value (attrEnc (WatchTab.token tab)) ] [ textEnc (sprintf &quot;%s (%s)&quot; (WatchTab.label tab) count) ] ]
-<a id="L942"></a> 942  
-<a id="L943"></a> 943  /// The open pane: a header (what opened it, when it was read, a filter, the pin), then the tree.
-<a id="L944"></a> 944  /// What the pane is for, in a sentence: under the title while the dock is tall, and the title&#39;s tooltip and a note in the Display panel
-<a id="L945"></a> 945  /// once the dock is too short for the line.
-<a id="L946"></a> 946  let [&lt;Literal&gt;] PaneSentence = &quot;The values in this session. Edit one: the file changes now, and the row says how the session catches up.&quot;
-<a id="L947"></a> 947  
-<a id="L948"></a> 948  let renderPaneWithRemedy (remedy: XmlNode) (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
-<a id="L949"></a> 949    let stamp =
-<a id="L950"></a> 950      match source with
-<a id="L951"></a> 951      | WalkedBindings view -&gt;
-<a id="L952"></a> 952        // The output panel beside this pane prints the daemon&#39;s UTC clock, so the stamp uses it too and says so: a local time here
-<a id="L953"></a> 953        // read as a different moment under output lines stamped hours apart.
-<a id="L954"></a> 954        LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.ValuesAsOf(view.Snapshot.CapturedAt.UtcDateTime.ToString(&quot;HH:mm:ss &#39;UTC&#39;&quot;)))
-<a id="L955"></a> 955      | PrintedBindings _ -&gt; LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.ReadFromPrinted
-<a id="L956"></a> 956      | NothingBound -&gt; &quot;&quot;
-<a id="L957"></a> 957    // The Watch tab&#39;s expressions are the last thing in the tree, so they scroll with it in the room the tree has.
-<a id="L958"></a> 958    let watchTab : XmlNode list =
-<a id="L959"></a> 959      match controls with
-<a id="L960"></a> 960      | Some viewControls -&gt;
-<a id="L961"></a> 961        [ Elem.div
-<a id="L962"></a> 962            [ Attr.id &quot;live-watch-tab&quot;
-<a id="L963"></a> 963              Attr.class&#39; &quot;live-watch-tab live-hidden&quot;
-<a id="L964"></a> 964              Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s !== &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token WatchTab.Watch))
-<a id="L965"></a> 965              Ds.preserveAttr &quot;class&quot; ]
-<a id="L966"></a> 966            [ viewControls.Watch.Body ] ]
-<a id="L967"></a> 967      | None -&gt; []
-<a id="L968"></a> 968    // What the walked pane says about itself (`live-pane-head`) is chrome, so it goes with the title row; the rest is the tree.
-<a id="L969"></a> 969    let headNodes, body =
-<a id="L970"></a> 970      match source with
-<a id="L971"></a> 971      | WalkedBindings view -&gt;
-<a id="L972"></a> 972        let formats =
-<a id="L973"></a> 973          match controls with
-<a id="L974"></a> 974          | Some viewControls -&gt; viewControls.Formats
-<a id="L975"></a> 975          | None -&gt; Map.empty
-<a id="L976"></a> 976        let green =
-<a id="L977"></a> 977          match controls with
-<a id="L978"></a> 978          | Some viewControls -&gt; viewControls.SinceGreen
-<a id="L979"></a> 979          | None -&gt; LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet
-<a id="L980"></a> 980        match renderTree look sessionId tweaks formats green view watchTab with
-<a id="L981"></a> 981        | head :: rest -&gt; [ head ], rest
-<a id="L982"></a> 982        | [] -&gt; [], []
-<a id="L983"></a> 983      | PrintedBindings scope -&gt; [], [ treeElement look [ renderBindingsPanel (Some scope) ] ]
-<a id="L984"></a> 984      | NothingBound -&gt; [], [ treeElement look [ renderEmptyState ] ]
-<a id="L985"></a> 985    // The text panel carries `bindings-panel` itself, so the wrapper must not repeat it.
-<a id="L986"></a> 986    let paneId =
+<a id="L919"></a> 919  /// The tab bar: All, Pinned and Changes, each with how many it lists. The open tab is a signal, so a push never closes it, and the pressed
+<a id="L920"></a> 920  /// state is read from the signal and said in the markup (`aria-pressed`) as well as in the fill. The Pinned count is the page&#39;s own, from
+<a id="L921"></a> 921  /// the pins it holds; the other two are the server&#39;s.
+<a id="L922"></a> 922  let tabBar (counts: TabCounts) : XmlNode =
+<a id="L923"></a> 923    let open&#39; (tab: WatchTab) = sprintf &quot;$%s === &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token tab)
+<a id="L924"></a> 924    Elem.div
+<a id="L925"></a> 925      [ Attr.class&#39; &quot;live-tabs&quot;
+<a id="L926"></a> 926        testid &quot;live-tabs&quot;
+<a id="L927"></a> 927        Attr.create &quot;role&quot; &quot;group&quot;
+<a id="L928"></a> 928        Attr.create &quot;aria-label&quot; &quot;Which of the bindings are listed&quot; ]
+<a id="L929"></a> 929      [ for tab in WatchTab.all -&gt;
+<a id="L930"></a> 930          let count =
+<a id="L931"></a> 931            match tab with
+<a id="L932"></a> 932            | WatchTab.All -&gt; [ textEnc (string counts.Bindings) ]
+<a id="L933"></a> 933            | WatchTab.Changes -&gt; [ textEnc (string counts.Changed) ]
+<a id="L934"></a> 934            | WatchTab.SinceGreen -&gt; [ textEnc (string counts.Moved) ]
+<a id="L935"></a> 935            | WatchTab.Watch -&gt; [ textEnc (string counts.Watched) ]
+<a id="L936"></a> 936            | WatchTab.Pinned -&gt; [ textEnc &quot;0&quot; ]
+<a id="L937"></a> 937          Elem.button
+<a id="L938"></a> 938            [ Attr.id (sprintf &quot;live-tab-%s&quot; (WatchTab.token tab))
+<a id="L939"></a> 939              Attr.class&#39; &quot;session-btn session-btn-labeled live-tab&quot;
+<a id="L940"></a> 940              Attr.type&#39; &quot;button&quot;
+<a id="L941"></a> 941              testid (sprintf &quot;live-tab-%s&quot; (WatchTab.token tab))
+<a id="L942"></a> 942              Sink.attr &quot;aria-pressed&quot; (UserText.ofString (match tab with | WatchTab.All -&gt; &quot;true&quot; | WatchTab.Pinned | WatchTab.Changes | WatchTab.SinceGreen | WatchTab.Watch -&gt; &quot;false&quot;))
+<a id="L943"></a> 943              Ds.attr&#39; (&quot;aria-pressed&quot;, sprintf &quot;%s ? &#39;true&#39; : &#39;false&#39;&quot; (open&#39; tab))
+<a id="L944"></a> 944              Ds.class&#39; (&quot;session-btn-on&quot;, open&#39; tab)
+<a id="L945"></a> 945              Ds.preserveAttr &quot;class aria-pressed&quot;
+<a id="L946"></a> 946              // The page hides what the tab does not list at once, and the post tells the server which tab the page has open, so it draws
+<a id="L947"></a> 947              // the view that tab has.
+<a id="L948"></a> 948              Sink.onClick (sprintf &quot;$%s = &#39;%s&#39;; %s&quot; DockSignals.LiveTab (WatchTab.token tab) (Sink.post DockSignals.LiveTabEndpoint)) ]
+<a id="L949"></a> 949            [ Elem.span [ Attr.class&#39; &quot;session-btn-word&quot; ] [ textEnc (WatchTab.label tab) ]
+<a id="L950"></a> 950              Elem.span
+<a id="L951"></a> 951                ([ Attr.class&#39; &quot;live-tab-count&quot;; testid (sprintf &quot;live-tab-count-%s&quot; (WatchTab.token tab)) ]
+<a id="L952"></a> 952                 @ (match tab with
+<a id="L953"></a> 953                    | WatchTab.Pinned -&gt; [ Ds.text (sprintf &quot;$%s.split(&#39;,&#39;).filter(Boolean).length&quot; DockSignals.LivePins) ]
+<a id="L954"></a> 954                    | WatchTab.All
+<a id="L955"></a> 955                    | WatchTab.Changes
+<a id="L956"></a> 956                    | WatchTab.SinceGreen
+<a id="L957"></a> 957                    | WatchTab.Watch -&gt; []))
+<a id="L958"></a> 958                count ] ]
+<a id="L959"></a> 959  
+<a id="L960"></a> 960  /// The open pane: a header (what opened it, when it was read, a filter, the pin), then the tree.
+<a id="L961"></a> 961  /// What the pane is for, in a sentence: under the title while the dock is tall, and the title&#39;s tooltip and a note in the Display panel
+<a id="L962"></a> 962  /// once the dock is too short for the line.
+<a id="L963"></a> 963  let [&lt;Literal&gt;] PaneSentence = &quot;The values in this session. Edit one: the file changes now, and the row says how the session catches up.&quot;
+<a id="L964"></a> 964  
+<a id="L965"></a> 965  let renderPaneWithRemedy (remedy: XmlNode) (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L966"></a> 966    let stamp =
+<a id="L967"></a> 967      match source with
+<a id="L968"></a> 968      | WalkedBindings view -&gt;
+<a id="L969"></a> 969        // The output panel beside this pane prints the daemon&#39;s UTC clock, so the stamp uses it too and says so: a local time here
+<a id="L970"></a> 970        // read as a different moment under output lines stamped hours apart.
+<a id="L971"></a> 971        LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.ValuesAsOf(view.Snapshot.CapturedAt.UtcDateTime.ToString(&quot;HH:mm:ss &#39;UTC&#39;&quot;)))
+<a id="L972"></a> 972      | PrintedBindings _ -&gt; LiveBindingsPane.PaneNote.text LiveBindingsPane.PaneNote.ReadFromPrinted
+<a id="L973"></a> 973      | NothingBound -&gt; &quot;&quot;
+<a id="L974"></a> 974    // The Watch tab&#39;s expressions are the last thing in the tree, so they scroll with it in the room the tree has.
+<a id="L975"></a> 975    let watchTab : XmlNode list =
+<a id="L976"></a> 976      match controls with
+<a id="L977"></a> 977      | Some viewControls -&gt;
+<a id="L978"></a> 978        [ Elem.div
+<a id="L979"></a> 979            [ Attr.id &quot;live-watch-tab&quot;
+<a id="L980"></a> 980              Attr.class&#39; &quot;live-watch-tab live-hidden&quot;
+<a id="L981"></a> 981              Ds.class&#39; (&quot;live-hidden&quot;, sprintf &quot;$%s !== &#39;%s&#39;&quot; DockSignals.LiveTab (WatchTab.token WatchTab.Watch))
+<a id="L982"></a> 982              Ds.preserveAttr &quot;class&quot; ]
+<a id="L983"></a> 983            [ viewControls.Watch.Body ] ]
+<a id="L984"></a> 984      | None -&gt; []
+<a id="L985"></a> 985    // What the walked pane says about itself (`live-pane-head`) is chrome, so it goes with the title row; the rest is the tree.
+<a id="L986"></a> 986    let headNodes, body =
 <a id="L987"></a> 987      match source with
-<a id="L988"></a> 988      | PrintedBindings _ -&gt; DockIds.Pane
-<a id="L989"></a> 989      | WalkedBindings _
-<a id="L990"></a> 990      | NothingBound -&gt; DomIds.BindingsPanel
-<a id="L991"></a> 991    // The count, reading time and &quot;not in a file&quot; note all describe the pane, not controls. They live in the
-<a id="L992"></a> 992    // title&#39;s tooltip now: the dock shows values, and a hover still tells you what the values mean.
-<a id="L993"></a> 993    let replOnlyCount =
-<a id="L994"></a> 994      match source with
-<a id="L995"></a> 995      | WalkedBindings view -&gt; TweakView.replOnlyCount tweaks (view.Snapshot.Bindings |&gt; List.map (fun b -&gt; b.Name))
-<a id="L996"></a> 996      | PrintedBindings _
-<a id="L997"></a> 997      | NothingBound -&gt; 0
-<a id="L998"></a> 998    let titleTip =
-<a id="L999"></a> 999      [ PaneSentence
-<a id="L1000"></a>1000        OpenBecause.text because
-<a id="L1001"></a>1001        stamp
-<a id="L1002"></a>1002        if replOnlyCount &gt; 0 then LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.NotInAnyFile replOnlyCount) else &quot;&quot; ]
-<a id="L1003"></a>1003      |&gt; String.concat &quot;\n&quot;
-<a id="L1004"></a>1004    Elem.div (Attr.id paneId :: followPin display &quot;panel live-pane&quot;) [
-<a id="L1005"></a>1005     // Everything above the tree, in one box that is never more than a share of the dock (`DockCompaction.ChromeSharePercent`) and scrolls
-<a id="L1006"></a>1006     // on its own if it must, so the tree always has the rest of the dock.
-<a id="L1007"></a>1007     Elem.div [ Attr.id &quot;live-pane-chrome&quot;; Attr.class&#39; &quot;live-pane-chrome&quot;; testid &quot;live-pane-chrome&quot; ] [
-<a id="L1008"></a>1008      Elem.div [ Attr.class&#39; &quot;live-pane-bar&quot; ] [
-<a id="L1009"></a>1009        Elem.span [ Attr.class&#39; &quot;live-pane-title&quot;; Attr.title (attrEnc titleTip) ] [ Text.raw &quot;Live bindings&quot; ]
-<a id="L1010"></a>1010        match controls |&gt; Option.map (fun viewControls -&gt; viewControls.Freshness) with
-<a id="L1011"></a>1011        | Some(LiveBindingsViewPanel.LoopSaid.Said chip) -&gt; freshnessChip chip
-<a id="L1012"></a>1012        | Some LiveBindingsViewPanel.LoopSaid.NothingSaid
-<a id="L1013"></a>1013        | None -&gt; ()
-<a id="L1014"></a>1014        // When the session runs older code than its files say: what is wrong, and the button that fixes it (empty otherwise).
-<a id="L1015"></a>1015        remedy
-<a id="L1016"></a>1016        Elem.input
-<a id="L1017"></a>1017          [ Attr.id DockIds.Filter
-<a id="L1018"></a>1018            Attr.class&#39; &quot;live-filter&quot;
-<a id="L1019"></a>1019            Attr.type&#39; &quot;search&quot;
-<a id="L1020"></a>1020            Attr.create &quot;placeholder&quot; &quot;filter by name&quot;
-<a id="L1021"></a>1021            Attr.create &quot;aria-label&quot; &quot;Filter the live bindings by name&quot;
-<a id="L1022"></a>1022            Attr.create &quot;autocomplete&quot; &quot;off&quot;
-<a id="L1023"></a>1023            Attr.create &quot;spellcheck&quot; &quot;false&quot;
-<a id="L1024"></a>1024            Ds.bind DockSignals.LiveFilter ]
-<a id="L1025"></a>1025        collapseButton ()
-<a id="L1026"></a>1026        match controls with
-<a id="L1027"></a>1027        | Some viewControls -&gt; viewControls.Button
-<a id="L1028"></a>1028        | None -&gt; ()
-<a id="L1029"></a>1029        panePinButton DockIds.PanePin
-<a id="L1030"></a>1030      ]
-<a id="L1031"></a>1031      // On a phone the page is one column and Output and Sessions sit below the bindings. These say so, and take you there.
-<a id="L1032"></a>1032      Elem.nav [ Attr.class&#39; &quot;live-jump&quot;; testid &quot;live-jump&quot;; Attr.create &quot;aria-label&quot; &quot;Jump to another part of the page&quot; ] [
-<a id="L1033"></a>1033        Elem.a [ Attr.href &quot;#output-section&quot; ] [ Text.raw &quot;Output ↓&quot; ]
-<a id="L1034"></a>1034        Elem.a [ Attr.href &quot;#sidebar&quot; ] [ Text.raw &quot;Sessions ↓&quot; ] ]
-<a id="L1035"></a>1035      // What the session holds that the files do not, and what the program changed: above the tree so it stays in view.
-<a id="L1036"></a>1036      match look.Changes with
-<a id="L1037"></a>1037      | On -&gt; yield! changesStrip (Tweak.ChangesStrip.Changes.ofView tweaks)
-<a id="L1038"></a>1038      | Off -&gt; ()
-<a id="L1039"></a>1039      match source with
-<a id="L1040"></a>1040      | WalkedBindings view -&gt;
-<a id="L1041"></a>1041        let watchCount = match controls with | Some c -&gt; c.Watch.Count | None -&gt; 0
-<a id="L1042"></a>1042        let movedCount =
-<a id="L1043"></a>1043          match controls with
-<a id="L1044"></a>1044          | Some c -&gt;
-<a id="L1045"></a>1045            match c.SinceGreen with
-<a id="L1046"></a>1046            | LiveBindingsViewPanel.GreenSaid.Moved moved -&gt; (Tweak.SinceGreen.movedBindings moved).Count
-<a id="L1047"></a>1047            | LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet -&gt; 0
-<a id="L1048"></a>1048          | None -&gt; 0
-<a id="L1049"></a>1049        tabSelect
-<a id="L1050"></a>1050          { Bindings = view.Snapshot.Bindings.Length
-<a id="L1051"></a>1051            Changed = (changedBindings (Tweak.ChangesStrip.Changes.ofView tweaks)).Count
-<a id="L1052"></a>1052            Moved = movedCount
-<a id="L1053"></a>1053            Watched = watchCount }
-<a id="L1054"></a>1054      | PrintedBindings _
-<a id="L1055"></a>1055      | NothingBound -&gt; ()
-<a id="L1056"></a>1056      yield! headNodes
-<a id="L1057"></a>1057     ]
-<a id="L1058"></a>1058     // The Display panel carries the mode buttons and the legend when there are walked values to read in a mode. It sits between the chrome
-<a id="L1059"></a>1059     // and the tree: a popover over the tree in a tall dock, and in the tree&#39;s place in a short one (`DockCompaction.PanelPlacement`).
-<a id="L1060"></a>1060     match controls with
-<a id="L1061"></a>1061     | Some viewControls -&gt;
-<a id="L1062"></a>1062       match source with
-<a id="L1063"></a>1063       | WalkedBindings view -&gt;
-<a id="L1064"></a>1064         viewControls.PanelWith (modeRows sessionId view.Notes.Mode @ [ Elem.div [ Attr.class&#39; &quot;live-view-note&quot; ] [ textEnc PaneSentence ] ])
-<a id="L1065"></a>1065       | PrintedBindings _
-<a id="L1066"></a>1066       | NothingBound -&gt; viewControls.Panel
-<a id="L1067"></a>1067     | None -&gt; ()
-<a id="L1068"></a>1068     yield! body
-<a id="L1069"></a>1069    ]
-<a id="L1070"></a>1070  
-<a id="L1071"></a>1071  /// The open pane with no remedy note in its bar.
-<a id="L1072"></a>1072  let renderPaneWith (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
-<a id="L1073"></a>1073    renderPaneWithRemedy (Text.raw &quot;&quot;) look controls tweaks sessionId source because display
-<a id="L1074"></a>1074  
-<a id="L1075"></a>1075  /// The open pane with no knob, in the REPL workflow&#39;s recommended view: what a session whose files have not been asked about shows.
-<a id="L1076"></a>1076  let renderPane (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
-<a id="L1077"></a>1077    renderPaneWith (View.recommended ViewWorkflow.Repl) None TweakView.none sessionId source because display
-<a id="L1078"></a>1078  
-<a id="L1079"></a>1079  /// The dock, decided and drawn. Both answers of the pin are rendered when the pin can matter (the signal picks between them);
-<a id="L1080"></a>1080  /// when a session has bindings, or there is no session to pin on, only the one answer exists. `tweaks` is what the session&#39;s files
-<a id="L1081"></a>1081  /// say about each row (the persistence state and the knob): rows it has nothing for are drawn as they always were. `look` is the
-<a id="L1082"></a>1082  /// view the session&#39;s workflow and app resolved to (`SettingsCatalog.viewFor`): which columns a row has, how much of a value
-<a id="L1083"></a>1083  /// prints, how tall a row is. `controls` is the pane bar&#39;s view button and the panel it opens; a page with no session to choose a view
-<a id="L1084"></a>1084  /// for has none.
-<a id="L1085"></a>1085  let renderDockWithRemedy
-<a id="L1086"></a>1086    (remedy: XmlNode)
-<a id="L1087"></a>1087    (look: View)
-<a id="L1088"></a>1088    (controls: LiveBindingsViewPanel.ViewControls option)
-<a id="L1089"></a>1089    (tweaks: TweakView)
-<a id="L1090"></a>1090    (session: SessionInView)
-<a id="L1091"></a>1091    (sessionId: string)
-<a id="L1092"></a>1092    (source: BindingsSource)
-<a id="L1093"></a>1093    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
-<a id="L1094"></a>1094    : XmlNode =
-<a id="L1095"></a>1095    // The app-output pane&#39;s fact comes from the buffer it is handed, not from a separate count: two
-<a id="L1096"></a>1096    // sources for one decision is how a pane opens on output the drawer cannot find.
-<a id="L1097"></a>1097    let appPresence =
-<a id="L1098"></a>1098      match appOutput with
-<a id="L1099"></a>1099      | Some pane -&gt; AppOutputPresence.ofCount (SageFs.Server.AppOutputPane.AppOutputBuffer.count pane.Buffer)
-<a id="L1100"></a>1100      | None -&gt; AppOutputPresence.NoAppOutput
-<a id="L1101"></a>1101  
-<a id="L1102"></a>1102    let facts : PaneFacts =
-<a id="L1103"></a>1103      { Session = session
-<a id="L1104"></a>1104        Bindings = BindingsSource.presence source
-<a id="L1105"></a>1105        AppOutput = appPresence
-<a id="L1106"></a>1106        Pin = Unpinned }
+<a id="L988"></a> 988      | WalkedBindings view -&gt;
+<a id="L989"></a> 989        let formats =
+<a id="L990"></a> 990          match controls with
+<a id="L991"></a> 991          | Some viewControls -&gt; viewControls.Formats
+<a id="L992"></a> 992          | None -&gt; Map.empty
+<a id="L993"></a> 993        let green =
+<a id="L994"></a> 994          match controls with
+<a id="L995"></a> 995          | Some viewControls -&gt; viewControls.SinceGreen
+<a id="L996"></a> 996          | None -&gt; LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet
+<a id="L997"></a> 997        match renderTree look sessionId tweaks formats green view watchTab with
+<a id="L998"></a> 998        | head :: rest -&gt; [ head ], rest
+<a id="L999"></a> 999        | [] -&gt; [], []
+<a id="L1000"></a>1000      | PrintedBindings scope -&gt; [], [ treeElement look [ renderBindingsPanel (Some scope) ] ]
+<a id="L1001"></a>1001      | NothingBound -&gt; [], [ treeElement look [ renderEmptyState ] ]
+<a id="L1002"></a>1002    // The text panel carries `bindings-panel` itself, so the wrapper must not repeat it.
+<a id="L1003"></a>1003    let paneId =
+<a id="L1004"></a>1004      match source with
+<a id="L1005"></a>1005      | PrintedBindings _ -&gt; DockIds.Pane
+<a id="L1006"></a>1006      | WalkedBindings _
+<a id="L1007"></a>1007      | NothingBound -&gt; DomIds.BindingsPanel
+<a id="L1008"></a>1008    Elem.div (Attr.id paneId :: followPin display &quot;panel live-pane&quot;) [
+<a id="L1009"></a>1009     // Everything above the tree, in one box that is never more than a share of the dock (`DockCompaction.ChromeSharePercent`) and scrolls
+<a id="L1010"></a>1010     // on its own if it must, so the tree always has the rest of the dock.
+<a id="L1011"></a>1011     Elem.div [ Attr.id &quot;live-pane-chrome&quot;; Attr.class&#39; &quot;live-pane-chrome&quot;; testid &quot;live-pane-chrome&quot; ] [
+<a id="L1012"></a>1012      Elem.div [ Attr.class&#39; &quot;live-pane-bar&quot; ] [
+<a id="L1013"></a>1013        // The sentence under the title is also the title&#39;s tooltip, so a dock too short for the line still has it.
+<a id="L1014"></a>1014        Elem.span [ Attr.class&#39; &quot;live-pane-title&quot;; Attr.title (attrEnc PaneSentence) ] [ Text.raw &quot;Live bindings&quot; ]
+<a id="L1015"></a>1015        Elem.span [ Attr.class&#39; &quot;live-pane-count&quot; ] [ textEnc (OpenBecause.text because) ]
+<a id="L1016"></a>1016        match controls |&gt; Option.map (fun viewControls -&gt; viewControls.Freshness) with
+<a id="L1017"></a>1017        | Some(LiveBindingsViewPanel.LoopSaid.Said chip) -&gt; freshnessChip chip
+<a id="L1018"></a>1018        | Some LiveBindingsViewPanel.LoopSaid.NothingSaid
+<a id="L1019"></a>1019        | None -&gt; ()
+<a id="L1020"></a>1020        Elem.span [ Attr.class&#39; &quot;live-pane-stamp&quot;; Sink.attr &quot;title&quot; (UserText.ofString (stamp + &quot;. The values are read again after every eval.&quot;)) ] [
+<a id="L1021"></a>1021          textEnc stamp
+<a id="L1022"></a>1022          // How old the reading is, ticking in the browser: an absolute UTC time alone could not tell a frozen display from a current one.
+<a id="L1023"></a>1023          match source with
+<a id="L1024"></a>1024          | WalkedBindings view -&gt;
+<a id="L1025"></a>1025            Elem.span [] [ textEnc &quot; &#183; &quot;; ElapsedClock.span (ElapsedClock.agoExpr (view.Snapshot.CapturedAt.ToUnixTimeMilliseconds())) ]
+<a id="L1026"></a>1026          | PrintedBindings _
+<a id="L1027"></a>1027          | NothingBound -&gt; () ]
+<a id="L1028"></a>1028        // When the session runs older code than its files say: what is wrong, and the button that fixes it (empty otherwise).
+<a id="L1029"></a>1029        remedy
+<a id="L1030"></a>1030        // A binding no file holds is said once here, with its reason on hover, and not on every row.
+<a id="L1031"></a>1031        match source with
+<a id="L1032"></a>1032        | WalkedBindings view -&gt;
+<a id="L1033"></a>1033          match TweakView.replOnlyCount tweaks (view.Snapshot.Bindings |&gt; List.map (fun b -&gt; b.Name)) with
+<a id="L1034"></a>1034          | 0 -&gt; ()
+<a id="L1035"></a>1035          | count -&gt;
+<a id="L1036"></a>1036            Elem.span
+<a id="L1037"></a>1037              [ Attr.class&#39; &quot;live-repl-chip&quot;
+<a id="L1038"></a>1038                testid &quot;live-repl-only&quot;
+<a id="L1039"></a>1039                Attr.title (attrEnc (describe (PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt)).Detail) ]
+<a id="L1040"></a>1040              [ textEnc (LiveBindingsPane.PaneNote.text (LiveBindingsPane.PaneNote.NotInAnyFile count)) ]
+<a id="L1041"></a>1041        | PrintedBindings _
+<a id="L1042"></a>1042        | NothingBound -&gt; ()
+<a id="L1043"></a>1043        Elem.input
+<a id="L1044"></a>1044          [ Attr.id DockIds.Filter
+<a id="L1045"></a>1045            Attr.class&#39; &quot;live-filter&quot;
+<a id="L1046"></a>1046            Attr.type&#39; &quot;search&quot;
+<a id="L1047"></a>1047            Attr.create &quot;placeholder&quot; &quot;filter by name&quot;
+<a id="L1048"></a>1048            Attr.create &quot;aria-label&quot; &quot;Filter the live bindings by name&quot;
+<a id="L1049"></a>1049            Attr.create &quot;autocomplete&quot; &quot;off&quot;
+<a id="L1050"></a>1050            Attr.create &quot;spellcheck&quot; &quot;false&quot;
+<a id="L1051"></a>1051            Ds.bind DockSignals.LiveFilter ]
+<a id="L1052"></a>1052        collapseButton ()
+<a id="L1053"></a>1053        match controls with
+<a id="L1054"></a>1054        | Some viewControls -&gt; viewControls.Button
+<a id="L1055"></a>1055        | None -&gt; ()
+<a id="L1056"></a>1056        panePinButton DockIds.PanePin
+<a id="L1057"></a>1057      ]
+<a id="L1058"></a>1058      // What the pane is for, in one line under its title (reviewers could say what it was only by inference). Wide windows only:
+<a id="L1059"></a>1059      // on a phone every line before the first binding is a line of the list pushed down.
+<a id="L1060"></a>1060      Elem.div [ Attr.class&#39; &quot;live-pane-sub&quot;; testid &quot;live-pane-sub&quot; ] [
+<a id="L1061"></a>1061        // A phone gets the short form: the long one took three lines of the first screen before the first binding.
+<a id="L1062"></a>1062        Elem.span [ Attr.class&#39; &quot;pane-sub-long&quot; ] [ Text.raw PaneSentence ]
+<a id="L1063"></a>1063        Elem.span [ Attr.class&#39; &quot;pane-sub-short&quot; ] [ Text.raw &quot;Edit a value: the file changes now.&quot; ] ]
+<a id="L1064"></a>1064      // On a phone the page is one column and Output and Sessions sit below the bindings. These say so, and take you there.
+<a id="L1065"></a>1065      Elem.nav [ Attr.class&#39; &quot;live-jump&quot;; testid &quot;live-jump&quot;; Attr.create &quot;aria-label&quot; &quot;Jump to another part of the page&quot; ] [
+<a id="L1066"></a>1066        Elem.a [ Attr.href &quot;#output-section&quot; ] [ Text.raw &quot;Output ↓&quot; ]
+<a id="L1067"></a>1067        Elem.a [ Attr.href &quot;#sidebar&quot; ] [ Text.raw &quot;Sessions ↓&quot; ] ]
+<a id="L1068"></a>1068      // What the session holds that the files do not, and what the program changed: above the tree so it stays in view.
+<a id="L1069"></a>1069      match look.Changes with
+<a id="L1070"></a>1070      | On -&gt; yield! changesStrip (Tweak.ChangesStrip.Changes.ofView tweaks)
+<a id="L1071"></a>1071      | Off -&gt; ()
+<a id="L1072"></a>1072      match source with
+<a id="L1073"></a>1073      | WalkedBindings view -&gt;
+<a id="L1074"></a>1074        let watchCount = match controls with | Some c -&gt; c.Watch.Count | None -&gt; 0
+<a id="L1075"></a>1075        let movedCount =
+<a id="L1076"></a>1076          match controls with
+<a id="L1077"></a>1077          | Some c -&gt;
+<a id="L1078"></a>1078            match c.SinceGreen with
+<a id="L1079"></a>1079            | LiveBindingsViewPanel.GreenSaid.Moved moved -&gt; (Tweak.SinceGreen.movedBindings moved).Count
+<a id="L1080"></a>1080            | LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet -&gt; 0
+<a id="L1081"></a>1081          | None -&gt; 0
+<a id="L1082"></a>1082        tabBar
+<a id="L1083"></a>1083          { Bindings = view.Snapshot.Bindings.Length
+<a id="L1084"></a>1084            Changed = (changedBindings (Tweak.ChangesStrip.Changes.ofView tweaks)).Count
+<a id="L1085"></a>1085            Moved = movedCount
+<a id="L1086"></a>1086            Watched = watchCount }
+<a id="L1087"></a>1087      | PrintedBindings _
+<a id="L1088"></a>1088      | NothingBound -&gt; ()
+<a id="L1089"></a>1089      yield! headNodes
+<a id="L1090"></a>1090     ]
+<a id="L1091"></a>1091     // The Display panel carries the mode buttons and the legend when there are walked values to read in a mode. It sits between the chrome
+<a id="L1092"></a>1092     // and the tree: a popover over the tree in a tall dock, and in the tree&#39;s place in a short one (`DockCompaction.PanelPlacement`).
+<a id="L1093"></a>1093     match controls with
+<a id="L1094"></a>1094     | Some viewControls -&gt;
+<a id="L1095"></a>1095       match source with
+<a id="L1096"></a>1096       | WalkedBindings view -&gt;
+<a id="L1097"></a>1097         viewControls.PanelWith (modeRows sessionId view.Notes.Mode @ [ Elem.div [ Attr.class&#39; &quot;live-view-note&quot; ] [ textEnc PaneSentence ] ])
+<a id="L1098"></a>1098       | PrintedBindings _
+<a id="L1099"></a>1099       | NothingBound -&gt; viewControls.Panel
+<a id="L1100"></a>1100     | None -&gt; ()
+<a id="L1101"></a>1101     yield! body
+<a id="L1102"></a>1102    ]
+<a id="L1103"></a>1103  
+<a id="L1104"></a>1104  /// The open pane with no remedy note in its bar.
+<a id="L1105"></a>1105  let renderPaneWith (look: View) (controls: LiveBindingsViewPanel.ViewControls option) (tweaks: TweakView) (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L1106"></a>1106    renderPaneWithRemedy (Text.raw &quot;&quot;) look controls tweaks sessionId source because display
 <a id="L1107"></a>1107  
-<a id="L1108"></a>1108    let shell (children: XmlNode list) = Elem.div [ Attr.id DockIds.Dock; Attr.class&#39; &quot;live-dock&quot; ] children
-<a id="L1109"></a>1109  
-<a id="L1110"></a>1110    let liveBindings =
-<a id="L1111"></a>1111      match PaneState.decide facts DockPane.LiveBindings with
-<a id="L1112"></a>1112      | PaneOpen because -&gt; [ renderPaneWithRemedy remedy look controls tweaks sessionId source because ShownAlways ]
-<a id="L1113"></a>1113      | PaneCollapsed why -&gt;
-<a id="L1114"></a>1114        match CollapsedBecause.pin why with
-<a id="L1115"></a>1115        | PinNotOffered -&gt; [ renderCollapsedBar why ShownAlways ]
-<a id="L1116"></a>1116        | PinOffered -&gt;
-<a id="L1117"></a>1117          match PaneState.decide { facts with Pin = Pinned } DockPane.LiveBindings with
-<a id="L1118"></a>1118          | PaneOpen pinnedBecause -&gt;
-<a id="L1119"></a>1119            [ renderCollapsedBar why ShownUnlessPinned; renderPaneWithRemedy remedy look controls tweaks sessionId source pinnedBecause ShownOnlyWhilePinned ]
-<a id="L1120"></a>1120          | PaneCollapsed _ -&gt; [ renderCollapsedBar why ShownAlways ]
-<a id="L1121"></a>1121  
-<a id="L1122"></a>1122    // Qualified rather than `open`: AppOutputView has its own `renderCollapsedBar`, and opening it here
-<a id="L1123"></a>1123    // would make this file&#39;s own one silently resolve to the other pane&#39;s.
-<a id="L1124"></a>1124    let appOutputPane =
-<a id="L1125"></a>1125      let pane = Option.defaultValue SageFs.Server.AppOutputPane.AppOutputPane.create appOutput
-<a id="L1126"></a>1126      [ SageFs.Server.AppOutputView.render (PaneState.decide facts DockPane.AppOutput) pane ]
-<a id="L1127"></a>1127  
-<a id="L1128"></a>1128    shell (liveBindings @ appOutputPane)
-<a id="L1129"></a>1129  
-<a id="L1130"></a>1130  /// The dock with no remedy note in the pane bar.
-<a id="L1131"></a>1131  let renderDockWith
-<a id="L1132"></a>1132    (look: View)
-<a id="L1133"></a>1133    (controls: LiveBindingsViewPanel.ViewControls option)
-<a id="L1134"></a>1134    (tweaks: TweakView)
-<a id="L1135"></a>1135    (session: SessionInView)
-<a id="L1136"></a>1136    (sessionId: string)
-<a id="L1137"></a>1137    (source: BindingsSource)
-<a id="L1138"></a>1138    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
-<a id="L1139"></a>1139    : XmlNode =
-<a id="L1140"></a>1140    renderDockWithRemedy (Text.raw &quot;&quot;) look controls tweaks session sessionId source appOutput
-<a id="L1141"></a>1141  
-<a id="L1142"></a>1142  /// The dock with no knob (a session whose files have not been asked about, and the no-session page).
-<a id="L1143"></a>1143  let renderDock (session: SessionInView) (sessionId: string) (source: BindingsSource) : XmlNode =
-<a id="L1144"></a>1144    renderDockWith (View.recommended ViewWorkflow.Repl) None TweakView.none session sessionId source None
-<a id="L1145"></a>1145  
-<a id="L1146"></a>1146  /// A brief highlight on a value that changed. It is drawn from what the SSE morph really rewrote, so only a changed value
-<a id="L1147"></a>1147  /// flashes and nothing polls: the browser&#39;s own mutation record says a `.live-preview` text node was replaced, and that cell
-<a id="L1148"></a>1148  /// gets an underline in the accent colour that fades. An underline and no background fill: a fill of the accent colour put the value&#39;s
-<a id="L1149"></a>1149  /// own colours (and the dim words beside it) on a light band, where they could not be read. It uses the Web Animations API, not a class, because the morph owns `class` and
-<a id="L1150"></a>1150  /// would cut a class-driven animation short. A value that is merely added (a new row) does not flash, and a reload does not
-<a id="L1151"></a>1151  /// replay old changes.
-<a id="L1152"></a>1152  let flashScript () : XmlNode =
-<a id="L1153"></a>1153    Elem.script [] [ Text.raw (sprintf &quot;&quot;&quot;
-<a id="L1154"></a>1154      (function() {
-<a id="L1155"></a>1155        var dock = &#39;#%s&#39;;
-<a id="L1156"></a>1156        var cell = &#39;.live-preview&#39;;
-<a id="L1157"></a>1157        new MutationObserver(function(records) {
-<a id="L1158"></a>1158          records.forEach(function(record) {
-<a id="L1159"></a>1159            var node = record.type === &#39;characterData&#39; ? record.target.parentElement : record.target;
-<a id="L1160"></a>1160            var replaced = record.type === &#39;characterData&#39; || (record.removedNodes.length &gt; 0 &amp;&amp; record.addedNodes.length &gt; 0);
-<a id="L1161"></a>1161            if (!replaced || !node || !node.closest || !node.closest(dock)) return;
-<a id="L1162"></a>1162            var preview = node.closest(cell);
-<a id="L1163"></a>1163            if (!preview || !preview.animate) return;
-<a id="L1164"></a>1164            var accent = getComputedStyle(document.documentElement).getPropertyValue(&#39;--color-info&#39;) || &#39;#7fb4ca&#39;;
-<a id="L1165"></a>1165            preview.getAnimations().forEach(function(running) { running.cancel(); });
-<a id="L1166"></a>1166            preview.animate([{ boxShadow: &#39;inset 0 -0.2em 0 0 &#39; + accent }, { boxShadow: &#39;inset 0 -0.2em 0 0 transparent&#39; }], { duration: 1000, easing: &#39;ease-out&#39; });
-<a id="L1167"></a>1167          });
-<a id="L1168"></a>1168        }).observe(document.body, { subtree: true, childList: true, characterData: true });
-<a id="L1169"></a>1169      })();
-<a id="L1170"></a>1170    &quot;&quot;&quot; DockIds.Dock) ]
-<a id="L1171"></a>1171  
+<a id="L1108"></a>1108  /// The open pane with no knob, in the REPL workflow&#39;s recommended view: what a session whose files have not been asked about shows.
+<a id="L1109"></a>1109  let renderPane (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
+<a id="L1110"></a>1110    renderPaneWith (View.recommended ViewWorkflow.Repl) None TweakView.none sessionId source because display
+<a id="L1111"></a>1111  
+<a id="L1112"></a>1112  /// The dock, decided and drawn. Both answers of the pin are rendered when the pin can matter (the signal picks between them);
+<a id="L1113"></a>1113  /// when a session has bindings, or there is no session to pin on, only the one answer exists. `tweaks` is what the session&#39;s files
+<a id="L1114"></a>1114  /// say about each row (the persistence state and the knob): rows it has nothing for are drawn as they always were. `look` is the
+<a id="L1115"></a>1115  /// view the session&#39;s workflow and app resolved to (`SettingsCatalog.viewFor`): which columns a row has, how much of a value
+<a id="L1116"></a>1116  /// prints, how tall a row is. `controls` is the pane bar&#39;s view button and the panel it opens; a page with no session to choose a view
+<a id="L1117"></a>1117  /// for has none.
+<a id="L1118"></a>1118  let renderDockWithRemedy
+<a id="L1119"></a>1119    (remedy: XmlNode)
+<a id="L1120"></a>1120    (look: View)
+<a id="L1121"></a>1121    (controls: LiveBindingsViewPanel.ViewControls option)
+<a id="L1122"></a>1122    (tweaks: TweakView)
+<a id="L1123"></a>1123    (session: SessionInView)
+<a id="L1124"></a>1124    (sessionId: string)
+<a id="L1125"></a>1125    (source: BindingsSource)
+<a id="L1126"></a>1126    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
+<a id="L1127"></a>1127    : XmlNode =
+<a id="L1128"></a>1128    // The app-output pane&#39;s fact comes from the buffer it is handed, not from a separate count: two
+<a id="L1129"></a>1129    // sources for one decision is how a pane opens on output the drawer cannot find.
+<a id="L1130"></a>1130    let appPresence =
+<a id="L1131"></a>1131      match appOutput with
+<a id="L1132"></a>1132      | Some pane -&gt; AppOutputPresence.ofCount (SageFs.Server.AppOutputPane.AppOutputBuffer.count pane.Buffer)
+<a id="L1133"></a>1133      | None -&gt; AppOutputPresence.NoAppOutput
+<a id="L1134"></a>1134  
+<a id="L1135"></a>1135    let facts : PaneFacts =
+<a id="L1136"></a>1136      { Session = session
+<a id="L1137"></a>1137        Bindings = BindingsSource.presence source
+<a id="L1138"></a>1138        AppOutput = appPresence
+<a id="L1139"></a>1139        Pin = Unpinned }
+<a id="L1140"></a>1140  
+<a id="L1141"></a>1141    let shell (children: XmlNode list) = Elem.div [ Attr.id DockIds.Dock; Attr.class&#39; &quot;live-dock&quot; ] children
+<a id="L1142"></a>1142  
+<a id="L1143"></a>1143    let liveBindings =
+<a id="L1144"></a>1144      match PaneState.decide facts DockPane.LiveBindings with
+<a id="L1145"></a>1145      | PaneOpen because -&gt; [ renderPaneWithRemedy remedy look controls tweaks sessionId source because ShownAlways ]
+<a id="L1146"></a>1146      | PaneCollapsed why -&gt;
+<a id="L1147"></a>1147        match CollapsedBecause.pin why with
+<a id="L1148"></a>1148        | PinNotOffered -&gt; [ renderCollapsedBar why ShownAlways ]
+<a id="L1149"></a>1149        | PinOffered -&gt;
+<a id="L1150"></a>1150          match PaneState.decide { facts with Pin = Pinned } DockPane.LiveBindings with
+<a id="L1151"></a>1151          | PaneOpen pinnedBecause -&gt;
+<a id="L1152"></a>1152            [ renderCollapsedBar why ShownUnlessPinned; renderPaneWithRemedy remedy look controls tweaks sessionId source pinnedBecause ShownOnlyWhilePinned ]
+<a id="L1153"></a>1153          | PaneCollapsed _ -&gt; [ renderCollapsedBar why ShownAlways ]
+<a id="L1154"></a>1154  
+<a id="L1155"></a>1155    // Qualified rather than `open`: AppOutputView has its own `renderCollapsedBar`, and opening it here
+<a id="L1156"></a>1156    // would make this file&#39;s own one silently resolve to the other pane&#39;s.
+<a id="L1157"></a>1157    let appOutputPane =
+<a id="L1158"></a>1158      let pane = Option.defaultValue SageFs.Server.AppOutputPane.AppOutputPane.create appOutput
+<a id="L1159"></a>1159      [ SageFs.Server.AppOutputView.render (PaneState.decide facts DockPane.AppOutput) pane ]
+<a id="L1160"></a>1160  
+<a id="L1161"></a>1161    shell (liveBindings @ appOutputPane)
+<a id="L1162"></a>1162  
+<a id="L1163"></a>1163  /// The dock with no remedy note in the pane bar.
+<a id="L1164"></a>1164  let renderDockWith
+<a id="L1165"></a>1165    (look: View)
+<a id="L1166"></a>1166    (controls: LiveBindingsViewPanel.ViewControls option)
+<a id="L1167"></a>1167    (tweaks: TweakView)
+<a id="L1168"></a>1168    (session: SessionInView)
+<a id="L1169"></a>1169    (sessionId: string)
+<a id="L1170"></a>1170    (source: BindingsSource)
+<a id="L1171"></a>1171    (appOutput: SageFs.Server.AppOutputPane.AppOutputPane option)
+<a id="L1172"></a>1172    : XmlNode =
+<a id="L1173"></a>1173    renderDockWithRemedy (Text.raw &quot;&quot;) look controls tweaks session sessionId source appOutput
+<a id="L1174"></a>1174  
+<a id="L1175"></a>1175  /// The dock with no knob (a session whose files have not been asked about, and the no-session page).
+<a id="L1176"></a>1176  let renderDock (session: SessionInView) (sessionId: string) (source: BindingsSource) : XmlNode =
+<a id="L1177"></a>1177    renderDockWith (View.recommended ViewWorkflow.Repl) None TweakView.none session sessionId source None
+<a id="L1178"></a>1178  
+<a id="L1179"></a>1179  /// A brief highlight on a value that changed. It is drawn from what the SSE morph really rewrote, so only a changed value
+<a id="L1180"></a>1180  /// flashes and nothing polls: the browser&#39;s own mutation record says a `.live-preview` text node was replaced, and that cell
+<a id="L1181"></a>1181  /// gets an underline in the accent colour that fades. An underline and no background fill: a fill of the accent colour put the value&#39;s
+<a id="L1182"></a>1182  /// own colours (and the dim words beside it) on a light band, where they could not be read. It uses the Web Animations API, not a class, because the morph owns `class` and
+<a id="L1183"></a>1183  /// would cut a class-driven animation short. A value that is merely added (a new row) does not flash, and a reload does not
+<a id="L1184"></a>1184  /// replay old changes.
+<a id="L1185"></a>1185  let flashScript () : XmlNode =
+<a id="L1186"></a>1186    Elem.script [] [ Text.raw (sprintf &quot;&quot;&quot;
+<a id="L1187"></a>1187      (function() {
+<a id="L1188"></a>1188        var dock = &#39;#%s&#39;;
+<a id="L1189"></a>1189        var cell = &#39;.live-preview&#39;;
+<a id="L1190"></a>1190        new MutationObserver(function(records) {
+<a id="L1191"></a>1191          records.forEach(function(record) {
+<a id="L1192"></a>1192            var node = record.type === &#39;characterData&#39; ? record.target.parentElement : record.target;
+<a id="L1193"></a>1193            var replaced = record.type === &#39;characterData&#39; || (record.removedNodes.length &gt; 0 &amp;&amp; record.addedNodes.length &gt; 0);
+<a id="L1194"></a>1194            if (!replaced || !node || !node.closest || !node.closest(dock)) return;
+<a id="L1195"></a>1195            var preview = node.closest(cell);
+<a id="L1196"></a>1196            if (!preview || !preview.animate) return;
+<a id="L1197"></a>1197            var accent = getComputedStyle(document.documentElement).getPropertyValue(&#39;--color-info&#39;) || &#39;#7fb4ca&#39;;
+<a id="L1198"></a>1198            preview.getAnimations().forEach(function(running) { running.cancel(); });
+<a id="L1199"></a>1199            preview.animate([{ boxShadow: &#39;inset 0 -0.2em 0 0 &#39; + accent }, { boxShadow: &#39;inset 0 -0.2em 0 0 transparent&#39; }], { duration: 1000, easing: &#39;ease-out&#39; });
+<a id="L1200"></a>1200          });
+<a id="L1201"></a>1201        }).observe(document.body, { subtree: true, childList: true, characterData: true });
+<a id="L1202"></a>1202      })();
+<a id="L1203"></a>1203    &quot;&quot;&quot; DockIds.Dock) ]
+<a id="L1204"></a>1204  
 </pre></body></html>

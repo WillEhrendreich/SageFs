@@ -1,0 +1,48 @@
+---
+tier: 4
+requires: one-morph, browser-state-shell
+concepts: connection-retarget, viewing-signal
+covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs
+---
+
+# one connection names the session it is watching
+
+## why
+
+Session choice belongs to one browser connection. The `viewingSessionId` signal names the session in that tab, and the stream keeps its own current session and cohort scrub position. There is no daemon-global active-session accessor for the dashboard, and the signal is the per-connection source of truth synced with the backend (`SageFs/DashboardTypes.fs:1469#GetActiveSessionId`, `SageFs/DashboardTypes.fs:1477#synced`). Two tabs can watch two sessions at once, and neither read can borrow the other's answer.
+
+A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (`SageFs/Dashboard.fs:1675#artifact`). Every cached artifact belongs to the session it was fetched for, so the reset happens first and the new watch starts after. The connection keeps its own render memory across the switch, so the first render for the new session is a real render, not a skipped byte compare (`SageFs/Dashboard.fs:821#monotonic`).
+
+## what breaks
+
+A retarget that reuses the old cache shows session A's data while the header names B. The cache reset and subscription disposal happen before the new watch starts, not after.
+
+An accessor that answers "the active session" for the whole daemon makes two tabs fight over one pointer. Each connection reads its own signal and passes that id to the per-session queries.
+
+A subscription left subscribed keeps the old session's live bindings pushing into a view that no longer shows them. Dispose before the new subscribe.
+
+## where it fits
+
+Read `sagefs-dashboard-shell` for the region and shell this session choice renders into. `sagefs-route-refusal` refuses a mutating call that names no session at all. `sagefs-dashboard-stream` keeps the stream and its snapshot guard once a connection has picked. `sagefs-cohort-seats` counts the seats of the cohort that session belongs to.
+
+## try it
+
+A session switch drops every artifact that belonged to the old view. The cache reset and subscription disposal happen before the new watch starts.
+
+the decisive line is SageFs/Dashboard.fs:1675#artifact.
+
+```proof
+sed -n '1674,1684p' SageFs/Dashboard.fs
+---
+    /// Point this connection at another session (or the picker when None):
+    /// every cached artifact is stale and the live-bindings watch follows.
+    let retargetTo (sidOpt: WorkerProtocol.SessionId option) =
+      currentSessionOpt <- sidOpt
+      workerCache <- None
+      lastWorkerFetch <- DateTime.MinValue
+      lastSessionId <- currentSessionOpt |> Option.defaultValue (WorkerProtocol.SessionId.newId ())
+      lastWorkingDir <- ""
+      liveBindingsSub.Value |> Option.iter (fun d -> d.Dispose())
+      liveBindingsSub.Value <- None
+      currentSessionOpt |> Option.iter (subscribeLiveBindings infra clientId liveBindingsSub)
+```

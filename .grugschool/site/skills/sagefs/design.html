@@ -10,7 +10,7 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../../quiz-titles.js"></script>
   </head>
-  <body data-page="doc">
+  <body data-page="doc" data-root="../../">
     <div class="frame">
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
       <main id="main">
@@ -174,7 +174,7 @@ same-named file elsewhere is found instead.</p>
 <code>AppContext.BaseDirectory</code> is the base directory of the running HOST, not of the
 assembly that called it. Measured under <code>dotnet fsi</code>:</p>
 <pre><code>AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
-SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+SageFs.Core assembly Location = ~/Work/SageFs/SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
 </code></pre>
 <p>Walking up from <code>BaseDirectory</code> in a script walks up from the F# COMPILER's
 install directory and finds no repository. That is the same bug as the build-time

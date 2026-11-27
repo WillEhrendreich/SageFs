@@ -13,7 +13,7 @@ the server knows the session facts. the browser owns the filter, pins and folded
 the decisive line is SageFs/LiveBindingsDock.fs:1106#Unpinned.
 
 ```proof
-sed -n '1106,1120p' SageFs/LiveBindingsDock.fs
+sed -n '1139,1153p' SageFs/LiveBindingsDock.fs
 ---
       Pin = Unpinned }
 
@@ -78,7 +78,7 @@ read `session-seam` first for the snapshot that feeds this dock. then read LiveB
 the decisive line is SageFs/LiveBindingsDock.fs:1157#MutationObserver.
 
 ```proof
-sed -n '1152,1168p' SageFs/LiveBindingsDock.fs
+sed -n '1185,1201p' SageFs/LiveBindingsDock.fs
 ---
 let flashScript () : XmlNode =
   Elem.script [] [ Text.raw (sprintf """

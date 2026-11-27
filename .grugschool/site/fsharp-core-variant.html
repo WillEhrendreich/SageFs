@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml</code></li>
-            <li><code>SageFs.Core/FsiHostBuild.fs:438#List.contains</code></li>
-            <li><code>SageFs.Tests/FsiHostBuildTests.fs:182#folders</code></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L408"><code>SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L378"><code>SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L437"><code>SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml</code></a></li>
+            <li><a href="SageFs.Core/FsiHostBuild.fs.html#L438"><code>SageFs.Core/FsiHostBuild.fs:438#List.contains</code></a></li>
+            <li><a href="SageFs.Tests/FsiHostBuildTests.fs.html#L182"><code>SageFs.Tests/FsiHostBuildTests.fs:182#folders</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -38,9 +38,9 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>a project can pin a newer FSharp.Core. an extra dependency manifest cannot replace the host's app-local copy, and the runtime refuses a second FSharp.Core in the default context. the variant makes the project's copy the host's own FSharp.Core (SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant). the host DLL and its manifests stay real copies because the runtime finds the app folder from the host's real path (SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json).</p>
-<p>the variant folder is content-addressed by the host folder and the SHA-256 of the project's FSharp.Core. a cross-process lock builds it once, and only the files that must be real are copied while the rest are symbolic links (SageFs.Core/FsiHostBuild.fs:406#symbolic).</p>
-<p>the decisive line is SageFs.Core/FsiHostBuild.fs:406#symbolic.</p>
+<p>a project can pin a newer FSharp.Core. an extra dependency manifest cannot replace the host's app-local copy, and the runtime refuses a second FSharp.Core in the default context. the variant makes the project's copy the host's own FSharp.Core (<a href="SageFs.Core/FsiHostBuild.fs.html#L408"><code>SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant</code></a>). the host DLL and its manifests stay real copies because the runtime finds the app folder from the host's real path (<a href="SageFs.Core/FsiHostBuild.fs.html#L378"><code>SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json</code></a>).</p>
+<p>the variant folder is content-addressed by the host folder and the SHA-256 of the project's FSharp.Core. a cross-process lock builds it once, and only the files that must be real are copied while the rest are symbolic links (<a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></a>).</p>
+<p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;406,410p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>/// cross-process lock, and cheap: only the files that must be real are copied; the rest are symbolic
 /// links to the original host (copies on a platform that refuses links).
@@ -51,9 +51,9 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;s
 </div>
 <p>these windows prove why the variant exists and how its folder is named. they do not swap the SDK host's own core in place.</p>
 <h2 id="what-breaks">what breaks</h2>
-<p>a symlinked FsiHost.dll in a variant makes the runtime find the original host folder. the project core then sits in the variant while the app folder still points at the SDK core. FSharp.Core.xml belongs to the SDK build and is skipped, while satellite folders remain available (SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml, SageFs.Core/FsiHostBuild.fs:438#List.contains, SageFs.Tests/FsiHostBuildTests.fs:182#folders).</p>
-<p>a variant folder keyed only by the host path reuses the first project core for every later project. hashing the core bytes gives different builds different folders and lets identical bytes reuse the same variant (SageFs.Core/FsiHostBuild.fs:406#symbolic).</p>
-<p>copying every file as a symbolic link breaks the runtime's app-folder decision. copying every file as a real file loses the cheap shared closure. the variantCopies list draws that boundary (SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json).</p>
+<p>a symlinked FsiHost.dll in a variant makes the runtime find the original host folder. the project core then sits in the variant while the app folder still points at the SDK core. FSharp.Core.xml belongs to the SDK build and is skipped, while satellite folders remain available (<a href="SageFs.Core/FsiHostBuild.fs.html#L437"><code>SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml</code></a>, <a href="SageFs.Core/FsiHostBuild.fs.html#L438"><code>SageFs.Core/FsiHostBuild.fs:438#List.contains</code></a>, <a href="SageFs.Tests/FsiHostBuildTests.fs.html#L182"><code>SageFs.Tests/FsiHostBuildTests.fs:182#folders</code></a>).</p>
+<p>a variant folder keyed only by the host path reuses the first project core for every later project. hashing the core bytes gives different builds different folders and lets identical bytes reuse the same variant (<a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></a>).</p>
+<p>copying every file as a symbolic link breaks the runtime's app-folder decision. copying every file as a real file loses the cheap shared closure. the variantCopies list draws that boundary (<a href="SageFs.Core/FsiHostBuild.fs.html#L378"><code>SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>read <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> first for the SDK host and its cache key. then read ensureFSharpCoreVariant and the copy loop. <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> handles the narrower same-version call-site problem after the host core is chosen. <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> explains the protocol source shared by the original host and every variant.</p>
 <h2 id="try-it">try it</h2>
@@ -62,7 +62,7 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;s
 <li>run the copy window below and find the branch that replaces FSharp.Core.dll.</li>
 <li>check FsiHost.dll in the same window. it uses a real copy, so the runtime keeps the variant as its app folder.</li>
 </ol>
-<p>the decisive line is SageFs.Core/FsiHostBuild.fs:438#List.contains.</p>
+<p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L438"><code>SageFs.Core/FsiHostBuild.fs:438#List.contains.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;438,446p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>            | _ when List.contains name variantCopies -&gt; File.Copy(file, destination)
             | _ -&gt; linkOrCopyFile file destination
@@ -133,7 +133,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="fsharp-core-variant"><span class="path-position">step 20 of 36</span> <span class="foot-before">before this: <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a></span> <span class="foot-next">next in the cave: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span></div>
+        <div class="next" id="next-mount" data-page="fsharp-core-variant"><span class="path-position">step 21 of 44</span> <span class="foot-before">before this: <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a></span> <span class="foot-next">next in the cave: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

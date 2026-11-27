@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/Mcp.fs:22#implementations</code></li>
-            <li><code>SageFs/Mcp.fs:23#embedded</code></li>
-            <li><code>SageFs/McpTools.fs:29#compiler-checked</code></li>
-            <li><code>SageFs/McpTools.fs:110#re-parses</code></li>
-            <li><code>SageFs/Mcp.fs:642#requireToolFor</code></li>
-            <li><code>SageFs/Mcp.fs:841#enforceToolCallGate</code></li>
+            <li><a href="SageFs/Mcp.fs.html#L22"><code>SageFs/Mcp.fs:22#implementations</code></a></li>
+            <li><a href="SageFs/Mcp.fs.html#L23"><code>SageFs/Mcp.fs:23#embedded</code></a></li>
+            <li><a href="SageFs/McpTools.fs.html#L29"><code>SageFs/McpTools.fs:29#compiler-checked</code></a></li>
+            <li><a href="SageFs/McpTools.fs.html#L110"><code>SageFs/McpTools.fs:110#re-parses</code></a></li>
+            <li><a href="SageFs/Mcp.fs.html#L642"><code>SageFs/Mcp.fs:642#requireToolFor</code></a></li>
+            <li><a href="SageFs/Mcp.fs.html#L841"><code>SageFs/Mcp.fs:841#enforceToolCallGate</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -36,14 +36,14 @@
 <h1 id="tool-calls-route-to-workers-with-typed-refusals">tool calls route to workers with typed refusals</h1>
 <p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: worker-per-session, typed-refusal, call-time-tool-gate, connection-identity, fanout-ledger</span><span class="tag">needs: one-message, effect-edge</span></p>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
-<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/McpFanout.fs</code>:</p><ul><li>reflection in 5 place(s) (line 645, 680, 3183 and 2 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/McpFanout.fs</code>:</p><ul><li>reflection in 5 places (line 645, 680, 3183 and 2 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>Every MCP tool routes through the session manager. SageFs keeps no local embedded FSI session in the MCP layer, so the project load, compiler and user code stay in a worker process that can fail without taking the daemon with it (<a href="SageFs/Mcp.fs.html#L22"><code><code>SageFs/Mcp.fs:22#implementations</code></code></a>, <a href="SageFs/Mcp.fs.html#L23"><code><code>SageFs/Mcp.fs:23#embedded</code></code></a>).</p>
-<p>Failures keep their type. <code>blockerKindOf</code> maps each <code>SageFsError</code> case to a friction <code>BlockerKind</code> with an exhaustive match. The old classifier scanned rendered text and let a broad substring beat a narrower rule. The typed map makes a wording edit harmless and a new error case a compile error (<code>SageFs/McpTools.fs:29#compiler-checked</code>, <code>SageFs/McpTools.fs:110#re-parses</code>).</p>
-<p>ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in <code>tools/list</code>, even while a session is warming. <code>requireToolFor</code> probes the target worker and checks availability against live state (<a href="SageFs/Mcp.fs.html#L642"><code><code>SageFs/Mcp.fs:642#requireToolFor</code></code></a>). A warming or timed-out probe parks on <code>AwaitReady</code>; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. <code>enforceToolCallGate</code> composes identity, route, authority and state checks by intersection (<a href="SageFs/Mcp.fs.html#L841"><code><code>SageFs/Mcp.fs:841#enforceToolCallGate</code></code></a>).</p>
-<p>Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (<a href="SageFs/McpAmbientCaller.fs.html#L28"><code><code>SageFs/McpAmbientCaller.fs:28#BOUND</code></code></a>, <a href="SageFs.Core/MemberTable.fs.html#L160"><code><code>SageFs.Core/MemberTable.fs:160#ConnectionIdentity</code></code></a>). <code>SessionMap</code> uses that resolved key, so two connections can claim the same label without sharing a session.</p>
-<p>Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (<a href="SageFs.Core/McpFanout.fs.html#L159"><code><code>SageFs.Core/McpFanout.fs:159#262_144L</code></code></a>, <a href="SageFs.Core/McpFanout.fs.html#L238"><code><code>SageFs.Core/McpFanout.fs:238#slow</code></code></a>). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (<a href="SageFs/McpServer.fs.html#L48"><code><code>SageFs/McpServer.fs:48#FanoutLedger</code></code></a>).</p>
+<p>Every MCP tool routes through the session manager. SageFs keeps no local embedded FSI session in the MCP layer, so the project load, compiler and user code stay in a worker process that can fail without taking the daemon with it (<a href="SageFs/Mcp.fs.html#L22"><code>SageFs/Mcp.fs:22#implementations</code></a>, <a href="SageFs/Mcp.fs.html#L23"><code>SageFs/Mcp.fs:23#embedded</code></a>).</p>
+<p>Failures keep their type. <code>blockerKindOf</code> maps each <code>SageFsError</code> case to a friction <code>BlockerKind</code> with an exhaustive match. The old classifier scanned rendered text and let a broad substring beat a narrower rule. The typed map makes a wording edit harmless and a new error case a compile error (<a href="SageFs/McpTools.fs.html#L29"><code>SageFs/McpTools.fs:29#compiler-checked</code></a>, <a href="SageFs/McpTools.fs.html#L110"><code>SageFs/McpTools.fs:110#re-parses</code></a>).</p>
+<p>ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in <code>tools/list</code>, even while a session is warming. <code>requireToolFor</code> probes the target worker and checks availability against live state (<a href="SageFs/Mcp.fs.html#L642"><code>SageFs/Mcp.fs:642#requireToolFor</code></a>). A warming or timed-out probe parks on <code>AwaitReady</code>; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. <code>enforceToolCallGate</code> composes identity, route, authority and state checks by intersection (<a href="SageFs/Mcp.fs.html#L841"><code>SageFs/Mcp.fs:841#enforceToolCallGate</code></a>).</p>
+<p>Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (<a href="SageFs/McpAmbientCaller.fs.html#L28"><code>SageFs/McpAmbientCaller.fs:28#BOUND</code></a>, <a href="SageFs.Core/MemberTable.fs.html#L160"><code>SageFs.Core/MemberTable.fs:160#ConnectionIdentity</code></a>). <code>SessionMap</code> uses that resolved key, so two connections can claim the same label without sharing a session.</p>
+<p>Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (<a href="SageFs.Core/McpFanout.fs.html#L159"><code>SageFs.Core/McpFanout.fs:159#262_144L</code></a>, <a href="SageFs.Core/McpFanout.fs.html#L238"><code>SageFs.Core/McpFanout.fs:238#slow</code></a>). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (<a href="SageFs/McpServer.fs.html#L48"><code>SageFs/McpServer.fs:48#FanoutLedger</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A local FSI session inside the MCP layer gives the daemon two sources of truth. The dashboard and the tool answer can disagree, and a worker crash becomes hard to tell from a tool bug.</p>
 <p>Classifying rendered text makes telemetry depend on wording. A message edit can silently move an event into another blocker. The exhaustive map keeps the decision beside the error algebra.</p>
@@ -51,10 +51,10 @@
 <p>Keying <code>SessionMap</code> by the declared name lets two clients share one entry. One client's session id becomes the other's, and a later call lands in the wrong REPL.</p>
 <p>A blocking send to every subscriber lets one stalled reader stop the rest. A fixed short cancel also drops clients that are reading when the pool is busy. The backlog policy drops connections that stopped reading and leaves slow healthy writes alone.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> first for the message and effect path that a tool call joins. Then read <code>SageFs/Mcp.fs</code> for routing, <code>SageFs/McpAmbientCaller.fs</code> and <code>SageFs.Core/MemberTable.fs</code> for identity, and <code>SageFs/McpTools.fs</code> for typed refusals. <code>SageFs/McpServer.fs</code> and <code>SageFs.Core/McpFanout.fs</code> own notification delivery. <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a> reads the same sessions through its own per-tab connection.</p>
+<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> first for the message and effect path that a tool call joins. Then read <code>SageFs/Mcp.fs</code> for routing, <code>SageFs/McpAmbientCaller.fs</code> and <code>SageFs.Core/MemberTable.fs</code> for identity, and <code>SageFs/McpTools.fs</code> for typed refusals. <code>SageFs/McpServer.fs</code> and <code>SageFs.Core/McpFanout.fs</code> own notification delivery. <a href="sagefs-session-target.html">one connection names the session it is watching</a> shows the dashboard's own per-connection naming of the same sessions.</p>
 <h2 id="try-it">try it</h2>
 <p>The first arms show the shape of the mapping. <code>AmbiguousSessions</code> has its own blocker, and the match has no wildcard arm.</p>
-<p>the decisive line is SageFs/McpTools.fs:43#AmbiguousSessions.</p>
+<p>the decisive line is <a href="SageFs/McpTools.fs.html#L43"><code>SageFs/McpTools.fs:43#AmbiguousSessions.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;43,54p&#39; SageFs/McpTools.fs</code></p>
 <p>It prints:</p><pre><code>  | SageFs.SageFsError.AmbiguousSessions _ -&gt; SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionAmbiguous
   | SageFs.SageFsError.SessionCreationFailed _ -&gt; SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
@@ -71,7 +71,7 @@
 <p>The cited file <code>SageFs/McpTools.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/McpTools.fs">open SageFs/McpTools.fs</a>.</p>
 </div>
 <p>The gate probes the worker before it admits a state-gated tool. Warming and timed-out probes wait for Ready. A crashed host keeps only the tools available in Faulted, and a failed wait reports the timeout that actually happened.</p>
-<p>the decisive line is SageFs/Mcp.fs:642#requireToolFor.</p>
+<p>the decisive line is <a href="SageFs/Mcp.fs.html#L642"><code>SageFs/Mcp.fs:642#requireToolFor.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;642,653p&#39; SageFs/Mcp.fs</code></p>
 <p>It prints:</p><pre><code>  let private requireToolFor (ctx: McpContext) (sessionId: string) (toolName: string) (bound: TimeSpan) : Task&lt;Result&lt;unit, string&gt;&gt; =
     task {
@@ -153,7 +153,7 @@ flowchart LR
 <li><a href="https://pragprog.com/titles/swdddf/domain-modeling-made-functional">Domain Modeling Made Functional: Tackle Software Complexity with Domain-Driven Design and F# by Scott Wlaschin</a> <span class="resource-kind">book</span><p>The book sets out the domain modelling vocabulary and workflow behind the type choices the school can only cite inside SageFs.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="sagefs-mcp"><span class="path-position">step 32 of 36</span> <span class="foot-before">before this: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a></span> <span class="foot-next">next in the cave: <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-mcp"><span class="path-position">step 35 of 44</span> <span class="foot-before">before this: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a></span> <span class="foot-next">next in the cave: <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

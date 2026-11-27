@@ -21,12 +21,12 @@
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><code>SageFs/McpStdioBridge.fs:77#halves</code></li>
-            <li><code>SageFs/McpStdioBridge.fs:89#reuse</code></li>
-            <li><code>SageFs/McpRunTests.fs:11#run_tests</code></li>
-            <li><code>SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested</code></li>
-            <li><code>SageFs/McpRunTests.fs:187#Whether</code></li>
-            <li><code>SageFs.Core/Features/TestRunReceipt.fs:96#Stable</code></li>
+            <li><a href="SageFs/McpStdioBridge.fs.html#L77"><code>SageFs/McpStdioBridge.fs:77#halves</code></a></li>
+            <li><a href="SageFs/McpStdioBridge.fs.html#L89"><code>SageFs/McpStdioBridge.fs:89#reuse</code></a></li>
+            <li><a href="SageFs/McpRunTests.fs.html#L11"><code>SageFs/McpRunTests.fs:11#run_tests</code></a></li>
+            <li><a href="SageFs/McpRunTests.fs.html#L206"><code>SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested</code></a></li>
+            <li><a href="SageFs/McpRunTests.fs.html#L187"><code>SageFs/McpRunTests.fs:187#Whether</code></a></li>
+            <li><a href="SageFs.Core/Features/TestRunReceipt.fs.html#L96"><code>SageFs.Core/Features/TestRunReceipt.fs:96#Stable</code></a></li>
           </ul>
           </div>
 <div class="lesson">
@@ -36,14 +36,14 @@
 <h1 id="mcp-must-answer-once-and-mean-what-it-says">mcp must answer once and mean what it says</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero</span></p>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
-<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/Features/TestRunReceipt.fs</code>:</p><ul><li>reflection in 8 place(s) (line 700, 702, 703 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/Features/TestRunReceipt.fs</code>:</p><ul><li>reflection in 8 places (line 700, 702, 703 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
-<p>Grug heals one narrow bridge failure. A daemon restart destroys the in-memory MCP session id, and the bridge recognizes only a 404 that carries both <code>-32001</code> and <code>Session not found</code> (SageFs/McpStdioBridge.fs:77#halves). Every other rejection belongs to the request and reaches the client. <code>HealGate</code> lets one request mint the replacement while the others reuse it (SageFs/McpStdioBridge.fs:89#reuse).</p>
-<p><code>run_tests</code> opens the existing live-testing engine. It dispatches <code>RunTestsRequested</code> with a request id, then reads the engine's own record (SageFs/McpRunTests.fs:11#run_tests, SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested). Grug gets a receipt from the same runner that serves the dashboard and editors. The daemon adds disk source readings at dispatch and when the run first settles (SageFs/McpRunTests.fs:187#Whether).</p>
-<p>The receipt uses closed verdict tokens. <code>RunVerdict.token</code> spells each case, and <code>verdictOf</code> reserves <code>AllPassed</code> for a complete pass over an in-sync source (SageFs.Core/Features/TestRunReceipt.fs:96#Stable, SageFs.Core/Features/TestRunReceipt.fs:157#needs). <code>McpTools</code> puts that receipt in <code>StructuredContent</code> beside the human summary (SageFs/McpTools.fs:596#node.ToJsonString).</p>
-<p>Some absences are contracts too. The description tests refuse a redirect to <code>get_live_test_status</code>, and the discovery tests refuse text that advertises it as a registered MCP tool (SageFs.Tests/ToolDescriptionTests.fs:237#get_live_test_status, SageFs.Tests/LiveTestingDiscoveryStateTests.fs:205#daemon). Live-testing status stays on HTTP and SSE.</p>
-<p>A green process exit can still hide an empty test run. <code>TrustSignal</code> reads Expecto's summary, prints registered and ran counts, and gives <code>NothingRan</code> a failing exit (SageFs.Tests/TestInfrastructure.fs:972#outranks, SageFs.Tests/TestInfrastructure.fs:1007#Print).</p>
+<p>Grug heals one narrow bridge failure. A daemon restart destroys the in-memory MCP session id, and the bridge recognizes only a 404 that carries both <code>-32001</code> and <code>Session not found</code> (<a href="SageFs/McpStdioBridge.fs.html#L77"><code>SageFs/McpStdioBridge.fs:77#halves</code></a>). Every other rejection belongs to the request and reaches the client. <code>HealGate</code> lets one request mint the replacement while the others reuse it (<a href="SageFs/McpStdioBridge.fs.html#L89"><code>SageFs/McpStdioBridge.fs:89#reuse</code></a>).</p>
+<p><code>run_tests</code> opens the existing live-testing engine. It dispatches <code>RunTestsRequested</code> with a request id, then reads the engine's own record (<a href="SageFs/McpRunTests.fs.html#L11"><code>SageFs/McpRunTests.fs:11#run_tests</code></a>, <a href="SageFs/McpRunTests.fs.html#L206"><code>SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested</code></a>). Grug gets a receipt from the same runner that serves the dashboard and editors. The daemon adds disk source readings at dispatch and when the run first settles (<a href="SageFs/McpRunTests.fs.html#L187"><code>SageFs/McpRunTests.fs:187#Whether</code></a>).</p>
+<p>The receipt uses closed verdict tokens. <code>RunVerdict.token</code> spells each case, and <code>verdictOf</code> reserves <code>AllPassed</code> for a complete pass over an in-sync source (<a href="SageFs.Core/Features/TestRunReceipt.fs.html#L96"><code>SageFs.Core/Features/TestRunReceipt.fs:96#Stable</code></a>, <a href="SageFs.Core/Features/TestRunReceipt.fs.html#L157"><code>SageFs.Core/Features/TestRunReceipt.fs:157#needs</code></a>). <code>McpTools</code> puts that receipt in <code>StructuredContent</code> beside the human summary (<a href="SageFs/McpTools.fs.html#L596"><code>SageFs/McpTools.fs:596#node.ToJsonString</code></a>).</p>
+<p>Some absences are contracts too. The description tests refuse a redirect to <code>get_live_test_status</code>, and the discovery tests refuse text that advertises it as a registered MCP tool (<a href="SageFs.Tests/ToolDescriptionTests.fs.html#L237"><code>SageFs.Tests/ToolDescriptionTests.fs:237#get_live_test_status</code></a>, <a href="SageFs.Tests/LiveTestingDiscoveryStateTests.fs.html#L205"><code>SageFs.Tests/LiveTestingDiscoveryStateTests.fs:205#daemon</code></a>). Live-testing status stays on HTTP and SSE.</p>
+<p>A green process exit can still hide an empty test run. <code>TrustSignal</code> reads Expecto's summary, prints registered and ran counts, and gives <code>NothingRan</code> a failing exit (<a href="SageFs.Tests/TestInfrastructure.fs.html#L972"><code>SageFs.Tests/TestInfrastructure.fs:972#outranks</code></a>, <a href="SageFs.Tests/TestInfrastructure.fs.html#L1007"><code>SageFs.Tests/TestInfrastructure.fs:1007#Print</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Healing every 404 retries a real request error under a new session. The client sees a delayed answer to a question the daemon already refused.</p>
 <p>Letting each concurrent request heal creates several MCP sessions, push streams and idle records. One daemon restart turns into a new leak.</p>
@@ -54,7 +54,7 @@
 <p>Read SageFs/McpStdioBridge.fs first, then SageFs/McpRunTests.fs and SageFs.Core/Features/TestRunReceipt.fs. Grug reads <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a> for the connection lifetime behind the bridge. <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> explains the source verdict that qualifies a receipt.</p>
 <h2 id="try-it">try it</h2>
 <p>Send a request under a session id minted before a daemon restart. The bridge sees the narrow 404, mints one replacement through <code>HealGate</code>, resends the same request and returns one answer. Send a different 404 and the bridge rejects that request without healing.</p>
-<p>The decisive line is SageFs/McpStdioBridge.fs:87#body.Contains.</p>
+<p>The decisive line is <a href="SageFs/McpStdioBridge.fs.html#L87"><code>SageFs/McpStdioBridge.fs:87#body.Contains.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;87,96p&#39; SageFs/McpStdioBridge.fs</code></p>
 <p>It prints:</p><pre><code>  statusCode = 404 &amp;&amp; body.Contains(&quot;-32001&quot;) &amp;&amp; body.Contains(&quot;Session not found&quot;)
 /// Lets one request at a time mint a replacement for a session id the daemon refused, and lets the others reuse
@@ -144,7 +144,7 @@ flowchart LR
 <li><a href="https://learn.microsoft.com/en-us/visualstudio/test/live-unit-testing-intro?view=visualstudio">Introduction Live Unit Testing - Visual Studio (Windows) | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The doc explains how Visual Studio selects affected tests and reports coverage while code changes, a contrast with the way SageFs runs its cycle.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="mcp-bridge-and-test-contracts"><span class="path-position">step 13 of 36</span> <span class="foot-before">before this: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span> <span class="foot-next">next in the cave: <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></span></div>
+        <div class="next" id="next-mount" data-page="mcp-bridge-and-test-contracts"><span class="path-position">step 14 of 44</span> <span class="foot-before">before this: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span> <span class="foot-next">next in the cave: <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

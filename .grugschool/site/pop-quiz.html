@@ -16,16 +16,16 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>pop quiz</h1>
-        <p class="lede">Grug asks a question from every topic. Say the answer out loud, then tap. what junior miss come back sooner. what junior know go away for a while.</p>
+        <p class="lede">Grug asks a question from every topic. Say the answer out loud, then tap. Questions you miss return sooner, and questions you know return after a longer gap.</p>
         <p class="pop-preview-note">The cards below are a no-script preview. With the page script on, the whole question bank loads from <code>quiz-bank.js</code> and grug draws from it instead.</p>
         <div class="pop" id="pop">
 <div class="pop-static">
-          <div class="q" id="q-same-version-mismatch" data-q="fsharp-core-rewrite/q-same-version-mismatch" data-level="6" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q1 · </b>two FSharp.Core files report the same version. what proves they are different builds?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">a loaded assembly path, because NuGet gives every build a unique folder</button></li><li><button type="button" class="opt" data-i="2">a file-length difference, while unreadable or equal lengths return no mismatch</button></li><li><button type="button" class="opt" data-i="3">a matching AssemblyVersion, because it includes the package build hash</button></li><li><button type="button" class="opt" data-i="4">a different project target framework, because FSharp.Core follows the runtime</button></li></ol>
+          <div class="q" id="q-same-version-mismatch" data-q="fsharp-core-rewrite/q-same-version-mismatch" data-level="6" data-kind="choice" data-answer="2" data-transfer="true">
+            <div class="qt"><span class="tag lv must lv6">level 6 of 6</span><b>Q1 · </b>two same-version FSharp.Core copies have equal lengths and no missing member is found. what may the session claim, and what happens if it runs on the project core anyway?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the session must rewrite the whole host core to the project's copy before the first eval, because nothing else settles it</button></li><li><button type="button" class="opt" data-i="2">no mismatch was proved: equal length is not compatibility evidence, so the next step is a stronger member or hash comparison, or a recorded unknown</button></li><li><button type="button" class="opt" data-i="3">the session may claim compatibility: the same version means the same public surface, so it can run the project core as it stands</button></li><li><button type="button" class="opt" data-i="4">the session may claim compatibility: equal file lengths prove both copies carry the same members at the same addresses</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a file-length difference, while unreadable or equal lengths return no mismatch</p><div class="why-answer"><b>why</b><p>package versions describe compatibility, not the exact compiler output. length catches different builds cheaply, and None preserves the cases that prove nothing.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. no mismatch was proved: equal length is not compatibility evidence, so the next step is a stronger member or hash comparison, or a recorded unknown</p><div class="why-answer"><b>why</b><p>the cheap checks ended without a verdict, not with one. version strings agree and lengths agree, so every member question is still open: equal length is not compatibility evidence. the session may claim nothing, and the next step is a member-level or hash comparison, or a recorded unknown.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="fsharp-core-rewrite.html#grill">issue 141 needs a narrow rewrite on the shadow copy</a></p>
@@ -55,10 +55,10 @@
 <div class="pop-static">
           <div class="q" id="q-port-order" data-q="daemon-port-ownership-ttl/q-port-order" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
             <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>What does the shared port resolver protect when the command line, environment and saved setting disagree?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives the daemon, watchdog and bridge one precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives every client the same precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives the daemon, watchdog and bridge one precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives every client the same precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="daemon-port-ownership-ttl.html#grill">a daemon needs one address and a bounded life</a></p>
@@ -75,19 +75,30 @@
           <p class="meta">from <a href="debug-hold-lifetime.html#grill">a debug ticket belongs to one living host</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-present-seats" data-q="sagefs-cohorts/q-present-seats" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q6 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">one member for each claim still held in the ledger</button></li><li><button type="button" class="opt" data-i="2">the total number of members ever seen, including the conductor</button></li><li><button type="button" class="opt" data-i="3">zero present members</button></li><li><button type="button" class="opt" data-i="4">one member, because MemberIds keeps the departed id</button></li></ol>
+          <div class="q" id="q-version-marker" data-q="http-api-version-gate/q-version-marker" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q6 · </b>The NuGet package version of the daemon and the plugin match, but the daemon added a breaking route. May the plugin ship unchanged?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</button></li><li><button type="button" class="opt" data-i="2">Yes; matching package versions mean the wire matches too.</button></li><li><button type="button" class="opt" data-i="3">Yes; `apiVersion` only changes when endpoints are removed, so a newly added route stays compatible with an old plugin.</button></li><li><button type="button" class="opt" data-i="4">No; rewrite the whole plugin from the endpoint list in `SageFs.Core/EndpointContracts.fs` before anything ships at all.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. zero present members</p><div class="why-answer"><b>why</b><p>MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question.</p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</p><div class="why-answer"><b>why</b><p>The package version moves with every release, including releases that change nothing on the wire. Compatibility is decided by the daemon's <code>apiVersion</code> inside the plugin's declared range, so matching package versions prove nothing and the plugin's range must be checked against the new number before the release.</p>
 </div></div></details>
           </div>
-          <p class="meta">from <a href="sagefs-cohorts.html#grill">cohort panels count seats and prove the stream is alive</a></p>
+          <p class="meta">from <a href="http-api-version-gate.html#grill">a package version is not a wire contract</a></p>
+        </div>
+<div class="pop-static">
+          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q7 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">all 43 rows, because a bounded view may hide work that needs attention</button></li><li><button type="button" class="opt" data-i="2">the true total, ten actionable rows and an overflow count by class</button></li><li><button type="button" class="opt" data-i="3">ten rows with no total, because the cap is the only number the panel can prove</button></li><li><button type="button" class="opt" data-i="4">the ten newest claims and a note that older claims may still exist</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the true total, ten actionable rows and an overflow count by class</p><div class="why-answer"><b>why</b><p>A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order.</p>
+</div></div></details>
+          </div>
+          <p class="meta">from <a href="sagefs-cohort-rows.html#grill">lists keep the true total and draw a bounded ten</a></p>
         </div>
 <div class="pop-static">
           <div class="q" id="q-persistence-file-split" data-q="binary-persistence-contract/q-persistence-file-split" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q7 · </b>where do daemon sessions and test cache state live now?</div>
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q8 · </b>where do daemon sessions and test cache state live now?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">each project writes its own JSON file beside the test assembly</button></li><li><button type="button" class="opt" data-i="2">both live in daemon.sagefm because ADR-3 originally named one file</button></li><li><button type="button" class="opt" data-i="3">daemon sessions live in .sagefm, while test state lives in .sagetc</button></li><li><button type="button" class="opt" data-i="4">daemon sessions live in .sagetc, while test state lives in .sagefm</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -95,17 +106,6 @@
 </div></div></details>
           </div>
           <p class="meta">from <a href="binary-persistence-contract.html#grill">two binary files, checked writes, explicit readers</a></p>
-        </div>
-<div class="pop-static">
-          <div class="q" id="q-buffer-eval" data-q="buffer-vs-disk-freshness/q-buffer-eval" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q8 · </b>What does EvalLiveTestFile use the editor content for?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">It evaluates that text without reading or writing the disk file.</button></li><li><button type="button" class="opt" data-i="2">It writes the buffer to disk before discovery so the worker sees one source.</button></li><li><button type="button" class="opt" data-i="3">It compares the buffer with the newest build on disk.</button></li><li><button type="button" class="opt" data-i="4">It updates the source stamp used by the session list.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It evaluates that text without reading or writing the disk file.</p><div class="why-answer"><b>why</b><p>The editor owns unsaved bytes, and the worker preserves test identity by applying the normal file transform to those bytes.</p>
-</div></div></details>
-          </div>
-          <p class="meta">from <a href="buffer-vs-disk-freshness.html#grill">buffer text and disk freshness answer different questions</a></p>
         </div>
         </div>
         <script src="quiz-bank.js"></script>
