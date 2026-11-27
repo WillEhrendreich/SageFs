@@ -807,6 +807,27 @@
     return -1;
   };
   const searchTierName = t => ({ 0: 'exact heading', 1: 'phrase in text', 2: 'all words', 3: 'any word' })[t] || 'none';
+
+  // ── the resources page: the rows are already in the document, so the box only hides what does not match ──
+  const filterResources = () => {
+    const input = $('[data-resource-filter]');
+    if (!input) return;
+    const terms = searchTerms(input.value), rows = $$('[data-resource-row]');
+    let shown = 0;
+    for (const row of rows) {
+      const text = searchNorm(row.textContent);
+      const hit = terms.length === 0 || terms.every(w => text.includes(w));
+      row.hidden = !hit;
+      if (hit) shown += 1;
+    }
+    const count = $('[data-resource-count]');
+    if (count) count.textContent = shown + ' of ' + rows.length + ' resource(s) shown';
+    const none = $('[data-resource-none]');
+    if (none) none.hidden = shown > 0;
+  };
+  const resourceBox = $('[data-resource-filter]');
+  if (resourceBox) resourceBox.addEventListener('input', filterResources);
+
   const box = $('#q'), out = $('#results');
   if (box && out) {
     let at = -1, loading = null, kind = 'all', indexFailed = false;
@@ -917,7 +938,7 @@
       same, normalized, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
       transferQuestionAt, quizTitleOf, keyOfHref, rungHintLink, paintRung, walkStateKey, savedWalkOf,
       themeOf: () => root.dataset.theme, markCurrentNav, tocLabelOf, guardReveal, guardPrediction, quizFns,
-      searchNorm, searchTerms, searchTierOf, searchTierName,
+      searchNorm, searchTerms, searchTierOf, searchTierName, filterResources,
     };
   }
 })();

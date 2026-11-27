@@ -29,16 +29,7 @@
 <p><a href="daemon-worker-process-model.html">read the topic page</a></p>
 </li>
 <li class="offline-step">
-<h2>2. <a href="session-seam.html">Follow one operation</a></h2>
-<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
-
-
-<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
-
-<p><a href="session-seam.html">read the topic page</a></p>
-</li>
-<li class="offline-step">
-<h2>3. <a href="fsharp-values-make-state-explicit.html">Understand the boundaries</a></h2>
+<h2>2. <a href="fsharp-values-make-state-explicit.html">Recognise the model</a></h2>
 <p>a record gives related facts one name and one field per fact. FsiDiagnostic holds severity, error number, message and source range together (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L37"><code>SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber</code></a>). a field rename then reaches every construction and read instead of hiding in a string key.</p>
 
 
@@ -47,7 +38,7 @@
 <p><a href="fsharp-values-make-state-explicit.html">read the topic page</a></p>
 </li>
 <li class="offline-step">
-<h2>4. <a href="sagefs-boot.html">Understand the lifecycle</a></h2>
+<h2>3. <a href="sagefs-boot.html">Understand the lifecycle</a></h2>
 <p>This is the lifecycle half of the journey. Before any worker exists, boot fixes the settings, the port and the ownership rules that make the process model in <code>daemon-worker-process-model</code> trustworthy.</p>
 
 
@@ -56,13 +47,22 @@
 <p><a href="sagefs-boot.html">read the topic page</a></p>
 </li>
 <li class="offline-step">
-<h2>5. <a href="fsharp-core-rewrite.html">Make a safe change</a></h2>
-<p>two FSharp.Core files can carry the same version and still hold different members. the project's debug build can call a TaskBuilderBase.Using overload that the host's copy lacks, and the first core loaded in the process wins (<a href="SageFs.Core/IsolatedFsiSession.fs.html#L161"><code>SageFs.Core/IsolatedFsiSession.fs:161#BUILD</code></a>). detectFSharpCoreMismatchWith uses file length as the cheap proof that two builds differ. an unreadable file or equal lengths returns None (<a href="SageFs.Core/IsolatedFsiSession.fs.html#L183"><code>SageFs.Core/IsolatedFsiSession.fs:183#positive</code></a>).</p>
+<h2>4. <a href="session-seam.html">Follow one operation</a></h2>
+<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
 
 
 <p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
 
-<p><a href="fsharp-core-rewrite.html">read the topic page</a></p>
+<p><a href="session-seam.html">read the topic page</a></p>
+</li>
+<li class="offline-step">
+<h2>5. <a href="http-api-version-gate.html">Predict the boundary</a></h2>
+<p>The release version and the wire compatibility live on two different ledgers, and grug keeps them apart. The package version is a marker: it moves with each release, and matching versions prove nothing about the routes. What decides compatibility is the daemon's <code>apiVersion</code> against the <code>api_range</code> the client plugin declares, and a wire change lands in the plugin first (<a href="AGENTS.md.html#L326"><code>AGENTS.md:326#api_range</code></a>).</p>
+
+
+<p class="offline-output-line">no saved output or source check was declared for this step; read the topic page</p>
+
+<p><a href="http-api-version-gate.html">read the topic page</a></p>
 </li>
 </ol>
 
