@@ -68,7 +68,7 @@ a:hover { color: var(--fire); }
 /* ───────── frame ───────── */
 .frame { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr) 15rem; min-height: 100vh; }
 /* A page with no headings has no table of contents. Do not hold an empty 15rem rail open beside its copy. */
-.frame.no-toc { grid-template-columns: 17.5rem minmax(0, 1fr); }
+.frame:where(.no-toc) { grid-template-columns: 17.5rem minmax(0, 1fr); }
 .side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
 .toc  { position: sticky; top: 4.6rem; align-self: start; max-height: calc(100vh - 5.5rem); overflow: auto; padding: 0 1.2rem 2rem 0.4rem; font-size: 0.86rem; }
 main  { padding: 1.5rem 2.2rem 6rem; max-width: 56rem; width: 100%; margin-inline: auto; }
@@ -185,6 +185,7 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .front-door p.front-start { color: var(--ember-2); font: 700 .9rem/1.4 var(--sans); margin: .2rem 0 .3rem; }
 .front-door ol.front-five { margin: .4rem 0 .2rem; padding-left: 1.6rem; }
 .front-door ol.front-five li { margin: .25rem 0; }
+.front-door ol.front-five .front-purpose { color: var(--bone-2); font: .88rem/1.45 var(--sans); }
 /* one plain line from the ledger and the survey, then the two ways out of the landing, then the standing words */
 .front-strip { color: var(--bone-2); font-size: .92rem; border-left: 3px solid var(--ember); padding-left: .7rem; }
 .front-count { color: var(--bone); font-size: .92rem; }

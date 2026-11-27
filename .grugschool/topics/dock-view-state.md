@@ -10,7 +10,7 @@ covers: SageFs/LiveBindingsDock.fs
 
 the server knows the session facts. the browser owns the filter, pins and folded state. the dock renders what PaneState.decide says, then lets Datastar signals choose the client-owned parts (SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide). a pin has two possible server answers, so the server renders both and the signal picks one (SageFs/LiveBindingsDock.fs:5#renders). the first GET paint and the later SSE stream then agree.
 
-the decisive line is SageFs/LiveBindingsDock.fs:1106#Unpinned.
+the decisive line is SageFs/LiveBindingsDock.fs:1139#Unpinned.
 
 ```proof
 sed -n '1139,1153p' SageFs/LiveBindingsDock.fs
@@ -47,7 +47,7 @@ sed -n '76,79p' SageFs/LiveBindingsDock.fs
 
 followPin applies the same rule to the pane. it writes the initial class on the server, binds the hidden class to LivePanePinned, and preserves class through each morph (SageFs/LiveBindingsDock.fs:416#step). the pin button also preserves class and aria-pressed, so its visible state and its accessible name follow the signal (SageFs/LiveBindingsDock.fs:398#undoes).
 
-a changed value flashes from the browser's mutation record. flashScript watches replaced text under the dock and starts a Web Animations underline (SageFs/LiveBindingsDock.fs:1157#MutationObserver). a class-driven animation would collide with the morph's class ownership, and polling would spend work when nothing changed (SageFs/LiveBindingsDock.fs:1149#API).
+a changed value flashes from the browser's mutation record. flashScript watches replaced text under the dock and starts a Web Animations underline (SageFs/LiveBindingsDock.fs:1190#MutationObserver). a class-driven animation would collide with the morph's class ownership, and polling would spend work when nothing changed (SageFs/LiveBindingsDock.fs:1182#API).
 
 the watch window counts user bindings. names beginning _SageFs belong to the tooling, so ofWalked removes them before presence is counted (SageFs/LiveBindingsDock.fs:101#name.StartsWith, SageFs/LiveBindingsDock.fs:105#binding.Name).
 
@@ -59,11 +59,11 @@ rendering one pin answer on the server makes the first paint guess the browser's
 
 preserving class without a stable id moves state by document position. a filter class can land on a different binding after rows change. the dock test checks an id on every element that preserves class (SageFs.Tests/LiveBindingsDockTests.fs:211#owns).
 
-letting the morph own the flash class cuts the animation short. polling for changes adds a timer and can miss the exact replaced node. the mutation observer sees the text change the browser actually received (SageFs/LiveBindingsDock.fs:1147#browser).
+letting the morph own the flash class cuts the animation short. polling for changes adds a timer and can miss the exact replaced node. the mutation observer sees the text change the browser actually received (SageFs/LiveBindingsDock.fs:1180#mutation).
 
 counting _SageFsHotReload and _SageFsCompExpr as user values makes an empty watch window look occupied. ofWalked filters the infrastructure prefix before BindingsSource.presence reads the list (SageFs/LiveBindingsDock.fs:101#name.StartsWith).
 
-opening AppOutputView here makes renderCollapsedBar resolve to the other pane's function. the app-output call stays qualified (SageFs/LiveBindingsDock.fs:1123#make).
+opening AppOutputView here makes renderCollapsedBar resolve to the other pane's function. the app-output call stays qualified (SageFs/LiveBindingsDock.fs:1156#make).
 
 ## where it fits
 
@@ -75,7 +75,7 @@ read `session-seam` first for the snapshot that feeds this dock. then read LiveB
 2. find the binding id and the preserved class on that row.
 3. replace one preview value and follow the mutation record into preview.animate. a new row does not replay an old change.
 
-the decisive line is SageFs/LiveBindingsDock.fs:1157#MutationObserver.
+the decisive line is SageFs/LiveBindingsDock.fs:1190#MutationObserver.
 
 ```proof
 sed -n '1185,1201p' SageFs/LiveBindingsDock.fs

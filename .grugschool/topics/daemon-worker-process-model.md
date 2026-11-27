@@ -6,6 +6,16 @@ covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
 
 # the daemon owns sessions and workers do the work
 
+The process hierarchy before the detail:
+
+<pre class="mermaid">
+flowchart LR
+  client[editor, dashboard and MCP clients] --> daemon[daemon: session registry and endpoints]
+  daemon --> worker[worker: one per session]
+  worker --> host[isolated FSI host: user code and state]
+  daemon -. HTTP and SSE snapshots .-> client
+</pre>
+
 ## why
 
 SageFs starts one long-running daemon by default. `runDaemon` resolves the connection settings and hands the process to `DaemonMode.run` (SageFs/Program.fs:446#DaemonMode.run). The dashboard, MCP agents and editor integrations are clients of that daemon (SageFs/Program.fs:1199#integrations).

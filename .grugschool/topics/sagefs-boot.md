@@ -8,6 +8,8 @@ covers: SageFs/Program.fs, SageFs.Core/DaemonPort.fs, SageFs.Core/OrphanTempDirS
 
 ## why
 
+This is the lifecycle half of the journey. Before any worker exists, boot fixes the settings, the port and the ownership rules that make the process model in `daemon-worker-process-model` trustworthy.
+
 SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level `do` in `Program.fs` runs before `main`, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read `Timeouts` before the tier exists (`SageFs/Program.fs:36#SettingsSnapshot.add`).
 
 The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain `sagefs` reaches the shared daemon even when `SAGEFS_MCP_PORT` names its port (`SageFs.Core/DaemonPort.fs:46#Whether`).

@@ -451,7 +451,7 @@ SageFs/DashboardConnection.fs:182#alert#"role" "alert"
 SageFs/DashboardConnection.fs:192#interrupting#"role" "status"
 SageFs.Tests/DashboardAccessibilityTests.fs:12#normal-size 2.x AA
 SageFs.Tests/DashboardAccessibilityTests.fs:13#apply private minimumContrast
-SageFs/dashboard.css:4122#prefers-reduced-motion
+SageFs/dashboard.css:4071#prefers-reduced-motion
 
 ## tests-of-the-risky-parts
 

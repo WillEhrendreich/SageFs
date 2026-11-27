@@ -1,0 +1,8 @@
+# .grugschool/curriculum.tsv
+# order<TAB>topic slug<TAB>stage name<TAB>one-line purpose
+# Orders start at 1 and have no gap. Slugs name topics the school declares.
+1	daemon-worker-process-model	Meet the system	See where the daemon, worker and FSI host sit, and why no one process owns everything.
+2	session-seam	Follow one operation	Trace an evaluation from the worker's session port to the isolated host that runs it.
+3	fsharp-values-make-state-explicit	Understand the boundaries	See how records, unions and Result carry facts and failures across those processes.
+4	sagefs-boot	Understand the lifecycle	Learn how settings, ports and ownership are fixed before any session starts.
+5	fsharp-core-rewrite	Make a safe change	Scope a narrow rewrite, predict its effects and prove it against a third-party regression.

@@ -70,7 +70,7 @@ throwing for an unsupported protocol type makes malformed input escape the decod
 
 ## where it fits
 
-read this before the oracle lesson and before any protocol or cleanup page. `wire-contract` uses these values on the process boundary. `hygiene-decisions` uses the same closed states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
+`daemon-worker-process-model` drew the process boundary; this page shows what crosses it. A session's messages are values, its states are closed unions, and its failures travel as `Result` rather than as an exception nobody can see across a process. Read this before the oracle lesson and before any protocol or cleanup page. `wire-contract` uses these values on the process boundary. `hygiene-decisions` uses the same closed states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
 
 ## try it
 

@@ -38,6 +38,14 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/SessionManager.fs</code>:</p><ul><li>reflection in 3 places (line 5, 205, 206): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
+<p>The process hierarchy before the detail:</p>
+<pre class="mermaid">
+flowchart LR
+  client[editor, dashboard and MCP clients] --> daemon[daemon: session registry and endpoints]
+  daemon --> worker[worker: one per session]
+  worker --> host[isolated FSI host: user code and state]
+  daemon -. HTTP and SSE snapshots .-> client
+</pre>
 <h2 id="why">why</h2>
 <p>SageFs starts one long-running daemon by default. <code>runDaemon</code> resolves the connection settings and hands the process to <code>DaemonMode.run</code> (<a href="SageFs/Program.fs.html#L446"><code>SageFs/Program.fs:446#DaemonMode.run</code></a>). The dashboard, MCP agents and editor integrations are clients of that daemon (<a href="SageFs/Program.fs.html#L1199"><code>SageFs/Program.fs:1199#integrations</code></a>).</p>
 <p>Each session gets a worker subprocess. <code>SessionManager</code> supervises those workers through one mailbox, and each managed session carries a spawned worker, a process, a proxy and a worker URL (<a href="SageFs.Core/SessionManager.fs.html#L11"><code>SageFs.Core/SessionManager.fs:11#ROLE</code></a>, <a href="SageFs.Core/SessionManager.fs.html#L24"><code>SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker</code></a>, <a href="SageFs.Core/SessionManager.fs.html#L30"><code>SageFs.Core/SessionManager.fs:30#endpoint</code></a>). When the worker reports its port, the manager installs an HTTP proxy for that session (<a href="SageFs.Core/SessionManager.fs.html#L309"><code>SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy</code></a>).</p>

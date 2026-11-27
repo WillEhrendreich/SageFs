@@ -3,3 +3,5 @@ SageFs.Core/IsolatedFsiSession.fs:191#hostLen
 SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort
 SageFs.Core/Timeouts.fs:531#agentActivityFresh
 scripts/lemmings/LemScore/Classify.fs:326#oraclePassed
+# The dock's toggle class is named on two lines; line 323 is the one that explains the filter and the morph's preservation.
+SageFs/LiveBindingsDock.fs:323#pins

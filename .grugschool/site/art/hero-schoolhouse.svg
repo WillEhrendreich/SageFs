@@ -20,7 +20,7 @@
   <!-- woven hide banner -->
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M1018 208 L1122 208 L1114 318 Q1070 300 1024 320 Z" fill="#9cc27f"/>
-    <path d="M1032 226 Q1072 240 1110 226 M1030 256 Q1072 270 1112 256 M1032 286 Q1070 298 1108 286" fill="none" stroke="#4a3122" stroke-width="5"/>
+    <path d="M1032 226 L1110 226 M1030 256 L1112 256 M1032 286 L1108 286" fill="none" stroke="#4a3122" stroke-width="5"/>
   </g>
   <!-- pong cabinet carved into the rock -->
   <g transform="translate(1310 372)">
@@ -45,16 +45,17 @@
     <path d="M1446 648 L1470 670 M1500 648 L1480 672" fill="none" stroke-width="10" stroke-linecap="round"/>
     <path d="M1474 648 Q1450 612 1476 580 Q1476 606 1494 616 Q1510 598 1502 574 Q1530 608 1502 648 Z" fill="url(#ember)"/>
   </g>
-  <!-- teacher with a paddle -->
-  <g transform="translate(1138 512)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+  <!-- teacher pointing at the cabinet -->
+  <g transform="translate(1080 512)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
     <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
     <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 32 14 22" fill="none" stroke-width="5"/>
     <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
-    <path d="M32 60 L82 26" fill="none" stroke-width="16"/>
-    <path d="M80 30 Q100 -8 126 -6 Q138 18 114 42 Q92 48 80 30 Z" fill="#f0e6d2"/>
+    <path d="M30 42 L78 -10 L118 -52" fill="none" stroke="#1a120c" stroke-width="36" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M30 42 L78 -10 L118 -52" fill="none" stroke="#c9a06f" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="124" cy="-58" r="12" fill="#c9a06f"/>
     <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
   </g>
   <!-- second teacher beside the cabinet -->
@@ -65,12 +66,10 @@
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 30 14 22" fill="none" stroke-width="5"/>
     <path d="M-30 40 Q0 24 30 40 L44 140 L-44 140 Z" fill="#ee7048"/>
-    <path d="M28 58 L58 96" fill="none" stroke-width="18"/>
+    <path d="M-26 56 L-12 88 M26 56 L12 88" fill="none" stroke="#1a120c" stroke-width="32"/>
+    <path d="M-26 56 L-12 88 M26 56 L12 88" fill="none" stroke="#c9a06f" stroke-width="20"/>
+    <circle cx="0" cy="92" r="19" fill="#f2a33a" stroke="#1a120c" stroke-width="7"/>
     <path d="M-26 140 L-32 184 M26 140 L32 184" fill="none" stroke-width="14"/>
-  </g>
-  <!-- rough stone hatching -->
-  <g fill="none" stroke="#9a7048" stroke-width="3" opacity=".5" stroke-linecap="round">
-    <path d="M918 286l22-16m-18 44l20-14m444-70l20 14m-16 40l18 12M1480 360l16-18m-8 50l18-14M1000 148l24-14m-14 40l24-12"/>
   </g>
 </g>
 </svg>

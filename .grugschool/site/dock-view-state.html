@@ -40,11 +40,17 @@
 <h2 id="why">why</h2>
 <p>the server knows the session facts. the browser owns the filter, pins and folded state. the dock renders what PaneState.decide says, then lets Datastar signals choose the client-owned parts (<a href="SageFs/LiveBindingsDock.fs.html#L3"><code>SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide</code></a>). a pin has two possible server answers, so the server renders both and the signal picks one (<a href="SageFs/LiveBindingsDock.fs.html#L5"><code>SageFs/LiveBindingsDock.fs:5#renders</code></a>). the first GET paint and the later SSE stream then agree.</p>
 <p>the decisive line is <a href="SageFs/LiveBindingsDock.fs.html#L1139"><code>SageFs/LiveBindingsDock.fs:1139#Unpinned.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1106,1110p&#39; SageFs/LiveBindingsDock.fs</code></p>
-<p>It prints:</p><pre><code>  renderPaneWithRemedy (Text.raw &quot;&quot;) look controls tweaks sessionId source because display
-/// The open pane with no knob, in the REPL workflow&#39;s recommended view: what a session whose files have not been asked about shows.
-let renderPane (sessionId: string) (source: BindingsSource) (because: OpenBecause) (display: PinDisplay) : XmlNode =
-  renderPaneWith (View.recommended ViewWorkflow.Repl) None TweakView.none sessionId source because display</code></pre>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1139,1150p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>      Pin = Unpinned }
+  let shell (children: XmlNode list) = Elem.div [ Attr.id DockIds.Dock; Attr.class&#39; &quot;live-dock&quot; ] children
+  let liveBindings =
+    match PaneState.decide facts DockPane.LiveBindings with
+    | PaneOpen because -&gt; [ renderPaneWithRemedy remedy look controls tweaks sessionId source because ShownAlways ]
+    | PaneCollapsed why -&gt;
+      match CollapsedBecause.pin why with
+      | PinNotOffered -&gt; [ renderCollapsedBar why ShownAlways ]
+      | PinOffered -&gt;
+        match PaneState.decide { facts with Pin = Pinned } DockPane.LiveBindings with</code></pre>
 <p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
 </div>
 <p>a preserved class belongs to the element that owns it. DockIds.binding gives each top-level binding an id derived from its name, and signalClasses tells the morph to preserve class (<a href="SageFs/LiveBindingsDock.fs.html#L78"><code>SageFs/LiveBindingsDock.fs:78#lb_</code></a>, <a href="SageFs/LiveBindingsDock.fs.html#L323"><code>SageFs/LiveBindingsDock.fs:323#pins</code></a>). position matching can carry a preserved class from whatever occupied the slot before, so the id is part of the state contract (<a href="SageFs/LiveBindingsDock.fs.html#L77"><code>SageFs/LiveBindingsDock.fs:77#position</code></a>).</p>
@@ -63,7 +69,7 @@ type BindingsSource =</code></pre>
 <h2 id="what-breaks">what breaks</h2>
 <p>rendering one pin answer on the server makes the first paint guess the browser's state. a later SSE push can then undo the user's pin. both answers exist so the signal has the same two facts in either render path (<a href="SageFs/LiveBindingsDock.fs.html#L6"><code>SageFs/LiveBindingsDock.fs:6#GET</code></a>).</p>
 <p>preserving class without a stable id moves state by document position. a filter class can land on a different binding after rows change. the dock test checks an id on every element that preserves class (<a href="SageFs.Tests/LiveBindingsDockTests.fs.html#L211"><code>SageFs.Tests/LiveBindingsDockTests.fs:211#owns</code></a>).</p>
-<p>letting the morph own the flash class cuts the animation short. polling for changes adds a timer and can miss the exact replaced node. the mutation observer sees the text change the browser actually received (<a href="SageFs/LiveBindingsDock.fs.html#L1180"><code>SageFs/LiveBindingsDock.fs:1180#browser</code></a>).</p>
+<p>letting the morph own the flash class cuts the animation short. polling for changes adds a timer and can miss the exact replaced node. the mutation observer sees the text change the browser actually received (<a href="SageFs/LiveBindingsDock.fs.html#L1180"><code>SageFs/LiveBindingsDock.fs:1180#mutation</code></a>).</p>
 <p>counting _SageFsHotReload and _SageFsCompExpr as user values makes an empty watch window look occupied. ofWalked filters the infrastructure prefix before BindingsSource.presence reads the list (<a href="SageFs/LiveBindingsDock.fs.html#L101"><code>SageFs/LiveBindingsDock.fs:101#name.StartsWith</code></a>).</p>
 <p>opening AppOutputView here makes renderCollapsedBar resolve to the other pane's function. the app-output call stays qualified (<a href="SageFs/LiveBindingsDock.fs.html#L1156"><code>SageFs/LiveBindingsDock.fs:1156#make</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
@@ -75,12 +81,19 @@ type BindingsSource =</code></pre>
 <li>replace one preview value and follow the mutation record into preview.animate. a new row does not replay an old change.</li>
 </ol>
 <p>the decisive line is <a href="SageFs/LiveBindingsDock.fs.html#L1190"><code>SageFs/LiveBindingsDock.fs:1190#MutationObserver.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1157,1163p&#39; SageFs/LiveBindingsDock.fs</code></p>
-<p>It prints:</p><pre><code>  let appOutputPane =
-    let pane = Option.defaultValue SageFs.Server.AppOutputPane.AppOutputPane.create appOutput
-    [ SageFs.Server.AppOutputView.render (PaneState.decide facts DockPane.AppOutput) pane ]
-  shell (liveBindings @ appOutputPane)
-/// The dock with no remedy note in the pane bar.</code></pre>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1190,1201p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>      new MutationObserver(function(records) {
+        records.forEach(function(record) {
+          var node = record.type === &#39;characterData&#39; ? record.target.parentElement : record.target;
+          var replaced = record.type === &#39;characterData&#39; || (record.removedNodes.length &gt; 0 &amp;&amp; record.addedNodes.length &gt; 0);
+          if (!replaced || !node || !node.closest || !node.closest(dock)) return;
+          var preview = node.closest(cell);
+          if (!preview || !preview.animate) return;
+          var accent = getComputedStyle(document.documentElement).getPropertyValue(&#39;--color-info&#39;) || &#39;#7fb4ca&#39;;
+          preview.getAnimations().forEach(function(running) { running.cancel(); });
+          preview.animate([{ boxShadow: &#39;inset 0 -0.2em 0 0 &#39; + accent }, { boxShadow: &#39;inset 0 -0.2em 0 0 transparent&#39; }], { duration: 1000, easing: &#39;ease-out&#39; });
+        });
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });</code></pre>
 <p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
 </div>
 <p>the decisive line is <a href="SageFs/LiveBindingsDock.fs.html#L101"><code>SageFs/LiveBindingsDock.fs:101#name.StartsWith.</code></a></p>
