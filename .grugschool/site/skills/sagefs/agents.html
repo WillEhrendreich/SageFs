@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sub-agents and getting back on track</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sub-agents-and-getting-back-on-track">Sub-agents and getting back on track</h1>
+<p>Read this when you are writing a brief for a sub-agent that will touch F#, or the user says you have drifted off the REPL.</p>
+<h2 id="getting-back-on-track">Getting back on track</h2>
+<p>If the user says &ldquo;back to the REPL&rdquo;, &ldquo;mandate 1&rdquo;, or invokes the SageFs
+<code>back_to_the_repl</code> prompt, you've drifted. Stop what you're doing, name the
+step where you left the loop, and pick the loop back up from the REPL. Don't
+argue it, and don't finish the slow way first.</p>
+<h2 id="briefing-another-agent">Briefing another agent</h2>
+<p>Sub-agents don't inherit any of this. Every brief for F# work must include the
+loop explicitly:</p>
+<ol>
+<li><code>get_daemon_status</code>, then <code>get_available_projects</code> and the matching
+<code>create_project_session</code> / <code>create_solution_session</code> /
+<code>create_bare_session</code> for the agent's own worktree</li>
+<li>Wait for that session's <code>get_session_status</code> to say Ready</li>
+<li>show the failure with <code>send_fsharp_code</code></li>
+<li>make it pass with <code>send_fsharp_code</code></li>
+<li>persist to the file</li>
+<li><code>hard_reset_fsi_session</code> with <code>rebuild=true</code></li>
+<li>re-verify, then commit</li>
+<li><code>dotnet</code> only as the final gate, run in the BACKGROUND, do not block on it</li>
+<li>if the REPL will not load a session, say so in the report with the exact error. In
+the SageFs repo itself that is a bug in the thing being worked on: fix it or file
+it with the paths it names before going on, do not build around it. Anywhere else
+report it and use <code>dotnet</code> for that one step only. Never write &ldquo;use the REPL where
+it works, otherwise fall back&rdquo; into a brief: it is a permission slip and agents
+take it. Ask for the actual <code>send_fsharp_code</code> submissions in the report as the
+evidence the loop was used; &ldquo;I used dotnet build&rdquo; is not that evidence</li>
+<li>edit with exact editor calls, never <code>sed</code>/python/bulk regex; prove the
+change in the REPL before persisting it</li>
+<li>finish by removing nothing you do not own, and report your worktree path
+and branch so the orchestrator can reap them (<code>tidy_workspace</code>)</li>
+<li>no worktree unless the work must not touch the trunk. An agent that reads or
+edits a file or two works in the shared checkout under a claim (<code>acquire_claim</code>).
+A worktree is the exception that gets a ledger entry: the daemon records who
+made it, saves its uncommitted files to <code>refs/sagefs/salvage/&lt;name&gt;</code>, and removes it only
+after its work has reached the base branch and it has been quiet for a day. Work
+that exists nowhere else is listed first by <code>sagefs hygiene</code>, and
+<code>sagefs hygiene --rescue &lt;name&gt;</code> puts it on a branch</li>
+</ol>
+<p>The easiest way is to tell it to load this skill.</p>
+<h2 id="when-the-agents-client-has-no-sagefs-tools">When the agent's client has no SageFs tools</h2>
+<p>A client configured with an HTTP URL loses its SageFs tools when the daemon restarts, because the restart ends the one
+session id the client holds (<code>claude mcp add sagefs -- sagefs mcp</code> is the durable fix on the client's side). A
+sub-agent in that state still has the loop: <code>sagefs call</code> reaches every tool from a shell.</p>
+<ul>
+<li><code>sagefs call --list</code> shows the tools. <code>sagefs call &lt;tool&gt; --&lt;parameter&gt; &lt;value&gt;</code> calls one; <code>--json '{...}'</code> passes
+the arguments as an object. A name the tool does not have is refused with the names it does.</li>
+<li>Put <code>eval &quot;$(sagefs member mint --role Implementer --dir &quot;$PWD&quot; --print-env SAGEFS_MEMBER_TOKEN)&quot;</code> in the brief's
+setup, or pass <code>--token-file &lt;path&gt;</code>. Every call is a new connection, so with no token a session one call made cannot be
+stopped by the next, and <code>stop_session</code> is refused. With the token every call is the same member. Do not pass
+<code>--token &lt;token&gt;</code>: it prints a warning, because the token lands in the process list and the shell history.</li>
+<li>The answer is on stdout. A tool error is on stderr with exit code 1. Read the exit code.</li>
+</ul>
+<h2 id="when-the-cohorts-conductor-seat-is-empty">When the cohort's conductor seat is empty</h2>
+<p><code>get_cohort_status</code> says <code>VACANT</code> when the conductor left, was revoked or went silent, and nobody holds the conductor's
+tools until a person says who does. A seated member can ask: <code>seat_conductor</code> (it takes <code>toMember</code>, default yourself, and
+<code>working_directory</code> of your repository) puts the question to the person at your client, naming the repository, who would
+sit, who held the seat and why it is empty. Only their explicit yes seats anyone.</p>
+<ul>
+<li>A decline, a dismissal, no answer and a client that offers no elicitation all refuse, and nothing changes. Do not ask
+again unless the person tells you to. The refusal names the other routes: <code>sagefs cohort seat &lt;member id&gt;</code> from a shell on
+the machine that runs the daemon, and the Seat button on the dashboard's cohort panel.</li>
+<li>A seat that is held by a conductor whose connection is gone (<code>get_cohort_status</code> says the holder is silent and for how
+long) is replaced the same way: call <code>seat_conductor</code> with <code>replaces</code> set to that holder's member id. The person is
+asked, with the holder and its silence named, and only their explicit yes moves the seat. A holder that is not the
+holder any more is refused with the actual holder named, and the former holder stays a member with its claims.</li>
+<li>Under a member token the tool is not callable, and a member under a token is never the one seated. If you hold a token,
+the person seats a member that joined on its own connection.</li>
+<li>Meanwhile do what needs no conductor: <code>acquire_claim</code>, <code>release_claim</code>, <code>request_landing</code>, <code>withdraw_landing</code>, <code>veto_landing</code>.</li>
+</ul>
+<h2 id="when-a-scope-is-shut-by-a-member-that-went-quiet">When a scope is shut by a member that went quiet</h2>
+<p><code>acquire_claim</code> is refused while a member holds the scope, and a member that has gone silent keeps its claims until its lease
+lapses (30 minutes). <code>get_cohort_status</code> marks such a claim <code>| clearable: ...</code> on its line: its holder has had no open stream
+and no call for two minutes, or nobody holds it. If you are the conductor, call <code>release_claim</code> with that claim's id and the
+fence on the same line. Naming a claim that is not yours is a clear. It is refused while the holder is here (the refusal says
+how long it has been silent), and the old holder's late <code>release_claim</code> is refused as stale. If you are not the conductor, ask
+the conductor; do not retry. A landing the holder had queued is blocked as stale when it reaches the front: withdraw it and
+request it again. A call under a member token never clears.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

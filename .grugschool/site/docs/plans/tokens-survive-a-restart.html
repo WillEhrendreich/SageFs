@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Member tokens survive a daemon restart</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="member-tokens-survive-a-daemon-restart">Member tokens survive a daemon restart</h1>
+<p>Roadmap item: <code>tokens-survive-a-restart</code> (Later, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898 (0.6.945). Every <code>path:line</code> below was read that day; where the older plan under this section disagrees, this wins.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent holding a checkout-bound member token keeps working through a daemon restart (an <code>install-local --force</code>, a crash, a reboot) with the same token and the same <code>cap:&lt;id&gt;</code>, so its claims and seat are still its own. A token revoked before the restart is still refused after it. An expired or idle-lapsed token is refused with the reason <code>Capability.resolve</code> already gives. A session-bound token is not carried, and the refusal says so. Outcome gate: an <code>--integration-host</code> list that starts a daemon on its own <code>SAGEFS_DATA_DIR</code>, mints tokens in each state, restarts the daemon (clean stop, then <code>kill -9</code>) on the same data dir, and asserts the result of the next call per token: {active checkout-bound, active session-bound, revoked, expired, lapsed} x {clean, kill -9}. Linux only; the file write and <code>link(2)</code>-style publish are the same code on macOS and are unproven there.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The table: <code>CapabilityState = { Records: Map&lt;TokenHash, CapabilityRecord&gt; }</code> at <code>SageFs.Core/Capability.fs:751</code>, with the &ldquo;in memory only&rdquo; comment at <code>:748-750</code>. <code>CapabilityRecord</code> at <code>:738</code> (<code>Id</code>, <code>MintedBy</code>, <code>MintedAt</code>, <code>LastSeen</code>, <code>Grant</code>, <code>Status</code>); <code>CapabilityStatus = Active | Revoked of at</code> at <code>:733</code>; <code>TokenHash</code> is private at <code>:671</code> with <code>tryOfHex</code> at <code>:682</code>; <code>CapabilityId</code> at <code>:704</code>; <code>PresentRefusal</code> (<code>Unknown | Expired | LeaseLapsed | Revoked</code>) at <code>:798</code>; <code>resolve</code> at <code>:807</code>, which uses <code>Cohort.leaseWindow</code> (<code>Timeouts.cohortLeaseWindow</code>, 30 minutes, <code>SageFs.Core/Timeouts.fs:500</code>). <code>RouteBinding = BoundToSession | BoundToCheckout</code> at <code>:332</code>.</li>
+<li>The store: <code>SageFs/CapabilityStore.fs:22</code> <code>CapabilityStore(initialPolicy)</code> behind one lock; members <code>Mint</code> (<code>:40</code>), <code>Present</code> (<code>:48</code>), <code>Revoke</code> (<code>:56</code>), <code>Records</code> (<code>:63</code>). The design comment is <code>:18</code>. There is no <code>Touch</code> member: the older plan names one, and <code>LastSeen</code> moves inside <code>Present</code> <code>[not verified which line]</code>.</li>
+<li>Persistence precedents: <code>ManifestOwner.start logger sageFsDir</code> (<code>SageFs.Core/Features/ManifestOwner.fs:254</code>), its <code>Handle</code> (<code>:188</code>), the quarantine (<code>:138</code>, <code>QuarantineCorrupt</code> at <code>:85</code>). Format: <code>BinaryFormat.Crc32</code> (<code>SageFs.Core/BinaryFormat.fs:8</code>), <code>writeLpString</code> (<code>:35</code>), <code>readLpStringBounded</code> (<code>:46</code>). The data dir is made owner-only by <code>DaemonState.ensureDataDir</code> (<code>SageFs.Core/DaemonState.fs:168</code>).</li>
+<li><code>SageFs/OperatorStore.fs</code> already keeps a secret in the data dir: <code>operator.token</code>, owner-only mode (<code>:22</code>), published with <code>link(2)</code> (<code>:62</code>). So &ldquo;a stolen data directory holds nothing to steal&rdquo; (<code>CapabilityStore.fs:18</code>) stopped being true when slice 0 of <code>a-token-for-every-daemon-call</code> shipped. This item removes the sentence; it does not create the exposure.</li>
+<li>Restart drops session ids: <code>resumePreviousSessions</code> (<code>SageFs/DaemonMode.fs:1720</code>) logs &ldquo;retired old id&rdquo; at <code>:1878</code>. A <code>BoundToSession</code> record points at a dead id after a restart.</li>
+<li>The sentence to retire, five places: <code>SageFs/McpCapability.fs:445</code> (the mint reply), <code>SageFs/CohortErrorMapping.fs:336</code>, <code>SageFs/McpTools.fs:3091</code> (the <code>mint_member</code> description, which is on <code>tools/list</code>), <code>docs/decisions.md:1692</code>, <code>docs/plans/drive-real-agents-as-members.md:124</code>.</li>
+<li>Simulation: <code>SageFs.Simulation/CapabilitySim.fs</code> has <code>SimEvent</code> (<code>:47</code>) and <code>Behavior</code> (<code>:62</code>) with eleven twins; invariants in <code>CapabilitySimInvariants.fs</code> (<code>noRawTokenInLedger :65</code>, <code>scopeNeverWidens :84</code>, <code>mintNeverSubstitutes :120</code>, <code>revokedStaysRevoked :142</code>). Tests <code>SageFs.Tests/CapabilitySimTests.fs</code>.</li>
+<li>Integration harness: <code>CapabilityHttpIntegrationTests.fs:172</code> <code>Integration.hostList &quot;Capability tokens over HTTP&quot;</code>, spawning with <code>CohortMcpToolsIntegrationTests.startIsolatedDaemonWith [ &quot;SAGEFS_DATA_DIR&quot;, dataDir; ... ]</code> (<code>CohortMcpToolsIntegrationTests.fs:55</code>, polls <code>/health</code> at <code>:98</code>, kills the tree at <code>:116</code>).</li>
+<li>Compile order: <code>Capability.fs</code> is <code>SageFs.Core/SageFs.Core.fsproj:73</code> and <code>BinaryFormat.fs</code> is <code>:115</code>. A codec that uses <code>BinaryFormat</code> cannot sit &ldquo;after Capability.fs&rdquo; as the older plan says; it goes after <code>:115</code>. <code>CapabilityStore.fs</code> is <code>SageFs/SageFs.fsproj:176</code>, <code>OperatorStore.fs</code> <code>:178</code>.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><code>DECISION:</code> build it now or wait for a count. The older plan asks for a count of re-mints after restarts; nobody has written where to count them, and the 2026-11-01 note under &ldquo;Decisions for Will&rdquo; already made the need concrete (a sub-agent whose token dies gets an empty tool list). Recommendation: skip the count and build. If Will wants the number first, it is the number of <code>mint_member</code> log lines within 30 minutes after a daemon start, from the daemon's <code>mcp-server&lt;yyyyMMdd&gt;.log</code> files (<code>docs/TROUBLESHOOTING.md:220</code>) <code>[exact line text not verified]</code>.</li>
+<li><strong>Pure.</strong> RED <code>SageFs.Tests/CapabilityCodecTests.fs</code>, default tier: &ldquo;WHY - a revoked token is still revoked after the store is restored&rdquo;, &ldquo;WHY - the persisted bytes contain no raw token&rdquo;, &ldquo;WHY - a session-bound token is not carried and the report says why&rdquo;, &ldquo;WHY - a file with one flipped byte restores nothing&rdquo; (exhaustive over every byte of a small file), and the round-trip property. Register in <code>SageFs.Tests.fsproj</code> next to <code>CapabilityTests.fs</code> (<code>:1105</code>). Then <code>SageFs.Core/CapabilityCodec.fs</code> after <code>BinaryFormat.fs</code> (<code>SageFs.Core.fsproj:115</code>): <code>Carry</code>, <code>encode</code>, <code>decode</code>, <code>restore : now -&gt; persisted -&gt; CapabilityState * RestoreReport</code>. Header: magic, version byte, kind byte, CRC-32 over the payload. Commit the <code>.fsproj</code> whole.</li>
+<li><strong>Pure, parallel with 2 once the types compile.</strong> <code>CapabilitySim.fs</code>: <code>SimEvent.Restart of RestartKind</code> (<code>Clean | Crash</code>), a crash drops <code>LastSeen</code> updates since the last flush; four new twins in <code>Behavior</code> (<code>RestoreRevivesRevokedTwin</code>, <code>RestoreRenewsExpiryTwin</code>, <code>PersistsRawTokenTwin</code>, <code>RestoreIgnoresCarryTwin</code>); invariants in <code>CapabilitySimInvariants.fs</code> (revoked never admitted after, <code>NotAfter</code> unchanged, lapsed never active). Each twin must trip; <code>CapabilitySimTests.fs</code> asserts it.</li>
+<li><strong>Edge.</strong> <code>SageFs/CapabilityOwner.fs</code> after <code>OperatorStore.fs</code> (<code>SageFs.fsproj:178</code>), shaped like <code>ManifestOwner</code>: one mailbox, ordered commits, temp file and rename, owner-only mode from <code>OperatorStore.ownerOnlyUnixMode</code>, quarantine on CRC failure. <code>CapabilityStore</code> takes the owner at construction; <code>Mint</code> and <code>Revoke</code> write through; <code>LastSeen</code> is flushed on <code>Timeouts.capabilityFlushInterval</code> (new, <code>envOrDefaultMinutes</code>, <code>Timeouts.fs:45</code>) and at shutdown. No literal duration anywhere (<code>TimeoutLiteralsTests</code>).</li>
+<li><strong>Edge.</strong> <code>DaemonMode.fs</code>: load and <code>restore</code> before the store is built, log the <code>RestoreReport</code> once. Flush in the shutdown block, and root the timer there so the GC cannot collect it (the <code>daemon Timer GC</code> lesson).</li>
+<li><strong>Edge.</strong> The integration matrix in <code>CapabilityHttpIntegrationTests.fs</code>, a new <code>Integration.hostList &quot;Tokens across a daemon restart&quot;</code>. Restart waits on <code>/health</code> as <code>startIsolatedDaemonWith</code> does; the crash cell kills by the process handle.</li>
+<li><strong>Text.</strong> The five sentences in section 2, <code>docs/mcp-tools.md</code>'s member-token section, a <code>docs/decisions.md</code> entry that reopens &ldquo;in memory by design&rdquo; and says why. <code>McpTools.fs:3091</code> is a tool description, so this commit touches the wire surface: trailer <code>Plugin: n/a, text in a tool description</code>.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code>; prove <code>encode &gt;&gt; decode &gt;&gt; restore</code> on a hand-built <code>CapabilityState</code> with <code>send_fsharp_code</code> before writing the test.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (tool-list weight, timeout literals, file sizes).</li>
+<li>Inner loop: <code>... SageFs.Tests.dll --summary --filter-test-list &quot;Capability&quot;</code>; read <code>ran=</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary --filter-test-list &quot;Tokens across a daemon restart&quot;</code> for the loop and the unfiltered <code>--integration-host --summary</code> for the gate.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Budgets only go down: <code>McpTools.fs:3091</code> is counted by <code>RatchetBudgets.toolList</code>; replace the sentence, do not lengthen it.</li>
+<li>SAGE-005: <code>restore (now: DateTime) (flushedAt: DateTime)</code> is two same-primitive parameters; take a record.</li>
+<li>No timing-sensitive tests: the flush interval is injected in the sim and in unit tests; the integration cell waits on <code>/health</code>, never on a sleep.</li>
+<li><code>SpawnEnvironment.apply</code> for the child daemon: <code>startIsolatedDaemonWith</code> already does it; do not spawn another way.</li>
+<li>A <code>kill -9</code> cell leaves a daemon if the test dies first; use the harness's kill-tree path (<code>CohortMcpToolsIntegrationTests.fs:116</code>).</li>
+<li>Commit <code>SageFs.Core.fsproj</code>, <code>SageFs.fsproj</code> and <code>SageFs.Tests.fsproj</code> whole, with a pathspec.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Three to five days for one person. Step 2 first; 3 beside it; 4 and 5 after 2; 6 after 5; 7 last. First commit: <code>test(capability): a revoked token is still revoked after the store is restored</code> carrying the RED tests and the <code>.fsproj</code> line, marked red-first as <code>sagefs-workflow</code> describes.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Carrying <code>BoundToSession</code> tokens by re-pointing them at the resumed session: <code>resumePreviousSessions</code> retires ids on purpose, and a wrong re-point hands a token someone else's session.</li>
+<li>An HMAC over the file keyed by <code>operator.token</code>: write it down in decisions.md as the option; build it when the credential item's step 6 lands.</li>
+<li>Persisting <code>SessionOwners</code> (who made a session): same shape, different store, its own item.</li>
+<li>Viewer link grants from <code>watch-your-agents-from-your-phone</code>: they stay memory-only.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a revoked token is still revoked after restore. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>The conductor mints a checkout-bound token, the daemon restarts (an <code>install-local --force</code>, a crash, a reboot), and the agent holding the token makes its next call with the same token and the same member id (<code>cap:&lt;id&gt;</code>), with no re-mint. A token that was revoked before the restart is still refused after it. A token past its expiry, or idle past the lease window across the downtime, is refused with the reason the live path already gives (<code>Expired</code>, <code>LeaseLapsed</code>). A token bound to a single session is not carried across, and the refusal says why and what to do. The outcome gate is an integration test that restarts a real daemon over the matrix: token state before the restart (active checkout-bound, active session-bound, revoked, expired, lapsed) by restart kind (clean shutdown, <code>kill -9</code>) and asserts the call result and the reason after.</p>
+<p>This item is gated on a need. The roadmap says it waits until someone needs it, and the first step below measures whether anyone does.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>SageFs/CapabilityStore.fs</code> holds <code>CapabilityState</code> (<code>Records: Map&lt;TokenHash, CapabilityRecord&gt;</code>) in memory behind one lock. Its comment states the design: &ldquo;In memory by design. Tokens do not survive a daemon restart, so a stolen ledger or data directory holds nothing to steal.&rdquo; <code>SageFs.Core/Capability.fs</code> (line 748 on 2026-11-11) says the same and that the table is &ldquo;Not the cohort ledger, so a token's existence is never in a ledger row.&rdquo; Since slice 0 of <code>a-token-for-every-daemon-call</code>, <code>operator.token</code> lives in the same data directory (<code>SageFs/OperatorStore.fs</code>), so the &ldquo;nothing to steal&rdquo; sentence is already out of date.</li>
+<li><code>CapabilityRecord</code> (Capability.fs:738): <code>Id</code>, <code>MintedBy</code>, <code>MintedAt</code>, <code>LastSeen</code>, <code>Grant</code> (preset, <code>ScopePrefix</code>, <code>RouteBinding</code>, <code>NotAfter</code>), <code>Status</code> (<code>Active | Revoked of at</code>). <code>TokenHash</code> is a private SHA-256 hex string, <code>TokenHash.tryOfHex</code> re-reads one.</li>
+<li><code>Capability.resolve</code> already names the refusal: <code>Unknown</code>, <code>Expired</code>, <code>LeaseLapsed</code> (idle for <code>Cohort.leaseWindow</code>, <code>Timeouts.cohortLeaseWindow</code>), <code>Revoked</code>. A revoked hash can never be minted again (<code>MintOverwrites</code> is a simulation twin in <code>SageFs.Simulation/CapabilitySim.fs</code>).</li>
+<li>The cohort ledger (<code>~/.SageFs/cohort.ledger.db</code>) replays the seat of a member across a restart. After a restart a <code>cap:&lt;id&gt;</code> seat can exist with no token behind it. <code>docs/mcp-tools.md</code> says &ldquo;Because no token outlives a restart, there are no tokens from before the route binding existed and nothing to migrate.&rdquo; That sentence stops being true here.</li>
+<li>Single-writer persistence precedent: <code>SageFs.Core/Features/ManifestOwner.fs</code> owns <code>daemon.sagefm</code>: a mutation is applied in order, written atomically, and the reply means it is durable; a corrupt file is renamed aside by its owner (<code>QuarantineCorrupt</code>, used in <code>DaemonMode.resumePreviousSessions</code>). Format primitives: <code>SageFs.Core/BinaryFormat.fs</code> (<code>Crc32</code>, <code>BinaryPrimitives.writeLpString</code> and the bounded readers), spec in <code>docs/binary-format-spec.md</code>. The data dir is made owner-only by <code>DaemonState.ensureDataDir</code>.</li>
+<li>Session ids do not survive a restart. <code>resumePreviousSessions</code> (<code>SageFs/DaemonMode.fs:1720</code>) calls <code>sessionOps.CreateSession</code> for each previous entry and logs &ldquo;Resumed session ... (retired old id ...)&rdquo; (line 1878). A <code>RouteBinding.BoundToSession id</code> token therefore points at an id that no longer exists. <code>RouteBinding.BoundToCheckout</code> survives, because a checkout is a path.</li>
+<li><code>SessionOwners</code> (who created a session) is also in memory and is forgotten on restart; <code>docs/mcp-tools.md</code> says so (&ldquo;a daemon restart forgets who made what&rdquo;).</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>A new store, separate from the cohort ledger and from <code>daemon.sagefm</code>: <code>&lt;data dir&gt;/capabilities.sagefm</code>, written by a single owner <code>CapabilityOwner</code> that follows <code>ManifestOwner</code>'s shape (in-memory state, ordered commits, atomic write via temp file and rename, CRC-32 over the payload using <code>BinaryFormat.Crc32</code>, quarantine on corruption). Owner-only file mode set the way <code>ensureDataDir</code> sets the directory.</p>
+<p>What is stored: for each record, the <code>TokenHash</code> hex, <code>CapabilityId</code>, <code>MintedBy</code>, <code>MintedAt</code>, <code>LastSeen</code>, the grant, and the status. Never the raw token (it is not available after the mint reply), and the existing <code>describeMintedForLog</code> redaction is unchanged.</p>
+<p>Which records are stored, as a closed type so the rule has one home:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type Carry =
+  | Persist                        // checkout-bound, or revoked (a revocation must survive)
+  | MemoryOnly of why: MemoryOnlyReason
+
+and MemoryOnlyReason =
+  | BoundToASessionThatEndsWithTheDaemon   // BoundToSession: resume retires the old id
+</code></pre>
+<p><code>Carry.of</code> is an exhaustive function over <code>RouteBinding</code> and <code>CapabilityStatus</code>. A revoked session-bound record is <code>Persist</code> so a revoked hash can never be minted again after a restart; the revocation outlives the thing it was bound to.</p>
+<p>Restore is a pure function <code>restore : now -&gt; persisted list -&gt; CapabilityState * RestoreReport</code>. It rebuilds <code>Records</code> and applies no new rule: every record goes back as stored, and the existing <code>Capability.resolve</code> decides at the next <code>Present</code> whether it is expired or lapsed. The <code>RestoreReport</code> is what the daemon logs and what <code>get_daemon_status</code> could show: counts restored, counts already expired, counts revoked, counts dropped with a reason each. A file that fails its CRC restores nothing and says so; it never restores part of a table.</p>
+<p>Wiring: <code>CapabilityStore</code> takes the owner at construction and writes through it on <code>Mint</code> and <code>Revoke</code>. <code>Present</code> (there is no separate <code>Touch</code> member) updates <code>LastSeen</code> in memory, and that is written on a timer and at shutdown only; writing on every call would put disk IO on the hot path of every token call. The cost of that choice: after a <code>kill -9</code> a token can look idle for up to one flush interval longer than it was. That errs toward refusing, which fails closed. The flush interval is a named constant in <code>Timeouts</code>, not a literal.</p>
+<p>The seat: on restore the cohort ledger already replays the seat; nothing is committed to the cohort at restore. The first call the token makes renews the seat through the call filter's <code>recordMemberActivity</code>, as today.</p>
+<p>Honest limit, to be written into <code>docs/mcp-tools.md</code> and <code>docs/decisions.md</code>: a persisted hash file means write access to the data dir is enough to forge a token (insert a hash you know with a wide grant). Today the same access can already do worse (it can edit the ledger), but the previous design had the sentence &ldquo;holds nothing to steal&rdquo;, and this change removes it. The mitigation is the owner-only mode and the fact that a forged record also needs a seat to do anything in the cohort. Signing the file with a key kept beside it adds nothing against the same user. If <code>a-token-for-every-daemon-call</code> ships, the operator credential could key an HMAC over the file, which would at least stop a process that can write the file but cannot read <code>operator.token</code>. That is an option, not part of this plan.</p>
+<p>Wire and client impact: none on the wire, <code>apiVersion</code> stays, no editor change. <code>mint_member</code>'s reply drops &ldquo;Tokens do not survive a daemon restart&rdquo; for a sentence that names the two exceptions (session-bound tokens, and a file that failed its CRC). <code>get_daemon_status</code> gains a restored-tokens line only if the status payload has room; that is a wire addition and carries <code>Plugin: n/a</code>. No new tool, so no catalog cost.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li>Default tier, <code>SageFs.Tests/CapabilityPersistenceTests.fs</code>: <code>WHY - a revoked token is still revoked after the store is restored</code>. Round-trips a <code>CapabilityState</code> through encode, decode, <code>restore</code>. Fails to compile today (no encoder).</li>
+<li><code>WHY - the persisted bytes contain no raw token</code>: mint through the real path with a known token string, encode, assert the bytes do not contain the token or its base64. This pins the central privacy property.</li>
+<li><code>WHY - a session-bound token is not carried and the report says why</code>.</li>
+<li>Property: for any <code>CapabilityState</code> built by random mints, touches and revokes, <code>restore (encode s)</code> equals <code>s</code> for every record with <code>Carry.Persist</code>, and omits exactly the <code>MemoryOnly</code> ones.</li>
+<li><code>WHY - a file with one flipped byte restores nothing</code>: flip each byte of a small file in turn (exhaustive, not sampled); every flip is detected by the CRC or a bounded reader and the state is empty with <code>Corrupt</code> named.</li>
+<li>Simulation: extend <code>SageFs.Simulation/CapabilitySim.fs</code> with a <code>Restart of kind: Clean | Crash</code> event. A <code>Crash</code> drops the in-memory <code>Touch</code> updates since the last flush; the fold then runs <code>encode</code>, <code>decode</code>, <code>restore</code>. New invariants in <code>CapabilitySimInvariants.fs</code>: a token revoked before a restart is never admitted after; a token never gains lifetime across a restart (<code>NotAfter</code> is unchanged); a restart never turns a lapsed token active. Twins, one bug each: <code>RestoreRevivesRevokedTwin</code> (restore treats every record as <code>Active</code>), <code>RestoreRenewsExpiryTwin</code> (restore resets <code>NotAfter</code> to now plus the default lifetime), <code>PersistsRawTokenTwin</code> (stores the token), <code>RestoreIgnoresCarryTwin</code> (restores session-bound records). Each twin has to trip its invariant.</li>
+<li>Integration tier, <code>--integration-host</code>, extending <code>CapabilityHttpIntegrationTests.fs</code> (it already spawns a daemon with its own port and data dir): the outcome matrix above. The restart waits on the daemon's readiness event (the harness's existing ready signal), not on a sleep. <code>kill -9</code> uses the harness's process handle.</li>
+<li>Ratchet: <code>ToolSurfaceHonestyTests</code> and the docs slop test already hold prose; add an assertion that no doc still says &ldquo;Tokens do not survive a daemon restart&rdquo; without the exceptions.</li>
+</ol>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Measure the need (below). Stop here if the answer is no.</li>
+<li>RED tests 1 to 5 and <code>CapabilityCodec.fs</code> (pure encode, decode, <code>Carry</code>, <code>restore</code>) in <code>SageFs.Core</code>, listed in <code>SageFs.Core.fsproj</code> after <code>BinaryFormat.fs</code> (line 115; <code>Capability.fs</code> is line 73 and compiles before the format primitives). Owns those files and the unit test file.</li>
+<li>Simulation extension (test 6). Owns <code>CapabilitySim.fs</code> and <code>CapabilitySimInvariants.fs</code>; parallel with step 2 once the codec types exist.</li>
+<li><code>CapabilityOwner</code> and wiring into <code>CapabilityStore</code>, flush timer, shutdown flush; owns <code>SageFs/CapabilityStore.fs</code> and a new <code>SageFs/CapabilityOwner.fs</code>, plus the <code>SageFs.fsproj</code> entries. After step 2.</li>
+<li>Integration test 7. After 4.</li>
+<li>Docs: <code>docs/mcp-tools.md</code> member-token section, <code>docs/decisions.md</code> (a new entry that reopens the &ldquo;in memory by design&rdquo; decision with its reason), <code>McpCapability.describe</code> text. Last.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Whether anyone needs it. Count, over the last few weeks of the daemon logs and the cohort ledger exports, the number of <code>mint_member</code> calls that followed a daemon start within the lifetime of a token minted before it (a token minted, then a restart, then a mint for the same role and directory). Each is one avoided re-mint. If it is a handful in weeks, leave the item Later. The AGENTS.md rule that installing a build restarts the daemon and drops open sessions on purpose means most runs lose their sessions anyway, so a surviving token buys only the case where the agent makes its own session again.</li>
+<li>How often <code>LastSeen</code> needs to be flushed. Measure the write cost of the whole table (at most hundreds of records) with a stopwatch in the integration daemon; if it is under a millisecond, the flush interval can be short enough that the crash window is a minute.</li>
+<li>Whether a restored token whose seat lapsed in the ledger can rejoin the cohort without a conductor action. Check <code>McpCohortTools</code> on a token call after a restart in the spike; if the seat must be re-joined by hand the token is half useful and the plan needs a restore step that re-seats.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The privacy claim changes. Written plainly above, and the decision belongs to Will.</li>
+<li>A bug in <code>Carry</code> that persists a session-bound token would bind a restored token to a dead id; the route gate would refuse every call with a confusing message. Tests 3, 4 and the <code>RestoreIgnoresCarryTwin</code> cover it.</li>
+<li>Depends on nothing in other items, but should be designed with <code>a-token-for-every-daemon-call</code> in view: if credentials gain the <code>sfv_</code> and <code>sfo_</code> kinds, the codec's record needs a kind tag so the format does not need a second version. Leave a version byte and a kind byte in the header from the first write.</li>
+<li>Feeds <code>drive-real-agents-as-members</code> (a long-running driver that mints per run and survives an upgrade).</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The codec and the simulation are small. The owner, the flush timer and the integration restart matrix are most of the time.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Build it at all before someone needs it? Recommendation: no until the count in step 1 shows a real pattern; the roadmap already says so.
+<ul>
+<li>Added 2026-11-01: <code>a-token-per-subagent-in-claude-code</code> makes the need concrete, and the numbers are in. A token lives in daemon memory and a sub-agent holds it for the length of a run. This repo has 22 <code>release v</code> commits in the last 21 days, up to five a day from 10-16 to 10-25 and none since; each release installs the build and restarts the daemon, and the daemon now running has been up 5.5 days. So restarts come in bursts, not constantly. A run that spans a burst loses every token at the next install.</li>
+<li>What the sub-agent sees is worse than the loss. Measured: after a restart the old token gets 0 tools from <code>tools/list</code>, so Claude Code shows the sub-agent no SageFs tool at all, and the daemon's clear refusal (&ldquo;the daemon restarted… mint a new one&rdquo;) is never shown to the model. Surviving the restart fixes the loss. The empty list for a bad token is a separate fix that is worth making either way.</li>
+<li>Measured on 2026-11-01 (<code>docs/agent-identity-research-2026-11-01.md</code>): Claude Code re-runs a <code>headersHelper</code> and retries the call once when the server answers <code>403</code>, so a helper that mints a fresh token restores access after a restart with no persisted state. It does not keep the member: a fresh token is a new <code>cap:</code> id and the old member's claims are orphaned. Persisting hashes (this item) is the only option that keeps identity, so count how many claims a restart orphans before building it.</li>
+<li>Count in step 1 how many orchestrated runs overlap a release burst. If it is weekly, this item comes right after slice 0 of <code>a-token-for-every-daemon-call</code>.</li>
+</ul>
+</li>
+<li>Accept that &ldquo;holds nothing to steal&rdquo; no longer holds? Recommendation: yes only with owner-only mode and, once the operator credential exists, an HMAC keyed by it.</li>
+<li>Should downtime count against the idle lapse? As planned it does, because <code>LastSeen</code> is stored as it was. The alternative (reset <code>LastSeen</code> to the restore time) is more forgiving and also lets a stolen token live through a restart. Recommendation: keep it strict.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

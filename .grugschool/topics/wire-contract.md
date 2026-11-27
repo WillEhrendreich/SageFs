@@ -1,0 +1,133 @@
+---
+tier: 4
+concepts: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors
+covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Tests/FsiProtocolTests.fs
+---
+
+# one wire shape, one plan per type, one first error
+
+## why
+
+the host runs user code beside as little SageFs as possible. FsiProtocol.fs therefore compiles into both processes and may reference only the BCL and FSharp.Core (SageFs.FsiHost/FsiProtocol.fs:3#BCL). Request and Response are the protocol's only message definition, from EvalConfig's host-only evaluation to Ready's runtime and core pair (SageFs.FsiHost/FsiProtocol.fs:139#daemon, SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore). the generic codec reads those types, so a new case or field changes both directions together.
+
+the codec refuses a type it cannot carry before the host starts. checkSupported walks Request and Response through strings, integers, booleans, dates, durations, lists, arrays, records and unions (SageFs.FsiHost/FsiProtocol.fs:281#Proves). an unsupported member becomes NotRepresentable, so the failure arrives during the proof instead of during a user's reply.
+
+the decisive line is SageFs.FsiHost/FsiProtocol.fs:281#Proves.
+
+```proof
+sed -n '269,284p' SageFs.FsiHost/FsiProtocol.fs
+---
+    let all (types: Type seq) =
+      types |> Seq.fold (fun acc next -> acc |> Result.bind (fun () -> isSupported seen next)) (Result.Ok())
+    if t = typeof<string> || t = typeof<int> || t = typeof<int64> || t = typeof<bool> || t = typeof<DateTimeOffset> || t = typeof<TimeSpan> then Result.Ok()
+    elif isFSharpList t then isSupported seen (t.GetGenericArguments().[0])
+    elif t.IsArray && t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())
+    elif FSharpType.IsRecord t then FSharpType.GetRecordFields t |> Seq.map (fun f -> f.PropertyType) |> all
+    elif FSharpType.IsUnion t then
+      FSharpType.GetUnionCases t
+      |> Seq.collect (fun case -> case.GetFields() |> Seq.map (fun f -> f.PropertyType))
+      |> all
+    else Result.Error(NotRepresentable(string t))
+
+/// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.
+let checkSupported () : Result<unit, ProtocolError> =
+  [ typeof<Request>; typeof<Response> ]
+  |> List.fold (fun acc t -> acc |> Result.bind (fun () -> isSupported Set.empty t)) (Result.Ok())
+```
+
+reflection answers the same questions for every value of a type. the codec pays that cost once. PlanSlot holds a place for a recursive type, planCache stores finished slots, and planBuildLock serializes construction until every slot is complete (SageFs.FsiHost/FsiProtocol.fs:312#complete, SageFs.FsiHost/FsiProtocol.fs:345#ConcurrentDictionary, SageFs.FsiHost/FsiProtocol.fs:373#field.PropertyType). later values run through the published plan. TimeSpan crosses as ticks, and DateTimeOffset uses round-trip text (SageFs.FsiHost/FsiProtocol.fs:441#independent, SageFs.FsiHost/FsiProtocol.fs:440#System.Globalization.CultureInfo.InvariantCulture).
+
+the decisive line is SageFs.FsiHost/FsiProtocol.fs:420#serialized.
+
+```proof
+sed -n '419,430p' SageFs.FsiHost/FsiProtocol.fs
+---
+/// The finished plan of a type. A plan, once published, is never changed, so readers need no lock; building is
+/// serialized so two threads never build (or half-publish) the same recursive type.
+let private slotFor (t: Type) : PlanSlot =
+  match planCache.TryGetValue t with
+  | true, slot -> slot
+  | false, _ ->
+    lock planBuildLock (fun () ->
+      let building = System.Collections.Generic.Dictionary<Type, PlanSlot>()
+      let slot = slotWithin building t
+      for entry in building do
+        planCache.[entry.Key] <- entry.Value
+      slot)
+```
+
+the plan cache has a measured reason. a late AgentAfterEvalResult grows to about 276 KB, and per-value reflection used to cost 262 to 331 ms, with spikes up to 1.5 s (SageFs.Tests/FsiProtocolThroughputTests.fs:5#Measured, SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the throughput test keeps a realistic reply band of 200 to 330 KB and records best-of-seven floors of 8 MB/s decode and 18 MB/s encode (SageFs.Tests/FsiProtocolThroughputTests.fs:33#band, SageFs.Tests/FsiProtocolThroughputTests.fs:38#Floors). its comment records idle plan-codec rates of about 64 MB/s decode and 270 MB/s encode (SageFs.Tests/FsiProtocolThroughputTests.fs:39#270).
+
+the decisive line is SageFs.Tests/FsiProtocolThroughputTests.fs:5#Measured.
+
+```proof
+sed -n '3,8p' SageFs.Tests/FsiProtocolThroughputTests.fs
+---
+/// How fast the FSI host protocol's codec reads and writes the reply that grows late in a live-testing session.
+///
+/// Measured in production: an `AgentAfterEvalResult` grows to about 276 KB (every discovered test, every redirected
+/// method), and the worker spent 262 to 331 ms (up to 1.5 s) decoding one, about 1 ms per KB. The codec reasoned
+/// about the type AGAIN for every value (reflection per record, per union case, per list), which is where that time
+/// went. The floors below hold the codec to a plan worked out once per type.
+```
+
+the decisive line is SageFs.Tests/FsiProtocolThroughputTests.fs:38#Floors.
+
+```proof
+sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs
+---
+/// Timed runs; the fastest counts (`PerfBudget.minMs` also warms the code up first, so the plans and the JIT are ready).
+let private timedRuns = 7
+
+/// The size of the reply the production samples describe, in bytes: any measured reply must be in this band, so the
+/// floors are about a reply of that size and not about a toy.
+let private smallestRealisticReply = 200000
+let private largestRealisticReply = 330000
+
+/// Floors, in megabytes of JSON per second. Each is about the geometric mean of what the per-value reflection reaches
+/// (decode 0.8 to 1.1, encode 0.8 to 1.7) and what the plan codec reaches idle (decode about 64, encode about 270),
+/// so a loaded machine still clears them with a wide margin and the old codec cannot.
+let private decodeFloorMBps = 8.0
+let private encodeFloorMBps = 18.0
+```
+
+malformed input is a value. ProtocolError names NotJson, MissingField, WrongShape, UnknownCase and NotRepresentable (SageFs.FsiHost/FsiProtocol.fs:221#encoded). stop records the first error in document order, and later readers return a placeholder that the caller never uses (SageFs.FsiHost/FsiProtocol.fs:483#reported). decode returns Result and catches JSON syntax failures as NotJson (SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse).
+
+these windows prove the supported shape, the publication rule, the measured floors and the error path. the floors are test thresholds on realistic replies, and they do not promise a live socket rate.
+
+## what breaks
+
+a SageFs package reference in the shared file pulls a package into the user's host. the built-host ratchet rejects SageFs-owned assemblies in that closure, with the renamed host Harmony as its one exception (SageFs.Tests/FsiHostBuildTests.fs:275#closure).
+
+a hand-written wire string can drift from the union it names. the golden tests sample every union case and compare each encoded line with pinned text (SageFs.Tests/FsiProtocolTests.fs:138#reach, SageFs.Tests/FsiProtocolWireGoldenTests.fs:343#encodes). a missing union field is an error, not a default value (SageFs.FsiHost/FsiProtocol.fs:507#JsonValueKind.Object).
+
+publishing a PlanSlot before its recursive child is filled lets a reader see Text where a node belongs. the cache publishes only after slotWithin finishes the whole building dictionary (SageFs.FsiHost/FsiProtocol.fs:429#entry.Key, SageFs.FsiHost/FsiProtocol.fs:429#entry.Value).
+
+replacing the plan cache with a simpler codec needs evidence on realistic replies. a toy message or one warm run can hide the per-value reflection cost that produced the 262 to 331 ms decode (SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the replacement must clear the same size band and floors while keeping the golden wire contract.
+
+## where it fits
+
+read `host-build-cache` first for the SDK and source closure. then read FsiProtocol.fs in this order: Request, Response, ProtocolError, checkSupported, Plan, slotFor and decode. `host-lifecycle` adds request ids, pending calls and process endings. `session-seam` maps these wire values into the worker-facing session port.
+
+## try it
+
+1. take the malformed request {"case":"Eval","fields":{"id":1}}.
+2. follow propertyOf as it asks for code, then follow stop as it records MissingField.
+3. run the decoder window below. the Result.Error path returns the typed reason, and the JSON exception path returns NotJson.
+
+the decisive line is SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse.
+
+```proof
+sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs
+---
+let private decode<'T> (line: string) : Result<'T, ProtocolError> =
+  try
+    use document = JsonDocument.Parse line
+    let outcome = ReadOutcome()
+    let value = readPlan outcome (slotFor typeof<'T>).Plan document.RootElement
+    match outcome.Verdict with
+    | Result.Ok _ -> Result.Ok(value :?> 'T)
+    | Result.Error error -> Result.Error error
+  with :? JsonException as ex ->
+    Result.Error(NotJson ex.Message)
+```

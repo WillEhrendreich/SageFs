@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/OrphanTempDirSweep.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/OrphanTempDirSweep.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.OrphanTempDirSweep
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  /// The general mechanism behind every &quot;materializes a private directory
+<a id="L7"></a>   7  /// under the OS temp root, per session/process, with no shared owner&quot; leak
+<a id="L8"></a>   8  /// in SageFs: `sagefs-host-adopt-*` private launch roots (680-835MB each —
+<a id="L9"></a>   9  /// see HostCoreAdoption) and isolated `sagefs-test/&lt;guid&gt;` daemon data dirs
+<a id="L10"></a>  10  /// (SAGEFS_DATA_DIR). Both are created by one process for another process&#39;s
+<a id="L11"></a>  11  /// (or its own future) exclusive use, and both are only ever cleaned up by
+<a id="L12"></a>  12  /// an in-process `finally`/`Exited` handler — which never runs if that
+<a id="L13"></a>  13  /// process is killed (`kill -9`, OOM, a force-exit sweep) before it gets a
+<a id="L14"></a>  14  /// chance. The fix is the same shape as `ShadowCopy.staleShadowDirs`,
+<a id="L15"></a>  15  /// generalized: a directory records its owning process&#39;s pid in a marker
+<a id="L16"></a>  16  /// file as soon as that owner is known, so a LATER process — not
+<a id="L17"></a>  17  /// necessarily the one that created it, and not necessarily even a restart
+<a id="L18"></a>  18  /// of the same daemon — can prove the owner is gone before deleting
+<a id="L19"></a>  19  /// anything it did not create itself.
+<a id="L20"></a>  20  ///
+<a id="L21"></a>  21  /// Fail-closed throughout: a directory with no marker (predates this fix,
+<a id="L22"></a>  22  /// or its owner hasn&#39;t finished registering yet), an unparsable marker, or
+<a id="L23"></a>  23  /// an owner whose liveness cannot be determined is NEVER a sweep candidate.
+<a id="L24"></a>  24  /// Deleting a live process&#39;s directory out from under it is far worse than
+<a id="L25"></a>  25  /// leaking one — this is a &quot;prove orphaned&quot;, never a &quot;prove still needed&quot;,
+<a id="L26"></a>  26  /// check.
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// Record `pid` as the owner of `dir` by writing `markerFileName` inside
+<a id="L29"></a>  29  /// it. Best-effort: a write failure just means this directory can never be
+<a id="L30"></a>  30  /// proven orphaned later (the fail-closed direction), not that the
+<a id="L31"></a>  31  /// caller&#39;s own work fails.
+<a id="L32"></a>  32  let writeOwnerPid (markerFileName: string) (dir: string) (pid: int) : unit =
+<a id="L33"></a>  33    try File.WriteAllText(Path.Combine(dir, markerFileName), string pid)
+<a id="L34"></a>  34    with _ -&gt; ()
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// The pid recorded for `dir` via `markerFileName`, if the marker exists
+<a id="L37"></a>  37  /// and parses to a positive pid. `None` on any other outcome (missing,
+<a id="L38"></a>  38  /// unreadable, garbled) — never throws.
+<a id="L39"></a>  39  let readOwnerPid (markerFileName: string) (dir: string) : int option =
+<a id="L40"></a>  40    let path = Path.Combine(dir, markerFileName)
+<a id="L41"></a>  41    try
+<a id="L42"></a>  42      match File.Exists path with
+<a id="L43"></a>  43      | false -&gt; None
+<a id="L44"></a>  44      | true -&gt;
+<a id="L45"></a>  45        match Int32.TryParse((File.ReadAllText path).Trim()) with
+<a id="L46"></a>  46        | true, pid when pid &gt; 0 -&gt; Some pid
+<a id="L47"></a>  47        | _ -&gt; None
+<a id="L48"></a>  48    with _ -&gt; None
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// Pure: which of `dirs` are provably orphaned — they have a recorded
+<a id="L51"></a>  51  /// owner pid AND that owner&#39;s liveness is `Gone`. A directory with no
+<a id="L52"></a>  52  /// marker, a live owner, or an owner whose liveness cannot be determined
+<a id="L53"></a>  53  /// is always kept.
+<a id="L54"></a>  54  let stale
+<a id="L55"></a>  55    (readMarker: string -&gt; int option)
+<a id="L56"></a>  56    (liveness: int -&gt; ShadowCopy.OwnerLiveness)
+<a id="L57"></a>  57    (dirs: string list)
+<a id="L58"></a>  58    : string list =
+<a id="L59"></a>  59    dirs
+<a id="L60"></a>  60    |&gt; List.filter (fun dir -&gt;
+<a id="L61"></a>  61      match readMarker dir with
+<a id="L62"></a>  62      | None -&gt; false
+<a id="L63"></a>  63      | Some pid -&gt;
+<a id="L64"></a>  64        match liveness pid with
+<a id="L65"></a>  65        | ShadowCopy.OwnerLiveness.Gone -&gt; true
+<a id="L66"></a>  66        | ShadowCopy.OwnerLiveness.Running
+<a id="L67"></a>  67        | ShadowCopy.OwnerLiveness.Unknown -&gt; false)
+<a id="L68"></a>  68  
+<a id="L69"></a>  69  /// Best-effort size of a directory tree, for reclaimed-space reporting.
+<a id="L70"></a>  70  /// Never throws: an unreadable file or subdirectory contributes 0 rather
+<a id="L71"></a>  71  /// than failing the whole measurement.
+<a id="L72"></a>  72  let directorySizeBytes (dir: string) : int64 =
+<a id="L73"></a>  73    try
+<a id="L74"></a>  74      Directory.EnumerateFiles(dir, &quot;*&quot;, SearchOption.AllDirectories)
+<a id="L75"></a>  75      |&gt; Seq.sumBy (fun f -&gt; try FileInfo(f).Length with _ -&gt; 0L)
+<a id="L76"></a>  76    with _ -&gt; 0L
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  /// `sweep`, but only for directories nobody has written to for `minAge`: a run that just crashed keeps its
+<a id="L79"></a>  79  /// leftovers for a person to read, and the sweep that comes later takes them. A zero age is no age filter.
+<a id="L80"></a>  80  let sweepOlderThan
+<a id="L81"></a>  81    (parentDir: string)
+<a id="L82"></a>  82    (namePattern: string)
+<a id="L83"></a>  83    (markerFileName: string)
+<a id="L84"></a>  84    (liveness: int -&gt; ShadowCopy.OwnerLiveness)
+<a id="L85"></a>  85    (minAge: TimeSpan)
+<a id="L86"></a>  86    (now: DateTime)
+<a id="L87"></a>  87    : (string * int64) list =
+<a id="L88"></a>  88    try
+<a id="L89"></a>  89      match Directory.Exists parentDir with
+<a id="L90"></a>  90      | false -&gt; []
+<a id="L91"></a>  91      | true -&gt;
+<a id="L92"></a>  92        Directory.GetDirectories(parentDir, namePattern)
+<a id="L93"></a>  93        |&gt; Array.toList
+<a id="L94"></a>  94        |&gt; List.filter (fun dir -&gt;
+<a id="L95"></a>  95          match minAge &gt; TimeSpan.Zero with
+<a id="L96"></a>  96          | false -&gt; true
+<a id="L97"></a>  97          | true -&gt; now - Directory.GetLastWriteTimeUtc dir &gt;= minAge)
+<a id="L98"></a>  98        |&gt; stale (readOwnerPid markerFileName) liveness
+<a id="L99"></a>  99        |&gt; List.choose (fun dir -&gt;
+<a id="L100"></a> 100          let size = directorySizeBytes dir
+<a id="L101"></a> 101          try
+<a id="L102"></a> 102            Directory.Delete(dir, true)
+<a id="L103"></a> 103            Some(dir, size)
+<a id="L104"></a> 104          with _ -&gt; None)
+<a id="L105"></a> 105    with _ -&gt; []
+<a id="L106"></a> 106  
+<a id="L107"></a> 107  /// Deletes every directory matching `namePattern` directly under
+<a id="L108"></a> 108  /// `parentDir` whose owner (recorded via `markerFileName`) is provably
+<a id="L109"></a> 109  /// gone. Best-effort per directory: a locked or partially-deleted
+<a id="L110"></a> 110  /// directory is skipped, never thrown. A missing `parentDir` (nothing has
+<a id="L111"></a> 111  /// ever leaked there) sweeps to nothing rather than erroring. Returns
+<a id="L112"></a> 112  /// `(path, reclaimedBytes)` for every directory actually removed, for
+<a id="L113"></a> 113  /// startup/periodic-log visibility.
+<a id="L114"></a> 114  let sweep
+<a id="L115"></a> 115    (parentDir: string)
+<a id="L116"></a> 116    (namePattern: string)
+<a id="L117"></a> 117    (markerFileName: string)
+<a id="L118"></a> 118    (liveness: int -&gt; ShadowCopy.OwnerLiveness)
+<a id="L119"></a> 119    : (string * int64) list =
+<a id="L120"></a> 120    sweepOlderThan parentDir namePattern markerFileName liveness TimeSpan.Zero DateTime.UtcNow
+<a id="L121"></a> 121  
+<a id="L122"></a> 122  
+</pre></body></html>

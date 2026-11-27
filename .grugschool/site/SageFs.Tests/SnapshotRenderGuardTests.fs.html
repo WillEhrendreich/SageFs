@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/SnapshotRenderGuardTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/SnapshotRenderGuardTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.SnapshotRenderGuardTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open Expecto
+<a id="L4"></a>   4  open Expecto.Flip
+<a id="L5"></a>   5  open FsCheck
+<a id="L6"></a>   6  open FsCheck.FSharp
+<a id="L7"></a>   7  open SageFs.Server.Dashboard
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  /// Roast-6 Finding #10: `renderMainContent snap |&gt; renderNode` used to run on
+<a id="L10"></a>  10  /// every SSE tick, per connection, before the byte-compare against the last
+<a id="L11"></a>  11  /// sent HTML ever ran — an unchanged tick still paid for the full whole-page
+<a id="L12"></a>  12  /// render and HTML-string materialization. `SnapshotRenderGuard.decide` is
+<a id="L13"></a>  13  /// the pure short-circuit: it decides render-vs-skip from the built
+<a id="L14"></a>  14  /// `DashboardSnapshot` alone, with no server, no HTTP context, and no call
+<a id="L15"></a>  15  /// into renderMainContent/renderNode — so it is testable in complete
+<a id="L16"></a>  16  /// isolation from the live SSE stream.
+<a id="L17"></a>  17  ///
+<a id="L18"></a>  18  /// `SnapshotVersion` construction is private outside SnapshotRenderGuard
+<a id="L19"></a>  19  /// (mirroring WorkerProtocol.SessionId), so these tests build expected
+<a id="L20"></a>  20  /// versions via `SnapshotVersion.initial`/`.next` — &quot;one bump&quot;, &quot;two bumps&quot;
+<a id="L21"></a>  21  /// — rather than any int literal.
+<a id="L22"></a>  22  let private oneBump = SnapshotRenderGuard.SnapshotVersion.next SnapshotRenderGuard.SnapshotVersion.initial
+<a id="L23"></a>  23  let private twoBumps = SnapshotRenderGuard.SnapshotVersion.next oneBump
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  [&lt;Tests&gt;]
+<a id="L26"></a>  26  let tests = testList &quot;SnapshotRenderGuard — render only when the snapshot actually changed&quot; [
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    test &quot;WHY — the first tick has nothing to compare against, so it always renders&quot; {
+<a id="L29"></a>  29      SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;
+<a id="L30"></a>  30      |&gt; Expect.equal &quot;first tick renders&quot;
+<a id="L31"></a>  31        (SnapshotRenderGuard.Decision.Render { LastRendered = Some &quot;content-a&quot;; Version = oneBump })
+<a id="L32"></a>  32    }
+<a id="L33"></a>  33  
+<a id="L34"></a>  34    test &quot;WHY — an identical snapshot on the next tick is Skip, so renderMainContent/renderNode never run for it&quot; {
+<a id="L35"></a>  35      let firstDecision = SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;
+<a id="L36"></a>  36      match firstDecision with
+<a id="L37"></a>  37      | SnapshotRenderGuard.Decision.Render memoryAfterFirst -&gt;
+<a id="L38"></a>  38        SnapshotRenderGuard.decide memoryAfterFirst &quot;content-a&quot;
+<a id="L39"></a>  39        |&gt; Expect.equal &quot;unchanged content is Skip&quot; SnapshotRenderGuard.Decision.Skip
+<a id="L40"></a>  40      | SnapshotRenderGuard.Decision.Skip -&gt;
+<a id="L41"></a>  41        failtest &quot;the first tick must always render&quot;
+<a id="L42"></a>  42    }
+<a id="L43"></a>  43  
+<a id="L44"></a>  44    test &quot;WHY — a genuinely different snapshot renders and bumps the version by exactly one&quot; {
+<a id="L45"></a>  45      let firstDecision = SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;
+<a id="L46"></a>  46      match firstDecision with
+<a id="L47"></a>  47      | SnapshotRenderGuard.Decision.Render memoryAfterFirst -&gt;
+<a id="L48"></a>  48        SnapshotRenderGuard.decide memoryAfterFirst &quot;content-b&quot;
+<a id="L49"></a>  49        |&gt; Expect.equal &quot;changed content renders with version + 1&quot;
+<a id="L50"></a>  50          (SnapshotRenderGuard.Decision.Render { LastRendered = Some &quot;content-b&quot;; Version = twoBumps })
+<a id="L51"></a>  51      | SnapshotRenderGuard.Decision.Skip -&gt;
+<a id="L52"></a>  52        failtest &quot;the first tick must always render&quot;
+<a id="L53"></a>  53    }
+<a id="L54"></a>  54  
+<a id="L55"></a>  55    test &quot;WHY — a Skip never advances the version, because nothing was rendered&quot; {
+<a id="L56"></a>  56      let firstDecision = SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial &quot;content-a&quot;
+<a id="L57"></a>  57      match firstDecision with
+<a id="L58"></a>  58      | SnapshotRenderGuard.Decision.Render memoryAfterFirst -&gt;
+<a id="L59"></a>  59        match SnapshotRenderGuard.decide memoryAfterFirst &quot;content-a&quot; with
+<a id="L60"></a>  60        | SnapshotRenderGuard.Decision.Skip -&gt; ()
+<a id="L61"></a>  61        | SnapshotRenderGuard.Decision.Render _ -&gt; failtest &quot;unchanged content must not render&quot;
+<a id="L62"></a>  62        // The version this connection remembers is still the one from the
+<a id="L63"></a>  63        // render that actually happened — a Skip carries no new version.
+<a id="L64"></a>  64        memoryAfterFirst.Version
+<a id="L65"></a>  65        |&gt; Expect.equal &quot;version unchanged by a Skip&quot; oneBump
+<a id="L66"></a>  66      | SnapshotRenderGuard.Decision.Skip -&gt;
+<a id="L67"></a>  67        failtest &quot;the first tick must always render&quot;
+<a id="L68"></a>  68    }
+<a id="L69"></a>  69  
+<a id="L70"></a>  70    testProperty &quot;WHY — a bumped version triggers exactly one render: a repeated candidate right after a render is always Skip&quot; &lt;|
+<a id="L71"></a>  71      fun (a: int) (b: int) -&gt;
+<a id="L72"></a>  72        (a &lt;&gt; b) ==&gt;
+<a id="L73"></a>  73          lazy (
+<a id="L74"></a>  74            match SnapshotRenderGuard.decide SnapshotRenderGuard.RenderMemory.initial a with
+<a id="L75"></a>  75            | SnapshotRenderGuard.Decision.Skip -&gt; false // the first tick must always render
+<a id="L76"></a>  76            | SnapshotRenderGuard.Decision.Render memoryAfterA -&gt;
+<a id="L77"></a>  77              let repeatIsSkip =
+<a id="L78"></a>  78                match SnapshotRenderGuard.decide memoryAfterA a with
+<a id="L79"></a>  79                | SnapshotRenderGuard.Decision.Skip -&gt; true
+<a id="L80"></a>  80                | SnapshotRenderGuard.Decision.Render _ -&gt; false
+<a id="L81"></a>  81              let changeRendersOnce =
+<a id="L82"></a>  82                match SnapshotRenderGuard.decide memoryAfterA b with
+<a id="L83"></a>  83                | SnapshotRenderGuard.Decision.Render memoryAfterB -&gt;
+<a id="L84"></a>  84                  memoryAfterB.Version = SnapshotRenderGuard.SnapshotVersion.next memoryAfterA.Version
+<a id="L85"></a>  85                | SnapshotRenderGuard.Decision.Skip -&gt; false
+<a id="L86"></a>  86              repeatIsSkip &amp;&amp; changeRendersOnce
+<a id="L87"></a>  87          )
+<a id="L88"></a>  88  
+<a id="L89"></a>  89    testProperty &quot;WHY — replaying any sequence of ticks always ends remembering the last value in the sequence, whether that tick rendered or was skipped&quot; &lt;|
+<a id="L90"></a>  90      fun (values: int list) -&gt;
+<a id="L91"></a>  91        not (List.isEmpty values) ==&gt;
+<a id="L92"></a>  92          lazy (
+<a id="L93"></a>  93            let finalMemory =
+<a id="L94"></a>  94              values
+<a id="L95"></a>  95              |&gt; List.fold
+<a id="L96"></a>  96                (fun memory candidate -&gt;
+<a id="L97"></a>  97                  match SnapshotRenderGuard.decide memory candidate with
+<a id="L98"></a>  98                  | SnapshotRenderGuard.Decision.Render newMemory -&gt; newMemory
+<a id="L99"></a>  99                  | SnapshotRenderGuard.Decision.Skip -&gt; memory)
+<a id="L100"></a> 100                SnapshotRenderGuard.RenderMemory.initial
+<a id="L101"></a> 101            finalMemory.LastRendered = Some (List.last values)
+<a id="L102"></a> 102          )
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    testProperty &quot;WHY — the version never decreases across any sequence of ticks, rendered or skipped&quot; &lt;|
+<a id="L105"></a> 105      fun (values: int list) -&gt;
+<a id="L106"></a> 106        let memories =
+<a id="L107"></a> 107          values
+<a id="L108"></a> 108          |&gt; List.scan
+<a id="L109"></a> 109            (fun memory candidate -&gt;
+<a id="L110"></a> 110              match SnapshotRenderGuard.decide memory candidate with
+<a id="L111"></a> 111              | SnapshotRenderGuard.Decision.Render newMemory -&gt; newMemory
+<a id="L112"></a> 112              | SnapshotRenderGuard.Decision.Skip -&gt; memory)
+<a id="L113"></a> 113            SnapshotRenderGuard.RenderMemory.initial
+<a id="L114"></a> 114        memories
+<a id="L115"></a> 115        |&gt; List.pairwise
+<a id="L116"></a> 116        |&gt; List.forall (fun (before, after) -&gt; after.Version &gt;= before.Version)
+<a id="L117"></a> 117  ]
+<a id="L118"></a> 118  
+</pre></body></html>

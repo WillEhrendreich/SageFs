@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A big landing waits on the run's progress, and a build-input change does not select the whole assembly</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-big-landing-waits-on-the-runs-progress-and-a-build-input-change-does-not-select-the-whole-assembly">A big landing waits on the run's progress, and a build-input change does not select the whole assembly</h1>
+<p>Roadmap item: <code>big-landings-pass-the-verifier</code> (Built, Agents). Plan written 2026-11-08 against master cfdd0eb0, built 2026-11-09 against master d4a66a21.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done (the commit that adds <code>SageFs.Core/Features/RunStall.fs</code>). Step 6, a real landing through a real daemon, has not run, and what is unproven is listed at the end.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M for the progress-based stop, S to M for the smaller set</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none; on master</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">59a67142. Filtered runs only: the <code>RunStall</code>, <code>DST the wait on a test run</code>, <code>ProjectFileChange</code>, <code>DST which files a compile-list edit can affect</code> and <code>Cohort landing verification</code> lists ran 26, 13, 31, 12 and 15 with nothing failing, and the <code>CohortLandingVerify</code>, <code>Timeouts</code> and <code>Settings panel render</code> lists passed. The ratchet lane ran 554 with six red, none in a file of this item. No unfiltered tier has run.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Install this build as the daemon and land a real project-file change through the cohort (step 6). Until the daemon runs this build, the worker still cancels a run two minutes after it starts: the measurement below is that.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">The stall window replaces <code>globalTestRun</code> and keeps its two-minute value. The gate looks at the run once per window and calls it stalled when the count of reported tests did not move across one window. A project file change that is not a compile-list edit runs the whole suite, and so does any other build input (props, targets, a lock file, the SDK pin, a resource). A compile-list-only edit selects the tests that cover the files whose meaning it can have changed, read from the file texts. The floor stays.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">See &ldquo;What the measurement found&rdquo; and &ldquo;The order rule is not enough&rdquo;.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A landing that changes a project file or a shared source file such as <code>SageFs.Core/Timeouts.fs</code> is verified by the cohort's landing gate and not by hand. The gate keeps waiting for as long as tests are still reporting results, and ends a run that has stopped reporting, with the number that did and the number that did not. When a change cannot affect a test (a project file that only adds a source file), the landing does not run the whole assembly for it. Fail-closed stays: a test that is not a confirmed <code>Passed</code> still counts as failing.</p>
+<h2 id="what-shipped">What shipped</h2>
+<p>The wait.</p>
+<ul>
+<li><code>RunStall</code> (<code>SageFs.Core/Features/RunStall.fs</code>, pure over the looks, BCL only). <code>judge</code> says <code>Finished</code>, <code>KeepWaiting</code> or <code>Stalled</code> from the look at the previous slice and the look now: the same count of reported tests a window apart is a stall, a higher count is progress, and a run not started at two looks is <code>NeverStarted</code>. <code>await</code> is the loop around it with two ports, the same shape as <code>IntegrationSettle.await</code>. <code>watchWith</code> runs a real run under the watch and cancels it on a stall.</li>
+<li><code>Timeouts.testRunStallWindow</code> replaces <code>globalTestRun</code>, and <code>livetest.testRunStallWindowSeconds</code> replaces <code>livetest.globalTestRunTimeoutSeconds</code>. A run is judged by <code>RunStall.effectiveWindow</code>: never less than twice the per-test timeout, because a test may take that long to report.</li>
+<li><code>LiveTestingExecutors.executeFiltered</code> has no deadline of its own. A hung test is bounded by the per-test timeout and a caller cancels the token. The worker's two callers (<code>WorkerHttpTransport</code> for the stream and <code>WorkerMain</code> for the plain run, which also had its own <code>30 s plus a tenth of a second per test</code> cap) run it through <code>RunStall.watch</code>, so the cap that was in two places is in none.</li>
+<li><code>CohortLandingVerify.awaitRun</code> replaces the two budgeted waits in <code>runTestsInSession</code>: one loop, <code>RunStall.await</code> over <code>advance</code>, <code>lookAt</code> and <code>RequestedRuns.reportedIn</code>, which counts the requested tests with a result stamped by this run's generation. A stall answers <code>Error</code> naming how many reported and how many did not, and the landing does not fast-forward. <code>failingOf</code> and the generation stamp are unchanged, so a test that never reported still fails the landing.</li>
+</ul>
+<p>The smaller set.</p>
+<ul>
+<li><code>ProjectFileChange</code> (<code>SageFs.Core/Features/ProjectFileChange.fs</code>, pure). <code>diff</code> turns a project file's two texts into a closed set of changes: <code>CompileList</code>, <code>ReferenceChanged</code>, <code>PackageChanged</code>, <code>PropertyChanged</code>, <code>OtherItemChanged</code>, <code>Unreadable</code>, <code>ProjectCreated</code>, <code>ProjectDeleted</code>, <code>OtherBuildInput</code>. Whitespace and comments are no change. <code>forcesWholeSuite</code> is true for every kind but <code>CompileList</code>. <code>select</code> says <code>WholeSuite</code> with the reasons, or <code>NarrowToFiles</code>.</li>
+<li><code>affectedFiles</code> is the rule for a compile-list edit. A file's meaning is its text and the meanings of the files compiled before it that it can see, in order. So a file is affected when the sequence of files before it that it can see differs between the two lists, or when it can see an affected file. <code>factsOfText</code> says what a file can be seen through: a module is reached by its own name, so a file that never names it cannot see it. A namespace that declares a type, an <code>AutoOpen</code> module, an extension or a file it cannot read is opaque and everything after it is affected.</li>
+<li><code>DaemonMode.verifyByRebuild</code> takes the selection. The whole suite runs for <code>WholeSuite</code>. For <code>NarrowToFiles</code> the tests that cover those files run, plus the tests the rebuild discovered that were not known before, plus the tests that cover the landing's existing source files with the floor they always had. The floor for the landing as a whole stays: a selection of nothing runs every test.</li>
+</ul>
+<h2 id="what-the-measurement-found">What the measurement found</h2>
+<p>Timed on 2026-11-09 in a session on <code>SageFs.Tests</code> (category <code>unit</code>) at a load average of 45 (other agents building on the same machine), against a daemon that does not run this fix: 18886 tests requested, the run ended at the old two-minute cap with 1688 passed, 1 failed, 4 skipped and 17193 that did not report. That is the defect, measured through the session. It says the machine managed about 14 results a second at that load, so a whole run through the verifier would take about 22 minutes there and 4 minutes 24 seconds when the machine is quiet (the earlier direct timing). It was not run to the end: the daemon is the user's and only an install of this build makes the worker stop cutting at the clock.</p>
+<p>The daemon's model records each result as it arrives. The performer batches results (25 or 200 ms) into <code>TestResultsBatch</code>, which stamps each with the run's generation, so the count the gate watches rises during the run.</p>
+<p>How many tests a change to <code>SageFs.Core/Timeouts.fs</code> selects was not measured. Coverage in the integration session is cold until tests have run in it, and a cold test counts as affected, so the figure depends on whether the session had run anything.</p>
+<h2 id="the-order-rule-is-not-enough">The order rule is not enough</h2>
+<p>The first version of the classifier used the compile order alone: the files from the first difference on. On the real lists that was 935 of 1096 files for two test files inserted in the middle of <code>SageFs.Tests</code>, and 116 for one file inserted in the middle of <code>SageFs.Core</code>. With the file texts read, the same two edits select the new files only. The order rule stays as the upper bound (<code>reshapedFiles</code>) and <code>CompileListSim</code> checks that the classifier never goes past it.</p>
+<h2 id="tests">Tests</h2>
+<ul>
+<li><code>RunStallTests</code>: the judgement by example, three properties (a count that rises is never called stalled, the first look that does not rise ends it, one quiet look after any rise ends it), the loop over scripted looks, and <code>watchWith</code> with windows the test ends itself (a stall names the count that did not report, a run that reports in every window over forty windows is never cancelled, the caller's token is <code>Cancelled</code>, a failure in the work reaches the caller, and the real executor under the watch).</li>
+<li><code>RunStallSim</code> and <code>RunStallSimTests</code>: the real <code>RunStall.await</code> over seeded scripts on a virtual clock, five named invariants, the cohort's 19067-test run (2.2 windows) finishing, 538 of 19067 and then quiet naming 538 and 18529, and a twin with the fixed deadline that cuts the cohort's run at one window.</li>
+<li><code>CohortLandingVerifyDstTests</code> (new list): the real <code>SageFsUpdate.update</code> and <code>awaitRun</code> over a worker script on a virtual clock. A 2000-test run over 2.2 windows lands exact. A run that goes quiet is an <code>Error</code> naming its count and is never an <code>Ok</code>. Two twins: the old budgeted wait over a worker that cuts at the cap answers <code>Ok</code> with 1000 or more tests failing for a run whose tests all pass, and the new wait over a worker that still cuts is not exact either, which is why the cap in the worker is part of the fix.</li>
+<li><code>ProjectFileChangeTests</code>, <code>CompileListSimTests</code>: the diff kinds, the rule, the scan, three properties, and the simulation over 1500 seeded edits (append, insertion that may shadow a name, removal, move) against F#'s own rule written apart from the classifier. SAFETY holds for the real classifier. Three twins are caught (added files only, no transitive step, off by one) and the order rule is shown safe and not narrow.</li>
+<li><code>CohortGitTests</code>: <code>fileAt</code> and <code>existsAt</code> against a real repository (an <code>[Integration]</code> list, run with <code>--integration-host</code>).</li>
+</ul>
+<h2 id="what-is-still-unproven">What is still unproven</h2>
+<ul>
+<li>A real landing of a project file change through a real daemon (step 6). No landing ran.</li>
+<li>Whether the daemon, running this build, finishes a 19000-test run through the verifier, and how long it takes.</li>
+<li>The rule that a module is reached only by naming it. It is F#'s name resolution as I read it and the simulation proves the algorithm against that reading. The scan is regular expressions over text. A construct I did not think of that makes a file visible without its name, or a file the scan reads as a plain module that is not, would select too little. The scan errs to opaque on anything it does not recognise, and a file it cannot read is opaque.</li>
+<li>Projects that reference the changed project. A new type that shadows one a downstream file already opens is left to the build and the release gate.</li>
+<li>Other build inputs (props, targets, lock files, a resource) now run the whole suite. Before, they narrowed by whatever else was in the diff. This is stricter on purpose and costs run time on a landing that bumps a package.</li>
+<li><code>existsAt</code> answers &ldquo;no&rdquo; when git cannot resolve the commit, so a failing git call reads a changed source file as one the landing added and leaves it out of the floor.</li>
+<li>Time to run <code>Timeouts.fs</code>'s selection was not measured (see above).</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,724 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/FsiHostClient.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/FsiHostClient.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// SageFs&#39;s side of the isolated FSI host: spawns the host (built by FsiHostBuild), does the port
+<a id="L2"></a>   2  /// handshake, and multiplexes requests over the FsiProtocol socket. The host&#39;s stdout/stderr are drained
+<a id="L3"></a>   3  /// continuously (an undrained pipe deadlocks a chatty child before it ever prints its ready line).
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  /// A call NEVER hangs on a dead host: when the connection closes, every pending call completes as lost
+<a id="L6"></a>   6  /// and so does every later call.
+<a id="L7"></a>   7  module SageFs.FsiHostClient
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  open System
+<a id="L10"></a>  10  open System.Collections.Concurrent
+<a id="L11"></a>  11  open System.Diagnostics
+<a id="L12"></a>  12  open System.IO
+<a id="L13"></a>  13  open System.Net
+<a id="L14"></a>  14  open System.Net.Sockets
+<a id="L15"></a>  15  open System.Text
+<a id="L16"></a>  16  open System.Threading
+<a id="L17"></a>  17  open System.Threading.Tasks
+<a id="L18"></a>  18  open SageFs.FsiHost.FsiProtocol
+<a id="L19"></a>  19  open SageFs.ProcessEnvironment
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// How one eval call ended from the caller&#39;s point of view.
+<a id="L22"></a>  22  type EvalCall =
+<a id="L23"></a>  23    | Completed of outcome: EvalOutcome * diagnostics: FsiDiagnostic list * cost: EvalCost
+<a id="L24"></a>  24    | HostLost of reason: string
+<a id="L25"></a>  25    /// The host process went away on its own while in service. Its state, and the session&#39;s, are gone.
+<a id="L26"></a>  26    | HostCrashed of crash: HostCrash
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// A non-eval request&#39;s answer, or the fact that the host was lost first.
+<a id="L29"></a>  29  type HostCall&lt;&#39;T&gt; =
+<a id="L30"></a>  30    | Answered of &#39;T
+<a id="L31"></a>  31    | HostGone of reason: string
+<a id="L32"></a>  32  
+<a id="L33"></a>  33  /// Why a host could not be started. Every case that has one carries the host&#39;s own last output.
+<a id="L34"></a>  34  type StartError =
+<a id="L35"></a>  35    | CouldNotStartProcess of command: string * detail: string
+<a id="L36"></a>  36    | NoPortReported of timeoutMs: int * hostOutput: string
+<a id="L37"></a>  37    | ConnectFailed of detail: string * hostOutput: string
+<a id="L38"></a>  38    | NotReady of timeoutMs: int * hostOutput: string
+<a id="L39"></a>  39    | ClosedBeforeReady of hostOutput: string
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  let describeStartError (error: StartError) : string =
+<a id="L42"></a>  42    let withOutput (message: string) (output: string) =
+<a id="L43"></a>  43      if output.Length = 0 then message else message + &quot;\nHost output:\n&quot; + output
+<a id="L44"></a>  44    match error with
+<a id="L45"></a>  45    | CouldNotStartProcess(command, detail) -&gt; sprintf &quot;could not start the FSI host (%s): %s&quot; command detail
+<a id="L46"></a>  46    | NoPortReported(timeoutMs, output) -&gt; withOutput (sprintf &quot;the FSI host did not report a port within %d ms&quot; timeoutMs) output
+<a id="L47"></a>  47    | ConnectFailed(detail, output) -&gt; withOutput (sprintf &quot;could not connect to the FSI host: %s&quot; detail) output
+<a id="L48"></a>  48    | NotReady(timeoutMs, output) -&gt; withOutput (sprintf &quot;the FSI host did not become ready within %d ms&quot; timeoutMs) output
+<a id="L49"></a>  49    | ClosedBeforeReady output -&gt; withOutput &quot;the FSI host closed the connection before it was ready&quot; output
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  type StartOptions =
+<a id="L52"></a>  52    { HostDll: string
+<a id="L53"></a>  53      Dotnet: string
+<a id="L54"></a>  54      /// The complete FSI command line (starting with &quot;fsi&quot;), one argument per element.
+<a id="L55"></a>  55      FsiArgs: string list
+<a id="L56"></a>  56      WorkingDir: string
+<a id="L57"></a>  57      /// Extra environment for the host process, e.g. RuntimeCompat.rollForwardEnv.
+<a id="L58"></a>  58      Environment: (string * string) list
+<a id="L59"></a>  59      /// The project&#39;s own copies of libraries the host also carries, loaded into the host at launch in
+<a id="L60"></a>  60      /// place of the host&#39;s. `AsBuilt` for most sessions. See HostAdaptation.
+<a id="L61"></a>  61      Libraries: HostAdaptation.HostLibraries
+<a id="L62"></a>  62      /// Text the user&#39;s code (or FSI itself) wrote to the console.
+<a id="L63"></a>  63      OnOutput: OutputStream -&gt; string -&gt; unit
+<a id="L64"></a>  64      /// Host stdout/stderr lines that are not protocol (diagnostics for the daemon log).
+<a id="L65"></a>  65      OnLog: string -&gt; unit
+<a id="L66"></a>  66      StartupTimeoutMs: int }
+<a id="L67"></a>  67  
+<a id="L68"></a>  68  let private portPrefix = &quot;FSIHOST_PORT=&quot;
+<a id="L69"></a>  69  
+<a id="L70"></a>  70  /// What a pending request is completed with: the host&#39;s response, or the reason it was lost.
+<a id="L71"></a>  71  type private Reply =
+<a id="L72"></a>  72    | Got of Response
+<a id="L73"></a>  73    | Gone of HostEnd
+<a id="L74"></a>  74  
+<a id="L75"></a>  75  let private describeEnd (hostEnd: HostEnd) : string =
+<a id="L76"></a>  76    match hostEnd with
+<a id="L77"></a>  77    | Retired -&gt; &quot;the FSI host session was disposed&quot;
+<a id="L78"></a>  78    | Crashed crash -&gt; HostCrash.describe crash
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// What a cancelled request does when the host does not answer after being interrupted.
+<a id="L81"></a>  81  type private CancelGrace =
+<a id="L82"></a>  82    /// Keep waiting: the request is a short read or check, and a host that is busy answers it when it can.
+<a id="L83"></a>  83    | NoKill
+<a id="L84"></a>  84    /// An eval: the host has this long to say it stopped, then it is killed so the session does not stay stuck.
+<a id="L85"></a>  85    | KillAfter of TimeSpan
+<a id="L86"></a>  86  
+<a id="L87"></a>  87  /// The host process, as far as a session needs it: its id, when it exits (with its code), and a way to kill it.
+<a id="L88"></a>  88  type HostProcess =
+<a id="L89"></a>  89    { Id: int
+<a id="L90"></a>  90      Exit: Task&lt;int&gt;
+<a id="L91"></a>  91      Kill: unit -&gt; unit }
+<a id="L92"></a>  92  
+<a id="L93"></a>  93  module HostProcess =
+<a id="L94"></a>  94    let ofProcess (proc: Process) : HostProcess =
+<a id="L95"></a>  95      let exit = TaskCompletionSource&lt;int&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L96"></a>  96      proc.EnableRaisingEvents &lt;- true
+<a id="L97"></a>  97      proc.Exited.Add(fun _ -&gt; exit.TrySetResult(try proc.ExitCode with _ -&gt; -1) |&gt; ignore)
+<a id="L98"></a>  98      if proc.HasExited then exit.TrySetResult proc.ExitCode |&gt; ignore
+<a id="L99"></a>  99      { Id = proc.Id
+<a id="L100"></a> 100        Exit = exit.Task
+<a id="L101"></a> 101        Kill = fun () -&gt; (try proc.Kill true with _ -&gt; ()) }
+<a id="L102"></a> 102  
+<a id="L103"></a> 103  /// The last lines the host wrote to stdout and stderr (bounded), and when it has finished writing. A host that
+<a id="L104"></a> 104  /// crashes says why on its way out, so this is where the reason is.
+<a id="L105"></a> 105  [&lt;Sealed&gt;]
+<a id="L106"></a> 106  type HostOutputTail() =
+<a id="L107"></a> 107    let lines =
+<a id="L108"></a> 108      match TailBuffer&lt;string&gt;.TryCreate HostCrash.maxOutputLines with
+<a id="L109"></a> 109      | Result.Ok tail -&gt; tail
+<a id="L110"></a> 110      | Result.Error error -&gt; invalidOp (sprintf &quot;HostCrash.maxOutputLines must be positive: %A&quot; error)
+<a id="L111"></a> 111    let finished = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L112"></a> 112    // The runtime&#39;s stack overflow report is a line, then a few hundred identical frames, so the tail ends in noise and
+<a id="L113"></a> 113    // has pushed the line itself out. The first lines are kept apart.
+<a id="L114"></a> 114    let overflowLock = obj ()
+<a id="L115"></a> 115    let mutable overflowReport : string list = []
+<a id="L116"></a> 116    let mutable overflowStillReading = 0
+<a id="L117"></a> 117    member _.Add(line: string) : unit =
+<a id="L118"></a> 118      lines.Push line
+<a id="L119"></a> 119      lock overflowLock (fun () -&gt;
+<a id="L120"></a> 120        match overflowStillReading &gt; 0, overflowReport.IsEmpty &amp;&amp; HostCrash.isStackOverflowLine line with
+<a id="L121"></a> 121        | true, _ -&gt;
+<a id="L122"></a> 122          overflowReport &lt;- line :: overflowReport
+<a id="L123"></a> 123          overflowStillReading &lt;- overflowStillReading - 1
+<a id="L124"></a> 124        | false, true -&gt;
+<a id="L125"></a> 125          overflowReport &lt;- [ line ]
+<a id="L126"></a> 126          overflowStillReading &lt;- HostCrash.stackOverflowReportLines - 1
+<a id="L127"></a> 127        | false, false -&gt; ())
+<a id="L128"></a> 128    member _.Lines() : string array = lines.Snapshot()
+<a id="L129"></a> 129    /// The runtime&#39;s report of a stack overflow (its first lines), or nothing if the host never reported one.
+<a id="L130"></a> 130    member _.StackOverflowReport() : string array = lock overflowLock (fun () -&gt; overflowReport |&gt; List.rev |&gt; List.toArray)
+<a id="L131"></a> 131    /// Both of the host&#39;s output streams have reached the end.
+<a id="L132"></a> 132    member _.Finish() : unit = finished.TrySetResult() |&gt; ignore
+<a id="L133"></a> 133    member _.Finished : Task = finished.Task
+<a id="L134"></a> 134  
+<a id="L135"></a> 135  /// One running isolated FSI host and the connection to it.
+<a id="L136"></a> 136  [&lt;Sealed; AllowNullLiteral&gt;]
+<a id="L137"></a> 137  type FsiHostSession
+<a id="L138"></a> 138    (
+<a id="L139"></a> 139      proc: HostProcess,
+<a id="L140"></a> 140      client: TcpClient,
+<a id="L141"></a> 141      reader: StreamReader,
+<a id="L142"></a> 142      runtime: string,
+<a id="L143"></a> 143      fsharpCore: string,
+<a id="L144"></a> 144      argsFile: string,
+<a id="L145"></a> 145      onOutput: OutputStream -&gt; string -&gt; unit,
+<a id="L146"></a> 146      onLog: string -&gt; unit,
+<a id="L147"></a> 147      output: HostOutputTail
+<a id="L148"></a> 148    ) =
+<a id="L149"></a> 149    let writer = new StreamWriter(client.GetStream(), UTF8Encoding false, AutoFlush = true)
+<a id="L150"></a> 150    let pending = ConcurrentDictionary&lt;int64, TaskCompletionSource&lt;Reply&gt;&gt;()
+<a id="L151"></a> 151    let sendLock = obj ()
+<a id="L152"></a> 152    let lost = TaskCompletionSource&lt;HostEnd&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L153"></a> 153    let mutable nextId = 0L
+<a id="L154"></a> 154    let mutable disposed = 0
+<a id="L155"></a> 155    // Whether the host is known to be silent: set when a bounded wait ended with no answer, cleared by any line the host sends.
+<a id="L156"></a> 156    let pulseLock = obj ()
+<a id="L157"></a> 157    let mutable pulse = SilentHost.Pulse.Responsive
+<a id="L158"></a> 158    let hear (event: SilentHost.PulseEvent) = lock pulseLock (fun () -&gt; pulse &lt;- SilentHost.Pulse.step pulse event)
+<a id="L159"></a> 159  
+<a id="L160"></a> 160    /// The first end wins and completes every call still waiting; later ones change nothing.
+<a id="L161"></a> 161    let markEnded (hostEnd: HostEnd) =
+<a id="L162"></a> 162      if lost.TrySetResult hostEnd then
+<a id="L163"></a> 163        for entry in pending.ToArray() do
+<a id="L164"></a> 164          entry.Value.TrySetResult(Gone hostEnd) |&gt; ignore
+<a id="L165"></a> 165  
+<a id="L166"></a> 166    /// How the host ended, once its connection is gone. Our own dispose is a purposeful end; anything else is a
+<a id="L167"></a> 167    /// crash, carrying the exit code (the process reports it a moment after the connection closes) and the end of
+<a id="L168"></a> 168    /// what the host wrote, which is where an unhandled exception is printed.
+<a id="L169"></a> 169    let settleEnd () : HostEnd =
+<a id="L170"></a> 170      match Volatile.Read(&amp;disposed) with
+<a id="L171"></a> 171      | 1 -&gt; Retired
+<a id="L172"></a> 172      | _ -&gt;
+<a id="L173"></a> 173        let exit =
+<a id="L174"></a> 174          match proc.Exit.Wait Timeouts.fsiHostExitReport with
+<a id="L175"></a> 175          | true -&gt; ExitedWith proc.Exit.Result
+<a id="L176"></a> 176          | false -&gt; ConnectionClosed
+<a id="L177"></a> 177        output.Finished.Wait Timeouts.stderrDrainGrace |&gt; ignore
+<a id="L178"></a> 178        match output.StackOverflowReport() with
+<a id="L179"></a> 179        | [||] -&gt; Crashed(HostCrash.ofTail exit (output.Lines()))
+<a id="L180"></a> 180        | report -&gt; Crashed(HostCrash.ofStackOverflow report)
+<a id="L181"></a> 181  
+<a id="L182"></a> 182    /// An eval was cancelled and the host never said it stopped: end the host&#39;s life as stopped-after-cancel (the first end
+<a id="L183"></a> 183    /// wins, so a host that crashed in the meantime keeps its own explanation), then kill the process.
+<a id="L184"></a> 184    let stopUnresponsive (waited: TimeSpan) =
+<a id="L185"></a> 185      markEnded (Crashed(HostCrash.ofTail (StoppedAfterCancel waited) (output.Lines())))
+<a id="L186"></a> 186      proc.Kill()
+<a id="L187"></a> 187  
+<a id="L188"></a> 188    /// The grace of request `id` ran out. Taking the request off `pending` is what decides it, in one step: a reply that took it
+<a id="L189"></a> 189    /// first has answered, so the host is left alone; if this takes it, no reply can complete it any more, and the host is stopped.
+<a id="L190"></a> 190    let graceRanOut (id: int64) (waiting: TaskCompletionSource&lt;Reply&gt;) (waited: TimeSpan) =
+<a id="L191"></a> 191      let stillWaiting, _ = pending.TryRemove id
+<a id="L192"></a> 192      match EvalInterrupts.graceExpired stillWaiting with
+<a id="L193"></a> 193      | EvalInterrupts.GraceVerdict.KeepHost -&gt; ()
+<a id="L194"></a> 194      | EvalInterrupts.GraceVerdict.KillHost -&gt;
+<a id="L195"></a> 195        stopUnresponsive waited
+<a id="L196"></a> 196        waiting.TrySetResult(Gone lost.Task.Result) |&gt; ignore
+<a id="L197"></a> 197  
+<a id="L198"></a> 198    let complete (id: int64) (response: Response) =
+<a id="L199"></a> 199      match pending.TryRemove id with
+<a id="L200"></a> 200      | true, waiting -&gt; waiting.TrySetResult(Got response) |&gt; ignore
+<a id="L201"></a> 201      | false, _ -&gt; ()
+<a id="L202"></a> 202  
+<a id="L203"></a> 203    let readLoop () =
+<a id="L204"></a> 204      try
+<a id="L205"></a> 205        let mutable go = true
+<a id="L206"></a> 206        while go do
+<a id="L207"></a> 207          match reader.ReadLine() with
+<a id="L208"></a> 208          | null -&gt; go &lt;- false
+<a id="L209"></a> 209          | line -&gt;
+<a id="L210"></a> 210            hear SilentHost.PulseEvent.HostSpoke
+<a id="L211"></a> 211            match decodeResponse line with
+<a id="L212"></a> 212            | Result.Error reason -&gt; onLog (sprintf &quot;[fsihost] unreadable response: %s&quot; (describeError reason))
+<a id="L213"></a> 213            | Result.Ok(Ready _) -&gt; ()
+<a id="L214"></a> 214            | Result.Ok(Output(stream, text)) -&gt; (try onOutput stream text with _ -&gt; ())
+<a id="L215"></a> 215            // Every request/response pair is matched by id. Listing the cases (no wildcard) means a new
+<a id="L216"></a> 216            // Response case is a compile error here until it is routed.
+<a id="L217"></a> 217            | Result.Ok(EvalResult(id, _, _, _) as answer) -&gt; complete id answer
+<a id="L218"></a> 218            | Result.Ok(FlagResult(id, _) as answer) -&gt; complete id answer
+<a id="L219"></a> 219            | Result.Ok(ValueResult(id, _) as answer) -&gt; complete id answer
+<a id="L220"></a> 220            | Result.Ok(LiveValuesResult(id, _) as answer) -&gt; complete id answer
+<a id="L221"></a> 221            | Result.Ok(MemberResult(id, _) as answer) -&gt; complete id answer
+<a id="L222"></a> 222            | Result.Ok(WalkModeSet(id, _) as answer) -&gt; complete id answer
+<a id="L223"></a> 223            | Result.Ok(CheckResult(id, _) as answer) -&gt; complete id answer
+<a id="L224"></a> 224            | Result.Ok(SymbolsResult(id, _, _) as answer) -&gt; complete id answer
+<a id="L225"></a> 225            | Result.Ok(CompletionsResult(id, _) as answer) -&gt; complete id answer
+<a id="L226"></a> 226            | Result.Ok(CompletionsFailed(id, _) as answer) -&gt; complete id answer
+<a id="L227"></a> 227            | Result.Ok(DescriptionResult(id, _) as answer) -&gt; complete id answer
+<a id="L228"></a> 228            | Result.Ok(ConfigResult(id, _) as answer) -&gt; complete id answer
+<a id="L229"></a> 229            | Result.Ok(AgentStartResult(id, _) as answer) -&gt; complete id answer
+<a id="L230"></a> 230            | Result.Ok(AgentAfterEvalResult(id, _) as answer) -&gt; complete id answer
+<a id="L231"></a> 231            | Result.Ok(AgentDiscoveryResult(id, _) as answer) -&gt; complete id answer
+<a id="L232"></a> 232            | Result.Ok(AgentTestResult(id, _) as answer) -&gt; complete id answer
+<a id="L233"></a> 233            | Result.Ok(AgentDebugBeginResult(id, _) as answer) -&gt; complete id answer
+<a id="L234"></a> 234            | Result.Ok(AgentDebugContinueResult(id, _) as answer) -&gt; complete id answer
+<a id="L235"></a> 235            | Result.Ok(AgentLoadedAssembliesResult(id, _) as answer) -&gt; complete id answer
+<a id="L236"></a> 236            | Result.Ok(AgentCoverageResult(id, _) as answer) -&gt; complete id answer
+<a id="L237"></a> 237            | Result.Ok(AgentValueReadsResult(id, _) as answer) -&gt; complete id answer
+<a id="L238"></a> 238            | Result.Ok(AgentReflectionReadsResult(id, _) as answer) -&gt; complete id answer
+<a id="L239"></a> 239            | Result.Ok(AgentEntriesResult(id, _) as answer) -&gt; complete id answer
+<a id="L240"></a> 240            | Result.Ok(AgentRefused(id, _) as answer) -&gt; complete id answer
+<a id="L241"></a> 241      with ex -&gt;
+<a id="L242"></a> 242        onLog (sprintf &quot;[fsihost] read loop ended: %s&quot; ex.Message)
+<a id="L243"></a> 243      // Give the process a moment to report its exit code, then fail everything still waiting.
+<a id="L244"></a> 244      markEnded (settleEnd ())
+<a id="L245"></a> 245  
+<a id="L246"></a> 246    // The loop blocks in `reader.ReadLine()` for the life of the host, and `settleEnd` then waits on the process.
+<a id="L247"></a> 247    // On the thread pool that pins one worker per live host; a dedicated thread costs the pool nothing.
+<a id="L248"></a> 248    do WorkerSpawn.runOnDedicatedThread &quot;fsihost-reply&quot; readLoop |&gt; ignore
+<a id="L249"></a> 249  
+<a id="L250"></a> 250    let send (request: Request) : bool =
+<a id="L251"></a> 251      lock sendLock (fun () -&gt;
+<a id="L252"></a> 252        try
+<a id="L253"></a> 253          writer.WriteLine(encodeRequest request)
+<a id="L254"></a> 254          true
+<a id="L255"></a> 255        with _ -&gt; false)
+<a id="L256"></a> 256  
+<a id="L257"></a> 257    /// A request that went out and is waiting in `pending` for its answer, or the reason it did not go out.
+<a id="L258"></a> 258    let dispatch (make: int64 -&gt; Request) : Result&lt;int64 * TaskCompletionSource&lt;Reply&gt;, Reply&gt; =
+<a id="L259"></a> 259      match lost.Task.IsCompleted with
+<a id="L260"></a> 260      | true -&gt; Result.Error(Gone lost.Task.Result)
+<a id="L261"></a> 261      | false -&gt;
+<a id="L262"></a> 262        let id = Interlocked.Increment(&amp;nextId)
+<a id="L263"></a> 263        let waiting = TaskCompletionSource&lt;Reply&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L264"></a> 264        pending[id] &lt;- waiting
+<a id="L265"></a> 265        match send (make id) with
+<a id="L266"></a> 266        | false -&gt;
+<a id="L267"></a> 267          pending.TryRemove id |&gt; ignore
+<a id="L268"></a> 268          markEnded (settleEnd ())
+<a id="L269"></a> 269          Result.Error(Gone lost.Task.Result)
+<a id="L270"></a> 270        | true -&gt;
+<a id="L271"></a> 271          // The connection may have dropped between the check and the registration.
+<a id="L272"></a> 272          if lost.Task.IsCompleted then waiting.TrySetResult(Gone lost.Task.Result) |&gt; ignore
+<a id="L273"></a> 273          Result.Ok(id, waiting)
+<a id="L274"></a> 274  
+<a id="L275"></a> 275    /// Send a request carrying a fresh id and wait for its answer. Cancelling interrupts the host, and with `KillAfter` a
+<a id="L276"></a> 276    /// host that has not answered that long after the interrupt is killed (see `stopUnresponsive`).
+<a id="L277"></a> 277    let roundTripWith (grace: CancelGrace) (cancellationToken: CancellationToken) (make: int64 -&gt; Request) : Async&lt;Reply&gt; =
+<a id="L278"></a> 278      async {
+<a id="L279"></a> 279        match dispatch make with
+<a id="L280"></a> 280        | Result.Error reply -&gt; return reply
+<a id="L281"></a> 281        | Result.Ok(id, waiting) -&gt;
+<a id="L282"></a> 282          use answered = new CancellationTokenSource()
+<a id="L283"></a> 283          use _ =
+<a id="L284"></a> 284            cancellationToken.Register(fun () -&gt;
+<a id="L285"></a> 285              send (Interrupt id) |&gt; ignore
+<a id="L286"></a> 286              match grace with
+<a id="L287"></a> 287              | NoKill -&gt; ()
+<a id="L288"></a> 288              | KillAfter wait -&gt;
+<a id="L289"></a> 289                Task.Delay(wait, answered.Token).ContinueWith(
+<a id="L290"></a> 290                  (fun (delay: Task) -&gt; if not delay.IsCanceled then graceRanOut id waiting wait),
+<a id="L291"></a> 291                  TaskContinuationOptions.ExecuteSynchronously
+<a id="L292"></a> 292                )
+<a id="L293"></a> 293                |&gt; ignore)
+<a id="L294"></a> 294          let! reply = Async.AwaitTask waiting.Task
+<a id="L295"></a> 295          answered.Cancel()
+<a id="L296"></a> 296          return reply
+<a id="L297"></a> 297      }
+<a id="L298"></a> 298  
+<a id="L299"></a> 299    /// A request whose caller never cancels, or that is not worth killing the host for if it does.
+<a id="L300"></a> 300    let roundTrip = roundTripWith NoKill
+<a id="L301"></a> 301  
+<a id="L302"></a> 302    /// A request the host owes an answer to within `ceiling`. A host that has not answered by then is silent and not gone:
+<a id="L303"></a> 303    /// the request stays in `pending`, so the answer the host gives when it can (a debugger let go of it) is read, and
+<a id="L304"></a> 304    /// counts as the host speaking. The answer wins a tie with the ceiling.
+<a id="L305"></a> 305    let roundTripWithin (ceiling: TimeSpan) (make: int64 -&gt; Request) : Async&lt;SilentHost.WaitEnd&lt;Response&gt;&gt; =
+<a id="L306"></a> 306      async {
+<a id="L307"></a> 307        match dispatch make with
+<a id="L308"></a> 308        | Result.Error(Gone hostEnd) -&gt; return SilentHost.WaitEnd.HostGone(describeEnd hostEnd)
+<a id="L309"></a> 309        | Result.Error(Got response) -&gt; return SilentHost.WaitEnd.Replied response
+<a id="L310"></a> 310        | Result.Ok(_, waiting) -&gt;
+<a id="L311"></a> 311          use spent = new CancellationTokenSource()
+<a id="L312"></a> 312          let! first = Task.WhenAny(waiting.Task, Task.Delay(ceiling, spent.Token)) |&gt; Async.AwaitTask
+<a id="L313"></a> 313          spent.Cancel()
+<a id="L314"></a> 314          let event =
+<a id="L315"></a> 315            match obj.ReferenceEquals(first, waiting.Task) with
+<a id="L316"></a> 316            | false -&gt; SilentHost.WaitEvent.CeilingSpent
+<a id="L317"></a> 317            | true -&gt;
+<a id="L318"></a> 318              match waiting.Task.Result with
+<a id="L319"></a> 319              | Got response -&gt; SilentHost.WaitEvent.Answer response
+<a id="L320"></a> 320              | Gone hostEnd -&gt; SilentHost.WaitEvent.HostEnded(describeEnd hostEnd)
+<a id="L321"></a> 321          return SilentHost.Wait.endOf event
+<a id="L322"></a> 322      }
+<a id="L323"></a> 323  
+<a id="L324"></a> 324    /// What this host is, as a silent one: its pid, how long was waited, and what can be found holding it.
+<a id="L325"></a> 325    let silenceAfter (waited: TimeSpan) : SageFs.HostAgent.TestDebug.HostSilence =
+<a id="L326"></a> 326      let silence : SageFs.HostAgent.TestDebug.HostSilence =
+<a id="L327"></a> 327        { HostPid = proc.Id; Waited = waited; Holder = SilentHost.Probe.holderOf proc.Id }
+<a id="L328"></a> 328      hear (SilentHost.PulseEvent.WentSilent silence)
+<a id="L329"></a> 329      silence
+<a id="L330"></a> 330  
+<a id="L331"></a> 331    let unexpected (expected: string) (response: Response) =
+<a id="L332"></a> 332      sprintf &quot;the FSI host answered a %s request with %A&quot; expected response
+<a id="L333"></a> 333  
+<a id="L334"></a> 334    /// The .NET runtime the host is running on, e.g. &quot;.NET 11.0.0-rc.1.26425.128&quot;.
+<a id="L335"></a> 335    member _.Runtime = runtime
+<a id="L336"></a> 336    /// The FSharp.Core version the host loaded (the SDK&#39;s own).
+<a id="L337"></a> 337    member _.FSharpCoreVersion = fsharpCore
+<a id="L338"></a> 338    member _.ProcessId = proc.Id
+<a id="L339"></a> 339    /// Completes with the host&#39;s exit code when the process ends.
+<a id="L340"></a> 340    member _.Exited: Task&lt;int&gt; = proc.Exit
+<a id="L341"></a> 341    /// Completes once, when the host&#39;s life is over: Retired if this session disposed it, Crashed if it went away on
+<a id="L342"></a> 342    /// its own. Whoever reports the crash (a call that was waiting, or a watcher) reads this same value.
+<a id="L343"></a> 343    member _.Ended: Task&lt;HostEnd&gt; = lost.Task
+<a id="L344"></a> 344  
+<a id="L345"></a> 345    /// Evaluate a submission. Cancelling the token interrupts the running eval.
+<a id="L346"></a> 346    member _.Eval(code: string, cancellationToken: CancellationToken) : Async&lt;EvalCall&gt; =
+<a id="L347"></a> 347      async {
+<a id="L348"></a> 348        // Cancelled before it was sent (the caller&#39;s timeout fired while the worker was still on its way to the host, behind another
+<a id="L349"></a> 349        // eval&#39;s reads): it never runs, and nothing is sent that would have to be taken back.
+<a id="L350"></a> 350        match cancellationToken.IsCancellationRequested with
+<a id="L351"></a> 351        | true -&gt; return Completed(EvalNeverRan, [], EvalCost.unmeasured)
+<a id="L352"></a> 352        | false -&gt;
+<a id="L353"></a> 353          match! roundTripWith (KillAfter Timeouts.evalCancelGrace) cancellationToken (fun id -&gt; Eval(id, code)) with
+<a id="L354"></a> 354          | Got(EvalResult(_, outcome, diagnostics, cost)) -&gt; return Completed(outcome, diagnostics, cost)
+<a id="L355"></a> 355          | Got other -&gt; return HostLost(unexpected &quot;eval&quot; other)
+<a id="L356"></a> 356          | Gone(Crashed crash) -&gt; return HostCrashed crash
+<a id="L357"></a> 357          | Gone Retired -&gt; return HostLost(describeEnd Retired)
+<a id="L358"></a> 358      }
+<a id="L359"></a> 359  
+<a id="L360"></a> 360    /// Read a boolean feature gate bound in the session.
+<a id="L361"></a> 361    member _.ReadFlag(name: string) : Async&lt;HostCall&lt;FlagReading&gt;&gt; =
+<a id="L362"></a> 362      async {
+<a id="L363"></a> 363        match! roundTrip CancellationToken.None (fun id -&gt; ReadFlag(id, name)) with
+<a id="L364"></a> 364        | Got(FlagResult(_, reading)) -&gt; return Answered reading
+<a id="L365"></a> 365        | Got other -&gt; return HostGone(unexpected &quot;flag&quot; other)
+<a id="L366"></a> 366        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L367"></a> 367      }
+<a id="L368"></a> 368  
+<a id="L369"></a> 369    /// Read a bound name as display text.
+<a id="L370"></a> 370    member _.ReadValue(name: string) : Async&lt;HostCall&lt;ValueReading&gt;&gt; =
+<a id="L371"></a> 371      async {
+<a id="L372"></a> 372        match! roundTrip CancellationToken.None (fun id -&gt; ReadValue(id, name)) with
+<a id="L373"></a> 373        | Got(ValueResult(_, reading)) -&gt; return Answered reading
+<a id="L374"></a> 374        | Got other -&gt; return HostGone(unexpected &quot;value&quot; other)
+<a id="L375"></a> 375        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L376"></a> 376      }
+<a id="L377"></a> 377  
+<a id="L378"></a> 378    /// The session&#39;s bound values as the bounded watch-window tree; the caller supplies the generation.
+<a id="L379"></a> 379    member _.ReadLiveValues(generation: int64) : Async&lt;HostCall&lt;SageFs.Features.LiveValueTree.LiveValueSnapshot&gt;&gt; =
+<a id="L380"></a> 380      async {
+<a id="L381"></a> 381        match! roundTrip CancellationToken.None (fun id -&gt; ReadLiveValues(id, generation)) with
+<a id="L382"></a> 382        | Got(LiveValuesResult(_, snapshot)) -&gt; return Answered snapshot
+<a id="L383"></a> 383        | Got other -&gt; return HostGone(unexpected &quot;live values&quot; other)
+<a id="L384"></a> 384        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L385"></a> 385      }
+<a id="L386"></a> 386  
+<a id="L387"></a> 387    /// Run one &quot;not evaluated&quot; getter under containment and get the binding walked again. `path` is the labels below
+<a id="L388"></a> 388    /// the binding, ending at the member.
+<a id="L389"></a> 389    member _.EvaluateMember(binding: string, path: string list) : Async&lt;HostCall&lt;MemberOutcome&gt;&gt; =
+<a id="L390"></a> 390      async {
+<a id="L391"></a> 391        match! roundTrip CancellationToken.None (fun id -&gt; EvaluateMember(id, binding, path)) with
+<a id="L392"></a> 392        | Got(MemberResult(_, outcome)) -&gt; return Answered outcome
+<a id="L393"></a> 393        | Got other -&gt; return HostGone(unexpected &quot;evaluate member&quot; other)
+<a id="L394"></a> 394        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L395"></a> 395      }
+<a id="L396"></a> 396  
+<a id="L397"></a> 397    /// Choose how much of a class the live-values walk may run, from now on. Answers with the mode the host now holds.
+<a id="L398"></a> 398    member _.SetWalkMode(mode: SageFs.Features.LiveValueTree.WalkMode) : Async&lt;HostCall&lt;SageFs.Features.LiveValueTree.WalkMode&gt;&gt; =
+<a id="L399"></a> 399      async {
+<a id="L400"></a> 400        match! roundTrip CancellationToken.None (fun id -&gt; SetWalkMode(id, mode)) with
+<a id="L401"></a> 401        | Got(WalkModeSet(_, held)) -&gt; return Answered held
+<a id="L402"></a> 402        | Got other -&gt; return HostGone(unexpected &quot;set walk mode&quot; other)
+<a id="L403"></a> 403        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L404"></a> 404      }
+<a id="L405"></a> 405  
+<a id="L406"></a> 406    /// Diagnostics for a snippet checked against the session&#39;s current state.
+<a id="L407"></a> 407    member _.Check(text: string) : Async&lt;HostCall&lt;FsiDiagnostic list&gt;&gt; =
+<a id="L408"></a> 408      async {
+<a id="L409"></a> 409        match! roundTrip CancellationToken.None (fun id -&gt; Check(id, text)) with
+<a id="L410"></a> 410        | Got(CheckResult(_, diagnostics)) -&gt; return Answered diagnostics
+<a id="L411"></a> 411        | Got other -&gt; return HostGone(unexpected &quot;check&quot; other)
+<a id="L412"></a> 412        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L413"></a> 413      }
+<a id="L414"></a> 414  
+<a id="L415"></a> 415    /// Diagnostics plus the symbol references of error-free code.
+<a id="L416"></a> 416    member _.CheckWithSymbols(filePath: string, text: string) : Async&lt;HostCall&lt;FsiDiagnostic list * WireSymbolRef list&gt;&gt; =
+<a id="L417"></a> 417      async {
+<a id="L418"></a> 418        match! roundTrip CancellationToken.None (fun id -&gt; CheckWithSymbols(id, filePath, text)) with
+<a id="L419"></a> 419        | Got(SymbolsResult(_, diagnostics, symbols)) -&gt; return Answered(diagnostics, symbols)
+<a id="L420"></a> 420        | Got other -&gt; return HostGone(unexpected &quot;check with symbols&quot; other)
+<a id="L421"></a> 421        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L422"></a> 422      }
+<a id="L423"></a> 423  
+<a id="L424"></a> 424    /// Unsorted completion candidates at the caret, with the id to pass to `Describe`; or why the host could not list them.
+<a id="L425"></a> 425    member _.Complete(text: string, caret: int) : Async&lt;HostCall&lt;Result&lt;int64 * WireCompletion list, CompletionFailure&gt;&gt;&gt; =
+<a id="L426"></a> 426      async {
+<a id="L427"></a> 427        match! roundTrip CancellationToken.None (fun id -&gt; Complete(id, text, caret)) with
+<a id="L428"></a> 428        | Got(CompletionsResult(id, items)) -&gt; return Answered(Result.Ok(id, items))
+<a id="L429"></a> 429        | Got(CompletionsFailed(_, failure)) -&gt; return Answered(Result.Error failure)
+<a id="L430"></a> 430        | Got other -&gt; return HostGone(unexpected &quot;complete&quot; other)
+<a id="L431"></a> 431        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L432"></a> 432      }
+<a id="L433"></a> 433  
+<a id="L434"></a> 434    /// The description of candidate `index` of the `Complete` that returned `completionsId` (empty if superseded).
+<a id="L435"></a> 435    member _.Describe(completionsId: int64, index: int) : Async&lt;HostCall&lt;string&gt;&gt; =
+<a id="L436"></a> 436      async {
+<a id="L437"></a> 437        match! roundTrip CancellationToken.None (fun id -&gt; Describe(id, completionsId, index)) with
+<a id="L438"></a> 438        | Got(DescriptionResult(_, text)) -&gt; return Answered text
+<a id="L439"></a> 439        | Got other -&gt; return HostGone(unexpected &quot;describe&quot; other)
+<a id="L440"></a> 440        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L441"></a> 441      }
+<a id="L442"></a> 442  
+<a id="L443"></a> 443    /// Evaluate a config.fsx expression in the host and get the DirectoryConfig it builds (or why it does not).
+<a id="L444"></a> 444    member _.EvalConfig(content: string) : Async&lt;HostCall&lt;ConfigOutcome&gt;&gt; =
+<a id="L445"></a> 445      async {
+<a id="L446"></a> 446        match! roundTrip CancellationToken.None (fun id -&gt; EvalConfig(id, content)) with
+<a id="L447"></a> 447        | Got(ConfigResult(_, outcome)) -&gt; return Answered outcome
+<a id="L448"></a> 448        | Got other -&gt; return HostGone(unexpected &quot;config&quot; other)
+<a id="L449"></a> 449        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L450"></a> 450      }
+<a id="L451"></a> 451  
+<a id="L452"></a> 452    /// Start the agent (hot reload and live testing) beside the user&#39;s code, and learn which projects it could not load.
+<a id="L453"></a> 453    member _.AgentStart(init: SageFs.HostAgent.AgentInit) : Async&lt;HostCall&lt;SageFs.HostAgent.AgentStarted&gt;&gt; =
+<a id="L454"></a> 454      async {
+<a id="L455"></a> 455        match! roundTrip CancellationToken.None (fun id -&gt; AgentStart(id, init)) with
+<a id="L456"></a> 456        | Got(AgentStartResult(_, started)) -&gt; return Answered started
+<a id="L457"></a> 457        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L458"></a> 458        | Got other -&gt; return HostGone(unexpected &quot;agent start&quot; other)
+<a id="L459"></a> 459        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L460"></a> 460      }
+<a id="L461"></a> 461  
+<a id="L462"></a> 462    /// The agent&#39;s work after an eval: methods redefined (detoured when asked) and the tests found.
+<a id="L463"></a> 463    member _.AgentAfterEval(request: SageFs.HostAgent.AfterEval) : Async&lt;HostCall&lt;SageFs.HostAgent.AfterEvalReport&gt;&gt; =
+<a id="L464"></a> 464      async {
+<a id="L465"></a> 465        match! roundTrip CancellationToken.None (fun id -&gt; AgentAfterEval(id, request)) with
+<a id="L466"></a> 466        | Got(AgentAfterEvalResult(_, report)) -&gt; return Answered report
+<a id="L467"></a> 467        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L468"></a> 468        | Got other -&gt; return HostGone(unexpected &quot;agent after-eval&quot; other)
+<a id="L469"></a> 469        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L470"></a> 470      }
+<a id="L471"></a> 471  
+<a id="L472"></a> 472    /// Where each named module value&#39;s reads went, and which readers ran (hot reload rule 2).
+<a id="L473"></a> 473    member _.AgentValueReads(values: string list) : Async&lt;HostCall&lt;SageFs.Middleware.ValueReads.ValueEvidence list&gt;&gt; =
+<a id="L474"></a> 474      async {
+<a id="L475"></a> 475        match! roundTrip CancellationToken.None (fun id -&gt; AgentValueReads(id, values)) with
+<a id="L476"></a> 476        | Got(AgentValueReadsResult(_, evidence)) -&gt; return Answered evidence
+<a id="L477"></a> 477        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L478"></a> 478        | Got other -&gt; return HostGone(unexpected &quot;agent value reads&quot; other)
+<a id="L479"></a> 479        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L480"></a> 480      }
+<a id="L481"></a> 481  
+<a id="L482"></a> 482    /// Where rule 2&#39;s reflection reads stand in the host.
+<a id="L483"></a> 483    member _.AgentReflectionReads() : Async&lt;HostCall&lt;SageFs.Middleware.ValueReads.ReflectionReadsReport&gt;&gt; =
+<a id="L484"></a> 484      async {
+<a id="L485"></a> 485        match! roundTrip CancellationToken.None (fun id -&gt; AgentReflectionReads id) with
+<a id="L486"></a> 486        | Got(AgentReflectionReadsResult(_, report)) -&gt; return Answered report
+<a id="L487"></a> 487        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L488"></a> 488        | Got other -&gt; return HostGone(unexpected &quot;agent reflection reads&quot; other)
+<a id="L489"></a> 489        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L490"></a> 490      }
+<a id="L491"></a> 491  
+<a id="L492"></a> 492    /// Switch the reflection read mode of the app in the host.
+<a id="L493"></a> 493    member _.AgentSetReflectionMode(mode: SageFs.Middleware.ValueReads.ReflectionReadMode) : Async&lt;HostCall&lt;SageFs.Middleware.ValueReads.ReflectionReadsReport&gt;&gt; =
+<a id="L494"></a> 494      async {
+<a id="L495"></a> 495        match! roundTrip CancellationToken.None (fun id -&gt; AgentSetReflectionMode(id, mode)) with
+<a id="L496"></a> 496        | Got(AgentReflectionReadsResult(_, report)) -&gt; return Answered report
+<a id="L497"></a> 497        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L498"></a> 498        | Got other -&gt; return HostGone(unexpected &quot;agent set reflection mode&quot; other)
+<a id="L499"></a> 499        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L500"></a> 500      }
+<a id="L501"></a> 501  
+<a id="L502"></a> 502    /// Wait in the host until every probe has been sighted or the bound passes. Runs beside the session thread.
+<a id="L503"></a> 503    member _.AgentAwaitEntries(probes: int64 list, bound: TimeSpan) : Async&lt;HostCall&lt;SageFs.Middleware.EntryProbes.EntryReading&gt;&gt; =
+<a id="L504"></a> 504      async {
+<a id="L505"></a> 505        match! roundTrip CancellationToken.None (fun id -&gt; AgentAwaitEntries(id, probes, bound)) with
+<a id="L506"></a> 506        | Got(AgentEntriesResult(_, reading)) -&gt; return Answered reading
+<a id="L507"></a> 507        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L508"></a> 508        | Got other -&gt; return HostGone(unexpected &quot;agent await entries&quot; other)
+<a id="L509"></a> 509        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L510"></a> 510      }
+<a id="L511"></a> 511  
+<a id="L512"></a> 512    /// Scan what the host process has loaded for tests.
+<a id="L513"></a> 513    member _.AgentDiscoverLoaded() : Async&lt;HostCall&lt;SageFs.HostAgent.Discovery&gt;&gt; =
+<a id="L514"></a> 514      async {
+<a id="L515"></a> 515        match! roundTrip CancellationToken.None (fun id -&gt; AgentDiscoverLoaded id) with
+<a id="L516"></a> 516        | Got(AgentDiscoveryResult(_, discovery)) -&gt; return Answered discovery
+<a id="L517"></a> 517        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L518"></a> 518        | Got other -&gt; return HostGone(unexpected &quot;agent discovery&quot; other)
+<a id="L519"></a> 519        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L520"></a> 520      }
+<a id="L521"></a> 521  
+<a id="L522"></a> 522    /// The coverage the host process recorded since the last take.
+<a id="L523"></a> 523    member _.AgentTakeCoverage() : Async&lt;HostCall&lt;SageFs.HostAgent.CoverageReading&gt;&gt; =
+<a id="L524"></a> 524      async {
+<a id="L525"></a> 525        match! roundTrip CancellationToken.None (fun id -&gt; AgentTakeCoverage id) with
+<a id="L526"></a> 526        | Got(AgentCoverageResult(_, coverage)) -&gt; return Answered coverage
+<a id="L527"></a> 527        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L528"></a> 528        | Got other -&gt; return HostGone(unexpected &quot;agent coverage&quot; other)
+<a id="L529"></a> 529        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L530"></a> 530      }
+<a id="L531"></a> 531  
+<a id="L532"></a> 532    /// The simple names of the assemblies the host process has loaded.
+<a id="L533"></a> 533    member _.AgentLoadedAssemblies() : Async&lt;HostCall&lt;string list&gt;&gt; =
+<a id="L534"></a> 534      async {
+<a id="L535"></a> 535        match! roundTrip CancellationToken.None (fun id -&gt; AgentLoadedAssemblies id) with
+<a id="L536"></a> 536        | Got(AgentLoadedAssembliesResult(_, names)) -&gt; return Answered names
+<a id="L537"></a> 537        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L538"></a> 538        | Got other -&gt; return HostGone(unexpected &quot;agent loaded-assemblies&quot; other)
+<a id="L539"></a> 539        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L540"></a> 540      }
+<a id="L541"></a> 541  
+<a id="L542"></a> 542    /// Run one test in the host, beside the session thread.
+<a id="L543"></a> 543    member _.AgentRunTest(test: SageFs.Features.LiveTesting.TestCase) : Async&lt;HostCall&lt;SageFs.Features.LiveTesting.TestResult&gt;&gt; =
+<a id="L544"></a> 544      async {
+<a id="L545"></a> 545        match! roundTrip CancellationToken.None (fun id -&gt; AgentRunTest(id, test)) with
+<a id="L546"></a> 546        | Got(AgentTestResult(_, result)) -&gt; return Answered result
+<a id="L547"></a> 547        | Got(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L548"></a> 548        | Got other -&gt; return HostGone(unexpected &quot;agent run-test&quot; other)
+<a id="L549"></a> 549        | Gone hostEnd -&gt; return HostGone(describeEnd hostEnd)
+<a id="L550"></a> 550      }
+<a id="L551"></a> 551  
+<a id="L552"></a> 552    /// Hold one test in the host for a debugger.
+<a id="L553"></a> 553    member _.AgentDebugBegin(test: SageFs.Features.LiveTesting.TestCase) : Async&lt;HostCall&lt;SageFs.HostAgent.TestDebug.DebugBegin&gt;&gt; =
+<a id="L554"></a> 554      async {
+<a id="L555"></a> 555        // A begin is answered at once, so the host owes it nothing beyond the grace.
+<a id="L556"></a> 556        let ceiling = SilentHost.Wait.ceilingFor TimeSpan.Zero Timeouts.debugHostAnswerGrace
+<a id="L557"></a> 557        match! roundTripWithin ceiling (fun id -&gt; AgentDebugBegin(id, test)) with
+<a id="L558"></a> 558        | SilentHost.WaitEnd.Replied(AgentDebugBeginResult(_, answer)) -&gt; return Answered answer
+<a id="L559"></a> 559        | SilentHost.WaitEnd.Replied(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L560"></a> 560        | SilentHost.WaitEnd.Replied other -&gt; return HostGone(unexpected &quot;agent debug-begin&quot; other)
+<a id="L561"></a> 561        | SilentHost.WaitEnd.NoAnswer -&gt;
+<a id="L562"></a> 562          let silence = silenceAfter ceiling
+<a id="L563"></a> 563          return Answered(SageFs.HostAgent.TestDebug.DebugBegin.Unsupported(SageFs.HostAgent.TestDebug.UnsupportedReason.HostUnavailable(SilentHost.describe silence)))
+<a id="L564"></a> 564        | SilentHost.WaitEnd.HostGone reason -&gt; return HostGone reason
+<a id="L565"></a> 565      }
+<a id="L566"></a> 566  
+<a id="L567"></a> 567    /// Release a held test and wait up to `park` for it to finish. The host owes an answer by the end of the park, so a
+<a id="L568"></a> 568    /// host that has said nothing a grace after that is silent, and the answer says so. The hold is not touched: it stays
+<a id="L569"></a> 569    /// the host&#39;s, and the ticket keeps working once the host speaks again.
+<a id="L570"></a> 570    member _.AgentDebugContinue(ticket: SageFs.HostAgent.TestDebug.DebugTicket, park: TimeSpan) : Async&lt;HostCall&lt;SageFs.HostAgent.TestDebug.DebugProgress&gt;&gt; =
+<a id="L571"></a> 571      async {
+<a id="L572"></a> 572        let ceiling = SilentHost.Wait.ceilingFor park Timeouts.debugHostAnswerGrace
+<a id="L573"></a> 573        match! roundTripWithin ceiling (fun id -&gt; AgentDebugContinue(id, ticket, park)) with
+<a id="L574"></a> 574        | SilentHost.WaitEnd.Replied(AgentDebugContinueResult(_, progress)) -&gt; return Answered progress
+<a id="L575"></a> 575        | SilentHost.WaitEnd.Replied(AgentRefused(_, reason)) -&gt; return HostGone reason
+<a id="L576"></a> 576        | SilentHost.WaitEnd.Replied other -&gt; return HostGone(unexpected &quot;agent debug-continue&quot; other)
+<a id="L577"></a> 577        | SilentHost.WaitEnd.NoAnswer -&gt; return Answered(SageFs.HostAgent.TestDebug.DebugProgress.HostSilent(silenceAfter ceiling))
+<a id="L578"></a> 578        | SilentHost.WaitEnd.HostGone reason -&gt; return HostGone reason
+<a id="L579"></a> 579      }
+<a id="L580"></a> 580  
+<a id="L581"></a> 581    /// Whether the host is known to be silent: set by a bounded wait that got no answer, cleared by any line the host sends.
+<a id="L582"></a> 582    member _.Pulse : SilentHost.Pulse = lock pulseLock (fun () -&gt; pulse)
+<a id="L583"></a> 583  
+<a id="L584"></a> 584    interface IDisposable with
+<a id="L585"></a> 585      member _.Dispose() =
+<a id="L586"></a> 586        if Interlocked.Exchange(&amp;disposed, 1) = 0 then
+<a id="L587"></a> 587          send Shutdown |&gt; ignore
+<a id="L588"></a> 588          (try
+<a id="L589"></a> 589            if not (proc.Exit.Wait Timeouts.fsiHostShutdownGrace) then proc.Kill()
+<a id="L590"></a> 590           with _ -&gt; ())
+<a id="L591"></a> 591          markEnded Retired
+<a id="L592"></a> 592          (try client.Close() with _ -&gt; ())
+<a id="L593"></a> 593          (try File.Delete argsFile with _ -&gt; ())
+<a id="L594"></a> 594  
+<a id="L595"></a> 595  /// What the handshake read: the host is ready, or the connection ended first.
+<a id="L596"></a> 596  type private Handshake =
+<a id="L597"></a> 597    | HostReady of runtime: string * fsharpCore: string
+<a id="L598"></a> 598    | ConnectionEnded
+<a id="L599"></a> 599  
+<a id="L600"></a> 600  /// Start a host process and complete the handshake. Errors say what happened and include the host&#39;s own output.
+<a id="L601"></a> 601  let start (options: StartOptions) : Async&lt;Result&lt;FsiHostSession, StartError&gt;&gt; =
+<a id="L602"></a> 602    async {
+<a id="L603"></a> 603      let argsFile = Path.Combine(Path.GetTempPath(), sprintf &quot;sagefs-fsihost-%s.args&quot; (Guid.NewGuid().ToString &quot;N&quot;))
+<a id="L604"></a> 604      File.WriteAllLines(argsFile, options.FsiArgs)
+<a id="L605"></a> 605      // The extra dependency manifest is read once, when the runtime starts, so it can go as soon as the host
+<a id="L606"></a> 606      // has reported Ready (or failed to).
+<a id="L607"></a> 607      let depsFile = Path.ChangeExtension(argsFile, &quot;.deps.json&quot;)
+<a id="L608"></a> 608      let overrides =
+<a id="L609"></a> 609        match options.Libraries with
+<a id="L610"></a> 610        | HostAdaptation.HostLibraries.AsBuilt -&gt; []
+<a id="L611"></a> 611        | HostAdaptation.HostLibraries.WithProjectCopies(hostMajor, overrides) -&gt;
+<a id="L612"></a> 612          File.WriteAllText(depsFile, HostAdaptation.additionalDepsJson hostMajor overrides)
+<a id="L613"></a> 613          overrides
+<a id="L614"></a> 614      let deleteDepsFile () = try File.Delete depsFile with _ -&gt; ()
+<a id="L615"></a> 615      let deleteArgsFile () =
+<a id="L616"></a> 616        deleteDepsFile ()
+<a id="L617"></a> 617        try File.Delete argsFile with _ -&gt; ()
+<a id="L618"></a> 618      let tail = HostOutputTail()
+<a id="L619"></a> 619      let log (line: string) =
+<a id="L620"></a> 620        tail.Add line
+<a id="L621"></a> 621        options.OnLog line
+<a id="L622"></a> 622      let hostOutput () = tail.Lines() |&gt; String.concat &quot;\n&quot;
+<a id="L623"></a> 623      let command = options.Dotnet + &quot; &quot; + options.HostDll
+<a id="L624"></a> 624      let psi = ProcessStartInfo(options.Dotnet)
+<a id="L625"></a> 625      // Muxer options (the project&#39;s libraries to probe) go before the host dll.
+<a id="L626"></a> 626      for option in HostAdaptation.muxerOptions overrides do
+<a id="L627"></a> 627        psi.ArgumentList.Add option
+<a id="L628"></a> 628      psi.ArgumentList.Add options.HostDll
+<a id="L629"></a> 629      // The settings this worker runs on go to the host as one more argument, so a wait the host scales and a switch
+<a id="L630"></a> 630      // it reads (dev-reload, the editor) are the daemon&#39;s. An empty snapshot adds nothing.
+<a id="L631"></a> 631      for argument in FsiHostCommandLine.render argsFile (SettingsInForce.current ()) do
+<a id="L632"></a> 632        psi.ArgumentList.Add argument
+<a id="L633"></a> 633      psi.WorkingDirectory &lt;- options.WorkingDir
+<a id="L634"></a> 634      psi.RedirectStandardOutput &lt;- true
+<a id="L635"></a> 635      psi.RedirectStandardError &lt;- true
+<a id="L636"></a> 636      psi.UseShellExecute &lt;- false
+<a id="L637"></a> 637      psi.CreateNoWindow &lt;- true
+<a id="L638"></a> 638      // This host is where the user&#39;s OWN code runs, so its environment is what
+<a id="L639"></a> 639      // any `dotnet` the user&#39;s code shells out to inherits. Strip whatever
+<a id="L640"></a> 640      // MSBuild-resolution variables the worker itself picked up (from the
+<a id="L641"></a> 641      // daemon that spawned it, or from loading the session&#39;s own projects) so
+<a id="L642"></a> 642      // that child sees the project&#39;s own SDK, not SageFs&#39;s. See
+<a id="L643"></a> 643      // SageFs.ProcessEnvironment.
+<a id="L644"></a> 644      //
+<a id="L645"></a> 645      // `applyToWithForwarding` also forwards any environment a tool has asked to
+<a id="L646"></a> 646      // pass through to every spawn (SAGEFS_FORWARD_PREFIXES). This is the host
+<a id="L647"></a> 647      // that runs the USER&#39;s own code, so it is the seam that matters most for an
+<a id="L648"></a> 648      // external agent: a fault-injection or determinism shim reaches the code
+<a id="L649"></a> 649      // under test here, not just the worker that supervises it.
+<a id="L650"></a> 650      // The host&#39;s diagnostics socket lives in its TMPDIR and a Unix socket path holds 107 characters, so a long TMPDIR is spelled
+<a id="L651"></a> 651      // through a short link to the same directory, or the profile tool cannot find the socket (`SageFs.Features.DiagnosticsSocket`).
+<a id="L652"></a> 652      applyToWithForwarding psi (HostAdaptation.additionalDepsEnvironment depsFile overrides @ SageFs.Features.DiagnosticsSocket.hostEnvironment () @ options.Environment)
+<a id="L653"></a> 653      let fail (proc: Process) (error: StartError) : Result&lt;FsiHostSession, StartError&gt; =
+<a id="L654"></a> 654        (try proc.Kill true with _ -&gt; ())
+<a id="L655"></a> 655        deleteArgsFile ()
+<a id="L656"></a> 656        Error error
+<a id="L657"></a> 657      // Wait for `computation`, but no longer than the startup timeout: Choice2Of2 means it timed out.
+<a id="L658"></a> 658      let withinTimeout (computation: Async&lt;&#39;a&gt;) : Async&lt;Choice&lt;&#39;a, exn&gt;&gt; =
+<a id="L659"></a> 659        async {
+<a id="L660"></a> 660          let! child = Async.StartChild(computation, options.StartupTimeoutMs)
+<a id="L661"></a> 661          return! Async.Catch child
+<a id="L662"></a> 662        }
+<a id="L663"></a> 663      match (try Ok(Process.Start psi) with ex -&gt; Error ex.Message) with
+<a id="L664"></a> 664      | Error detail -&gt;
+<a id="L665"></a> 665        deleteArgsFile ()
+<a id="L666"></a> 666        return Error(CouldNotStartProcess(command, detail))
+<a id="L667"></a> 667      | Ok proc -&gt;
+<a id="L668"></a> 668        let port = TaskCompletionSource&lt;int&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L669"></a> 669        // Both pumps block in ReadLine until the host closes its streams, so they live on dedicated threads:
+<a id="L670"></a> 670        // on the thread pool they would pin two workers for as long as the host runs.
+<a id="L671"></a> 671        let _stdoutPump =
+<a id="L672"></a> 672          WorkerSpawn.runOnDedicatedThread &quot;fsihost-stdout&quot; (fun () -&gt;
+<a id="L673"></a> 673            let mutable line = proc.StandardOutput.ReadLine()
+<a id="L674"></a> 674            while not (isNull line) do
+<a id="L675"></a> 675              if line.StartsWith portPrefix then port.TrySetResult(int (line.Substring portPrefix.Length)) |&gt; ignore
+<a id="L676"></a> 676              else log line
+<a id="L677"></a> 677              line &lt;- proc.StandardOutput.ReadLine()
+<a id="L678"></a> 678            port.TrySetResult -1 |&gt; ignore)
+<a id="L679"></a> 679        let stderrPump =
+<a id="L680"></a> 680          WorkerSpawn.runOnDedicatedThread &quot;fsihost-stderr&quot; (fun () -&gt;
+<a id="L681"></a> 681            let mutable line = proc.StandardError.ReadLine()
+<a id="L682"></a> 682            while not (isNull line) do
+<a id="L683"></a> 683              log line
+<a id="L684"></a> 684              line &lt;- proc.StandardError.ReadLine())
+<a id="L685"></a> 685        Task.WhenAll(_stdoutPump, stderrPump).ContinueWith(fun (_: Task) -&gt; tail.Finish()) |&gt; ignore
+<a id="L686"></a> 686        match! withinTimeout (Async.AwaitTask port.Task) with
+<a id="L687"></a> 687        | Choice2Of2 _ -&gt; return fail proc (NoPortReported(options.StartupTimeoutMs, hostOutput ()))
+<a id="L688"></a> 688        | Choice1Of2 portNumber when portNumber &lt;= 0 -&gt; return fail proc (ClosedBeforeReady(hostOutput ()))
+<a id="L689"></a> 689        | Choice1Of2 portNumber -&gt;
+<a id="L690"></a> 690          let tcp = new TcpClient()
+<a id="L691"></a> 691          match! Async.AwaitTask(tcp.ConnectAsync(IPAddress.Loopback, portNumber)) |&gt; Async.Catch with
+<a id="L692"></a> 692          | Choice2Of2 ex -&gt; return fail proc (ConnectFailed(ex.Message, hostOutput ()))
+<a id="L693"></a> 693          | Choice1Of2() -&gt;
+<a id="L694"></a> 694            let reader = new StreamReader(tcp.GetStream(), UTF8Encoding false)
+<a id="L695"></a> 695            // FSI prints its own startup output before Ready: forward it and stop at Ready.
+<a id="L696"></a> 696            let rec awaitReady () : Async&lt;Handshake&gt; =
+<a id="L697"></a> 697              async {
+<a id="L698"></a> 698                match! Async.AwaitTask(reader.ReadLineAsync()) with
+<a id="L699"></a> 699                | null -&gt; return ConnectionEnded
+<a id="L700"></a> 700                | text -&gt;
+<a id="L701"></a> 701                  match decodeResponse text with
+<a id="L702"></a> 702                  | Result.Ok(Ready(runtime, fsharpCore)) -&gt; return HostReady(runtime, fsharpCore)
+<a id="L703"></a> 703                  | Result.Ok(Output(stream, output)) -&gt;
+<a id="L704"></a> 704                    options.OnOutput stream output
+<a id="L705"></a> 705                    return! awaitReady ()
+<a id="L706"></a> 706                  | Result.Ok _ -&gt; return! awaitReady ()
+<a id="L707"></a> 707                  | Result.Error reason -&gt;
+<a id="L708"></a> 708                    options.OnLog(sprintf &quot;[fsihost] unreadable response: %s&quot; (describeError reason))
+<a id="L709"></a> 709                    return! awaitReady ()
+<a id="L710"></a> 710              }
+<a id="L711"></a> 711            match! withinTimeout (awaitReady ()) with
+<a id="L712"></a> 712            | Choice2Of2 _ -&gt; return fail proc (NotReady(options.StartupTimeoutMs, hostOutput ()))
+<a id="L713"></a> 713            | Choice1Of2 ConnectionEnded -&gt; return fail proc (ClosedBeforeReady(hostOutput ()))
+<a id="L714"></a> 714            | Choice1Of2(HostReady(runtime, fsharpCore)) -&gt;
+<a id="L715"></a> 715              deleteDepsFile ()
+<a id="L716"></a> 716              return
+<a id="L717"></a> 717                Ok(new FsiHostSession(HostProcess.ofProcess proc, tcp, reader, runtime, fsharpCore, argsFile, options.OnOutput, options.OnLog, tail))
+<a id="L718"></a> 718    }
+<a id="L719"></a> 719  
+</pre></body></html>

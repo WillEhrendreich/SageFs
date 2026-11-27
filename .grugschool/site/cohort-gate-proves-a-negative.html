@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the cohort gate proves what never landed</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="cohort-gate-proves-a-negative">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the cohort gate proves what never landed</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>scripts/demos/cohort-orchestrator/Program.fs:152#10.0.100</code></li>
+            <li><code>scripts/demos/cohort-orchestrator/Program.fs:171#prebuilt</code></li>
+            <li><code>scripts/demos/cohort-orchestrator/Program.fs:6#PREBUILT</code></li>
+            <li><code>SageFs.Demos/Scenarios.Cohort.fs:13#TRANSPORT</code></li>
+            <li><code>scripts/demos/cohort-orchestrator/Program.fs:447#either</code></li>
+            <li><code>scripts/demos/cohort-orchestrator/Program.fs:490#LANDED</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-cohort-gate-proves-what-never-landed">the cohort gate proves what never landed</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: prebuilt-fixture, green-baseline, queue-then-verify, negative-assertion, held-claim</span><span class="tag">needs: oracle-verdict</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Demos/Scenarios.Cohort.fs</code>:</p><ul><li>module-level mutable in 1 place(s) (line 334): module-level mutable state is shared by everything that reaches the module</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>The cohort demo drives a real fixture and a real landing pipeline. Setup writes a pinned SDK, builds the Expecto project and then commits the prebuilt tree (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L152"><code><code>scripts/demos/cohort-orchestrator/Program.fs:152#10.0.100</code></code></a>, <a href="scripts/demos/cohort-orchestrator/Program.fs.html#L171"><code><code>scripts/demos/cohort-orchestrator/Program.fs:171#prebuilt</code></code></a>). A fresh worktree does not inherit untracked build output, so the prebuilt commit keeps session warmup from racing a first build (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L6"><code><code>scripts/demos/cohort-orchestrator/Program.fs:6#PREBUILT</code></code></a>). Alice and bob use two MCP connections because cohort identity belongs to the transport session (<a href="SageFs.Demos/Scenarios.Cohort.fs.html#L13"><code><code>SageFs.Demos/Scenarios.Cohort.fs:13#TRANSPORT</code></code></a>).</p>
+<p>The gate earns its baseline before either landing. It waits for discovery, checks that at least one test exists and settles with no failures before it asserts that the baseline is green (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L447"><code><code>scripts/demos/cohort-orchestrator/Program.fs:447#either</code></code></a>). The good change then lands and the integration branch reaches its commit (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L490"><code><code>scripts/demos/cohort-orchestrator/Program.fs:490#LANDED</code></code></a>).</p>
+<p>The breaking edit changes addition to subtraction. The demo waits for a real discovered failure before it requests the landing (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L530"><code><code>scripts/demos/cohort-orchestrator/Program.fs:530#tested</code></code></a>). The request still returns <code>queued</code>, because queueing accepts work and verification decides whether it may land (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L535"><code><code>scripts/demos/cohort-orchestrator/Program.fs:535#queueing</code></code></a>). The proof polls for the breaking commit on the integration branch and asserts that it never arrives (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L542"><code><code>scripts/demos/cohort-orchestrator/Program.fs:542#polled</code></code></a>). It then checks the exact good commit, the Held claim and the <code>FailingTests</code> reason (<a href="scripts/demos/cohort-orchestrator/Program.fs.html#L545"><code><code>scripts/demos/cohort-orchestrator/Program.fs:545#where</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A scripted blocked branch proves that the script can print a refusal. A single MCP connection collapses two agent names into one member and removes the real conflict. Checking only the queued response mistakes acceptance for verification. The negative assertion needs the poll window, the unchanged good commit and the blocked claim reason together. One check alone leaves a hole in the demonstration.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>setupFixture</code> in <code>scripts/demos/cohort-orchestrator/Program.fs</code> first, then follow <code>runBeats</code> through the green baseline and the breaking landing. Read <code>SageFs.Demos/Scenarios.Cohort.fs</code> for the transport-session identity rule. <a href="seed-before-the-baseline.html">seed the task before the baseline</a> teaches the same starting-state discipline in the lemming harness. <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> teaches why a real test result matters to a gate.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof opens the baseline settlement. The assertion names the green state that the gate must establish before it tests a landing.</p>
+<p>the decisive line is <a href="scripts/demos/cohort-orchestrator/Program.fs.html#L447"><code><code>scripts/demos/cohort-orchestrator/Program.fs:447#either</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;447,458p&#39; scripts/demos/cohort-orchestrator/Program.fs</code></p>
+<p>It prints:</p><pre><code>    assertTrue &quot;baseline is genuinely green before either landing&quot; (baselineSettled.Failed = 0)
+    do! show &quot;live-testing baseline&quot; (sprintf &quot;Total=%d Passed=%d Failed=%d&quot; baselineSettled.Total baselineSettled.Passed baselineSettled.Failed)
+    do! camera pauseSeconds
+    // ── Beat 4: GOOD landing — alice adds a passing test; it lands ──
+    do! beat 4 &quot;alice requests a GOOD landing (adds a passing test) — Queued -&gt; Rebasing -&gt; Verifying -&gt; Landed&quot;
+    let! _ = git worktree [ &quot;checkout&quot;; &quot;-b&quot;; &quot;work-good&quot; ]
+    let! _ = git worktree [ &quot;rm&quot;; &quot;-r&quot;; &quot;--cached&quot;; &quot;bin&quot;; &quot;obj&quot; ]
+    let! _ = commitStaged worktree &quot;chore: untrack build output for this worktree checkout&quot;
+    let goodUtilTests =
+      &quot;module Fixture.UtilTests\n\n&quot; +</code></pre>
+<p>The cited file <code>scripts/demos/cohort-orchestrator/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/demos/cohort-orchestrator/Program.fs">open scripts/demos/cohort-orchestrator/Program.fs</a>.</p>
+</div>
+<p>The second proof opens the negative assertion and the follow-up checks. The branch must stay at the good commit while the breaking claim remains Held with a failing-test reason.</p>
+<p>the decisive line is <a href="scripts/demos/cohort-orchestrator/Program.fs.html#L542"><code><code>scripts/demos/cohort-orchestrator/Program.fs:542#polled</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;542,553p&#39; scripts/demos/cohort-orchestrator/Program.fs</code></p>
+<p>It prints:</p><pre><code>    assertTrue (sprintf &quot;THE GATE PROOF (polled %.0fs): a landing carrying a commit that fails a real, discovered live test never fast-forwards the integration branch&quot; gateTimeoutSeconds) (Option.isNone wronglyLanded)
+    let! finalBranchSha = git mainRepo [ &quot;rev-parse&quot;; sprintf &quot;refs/heads/%s&quot; branch ]
+    assertTrue &quot;the integration branch still sits exactly where the GOOD landing left it&quot; (finalBranchSha = goodSha)
+    let! statusAfterBlock = getCohortStatus bob
+    do! show &quot;get_cohort_status — THE MONEY SHOT&quot; statusAfterBlock
+    let claim2Line = lineFor statusAfterBlock claim2Id
+    assertTrue &quot;the blocked landing&#39;s claim is still Held on its own line&quot; (claim2Line.Contains &quot;state=Held&quot;)
+    assertTrue &quot;the blocked landing&#39;s claim is NOT Released&quot; (not (claim2Line.Contains &quot;state=Released&quot;))
+    assertTrue &quot;the read model surfaces landings directly&quot; (statusAfterBlock.Contains &quot;Landings (&quot;)
+    assertTrue &quot;the breaking landing is Blocked on the REAL failing test&quot; (statusAfterBlock.Contains &quot;FailingTests&quot;)</code></pre>
+<p>The cited file <code>scripts/demos/cohort-orchestrator/Program.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/demos/cohort-orchestrator/Program.fs">open scripts/demos/cohort-orchestrator/Program.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
+flowchart LR
+  A0["measured evidence owns the verdict"]
+  H["you are here: the cohort gate proves what never landed"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="cohort-gate-proves-a-negative" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-cohort-prebuilt" data-q="cohort-gate-proves-a-negative/q-cohort-prebuilt" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>why does the cohort fixture commit its build output?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the daemon rebuilds every project before creating a session</button></li><li><button type="button" class="opt" data-i="2">git worktrees inherit all untracked files from the first checkout</button></li><li><button type="button" class="opt" data-i="3">a fresh worktree needs the built assemblies before session warmup</button></li><li><button type="button" class="opt" data-i="4">the landing gate treats build output as product source</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. a fresh worktree needs the built assemblies before session warmup</p><div class="why-answer"><b>why</b><p>A new worktree receives committed files, so the assemblies must exist in git before session creation can load them quickly.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-cohort-baseline" data-q="cohort-gate-proves-a-negative/q-cohort-baseline" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>what must the demo establish before it requests either landing?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">that both agents own the same claim</button></li><li><button type="button" class="opt" data-i="2">that a real discovered test suite settles green</button></li><li><button type="button" class="opt" data-i="3">that the breaking commit is already on the integration branch</button></li><li><button type="button" class="opt" data-i="4">that queueing accepted a landing request</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. that a real discovered test suite settles green</p><div class="why-answer"><b>why</b><p>The gate needs a known good reference, or a later failure could come from the starting state rather than the candidate change.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-cohort-queue" data-q="cohort-gate-proves-a-negative/q-cohort-queue" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>the breaking request returns queued. what does that response establish?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the pipeline accepted work for later verification</button></li><li><button type="button" class="opt" data-i="2">the claim has been released</button></li><li><button type="button" class="opt" data-i="3">the failing tests passed verification</button></li><li><button type="button" class="opt" data-i="4">the integration branch already contains the commit</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the pipeline accepted work for later verification</p><div class="why-answer"><b>why</b><p>The queue records pending work, while the verification stage owns the decision about tests and branch movement.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-cohort-negative" data-q="cohort-gate-proves-a-negative/q-cohort-negative" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>which observation proves that the breaking commit did not land during the poll window?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the request text contains the word queued</button></li><li><button type="button" class="opt" data-i="2">the breaking edit failed a live test before the request</button></li><li><button type="button" class="opt" data-i="3">the actor printed a blocked caption</button></li><li><button type="button" class="opt" data-i="4">the integration branch never reaches the breaking commit</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. the integration branch never reaches the breaking commit</p><div class="why-answer"><b>why</b><p>Watching the ref for the unwanted commit tests the gate's effect over time rather than trusting its response text.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-cohort-held" data-q="cohort-gate-proves-a-negative/q-cohort-held" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>why does the demo check Held and FailingTests after the branch assertion?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to prove that queueing failed before verification began</button></li><li><button type="button" class="opt" data-i="2">to show that the good landing lost its claim</button></li><li><button type="button" class="opt" data-i="3">to replace the need for a green baseline</button></li><li><button type="button" class="opt" data-i="4">to name the blocked claim and the real test reason</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. to name the blocked claim and the real test reason</p><div class="why-answer"><b>why</b><p>The claim state and failure reason connect the unchanged branch to the actual verification result that blocked it.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="cohort-gate-proves-a-negative"><span class="path-position">step 19 of 36</span> <span class="foot-before">before this: <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a></span> <span class="foot-next">next in the cave: <a href="fsharp-core-variant.html">give a newer project core its own host folder</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

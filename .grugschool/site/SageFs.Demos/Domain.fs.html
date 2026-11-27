@@ -1,0 +1,1104 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Demos/Domain.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Demos/Domain.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The pure domain model for `sagefs-demos` (demo-gif-plan.md &#167;5, &#167;6.1).
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Everything here is data: no IO, no process/socket/file access. The only
+<a id="L4"></a>   4  /// impure edge in the whole tool is `DemoRuntime` at the bottom of this file
+<a id="L5"></a>   5  /// (a record of functions injected at the edge, mirroring the
+<a id="L6"></a>   6  /// `SessionManagerRuntime` pattern already used by the daemon). Every closed
+<a id="L7"></a>   7  /// vocabulary is a discriminated union with `[&lt;RequireQualifiedAccess&gt;]`
+<a id="L8"></a>   8  /// (matching &#167;3&#39;s &quot;no magic strings&quot; doctrine); a `bool` is never used to
+<a id="L9"></a>   9  /// carry domain state (see `Pressed` below instead of a raw flag).
+<a id="L10"></a>  10  ///
+<a id="L11"></a>  11  /// This is the Wave-1 skeleton: types compile and the &#167;6.1 worked example
+<a id="L12"></a>  12  /// constructs correctly, but every *planner* that turns these types into a
+<a id="L13"></a>  13  /// plan is a `failwith &quot;TODO: ... — Wave 2&quot;` stub in its own file.
+<a id="L14"></a>  14  module SageFs.Demos.Domain
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  // ---------------------------------------------------------------------------
+<a id="L17"></a>  17  // Geometry, seeds and timing primitives — no dependencies on anything below.
+<a id="L18"></a>  18  // ---------------------------------------------------------------------------
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  /// A point on the virtual screen, in pixels.
+<a id="L21"></a>  21  type Point = { X: int; Y: int }
+<a id="L22"></a>  22  
+<a id="L23"></a>  23  /// An axis-aligned rectangle on the virtual screen, in pixels.
+<a id="L24"></a>  24  type Rect = { X: int; Y: int; W: int; H: int }
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  /// A `Rect` that came from resolving a `Target` through a live actor (&#167;3:
+<a id="L27"></a>  27  /// &quot;a `ResolvedTarget` is a screen rect that came from a live actor, never a
+<a id="L28"></a>  28  /// guess&quot;). Kept as a distinct name — not a fresh `Rect` construction — so a
+<a id="L29"></a>  29  /// call site cannot silently substitute a made-up rectangle for one an actor
+<a id="L30"></a>  30  /// actually measured.
+<a id="L31"></a>  31  /// TODO(shape): currently a type abbreviation; promote to a single-case
+<a id="L32"></a>  32  /// wrapper if Wave 2 needs the compiler to reject an unresolved `Rect` at a
+<a id="L33"></a>  33  /// `ScreenRect`-typed call site.
+<a id="L34"></a>  34  type ScreenRect = Rect
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// The virtual screen&#39;s resolution (&#167;4.5: `Xvfb :99 -screen 0 1280x720x24`).
+<a id="L37"></a>  37  type Screen = { Width: int; Height: int }
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  /// A target position expressed as a fraction (0.0–1.0) of an actor&#39;s own
+<a id="L40"></a>  40  /// window, used for `Target.AppWindowPoint` where no semantic DOM/API target
+<a id="L41"></a>  41  /// exists (e.g. a point inside the Raylib window).
+<a id="L42"></a>  42  type RelativePoint = { Fx: float; Fy: float }
+<a id="L43"></a>  43  
+<a id="L44"></a>  44  /// A deterministic seed driving `Motion`/`Cadence`, always derived from a
+<a id="L45"></a>  45  /// scenario id (&#167;9 &quot;Seeds&quot;) so a run is identical every time and different
+<a id="L46"></a>  46  /// per scenario.
+<a id="L47"></a>  47  type Seed = Seed of uint64
+<a id="L48"></a>  48  
+<a id="L49"></a>  49  /// A delay between two input events, in milliseconds.
+<a id="L50"></a>  50  type Delay = Delay of int
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  /// A native X11 keycode (8–255), resolved from a `Key` via a live server&#39;s
+<a id="L53"></a>  53  /// `KeyboardMapping` (&#167;4.3) — never hard-coded, since keymaps are per-layout.
+<a id="L54"></a>  54  type KeyCode = KeyCode of int
+<a id="L55"></a>  55  
+<a id="L56"></a>  56  /// A mouse button, delivered via XTEST (&#167;4.3).
+<a id="L57"></a>  57  [&lt;RequireQualifiedAccess&gt;]
+<a id="L58"></a>  58  type Button =
+<a id="L59"></a>  59    | Left
+<a id="L60"></a>  60    | Middle
+<a id="L61"></a>  61    | Right
+<a id="L62"></a>  62  
+<a id="L63"></a>  63  /// Whether a button or key is going down or coming back up. A DU instead of
+<a id="L64"></a>  64  /// a raw `bool` per doctrine: `true`/`false` at a call site reads as noise,
+<a id="L65"></a>  65  /// `Pressed.Down`/`Pressed.Up` reads as what actually happened on the wire.
+<a id="L66"></a>  66  [&lt;RequireQualifiedAccess&gt;]
+<a id="L67"></a>  67  type Pressed =
+<a id="L68"></a>  68    | Down
+<a id="L69"></a>  69    | Up
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  /// A git-blob-style content hash, used by the fingerprint machinery (&#167;4.10).
+<a id="L72"></a>  72  type Digest = Digest of string
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  /// The Xvfb display a cell&#39;s apps draw onto (e.g. &quot;:99&quot;). Every cell gets a
+<a id="L75"></a>  75  /// private `/tmp`, so every cell can reuse the same display name (&#167;4.1)
+<a id="L76"></a>  76  /// without colliding.
+<a id="L77"></a>  77  type Display = Display of string
+<a id="L78"></a>  78  
+<a id="L79"></a>  79  // ---------------------------------------------------------------------------
+<a id="L80"></a>  80  // The closed vocabularies from &#167;5.
+<a id="L81"></a>  81  // ---------------------------------------------------------------------------
+<a id="L82"></a>  82  
+<a id="L83"></a>  83  [&lt;RequireQualifiedAccess&gt;]
+<a id="L84"></a>  84  type Client =
+<a id="L85"></a>  85    | Dashboard
+<a id="L86"></a>  86    | VsCode
+<a id="L87"></a>  87    | Neovim
+<a id="L88"></a>  88    /// The Agent/MCP actor&#39;s own on-screen viz page (demo-actors-plan.md
+<a id="L89"></a>  89    /// &#167;2.4) — added here (the plan&#39;s own &#167;0 overview text only lists three,
+<a id="L90"></a>  90    /// written before this island&#39;s analysis) because `Scenario.Client` is a
+<a id="L91"></a>  91    /// required field and `agent-mcp` is not filmed through any editor: it has
+<a id="L92"></a>  92    /// no ClickThenTypeThenClick, no DOM, only a real MCP transcript. Additive
+<a id="L93"></a>  93    /// only — no existing case changed.
+<a id="L94"></a>  94    | Agent
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  module Client =
+<a id="L97"></a>  97    /// Every editor client a HOT-RELOAD scenario can be filmed through (&#167;6&#39;s
+<a id="L98"></a>  98    /// &quot;3 clients &#215; 3 runnable samples = 9 hot-reload scenarios&quot; comprehension
+<a id="L99"></a>  99    /// — `DomainTests.fs` pins this exact count). Deliberately excludes
+<a id="L100"></a> 100    /// `Client.Agent`: the Agent/MCP actor authors no hot-reload scenarios at
+<a id="L101"></a> 101    /// all (demo-actors-plan.md &#167;2.4 lists exactly one scenario, `agent-mcp`,
+<a id="L102"></a> 102    /// outside the hot-reload matrix entirely) — including it here would
+<a id="L103"></a> 103    /// silently inflate that matrix to 12 pairs with 3 non-existent
+<a id="L104"></a> 104    /// &quot;hr-*-agent-*&quot; scenarios this actor never builds.
+<a id="L105"></a> 105    let all : Client list = [ Client.Dashboard; Client.VsCode; Client.Neovim ]
+<a id="L106"></a> 106  
+<a id="L107"></a> 107  [&lt;RequireQualifiedAccess&gt;]
+<a id="L108"></a> 108  type AppKind =
+<a id="L109"></a> 109    | Web
+<a id="L110"></a> 110    | Raylib
+<a id="L111"></a> 111    | Console
+<a id="L112"></a> 112    | NoApp
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  [&lt;RequireQualifiedAccess&gt;]
+<a id="L115"></a> 115  type Capability =
+<a id="L116"></a> 116    | HotReload
+<a id="L117"></a> 117    | LiveTesting
+<a id="L118"></a> 118    | Repl
+<a id="L119"></a> 119    | Sessions
+<a id="L120"></a> 120    | Agent
+<a id="L121"></a> 121  
+<a id="L122"></a> 122  [&lt;RequireQualifiedAccess&gt;]
+<a id="L123"></a> 123  type Sample =
+<a id="L124"></a> 124    | WebappDatastar
+<a id="L125"></a> 125    | RaylibGame
+<a id="L126"></a> 126    | ConsoleTicker
+<a id="L127"></a> 127    | FromCSharp
+<a id="L128"></a> 128  
+<a id="L129"></a> 129  module Sample =
+<a id="L130"></a> 130    /// Samples a `HotReload` scenario can actually edit-and-rerun live (&#167;6:
+<a id="L131"></a> 131    /// &quot;9 hot-reload&quot; = 3 clients &#215; these 3 samples). `FromCSharp` is used only
+<a id="L132"></a> 132    /// by the live-testing scenarios, fixed per client, so it is excluded here.
+<a id="L133"></a> 133    let runnable : Sample list = [ Sample.WebappDatastar; Sample.RaylibGame; Sample.ConsoleTicker ]
+<a id="L134"></a> 134  
+<a id="L135"></a> 135    /// The sample&#39;s real project directory, relative to the repo root — a
+<a id="L136"></a> 136    /// scenario that wants to show SageFs opening a REAL project (&#167;10: not a
+<a id="L137"></a> 137    /// bare Quick Start temp session, which has nothing to auto-open and
+<a id="L138"></a> 138    /// nothing to eval against the project&#39;s own code) resolves this and
+<a id="L139"></a> 139    /// hands it to `Runtime.fs`, the one place with a `repoRoot` to make it
+<a id="L140"></a> 140    /// absolute. Exhaustive over every `Sample` case so a new sample can never
+<a id="L141"></a> 141    /// silently have no real directory to point a session at.
+<a id="L142"></a> 142    let relativePath (sample: Sample) : string =
+<a id="L143"></a> 143      match sample with
+<a id="L144"></a> 144      | Sample.WebappDatastar -&gt; &quot;samples/demos/SageFs.Samples.WebappDatastar&quot;
+<a id="L145"></a> 145      | Sample.RaylibGame -&gt; &quot;samples/demos/SageFs.Samples.RaylibGame&quot;
+<a id="L146"></a> 146      | Sample.ConsoleTicker -&gt; &quot;samples/demos/SageFs.Samples.ConsoleTicker&quot;
+<a id="L147"></a> 147      | Sample.FromCSharp -&gt; &quot;samples/from-csharp/SageFs.Samples.FromCSharp&quot;
+<a id="L148"></a> 148  
+<a id="L149"></a> 149    /// The sample project&#39;s own `.fsproj` file name — every real sample
+<a id="L150"></a> 150    /// directory names its lone `.fsproj` identically to its own containing
+<a id="L151"></a> 151    /// directory (confirmed directly: `find samples -name &#39;*.fsproj&#39;` — e.g.
+<a id="L152"></a> 152    /// `samples/demos/SageFs.Samples.WebappDatastar/
+<a id="L153"></a> 153    /// SageFs.Samples.WebappDatastar.fsproj`), so this is DERIVED from
+<a id="L154"></a> 154    /// `relativePath`&#39;s own last segment rather than a second literal per case
+<a id="L155"></a> 155    /// that could silently drift from the first. Used to build the argument
+<a id="L156"></a> 156    /// `sagefs.nvim`&#39;s non-interactive `:SageFsCreateSession &lt;project&gt;`
+<a id="L157"></a> 157    /// (commit 90bc3f41) wants — a path RELATIVE to nvim&#39;s own `getcwd()`,
+<a id="L158"></a> 158    /// which `Runtime.fs`&#39;s Neovim wiring sets to this exact sample directory
+<a id="L159"></a> 159    /// (`CellAgent.fs`&#39;s `Neovim.launch ... plan.WorkspaceDir`).
+<a id="L160"></a> 160    let projectFileName (sample: Sample) : string =
+<a id="L161"></a> 161      (relativePath sample).Split(&#39;/&#39;) |&gt; Array.last |&gt; sprintf &quot;%s.fsproj&quot;
+<a id="L162"></a> 162  
+<a id="L163"></a> 163  [&lt;RequireQualifiedAccess&gt;]
+<a id="L164"></a> 164  type LayoutTemplate =
+<a id="L165"></a> 165    | EditorLeft
+<a id="L166"></a> 166    | EditorFull
+<a id="L167"></a> 167    | DashboardOnly
+<a id="L168"></a> 168  
+<a id="L169"></a> 169  /// An actor is one thing the runner controls inside a cell: an editor, the
+<a id="L170"></a> 170  /// dashboard, the app under test, or a scripted agent. Distinct from `Client`
+<a id="L171"></a> 171  /// because a scenario always has exactly one `Client` (the editor &quot;on
+<a id="L172"></a> 172  /// camera&quot;) but a `Layout`/`ScenarioPlan` places *every* actor in the cell.
+<a id="L173"></a> 173  [&lt;RequireQualifiedAccess&gt;]
+<a id="L174"></a> 174  type ActorId =
+<a id="L175"></a> 175    | Dashboard
+<a id="L176"></a> 176    | VsCode
+<a id="L177"></a> 177    | Neovim
+<a id="L178"></a> 178    | App
+<a id="L179"></a> 179    | Agent
+<a id="L180"></a> 180  
+<a id="L181"></a> 181  /// A scenario&#39;s stable, derived identity — never typed by hand (&#167;5, &#167;6.1).
+<a id="L182"></a> 182  /// Private so the only way to get one is `ScenarioId.derive`.
+<a id="L183"></a> 183  type ScenarioId = private ScenarioId of string
+<a id="L184"></a> 184  
+<a id="L185"></a> 185  module ScenarioId =
+<a id="L186"></a> 186  
+<a id="L187"></a> 187    let private capabilityToken (capability: Capability) =
+<a id="L188"></a> 188      match capability with
+<a id="L189"></a> 189      | Capability.HotReload -&gt; &quot;hr&quot;
+<a id="L190"></a> 190      | Capability.LiveTesting -&gt; &quot;lt&quot;
+<a id="L191"></a> 191      | Capability.Repl -&gt; &quot;repl&quot;
+<a id="L192"></a> 192      | Capability.Sessions -&gt; &quot;sessions&quot;
+<a id="L193"></a> 193      | Capability.Agent -&gt; &quot;agent&quot;
+<a id="L194"></a> 194  
+<a id="L195"></a> 195    let private clientToken (client: Client) =
+<a id="L196"></a> 196      match client with
+<a id="L197"></a> 197      | Client.Dashboard -&gt; &quot;dashboard&quot;
+<a id="L198"></a> 198      | Client.VsCode -&gt; &quot;vscode&quot;
+<a id="L199"></a> 199      | Client.Neovim -&gt; &quot;neovim&quot;
+<a id="L200"></a> 200      | Client.Agent -&gt; &quot;agent&quot;
+<a id="L201"></a> 201  
+<a id="L202"></a> 202    let private appToken (appKind: AppKind) =
+<a id="L203"></a> 203      match appKind with
+<a id="L204"></a> 204      | AppKind.Web -&gt; Some &quot;web&quot;
+<a id="L205"></a> 205      | AppKind.Raylib -&gt; Some &quot;raylib&quot;
+<a id="L206"></a> 206      | AppKind.Console -&gt; Some &quot;console&quot;
+<a id="L207"></a> 207      | AppKind.NoApp -&gt; None
+<a id="L208"></a> 208  
+<a id="L209"></a> 209    /// Derives the kebab-case scenario id from the three facets that define a
+<a id="L210"></a> 210    /// scenario. &#167;5 gives only the function&#39;s signature and &#167;6.1/&#167;6 give six
+<a id="L211"></a> 211    /// worked outputs, not the algorithm — this is the shape inferred to
+<a id="L212"></a> 212    /// reproduce all six exactly:
+<a id="L213"></a> 213    ///   &quot;hr-dashboard-vscode-web&quot;    (HotReload, VsCode,  Web)
+<a id="L214"></a> 214    ///   &quot;hr-neovim-neovim-raylib&quot;    (HotReload, Neovim,  Raylib)
+<a id="L215"></a> 215    ///   &quot;hr-dashboard-vscode-console&quot;(HotReload, VsCode,  Console)
+<a id="L216"></a> 216    ///   &quot;lt-vscode&quot;                  (LiveTesting, VsCode, NoApp)
+<a id="L217"></a> 217    ///   &quot;repl-neovim&quot;                (Repl, Neovim, NoApp)
+<a id="L218"></a> 218    ///   &quot;sessions-dashboard&quot;         (Sessions, Dashboard, NoApp)
+<a id="L219"></a> 219    /// TODO(shape): a `HotReload` scenario names both a &quot;narrator&quot; pane (the
+<a id="L220"></a> 220    /// SageFs dashboard, unless the client itself IS Neovim — its own
+<a id="L221"></a> 221    /// statusline narrates instead) and the app kind, because those demos show
+<a id="L222"></a> 222    /// a separate app pane; every other capability has no app pane
+<a id="L223"></a> 223    /// (`AppKind.NoApp`) and no narrator, so its id is just &quot;&lt;cap&gt;-&lt;client&gt;&quot;.
+<a id="L224"></a> 224    let derive (capability: Capability) (client: Client) (appKind: AppKind) : ScenarioId =
+<a id="L225"></a> 225      let cap = capabilityToken capability
+<a id="L226"></a> 226      let clientTok = clientToken client
+<a id="L227"></a> 227      let tokens =
+<a id="L228"></a> 228        match capability with
+<a id="L229"></a> 229        | Capability.HotReload -&gt;
+<a id="L230"></a> 230          let narrator = match client with Client.Neovim -&gt; &quot;neovim&quot; | _ -&gt; &quot;dashboard&quot;
+<a id="L231"></a> 231          [ narrator; clientTok ] @ (appToken appKind |&gt; Option.toList)
+<a id="L232"></a> 232        | Capability.LiveTesting
+<a id="L233"></a> 233        | Capability.Repl
+<a id="L234"></a> 234        | Capability.Sessions
+<a id="L235"></a> 235        | Capability.Agent -&gt; [ clientTok ]
+<a id="L236"></a> 236      cap :: tokens |&gt; String.concat &quot;-&quot; |&gt; ScenarioId
+<a id="L237"></a> 237  
+<a id="L238"></a> 238    /// An explicit escape hatch for scenario ids that do NOT compose from
+<a id="L239"></a> 239    /// `Capability &#215; Client &#215; AppKind` — today only the Phase-0/1 throwaway
+<a id="L240"></a> 240    /// smoke scenario (`hello-dashboard`, demo-gif-plan.md &#167;10 Phase 1), which
+<a id="L241"></a> 241    /// predates the matrix and is never one of the `matrix` values in &#167;6. Every
+<a id="L242"></a> 242    /// matrix-composed scenario must go through `derive`, never this.
+<a id="L243"></a> 243    let ofRaw (text: string) : ScenarioId = ScenarioId text
+<a id="L244"></a> 244  
+<a id="L245"></a> 245    let value (ScenarioId s) : string = s
+<a id="L246"></a> 246  
+<a id="L247"></a> 247  // ---------------------------------------------------------------------------
+<a id="L248"></a> 248  // Leaf &quot;named value&quot; types — closed or validated data referenced by the
+<a id="L249"></a> 249  // worked example in &#167;6.1 via a lowerCamelCase companion-module member
+<a id="L250"></a> 250  // (`Dwell.short`, `Region.clock`, `SampleFile.homePage`, `DashboardId.runApp`,
+<a id="L251"></a> 251  // `CostClass.web`, `Signal.appOutputChanged`), the way the plan&#39;s own code
+<a id="L252"></a> 252  // reads. Each type keeps its DU cases (or validated constructor) PascalCase;
+<a id="L253"></a> 253  // the module supplies the readable, doc-literal alias.
+<a id="L254"></a> 254  // ---------------------------------------------------------------------------
+<a id="L255"></a> 255  
+<a id="L256"></a> 256  /// A caption band&#39;s text (&#167;9: &quot;≤ 70 characters, enforced by the `Caption`
+<a id="L257"></a> 257  /// smart constructor&quot;). Truncating rather than failing: the smart constructor
+<a id="L258"></a> 258  /// must be total (&#167;6.1 assigns `Caption.mk &quot;...&quot;` directly into a `Step`
+<a id="L259"></a> 259  /// field with no error handling), so an over-long caption is fixed up rather
+<a id="L260"></a> 260  /// than a hole in the domain model.
+<a id="L261"></a> 261  type Caption = private Caption of string
+<a id="L262"></a> 262  
+<a id="L263"></a> 263  module Caption =
+<a id="L264"></a> 264    [&lt;Literal&gt;]
+<a id="L265"></a> 265    let MaxLength = 70
+<a id="L266"></a> 266  
+<a id="L267"></a> 267    let mk (text: string) : Caption =
+<a id="L268"></a> 268      if text.Length &lt;= MaxLength then Caption text
+<a id="L269"></a> 269      else Caption (text.Substring(0, MaxLength))
+<a id="L270"></a> 270  
+<a id="L271"></a> 271    let value (Caption s) : string = s
+<a id="L272"></a> 272  
+<a id="L273"></a> 273  /// Text typed into an editor during a `Type`/`Typo` action.
+<a id="L274"></a> 274  type Text = private Text of string
+<a id="L275"></a> 275  
+<a id="L276"></a> 276  module Text =
+<a id="L277"></a> 277    let mk (text: string) : Text = Text text
+<a id="L278"></a> 278    let value (Text s) : string = s
+<a id="L279"></a> 279  
+<a id="L280"></a> 280    /// A scenario built as a pure, static `Scenario` value has no `repoRoot`
+<a id="L281"></a> 281    /// to make an absolute sample-project path with (only `Runtime.fs`, which
+<a id="L282"></a> 282    /// builds the `Wire.ScenarioPlan`, knows that) — a scenario that needs to
+<a id="L283"></a> 283    /// type one (&#167;10: driving the dashboard&#39;s real &quot;open a project&quot; flow
+<a id="L284"></a> 284    /// against a sample under `samples/`, instead of the Quick Start temp
+<a id="L285"></a> 285    /// session that has nothing to auto-open) embeds this token in the typed
+<a id="L286"></a> 286    /// `Text` instead of a literal path; `Runtime.fs`&#39;s `wireStepOf` is the
+<a id="L287"></a> 287    /// one place with a `repoRoot` to substitute it before the text ever
+<a id="L288"></a> 288    /// reaches a real keystroke, so nothing downstream ever sees or types the
+<a id="L289"></a> 289    /// literal token itself.
+<a id="L290"></a> 290    [&lt;Literal&gt;]
+<a id="L291"></a> 291    let RepoRootToken = &quot;{{REPO_ROOT}}&quot;
+<a id="L292"></a> 292  
+<a id="L293"></a> 293  /// The seed driving `Cadence.keys` for one `Type` action, derived from the
+<a id="L294"></a> 294  /// scenario id so typing cadence is identical every run and different per
+<a id="L295"></a> 295  /// scenario (&#167;9 &quot;Seeds&quot;).
+<a id="L296"></a> 296  type CadenceSeed = private CadenceSeed of string
+<a id="L297"></a> 297  
+<a id="L298"></a> 298  module CadenceSeed =
+<a id="L299"></a> 299    let ofId (scenarioIdText: string) : CadenceSeed = CadenceSeed scenarioIdText
+<a id="L300"></a> 300    let value (CadenceSeed s) : string = s
+<a id="L301"></a> 301  
+<a id="L302"></a> 302  /// How long to hold on a step after its expectation is observed (&#167;9: &quot;≥ 1.0 s
+<a id="L303"></a> 303  /// dwell after every observed change&quot;).
+<a id="L304"></a> 304  [&lt;RequireQualifiedAccess&gt;]
+<a id="L305"></a> 305  type Dwell =
+<a id="L306"></a> 306    | Short
+<a id="L307"></a> 307    | Medium
+<a id="L308"></a> 308    | Long
+<a id="L309"></a> 309  
+<a id="L310"></a> 310  module Dwell =
+<a id="L311"></a> 311    let short = Dwell.Short
+<a id="L312"></a> 312    let medium = Dwell.Medium
+<a id="L313"></a> 313    let long = Dwell.Long
+<a id="L314"></a> 314  
+<a id="L315"></a> 315    /// TODO(shape): &#167;9 pins only the *floor* (≥ 1.0 s) and the first/last-frame
+<a id="L316"></a> 316    /// holds (1.2 s / 2.0 s); these per-case defaults are a reasonable minimal
+<a id="L317"></a> 317    /// reading of &quot;short/medium/long&quot;, not values pinned anywhere in the plan.
+<a id="L318"></a> 318    let ms (dwell: Dwell) : int =
+<a id="L319"></a> 319      match dwell with
+<a id="L320"></a> 320      | Dwell.Short -&gt; 1000
+<a id="L321"></a> 321      | Dwell.Medium -&gt; 1500
+<a id="L322"></a> 322      | Dwell.Long -&gt; 2000
+<a id="L323"></a> 323  
+<a id="L324"></a> 324  /// A named rectangular mask, used both to ignore dynamic regions when diffing
+<a id="L325"></a> 325  /// golden stills (&#167;4.7 `Masks`) and as an `Expectation.AppOutputChanged`
+<a id="L326"></a> 326  /// target (the region a step expects to visibly change).
+<a id="L327"></a> 327  type Region = { X: int; Y: int; W: int; H: int; Label: string }
+<a id="L328"></a> 328  
+<a id="L329"></a> 329  module Region =
+<a id="L330"></a> 330    /// TODO(shape): the plan names these regions (&quot;ignore the app&#39;s clock&quot;,
+<a id="L331"></a> 331    /// &quot;the app&#39;s own output changing&quot;) but not their pixel rects — actual
+<a id="L332"></a> 332    /// coordinates are an actor/layout concern for Wave 2 (`Layout.rects`).
+<a id="L333"></a> 333    let clock = { X = 0; Y = 0; W = 0; H = 0; Label = &quot;clock&quot; }
+<a id="L334"></a> 334    let appHeading = { X = 0; Y = 0; W = 0; H = 0; Label = &quot;app-heading&quot; }
+<a id="L335"></a> 335  
+<a id="L336"></a> 336  /// A file inside a `Sample` project that a scenario opens/edits.
+<a id="L337"></a> 337  type SampleFile = { Sample: Sample; RelativePath: string }
+<a id="L338"></a> 338  
+<a id="L339"></a> 339  module SampleFile =
+<a id="L340"></a> 340    /// TODO(shape): the actual relative path inside
+<a id="L341"></a> 341    /// `SageFs.Samples.WebappDatastar` is a Wave-2/G-gap concern; this names
+<a id="L342"></a> 342    /// the file the worked example (&#167;6.1) opens and edits.
+<a id="L343"></a> 343    let homePage = { Sample = Sample.WebappDatastar; RelativePath = &quot;wwwroot/index.html&quot; }
+<a id="L344"></a> 344  
+<a id="L345"></a> 345  /// The measured (never guessed, &#167;4.2) resource cost of recording one
+<a id="L346"></a> 346  /// scenario, used by `Schedule.plan` to pack cells without exceeding the
+<a id="L347"></a> 347  /// core/memory budget.
+<a id="L348"></a> 348  type CostClass = { Cpu: int; MemoryGb: float; DurationSeconds: float }
+<a id="L349"></a> 349  
+<a id="L350"></a> 350  module CostClass =
+<a id="L351"></a> 351    /// TODO(shape): placeholders until `sagefs-demos measure` (&#167;4.2) fills
+<a id="L352"></a> 352    /// `costclass.json` — the plan is explicit these numbers are calibrated,
+<a id="L353"></a> 353    /// not guessed, so these are deliberately round starting points.
+<a id="L354"></a> 354    let web = { Cpu = 2; MemoryGb = 2.5; DurationSeconds = 20.0 }
+<a id="L355"></a> 355    let raylib = { Cpu = 2; MemoryGb = 1.5; DurationSeconds = 20.0 }
+<a id="L356"></a> 356    let console = { Cpu = 1; MemoryGb = 1.0; DurationSeconds = 15.0 }
+<a id="L357"></a> 357  
+<a id="L358"></a> 358  /// Every dashboard element a demo can click, one DU mirroring the
+<a id="L359"></a> 359  /// `data-testid`s the dashboard renders (&#167;4.3 Targets, gap G4) — contract-
+<a id="L360"></a> 360  /// tested against `DashboardFragments.fs` in Wave 2 so a renamed button
+<a id="L361"></a> 361  /// breaks a test, not a demo.
+<a id="L362"></a> 362  [&lt;RequireQualifiedAccess&gt;]
+<a id="L363"></a> 363  type DashboardId =
+<a id="L364"></a> 364    | RunApp
+<a id="L365"></a> 365    | StopApp
+<a id="L366"></a> 366    | SessionCard
+<a id="L367"></a> 367    | QuickStart
+<a id="L368"></a> 368    | Eval
+<a id="L369"></a> 369    | Reset
+<a id="L370"></a> 370    | HardReset
+<a id="L371"></a> 371    | Clear
+<a id="L372"></a> 372    | WatchAll
+<a id="L373"></a> 373    | UnwatchAll
+<a id="L374"></a> 374    /// The live-testing panel&#39;s ON/OFF toggle button — a real `data-testid`
+<a id="L375"></a> 375    /// already in the dashboard&#39;s markup (`DashboardFragments.fs`&#39;s
+<a id="L376"></a> 376    /// `renderLiveTestingPanel`, `testid &quot;live-testing-toggle&quot;`), not one added
+<a id="L377"></a> 377    /// for this tool.
+<a id="L378"></a> 378    | LiveTestingToggle
+<a id="L379"></a> 379  
+<a id="L380"></a> 380  module DashboardId =
+<a id="L381"></a> 381    let runApp = DashboardId.RunApp
+<a id="L382"></a> 382    let stopApp = DashboardId.StopApp
+<a id="L383"></a> 383    let sessionCard = DashboardId.SessionCard
+<a id="L384"></a> 384    let quickStart = DashboardId.QuickStart
+<a id="L385"></a> 385    let eval = DashboardId.Eval
+<a id="L386"></a> 386    let reset = DashboardId.Reset
+<a id="L387"></a> 387    let hardReset = DashboardId.HardReset
+<a id="L388"></a> 388    let clear = DashboardId.Clear
+<a id="L389"></a> 389    let watchAll = DashboardId.WatchAll
+<a id="L390"></a> 390    let unwatchAll = DashboardId.UnwatchAll
+<a id="L391"></a> 391    let liveTestingToggle = DashboardId.LiveTestingToggle
+<a id="L392"></a> 392  
+<a id="L393"></a> 393    /// The exhaustive DU → `data-testid` mapping (&#167;4.3, G4) — the one place a
+<a id="L394"></a> 394    /// dashboard button name and its DOM contract can drift apart.
+<a id="L395"></a> 395    let testId (id: DashboardId) : string =
+<a id="L396"></a> 396      match id with
+<a id="L397"></a> 397      | DashboardId.RunApp -&gt; &quot;run-app&quot;
+<a id="L398"></a> 398      | DashboardId.StopApp -&gt; &quot;stop-app&quot;
+<a id="L399"></a> 399      | DashboardId.SessionCard -&gt; &quot;session-card&quot;
+<a id="L400"></a> 400      | DashboardId.QuickStart -&gt; &quot;quick-start&quot;
+<a id="L401"></a> 401      | DashboardId.Eval -&gt; &quot;eval&quot;
+<a id="L402"></a> 402      | DashboardId.Reset -&gt; &quot;reset&quot;
+<a id="L403"></a> 403      | DashboardId.HardReset -&gt; &quot;hard-reset&quot;
+<a id="L404"></a> 404      | DashboardId.Clear -&gt; &quot;clear&quot;
+<a id="L405"></a> 405      | DashboardId.WatchAll -&gt; &quot;watch-all&quot;
+<a id="L406"></a> 406      | DashboardId.UnwatchAll -&gt; &quot;unwatch-all&quot;
+<a id="L407"></a> 407      | DashboardId.LiveTestingToggle -&gt; &quot;live-testing-toggle&quot;
+<a id="L408"></a> 408  
+<a id="L409"></a> 409  /// A VS Code command id a demo invokes via `executeCommand` (&#167;4.4) — never a
+<a id="L410"></a> 410  /// bare string at a call site.
+<a id="L411"></a> 411  [&lt;RequireQualifiedAccess&gt;]
+<a id="L412"></a> 412  type VsCodeCommand =
+<a id="L413"></a> 413    | SageFsRunApp
+<a id="L414"></a> 414    | SageFsStopApp
+<a id="L415"></a> 415    | SageFsDebugRectFor
+<a id="L416"></a> 416    | QuickOpen
+<a id="L417"></a> 417    | ShowCommands
+<a id="L418"></a> 418  
+<a id="L419"></a> 419  module VsCodeCommand =
+<a id="L420"></a> 420    let commandId (cmd: VsCodeCommand) : string =
+<a id="L421"></a> 421      match cmd with
+<a id="L422"></a> 422      | VsCodeCommand.SageFsRunApp -&gt; &quot;sagefs.runApp&quot;
+<a id="L423"></a> 423      | VsCodeCommand.SageFsStopApp -&gt; &quot;sagefs.stopApp&quot;
+<a id="L424"></a> 424      | VsCodeCommand.SageFsDebugRectFor -&gt; &quot;sagefs.debug.rectFor&quot;
+<a id="L425"></a> 425      | VsCodeCommand.QuickOpen -&gt; &quot;workbench.action.quickOpen&quot;
+<a id="L426"></a> 426      | VsCodeCommand.ShowCommands -&gt; &quot;workbench.action.showCommands&quot;
+<a id="L427"></a> 427  
+<a id="L428"></a> 428  /// A live-testing test&#39;s identity (&#167;5 `Expectation.TestOutcome`).
+<a id="L429"></a> 429  type TestId = TestId of string
+<a id="L430"></a> 430  
+<a id="L431"></a> 431  /// The tri-state result of a live-tested test (mirrors the daemon&#39;s own
+<a id="L432"></a> 432  /// outcome vocabulary, kept local so this tool never references
+<a id="L433"></a> 433  /// SageFs.Core).
+<a id="L434"></a> 434  [&lt;RequireQualifiedAccess&gt;]
+<a id="L435"></a> 435  type Outcome =
+<a id="L436"></a> 436    | Passed
+<a id="L437"></a> 437    | Failed
+<a id="L438"></a> 438    | Skipped
+<a id="L439"></a> 439  
+<a id="L440"></a> 440  /// The daemon-observed app run state a step can assert on (mirrors G1&#39;s
+<a id="L441"></a> 441  /// `AppStateView`: &quot;▶ Running &#183; ⏳ Starting &#183; ⚠ CouldNotStart: reason &#183;
+<a id="L442"></a> 442  /// ↻ RestartRequired&quot;).
+<a id="L443"></a> 443  [&lt;RequireQualifiedAccess&gt;]
+<a id="L444"></a> 444  type AppRunStateCase =
+<a id="L445"></a> 445    | Starting
+<a id="L446"></a> 446    | Running
+<a id="L447"></a> 447    | CouldNotStart
+<a id="L448"></a> 448    | RestartRequired
+<a id="L449"></a> 449    | Stopped
+<a id="L450"></a> 450  
+<a id="L451"></a> 451  /// Something a step can wait for without an explicit click (`Action.Await`).
+<a id="L452"></a> 452  [&lt;RequireQualifiedAccess&gt;]
+<a id="L453"></a> 453  type Signal =
+<a id="L454"></a> 454    | AppOutputChanged
+<a id="L455"></a> 455    | HotReloadApplied
+<a id="L456"></a> 456    | TestRunCompleted
+<a id="L457"></a> 457    /// The daemon&#39;s own session-status label (&#167;9 fix) has actually reached
+<a id="L458"></a> 458    /// &quot;Ready&quot; — not just &quot;the session card appeared&quot;, which fires while the
+<a id="L459"></a> 459    /// session is still `WarmingUp` and stops the recording before anything
+<a id="L460"></a> 460    /// interesting happens.
+<a id="L461"></a> 461    | SessionReady
+<a id="L462"></a> 462  
+<a id="L463"></a> 463  module Signal =
+<a id="L464"></a> 464    let appOutputChanged = Signal.AppOutputChanged
+<a id="L465"></a> 465    let hotReloadApplied = Signal.HotReloadApplied
+<a id="L466"></a> 466    let testRunCompleted = Signal.TestRunCompleted
+<a id="L467"></a> 467    let sessionReady = Signal.SessionReady
+<a id="L468"></a> 468  
+<a id="L469"></a> 469  /// The live MCP tools a demo drives. Declared before `McpTool` because F#
+<a id="L470"></a> 470  /// needs a case type before a union can carry it.
+<a id="L471"></a> 471  [&lt;RequireQualifiedAccess&gt;]
+<a id="L472"></a> 472  type CurrentMcpTool =
+<a id="L473"></a> 473    | CreateProjectSession
+<a id="L474"></a> 474    | GetSessionStatus
+<a id="L475"></a> 475    | SendFsharpCode
+<a id="L476"></a> 476    | JoinCohort
+<a id="L477"></a> 477    | AcquireClaim
+<a id="L478"></a> 478    | ReleaseClaim
+<a id="L479"></a> 479    | SetIntegrationRef
+<a id="L480"></a> 480    | RequestLanding
+<a id="L481"></a> 481    | GetCohortStatus
+<a id="L482"></a> 482  
+<a id="L483"></a> 483  /// MCP tool names SageFs has retired. A demo may never call one, and — the
+<a id="L484"></a> 484  /// reason the type exists — no live agent-facing string may tell an agent to.
+<a id="L485"></a> 485  /// Modelled as a DU with one exhaustive to-string function so the forbidden
+<a id="L486"></a> 486  /// set is DATA, not a string literal a future rename could quietly satisfy.
+<a id="L487"></a> 487  ///
+<a id="L488"></a> 488  /// Self-contained on purpose: this project must NOT reference SageFs.Core
+<a id="L489"></a> 489  /// (see `SageFs.Demos.fsproj`&#39;s own host-closure note), so it cannot reuse
+<a id="L490"></a> 490  /// `SageFs.Affordances.RetiredTool`. `SageFs.Tests/RetiredToolNameTests.fs`
+<a id="L491"></a> 491  /// asserts these names really are absent from the registered catalog, so the
+<a id="L492"></a> 492  /// two lists cannot silently drift.
+<a id="L493"></a> 493  [&lt;RequireQualifiedAccess&gt;]
+<a id="L494"></a> 494  type RetiredMcpTool =
+<a id="L495"></a> 495    | CreateSession
+<a id="L496"></a> 496    | GetFsiStatus
+<a id="L497"></a> 497    | GetStartupInfo
+<a id="L498"></a> 498    | LoadFsharpScript
+<a id="L499"></a> 499  
+<a id="L500"></a> 500  /// A SageFs MCP tool name, for demo scenarios and their actors. `Current` is
+<a id="L501"></a> 501  /// the live catalog a demo may call; `Retired` is the forbidden vocabulary,
+<a id="L502"></a> 502  /// kept so the &quot;no retired name reaches a wire&quot; contract is expressed as data.
+<a id="L503"></a> 503  [&lt;RequireQualifiedAccess&gt;]
+<a id="L504"></a> 504  type McpTool =
+<a id="L505"></a> 505    | Current of CurrentMcpTool
+<a id="L506"></a> 506    | Retired of RetiredMcpTool
+<a id="L507"></a> 507  
+<a id="L508"></a> 508  module McpTool =
+<a id="L509"></a> 509  
+<a id="L510"></a> 510    /// The exact `tools/list` name, live or retired.
+<a id="L511"></a> 511    let value (tool: McpTool) : string =
+<a id="L512"></a> 512      match tool with
+<a id="L513"></a> 513      | McpTool.Current current -&gt;
+<a id="L514"></a> 514        match current with
+<a id="L515"></a> 515        | CurrentMcpTool.CreateProjectSession -&gt; &quot;create_project_session&quot;
+<a id="L516"></a> 516        | CurrentMcpTool.GetSessionStatus -&gt; &quot;get_session_status&quot;
+<a id="L517"></a> 517        | CurrentMcpTool.SendFsharpCode -&gt; &quot;send_fsharp_code&quot;
+<a id="L518"></a> 518        | CurrentMcpTool.JoinCohort -&gt; &quot;join_cohort&quot;
+<a id="L519"></a> 519        | CurrentMcpTool.AcquireClaim -&gt; &quot;acquire_claim&quot;
+<a id="L520"></a> 520        | CurrentMcpTool.ReleaseClaim -&gt; &quot;release_claim&quot;
+<a id="L521"></a> 521        | CurrentMcpTool.SetIntegrationRef -&gt; &quot;set_integration_ref&quot;
+<a id="L522"></a> 522        | CurrentMcpTool.RequestLanding -&gt; &quot;request_landing&quot;
+<a id="L523"></a> 523        | CurrentMcpTool.GetCohortStatus -&gt; &quot;get_cohort_status&quot;
+<a id="L524"></a> 524      | McpTool.Retired retired -&gt;
+<a id="L525"></a> 525        match retired with
+<a id="L526"></a> 526        | RetiredMcpTool.CreateSession -&gt; &quot;create_session&quot;
+<a id="L527"></a> 527        | RetiredMcpTool.GetFsiStatus -&gt; &quot;get_fsi_status&quot;
+<a id="L528"></a> 528        | RetiredMcpTool.GetStartupInfo -&gt; &quot;get_startup_info&quot;
+<a id="L529"></a> 529        | RetiredMcpTool.LoadFsharpScript -&gt; &quot;load_fsharp_script&quot;
+<a id="L530"></a> 530  
+<a id="L531"></a> 531    let current (tool: CurrentMcpTool) = McpTool.Current tool
+<a id="L532"></a> 532  
+<a id="L533"></a> 533    let allCurrent : CurrentMcpTool list =
+<a id="L534"></a> 534      [ CurrentMcpTool.CreateProjectSession
+<a id="L535"></a> 535        CurrentMcpTool.GetSessionStatus
+<a id="L536"></a> 536        CurrentMcpTool.SendFsharpCode
+<a id="L537"></a> 537        CurrentMcpTool.JoinCohort
+<a id="L538"></a> 538        CurrentMcpTool.AcquireClaim
+<a id="L539"></a> 539        CurrentMcpTool.ReleaseClaim
+<a id="L540"></a> 540        CurrentMcpTool.SetIntegrationRef
+<a id="L541"></a> 541        CurrentMcpTool.RequestLanding
+<a id="L542"></a> 542        CurrentMcpTool.GetCohortStatus ]
+<a id="L543"></a> 543  
+<a id="L544"></a> 544    let retiredValues : string list =
+<a id="L545"></a> 545      [ RetiredMcpTool.CreateSession
+<a id="L546"></a> 546        RetiredMcpTool.GetFsiStatus
+<a id="L547"></a> 547        RetiredMcpTool.GetStartupInfo
+<a id="L548"></a> 548        RetiredMcpTool.LoadFsharpScript ]
+<a id="L549"></a> 549      |&gt; List.map (fun tool -&gt; value (McpTool.Retired tool))
+<a id="L550"></a> 550  
+<a id="L551"></a> 551    /// Parse a wire name back to a live tool, or `None` when it is retired or
+<a id="L552"></a> 552    /// misspelled. Closed on purpose: an unknown name must never be guessed into
+<a id="L553"></a> 553    /// a working call.
+<a id="L554"></a> 554    let tryParseCurrent (name: string) : CurrentMcpTool option =
+<a id="L555"></a> 555      allCurrent
+<a id="L556"></a> 556      |&gt; List.tryFind (fun tool -&gt; value (McpTool.Current tool) = name)
+<a id="L557"></a> 557  
+<a id="L558"></a> 558  /// An API-level setup action (`Action.Setup`) — not filmed, used to get a
+<a id="L559"></a> 559  /// scenario into its starting state (e.g. opening a file before the story
+<a id="L560"></a> 560  /// begins).
+<a id="L561"></a> 561  [&lt;RequireQualifiedAccess&gt;]
+<a id="L562"></a> 562  type ClientCommand =
+<a id="L563"></a> 563    | OpenFile of SampleFile
+<a id="L564"></a> 564    | RunApp
+<a id="L565"></a> 565    | StopApp
+<a id="L566"></a> 566    | SaveAll
+<a id="L567"></a> 567    /// Creates a real session for `sample`, non-interactively — no editor
+<a id="L568"></a> 568    /// picker/confirm-dialog synthetic input has to answer. `Runtime.fs`
+<a id="L569"></a> 569    /// resolves this differently per client: Neovim&#39;s own pinned plugin
+<a id="L570"></a> 570    /// (commit 90bc3f41) gained `:SageFsCreateSession &lt;project&gt;` for exactly
+<a id="L571"></a> 571    /// this; VS Code&#39;s extension has no equivalent non-interactive command
+<a id="L572"></a> 572    /// (its own auto-discover flow pops an interactive
+<a id="L573"></a> 573    /// `showInformationMessage` confirm dialog), so that arm goes straight to
+<a id="L574"></a> 574    /// the cell daemon&#39;s own `/api/sessions/create` HTTP API instead.
+<a id="L575"></a> 575    | CreateSession of Sample
+<a id="L576"></a> 576  
+<a id="L577"></a> 577  // ---------------------------------------------------------------------------
+<a id="L578"></a> 578  // Targets, actions, expectations, steps, scenarios (&#167;5, &#167;6.1).
+<a id="L579"></a> 579  // ---------------------------------------------------------------------------
+<a id="L580"></a> 580  
+<a id="L581"></a> 581  [&lt;RequireQualifiedAccess&gt;]
+<a id="L582"></a> 582  type Target =
+<a id="L583"></a> 583    | DashboardElement of DashboardId
+<a id="L584"></a> 584    | EditorPosition of file: SampleFile * line: int * column: int
+<a id="L585"></a> 585    | PaletteItem of VsCodeCommand
+<a id="L586"></a> 586    | NvimCommandLine
+<a id="L587"></a> 587    | AppWindowPoint of RelativePoint
+<a id="L588"></a> 588    | WindowCenter of ActorId
+<a id="L589"></a> 589    /// An explicit escape hatch for a dashboard element that is not in the
+<a id="L590"></a> 590    /// `DashboardId` vocabulary because it carries no `data-testid` (e.g. the
+<a id="L591"></a> 591    /// eval code textarea, which has only a plain `id`) — a raw CSS/Playwright
+<a id="L592"></a> 592    /// selector, used ONLY when adding a real `data-testid` to the dashboard
+<a id="L593"></a> 593    /// is not warranted for one demo-only target. Every other target stays a
+<a id="L594"></a> 594    /// closed, typed vocabulary; this is the deliberate, documented exception.
+<a id="L595"></a> 595    | DashboardCssSelector of selector: string
+<a id="L596"></a> 596  
+<a id="L597"></a> 597  /// A key on the chord/shortcut vocabulary (&#167;4.3 `Keymap`). `Char` covers
+<a id="L598"></a> 598  /// arbitrary typed text (fed by `Cadence.keys`); the named letters below are
+<a id="L599"></a> 599  /// convenience aliases for the shortcut letters scenarios reference directly
+<a id="L600"></a> 600  /// (`Action.Chord [ Key.Ctrl; Key.S ]`, &#167;6.1) so a chord reads as named keys
+<a id="L601"></a> 601  /// rather than `Key.Char &#39;S&#39;`.
+<a id="L602"></a> 602  [&lt;RequireQualifiedAccess&gt;]
+<a id="L603"></a> 603  type Key =
+<a id="L604"></a> 604    | Ctrl
+<a id="L605"></a> 605    | Shift
+<a id="L606"></a> 606    | Alt
+<a id="L607"></a> 607    | Return
+<a id="L608"></a> 608    | Escape
+<a id="L609"></a> 609    | Tab
+<a id="L610"></a> 610    | Left
+<a id="L611"></a> 611    | Right
+<a id="L612"></a> 612    | Up
+<a id="L613"></a> 613    | Down
+<a id="L614"></a> 614    | F of int
+<a id="L615"></a> 615    | Char of char
+<a id="L616"></a> 616    // &#167;4.3: backspace-and-retype of one character is the mechanism behind an
+<a id="L617"></a> 617    // explicit `Typo` step; the Wave-1 `Key` DU had no way to express it.
+<a id="L618"></a> 618    | Backspace
+<a id="L619"></a> 619  
+<a id="L620"></a> 620  module Key =
+<a id="L621"></a> 621    // TODO(shape): the plan is silent on whether shortcut letters get their
+<a id="L622"></a> 622    // own cases; these aliases keep `Key.Char` total for arbitrary typed text
+<a id="L623"></a> 623    // while giving the letters used in chords (&#167;6.1: Ctrl+S; &#167;4.3: Ctrl+Shift+P)
+<a id="L624"></a> 624    // a readable name at the call site.
+<a id="L625"></a> 625    let S = Key.Char &#39;S&#39;
+<a id="L626"></a> 626    let P = Key.Char &#39;P&#39;
+<a id="L627"></a> 627  
+<a id="L628"></a> 628    /// The wire token for a `Key` (seam-integration threading, demo-actors-
+<a id="L629"></a> 629    /// plan.md &#167;3: `Action.Chord` needs to cross the `Wire.WireStep` boundary
+<a id="L630"></a> 630    /// the same way every other `Action` case already does). Exhaustive and
+<a id="L631"></a> 631    /// round-trippable through `ofToken` — a closed vocabulary, never a raw
+<a id="L632"></a> 632    /// stringly-typed literal at a call site.
+<a id="L633"></a> 633    let toToken (key: Key) : string =
+<a id="L634"></a> 634      match key with
+<a id="L635"></a> 635      | Key.Ctrl -&gt; &quot;Ctrl&quot;
+<a id="L636"></a> 636      | Key.Shift -&gt; &quot;Shift&quot;
+<a id="L637"></a> 637      | Key.Alt -&gt; &quot;Alt&quot;
+<a id="L638"></a> 638      | Key.Return -&gt; &quot;Return&quot;
+<a id="L639"></a> 639      | Key.Escape -&gt; &quot;Escape&quot;
+<a id="L640"></a> 640      | Key.Tab -&gt; &quot;Tab&quot;
+<a id="L641"></a> 641      | Key.Left -&gt; &quot;Left&quot;
+<a id="L642"></a> 642      | Key.Right -&gt; &quot;Right&quot;
+<a id="L643"></a> 643      | Key.Up -&gt; &quot;Up&quot;
+<a id="L644"></a> 644      | Key.Down -&gt; &quot;Down&quot;
+<a id="L645"></a> 645      | Key.Backspace -&gt; &quot;Backspace&quot;
+<a id="L646"></a> 646      | Key.F n -&gt; sprintf &quot;F%d&quot; n
+<a id="L647"></a> 647      | Key.Char c -&gt; sprintf &quot;Char:%c&quot; c
+<a id="L648"></a> 648  
+<a id="L649"></a> 649    /// The inverse of `toToken` — `None` for anything not actually produced by
+<a id="L650"></a> 650    /// `toToken`, never a guessed key (mirrors `Keymap.resolve`&#39;s own &quot;drop
+<a id="L651"></a> 651    /// rather than silently produce the wrong thing&quot; doctrine).
+<a id="L652"></a> 652    let ofToken (token: string) : Key option =
+<a id="L653"></a> 653      match token with
+<a id="L654"></a> 654      | &quot;Ctrl&quot; -&gt; Some Key.Ctrl
+<a id="L655"></a> 655      | &quot;Shift&quot; -&gt; Some Key.Shift
+<a id="L656"></a> 656      | &quot;Alt&quot; -&gt; Some Key.Alt
+<a id="L657"></a> 657      | &quot;Return&quot; -&gt; Some Key.Return
+<a id="L658"></a> 658      | &quot;Escape&quot; -&gt; Some Key.Escape
+<a id="L659"></a> 659      | &quot;Tab&quot; -&gt; Some Key.Tab
+<a id="L660"></a> 660      | &quot;Left&quot; -&gt; Some Key.Left
+<a id="L661"></a> 661      | &quot;Right&quot; -&gt; Some Key.Right
+<a id="L662"></a> 662      | &quot;Up&quot; -&gt; Some Key.Up
+<a id="L663"></a> 663      | &quot;Down&quot; -&gt; Some Key.Down
+<a id="L664"></a> 664      | &quot;Backspace&quot; -&gt; Some Key.Backspace
+<a id="L665"></a> 665      | t when t.Length &gt; 1 &amp;&amp; t.[0] = &#39;F&#39; &amp;&amp; t.Substring(1) |&gt; Seq.forall System.Char.IsDigit -&gt;
+<a id="L666"></a> 666        Some(Key.F(int (t.Substring 1)))
+<a id="L667"></a> 667      | t when t.StartsWith &quot;Char:&quot; &amp;&amp; t.Length = 6 -&gt; Some(Key.Char t.[5])
+<a id="L668"></a> 668      | _ -&gt; None
+<a id="L669"></a> 669  
+<a id="L670"></a> 670  [&lt;RequireQualifiedAccess&gt;]
+<a id="L671"></a> 671  type Action =
+<a id="L672"></a> 672    | Click of Target
+<a id="L673"></a> 673    | Type of Target * Text * CadenceSeed
+<a id="L674"></a> 674    | Chord of Key list
+<a id="L675"></a> 675    | Typo of Target * wrong: Text * right: Text
+<a id="L676"></a> 676    | Setup of ClientCommand
+<a id="L677"></a> 677    | Await of Signal
+<a id="L678"></a> 678    /// Type `text` at `typeTarget` (clicking it first, exactly like `Type`),
+<a id="L679"></a> 679    /// THEN click `submitTarget` — e.g. type an F# expression into the eval
+<a id="L680"></a> 680    /// box, then click the `[EVAL]` button — as one filmed step, with the
+<a id="L681"></a> 681    /// cursor moving continuously from the type target to the submit target
+<a id="L682"></a> 682    /// rather than resetting. Distinct from two separate `Step`s so the
+<a id="L683"></a> 683    /// caption (&quot;3/3 &#183; Evaluate F#&quot;) narrates it as the one beat it visually
+<a id="L684"></a> 684    /// is; &#167;9&#39;s &quot;watch SageFs evaluate F# live&quot; demo needs exactly this.
+<a id="L685"></a> 685    | TypeThenClick of typeTarget: Target * text: Text * seed: CadenceSeed * submitTarget: Target
+<a id="L686"></a> 686    /// Click `preClickTarget` (e.g. expand a collapsed panel), THEN type
+<a id="L687"></a> 687    /// `text` at `typeTarget`, THEN click `submitTarget` — all as one
+<a id="L688"></a> 688    /// uninterrupted step. Distinct from chaining a separate pre-click step
+<a id="L689"></a> 689    /// before a `TypeThenClick` one: measured directly against real
+<a id="L690"></a> 690    /// recordings, a dashboard whose collapsed-panel state does not survive
+<a id="L691"></a> 691    /// its own server-driven re-render (a genuine upstream defect, out of
+<a id="L692"></a> 692    /// scope here) can re-collapse the panel in the gap BETWEEN two steps —
+<a id="L693"></a> 693    /// even a short one — so the expand click and the typing that depends on
+<a id="L694"></a> 694    /// it must land inside the SAME step, with no step boundary between them.
+<a id="L695"></a> 695    | ClickThenTypeThenClick of preClickTarget: Target * typeTarget: Target * text: Text * seed: CadenceSeed * submitTarget: Target
+<a id="L696"></a> 696  
+<a id="L697"></a> 697  [&lt;RequireQualifiedAccess&gt;]
+<a id="L698"></a> 698  type Expectation =
+<a id="L699"></a> 699    | PageShows of DashboardId * Text
+<a id="L700"></a> 700    | AppState of AppRunStateCase
+<a id="L701"></a> 701    | EditorSaved of SampleFile
+<a id="L702"></a> 702    | TestOutcome of TestId * Outcome
+<a id="L703"></a> 703    | NvimBufferContains of Text
+<a id="L704"></a> 704    | AppOutputChanged of Region
+<a id="L705"></a> 705    /// A raw selector&#39;s text content contains `text` — the general-purpose
+<a id="L706"></a> 706    /// observation `PageShows` cannot express (it only checks a `DashboardId`
+<a id="L707"></a> 707    /// selector&#39;s PRESENCE, never its text — &#167;9&#39;s &quot;session reached Ready&quot;, not
+<a id="L708"></a> 708    /// just &quot;the card exists&quot;, and &quot;the eval result value appeared&quot; both need
+<a id="L709"></a> 709    /// a text-content check on an arbitrary selector, not just a data-testid
+<a id="L710"></a> 710    /// existence check).
+<a id="L711"></a> 711    | PageTextContains of selector: string * text: string
+<a id="L712"></a> 712  
+<a id="L713"></a> 713  type Step =
+<a id="L714"></a> 714    { Caption: Caption
+<a id="L715"></a> 715      Action: Action
+<a id="L716"></a> 716      Expect: Expectation
+<a id="L717"></a> 717      Dwell: Dwell }
+<a id="L718"></a> 718  
+<a id="L719"></a> 719  type Scenario =
+<a id="L720"></a> 720    { Id: ScenarioId
+<a id="L721"></a> 721      Capability: Capability
+<a id="L722"></a> 722      Client: Client
+<a id="L723"></a> 723      App: AppKind
+<a id="L724"></a> 724      Sample: Sample
+<a id="L725"></a> 725      Layout: LayoutTemplate
+<a id="L726"></a> 726      Steps: Step list
+<a id="L727"></a> 727      Cost: CostClass
+<a id="L728"></a> 728      Masks: Region list }
+<a id="L729"></a> 729  
+<a id="L730"></a> 730  // ---------------------------------------------------------------------------
+<a id="L731"></a> 731  // Isolation, resources, scheduling (&#167;4.1, &#167;4.2).
+<a id="L732"></a> 732  // ---------------------------------------------------------------------------
+<a id="L733"></a> 733  
+<a id="L734"></a> 734  /// A bwrap sandbox description — the paths bound into a cell (&#167;4.1&#39;s fixed
+<a id="L735"></a> 735  /// filesystem layout).
+<a id="L736"></a> 736  /// TODO(shape): minimal placeholder; Wave 2 (Phase 0/4) fills in the real
+<a id="L737"></a> 737  /// bind-mount table.
+<a id="L738"></a> 738  type Sandbox = { RootDir: string; ToolchainDir: string }
+<a id="L739"></a> 739  
+<a id="L740"></a> 740  type UserName = UserName of string
+<a id="L741"></a> 741  
+<a id="L742"></a> 742  /// The `env -i` allowlist for the last-resort `ScratchEnv` isolation
+<a id="L743"></a> 743  /// strategy (&#167;4.1).
+<a id="L744"></a> 744  type Allowlist = { EnvVars: string list }
+<a id="L745"></a> 745  
+<a id="L746"></a> 746  /// The isolation strategy the doctor resolved for this run, strongest first
+<a id="L747"></a> 747  /// (&#167;4.1). Chosen once by the doctor, never assumed by a cell.
+<a id="L748"></a> 748  [&lt;RequireQualifiedAccess&gt;]
+<a id="L749"></a> 749  type Isolation =
+<a id="L750"></a> 750    | Bubblewrap of Sandbox
+<a id="L751"></a> 751    | TempUser of UserName
+<a id="L752"></a> 752    | ScratchEnv of Allowlist
+<a id="L753"></a> 753  
+<a id="L754"></a> 754  /// Whether a cell&#39;s Raylib/Chromium rendering is software or hardware GL
+<a id="L755"></a> 755  /// (&#167;4.2, &#167;5&#39;s `Resources.Gl`).
+<a id="L756"></a> 756  [&lt;RequireQualifiedAccess&gt;]
+<a id="L757"></a> 757  type Gl =
+<a id="L758"></a> 758    | SoftwareGl
+<a id="L759"></a> 759    | Hardware
+<a id="L760"></a> 760  
+<a id="L761"></a> 761  /// The machine&#39;s measured resources (&#167;4.2), used by `Schedule.plan`.
+<a id="L762"></a> 762  type Resources = { Cores: int; MemoryGb: float; Gl: Gl }
+<a id="L763"></a> 763  
+<a id="L764"></a> 764  /// One scenario&#39;s whole world: sandbox, display, and (in Wave 2) the daemon
+<a id="L765"></a> 765  /// and actors running inside it (&#167;4.1). A `Cell` cannot exist without its
+<a id="L766"></a> 766  /// `Display` — the illegal state &#167;5 calls out (&quot;a `Cell` cannot exist without
+<a id="L767"></a> 767  /// its `Display`&quot;) is unrepresentable because the field is required, not
+<a id="L768"></a> 768  /// optional.
+<a id="L769"></a> 769  /// TODO(shape): minimal placeholder — the daemon/actor handles a live cell
+<a id="L770"></a> 770  /// owns are a Wave-2/cell-agent concern (&#167;4.1).
+<a id="L771"></a> 771  type Cell =
+<a id="L772"></a> 772    { Id: ScenarioId
+<a id="L773"></a> 773      Isolation: Isolation
+<a id="L774"></a> 774      Display: Display }
+<a id="L775"></a> 775  
+<a id="L776"></a> 776  /// A batch of cells the scheduler runs together without exceeding the
+<a id="L777"></a> 777  /// resource budget (&#167;4.2).
+<a id="L778"></a> 778  type Wave = Cell list
+<a id="L779"></a> 779  
+<a id="L780"></a> 780  // ---------------------------------------------------------------------------
+<a id="L781"></a> 781  // Input engine (&#167;4.3).
+<a id="L782"></a> 782  // ---------------------------------------------------------------------------
+<a id="L783"></a> 783  
+<a id="L784"></a> 784  /// The live X11 server&#39;s keysym → keycode table, fetched once per cell
+<a id="L785"></a> 785  /// (`XTest.keyboardMapping`, via `XGetKeyboardMapping`) so `Keymap.resolve`
+<a id="L786"></a> 786  /// never hard-codes a layout. `ShiftedKeysyms` names every keysym in
+<a id="L787"></a> 787  /// `KeysymToKeycode` that is reachable ONLY by holding Shift while pressing
+<a id="L788"></a> 788  /// its keycode — an uppercase letter&#39;s keysym shares a keycode with its
+<a id="L789"></a> 789  /// lowercase sibling (`A`/`a` both live on one physical key), and a shifted
+<a id="L790"></a> 790  /// punctuation symbol shares a keycode with its unshifted sibling (`|`/`\`,
+<a id="L791"></a> 791  /// `&gt;`/`.`) — exactly how a real X11 keyboard mapping is shaped: one keysym
+<a id="L792"></a> 792  /// per shift level per keycode, never one keycode per printable character.
+<a id="L793"></a> 793  /// A prior placeholder (`identity mapping: keysym == keycode`, never
+<a id="L794"></a> 794  /// replaced with a real live fetch) sent raw ASCII codepoints as literal
+<a id="L795"></a> 795  /// X11 keycodes to a real display — every punctuation/digit character
+<a id="L796"></a> 796  /// landed on whatever unrelated physical key happened to share that keycode
+<a id="L797"></a> 797  /// number, corrupting typed text end to end (confirmed against a real
+<a id="L798"></a> 798  /// recording: `[1..10] |&gt; List.sum` rendered as `` `ll`&#39;ool ``). This type
+<a id="L799"></a> 799  /// exists so that corruption is structurally impossible once the mapping is
+<a id="L800"></a> 800  /// actually fetched live: `Keymap.resolve` decides &quot;does this need Shift&quot;
+<a id="L801"></a> 801  /// from `ShiftedKeysyms`, never from `Char.IsUpper` alone (which cannot see
+<a id="L802"></a> 802  /// shifted punctuation at all).
+<a id="L803"></a> 803  type KeyboardMapping =
+<a id="L804"></a> 804    { KeysymToKeycode: Map&lt;int, int&gt;
+<a id="L805"></a> 805      ShiftedKeysyms: Set&lt;int&gt; }
+<a id="L806"></a> 806  
+<a id="L807"></a> 807  /// One XTEST wire event, delivered by the bundled `libXtst` P/Invoke edge —
+<a id="L808"></a> 808  /// never a hand-rolled X11 wire codec (&#167;4.3).
+<a id="L809"></a> 809  [&lt;RequireQualifiedAccess&gt;]
+<a id="L810"></a> 810  type X11Request =
+<a id="L811"></a> 811    | FakeMotion of x: int * y: int
+<a id="L812"></a> 812    | FakeButton of button: Button * pressed: Pressed
+<a id="L813"></a> 813    | FakeKey of keyCode: KeyCode * pressed: Pressed
+<a id="L814"></a> 814  
+<a id="L815"></a> 815  /// One frame of the synthetic cursor&#39;s path, used both to deliver
+<a id="L816"></a> 816  /// `FakeMotion` events and to draw the visible cursor overlay in the
+<a id="L817"></a> 817  /// composer (&#167;4.3, &#167;4.6).
+<a id="L818"></a> 818  type PointerFrame = { At: Point; TMs: int }
+<a id="L819"></a> 819  
+<a id="L820"></a> 820  // ---------------------------------------------------------------------------
+<a id="L821"></a> 821  // Style, composition, ffmpeg (&#167;4.6, &#167;9).
+<a id="L822"></a> 822  // ---------------------------------------------------------------------------
+<a id="L823"></a> 823  
+<a id="L824"></a> 824  /// The one place colours live (&#167;9) — every pane in every GIF reads this
+<a id="L825"></a> 825  /// record, never a literal hex string at a call site.
+<a id="L826"></a> 826  type Style =
+<a id="L827"></a> 827    { Ink: string
+<a id="L828"></a> 828      Ground: string
+<a id="L829"></a> 829      Panel: string
+<a id="L830"></a> 830      Rule: string
+<a id="L831"></a> 831      Accent: string
+<a id="L832"></a> 832      Good: string
+<a id="L833"></a> 833      Warn: string
+<a id="L834"></a> 834      Bad: string }
+<a id="L835"></a> 835  
+<a id="L836"></a> 836  module Style =
+<a id="L837"></a> 837    /// The Kanagawa Wave palette already used by `SageFs/dashboard.css` (&#167;9).
+<a id="L838"></a> 838    let kanagawa =
+<a id="L839"></a> 839      { Ink = &quot;#dcd7ba&quot;
+<a id="L840"></a> 840        Ground = &quot;#1f1f28&quot;
+<a id="L841"></a> 841        Panel = &quot;#2a2a37&quot;
+<a id="L842"></a> 842        Rule = &quot;#54546d&quot;
+<a id="L843"></a> 843        Accent = &quot;#7e9cd8&quot;
+<a id="L844"></a> 844        Good = &quot;#98bb6c&quot;
+<a id="L845"></a> 845        Warn = &quot;#e6c384&quot;
+<a id="L846"></a> 846        Bad = &quot;#ff5d62&quot; }
+<a id="L847"></a> 847  
+<a id="L848"></a> 848  /// One step&#39;s own timing, in the runner&#39;s stopwatch-relative milliseconds
+<a id="L849"></a> 849  /// (&#167;4.1&#39;s `StepLog`: `StartedMs`/`EndedMs`/`ObservedAtMs`) — needed by the
+<a id="L850"></a> 850  /// composer to place the click ripple at the moment its expectation was
+<a id="L851"></a> 851  /// actually observed, and to spread the synthetic-cursor holds across the
+<a id="L852"></a> 852  /// step&#39;s own recorded duration (&#167;4.6, &#167;9).
+<a id="L853"></a> 853  type StepTiming =
+<a id="L854"></a> 854    { StartedMs: int
+<a id="L855"></a> 855      EndedMs: int
+<a id="L856"></a> 856      ObservedAtMs: int }
+<a id="L857"></a> 857  
+<a id="L858"></a> 858  /// The pure plan `Compose.plan` produces from a `StepLog` — everything
+<a id="L859"></a> 859  /// `Ffmpeg.render` needs to build the one filtergraph, with no ffmpeg-string
+<a id="L860"></a> 860  /// concerns leaking into it.
+<a id="L861"></a> 861  /// TODO(shape): minimal placeholder; the exact fields (segment ordering,
+<a id="L862"></a> 862  /// per-step caption/magnifier data) are a Wave-2 `Compose.fs` concern.
+<a id="L863"></a> 863  type ComposePlan =
+<a id="L864"></a> 864    { Segments: string list
+<a id="L865"></a> 865      Layout: Map&lt;ActorId, Rect&gt;
+<a id="L866"></a> 866      Style: Style
+<a id="L867"></a> 867      Captions: Caption list
+<a id="L868"></a> 868      // Same length as Segments/Captions — one per step, in step order; `[]` for
+<a id="L869"></a> 869      // a step with no pointer motion. Magnifier is the editor pane&#39;s rect when
+<a id="L870"></a> 870      // the layout has one (None for DashboardOnly). (&#167;4.6)
+<a id="L871"></a> 871      PointerPaths: Point list list
+<a id="L872"></a> 872      // Same length as Segments — each segment&#39;s own local timing, used to
+<a id="L873"></a> 873      // place the cursor holds and the click ripple within THAT segment&#39;s own
+<a id="L874"></a> 874      // timeline (every `-i` input to a multi-input `-filter_complex` has its
+<a id="L875"></a> 875      // own PTS starting near zero, so ripple/cursor timing is always relative
+<a id="L876"></a> 876      // to the owning step, never the whole concatenated run). (&#167;4.6)
+<a id="L877"></a> 877      Timings: StepTiming list
+<a id="L878"></a> 878      Magnifier: Rect option }
+<a id="L879"></a> 879  
+<a id="L880"></a> 880  /// A pad name in a `-filter_complex` graph (&#167;4.6): `Input i` is ffmpeg&#39;s own
+<a id="L881"></a> 881  /// `-i` stream (rendered `i:v`), `Named s` is a label produced by an earlier
+<a id="L882"></a> 882  /// node in the same graph (rendered `s`). Modeling pads as data means a
+<a id="L883"></a> 883  /// `[0:v]`/`[s3]`-style bracket never has to be hand-formatted more than once
+<a id="L884"></a> 884  /// (`Ffmpeg.toCommandString` is the one place that happens).
+<a id="L885"></a> 885  [&lt;RequireQualifiedAccess&gt;]
+<a id="L886"></a> 886  type Pad =
+<a id="L887"></a> 887    | Input of index: int
+<a id="L888"></a> 888    | Named of label: string
+<a id="L889"></a> 889  
+<a id="L890"></a> 890  /// One dimension of a `drawbox` rectangle: either a fixed pixel value or a
+<a id="L891"></a> 891  /// raw ffmpeg filter EXPRESSION string (ffmpeg&#39;s own `t`-in-seconds
+<a id="L892"></a> 892  /// expression language, e.g. `&quot;min(8+80*t,28)&quot;`) — needed for the click
+<a id="L893"></a> 893  /// ripple&#39;s 8px→28px growth over 250ms (&#167;9), which a fixed `Rect` cannot
+<a id="L894"></a> 894  /// express. `Expr` is deliberately just a `string`: ffmpeg&#39;s expression
+<a id="L895"></a> 895  /// grammar is its own closed language already validated by ffmpeg itself at
+<a id="L896"></a> 896  /// run time, and re-typing it as an F# AST here would just be a second,
+<a id="L897"></a> 897  /// out-of-sync parser for the same thing `toCommandString` already treats as
+<a id="L898"></a> 898  /// a single opaque, hand-verified literal (mirrors `toCommandString`&#39;s own
+<a id="L899"></a> 899  /// &quot;every case below is a fixed, hand-verified ffmpeg filter syntax&quot; doctrine
+<a id="L900"></a> 900  /// applied at the sub-argument level).
+<a id="L901"></a> 901  [&lt;RequireQualifiedAccess&gt;]
+<a id="L902"></a> 902  type Extent =
+<a id="L903"></a> 903    | Fixed of pixels: int
+<a id="L904"></a> 904    | Expr of expression: string
+<a id="L905"></a> 905  
+<a id="L906"></a> 906  /// A `drawbox` rectangle whose edges may vary over time (&#167;9&#39;s growing click
+<a id="L907"></a> 907  /// ripple) or stay fixed (every other box this tool draws). Field names
+<a id="L908"></a> 908  /// deliberately differ from `Rect`&#39;s `X`/`Y`/`W`/`H` (`Left`/`Top`/
+<a id="L909"></a> 909  /// `BoxWidth`/`BoxHeight`) — F# resolves an ambiguous `{ X = ...; Y = ... }`
+<a id="L910"></a> 910  /// record literal to whichever same-named-field record was declared LAST, so
+<a id="L911"></a> 911  /// reusing `Rect`&#39;s field names here would silently repoint every existing
+<a id="L912"></a> 912  /// `Rect` literal in `Layout.fs`/`CellAgent.fs` at this new type instead.
+<a id="L913"></a> 913  type TimedRect =
+<a id="L914"></a> 914    { Left: Extent
+<a id="L915"></a> 915      Top: Extent
+<a id="L916"></a> 916      BoxWidth: Extent
+<a id="L917"></a> 917      BoxHeight: Extent }
+<a id="L918"></a> 918  
+<a id="L919"></a> 919  /// Whether a `drawbox` is solid or a hollow ring of the given pixel width —
+<a id="L920"></a> 920  /// the click ripple (&#167;9: &quot;Accent ring&quot;) is a hollow, growing box; the caption
+<a id="L921"></a> 921  /// band and progress dots are solid fills.
+<a id="L922"></a> 922  [&lt;RequireQualifiedAccess&gt;]
+<a id="L923"></a> 923  type Thickness =
+<a id="L924"></a> 924    | Fill
+<a id="L925"></a> 925    | Outline of pixels: int
+<a id="L926"></a> 926  
+<a id="L927"></a> 927  /// One ffmpeg filtergraph operation, modeled as data so a filter chain is
+<a id="L928"></a> 928  /// testable and can never drift into a broken hand-written command string
+<a id="L929"></a> 929  /// (&#167;4.6). `MpDecimate`/`SetPts` are applied together, deliberately never
+<a id="L930"></a> 930  /// alongside `Fps` (&#167;4.6: the dedup/fps ordering bug this avoids).
+<a id="L931"></a> 931  ///
+<a id="L932"></a> 932  /// `Labeled`/`Complex` are what let this DU express a REAL multi-input
+<a id="L933"></a> 933  /// `-filter_complex` (&#167;4.6 Wave-3 gap this module closes): `Labeled(ins,
+<a id="L934"></a> 934  /// filter, outs)` renders as ffmpeg&#39;s own `[in1][in2]...filterchain[out1]`
+<a id="L935"></a> 935  /// node syntax, and `Complex` joins an ordered list of such nodes with `;` —
+<a id="L936"></a> 936  /// ffmpeg&#39;s own node separator — so a `Concat`/`Overlay`/`PaletteUse` node
+<a id="L937"></a> 937  /// can finally carry the pad labels its multi-input ffmpeg filter actually
+<a id="L938"></a> 938  /// requires, entirely as typed data.
+<a id="L939"></a> 939  [&lt;RequireQualifiedAccess&gt;]
+<a id="L940"></a> 940  type FilterGraph =
+<a id="L941"></a> 941    | Scale of width: int * height: int
+<a id="L942"></a> 942    | Fps of int
+<a id="L943"></a> 943    /// A two-input filter: overlays a second video/image pad onto the first at
+<a id="L944"></a> 944    /// (`x`,`y`), optionally gated to a time window. `x`/`y` are `Extent` (not
+<a id="L945"></a> 945    /// bare ints) so a position can reference ffmpeg&#39;s own `overlay_w`/
+<a id="L946"></a> 946    /// `overlay_h` runtime variables (e.g. `&quot;620-overlay_w/2&quot;` to keep a
+<a id="L947"></a> 947    /// time-varying-sized overlay centered) without the composer having to
+<a id="L948"></a> 948    /// duplicate whatever sizing formula scaled that overlay in the first
+<a id="L949"></a> 949    /// place (&#167;4.6, &#167;9&#39;s click ripple).
+<a id="L950"></a> 950    | Overlay of x: Extent * y: Extent * enable: string option
+<a id="L951"></a> 951    | DrawBox of Rect * color: string
+<a id="L952"></a> 952    | DrawText of text: string * x: int * y: int
+<a id="L953"></a> 953    | Crop of Rect
+<a id="L954"></a> 954    | Concat of inputs: int
+<a id="L955"></a> 955    | MpDecimate
+<a id="L956"></a> 956    | SetPts of factor: float
+<a id="L957"></a> 957    | PaletteGen of statsMode: string
+<a id="L958"></a> 958    | PaletteUse of dither: string
+<a id="L959"></a> 959    | Chain of FilterGraph list
+<a id="L960"></a> 960    /// A `drawbox` that may be translucent (`alpha`), time-varying
+<a id="L961"></a> 961    /// (`TimedRect`&#39;s `Extent.Expr` edges), a hollow ring (`Thickness.Outline`),
+<a id="L962"></a> 962    /// and/or gated to a time window (`enable`, ffmpeg&#39;s own `between(t,a,b)`
+<a id="L963"></a> 963    /// idiom) — the synthetic cursor hold, the click ripple, and the
+<a id="L964"></a> 964    /// translucent caption band (&#167;9) are all this one case.
+<a id="L965"></a> 965    | DrawBoxTimed of rect: TimedRect * color: string * alpha: float option * thickness: Thickness * enable: string option
+<a id="L966"></a> 966    /// A `drawtext` with the color/size/optional time-gating `DrawText` does
+<a id="L967"></a> 967    /// not carry — the caption text, the tabular step counter, and (were it
+<a id="L968"></a> 968    /// ever gated to one step) any other styled overlay text (&#167;9).
+<a id="L969"></a> 969    | DrawTextStyled of text: string * x: int * y: int * color: string * fontSize: int * enable: string option
+<a id="L970"></a> 970    /// ffmpeg&#39;s `split` filter: one input pad fanning out to N identical output
+<a id="L971"></a> 971    /// pads — the mechanism a self-referential picture-in-picture (the
+<a id="L972"></a> 972    /// magnifier) or a two-pass palette needs, since neither can be expressed
+<a id="L973"></a> 973    /// as a single-input `Chain` (&#167;4.6).
+<a id="L974"></a> 974    | Split of outputs: int
+<a id="L975"></a> 975    /// `scale` with `Extent` width/height and `eval=frame` always on — needed
+<a id="L976"></a> 976    /// when a dimension is a `t`-varying expression (ffmpeg&#39;s `scale` only
+<a id="L977"></a> 977    /// re-evaluates expression options once at init unless told otherwise),
+<a id="L978"></a> 978    /// which is how the click ripple&#39;s PNG grows 8→28px over 250ms (&#167;9)
+<a id="L979"></a> 979    /// without the composer hand-computing per-frame sizes itself.
+<a id="L980"></a> 980    | ScaleTimed of width: Extent * height: Extent
+<a id="L981"></a> 981    /// `tpad=stop_mode=clone:stop_duration=&lt;seconds&gt;` — clones the LAST frame
+<a id="L982"></a> 982    /// for `stopDurationSec` more seconds before the stream ends (&#167;9: &quot;final
+<a id="L983"></a> 983    /// frame held 2.0s before the loop restarts&quot;). Without this the GIF&#39;s own
+<a id="L984"></a> 984    /// infinite loop snaps straight back to frame 0 the instant the last real
+<a id="L985"></a> 985    /// frame&#39;s own short per-frame delay elapses.
+<a id="L986"></a> 986    | Tpad of stopDurationSec: float
+<a id="L987"></a> 987    /// One `-filter_complex` node: `inputs` feed `filter` (itself often a
+<a id="L988"></a> 988    /// `Chain`), producing `outputs`. The ONLY place a bracketed pad name is
+<a id="L989"></a> 989    /// attached to a filter.
+<a id="L990"></a> 990    | Labeled of inputs: Pad list * filter: FilterGraph * outputs: Pad list
+<a id="L991"></a> 991    /// An ordered list of `Labeled` (or other) nodes forming one full
+<a id="L992"></a> 992    /// `-filter_complex` graph, `;`-joined by `toCommandString`.
+<a id="L993"></a> 993    | Complex of nodes: FilterGraph list
+<a id="L994"></a> 994  
+<a id="L995"></a> 995  // ---------------------------------------------------------------------------
+<a id="L996"></a> 996  // The runner ⇄ cell-agent wire shapes (&#167;4.1) and freshness (&#167;4.10).
+<a id="L997"></a> 997  // ---------------------------------------------------------------------------
+<a id="L998"></a> 998  
+<a id="L999"></a> 999  /// The JSON the runner sends a cell-agent over the one stdio pipe (&#167;4.1).
+<a id="L1000"></a>1000  type ScenarioPlan =
+<a id="L1001"></a>1001    { ScenarioId: ScenarioId
+<a id="L1002"></a>1002      Layout: Map&lt;ActorId, Rect&gt;
+<a id="L1003"></a>1003      Seed: Seed
+<a id="L1004"></a>1004      Steps: Step list }
+<a id="L1005"></a>1005  
+<a id="L1006"></a>1006  /// One step&#39;s result, as the cell-agent streams it back (&#167;4.1).
+<a id="L1007"></a>1007  type StepRecord =
+<a id="L1008"></a>1008    { Index: int
+<a id="L1009"></a>1009      Caption: Caption
+<a id="L1010"></a>1010      Segment: string
+<a id="L1011"></a>1011      StartedMs: int
+<a id="L1012"></a>1012      EndedMs: int
+<a id="L1013"></a>1013      PointerPath: Point list
+<a id="L1014"></a>1014      ObservedAtMs: int
+<a id="L1015"></a>1015      Outcome: Outcome }
+<a id="L1016"></a>1016  
+<a id="L1017"></a>1017  /// What a cell returns for a whole scenario (&#167;4.1, &#167;4.5).
+<a id="L1018"></a>1018  type StepLog =
+<a id="L1019"></a>1019    { ScenarioId: ScenarioId
+<a id="L1020"></a>1020      Steps: StepRecord list }
+<a id="L1021"></a>1021  
+<a id="L1022"></a>1022  /// One fingerprint category a scenario&#39;s content depends on (&#167;4.10). A DU,
+<a id="L1023"></a>1023  /// not a string, so `check`&#39;s &quot;changed: Input list&quot; names *what kind* of
+<a id="L1024"></a>1024  /// thing changed without parsing prose.
+<a id="L1025"></a>1025  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1026"></a>1026  type Input =
+<a id="L1027"></a>1027    | SampleTree of Sample
+<a id="L1028"></a>1028    | ClientSurface of Client
+<a id="L1029"></a>1029    | DaemonRoutes
+<a id="L1030"></a>1030    | ScenarioDefinition of ScenarioId
+<a id="L1031"></a>1031    | StyleAndProfiles
+<a id="L1032"></a>1032    | ToolVersions
+<a id="L1033"></a>1033    | NvimPluginCommit of string
+<a id="L1034"></a>1034  
+<a id="L1035"></a>1035  /// One fingerprint category already resolved to its current content hash
+<a id="L1036"></a>1036  /// (&#167;4.10). A category alone can&#39;t be hashed or diffed against a prior
+<a id="L1037"></a>1037  /// recording, so this is what `Fingerprint.ofInputs`/`check` actually take:
+<a id="L1038"></a>1038  /// pre-hashed data (a git blob hash, computed by the edge in Wave 3), never
+<a id="L1039"></a>1039  /// a filesystem/git lookup of their own.
+<a id="L1040"></a>1040  /// TODO(shape): additive for the Schedule/Fingerprint planners (Wave 2).
+<a id="L1041"></a>1041  type ResolvedInput = { Category: Input; Hash: Digest }
+<a id="L1042"></a>1042  
+<a id="L1043"></a>1043  /// The full set of fingerprint categories one scenario declares, each
+<a id="L1044"></a>1044  /// already resolved to its current content hash (&#167;4.10) — coarse-but-safe
+<a id="L1045"></a>1045  /// whole trees, composed by `Client &#215; Sample &#215; Capability`.
+<a id="L1046"></a>1046  /// TODO(shape): the Wave-1 skeleton had this as bare `Input list`; a bare
+<a id="L1047"></a>1047  /// category can&#39;t be hashed, so Wave 2 pairs each with its resolved digest.
+<a id="L1048"></a>1048  type Inputs = ResolvedInput list
+<a id="L1049"></a>1049  
+<a id="L1050"></a>1050  /// Whether a manifest already recorded input digests for a scenario. A DU
+<a id="L1051"></a>1051  /// instead of `Inputs option`, so &quot;never recorded&quot; is a first-class reason
+<a id="L1052"></a>1052  /// rather than an absent value a caller must remember to interpret.
+<a id="L1053"></a>1053  /// TODO(shape): `At` carries the previously-resolved per-input digests
+<a id="L1054"></a>1054  /// (not one combined blob) because `Fingerprint.check` must report EXACTLY
+<a id="L1055"></a>1055  /// which `Input` categories changed (&#167;4.10&#39;s &quot;sagefs.nvim @ 3f2a…→ce2f…,
+<a id="L1056"></a>1056  /// SageFs.Samples.RaylibGame/RaylibGame.fs&quot; example) — one aggregate digest
+<a id="L1057"></a>1057  /// can prove *that* something changed but never *what*. `manifest.json`
+<a id="L1058"></a>1058  /// persisting this same per-input list (rather than a lone hash) is Wave 3&#39;s
+<a id="L1059"></a>1059  /// concern, not this pure module&#39;s.
+<a id="L1060"></a>1060  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1061"></a>1061  type RecordedDigest =
+<a id="L1062"></a>1062    | Never
+<a id="L1063"></a>1063    | At of Inputs
+<a id="L1064"></a>1064  
+<a id="L1065"></a>1065  /// `sagefs-demos check`&#39;s result for one scenario (&#167;4.10, &#167;1).
+<a id="L1066"></a>1066  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1067"></a>1067  type Freshness =
+<a id="L1068"></a>1068    | Fresh
+<a id="L1069"></a>1069    | Stale of changed: Input list
+<a id="L1070"></a>1070    | Missing
+<a id="L1071"></a>1071  
+<a id="L1072"></a>1072  /// A rendered storyboard strip (&#167;4.8) — an SVG document, kept as a distinct
+<a id="L1073"></a>1073  /// type rather than a bare `string` so a call site can&#39;t confuse it with any
+<a id="L1074"></a>1074  /// other text.
+<a id="L1075"></a>1075  type Svg = Svg of string
+<a id="L1076"></a>1076  
+<a id="L1077"></a>1077  // ---------------------------------------------------------------------------
+<a id="L1078"></a>1078  // The impure edge (&#167;5) — injected, never called from a pure planner.
+<a id="L1079"></a>1079  // ---------------------------------------------------------------------------
+<a id="L1080"></a>1080  
+<a id="L1081"></a>1081  /// The one place side effects live: spawning processes, building/tearing
+<a id="L1082"></a>1082  /// down a sandbox, delivering XTEST input, driving Playwright, calling the
+<a id="L1083"></a>1083  /// VS Code extension host, talking to nvim&#39;s RPC socket, invoking ffmpeg,
+<a id="L1084"></a>1084  /// reading the clock, and touching the filesystem. Every planner in this
+<a id="L1085"></a>1085  /// project takes data in and returns data out; only code holding a
+<a id="L1086"></a>1086  /// `DemoRuntime` may touch the world (mirrors `SessionManagerRuntime`).
+<a id="L1087"></a>1087  /// TODO(shape): field shapes are a minimal, sensible reading of &#167;4.1–&#167;4.4;
+<a id="L1088"></a>1088  /// Wave 2 will refine each as its actor/edge is built.
+<a id="L1089"></a>1089  type DemoRuntime =
+<a id="L1090"></a>1090    { Spawn: string -&gt; string list -&gt; Async&lt;int&gt;
+<a id="L1091"></a>1091      Sandbox: Isolation -&gt; Async&lt;Cell&gt;
+<a id="L1092"></a>1092      XTest: Cell -&gt; X11Request list -&gt; Async&lt;unit&gt;
+<a id="L1093"></a>1093      Playwright: Cell -&gt; Target -&gt; Async&lt;ScreenRect&gt;
+<a id="L1094"></a>1094      ExtHostCmd: Cell -&gt; VsCodeCommand -&gt; Async&lt;ScreenRect&gt;
+<a id="L1095"></a>1095      NvimRpc: Cell -&gt; string -&gt; Async&lt;unit&gt;
+<a id="L1096"></a>1096      Ffmpeg: FilterGraph -&gt; Async&lt;unit&gt;
+<a id="L1097"></a>1097      Clock: unit -&gt; System.DateTimeOffset
+<a id="L1098"></a>1098      Fs: string -&gt; Async&lt;byte[]&gt; }
+<a id="L1099"></a>1099  
+</pre></body></html>

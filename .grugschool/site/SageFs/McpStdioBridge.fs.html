@@ -1,0 +1,804 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/McpStdioBridge.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/McpStdioBridge.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Server.McpStdioBridge
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Diagnostics
+<a id="L5"></a>   5  open System.IO
+<a id="L6"></a>   6  open System.Net.Http
+<a id="L7"></a>   7  open System.Text
+<a id="L8"></a>   8  open System.Threading
+<a id="L9"></a>   9  open System.Threading.Tasks
+<a id="L10"></a>  10  open SageFs
+<a id="L11"></a>  11  open SageFs.McpBridge
+<a id="L12"></a>  12  open SageFs.Utils
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// `sagefs mcp` — bridges a client&#39;s stdio to the daemon&#39;s streamable-HTTP
+<a id="L15"></a>  15  /// MCP endpoint, so the client never has to win the race of starting after
+<a id="L16"></a>  16  /// the daemon does. Every DECISION here is `SageFs.McpBridge.decide`
+<a id="L17"></a>  17  /// (SageFs.Core/McpBridge.fs); everything in this file is the IO edge that
+<a id="L18"></a>  18  /// decision drives: probing, spawning the daemon, POSTing/GETting the wire
+<a id="L19"></a>  19  /// protocol, and reading/writing stdio.
+<a id="L20"></a>  20  ///
+<a id="L21"></a>  21  /// stdout is the protocol. Nothing in this file calls `printfn`/
+<a id="L22"></a>  22  /// `Console.Out` — those go through `Program.fs`&#39;s `NewlineNormalizingWriter`
+<a id="L23"></a>  23  /// (CRLF on Windows), which would corrupt LF-delimited JSON-RPC framing.
+<a id="L24"></a>  24  /// `StdoutWriter` below opens the RAW stdout stream instead, once, and is
+<a id="L25"></a>  25  /// the only thing in the process allowed to write to it. Diagnostics always
+<a id="L26"></a>  26  /// go to stderr via `eprintfn`/`SageFs.Utils.Log`.
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// Writes exactly what stdio MCP framing requires: one JSON-RPC message per
+<a id="L29"></a>  29  /// line, LF-terminated, nothing else. Takes its own lock because stdout is
+<a id="L30"></a>  30  /// written from several concurrent sources — a forwarded response, a pushed
+<a id="L31"></a>  31  /// server notification, a rejection — that must never interleave mid-line.
+<a id="L32"></a>  32  type StdoutWriter(stream: Stream) =
+<a id="L33"></a>  33    let writer = new StreamWriter(stream, UTF8Encoding(false), NewLine = &quot;\n&quot;, AutoFlush = false)
+<a id="L34"></a>  34    let gate = obj ()
+<a id="L35"></a>  35    member _.WriteLine(line: string) =
+<a id="L36"></a>  36      lock gate (fun () -&gt;
+<a id="L37"></a>  37        writer.Write(line)
+<a id="L38"></a>  38        writer.Write(&#39;\n&#39;)
+<a id="L39"></a>  39        writer.Flush())
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  /// The raw stdout handle — bypasses `Console.Out` and any wrapper installed
+<a id="L42"></a>  42  /// on it.
+<a id="L43"></a>  43  let openStdout () : StdoutWriter = StdoutWriter(Console.OpenStandardOutput())
+<a id="L44"></a>  44  
+<a id="L45"></a>  45  /// The two ways forwarding one message to the daemon can fail — kept apart
+<a id="L46"></a>  46  /// on purpose (issue #138): a `Rejected` message means the daemon is alive
+<a id="L47"></a>  47  /// and reachable and said &quot;no&quot; to THIS request; an `Unreachable` message
+<a id="L48"></a>  48  /// means no usable response came back at all. Conflating them used to turn
+<a id="L49"></a>  49  /// an ordinary protocol error (e.g. a missing session header) into &quot;the
+<a id="L50"></a>  50  /// daemon is gone,&quot; which killed the bridge over a single bad request.
+<a id="L51"></a>  51  [&lt;RequireQualifiedAccess&gt;]
+<a id="L52"></a>  52  type ForwardError =
+<a id="L53"></a>  53    /// The daemon answered with a client/protocol-level error (HTTP 4xx) for
+<a id="L54"></a>  54    /// this one request. Stays connected; only this request gets an error.
+<a id="L55"></a>  55    | Rejected of reason: string
+<a id="L56"></a>  56    /// The daemon answered &quot;I have never heard of that `Mcp-Session-Id`&quot; —
+<a id="L57"></a>  57    /// HTTP 404 carrying JSON-RPC error `-32001 &quot;Session not found&quot;`, which is
+<a id="L58"></a>  58    /// what the streamable-HTTP transport answers after a daemon restart has
+<a id="L59"></a>  59    /// destroyed the in-memory session (`install-local --force` restarts the
+<a id="L60"></a>  60    /// daemon on purpose; measured 200 before, 404 after). The held session id
+<a id="L61"></a>  61    /// is STALE, not the request: nothing about this request is wrong, so it is
+<a id="L62"></a>  62    /// the ONE rejection that is recoverable by re-running the handshake and
+<a id="L63"></a>  63    /// re-sending. Distinct from `Rejected`, which is the daemon&#39;s real answer
+<a id="L64"></a>  64    /// about THIS request and must reach the client untouched.
+<a id="L65"></a>  65    | SessionInvalid of reason: string
+<a id="L66"></a>  66    /// No usable response — connection refused, the stream tore down mid-read.
+<a id="L67"></a>  67    /// This is &quot;the daemon is gone.&quot;
+<a id="L68"></a>  68    | Unreachable of reason: string
+<a id="L69"></a>  69    /// The client&#39;s own deadline (`Timeouts.workerHttpRequest`) passed while the daemon had not answered yet. A
+<a id="L70"></a>  70    /// slow answer is not an outage: nothing says the daemon is gone or that the session id is stale, so the
+<a id="L71"></a>  71    /// request alone is answered with an error and the bridge stays where it is.
+<a id="L72"></a>  72    | TimedOut of reason: string
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  /// The exact daemon answer that means &quot;the session id you are holding is one
+<a id="L75"></a>  75  /// I have never minted&quot;, and therefore the only rejection this bridge heals.
+<a id="L76"></a>  76  ///
+<a id="L77"></a>  77  /// Both halves must hold, and neither alone would do. The status is 404 with
+<a id="L78"></a>  78  /// no `Mcp-Session-Id` on the response (nothing was minted), and the body is
+<a id="L79"></a>  79  /// the JSON-RPC error `-32001 &quot;Session not found&quot;` that
+<a id="L80"></a>  80  /// `StreamableHttpHandler.GetSessionAsync` writes on exactly that path
+<a id="L81"></a>  81  /// (mcp-sdk/src/ModelContextProtocol.AspNetCore/StreamableHttpHandler.cs).
+<a id="L82"></a>  82  /// Matching on the status alone would misread any other 404, and matching on
+<a id="L83"></a>  83  /// the phrase alone would misread a tool error that merely mentions it — so
+<a id="L84"></a>  84  /// this is deliberately narrow, and everything else stays a `Rejected` that
+<a id="L85"></a>  85  /// reaches the client.
+<a id="L86"></a>  86  let internal isSessionInvalid (statusCode: int) (body: string) : bool =
+<a id="L87"></a>  87    statusCode = 404 &amp;&amp; body.Contains(&quot;-32001&quot;) &amp;&amp; body.Contains(&quot;Session not found&quot;)
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  /// Lets one request at a time mint a replacement for a session id the daemon refused, and lets the others reuse
+<a id="L90"></a>  90  /// what it minted.
+<a id="L91"></a>  91  ///
+<a id="L92"></a>  92  /// A daemon that restarted refuses EVERY request under the id the bridge holds. Two requests in flight at that
+<a id="L93"></a>  93  /// moment would each mint a session, and the bridge would end up with two: two captures, two push streams, and
+<a id="L94"></a>  94  /// an idle session on the daemon nobody ends. The gate remembers the id the bridge most recently got (from any
+<a id="L95"></a>  95  /// capture: the client&#39;s own handshake, a heal, a re-handshake). A request that was refused under an id older
+<a id="L96"></a>  96  /// than that one takes it instead of minting.
+<a id="L97"></a>  97  type HealGate() =
+<a id="L98"></a>  98    let turn = new SemaphoreSlim(1, 1)
+<a id="L99"></a>  99    let sync = obj ()
+<a id="L100"></a> 100    let mutable newest: string option = None
+<a id="L101"></a> 101  
+<a id="L102"></a> 102    /// Record an id the bridge now holds, whichever path minted it.
+<a id="L103"></a> 103    member _.Note(sessionId: string) : unit = lock sync (fun () -&gt; newest &lt;- Some sessionId)
+<a id="L104"></a> 104  
+<a id="L105"></a> 105    /// The id to retry a request under that was refused under `stale`: a newer one the bridge already holds, or
+<a id="L106"></a> 106    /// the one `mint` makes. `None` when `mint` made none.
+<a id="L107"></a> 107    member _.Heal(stale: string, mint: unit -&gt; Task&lt;string option&gt;) : Task&lt;string option&gt; =
+<a id="L108"></a> 108      task {
+<a id="L109"></a> 109        do! turn.WaitAsync()
+<a id="L110"></a> 110        try
+<a id="L111"></a> 111          match lock sync (fun () -&gt; newest) with
+<a id="L112"></a> 112          | Some held when held &lt;&gt; stale -&gt; return Some held
+<a id="L113"></a> 113          | _ -&gt;
+<a id="L114"></a> 114            let! minted = mint ()
+<a id="L115"></a> 115            match minted with
+<a id="L116"></a> 116            | Some fresh -&gt; lock sync (fun () -&gt; newest &lt;- Some fresh)
+<a id="L117"></a> 117            | None -&gt; ()
+<a id="L118"></a> 118            return minted
+<a id="L119"></a> 119        finally
+<a id="L120"></a> 120          turn.Release() |&gt; ignore
+<a id="L121"></a> 121      }
+<a id="L122"></a> 122  
+<a id="L123"></a> 123  /// The real-world effects the bridge performs, injected so the pure
+<a id="L124"></a> 124  /// orchestration loop (`run`, below) can be driven by fakes in tests without
+<a id="L125"></a> 125  /// a real process or a real daemon. Each field maps to exactly one
+<a id="L126"></a> 126  /// `McpBridge.Action`.
+<a id="L127"></a> 127  type Io =
+<a id="L128"></a> 128    { /// A daemon health probe (SageFs.DaemonState.probeDaemonHttpAsync).
+<a id="L129"></a> 129      Probe: unit -&gt; Task&lt;bool&gt;
+<a id="L130"></a> 130      /// Start the daemon the way `sagefs` normally does: detached, not tied
+<a id="L131"></a> 131      /// to this process&#39;s lifetime, since other clients share it.
+<a id="L132"></a> 132      StartDaemon: unit -&gt; Task&lt;Result&lt;unit, string&gt;&gt;
+<a id="L133"></a> 133      /// POST `msg` to the daemon (with the current session id header, if
+<a id="L134"></a> 134      /// any), and write every JSON-RPC message the daemon answers with —
+<a id="L135"></a> 135      /// single JSON or SSE, one message or several — to stdout. Forwarding
+<a id="L136"></a> 136      /// IS the write: they are not two actions that could be reordered
+<a id="L137"></a> 137      /// against each other.
+<a id="L138"></a> 138      ///
+<a id="L139"></a> 139      /// Takes an explicit capture callback instead of returning the new
+<a id="L140"></a> 140      /// session id, and the implementation MUST call it the instant the
+<a id="L141"></a> 141      /// `Mcp-Session-Id` response header is read — strictly BEFORE writing
+<a id="L142"></a> 142      /// anything to stdout (issue #138). That ordering is the entire fix: the
+<a id="L143"></a> 143      /// client physically cannot send its next request until it has read the
+<a id="L144"></a> 144      /// stdout write, so a capture posted ahead of that write is guaranteed
+<a id="L145"></a> 145      /// to reach the bridge&#39;s mailbox ahead of the `StdinLine` it provokes,
+<a id="L146"></a> 146      /// no matter how fast the client turns around. Returning the id instead
+<a id="L147"></a> 147      /// and posting it only after this Task completes (as a prior version of
+<a id="L148"></a> 148      /// this bridge did) reopens exactly that race — see
+<a id="L149"></a> 149      /// SageFs.Simulation/McpStdioBridgeSim.fs&#39;s capture-ordering-race
+<a id="L150"></a> 150      /// section for the DST that proves it.
+<a id="L151"></a> 151      ///
+<a id="L152"></a> 152      /// A `SessionInvalid` answer is the ONE case this heals in place rather
+<a id="L153"></a> 153      /// than reporting: the held session id is stale, not the request, so the
+<a id="L154"></a> 154      /// implementation must re-run the handshake to mint a fresh id and then
+<a id="L155"></a> 155      /// RE-SEND this same message under it, and report `SessionInvalid` only
+<a id="L156"></a> 156      /// when that second attempt also fails. The client asked one question
+<a id="L157"></a> 157      /// and is owed one answer; clearing the id without re-sending would leave
+<a id="L158"></a> 158      /// that question unanswered until the client thought to ask again, which
+<a id="L159"></a> 159      /// is exactly the &quot;a human has to reload&quot; failure this replaces.
+<a id="L160"></a> 160      Forward: (string -&gt; unit) -&gt; string option -&gt; RpcMessage -&gt; Task&lt;Result&lt;unit, ForwardError&gt;&gt;
+<a id="L161"></a> 161      /// Open the server-push SSE stream (GET) once a session id exists, and
+<a id="L162"></a> 162      /// write every message it carries to stdout until it closes, errors, or the token is cancelled (the bridge
+<a id="L163"></a> 163      /// cancels it when a new session takes this one&#39;s place, so only one stream ever writes to stdout).
+<a id="L164"></a> 164      OpenServerStream: string -&gt; CancellationToken -&gt; Task&lt;Result&lt;unit, string&gt;&gt;
+<a id="L165"></a> 165      /// Mint a session on the daemon that is back (`Action.Rehandshake`), calling the capture callback with its
+<a id="L166"></a> 166      /// id; the bridge then opens the push stream on it and tells the client its lists may have changed. The first
+<a id="L167"></a> 167      /// argument is the stale id the daemon refused. The mint goes through the same heal gate as a refused
+<a id="L168"></a> 168      /// request&#39;s heal, so a request that was already in flight when the daemon came back and the re-handshake
+<a id="L169"></a> 169      /// share ONE session instead of minting one each.
+<a id="L170"></a> 170      Rehandshake: string -&gt; (string -&gt; unit) -&gt; Task&lt;Result&lt;unit, string&gt;&gt;
+<a id="L171"></a> 171      TerminateSession: string -&gt; Task&lt;unit&gt;
+<a id="L172"></a> 172      /// Read stdin until EOF, calling `post` with each `Event.StdinLine` and
+<a id="L173"></a> 173      /// finally `Event.StdinClosed`. Takes the poster as a parameter instead
+<a id="L174"></a> 174      /// of `run` exposing its mailbox, so stdin is just one more event
+<a id="L175"></a> 175      /// source feeding the same queue as probes and HTTP results — exactly
+<a id="L176"></a> 176      /// how SageFs.Simulation models it.
+<a id="L177"></a> 177      PumpStdin: (Event -&gt; unit) -&gt; Task&lt;unit&gt;
+<a id="L178"></a> 178      ProbeInterval: TimeSpan }
+<a id="L179"></a> 179  
+<a id="L180"></a> 180  /// Write one JSON-RPC error response for a rejected `Request` to stdout —
+<a id="L181"></a> 181  /// the client sent it and is owed an answer, even though the bridge can&#39;t
+<a id="L182"></a> 182  /// forward it. A `Notification`/`Response`/`Unparseable` has no id to
+<a id="L183"></a> 183  /// answer against, so it&#39;s only logged to stderr — never silently dropped.
+<a id="L184"></a> 184  let internal writeRejection (stdout: StdoutWriter) (msg: RpcMessage) (reason: string) =
+<a id="L185"></a> 185    match msg with
+<a id="L186"></a> 186    | RpcMessage.Request(id, _, _) -&gt;
+<a id="L187"></a> 187      let idJson =
+<a id="L188"></a> 188        match id with
+<a id="L189"></a> 189        | RpcId.S s -&gt; Json.serialize Json.standard s
+<a id="L190"></a> 190        | RpcId.N n -&gt; string n
+<a id="L191"></a> 191      let errMsg = Json.serialize Json.standard reason
+<a id="L192"></a> 192      stdout.WriteLine(sprintf &quot;&quot;&quot;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:%s,&quot;error&quot;:{&quot;code&quot;:-32000,&quot;message&quot;:%s}}&quot;&quot;&quot; idJson errMsg)
+<a id="L193"></a> 193      // Loud on both channels: the client gets a proper JSON-RPC error, and
+<a id="L194"></a> 194      // stderr gets the same reason so a human watching the process (or its
+<a id="L195"></a> 195      // log) never has to infer a rejection from a missing tool alone.
+<a id="L196"></a> 196      Log.warn &quot;[mcp-stdio] rejected a request (%s): %s&quot; reason (rawOf msg)
+<a id="L197"></a> 197    | RpcMessage.Notification _
+<a id="L198"></a> 198    | RpcMessage.Response _
+<a id="L199"></a> 199    | RpcMessage.Unparseable _ -&gt; Log.warn &quot;[mcp-stdio] dropped an unanswerable message (%s): %s&quot; reason (rawOf msg)
+<a id="L200"></a> 200  
+<a id="L201"></a> 201  /// What the bridge tells the client when the daemon behind it became a new MCP session. The daemon declares
+<a id="L202"></a> 202  /// `listChanged` for all three lists in its `initialize` result, and a new build can have different ones.
+<a id="L203"></a> 203  let internal listChangedNotices : string list =
+<a id="L204"></a> 204    [ &quot;&quot;&quot;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;method&quot;:&quot;notifications/tools/list_changed&quot;}&quot;&quot;&quot;
+<a id="L205"></a> 205      &quot;&quot;&quot;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;method&quot;:&quot;notifications/prompts/list_changed&quot;}&quot;&quot;&quot;
+<a id="L206"></a> 206      &quot;&quot;&quot;{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;method&quot;:&quot;notifications/resources/list_changed&quot;}&quot;&quot;&quot; ]
+<a id="L207"></a> 207  
+<a id="L208"></a> 208  [&lt;RequireQualifiedAccess&gt;]
+<a id="L209"></a> 209  type private Cmd =
+<a id="L210"></a> 210    | Ev of Event
+<a id="L211"></a> 211    | Stop
+<a id="L212"></a> 212  
+<a id="L213"></a> 213  /// Drive `McpBridge.decide` from a mailbox that serializes every event onto
+<a id="L214"></a> 214  /// one thread — the pure fold never has to worry about concurrent callers,
+<a id="L215"></a> 215  /// and every async IO result comes back in through the SAME queue as a new
+<a id="L216"></a> 216  /// `Event`, never by mutating shared state from another thread. Returns the
+<a id="L217"></a> 217  /// process exit code: 0 once connected and cleanly shut down, 1 if the
+<a id="L218"></a> 218  /// bridge ended Fatal.
+<a id="L219"></a> 219  let run (policy: Policy) (io: Io) (stdout: StdoutWriter) : Task&lt;int&gt; =
+<a id="L220"></a> 220    let exitCode = TaskCompletionSource&lt;int&gt;()
+<a id="L221"></a> 221  
+<a id="L222"></a> 222    let post (mailbox: MailboxProcessor&lt;Cmd&gt;) (ev: Event) = mailbox.Post(Cmd.Ev ev)
+<a id="L223"></a> 223  
+<a id="L224"></a> 224    // The server-push stream each session id has open, by id. A new session cancels the one it replaces, so the bridge
+<a id="L225"></a> 225    // never holds two streams and the client never reads a notification twice.
+<a id="L226"></a> 226    let pushStreams = System.Collections.Concurrent.ConcurrentDictionary&lt;string, CancellationTokenSource&gt;()
+<a id="L227"></a> 227  
+<a id="L228"></a> 228    let stopPushStream (sessionId: string) : unit =
+<a id="L229"></a> 229      match pushStreams.TryRemove sessionId with
+<a id="L230"></a> 230      | true, source -&gt;
+<a id="L231"></a> 231        source.Cancel()
+<a id="L232"></a> 232        source.Dispose()
+<a id="L233"></a> 233      | false, _ -&gt; ()
+<a id="L234"></a> 234  
+<a id="L235"></a> 235    // `onSessionId` is a SEPARATE parameter from &quot;post to the mailbox&quot; (rather
+<a id="L236"></a> 236    // than performAsync hardcoding that) so a batch of `ForwardToDaemon`
+<a id="L237"></a> 237    // actions produced by ONE `decide` call — e.g. `drain`, when several
+<a id="L238"></a> 238    // messages queued up before the daemon was even reachable and are
+<a id="L239"></a> 239    // released together — can update a LOCAL running session id that the
+<a id="L240"></a> 240    // REST of that same batch uses immediately, not just the mailbox&#39;s own
+<a id="L241"></a> 241    // state (which a later event would see, but which this synchronous batch
+<a id="L242"></a> 242    // can&#39;t wait around for). See the dispatch loop below for why this
+<a id="L243"></a> 243    // matters: it&#39;s issue #138&#39;s race again, just one level up — several
+<a id="L244"></a> 244    // requests queued together instead of one client reacting to a response.
+<a id="L245"></a> 245    let performAsync (mailbox: MailboxProcessor&lt;Cmd&gt;) (sessionId: string option) (onSessionId: string -&gt; unit) (action: Action) : Task&lt;unit&gt; =
+<a id="L246"></a> 246      task {
+<a id="L247"></a> 247        // Every one of these runs from a batch that&#39;s awaited SEQUENTIALLY
+<a id="L248"></a> 248        // but never blocks the mailbox&#39;s own receive loop (the whole batch is
+<a id="L249"></a> 249        // one fire-and-forget `Task.Run`, see below) — so an exception that
+<a id="L250"></a> 250        // escaped here would vanish silently — exactly the kind of hang this
+<a id="L251"></a> 251        // bridge exists to never produce. Catch and report instead: a
+<a id="L252"></a> 252        // probe/forward that throws becomes an HttpFailed/DaemonStartFailed
+<a id="L253"></a> 253        // event, same as an IO function that returns `Error` cleanly.
+<a id="L254"></a> 254        try
+<a id="L255"></a> 255          match action with
+<a id="L256"></a> 256          | Action.Probe -&gt;
+<a id="L257"></a> 257            let! healthy = io.Probe()
+<a id="L258"></a> 258            post mailbox (Event.ProbeResult healthy)
+<a id="L259"></a> 259          | Action.StartDaemon -&gt;
+<a id="L260"></a> 260            match! io.StartDaemon() with
+<a id="L261"></a> 261            | Ok() -&gt; () // readiness is observed through later probes, not this call
+<a id="L262"></a> 262            | Error reason -&gt; post mailbox (Event.DaemonStartFailed reason)
+<a id="L263"></a> 263          | Action.ForwardToDaemon msg -&gt;
+<a id="L264"></a> 264            // The capture callback runs BEFORE `io.Forward` writes anything to
+<a id="L265"></a> 265            // stdout — see `Io.Forward`&#39;s doc comment for why that ordering is
+<a id="L266"></a> 266            // the whole fix.
+<a id="L267"></a> 267            match! io.Forward onSessionId sessionId msg with
+<a id="L268"></a> 268            | Ok() -&gt; ()
+<a id="L269"></a> 269            | Error(ForwardError.Rejected reason) -&gt; post mailbox (Event.RequestRejected(msg, reason))
+<a id="L270"></a> 270            | Error(ForwardError.SessionInvalid reason) -&gt; post mailbox (Event.RequestRejected(msg, reason))
+<a id="L271"></a> 271            | Error(ForwardError.Unreachable reason) -&gt;
+<a id="L272"></a> 272              // The daemon went away with this request in flight, and the client is owed an answer to it: the
+<a id="L273"></a> 273              // bridge no longer ends, so nothing else tells the client. The rejection is posted BEFORE the
+<a id="L274"></a> 274              // failure, because the failure moves the bridge to Reconnecting, where a rejection is a no-op.
+<a id="L275"></a> 275              post mailbox (Event.RequestRejected(msg, sprintf &quot;the daemon became unreachable while this request was in flight (%s); the bridge is waiting for it, ask again in a few seconds&quot; reason))
+<a id="L276"></a> 276              post mailbox (Event.HttpFailed reason)
+<a id="L277"></a> 277            | Error(ForwardError.TimedOut reason) -&gt;
+<a id="L278"></a> 278              post mailbox (Event.RequestRejected(msg, sprintf &quot;the daemon did not answer this request in time (%s); it may still be working on it&quot; reason))
+<a id="L279"></a> 279          | Action.OpenPushStream(sid, succession) -&gt;
+<a id="L280"></a> 280            // The push stream is scoped to a session, so it opens when the id is captured, never on bare &quot;daemon
+<a id="L281"></a> 281            // reachable&quot;. The stream the new session replaces is cancelled first, and when it replaced one the client
+<a id="L282"></a> 282            // is told that the daemon behind it is a new session, whose tools, prompts and resources may differ from
+<a id="L283"></a> 283            // the last build&#39;s.
+<a id="L284"></a> 284            match succession with
+<a id="L285"></a> 285            | StreamSuccession.Replaces stale -&gt; stopPushStream stale
+<a id="L286"></a> 286            | StreamSuccession.First -&gt; ()
+<a id="L287"></a> 287            let source = new CancellationTokenSource()
+<a id="L288"></a> 288            pushStreams.[sid] &lt;- source
+<a id="L289"></a> 289            Task.Run&lt;unit&gt;(fun () -&gt;
+<a id="L290"></a> 290              task {
+<a id="L291"></a> 291                match! io.OpenServerStream sid source.Token with
+<a id="L292"></a> 292                | Ok() -&gt; ()
+<a id="L293"></a> 293                | Error reason -&gt;
+<a id="L294"></a> 294                  stopPushStream sid
+<a id="L295"></a> 295                  post mailbox (Event.ServerStreamClosed(sid, reason))
+<a id="L296"></a> 296              })
+<a id="L297"></a> 297            |&gt; ignore
+<a id="L298"></a> 298            match succession with
+<a id="L299"></a> 299            | StreamSuccession.Replaces _ -&gt; for notice in listChangedNotices do stdout.WriteLine notice
+<a id="L300"></a> 300            | StreamSuccession.First -&gt; ()
+<a id="L301"></a> 301          | Action.Rehandshake stale -&gt;
+<a id="L302"></a> 302            // Success is the capture callback, which the mailbox turns into the new session id. A failure is its own
+<a id="L303"></a> 303            // event: the requests that waited for the session are answered with the reason.
+<a id="L304"></a> 304            match! io.Rehandshake stale onSessionId with
+<a id="L305"></a> 305            | Ok() -&gt; ()
+<a id="L306"></a> 306            | Error reason -&gt;
+<a id="L307"></a> 307              Log.warn &quot;[mcp-stdio] re-handshake after the daemon came back failed: %s&quot; reason
+<a id="L308"></a> 308              post mailbox (Event.RehandshakeFailed reason)
+<a id="L309"></a> 309          | Action.RejectMessage(msg, reason) -&gt; writeRejection stdout msg reason
+<a id="L310"></a> 310          | Action.ReportFatal reason -&gt; eprintfn &quot;sagefs mcp: %s&quot; reason
+<a id="L311"></a> 311          | Action.TerminateSession sid -&gt; do! io.TerminateSession sid
+<a id="L312"></a> 312          | Action.Shutdown -&gt; mailbox.Post Cmd.Stop
+<a id="L313"></a> 313        with ex -&gt;
+<a id="L314"></a> 314          match action with
+<a id="L315"></a> 315          | Action.StartDaemon -&gt; post mailbox (Event.DaemonStartFailed ex.Message)
+<a id="L316"></a> 316          | Action.Probe
+<a id="L317"></a> 317          | Action.ForwardToDaemon _ -&gt; post mailbox (Event.HttpFailed ex.Message)
+<a id="L318"></a> 318          | Action.Rehandshake _ -&gt; post mailbox (Event.RehandshakeFailed ex.Message)
+<a id="L319"></a> 319          | Action.OpenPushStream _
+<a id="L320"></a> 320          | Action.RejectMessage _
+<a id="L321"></a> 321          | Action.ReportFatal _
+<a id="L322"></a> 322          | Action.TerminateSession _
+<a id="L323"></a> 323          | Action.Shutdown -&gt; eprintfn &quot;sagefs mcp: internal error: %s&quot; ex.Message
+<a id="L324"></a> 324      }
+<a id="L325"></a> 325  
+<a id="L326"></a> 326    let mailbox =
+<a id="L327"></a> 327      MailboxProcessor&lt;Cmd&gt;.Start(fun inbox -&gt;
+<a id="L328"></a> 328        let rec loop (state: State) = async {
+<a id="L329"></a> 329          let! cmd = inbox.Receive()
+<a id="L330"></a> 330          match cmd with
+<a id="L331"></a> 331          | Cmd.Stop -&gt;
+<a id="L332"></a> 332            let code = match state.Transport with TransportState.Fatal _ -&gt; 1 | _ -&gt; 0
+<a id="L333"></a> 333            exitCode.TrySetResult(code) |&gt; ignore
+<a id="L334"></a> 334          | Cmd.Ev ev -&gt;
+<a id="L335"></a> 335            let state&#39;, actions = decide policy state ev
+<a id="L336"></a> 336            // `decide` deliberately answers a &quot;still waiting, nothing to do
+<a id="L337"></a> 337            // yet&quot; probe result with an EMPTY action list — it&#39;s the IO
+<a id="L338"></a> 338            // edge&#39;s job to keep the clock ticking. Schedule the next probe
+<a id="L339"></a> 339            // ourselves, exactly once per unhealthy result, only while still
+<a id="L340"></a> 340            // in the race.
+<a id="L341"></a> 341            match ev, state&#39;.Transport with
+<a id="L342"></a> 342            | Event.ProbeResult false, TransportState.AwaitingDaemon _ -&gt;
+<a id="L343"></a> 343              Task.Run&lt;unit&gt;(fun () -&gt;
+<a id="L344"></a> 344                task {
+<a id="L345"></a> 345                  do! Task.Delay(io.ProbeInterval)
+<a id="L346"></a> 346                  post inbox Event.Probe
+<a id="L347"></a> 347                })
+<a id="L348"></a> 348              |&gt; ignore
+<a id="L349"></a> 349            | _ -&gt; ()
+<a id="L350"></a> 350            let sessionId =
+<a id="L351"></a> 351              match state&#39;.Transport with
+<a id="L352"></a> 352              | TransportState.Ready sid -&gt; sid
+<a id="L353"></a> 353              | TransportState.AwaitingDaemon _
+<a id="L354"></a> 354              | TransportState.Rehandshaking _
+<a id="L355"></a> 355              | TransportState.Closed
+<a id="L356"></a> 356              | TransportState.Fatal _ -&gt; None
+<a id="L357"></a> 357            // One `Task.Run` for the WHOLE batch, actions awaited in order —
+<a id="L358"></a> 358            // never blocks the mailbox&#39;s own `inbox.Receive()` loop (this
+<a id="L359"></a> 359            // Task.Run isn&#39;t awaited here), but WITHIN the batch, action N+1
+<a id="L360"></a> 360            // now starts only once action N has actually finished, threading
+<a id="L361"></a> 361            // a live-updated `currentSessionId` through every
+<a id="L362"></a> 362            // `ForwardToDaemon` in it. Without this, `drain` releasing several
+<a id="L363"></a> 363            // queued messages at once (initialize + notifications/initialized
+<a id="L364"></a> 364            // + tools/list, all queued before the daemon answered — exactly
+<a id="L365"></a> 365            // what Will&#39;s own pipe-everything-in-at-once repro produces) fired
+<a id="L366"></a> 366            // them via independent, unordered `Task.Run` calls that ALL
+<a id="L367"></a> 367            // captured the SAME stale (None) sessionId snapshot from this one
+<a id="L368"></a> 368            // `decide` call, so every request after `initialize` still went
+<a id="L369"></a> 369            // out with no session header — the session-id race one level up
+<a id="L370"></a> 370            // from the single-message case `Io.Forward`&#39;s doc comment covers.
+<a id="L371"></a> 371            match actions with
+<a id="L372"></a> 372            | [] -&gt; ()
+<a id="L373"></a> 373            | _ -&gt;
+<a id="L374"></a> 374              Task.Run&lt;unit&gt;(fun () -&gt;
+<a id="L375"></a> 375                task {
+<a id="L376"></a> 376                  let mutable currentSessionId = sessionId
+<a id="L377"></a> 377                  for action in actions do
+<a id="L378"></a> 378                    do! performAsync inbox currentSessionId (fun sid -&gt; currentSessionId &lt;- Some sid; post inbox (Event.SessionIdCaptured sid)) action
+<a id="L379"></a> 379                })
+<a id="L380"></a> 380              |&gt; ignore
+<a id="L381"></a> 381            return! loop state&#39;
+<a id="L382"></a> 382        }
+<a id="L383"></a> 383        loop McpBridge.initial)
+<a id="L384"></a> 384  
+<a id="L385"></a> 385    Task.Run&lt;unit&gt;(fun () -&gt; io.PumpStdin(post mailbox)) |&gt; ignore
+<a id="L386"></a> 386    post mailbox Event.Probe
+<a id="L387"></a> 387    exitCode.Task
+<a id="L388"></a> 388  
+<a id="L389"></a> 389  /// The arguments that make a bridge the owner of the daemon it starts. The
+<a id="L390"></a> 390  /// daemon&#39;s home port is shared: other agents connect to the same daemon, so
+<a id="L391"></a> 391  /// its life must not hang on whichever client happened to start it. A daemon on
+<a id="L392"></a> 392  /// any other port is refused unless it names an owner (or a ttl), so there the
+<a id="L393"></a> 393  /// bridge is the owner and the daemon goes when its client does. This is the
+<a id="L394"></a> 394  /// same split `decideCustomPortOwnership` makes on the daemon&#39;s side, and
+<a id="L395"></a> 395  /// `homePort` is that same baseline — the configured port, so a port the user
+<a id="L396"></a> 396  /// set in the Settings panel is home rather than somebody&#39;s temporary daemon.
+<a id="L397"></a> 397  let ownerArguments (homePort: int) (mcpPort: int) (bridgePid: int) : string list =
+<a id="L398"></a> 398    match mcpPort = homePort with
+<a id="L399"></a> 399    | true -&gt; []
+<a id="L400"></a> 400    | false -&gt; [ &quot;--owner-pid&quot;; string bridgePid ]
+<a id="L401"></a> 401  
+<a id="L402"></a> 402  /// The daemon-spawn IO edge: start it exactly the way plain `sagefs` does —
+<a id="L403"></a> 403  /// same executable (or `dotnet SageFs.dll` under the muxer), same args, detached. We never wait on it and never tie
+<a id="L404"></a> 404  /// its lifetime to ours unless we were asked for a port of our own (see
+<a id="L405"></a> 405  /// `ownerArguments`). Its own stdout/stderr are redirected and drained to OUR
+<a id="L406"></a> 406  /// stderr so nothing from it ever reaches our stdout, which is the protocol
+<a id="L407"></a> 407  /// stream.
+<a id="L408"></a> 408  let startDaemonProcess (mcpPort: int) : Task&lt;Result&lt;unit, string&gt;&gt; =
+<a id="L409"></a> 409    task {
+<a id="L410"></a> 410      try
+<a id="L411"></a> 411        match McpBridge.daemonSpawnCommand (McpBridge.currentSpawnFacts ()) with
+<a id="L412"></a> 412        | McpBridge.DaemonSpawn.MuxerWithoutEntry _ as refused -&gt; return Error (McpBridge.DaemonSpawn.describe refused)
+<a id="L413"></a> 413        | McpBridge.DaemonSpawn.Run (exePath, leadingArgs) -&gt;
+<a id="L414"></a> 414        let psi =
+<a id="L415"></a> 415          ProcessStartInfo(
+<a id="L416"></a> 416            exePath,
+<a id="L417"></a> 417            WorkingDirectory = Environment.CurrentDirectory,
+<a id="L418"></a> 418            UseShellExecute = false,
+<a id="L419"></a> 419            RedirectStandardOutput = true,
+<a id="L420"></a> 420            RedirectStandardError = true
+<a id="L421"></a> 421          )
+<a id="L422"></a> 422        // The daemon inherits this process&#39;s environment, which holds only what a person set: it works out its own
+<a id="L423"></a> 423        // settings snapshot and tier, from the same files. The credentials this bridge sends are the exception: the
+<a id="L424"></a> 424        // daemon needs neither, and everything it starts would inherit them, down to the FSI host an eval runs in.
+<a id="L425"></a> 425        SageFs.ProcessEnvironment.removeCredentials psi
+<a id="L426"></a> 426        // Under the dotnet muxer the first argument is SageFs.dll (`McpBridge.daemonSpawnCommand`).
+<a id="L427"></a> 427        leadingArgs |&gt; List.iter psi.ArgumentList.Add
+<a id="L428"></a> 428        psi.ArgumentList.Add(&quot;--mcp-port&quot;)
+<a id="L429"></a> 429        psi.ArgumentList.Add(string mcpPort)
+<a id="L430"></a> 430        ownerArguments (DaemonPort.configured ()) mcpPort (Process.GetCurrentProcess().Id)
+<a id="L431"></a> 431        |&gt; List.iter psi.ArgumentList.Add
+<a id="L432"></a> 432        let proc = Process.Start(psi)
+<a id="L433"></a> 433        proc.OutputDataReceived.Add(fun e -&gt;
+<a id="L434"></a> 434          match e.Data with
+<a id="L435"></a> 435          | null -&gt; ()
+<a id="L436"></a> 436          | line -&gt; Log.info &quot;[daemon] %s&quot; line)
+<a id="L437"></a> 437        proc.ErrorDataReceived.Add(fun e -&gt;
+<a id="L438"></a> 438          match e.Data with
+<a id="L439"></a> 439          | null -&gt; ()
+<a id="L440"></a> 440          | line -&gt; Log.warn &quot;[daemon] %s&quot; line)
+<a id="L441"></a> 441        proc.BeginOutputReadLine()
+<a id="L442"></a> 442        proc.BeginErrorReadLine()
+<a id="L443"></a> 443        return Ok()
+<a id="L444"></a> 444      with ex -&gt;
+<a id="L445"></a> 445        return Error ex.Message
+<a id="L446"></a> 446    }
+<a id="L447"></a> 447  
+<a id="L448"></a> 448  let private mcpAccept = &quot;application/json, text/event-stream&quot;
+<a id="L449"></a> 449  let private sessionIdHeader = &quot;Mcp-Session-Id&quot;
+<a id="L450"></a> 450  
+<a id="L451"></a> 451  /// Split an SSE byte stream into the JSON payload of each event (&quot;data:&quot;
+<a id="L452"></a> 452  /// lines joined by &quot;\n&quot;, per the SSE spec, flushed on the blank line that
+<a id="L453"></a> 453  /// terminates an event) and hand each one to `onMessage`.
+<a id="L454"></a> 454  let rec private drainSse (reader: StreamReader) (onMessage: string -&gt; unit) : Task&lt;unit&gt; =
+<a id="L455"></a> 455    task {
+<a id="L456"></a> 456      let dataLines = ResizeArray&lt;string&gt;()
+<a id="L457"></a> 457      let flush () =
+<a id="L458"></a> 458        match dataLines.Count with
+<a id="L459"></a> 459        | 0 -&gt; ()
+<a id="L460"></a> 460        | _ -&gt;
+<a id="L461"></a> 461          onMessage (String.Join(&quot;\n&quot;, dataLines))
+<a id="L462"></a> 462          dataLines.Clear()
+<a id="L463"></a> 463      let mutable finished = false
+<a id="L464"></a> 464      while not finished do
+<a id="L465"></a> 465        let! line = reader.ReadLineAsync()
+<a id="L466"></a> 466        match line with
+<a id="L467"></a> 467        | null -&gt;
+<a id="L468"></a> 468          flush ()
+<a id="L469"></a> 469          finished &lt;- true
+<a id="L470"></a> 470        | &quot;&quot; -&gt; flush ()
+<a id="L471"></a> 471        | l when l.StartsWith(&quot;data:&quot;) -&gt; dataLines.Add(l.Substring(5).TrimStart(&#39; &#39;))
+<a id="L472"></a> 472        | _ -&gt; () // event:/id:/retry:/comment lines carry nothing this bridge needs
+<a id="L473"></a> 473    }
+<a id="L474"></a> 474  
+<a id="L475"></a> 475  /// One POST&#39;s worth of work, without the healing policy: the raw text the
+<a id="L476"></a> 476  /// daemon answered with, whether it was a success, and (on a success) whether
+<a id="L477"></a> 477  /// it was already written to stdout. Kept separate from `forward` so the
+<a id="L478"></a> 478  /// re-handshake retry below re-enters the IDENTICAL wire path rather than a
+<a id="L479"></a> 479  /// hand-rolled second copy of it that could drift.
+<a id="L480"></a> 480  type private PostOutcome =
+<a id="L481"></a> 481    /// The daemon answered 2xx; the response has already been written to stdout.
+<a id="L482"></a> 482    | Written
+<a id="L483"></a> 483    /// The daemon answered non-2xx with this status and body, nothing written.
+<a id="L484"></a> 484    | Answered of statusCode: int * body: string
+<a id="L485"></a> 485  
+<a id="L486"></a> 486  /// POST one JSON-RPC message to the daemon&#39;s streamable-HTTP endpoint and
+<a id="L487"></a> 487  /// write whatever it answers with to stdout — a single JSON object, or an
+<a id="L488"></a> 488  /// SSE stream carrying one message or several before the daemon closes it.
+<a id="L489"></a> 489  ///
+<a id="L490"></a> 490  /// `captureSessionId` is called the instant a new `Mcp-Session-Id` response
+<a id="L491"></a> 491  /// header is read — BEFORE anything is written to stdout. That ordering is
+<a id="L492"></a> 492  /// load-bearing (issue #138): the caller posts it straight to the bridge&#39;s
+<a id="L493"></a> 493  /// mailbox, and the client cannot possibly produce its next stdin line
+<a id="L494"></a> 494  /// before it has read the write that follows, so capturing first guarantees
+<a id="L495"></a> 495  /// the mailbox sees the session id ahead of the request it provokes. Capture
+<a id="L496"></a> 496  /// after the write (a prior version of this function) makes that ordering a
+<a id="L497"></a> 497  /// coin flip instead of a guarantee.
+<a id="L498"></a> 498  let private postOnce
+<a id="L499"></a> 499    (client: HttpClient)
+<a id="L500"></a> 500    (port: int)
+<a id="L501"></a> 501    (emit: string -&gt; unit)
+<a id="L502"></a> 502    (captureSessionId: string -&gt; unit)
+<a id="L503"></a> 503    (sessionId: string option)
+<a id="L504"></a> 504    (msg: RpcMessage)
+<a id="L505"></a> 505    : Task&lt;PostOutcome&gt; =
+<a id="L506"></a> 506    task {
+<a id="L507"></a> 507      use content = new StringContent(rawOf msg, Encoding.UTF8, &quot;application/json&quot;)
+<a id="L508"></a> 508      use req = new HttpRequestMessage(HttpMethod.Post, sprintf &quot;http://localhost:%d/&quot; port, Content = content)
+<a id="L509"></a> 509      req.Headers.Accept.ParseAdd(&quot;application/json&quot;)
+<a id="L510"></a> 510      req.Headers.Accept.ParseAdd(&quot;text/event-stream&quot;)
+<a id="L511"></a> 511      match sessionId with
+<a id="L512"></a> 512      | Some sid -&gt; req.Headers.Add(sessionIdHeader, sid)
+<a id="L513"></a> 513      | None -&gt; ()
+<a id="L514"></a> 514      use! resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead)
+<a id="L515"></a> 515      // Capture BEFORE any stdout write below — see this function&#39;s doc
+<a id="L516"></a> 516      // comment and `Io.Forward`&#39;s.
+<a id="L517"></a> 517      match resp.Headers.TryGetValues(sessionIdHeader) with
+<a id="L518"></a> 518      | true, values -&gt;
+<a id="L519"></a> 519        match Seq.tryHead values with
+<a id="L520"></a> 520        | Some sid when Some sid &lt;&gt; sessionId -&gt; captureSessionId sid
+<a id="L521"></a> 521        | _ -&gt; ()
+<a id="L522"></a> 522      | false, _ -&gt; ()
+<a id="L523"></a> 523      match resp.IsSuccessStatusCode with
+<a id="L524"></a> 524      | false -&gt;
+<a id="L525"></a> 525        let! body = resp.Content.ReadAsStringAsync()
+<a id="L526"></a> 526        return Answered(int resp.StatusCode, body)
+<a id="L527"></a> 527      | true -&gt;
+<a id="L528"></a> 528        let mediaType = resp.Content.Headers.ContentType |&gt; Option.ofObj |&gt; Option.map (fun ct -&gt; ct.MediaType) |&gt; Option.defaultValue &quot;&quot;
+<a id="L529"></a> 529        match mediaType with
+<a id="L530"></a> 530        | &quot;text/event-stream&quot; -&gt;
+<a id="L531"></a> 531          use! stream = resp.Content.ReadAsStreamAsync()
+<a id="L532"></a> 532          use reader = new StreamReader(stream)
+<a id="L533"></a> 533          do! drainSse reader emit
+<a id="L534"></a> 534          return Written
+<a id="L535"></a> 535        | _ -&gt;
+<a id="L536"></a> 536          let! body = resp.Content.ReadAsStringAsync()
+<a id="L537"></a> 537          match String.IsNullOrWhiteSpace body with
+<a id="L538"></a> 538          | true -&gt; () // 202 Accepted for a notification/response the client sent — nothing to write
+<a id="L539"></a> 539          | false -&gt; emit (body.Trim())
+<a id="L540"></a> 540          return Written
+<a id="L541"></a> 541    }
+<a id="L542"></a> 542  
+<a id="L543"></a> 543  /// Run the bridge&#39;s own handshake against the daemon: the client&#39;s `initialize` parameters (or the empty
+<a id="L544"></a> 544  /// declaration when none was seen), nothing written to stdout, and the id the daemon minted for it, if it
+<a id="L545"></a> 545  /// answered with one. Shared by the heal inside `forward` and by the re-handshake after a daemon upgrade, so
+<a id="L546"></a> 546  /// both mint a session the same way.
+<a id="L547"></a> 547  let private mintSession (client: HttpClient) (port: int) (heldInitializeParams: string option) : Task&lt;string option&gt; =
+<a id="L548"></a> 548    task {
+<a id="L549"></a> 549      use content = new StringContent(reHandshakeBodyFor heldInitializeParams, Encoding.UTF8, &quot;application/json&quot;)
+<a id="L550"></a> 550      use req = new HttpRequestMessage(HttpMethod.Post, sprintf &quot;http://localhost:%d/&quot; port, Content = content)
+<a id="L551"></a> 551      req.Headers.Accept.ParseAdd(&quot;application/json&quot;)
+<a id="L552"></a> 552      req.Headers.Accept.ParseAdd(&quot;text/event-stream&quot;)
+<a id="L553"></a> 553      use! resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead)
+<a id="L554"></a> 554      return
+<a id="L555"></a> 555        match resp.IsSuccessStatusCode, resp.Headers.TryGetValues(sessionIdHeader) with
+<a id="L556"></a> 556        | true, (true, values) -&gt; Seq.tryHead values
+<a id="L557"></a> 557        | _ -&gt; None
+<a id="L558"></a> 558    }
+<a id="L559"></a> 559  
+<a id="L560"></a> 560  /// The daemon behind this bridge is back and it is a new process (an upgrade): mint a session on it with the
+<a id="L561"></a> 561  /// client&#39;s own declaration and hand the id to `captureSessionId`. An `Error` says what the daemon answered
+<a id="L562"></a> 562  /// instead, and `run` turns it into `Event.RehandshakeFailed`, which answers the messages that waited for the
+<a id="L563"></a> 563  /// session. A thrown exception reaches `run`&#39;s own handler and ends the same way.
+<a id="L564"></a> 564  let rehandshake
+<a id="L565"></a> 565    (gate: HealGate)
+<a id="L566"></a> 566    (client: HttpClient)
+<a id="L567"></a> 567    (port: int)
+<a id="L568"></a> 568    (stale: string)
+<a id="L569"></a> 569    (captureSessionId: string -&gt; unit)
+<a id="L570"></a> 570    (heldInitializeParams: string option)
+<a id="L571"></a> 571    : Task&lt;Result&lt;unit, string&gt;&gt; =
+<a id="L572"></a> 572    task {
+<a id="L573"></a> 573      match! gate.Heal(stale, fun () -&gt; mintSession client port heldInitializeParams) with
+<a id="L574"></a> 574      | Some fresh -&gt;
+<a id="L575"></a> 575        captureSessionId fresh
+<a id="L576"></a> 576        return Ok()
+<a id="L577"></a> 577      | None -&gt; return Error &quot;the daemon did not answer the re-handshake with a session id&quot;
+<a id="L578"></a> 578    }
+<a id="L579"></a> 579  
+<a id="L580"></a> 580  /// POST one JSON-RPC message to the daemon&#39;s streamable-HTTP endpoint and
+<a id="L581"></a> 581  /// write whatever it answers with to stdout — a single JSON object, or an
+<a id="L582"></a> 582  /// SSE stream carrying one message or several before the daemon closes it.
+<a id="L583"></a> 583  ///
+<a id="L584"></a> 584  /// `captureSessionId` is called the instant a new `Mcp-Session-Id` response
+<a id="L585"></a> 585  /// header is read — BEFORE anything is written to stdout. That ordering is
+<a id="L586"></a> 586  /// load-bearing (issue #138): the caller posts it straight to the bridge&#39;s
+<a id="L587"></a> 587  /// mailbox, and the client cannot possibly produce its next stdin line
+<a id="L588"></a> 588  /// before it has read the write that follows, so capturing first guarantees
+<a id="L589"></a> 589  /// the mailbox sees the session id ahead of the request it provokes. Capture
+<a id="L590"></a> 590  /// after the write (a prior version of this function) makes that ordering a
+<a id="L591"></a> 591  /// coin flip instead of a guarantee.
+<a id="L592"></a> 592  ///
+<a id="L593"></a> 593  /// SELF-HEAL. The MCP session lives in the DAEMON&#39;S MEMORY, so any daemon
+<a id="L594"></a> 594  /// restart (`install-local --force` does it on purpose) destroys it and turns
+<a id="L595"></a> 595  /// the id the client is still holding into a 404 &quot;Session not found&quot;. Before
+<a id="L596"></a> 596  /// this, that 404 became a `Rejected` and the held id was NEVER cleared, so
+<a id="L597"></a> 597  /// every later request failed identically for the life of the client process
+<a id="L598"></a> 598  /// and only a human reloading the MCP server could fix it. Here, exactly that
+<a id="L599"></a> 599  /// one answer clears the id, re-mints it with a handshake the daemon accepts
+<a id="L600"></a> 600  /// (never surfaced to the client — it has already handshook), and RE-SENDS
+<a id="L601"></a> 601  /// this same message under the new id. The client asked one question and is
+<a id="L602"></a> 602  /// owed one answer, so the re-send is what makes this &quot;one call pays the
+<a id="L603"></a> 603  /// cost&quot; rather than &quot;the next call, if the client is feeling lucky&quot;.
+<a id="L604"></a> 604  ///
+<a id="L605"></a> 605  /// Nothing else retries. A 400 is the daemon&#39;s real answer about THIS request
+<a id="L606"></a> 606  /// and reaches the client verbatim; a transport failure is not this
+<a id="L607"></a> 607  /// function&#39;s business at all (it is `Unreachable`, which `decide` turns into
+<a id="L608"></a> 608  /// a probe/`StartDaemon` cycle — see `Io.StartDaemon`). Only the narrow
+<a id="L609"></a> 609  /// `isSessionInvalid` answer is healed, and only once.
+<a id="L610"></a> 610  ///
+<a id="L611"></a> 611  /// `emit` is handed each JSON-RPC message the daemon answers with, one call per message. The stdio bridge passes
+<a id="L612"></a> 612  /// its stdout writer, so the client reads them as they come; `sagefs call` passes a collector and reads the
+<a id="L613"></a> 613  /// answer to the request it sent. Both get the capture-before-emit ordering and the heal, because both are this
+<a id="L614"></a> 614  /// function.
+<a id="L615"></a> 615  let forwardWith
+<a id="L616"></a> 616    (gate: HealGate)
+<a id="L617"></a> 617    (client: HttpClient)
+<a id="L618"></a> 618    (port: int)
+<a id="L619"></a> 619    (emit: string -&gt; unit)
+<a id="L620"></a> 620    (captureSessionId: string -&gt; unit)
+<a id="L621"></a> 621    (sessionId: string option)
+<a id="L622"></a> 622    (heldInitializeParams: string option)
+<a id="L623"></a> 623    (msg: RpcMessage)
+<a id="L624"></a> 624    : Task&lt;Result&lt;unit, ForwardError&gt;&gt; =
+<a id="L625"></a> 625    // Whichever path mints an id (the client&#39;s own handshake, a heal, a re-handshake), the gate hears of it, so a heal
+<a id="L626"></a> 626    // that finds a newer id than the one it was refused under takes that instead of minting another.
+<a id="L627"></a> 627    let captureSessionId (sessionId: string) : unit =
+<a id="L628"></a> 628      gate.Note sessionId
+<a id="L629"></a> 629      captureSessionId sessionId
+<a id="L630"></a> 630    task {
+<a id="L631"></a> 631      try
+<a id="L632"></a> 632        let! outcome = postOnce client port emit captureSessionId sessionId msg
+<a id="L633"></a> 633        match outcome with
+<a id="L634"></a> 634        | Written -&gt; return Ok()
+<a id="L635"></a> 635        | Answered(statusCode, body) -&gt;
+<a id="L636"></a> 636          match sessionId, isSessionInvalid statusCode body with
+<a id="L637"></a> 637          | Some stale, true -&gt;
+<a id="L638"></a> 638            // The held id is stale. Clear it, mint a replacement, and re-send.
+<a id="L639"></a> 639            // The handshake is the BRIDGE&#39;s own: it is never written to stdout,
+<a id="L640"></a> 640            // because the client already completed one and must not be handed a
+<a id="L641"></a> 641            // second `initialize` result it did not ask for. Its params are the
+<a id="L642"></a> 642            // client&#39;s, though, or the new session starts with fewer rights than
+<a id="L643"></a> 643            // the client declared and nothing says so.
+<a id="L644"></a> 644            Log.warn &quot;[mcp-stdio] daemon no longer knows session %A (it restarted); re-running the handshake and re-sending this request&quot; sessionId
+<a id="L645"></a> 645            let! freshSid = gate.Heal(stale, fun () -&gt; mintSession client port heldInitializeParams)
+<a id="L646"></a> 646            match freshSid with
+<a id="L647"></a> 647            | Some fresh -&gt;
+<a id="L648"></a> 648              // Captured before the re-send below, and before anything that
+<a id="L649"></a> 649              // could write to stdout — the same #138 ordering, unchanged.
+<a id="L650"></a> 650              captureSessionId fresh
+<a id="L651"></a> 651              let! retry = postOnce client port emit captureSessionId (Some fresh) msg
+<a id="L652"></a> 652              match retry with
+<a id="L653"></a> 653              | Written -&gt; return Ok()
+<a id="L654"></a> 654              | Answered(code, retryBody) -&gt;
+<a id="L655"></a> 655                return Error(ForwardError.Rejected(sprintf &quot;daemon answered %d after re-running the handshake: %s&quot; code retryBody))
+<a id="L656"></a> 656            | None -&gt;
+<a id="L657"></a> 657              return Error(ForwardError.SessionInvalid &quot;the daemon did not answer the re-handshake with a fresh session id&quot;)
+<a id="L658"></a> 658          | _ -&gt;
+<a id="L659"></a> 659            return Error(ForwardError.Rejected(sprintf &quot;daemon answered %d: %s&quot; statusCode body))
+<a id="L660"></a> 660      with
+<a id="L661"></a> 661      | :? TaskCanceledException as ex when (ex.InnerException :? TimeoutException) -&gt;
+<a id="L662"></a> 662        // `HttpClient.Timeout` ran out: the daemon did not answer within this client&#39;s own deadline. Nothing says
+<a id="L663"></a> 663        // it is gone.
+<a id="L664"></a> 664        return Error(ForwardError.TimedOut(sprintf &quot;no answer within %gs&quot; client.Timeout.TotalSeconds))
+<a id="L665"></a> 665      | ex -&gt; return Error(ForwardError.Unreachable ex.Message)
+<a id="L666"></a> 666    }
+<a id="L667"></a> 667  
+<a id="L668"></a> 668  /// `forwardWith` for a caller that has no other request in flight to share a heal with (`sagefs call`).
+<a id="L669"></a> 669  let forward
+<a id="L670"></a> 670    (client: HttpClient)
+<a id="L671"></a> 671    (port: int)
+<a id="L672"></a> 672    (emit: string -&gt; unit)
+<a id="L673"></a> 673    (captureSessionId: string -&gt; unit)
+<a id="L674"></a> 674    (sessionId: string option)
+<a id="L675"></a> 675    (heldInitializeParams: string option)
+<a id="L676"></a> 676    (msg: RpcMessage)
+<a id="L677"></a> 677    : Task&lt;Result&lt;unit, ForwardError&gt;&gt; =
+<a id="L678"></a> 678    forwardWith (HealGate()) client port emit captureSessionId sessionId heldInitializeParams msg
+<a id="L679"></a> 679  
+<a id="L680"></a> 680  /// The long-lived GET stream for server-initiated messages (notifications,
+<a id="L681"></a> 681  /// server-to-client requests) not tied to any one POST. Runs until it
+<a id="L682"></a> 682  /// errors or the process exits; an error here means the daemon died or
+<a id="L683"></a> 683  /// dropped the connection mid-session, so the caller feeds it back as
+<a id="L684"></a> 684  /// `Event.HttpFailed`.
+<a id="L685"></a> 685  let openServerStream
+<a id="L686"></a> 686    (client: HttpClient)
+<a id="L687"></a> 687    (port: int)
+<a id="L688"></a> 688    (stdout: StdoutWriter)
+<a id="L689"></a> 689    (sessionId: string)
+<a id="L690"></a> 690    (cancel: CancellationToken)
+<a id="L691"></a> 691    : Task&lt;Result&lt;unit, string&gt;&gt; =
+<a id="L692"></a> 692    task {
+<a id="L693"></a> 693      try
+<a id="L694"></a> 694        use req = new HttpRequestMessage(HttpMethod.Get, sprintf &quot;http://localhost:%d/&quot; port)
+<a id="L695"></a> 695        req.Headers.Accept.ParseAdd(&quot;text/event-stream&quot;)
+<a id="L696"></a> 696        req.Headers.Add(sessionIdHeader, sessionId)
+<a id="L697"></a> 697        use! resp = client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancel)
+<a id="L698"></a> 698        // A read parked on a quiet stream does not see the token, so the response is closed when it is cancelled.
+<a id="L699"></a> 699        use _closeOnCancel = cancel.Register(fun () -&gt; resp.Dispose())
+<a id="L700"></a> 700        match resp.IsSuccessStatusCode with
+<a id="L701"></a> 701        | false -&gt;
+<a id="L702"></a> 702          let! body = resp.Content.ReadAsStringAsync()
+<a id="L703"></a> 703          return Error(sprintf &quot;server stream answered %d: %s&quot; (int resp.StatusCode) body)
+<a id="L704"></a> 704        | true -&gt;
+<a id="L705"></a> 705          use! stream = resp.Content.ReadAsStreamAsync()
+<a id="L706"></a> 706          use reader = new StreamReader(stream)
+<a id="L707"></a> 707          do! drainSse reader stdout.WriteLine
+<a id="L708"></a> 708          // A normal close of a supposedly-forever stream, mid-session, is
+<a id="L709"></a> 709          // exactly the &quot;daemon died&quot; scenario.
+<a id="L710"></a> 710          return Error &quot;server stream closed&quot;
+<a id="L711"></a> 711      with ex -&gt;
+<a id="L712"></a> 712        match cancel.IsCancellationRequested with
+<a id="L713"></a> 713        | true -&gt; return Error &quot;the stream was replaced by a newer session&#39;s&quot;
+<a id="L714"></a> 714        | false -&gt; return Error ex.Message
+<a id="L715"></a> 715    }
+<a id="L716"></a> 716  
+<a id="L717"></a> 717  let terminateSession (client: HttpClient) (port: int) (sessionId: string) : Task&lt;unit&gt; =
+<a id="L718"></a> 718    task {
+<a id="L719"></a> 719      try
+<a id="L720"></a> 720        use req = new HttpRequestMessage(HttpMethod.Delete, sprintf &quot;http://localhost:%d/&quot; port)
+<a id="L721"></a> 721        req.Headers.Add(sessionIdHeader, sessionId)
+<a id="L722"></a> 722        use! _resp = client.SendAsync(req)
+<a id="L723"></a> 723        ()
+<a id="L724"></a> 724      with ex -&gt;
+<a id="L725"></a> 725        Log.warn &quot;[mcp-stdio] session termination request failed: %s&quot; ex.Message
+<a id="L726"></a> 726    }
+<a id="L727"></a> 727  
+<a id="L728"></a> 728  /// Read stdin line by line and post each message as an `Event.StdinLine`, then
+<a id="L729"></a> 729  /// `Event.StdinClosed` on EOF. A blank line is not a message (JSON-RPC over
+<a id="L730"></a> 730  /// stdio never sends one), so alone it is skipped; inside an unfinished line it is
+<a id="L731"></a> 731  /// kept, because a string that carries a literal newline may carry a blank one.
+<a id="L732"></a> 732  /// `McpBridge.acceptLine` decides what each line completed (issue #164).
+<a id="L733"></a> 733  let pumpStdin (post: Event -&gt; unit) : Task&lt;unit&gt; =
+<a id="L734"></a> 734    task {
+<a id="L735"></a> 735      let mutable finished = false
+<a id="L736"></a> 736      let mutable state = LineState.Idle
+<a id="L737"></a> 737      while not finished do
+<a id="L738"></a> 738        let! line = Console.In.ReadLineAsync()
+<a id="L739"></a> 739        match line with
+<a id="L740"></a> 740        | null -&gt;
+<a id="L741"></a> 741          for message in closeInput state do post (Event.StdinLine message)
+<a id="L742"></a> 742          post Event.StdinClosed
+<a id="L743"></a> 743          finished &lt;- true
+<a id="L744"></a> 744        | raw -&gt;
+<a id="L745"></a> 745          let next, messages = acceptLine state raw
+<a id="L746"></a> 746          state &lt;- next
+<a id="L747"></a> 747          for message in messages do post (Event.StdinLine message)
+<a id="L748"></a> 748    }
+<a id="L749"></a> 749  
+<a id="L750"></a> 750  /// Entry point for `sagefs mcp`. Blocks until stdin closes (or the bridge
+<a id="L751"></a> 751  /// gives up), returns the process exit code.
+<a id="L752"></a> 752  let runMcpStdio (mcpPort: int) : Task&lt;int&gt; =
+<a id="L753"></a> 753    task {
+<a id="L754"></a> 754      let stdout = openStdout ()
+<a id="L755"></a> 755      use client = new HttpClient(Timeout = Timeouts.workerHttpRequest)
+<a id="L756"></a> 756      // A member token for this run (`mint_member`), when the process that started `sagefs mcp` set one. It
+<a id="L757"></a> 757      // goes in the HTTP header of every request the bridge makes, so it never appears in a JSON-RPC
+<a id="L758"></a> 758      // message, in the bridge&#39;s rejection log, or in anything the model reads. One bridge is one run, so
+<a id="L759"></a> 759      // one connection-wide header is the right grain here.
+<a id="L760"></a> 760      match Capability.CapabilityTransport.headerFromEnvironment Environment.GetEnvironmentVariable with
+<a id="L761"></a> 761      | Some(name, value) -&gt; client.DefaultRequestHeaders.Add(name, value)
+<a id="L762"></a> 762      | None -&gt; ()
+<a id="L763"></a> 763      // This bridge&#39;s client key: 256 random bits made once, here, and sent on every request the bridge makes for as long as the
+<a id="L764"></a> 764      // process lives, including the ones after it re-initializes against a daemon that came back. The daemon names the member
+<a id="L765"></a> 765      // after the key, so a reconnect or a daemon upgrade leaves the same client the same member, and a second bridge (another
+<a id="L766"></a> 766      // client) has a key of its own and is its own member. Like the token, it travels in a header and never in a message.
+<a id="L767"></a> 767      client.DefaultRequestHeaders.Add(MemberTable.ClientKey.headerName, MemberTable.ClientKey.generate ())
+<a id="L768"></a> 768      // The daemon&#39;s operator credential, when the process that started `sagefs mcp` set one (#181). It goes in the standard
+<a id="L769"></a> 769      // Authorization header the same way, so a conductor that holds it is listed the full tool list under TokenRequired.
+<a id="L770"></a> 770      match Capability.CapabilityTransport.operatorHeaderFromEnvironment Environment.GetEnvironmentVariable with
+<a id="L771"></a> 771      | Some(name, value) -&gt; client.DefaultRequestHeaders.Add(name, value)
+<a id="L772"></a> 772      | None -&gt; ()
+<a id="L773"></a> 773      // What the CLIENT declared in its own `initialize`. The bridge forwards
+<a id="L774"></a> 774      // that message once; every later heal re-declares it, because the daemon
+<a id="L775"></a> 775      // reads capabilities out of `initialize`, and a fresh session that omitted
+<a id="L776"></a> 776      // them would silently hold fewer rights than the client asked for while
+<a id="L777"></a> 777      // nothing said anything had changed. Held per bridge rather than at module
+<a id="L778"></a> 778      // scope: two bridges in one process, which is exactly what the tests run,
+<a id="L779"></a> 779      // must not share a declaration.
+<a id="L780"></a> 780      let heldInitializeParams = ref (None: string option)
+<a id="L781"></a> 781      // One gate for the life of this bridge: every request that is refused under a stale id shares one heal.
+<a id="L782"></a> 782      let healGate = HealGate()
+<a id="L783"></a> 783      let io: Io =
+<a id="L784"></a> 784        { Probe = fun () -&gt; task { let! info = DaemonState.probeDaemonHttpAsync mcpPort in return info.IsSome }
+<a id="L785"></a> 785          StartDaemon = fun () -&gt; startDaemonProcess mcpPort
+<a id="L786"></a> 786          Forward =
+<a id="L787"></a> 787            fun captureSessionId sessionId msg -&gt;
+<a id="L788"></a> 788              match initializeParamsOf msg with
+<a id="L789"></a> 789              | Some declared -&gt; heldInitializeParams.Value &lt;- Some declared
+<a id="L790"></a> 790              | None -&gt; ()
+<a id="L791"></a> 791              forwardWith healGate client mcpPort stdout.WriteLine captureSessionId sessionId heldInitializeParams.Value msg
+<a id="L792"></a> 792          OpenServerStream = openServerStream client mcpPort stdout
+<a id="L793"></a> 793          Rehandshake = fun stale captureSessionId -&gt; rehandshake healGate client mcpPort stale captureSessionId heldInitializeParams.Value
+<a id="L794"></a> 794          TerminateSession = terminateSession client mcpPort
+<a id="L795"></a> 795          PumpStdin = pumpStdin
+<a id="L796"></a> 796          ProbeInterval = Timeouts.stdioBridgeProbeInterval }
+<a id="L797"></a> 797      return! run defaultPolicy io stdout
+<a id="L798"></a> 798    }
+<a id="L799"></a> 799  
+</pre></body></html>

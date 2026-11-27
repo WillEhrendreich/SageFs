@@ -1,0 +1,2121 @@
+GRUG SCHOOL BRIEF: SageFs.Host
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (SageFs.Host) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 10
+lines of code: 3696
+project file: SageFs.Host.fsproj
+entry files (a program starts here):
+  SageFs.Host/Program.fs
+references these projects of the repository:
+  SageFs.Core
+referenced by these projects of the repository:
+  SageFs
+  SageFs.Tests
+test projects that reference it:
+  SageFs.Tests
+folders by lines of code:
+  .: 9 files, 3396 lines
+  Resources: 1 files, 300 lines
+files with a demon-watch sign (a place where behaviour hides):
+  SageFs.Host/DevReloadMiddleware.fs: reflection in 1 place(s) (line 5): reflection reads types while the program runs, so the compiler does not check what it does
+  SageFs.Host/DevReloadInjector.fs: module-level mutable in 3 place(s) (line 13, 26, 129): module-level mutable state is shared by everything that reaches the module; reflection in 5 place(s) (line 4, 58, 63 and 2 more): reflection reads types while the program runs, so the compiler does not check what it does
+  SageFs.Host/AppRunner.fs: reflection in 1 place(s) (line 9): reflection reads types while the program runs, so the compiler does not check what it does
+  SageFs.Host/RunAppDelta.fs: reflection in 1 place(s) (line 16): reflection reads types while the program runs, so the compiler does not check what it does
+
+files in compile order (a file uses only what came before it):
+  SageFs.Host/DevReloadMiddleware.fs (161 lines of code)
+  SageFs.Host/DevReloadInjector.fs (132 lines of code)
+  SageFs.Host/AppRunner.fs (476 lines of code)
+  SageFs.Host/RunAppDelta.fs (158 lines of code)
+  SageFs.Host/WorkerHttpTransport.fs (780 lines of code)
+  SageFs.Host/HostBoundState.fs (21 lines of code)
+  SageFs.Host/WorkerWireHelpers.fs (32 lines of code)
+  SageFs.Host/WorkerMain.fs (1595 lines of code)
+  SageFs.Host/Program.fs (41 lines of code)
+  SageFs.Host/Resources/devreload.js (300 lines of code)
+
+SOURCE: 10 of 10 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== SageFs.Host/DevReloadMiddleware.fs (224 lines)
+   1| module SageFs.DevReloadMiddleware   [cite: SageFs.Host/DevReloadMiddleware.fs:1#DevReloadMiddleware]
+   2| 
+   3| open System
+   4| open System.IO
+   5| open System.Reflection   [cite: SageFs.Host/DevReloadMiddleware.fs:5#Reflection]
+   6| open System.Security.Cryptography   [cite: SageFs.Host/DevReloadMiddleware.fs:6#Cryptography]
+   7| open System.Text   [cite: SageFs.Host/DevReloadMiddleware.fs:7#Text]
+   8| open Microsoft.AspNetCore.Http   [cite: SageFs.Host/DevReloadMiddleware.fs:8#AspNetCore]
+   9| open SageFs.Utils   [cite: SageFs.Host/DevReloadMiddleware.fs:9#Utils]
+  10| 
+  11| /// Load the devreload.js embedded resource once at startup.   [cite: SageFs.Host/DevReloadMiddleware.fs:11#embedded]
+  12| let private devReloadJsTemplate =
+  13|   let asm = Assembly.GetExecutingAssembly()   [cite: SageFs.Host/DevReloadMiddleware.fs:13#GetExecutingAssembly]
+  14|   let name =
+  15|     asm.GetManifestResourceNames()   [cite: SageFs.Host/DevReloadMiddleware.fs:15#GetManifestResourceNames]
+  16|     |> Array.find (fun n -> n.EndsWith("devreload.js", StringComparison.OrdinalIgnoreCase))   [cite: SageFs.Host/DevReloadMiddleware.fs:16#EndsWith]
+  17|   use stream = asm.GetManifestResourceStream(name)   [cite: SageFs.Host/DevReloadMiddleware.fs:17#GetManifestResourceStream]
+  18|   use reader = new StreamReader(stream, Encoding.UTF8)
+  19|   reader.ReadToEnd()
+  20| 
+  21| /// Detect the user's editor from SAGEFS_EDITOR or EDITOR env vars   [cite: SageFs.Host/DevReloadMiddleware.fs:21#SAGEFS_EDITOR]
+  22| /// and return the URL pattern for clickable file:line:column links.   [cite: SageFs.Host/DevReloadMiddleware.fs:22#clickable]
+  23| /// Defaults to VS Code scheme.   [cite: SageFs.Host/DevReloadMiddleware.fs:23#Defaults]
+  24| let editorUrlPattern () =
+  25|   SageFs.EditorChoice.urlPattern (SageFs.EditorChoice.fromEnvironment ())   [cite: SageFs.Host/DevReloadMiddleware.fs:25#fromEnvironment]
+  26| 
+  27| /// Escape a string for safe embedding in a JavaScript string literal.   [cite: SageFs.Host/DevReloadMiddleware.fs:27#JavaScript]
+  28| /// Prevents </script> injection and JS string escaping issues.   [cite: SageFs.Host/DevReloadMiddleware.fs:28#Prevents]
+  29| let internal jsStringEscape (s: string) =
+  30|   s
+  31|     .Replace("\\", "\\\\")
+  32|     .Replace("\"", "\\\"")
+  33|     .Replace("'", "\\'")
+  34|     .Replace("\r", "\\r")
+  35|     .Replace("\n", "\\n")
+  36|     .Replace("<", "\\x3C")   // prevents </script> injection
+  37| 
+  38| /// Generate the reload script. Port > 0 connects cross-origin to the worker's   [cite: SageFs.Host/DevReloadMiddleware.fs:38#connects]
+  39| /// SSE endpoint; port 0 falls back to a same-origin relative path (for tests).   [cite: SageFs.Host/DevReloadMiddleware.fs:39#falls]
+  40| ///
+  41| /// Chesterton's fence: the script includes several deliberate design choices:   [cite: SageFs.Host/DevReloadMiddleware.fs:41#Chesterton]
+  42| /// - Infinite-reload guard via sessionStorage prevents reload bombs when the   [cite: SageFs.Host/DevReloadMiddleware.fs:42#sessionStorage]
+  43| ///   server sends malformed JSON (catch block calls reload → reconnect → same   [cite: SageFs.Host/DevReloadMiddleware.fs:43#malformed]
+  44| ///   bad event → infinite loop). Counter resets after 5s of stability.   [cite: SageFs.Host/DevReloadMiddleware.fs:44#stability]
+  45| /// - retry:1000 is sent by the SSE endpoint (not the script) for faster reconnect.   [cite: SageFs.Host/DevReloadMiddleware.fs:45#faster]
+  46| /// - console.debug logging aids debugging the hot-reload system itself.   [cite: SageFs.Host/DevReloadMiddleware.fs:46#debugging]
+  47| /// - Error overlay shows compilation errors *in the browser* — this is what makes   [cite: SageFs.Host/DevReloadMiddleware.fs:47#compilation]
+  48| ///   the DX tweet-worthy. Elm and Vite do this; FsiX does not.   [cite: SageFs.Host/DevReloadMiddleware.fs:48#worthy]
+  49| let reloadScript (workerPort: int) =
+  50|   let cfg = DevReload.DevReloadConfig.defaults
+  51|   let sseUrl =
+  52|     match workerPort > 0 with
+  53|     | true -> sprintf "http://127.0.0.1:%d/__sagefs__/reload" workerPort   [cite: SageFs.Host/DevReloadMiddleware.fs:53#http]
+  54|     | false -> "/__sagefs__/reload"
+  55|   let js =
+  56|     devReloadJsTemplate
+  57|       .Replace("{{SSE_URL}}", sseUrl)   [cite: SageFs.Host/DevReloadMiddleware.fs:57#SSE_URL]
+  58|       .Replace("{{RELOAD_GUARD_THRESHOLD}}", string cfg.ReloadGuardThreshold)   [cite: SageFs.Host/DevReloadMiddleware.fs:58#RELOAD_GUARD_THRESHOLD]
+  59|       .Replace("{{RELOAD_RESET_WINDOW_MS}}", string cfg.ReloadCountResetWindowMs)   [cite: SageFs.Host/DevReloadMiddleware.fs:59#ReloadCountResetWindowMs]
+  60|       .Replace("{{SSE_TIMEOUT_MS}}", string cfg.SseConnectionTimeoutMs)   [cite: SageFs.Host/DevReloadMiddleware.fs:60#SseConnectionTimeoutMs]
+  61|       .Replace("{{COMPILE_TIMER_MS}}", string cfg.CompileTimerUpdateMs)   [cite: SageFs.Host/DevReloadMiddleware.fs:61#CompileTimerUpdateMs]
+  62|       .Replace("{{AUTO_RELOAD_THRESHOLD_MS}}", string cfg.AutoReloadThresholdMs)   [cite: SageFs.Host/DevReloadMiddleware.fs:62#AUTO_RELOAD_THRESHOLD_MS]
+  63|       .Replace("{{LONG_COMPILE_WARNING_MS}}", string cfg.LongCompileWarningMs)   [cite: SageFs.Host/DevReloadMiddleware.fs:63#LONG_COMPILE_WARNING_MS]
+  64|       .Replace("{{EDITOR_URL_PATTERN}}", jsStringEscape (editorUrlPattern()))   [cite: SageFs.Host/DevReloadMiddleware.fs:64#EDITOR_URL_PATTERN]
+  65|   sprintf """<script data-sagefs-injected="devreload">%s</script>""" js   [cite: SageFs.Host/DevReloadMiddleware.fs:65#data]
+  66| 
+  67| let private handledKey = "SageFs.DevReload.Handled"   [cite: SageFs.Host/DevReloadMiddleware.fs:67#Handled]
+  68| let private maxBufferSize = DevReload.DevReloadConfig.defaults.MaxBodyBufferSizeBytes   [cite: SageFs.Host/DevReloadMiddleware.fs:68#MaxBodyBufferSizeBytes]
+  69| 
+  70| let private shouldInjectScript (ctx: HttpContext) =
+  71|   let ct = ctx.Response.ContentType
+  72|   not (isNull ct) &&   [cite: SageFs.Host/DevReloadMiddleware.fs:72#isNull]
+  73|   ct.Contains("text/html", StringComparison.OrdinalIgnoreCase) &&
+  74|   ctx.Response.StatusCode >= 200 &&
+  75|   ctx.Response.StatusCode < 300
+  76| 
+  77| /// Prevent browser caching so hot reloads always fetch fresh content.
+  78| let private setNoCacheHeaders (ctx: HttpContext) =
+  79|   ctx.Response.Headers["Cache-Control"] <- Microsoft.Extensions.Primitives.StringValues "no-store"   [cite: SageFs.Host/DevReloadMiddleware.fs:79#Control]
+  80| 
+  81| /// Parse encoding from Content-Type header (e.g. "text/html; charset=iso-8859-1").   [cite: SageFs.Host/DevReloadMiddleware.fs:81#Parse]
+  82| /// Falls back to UTF-8 when charset is missing, empty, or unrecognized.   [cite: SageFs.Host/DevReloadMiddleware.fs:82#unrecognized]
+  83| let internal parseEncoding (contentType: string) =
+  84|   match String.IsNullOrEmpty(contentType) with
+  85|   | true -> Encoding.UTF8
+  86|   | false ->
+  87|     let parts = contentType.Split(';', StringSplitOptions.TrimEntries)
+  88|     parts
+  89|     |> Array.tryFind (fun p -> p.StartsWith("charset=", StringComparison.OrdinalIgnoreCase))   [cite: SageFs.Host/DevReloadMiddleware.fs:89#StartsWith]
+  90|     |> Option.bind (fun p ->   [cite: SageFs.Host/DevReloadMiddleware.fs:90#bind]
+  91|       let charset = p.Substring(8).Trim().Trim('"')   [cite: SageFs.Host/DevReloadMiddleware.fs:91#Substring]
+  92|       try Some (Encoding.GetEncoding(charset))   [cite: SageFs.Host/DevReloadMiddleware.fs:92#GetEncoding]
+  93|       with _ -> None)
+  94|     |> Option.defaultValue Encoding.UTF8
+  95| 
+  96| /// Generate a cryptographic nonce for CSP script-src.   [cite: SageFs.Host/DevReloadMiddleware.fs:96#cryptographic]
+  97| let internal generateNonce () =
+  98|   RandomNumberGenerator.GetBytes(16) |> Convert.ToBase64String   [cite: SageFs.Host/DevReloadMiddleware.fs:98#RandomNumberGenerator]
+  99| 
+ 100| /// Insert nonce="..." attribute into the injected script tag.   [cite: SageFs.Host/DevReloadMiddleware.fs:100#attribute]
+ 101| let internal injectScriptNonce (nonce: string) (script: string) =
+ 102|   script.Replace("<script ", sprintf "<script nonce=\"%s\" " nonce)
+ 103| 
+ 104| /// Add 'nonce-{value}' to an existing CSP header's script-src directive.   [cite: SageFs.Host/DevReloadMiddleware.fs:104#existing]
+ 105| /// Uses directive-level tokenization to avoid corrupting script-src-elem or script-src-attr.   [cite: SageFs.Host/DevReloadMiddleware.fs:105#tokenization]
+ 106| /// If no script-src exists, appends a new script-src directive with the nonce.   [cite: SageFs.Host/DevReloadMiddleware.fs:106#appends]
+ 107| let internal addNonceToCsp (nonce: string) (cspHeader: string) =
+ 108|   let nonceToken = sprintf "'nonce-%s'" nonce
+ 109|   let directives = cspHeader.Split(';', StringSplitOptions.TrimEntries)
+ 110|   let hasScriptSrc =
+ 111|     directives |> Array.exists (fun d ->
+ 112|       let name = d.Split(' ').[0]
+ 113|       name.Equals("script-src", StringComparison.OrdinalIgnoreCase))
+ 114|   match hasScriptSrc with
+ 115|   | true ->
+ 116|     directives
+ 117|     |> Array.map (fun d ->
+ 118|       let parts = d.Split(' ')
+ 119|       match parts.[0].Equals("script-src", StringComparison.OrdinalIgnoreCase) with
+ 120|       | true -> sprintf "script-src %s %s" nonceToken (String.concat " " parts.[1..])
+ 121|       | false -> d)
+ 122|     |> String.concat "; "
+ 123|   | false -> sprintf "%s; script-src %s" cspHeader nonceToken
+ 124| 
+ 125| /// Create a middleware that injects the devreload script into HTML responses.   [cite: SageFs.Host/DevReloadMiddleware.fs:125#responses]
+ 126| /// SSE is served by the worker HTTP server — this middleware only does injection.   [cite: SageFs.Host/DevReloadMiddleware.fs:126#served]
+ 127| let createMiddleware (workerPort: int) =
+ 128|   let script = reloadScript workerPort
+ 129|   fun (next: RequestDelegate) ->
+ 130|     RequestDelegate(fun ctx -> task {   [cite: SageFs.Host/DevReloadMiddleware.fs:130#task]
+ 131|       match ctx.Items.ContainsKey(handledKey) with
+ 132|       | true ->
+ 133|         Log.debug "[DevReload] Skipping %s %s — already handled" ctx.Request.Method ctx.Request.Path.Value   [cite: SageFs.Host/DevReloadMiddleware.fs:133#Skipping]
+ 134|         do! next.Invoke(ctx)
+ 135|       | false ->
+ 136|         ctx.Items[handledKey] <- true
+ 137| 
+ 138|         let accept = ctx.Request.Headers["Accept"].ToString()
+ 139| 
+ 140|         // Body-swap: any request that MIGHT produce HTML   [cite: SageFs.Host/DevReloadMiddleware.fs:140#produce]
+ 141|         let acceptsHtml =
+ 142|           accept.Contains("text/html", StringComparison.OrdinalIgnoreCase) ||
+ 143|           accept.Contains("*/*", StringComparison.Ordinal) ||
+ 144|           String.IsNullOrEmpty(accept)
+ 145| 
+ 146|         // Compression stripping: ONLY requests that explicitly want HTML.   [cite: SageFs.Host/DevReloadMiddleware.fs:146#stripping]
+ 147|         // Browser navigation sends "text/html,..." — strip compression so body-swap sees raw HTML.   [cite: SageFs.Host/DevReloadMiddleware.fs:147#navigation]
+ 148|         // Fetch/XHR with "Accept: */*" for JSON — leave compression intact.   [cite: SageFs.Host/DevReloadMiddleware.fs:148#intact]
+ 149|         let explicitlyWantsHtml =
+ 150|           accept.Contains("text/html", StringComparison.OrdinalIgnoreCase)
+ 151| 
+ 152|         match acceptsHtml with
+ 153|         | false ->
+ 154|           Log.debug "[DevReload] Passthrough %s %s — Accept: %s (no HTML)" ctx.Request.Method ctx.Request.Path.Value accept   [cite: SageFs.Host/DevReloadMiddleware.fs:154#Passthrough]
+ 155|           do! next.Invoke(ctx)
+ 156|         | true ->
+ 157|           // Only strip Accept-Encoding when the request explicitly wants HTML.   [cite: SageFs.Host/DevReloadMiddleware.fs:157#wants]
+ 158|           // Without this, ResponseCompression writes gzip bytes to our MemoryStream   [cite: SageFs.Host/DevReloadMiddleware.fs:158#ResponseCompression]
+ 159|           // and the script injection can't find </body> in compressed bytes.   [cite: SageFs.Host/DevReloadMiddleware.fs:159#compressed]
+ 160|           // API calls with Accept: */* keep their compression untouched.   [cite: SageFs.Host/DevReloadMiddleware.fs:160#untouched]
+ 161|           match explicitlyWantsHtml with
+ 162|           | true -> ctx.Request.Headers.Remove("Accept-Encoding") |> ignore   [cite: SageFs.Host/DevReloadMiddleware.fs:162#Remove]
+ 163|           | false -> ()
+ 164| 
+ 165|           use ms = new MemoryStream()
+ 166|           let originalBody = ctx.Response.Body
+ 167|           ctx.Response.Body <- ms
+ 168| 
+ 169|           do! next.Invoke(ctx)
+ 170| 
+ 171|           ms.Position <- 0L
+ 172| 
+ 173|           match shouldInjectScript ctx && ms.Length < maxBufferSize with
+ 174|           | true ->
+ 175|             let encoding = parseEncoding ctx.Response.ContentType
+ 176|             use reader = new StreamReader(ms, encoding, leaveOpen = true)   [cite: SageFs.Host/DevReloadMiddleware.fs:176#leaveOpen]
+ 177|             let! content = reader.ReadToEndAsync()   [cite: SageFs.Host/DevReloadMiddleware.fs:177#ReadToEndAsync]
+ 178|             // CSP nonce: when the response has a Content-Security-Policy header,
+ 179|             // generate a per-request nonce, inject it on the script tag, and
+ 180|             // add 'nonce-{value}' to the CSP's script-src directive.
+ 181|             let hasCsp = ctx.Response.Headers.ContainsKey("Content-Security-Policy")
+ 182|             let scriptToInject, nonce =
+ 183|               match hasCsp with
+ 184|               | true ->
+ 185|                 let n = generateNonce()
+ 186|                 injectScriptNonce n script, Some n
+ 187|               | false -> script, None
+ 188|             let injected =
+ 189|               match content.Contains("</body>") with
+ 190|               | true -> content.Replace("</body>", scriptToInject + "</body>")
+ 191|               | false ->
+ 192|                 Log.debug "[DevReload] No </body> tag in %s — appending script" ctx.Request.Path.Value   [cite: SageFs.Host/DevReloadMiddleware.fs:192#appending]
+ 193|                 content + scriptToInject
+ 194|             match nonce with
+ 195|             | Some n ->
+ 196|               let csp = ctx.Response.Headers["Content-Security-Policy"].ToString()
+ 197|               ctx.Response.Headers["Content-Security-Policy"] <-
+ 198|                 Microsoft.Extensions.Primitives.StringValues (addNonceToCsp n csp)
+ 199|               Log.debug "[DevReload] Injected CSP nonce for %s" ctx.Request.Path.Value   [cite: SageFs.Host/DevReloadMiddleware.fs:199#Injected]
+ 200|             | None -> ()
+ 201|             let bytes = encoding.GetBytes(injected)
+ 202|             // Prevent browser caching so reloads always fetch fresh content
+ 203|             setNoCacheHeaders ctx
+ 204|             ctx.Response.ContentLength <- Nullable(int64 bytes.Length)   [cite: SageFs.Host/DevReloadMiddleware.fs:204#ContentLength]
+ 205|             ctx.Response.Body <- originalBody
+ 206|             do! originalBody.WriteAsync(ReadOnlyMemory bytes)   [cite: SageFs.Host/DevReloadMiddleware.fs:206#ReadOnlyMemory]
+ 207|           | false ->
+ 208|             match shouldInjectScript ctx with
+ 209|             | false ->
+ 210|               Log.debug "[DevReload] Skip inject %s %s — content-type: %s, status: %d"   [cite: SageFs.Host/DevReloadMiddleware.fs:210#status]
+ 211|                 ctx.Request.Method ctx.Request.Path.Value
+ 212|                 (ctx.Response.ContentType |> Option.ofObj |> Option.defaultValue "null")   [cite: SageFs.Host/DevReloadMiddleware.fs:212#ofObj]
+ 213|                 ctx.Response.StatusCode
+ 214|             | true ->
+ 215|               Log.warn "[DevReload] Skip inject %s — body too large (%dKB > %dKB)"   [cite: SageFs.Host/DevReloadMiddleware.fs:215#large]
+ 216|                 ctx.Request.Path.Value (ms.Length / 1024L) (maxBufferSize / 1024L)
+ 217|             ms.Position <- 0L
+ 218|             ctx.Response.Body <- originalBody
+ 219|             do! ms.CopyToAsync(originalBody)   [cite: SageFs.Host/DevReloadMiddleware.fs:219#CopyToAsync]
+ 220|     })
+ 221| 
+ 222| /// Convenience alias with port 0 (same-origin relative SSE path, for tests).   [cite: SageFs.Host/DevReloadMiddleware.fs:222#Convenience]
+ 223| let middleware = createMiddleware 0
+ 224| 
+
+=== SageFs.Host/DevReloadInjector.fs (187 lines)
+   1| module SageFs.DevReloadInjector   [cite: SageFs.Host/DevReloadInjector.fs:1#module]
+   2| 
+   3| open System
+   4| open System.Reflection   [cite: SageFs.Host/DevReloadInjector.fs:4#Reflection]
+   5| open System.Collections.Concurrent
+   6| open Microsoft.AspNetCore.Builder
+   7| open Microsoft.AspNetCore.Http   [cite: SageFs.Host/DevReloadInjector.fs:7#Http]
+   8| open System.Threading   [cite: SageFs.Host/DevReloadInjector.fs:8#Threading]
+   9| open SageFs.Utils   [cite: SageFs.Host/DevReloadInjector.fs:9#Utils]
+  10| open SageFs.Middleware.HotReloadCore   [cite: SageFs.Host/DevReloadInjector.fs:10#HotReloadCore]
+  11| 
+  12| /// The worker's HTTP port, which serves the reload stream the injected script connects to. 0 until it is set.   [cite: SageFs.Host/DevReloadInjector.fs:12#connects]
+  13| let mutable private workerPort = 0
+  14| 
+  15| /// Called by the isolated FSI host when its agent starts (AgentInit.WebDevReload), before install().   [cite: SageFs.Host/DevReloadInjector.fs:15#WebDevReload]
+  16| let setWorkerPort port = workerPort <- port   [cite: SageFs.Host/DevReloadInjector.fs:16#setWorkerPort]
+  17| 
+  18| /// Read the currently configured worker port. Returns 0 if not yet set.   [cite: SageFs.Host/DevReloadInjector.fs:18#configured]
+  19| let getWorkerPort () = workerPort   [cite: SageFs.Host/DevReloadInjector.fs:19#getWorkerPort]
+  20| 
+  21| /// Per-session disable flag flipped by MCP `disable_hot_reload`.   [cite: SageFs.Host/DevReloadInjector.fs:21#disable_hot_reload]
+  22| /// The Harmony prefix consults this alongside the env var so a session can   [cite: SageFs.Host/DevReloadInjector.fs:22#alongside]
+  23| /// be put back into "no DevReload" mode at runtime, without restarting the   [cite: SageFs.Host/DevReloadInjector.fs:23#restarting]
+  24| /// process. The flag is process-global (one worker per session today); the   [cite: SageFs.Host/DevReloadInjector.fs:24#process]
+  25| /// MCP tool is per-session but the state is shared.   [cite: SageFs.Host/DevReloadInjector.fs:25#shared]
+  26| let mutable private sessionDisabled = false
+  27| 
+  28| /// Disable DevReload for the current session. Idempotent.
+  29| let disableForSession () =   [cite: SageFs.Host/DevReloadInjector.fs:29#disableForSession]
+  30|   sessionDisabled <- true
+  31|   DevReload.DevReloadHealthTracker.transition DevReload.Disabled
+  32|   Log.info "[DevReload] Disabled via MCP tool"
+  33| 
+  34| /// Re-enable DevReload after a per-session disable. Idempotent.
+  35| let enableForSession () =   [cite: SageFs.Host/DevReloadInjector.fs:35#enableForSession]
+  36|   sessionDisabled <- false
+  37|   DevReload.DevReloadHealthTracker.transition DevReload.PatchPending
+  38|   Log.info "[DevReload] Re-enabled via MCP tool — Harmony patches still in place, prefix will fire on next webapp.Run()"   [cite: SageFs.Host/DevReloadInjector.fs:38#enabled]
+  39| 
+  40| /// True if either the env var disables DevReload or the session disabled it.   [cite: SageFs.Host/DevReloadInjector.fs:40#disables]
+  41| let private isEffectivelyDisabled () =
+  42|   match SageFs.DevReloadMode.fromEnvironment () with   [cite: SageFs.Host/DevReloadInjector.fs:42#fromEnvironment]
+  43|   | SageFs.DevReloadMode.Disabled -> true
+  44|   | SageFs.DevReloadMode.Enabled -> sessionDisabled   [cite: SageFs.Host/DevReloadInjector.fs:44#Enabled]
+  45| 
+  46| /// Track which WebApplication instances already have the middleware injected.   [cite: SageFs.Host/DevReloadInjector.fs:46#instances]
+  47| /// Prevents duplicate injection when Run() is called multiple times in the REPL.   [cite: SageFs.Host/DevReloadInjector.fs:47#duplicate]
+  48| let private injectedInstances = ConcurrentDictionary<int, bool>()   [cite: SageFs.Host/DevReloadInjector.fs:48#ConcurrentDictionary]
+  49| 
+  50| /// Try to insert middleware at position 0 in the pipeline via reflection.   [cite: SageFs.Host/DevReloadInjector.fs:50#reflection]
+  51| /// DevReload runs as outermost middleware to guarantee it executes before   [cite: SageFs.Host/DevReloadInjector.fs:51#outermost]
+  52| /// the implicit endpoint routing. The middleware itself strips Accept-Encoding   [cite: SageFs.Host/DevReloadInjector.fs:52#implicit]
+  53| /// only for explicit text/html requests so ResponseCompression doesn't   [cite: SageFs.Host/DevReloadInjector.fs:53#ResponseCompression]
+  54| /// interfere with body-swap, while leaving API call compression intact.   [cite: SageFs.Host/DevReloadInjector.fs:54#compression]
+  55| let private tryInsertFirst (appBuilder: IApplicationBuilder) (mw: Func<RequestDelegate, RequestDelegate>) =
+  56|   try
+  57|     let appType = appBuilder.GetType()
+  58|     let abProp = appType.GetProperty("ApplicationBuilder", BindingFlags.NonPublic ||| BindingFlags.Instance)   [cite: SageFs.Host/DevReloadInjector.fs:58#GetProperty]
+  59|     let target =
+  60|       match abProp with
+  61|       | null -> appBuilder :> obj
+  62|       | prop -> prop.GetValue(appBuilder)   [cite: SageFs.Host/DevReloadInjector.fs:62#prop]
+  63|     let compField = target.GetType().GetField("_components", BindingFlags.NonPublic ||| BindingFlags.Instance)   [cite: SageFs.Host/DevReloadInjector.fs:63#_components]
+  64|     match compField with
+  65|     | null -> false
+  66|     | f ->
+  67|       let components = f.GetValue(target) :?> System.Collections.IList   [cite: SageFs.Host/DevReloadInjector.fs:67#IList]
+  68|       components.Insert(0, mw)
+  69|       true
+  70|   with _ -> false
+  71| 
+  72| /// Inject the DevReload middleware into a WebApplication's pipeline.
+  73| /// Called by Harmony prefix or manually for non-WebApplication hosts.   [cite: SageFs.Host/DevReloadInjector.fs:73#manually]
+  74| let private injectInto (appBuilder: IApplicationBuilder) =
+  75|   let id = Runtime.CompilerServices.RuntimeHelpers.GetHashCode(appBuilder)   [cite: SageFs.Host/DevReloadInjector.fs:75#CompilerServices]
+  76|   match injectedInstances.TryAdd(id, true) with   [cite: SageFs.Host/DevReloadInjector.fs:76#TryAdd]
+  77|   | false -> () // already injected
+  78|   | true ->
+  79|     let mw = Func<RequestDelegate, RequestDelegate>(DevReloadMiddleware.createMiddleware workerPort)
+  80|     match tryInsertFirst appBuilder mw with
+  81|     | true ->
+  82|       DevReload.DevReloadHealthTracker.transition DevReload.Injected   [cite: SageFs.Host/DevReloadInjector.fs:82#Injected]
+  83|       Log.info "[DevReload] Auto-injected hot-reload middleware at pipeline head (worker port %d)" workerPort   [cite: SageFs.Host/DevReloadInjector.fs:83#head]
+  84|     | false ->
+  85|       appBuilder.Use(mw) |> ignore
+  86|       DevReload.DevReloadHealthTracker.transition (DevReload.Degraded "middleware appended instead of inserted at position 0 — other middleware may short-circuit before DevReload")   [cite: SageFs.Host/DevReloadInjector.fs:86#Degraded]
+  87|       Log.warn "[DevReload] Auto-injected hot-reload middleware (worker port %d, fallback append — middleware ordering may cause missed injections)" workerPort   [cite: SageFs.Host/DevReloadInjector.fs:87#injections]
+  88| 
+  89| /// Harmony prefix: runs before WebApplication.Run()/RunAsync().
+  90| type private RunPrefix() =
+  91|   static member Prefix(__instance: obj) : bool =   [cite: SageFs.Host/DevReloadInjector.fs:91#static]
+  92|     match isEffectivelyDisabled () || workerPort <= 0 with
+  93|     | true -> ()
+  94|     | false -> injectInto (__instance :?> IApplicationBuilder)
+  95|     true // always continue to original   [cite: SageFs.Host/DevReloadInjector.fs:95#continue]
+  96| 
+  97| /// Generic Harmony patch installer — patches a single method with the RunPrefix.   [cite: SageFs.Host/DevReloadInjector.fs:97#installer]
+  98| /// Returns true if the patch was applied, false if the method wasn't found.   [cite: SageFs.Host/DevReloadInjector.fs:98#wasn]
+  99| let private patchMethod (harmony: HarmonyLib.Harmony) (targetType: Type) (methodName: string) (paramTypes: Type array) =   [cite: SageFs.Host/DevReloadInjector.fs:99#array]
+ 100|   match targetType.GetMethod(methodName, BindingFlags.Public ||| BindingFlags.Instance, paramTypes) with
+ 101|   | null ->
+ 102|     Log.warn "[DevReload] %s.%s not found — skipping patch" targetType.Name methodName   [cite: SageFs.Host/DevReloadInjector.fs:102#skipping]
+ 103|     false
+ 104|   | m ->
+ 105|     let preSnapshot = snapshotMethodState m   [cite: SageFs.Host/DevReloadInjector.fs:105#snapshotMethodState]
+ 106|     let prefix = typeof<RunPrefix>.GetMethod("Prefix", BindingFlags.NonPublic ||| BindingFlags.Static)   [cite: SageFs.Host/DevReloadInjector.fs:106#Static]
+ 107|     harmony.Patch(m, prefix = HarmonyLib.HarmonyMethod(prefix)) |> ignore   [cite: SageFs.Host/DevReloadInjector.fs:107#HarmonyMethod]
+ 108|     match preSnapshot with
+ 109|     | Some (jitAddr, preBytes) ->   [cite: SageFs.Host/DevReloadInjector.fs:109#Some]
+ 110|       match validateDetourCanary jitAddr preBytes with   [cite: SageFs.Host/DevReloadInjector.fs:110#validateDetourCanary]
+ 111|       | DetourConfirmed ->   [cite: SageFs.Host/DevReloadInjector.fs:111#DetourConfirmed]
+ 112|         Log.info "[DevReload] Patched %s.%s (canary confirmed)" targetType.Name methodName   [cite: SageFs.Host/DevReloadInjector.fs:112#confirmed]
+ 113|       | BytesUnchanged ->   [cite: SageFs.Host/DevReloadInjector.fs:113#BytesUnchanged]
+ 114|         Log.warn "[DevReload] Patched %s.%s (canary: bytes unchanged — normal for Harmony prefix patches)" targetType.Name methodName   [cite: SageFs.Host/DevReloadInjector.fs:114#unchanged]
+ 115|       | CanaryError ex ->   [cite: SageFs.Host/DevReloadInjector.fs:115#CanaryError]
+ 116|         Log.warn "[DevReload] Patched %s.%s (canary error: %s)" targetType.Name methodName ex.Message   [cite: SageFs.Host/DevReloadInjector.fs:116#error]
+ 117|     | None ->   [cite: SageFs.Host/DevReloadInjector.fs:117#None]
+ 118|       Log.info "[DevReload] Patched %s.%s (canary skipped: could not snapshot)" targetType.Name methodName   [cite: SageFs.Host/DevReloadInjector.fs:118#skipped]
+ 119|     true
+ 120| 
+ 121| /// Install Harmony patches on WebApplication.Run and RunAsync.   [cite: SageFs.Host/DevReloadInjector.fs:121#Install]
+ 122| /// Uses lazy patching: if WebApplication type is already loaded, patches immediately.   [cite: SageFs.Host/DevReloadInjector.fs:122#Uses]
+ 123| /// Otherwise, hooks AppDomain.AssemblyLoad to apply patches when ASP.NET Core loads.   [cite: SageFs.Host/DevReloadInjector.fs:123#Otherwise]
+ 124| /// Chesterton's fence: In FSI-hosted server scenarios (e.g. running Harmony inside   [cite: SageFs.Host/DevReloadInjector.fs:124#scenarios]
+ 125| /// SageFs REPL), WebApplication type loads AFTER worker startup. Eager-only patching   [cite: SageFs.Host/DevReloadInjector.fs:125#startup]
+ 126| /// silently misses these late-loaded types, leaving DevReload injection broken.   [cite: SageFs.Host/DevReloadInjector.fs:126#silently]
+ 127| /// Idempotent: subsequent calls are no-ops (Harmony tracks by method token; the   [cite: SageFs.Host/DevReloadInjector.fs:127#subsequent]
+ 128| /// AssemblyLoad handler is only attached the first time WebApplication is missing).   [cite: SageFs.Host/DevReloadInjector.fs:128#attached]
+ 129| let mutable private installDone = false
+ 130| let install () =
+ 131|   match isEffectivelyDisabled () with
+ 132|   | true ->
+ 133|     DevReload.DevReloadHealthTracker.transition DevReload.Disabled
+ 134|     Log.info "[DevReload] Disabled (env var or session disable flag)"
+ 135|   | false ->
+ 136|     match Interlocked.CompareExchange(&installDone, true, false) with
+ 137|     | true ->
+ 138|       // Idempotent no-op: patches already installed.
+ 139|       Log.info "[DevReload] install() called again — Harmony patches already in place; no-op"   [cite: SageFs.Host/DevReloadInjector.fs:139#again]
+ 140|     | false ->
+ 141|       DevReload.DevReloadHealthTracker.transition DevReload.PatchPending
+ 142|       let harmony = HarmonyLib.Harmony("sagefs.devreload")   [cite: SageFs.Host/DevReloadInjector.fs:142#devreload]
+ 143|       let tryPatch () =
+ 144|         try
+ 145|           let waType = typeof<WebApplication>
+ 146|           match waType with
+ 147|           | null -> false
+ 148|           | t ->
+ 149|             let r1 = patchMethod harmony t "Run" [| typeof<string> |]
+ 150|             let r2 = patchMethod harmony t "RunAsync" [| typeof<string> |]
+ 151|             Log.info "[DevReload] Patch result: Run=%b RunAsync=%b" r1 r2   [cite: SageFs.Host/DevReloadInjector.fs:151#result]
+ 152|             r1 || r2
+ 153|         with ex ->
+ 154|           Log.warn "[DevReload] tryPatch probe failed: %s" ex.Message   [cite: SageFs.Host/DevReloadInjector.fs:154#failed]
+ 155|           false
+ 156|       // Try immediate patching first
+ 157|       match tryPatch () with
+ 158|       | true ->
+ 159|         Log.info "[DevReload] Patches applied immediately"   [cite: SageFs.Host/DevReloadInjector.fs:159#Patches]
+ 160|       | false ->
+ 161|         // Lazy patching: wait for Microsoft.AspNetCore to load   [cite: SageFs.Host/DevReloadInjector.fs:161#wait]
+ 162|         // Chesterton's fence: Interlocked.CompareExchange instead of mutable bool
+ 163|         // documents concurrency intent — AssemblyLoad fires on the loading thread,   [cite: SageFs.Host/DevReloadInjector.fs:163#concurrency]
+ 164|         // so concurrent loads could race. CAS makes it a provably one-shot guard.   [cite: SageFs.Host/DevReloadInjector.fs:164#concurrent]
+ 165|         Log.info "[DevReload] WebApplication not yet loaded — deferring patches to AssemblyLoad event"   [cite: SageFs.Host/DevReloadInjector.fs:165#deferring]
+ 166|         let patched = ref 0
+ 167|         AppDomain.CurrentDomain.add_AssemblyLoad(AssemblyLoadEventHandler(fun _ args ->   [cite: SageFs.Host/DevReloadInjector.fs:167#AssemblyLoadEventHandler]
+ 168|           match args.LoadedAssembly.GetName().Name = "Microsoft.AspNetCore" with   [cite: SageFs.Host/DevReloadInjector.fs:168#LoadedAssembly]
+ 169|           | false -> ()
+ 170|           | true ->
+ 171|             match Interlocked.CompareExchange(patched, 1, 0) = 0 with
+ 172|             | false -> () // already patched by another thread   [cite: SageFs.Host/DevReloadInjector.fs:172#another]
+ 173|             | true ->
+ 174|               match tryPatch () with
+ 175|               | true ->
+ 176|                 Log.info "[DevReload] Lazy patches applied after Microsoft.AspNetCore loaded"
+ 177|               | false ->
+ 178|                 Interlocked.Exchange(patched, 0) |> ignore // reset so next load can retry   [cite: SageFs.Host/DevReloadInjector.fs:178#reset]
+ 179|                 DevReload.DevReloadHealthTracker.transition (DevReload.PatchFailed "WebApplication.Run/RunAsync methods not found after Microsoft.AspNetCore loaded")   [cite: SageFs.Host/DevReloadInjector.fs:179#PatchFailed]
+ 180|                 Log.warn "[DevReload] ⚠ Hot-reload middleware could NOT be installed. Browser auto-reload will not work. Ensure the project uses WebApplication.Run() or WebApplication.RunAsync()."))   [cite: SageFs.Host/DevReloadInjector.fs:180#Browser]
+ 181| 
+ 182| /// Manual helper for non-WebApplication hosts.   [cite: SageFs.Host/DevReloadInjector.fs:182#Manual]
+ 183| /// Call from user code: SageFs.DevReloadInjector.injectMiddleware app workerPort   [cite: SageFs.Host/DevReloadInjector.fs:183#user]
+ 184| let injectMiddleware (appBuilder: IApplicationBuilder) (port: int) =
+ 185|   let mw = DevReloadMiddleware.createMiddleware port
+ 186|   appBuilder.Use(Func<RequestDelegate, RequestDelegate>(mw)) |> ignore
+ 187| 
+
+=== SageFs.Host/AppRunner.fs (632 lines, cut after 250 lines)
+   1| /// Runs a session project's compiled entry point inside the worker and owns   [cite: SageFs.Host/AppRunner.fs:1#compiled]
+   2| /// the resulting app: one app per worker, started, observed and stopped here.   [cite: SageFs.Host/AppRunner.fs:2#resulting]
+   3| module SageFs.AppRunner
+   4| 
+   5| open System
+   6| open System.Collections.Generic   [cite: SageFs.Host/AppRunner.fs:6#Collections]
+   7| open System.Diagnostics   [cite: SageFs.Host/AppRunner.fs:7#Diagnostics]
+   8| open System.IO
+   9| open System.Reflection   [cite: SageFs.Host/AppRunner.fs:9#Reflection]
+  10| open System.Runtime.Loader   [cite: SageFs.Host/AppRunner.fs:10#Runtime]
+  11| open System.Threading
+  12| open System.Threading.Tasks   [cite: SageFs.Host/AppRunner.fs:12#Tasks]
+  13| open Microsoft.AspNetCore.Hosting.Server
+  14| open Microsoft.AspNetCore.Hosting.Server.Features
+  15| open Microsoft.Extensions.Configuration
+  16| open Microsoft.Extensions.Hosting
+  17| open SageFs.AppRun
+  18| open SageFs.ProjectLoading   [cite: SageFs.Host/AppRunner.fs:18#ProjectLoading]
+  19| 
+  20| /// Resolves a hosted project's MANAGED dependencies when it is run in-process   [cite: SageFs.Host/AppRunner.fs:20#Resolves]
+  21| /// via `Assembly.LoadFrom` + reflection-invoke (see `resolveProjectAssembly`).   [cite: SageFs.Host/AppRunner.fs:21#reflection]
+  22| ///
+  23| /// Why this exists: `SageFs.ShadowCopy.shadowCopySolution` deliberately   [cite: SageFs.Host/AppRunner.fs:23#deliberately]
+  24| /// shadow-copies ONLY each project's own top-level assembly — dependency and   [cite: SageFs.Host/AppRunner.fs:24#copies]
+  25| /// reference DLLs (NuGet packages, other project references) are left in   [cite: SageFs.Host/AppRunner.fs:25#references]
+  26| /// their original build-output directory, because shadowing them would break   [cite: SageFs.Host/AppRunner.fs:26#shadowing]
+  27| /// FSI's own `#load`/project-reference resolution (see `ShadowCopy.fs`).   [cite: SageFs.Host/AppRunner.fs:27#resolution]
+  28| /// That is correct for the FSI session. But `run_app` loads the shadow copy   [cite: SageFs.Host/AppRunner.fs:28#correct]
+  29| /// with `Assembly.LoadFrom` and invokes its entry point IN-PROCESS, and   [cite: SageFs.Host/AppRunner.fs:29#invokes]
+  30| /// .NET's `Assembly.LoadFrom` resolves a loaded assembly's own dependencies   [cite: SageFs.Host/AppRunner.fs:30#resolves]
+  31| /// by probing only the directory it was loaded from (plus whatever the   [cite: SageFs.Host/AppRunner.fs:31#probing]
+  32| /// worker's OWN process already has resolvable) — never a sibling
+  33| /// assembly's ORIGINAL build output. A project with any NuGet or
+  34| /// project-reference dependency (almost all of them — this is the exact   [cite: SageFs.Host/AppRunner.fs:34#almost]
+  35| /// shape of the documented Falco demo) then fails with a   [cite: SageFs.Host/AppRunner.fs:35#documented]
+  36| /// `FileNotFoundException` for its first non-framework dependency, even   [cite: SageFs.Host/AppRunner.fs:36#FileNotFoundException]
+  37| /// though that dependency sits right beside the original, unshadowed build   [cite: SageFs.Host/AppRunner.fs:37#unshadowed]
+  38| /// output `ShadowCopy.tryReadOriginDir` can find.   [cite: SageFs.Host/AppRunner.fs:38#find]
+  39| ///
+  40| /// Same idiom as `SageFs.NativeResolution` (the analogous fix for UNMANAGED   [cite: SageFs.Host/AppRunner.fs:40#NativeResolution]
+  41| /// P/Invoke dependencies): a process-global, thread-safe, growable set of   [cite: SageFs.Host/AppRunner.fs:41#growable]
+  42| /// directories to probe, installed once on
+  43| /// `AssemblyLoadContext.Default.Resolving`, fail-closed — any miss or error
+  44| /// returns `null`, deferring to the runtime's own (unchanged) default   [cite: SageFs.Host/AppRunner.fs:44#deferring]
+  45| /// failure, never a new failure of its own.   [cite: SageFs.Host/AppRunner.fs:45#failure]
+  46| [<RequireQualifiedAccess>]   [cite: SageFs.Host/AppRunner.fs:46#RequireQualifiedAccess]
+  47| module ManagedDependencyResolution =
+  48| 
+  49|   /// The absolute candidate path for a requested assembly name under one   [cite: SageFs.Host/AppRunner.fs:49#requested]
+  50|   /// probe root — pure, so the policy is testable without touching the   [cite: SageFs.Host/AppRunner.fs:50#testable]
+  51|   /// loader or the filesystem.   [cite: SageFs.Host/AppRunner.fs:51#filesystem]
+  52|   let candidatePath (root: string) (assemblyName: string) : string =
+  53|     Path.GetFullPath(Path.Combine(root, assemblyName + ".dll"))
+  54| 
+  55|   let private rootsLock = obj ()
+  56|   let mutable private searchRoots : string list = []   [cite: SageFs.Host/AppRunner.fs:56#mutable]
+  57|   let private registered = ref 0
+  58| 
+  59|   /// Add directories to probe for a hosted app's own dependencies (idempotent,
+  60|   /// de-duplicated) — the ORIGINAL, pre-shadow build output directories   [cite: SageFs.Host/AppRunner.fs:60#duplicated]
+  61|   /// `ShadowCopy.tryReadOriginDir` recorded.   [cite: SageFs.Host/AppRunner.fs:61#recorded]
+  62|   let addRoots (dirs: string seq) : unit =
+  63|     lock rootsLock (fun () ->
+  64|       let existing = Set.ofList searchRoots   [cite: SageFs.Host/AppRunner.fs:64#ofList]
+  65|       let added =
+  66|         dirs
+  67|         |> Seq.choose (fun d ->   [cite: SageFs.Host/AppRunner.fs:67#choose]
+  68|           match String.IsNullOrWhiteSpace d with   [cite: SageFs.Host/AppRunner.fs:68#IsNullOrWhiteSpace]
+  69|           | true -> None
+  70|           | false ->
+  71|             let full = try Path.GetFullPath d with _ -> d
+  72|             match existing.Contains full with   [cite: SageFs.Host/AppRunner.fs:72#Contains]
+  73|             | true -> None
+  74|             | false -> Some full)
+  75|         |> Seq.toList
+  76|       searchRoots <- searchRoots @ (added |> List.distinct))   [cite: SageFs.Host/AppRunner.fs:76#distinct]
+  77| 
+  78|   let private currentRoots () : string list =
+  79|     lock rootsLock (fun () -> searchRoots)
+  80| 
+  81|   /// Install the managed-assembly resolver on the default load context   [cite: SageFs.Host/AppRunner.fs:81#Install]
+  82|   /// (once — idempotent). Safe to call on every `run_app`: only the first   [cite: SageFs.Host/AppRunner.fs:82#Safe]
+  83|   /// call actually registers the handler.   [cite: SageFs.Host/AppRunner.fs:83#registers]
+  84|   let install (log: string -> unit) : unit =
+  85|     match Interlocked.CompareExchange(registered, 1, 0) = 0 with   [cite: SageFs.Host/AppRunner.fs:85#CompareExchange]
+  86|     | false -> ()
+  87|     | true ->
+  88|       let handler =
+  89|         Func<AssemblyLoadContext, AssemblyName, Assembly>(fun ctx name ->   [cite: SageFs.Host/AppRunner.fs:89#AssemblyName]
+  90|           try
+  91|             match name.Name with
+  92|             | null | "" -> null
+  93|             | assemblyName ->
+  94|               currentRoots ()
+  95|               |> List.tryPick (fun root ->
+  96|                 let candidate = candidatePath root assemblyName
+  97|                 match File.Exists candidate with
+  98|                 | true -> Some candidate
+  99|                 | false -> None)
+ 100|               |> function
+ 101|                  | Some path ->
+ 102|                    log (sprintf "[ManagedDependencyResolution] resolved '%s' -> %s" assemblyName path)   [cite: SageFs.Host/AppRunner.fs:102#resolved]
+ 103|                    ctx.LoadFromAssemblyPath path   [cite: SageFs.Host/AppRunner.fs:103#LoadFromAssemblyPath]
+ 104|                  | None -> null
+ 105|           with ex ->
+ 106|             // Fail closed: never let the resolver itself become the crash.   [cite: SageFs.Host/AppRunner.fs:106#itself]
+ 107|             log (sprintf "[ManagedDependencyResolution] resolver error for '%s': %s" name.Name ex.Message)
+ 108|             null)
+ 109|       AssemblyLoadContext.Default.add_Resolving handler   [cite: SageFs.Host/AppRunner.fs:109#add_Resolving]
+ 110| 
+ 111| type EntryPoint = {
+ 112|   Name: string
+ 113|   Invoke: string array -> int
+ 114| }
+ 115| 
+ 116| /// Applies environment variables for the app. Production writes the worker   [cite: SageFs.Host/AppRunner.fs:116#Production]
+ 117| /// process environment (one app per worker, like `dotnet run`'s child).   [cite: SageFs.Host/AppRunner.fs:117#child]
+ 118| type SetEnv = (string * string) list -> unit
+ 119| 
+ 120| type StartTimeouts = {
+ 121|   /// How long an entry point may run before building a host, after which it   [cite: SageFs.Host/AppRunner.fs:121#building]
+ 122|   /// is treated as an app without a server.   [cite: SageFs.Host/AppRunner.fs:122#treated]
+ 123|   HostAppearGrace: TimeSpan
+ 124|   /// How long a built host may take to start.
+ 125|   HostStartTimeout: TimeSpan
+ 126| }
+ 127| 
+ 128| let defaultTimeouts = {   [cite: SageFs.Host/AppRunner.fs:128#defaultTimeouts]
+ 129|   HostAppearGrace = Timeouts.appHostAppearGrace   [cite: SageFs.Host/AppRunner.fs:129#appHostAppearGrace]
+ 130|   HostStartTimeout = Timeouts.appHostStart   [cite: SageFs.Host/AppRunner.fs:130#appHostStart]
+ 131| }
+ 132| 
+ 133| let processEnv : SetEnv =   [cite: SageFs.Host/AppRunner.fs:133#processEnv]
+ 134|   fun vars -> for (key, value) in vars do Environment.SetEnvironmentVariable(key, value)   [cite: SageFs.Host/AppRunner.fs:134#SetEnvironmentVariable]
+ 135| 
+ 136| let rec private rootCause (ex: exn) =
+ 137|   match ex with
+ 138|   | :? TargetInvocationException as tie ->   [cite: SageFs.Host/AppRunner.fs:138#TargetInvocationException]
+ 139|     match tie.InnerException with
+ 140|     | null -> ex
+ 141|     | inner -> rootCause inner   [cite: SageFs.Host/AppRunner.fs:141#inner]
+ 142|   | :? AggregateException as agg when agg.InnerExceptions.Count = 1 -> rootCause agg.InnerExceptions.[0]   [cite: SageFs.Host/AppRunner.fs:142#AggregateException]
+ 143|   | _ -> ex
+ 144| 
+ 145| let private describeCrash (ex: exn) =
+ 146|   let root = rootCause ex
+ 147|   sprintf "%s: %s" (root.GetType().Name) root.Message   [cite: SageFs.Host/AppRunner.fs:147#GetType]
+ 148| 
+ 149| /// The compiler's own answer: Assembly.EntryPoint.   [cite: SageFs.Host/AppRunner.fs:149#compiler]
+ 150| let entryPointOf (asm: Assembly) : Result<EntryPoint, string> =   [cite: SageFs.Host/AppRunner.fs:150#entryPointOf]
+ 151|   match asm.EntryPoint with
+ 152|   | null ->
+ 153|     Error (sprintf "%s has no entry point, so it is not an executable. → Only projects with <OutputType>Exe</OutputType> can run." (string (asm.GetName().Name)))   [cite: SageFs.Host/AppRunner.fs:153#executable]
+ 154|   | method ->
+ 155|     let name =
+ 156|       match method.DeclaringType with   [cite: SageFs.Host/AppRunner.fs:156#DeclaringType]
+ 157|       | null -> method.Name
+ 158|       | t -> sprintf "%s.%s" (string t.FullName) method.Name   [cite: SageFs.Host/AppRunner.fs:158#FullName]
+ 159|     let takesArgs = method.GetParameters().Length > 0   [cite: SageFs.Host/AppRunner.fs:159#GetParameters]
+ 160|     let invoke (args: string array) =
+ 161|       let callArgs : obj array =
+ 162|         match takesArgs with
+ 163|         | true -> [| box args |]
+ 164|         | false -> [||]
+ 165|       match method.Invoke(null, callArgs) with
+ 166|       | :? int as code -> code
+ 167|       | _ -> 0
+ 168|     Ok { Name = name; Invoke = invoke }
+ 169| 
+ 170| let private pathComparison =
+ 171|   match OperatingSystem.IsWindows() with   [cite: SageFs.Host/AppRunner.fs:171#OperatingSystem]
+ 172|   | true -> StringComparison.OrdinalIgnoreCase   [cite: SageFs.Host/AppRunner.fs:172#OrdinalIgnoreCase]
+ 173|   | false -> StringComparison.Ordinal
+ 174| 
+ 175| /// The assembly the session actually loaded for a project (its shadow copy),
+ 176| /// so the app runs the same code the REPL and hot reload see.   [cite: SageFs.Host/AppRunner.fs:176#REPL]
+ 177| let resolveProjectAssembly (projectTargets: (string * string) list) (projectRoles: ClassifiedProject list) (projectPath: string) : Result<Assembly, string> =   [cite: SageFs.Host/AppRunner.fs:177#ClassifiedProject]
+ 178|   let samePath (a: string) (b: string) = String.Equals(Path.GetFullPath a, Path.GetFullPath b, pathComparison)
+ 179|   match projectTargets |> List.tryFind (fun (project, _) -> samePath project projectPath) with
+ 180|   | None when
+ 181|       projectRoles
+ 182|       |> List.exists (fun role ->
+ 183|         samePath role.Path projectPath
+ 184|         && (match role.LoadMode with
+ 185|             | LoadMode.ManualFallback _ -> true
+ 186|             | LoadMode.Evaluated
+ 187|             | LoadMode.EvaluatedWithConcerns _ -> false)) ->
+ 188|     // The project IS in the session, so "create a session that includes it"
+ 189|     // would send the reader in a circle. It has no build output to run because   [cite: SageFs.Host/AppRunner.fs:189#circle]
+ 190|     // MSBuild could not evaluate it; say why.
+ 191|     let cause =
+ 192|       projectRoles
+ 193|       |> List.tryPick (fun role ->
+ 194|         match role.LoadMode with
+ 195|         | LoadMode.ManualFallback cause when samePath role.Path projectPath -> Some (FallbackCause.describe cause)   [cite: SageFs.Host/AppRunner.fs:195#FallbackCause]
+ 196|         | LoadMode.ManualFallback _
+ 197|         | LoadMode.Evaluated
+ 198|         | LoadMode.EvaluatedWithConcerns _ -> None)
+ 199|       |> Option.defaultValue "MSBuild could not evaluate it."   [cite: SageFs.Host/AppRunner.fs:199#defaultValue]
+ 200|     Error (sprintf "%s is in this session, but it was loaded without a build, so there is nothing to run. %s" projectPath cause)
+ 201|   | None ->
+ 202|     // Say what the session DOES hold. Without it the reader can't tell a wrong   [cite: SageFs.Host/AppRunner.fs:202#Without]
+ 203|     // path from a worker that came up with no projects at all, and those need   [cite: SageFs.Host/AppRunner.fs:203#those]
+ 204|     // different fixes.   [cite: SageFs.Host/AppRunner.fs:204#different]
+ 205|     let held =
+ 206|       match projectTargets with
+ 207|       | [] -> "this session holds no projects"
+ 208|       | targets -> sprintf "this session holds: %s" (targets |> List.map fst |> String.concat ", ")   [cite: SageFs.Host/AppRunner.fs:208#targets]
+ 209|     Error (sprintf "%s is not loaded in this session (%s). → Create a session that includes it." projectPath held)   [cite: SageFs.Host/AppRunner.fs:209#Create]
+ 210|   | Some (_, target) ->
+ 211|     let alreadyLoaded =
+ 212|       AppDomain.CurrentDomain.GetAssemblies()   [cite: SageFs.Host/AppRunner.fs:212#CurrentDomain]
+ 213|       |> Array.tryFind (fun a -> not a.IsDynamic && String.Equals(a.Location, target, pathComparison))   [cite: SageFs.Host/AppRunner.fs:213#IsDynamic]
+ 214|     match alreadyLoaded, File.Exists target with
+ 215|     | Some asm, _ -> Ok asm
+ 216|     | None, false -> Error (sprintf "The built assembly %s is missing. → Build the project (dotnet build), then hard-reset the session." target)   [cite: SageFs.Host/AppRunner.fs:216#missing]
+ 217|     | None, true ->
+ 218|       // `target` is the shadow copy (see ShadowCopy.shadowCopySolution) —
+ 219|       // its sibling dependencies live only in the ORIGINAL build output.
+ 220|       // Make them resolvable before loading, so a project with any NuGet or   [cite: SageFs.Host/AppRunner.fs:220#loading]
+ 221|       // project-reference dependency can actually run (see
+ 222|       // `ManagedDependencyResolution`'s doc comment for the full story).   [cite: SageFs.Host/AppRunner.fs:222#comment]
+ 223|       ManagedDependencyResolution.install (fun msg -> SageFs.Utils.Log.warn "%s" msg)
+ 224|       match SageFs.ShadowCopy.tryReadOriginDir target with
+ 225|       | Some originDir -> ManagedDependencyResolution.addRoots [ originDir ]   [cite: SageFs.Host/AppRunner.fs:225#originDir]
+ 226|       | None -> ()
+ 227|       try Ok (Assembly.LoadFrom target)
+ 228|       with ex -> Error (sprintf "Could not load %s: %s" target ex.Message)   [cite: SageFs.Host/AppRunner.fs:228#Could]
+ 229| 
+ 230| /// The project's Properties/launchSettings.json, like `dotnet run` reads it.
+ 231| let readLaunchConfig (projectPath: string) : Result<LaunchConfig, string> =   [cite: SageFs.Host/AppRunner.fs:231#readLaunchConfig]
+ 232|   let projectDir =
+ 233|     match Path.GetDirectoryName(Path.GetFullPath projectPath) with   [cite: SageFs.Host/AppRunner.fs:233#GetDirectoryName]
+ 234|     | null -> Path.GetFullPath "."
+ 235|     | dir -> dir
+ 236|   let file = Path.Combine(projectDir, "Properties", "launchSettings.json")
+ 237|   match File.Exists file with
+ 238|   | false -> Ok LaunchConfig.NoProfile   [cite: SageFs.Host/AppRunner.fs:238#NoProfile]
+ 239|   | true ->
+ 240|     parseLaunchSettings (File.ReadAllText file)   [cite: SageFs.Host/AppRunner.fs:240#parseLaunchSettings]
+ 241|     |> Result.mapError (fun reason -> sprintf "%s → Fix %s or remove it." reason file)   [cite: SageFs.Host/AppRunner.fs:241#mapError]
+ 242| 
+ 243| /// Scopes hosting events to the run that raised them: the listener is   [cite: SageFs.Host/AppRunner.fs:243#hosting]
+ 244| /// process-global, the AsyncLocal flows only through the run's own thread.   [cite: SageFs.Host/AppRunner.fs:244#through]
+ 245| let private runScope = AsyncLocal<string>()
+ 246| 
+ 247| let private subscribeHosting (onEvent: string -> objnull -> unit) : IDisposable =
+ 248|   let subscriptions = List<IDisposable>()
+ 249|   let events =
+ 250|     { new IObserver<KeyValuePair<string, objnull>> with
+
+=== SageFs.Host/RunAppDelta.fs (214 lines)
+   1| /// The delta route for an app SageFs started with `run_app`.   [cite: SageFs.Host/RunAppDelta.fs:1#run_app]
+   2| ///
+   3| /// The app runs in this process, out of the reach of the reload agent, so a detour cannot change it. What   [cite: SageFs.Host/RunAppDelta.fs:3#reload]
+   4| /// can: the project's own build, and the difference between that build and the assembly this process   [cite: SageFs.Host/RunAppDelta.fs:4#difference]
+   5| /// loaded, handed to the runtime as a metadata delta. This is the part that does the doing, one save at a   [cite: SageFs.Host/RunAppDelta.fs:5#doing]
+   6| /// time. What it decides comes from `DeltaSession`, which is pure and is what the simulation folds.   [cite: SageFs.Host/RunAppDelta.fs:6#simulation]
+   7| ///
+   8| /// One `Session` per loaded module. A restart replaces the process and so the session; a second run of the   [cite: SageFs.Host/RunAppDelta.fs:8#replaces]
+   9| /// app in the same process continues the chain, because the module is the same patched module.   [cite: SageFs.Host/RunAppDelta.fs:9#continues]
+  10| module SageFs.RunAppDelta   [cite: SageFs.Host/RunAppDelta.fs:10#RunAppDelta]
+  11| 
+  12| open System
+  13| open System.Collections.Generic   [cite: SageFs.Host/RunAppDelta.fs:13#Collections]
+  14| open System.Diagnostics   [cite: SageFs.Host/RunAppDelta.fs:14#Diagnostics]
+  15| open System.IO
+  16| open System.Reflection   [cite: SageFs.Host/RunAppDelta.fs:16#Reflection]
+  17| open System.Threading   [cite: SageFs.Host/RunAppDelta.fs:17#Threading]
+  18| open SageFs.Features.MetadataDelta   [cite: SageFs.Host/RunAppDelta.fs:18#MetadataDelta]
+  19| open SageFs.Features.PatchConfirmation   [cite: SageFs.Host/RunAppDelta.fs:19#PatchConfirmation]
+  20| open SageFs.Middleware.EntryProbes   [cite: SageFs.Host/RunAppDelta.fs:20#EntryProbes]
+  21| 
+  22| /// How long each part of a save took, in milliseconds. Measured so the route's cost is a number, not a feeling.   [cite: SageFs.Host/RunAppDelta.fs:22#milliseconds]
+  23| type SaveTimings =
+  24|   { BuildMs: float
+  25|     PrepareMs: float
+  26|     ApplyMs: float }
+  27| 
+  28| /// A save the runtime took.
+  29| type Landed =
+  30|   { /// The methods whose new bodies are watched, each with the probe that says it started.   [cite: SageFs.Host/RunAppDelta.fs:30#methods]
+  31|     Watched: WatchedDecl list   [cite: SageFs.Host/RunAppDelta.fs:31#WatchedDecl]
+  32|     /// Methods the delta added. Nothing runs them until a caller does, so they are not watched.   [cite: SageFs.Host/RunAppDelta.fs:32#caller]
+  33|     Added: int
+  34|     /// What a metadata-update handler threw while telling the process, if anything. The code is patched.   [cite: SageFs.Host/RunAppDelta.fs:34#anything]
+  35|     HandlerFailures: string list
+  36|     Timings: SaveTimings }
+  37| 
+  38| /// What a save came to.
+  39| [<RequireQualifiedAccess>]
+  40| type SaveResult =
+  41|   /// The build is the one the process already runs.   [cite: SageFs.Host/RunAppDelta.fs:41#already]
+  42|   | Unchanged
+  43|   /// The app restarts, for these reasons.   [cite: SageFs.Host/RunAppDelta.fs:43#restarts]
+  44|   | Restart of first: Refusal * rest: Refusal list
+  45|   /// The project did not build. The process is as it was.
+  46|   | BuildFailed of message: string   [cite: SageFs.Host/RunAppDelta.fs:46#message]
+  47|   | Landed of Landed
+  48| 
+  49| /// A save that always answers. An exception a step throws that none of them turned into an answer (the built file   [cite: SageFs.Host/RunAppDelta.fs:49#always]
+  50| /// missing or unreadable, a key the writer did not index, a probe hook it cannot name) becomes a restart whose reason   [cite: SageFs.Host/RunAppDelta.fs:50#unreadable]
+  51| /// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.   [cite: SageFs.Host/RunAppDelta.fs:51#reported]
+  52| let answerFaults (onFault: exn -> unit) (save: unit -> Async<SaveResult>) : Async<SaveResult> =   [cite: SageFs.Host/RunAppDelta.fs:52#unit]
+  53|   async {
+  54|     match! Async.Catch(async { return! save () }) with   [cite: SageFs.Host/RunAppDelta.fs:54#Catch]
+  55|     | Choice1Of2 result -> return result   [cite: SageFs.Host/RunAppDelta.fs:55#Choice1Of2]
+  56|     | Choice2Of2 e ->   [cite: SageFs.Host/RunAppDelta.fs:56#Choice2Of2]
+  57|       onFault e
+  58|       return SaveResult.Restart(DeltaSession.faulted e, [])   [cite: SageFs.Host/RunAppDelta.fs:58#faulted]
+  59|   }
+  60| 
+  61| /// Where the build of this assembly lands: the directory the shadow copy was made from.   [cite: SageFs.Host/RunAppDelta.fs:61#directory]
+  62| let private builtPathOf (loadedPath: string) : Result<string, string> =
+  63|   match SageFs.ShadowCopy.tryReadOriginDir loadedPath with   [cite: SageFs.Host/RunAppDelta.fs:63#tryReadOriginDir]
+  64|   | Some originDir -> Result.Ok (Path.Combine(originDir, Path.GetFileName loadedPath))   [cite: SageFs.Host/RunAppDelta.fs:64#GetFileName]
+  65|   | None -> Result.Error (sprintf "%s is not a shadow copy, so the build it came from is not known" loadedPath)   [cite: SageFs.Host/RunAppDelta.fs:65#known]
+  66| 
+  67| let private probeTarget : ProbeTarget =
+  68|   ProbeTarget.ofMethod (typeof<EntryHooks>.GetMethod "Enter")   [cite: SageFs.Host/RunAppDelta.fs:68#EntryHooks]
+  69| 
+  70| /// Where one assembly's route is. A chain exists only for a route that was started; a route refused at the start, or   [cite: SageFs.Host/RunAppDelta.fs:70#exists]
+  71| /// retired after a fault, has none and says why.   [cite: SageFs.Host/RunAppDelta.fs:71#retired]
+  72| [<RequireQualifiedAccess>]
+  73| type private Route =
+  74|   /// A chain started at the loaded module, and what `DeltaSession` says it is good for now.   [cite: SageFs.Host/RunAppDelta.fs:74#good]
+  75|   | Chained of standing: Standing * chain: DeltaChain
+  76|   /// No save can be a delta in this process.
+  77|   | Retired of why: string
+  78| 
+  79| let private standingOf (route: Route) : Standing =
+  80|   match route with
+  81|   | Route.Chained(standing, _) -> standing
+  82|   | Route.Retired why -> Standing.Unusable why
+  83| 
+  84| /// The route for one loaded assembly. Saves are taken one at a time: a delta is prepared from the generation the   [cite: SageFs.Host/RunAppDelta.fs:84#generation]
+  85| /// chain is at, so two saves in flight would prepare from the same one, and the second would be refused as stale.   [cite: SageFs.Host/RunAppDelta.fs:85#flight]
+  86| [<Sealed>]   [cite: SageFs.Host/RunAppDelta.fs:86#Sealed]
+  87| type Session private (assembly: Assembly, project: string, workingDir: string, builtPath: string, initial: Route) =
+  88|   let gate = new SemaphoreSlim(1, 1)   [cite: SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim]
+  89|   let mutable route = initial
+  90|   // Set from the moment the runtime is handed a delta until the save answers: a step that throws in that window   [cite: SageFs.Host/RunAppDelta.fs:90#window]
+  91|   // leaves the process holding a delta the chain may not have recorded, so the route is not used again.   [cite: SageFs.Host/RunAppDelta.fs:91#recorded]
+  92|   let mutable handedToRuntime = false
+  93| 
+  94|   // One save, run while the gate is held.   [cite: SageFs.Host/RunAppDelta.fs:94#held]
+  95|   let saveUnderGate () : Async<SaveResult> =
+  96|     async {
+  97|         let running = assembly.ManifestModule.ModuleVersionId
+  98|         let capability = DeltaApply.capability ()
+  99|         let gaps = DeltaApply.moduleGaps capability assembly
+ 100|         match route with
+ 101|         | Route.Retired why -> return SaveResult.Restart(Refusal.Unavailable why, [])
+ 102|         | Route.Chained(standing, current) ->
+ 103|         match DeltaSession.precheck standing running gaps with   [cite: SageFs.Host/RunAppDelta.fs:103#precheck]
+ 104|         | Result.Error refusal -> return SaveResult.Restart(refusal, [])   [cite: SageFs.Host/RunAppDelta.fs:104#refusal]
+ 105|         | Result.Ok _ ->
+ 106|           let watch = Stopwatch.StartNew()   [cite: SageFs.Host/RunAppDelta.fs:106#Stopwatch]
+ 107|           match! SageFs.SessionBuild.runBuildAsync [ project ] workingDir with   [cite: SageFs.Host/RunAppDelta.fs:107#runBuildAsync]
+ 108|           | Result.Error err -> return SaveResult.BuildFailed (SageFs.SageFsError.describe err)   [cite: SageFs.Host/RunAppDelta.fs:108#SageFsError]
+ 109|           | Result.Ok _ ->
+ 110|             let buildMs = watch.Elapsed.TotalMilliseconds
+ 111|             watch.Restart()
+ 112|             let next = PeImage.OfFile builtPath
+ 113|             // A save gets a fresh probe per method it patches, so a probe says "this save's body ran". Asked for more than   [cite: SageFs.Host/RunAppDelta.fs:113#fresh]
+ 114|             // once while the delta is written, and the same method keeps its probe within one.   [cite: SageFs.Host/RunAppDelta.fs:114#written]
+ 115|             let allocated = Dictionary<MethodId, EntryProbe>()   [cite: SageFs.Host/RunAppDelta.fs:115#Dictionary]
+ 116|             let assign (method': MethodId) : int64 =   [cite: SageFs.Host/RunAppDelta.fs:116#int64]
+ 117|               match allocated.TryGetValue method' with   [cite: SageFs.Host/RunAppDelta.fs:117#TryGetValue]
+ 118|               | true, probe -> probe.Id
+ 119|               | false, _ ->
+ 120|                 let probe = ProbeRegistry.Shared.Allocate(MethodId.describe method')   [cite: SageFs.Host/RunAppDelta.fs:120#Allocate]
+ 121|                 allocated[method'] <- probe
+ 122|                 probe.Id
+ 123|             let prepared = current.PrepareProbing(Guid.NewGuid(), next, EntryProbing.ProbeEntry(probeTarget, assign))   [cite: SageFs.Host/RunAppDelta.fs:123#PrepareProbing]
+ 124|             let prepareMs = watch.Elapsed.TotalMilliseconds
+ 125|             let preparation =
+ 126|               match prepared with
+ 127|               | PrepareOutcome.NothingChanged -> Preparation.NothingChanged
+ 128|               | PrepareOutcome.Refused causes -> Preparation.Refused causes   [cite: SageFs.Host/RunAppDelta.fs:128#causes]
+ 129|               | PrepareOutcome.Ready delta -> Preparation.Ready delta.FromGeneration
+ 130|             match DeltaSession.decide standing running gaps preparation, prepared with
+ 131|             | SaveDecision.Unchanged, _ -> return SaveResult.Unchanged
+ 132|             | SaveDecision.Restart(first, rest), _ -> return SaveResult.Restart(first, rest)
+ 133|             | SaveDecision.Apply, (PrepareOutcome.NothingChanged | PrepareOutcome.Refused _) ->
+ 134|               return SaveResult.Restart(Refusal.Unavailable "the route decided to apply a delta that was not prepared", [])   [cite: SageFs.Host/RunAppDelta.fs:134#decided]
+ 135|             | SaveDecision.Apply, PrepareOutcome.Ready delta ->
+ 136|               match DeltaApply.check capability assembly delta.Payload, DeltaSession.decide (standingOf route) running gaps (Preparation.Ready delta.FromGeneration) with
+ 137|               | CapabilityCheck.Incapable found, _ ->   [cite: SageFs.Host/RunAppDelta.fs:137#Incapable]
+ 138|                 return SaveResult.Restart(Refusal.Unavailable(found |> List.map DeltaApply.describeGap |> String.concat "; "), [])   [cite: SageFs.Host/RunAppDelta.fs:138#describeGap]
+ 139|               // Asked again at the moment of the call, against the standing as it is then: the saves are taken one at a time,   [cite: SageFs.Host/RunAppDelta.fs:139#against]
+ 140|               // and this is what makes that a property of the decision and not only of the lock around it.   [cite: SageFs.Host/RunAppDelta.fs:140#property]
+ 141|               | CapabilityCheck.Capable, SaveDecision.Restart(first, rest) -> return SaveResult.Restart(first, rest)
+ 142|               | CapabilityCheck.Capable, SaveDecision.Unchanged -> return SaveResult.Unchanged
+ 143|               | CapabilityCheck.Capable, SaveDecision.Apply ->
+ 144|                 watch.Restart()
+ 145|                 handedToRuntime <- true
+ 146|                 let outcome = DeltaApply.apply assembly delta.Payload
+ 147|                 let applyMs = watch.Elapsed.TotalMilliseconds
+ 148|                 let landing = DeltaSession.landingOf outcome   [cite: SageFs.Host/RunAppDelta.fs:148#landingOf]
+ 149|                 let settled = DeltaSession.settle (standingOf route) landing
+ 150|                 route <- Route.Chained(settled, current)
+ 151|                 match landing with
+ 152|                 | Landing.DidNotLand why -> return SaveResult.Restart(Refusal.Unavailable why, [])   [cite: SageFs.Host/RunAppDelta.fs:152#DidNotLand]
+ 153|                 | Landing.Landed
+ 154|                 | Landing.LandedWithHandlerFailures _ ->
+ 155|                   route <- Route.Chained(settled, current.Commit delta)
+ 156|                   // This save's bodies are the ones that run now: an earlier probe of the same method that never ran is superseded.   [cite: SageFs.Host/RunAppDelta.fs:156#superseded]
+ 157|                   for probe in allocated.Values do   [cite: SageFs.Host/RunAppDelta.fs:157#Values]
+ 158|                     ProbeRegistry.Shared.Commit probe
+ 159|                   let failures =
+ 160|                     match landing with
+ 161|                     | Landing.LandedWithHandlerFailures found -> found
+ 162|                     | _ -> []
+ 163|                   let watched =
+ 164|                     delta.Payload.Probes
+ 165|                     |> List.map (fun (method', id) -> { Declaration = MethodId.describe method'; Probes = [ id ] })   [cite: SageFs.Host/RunAppDelta.fs:165#Declaration]
+ 166|                   return
+ 167|                     SaveResult.Landed
+ 168|                       { Watched = watched
+ 169|                         Added = delta.Payload.AddedMethods.Length   [cite: SageFs.Host/RunAppDelta.fs:169#AddedMethods]
+ 170|                         HandlerFailures = failures
+ 171|                         Timings = { BuildMs = buildMs; PrepareMs = prepareMs; ApplyMs = applyMs } }
+ 172|     }
+ 173| 
+ 174|   /// The assembly this session patches.
+ 175|   member _.Assembly : Assembly = assembly
+ 176| 
+ 177|   member _.Standing : Standing = standingOf route
+ 178| 
+ 179|   /// Capture the baseline: the module this process loaded, as it is now. What it can do is read from the runtime   [cite: SageFs.Host/RunAppDelta.fs:179#baseline]
+ 180|   /// here, once, and again before every save (a debugger can attach later).   [cite: SageFs.Host/RunAppDelta.fs:180#debugger]
+ 181|   static member Start(assembly: Assembly, project: string, workingDir: string) : Session =   [cite: SageFs.Host/RunAppDelta.fs:181#static]
+ 182|     let running = assembly.ManifestModule.ModuleVersionId
+ 183|     let gaps = DeltaApply.moduleGaps (DeltaApply.capability ()) assembly
+ 184|     let unusable (why: string) = Session(assembly, project, workingDir, "", Route.Retired why)
+ 185|     match DeltaSession.start running gaps, builtPathOf assembly.Location with
+ 186|     | Standing.Unusable why, _ -> unusable why
+ 187|     | _, Result.Error why -> unusable why
+ 188|     | tracking, Result.Ok builtPath ->
+ 189|       try
+ 190|         let image = PeImage.OfFile assembly.Location
+ 191|         match image.Mvid = running with   [cite: SageFs.Host/RunAppDelta.fs:191#Mvid]
+ 192|         | false -> unusable "the file this assembly was loaded from is not the module in memory"   [cite: SageFs.Host/RunAppDelta.fs:192#memory]
+ 193|         | true ->
+ 194|           let chain = DeltaChain.Start(image, ProbeStripping.StripCoverageProbes CoverageProbe.hitSymbol)   [cite: SageFs.Host/RunAppDelta.fs:194#StripCoverageProbes]
+ 195|           Session(assembly, project, workingDir, builtPath, Route.Chained(tracking, chain))
+ 196|       with e -> unusable (sprintf "the loaded assembly cannot be read: %s" e.Message)   [cite: SageFs.Host/RunAppDelta.fs:196#Message]
+ 197| 
+ 198|   /// Build the project and take what changed as a delta. Always answers: a step that throws is a restart naming the   [cite: SageFs.Host/RunAppDelta.fs:198#Always]
+ 199|   /// exception (`answerFaults`), and one that throws after the runtime was handed the delta also retires the route.   [cite: SageFs.Host/RunAppDelta.fs:199#retires]
+ 200|   member _.Save() : Async<SaveResult> =
+ 201|     async {
+ 202|       do! gate.WaitAsync() |> Async.AwaitTask   [cite: SageFs.Host/RunAppDelta.fs:202#WaitAsync]
+ 203|       try
+ 204|         handedToRuntime <- false
+ 205|         let afterFault (e: exn) =
+ 206|           match handedToRuntime with
+ 207|           | true ->
+ 208|             route <- Route.Retired(sprintf "a save failed with %s after its delta was handed to the runtime" (e.GetType().Name))   [cite: SageFs.Host/RunAppDelta.fs:208#GetType]
+ 209|           | false -> ()
+ 210|         return! answerFaults afterFault saveUnderGate
+ 211|       finally   [cite: SageFs.Host/RunAppDelta.fs:211#finally]
+ 212|         gate.Release() |> ignore   [cite: SageFs.Host/RunAppDelta.fs:212#Release]
+ 213|     }
+ 214| 
+
+=== SageFs.Host/WorkerHttpTransport.fs (998 lines, cut after 250 lines)
+   1| namespace SageFs   [cite: SageFs.Host/WorkerHttpTransport.fs:1#namespace]
+   2| 
+   3| open System
+   4| open System.IO
+   5| open System.Text.Json
+   6| open System.Threading
+   7| open System.Threading.Tasks
+   8| open System.Collections.Generic   [cite: SageFs.Host/WorkerHttpTransport.fs:8#Generic]
+   9| open Microsoft.AspNetCore.Builder
+  10| open Microsoft.AspNetCore.Hosting
+  11| open Microsoft.AspNetCore.Http
+  12| open Microsoft.AspNetCore.Http.Metadata
+  13| open Microsoft.AspNetCore.Routing   [cite: SageFs.Host/WorkerHttpTransport.fs:13#Routing]
+  14| open Microsoft.AspNetCore.Hosting.Server
+  15| open Microsoft.AspNetCore.Hosting.Server.Features
+  16| open Microsoft.Extensions.DependencyInjection   [cite: SageFs.Host/WorkerHttpTransport.fs:16#DependencyInjection]
+  17| open Microsoft.AspNetCore.ResponseCompression
+  18| open Microsoft.Extensions.Logging
+  19| open SageFs.Utils
+  20| open SageFs.WorkerProtocol
+  21| 
+  22| module WorkerHttpTransport =   [cite: SageFs.Host/WorkerHttpTransport.fs:22#module]
+  23| 
+  24|   /// How a run's coverage is attributed. Probes are one shared array in the process, so a reading taken   [cite: SageFs.Host/WorkerHttpTransport.fs:24#attributed]
+  25|   /// while two tests run belongs to both: attribution to ONE test needs tests that do not overlap.   [cite: SageFs.Host/WorkerHttpTransport.fs:25#overlap]
+  26|   [<RequireQualifiedAccess>]
+  27|   type private CoverageAttribution =
+  28|     /// The process records coverage: tests run one at a time, a reading is taken after each, and it
+  29|     /// belongs to the test that just ran.   [cite: SageFs.Host/WorkerHttpTransport.fs:29#just]
+  30|     | PerTest
+  31|     /// Nothing here records coverage: tests run in parallel and no reading is sent.
+  32|     | NotRecorded
+  33| 
+  34|   /// What a run puts on the stream, in the order it happened.   [cite: SageFs.Host/WorkerHttpTransport.fs:34#happened]
+  35|   [<RequireQualifiedAccess>]
+  36|   type private StreamItem =
+  37|     | Result of Features.LiveTesting.TestRunResult
+  38|     | Coverage of HttpWorkerClient.CoverageFrame
+  39| 
+  40|   /// Opaque server handle — exposes BaseUrl and Dispose.   [cite: SageFs.Host/WorkerHttpTransport.fs:40#exposes]
+  41|   type HttpWorkerServer internal (baseUrl: string, app: WebApplication) =   [cite: SageFs.Host/WorkerHttpTransport.fs:41#internal]
+  42|     member _.BaseUrl = baseUrl
+  43|     /// (HTTP method, route template) for every endpoint this server maps.
+  44|     /// Lets tests prove no endpoint bypasses the declared route table.   [cite: SageFs.Host/WorkerHttpTransport.fs:44#bypasses]
+  45|     member _.MappedRoutes : (string * string) list =   [cite: SageFs.Host/WorkerHttpTransport.fs:45#MappedRoutes]
+  46|       (app :> IEndpointRouteBuilder).DataSources   [cite: SageFs.Host/WorkerHttpTransport.fs:46#IEndpointRouteBuilder]
+  47|       |> Seq.collect (fun ds -> ds.Endpoints)   [cite: SageFs.Host/WorkerHttpTransport.fs:47#Endpoints]
+  48|       |> Seq.collect (fun e ->
+  49|         match e with
+  50|         | :? RouteEndpoint as re ->   [cite: SageFs.Host/WorkerHttpTransport.fs:50#RouteEndpoint]
+  51|           let template = re.RoutePattern.RawText |> Option.ofObj |> Option.defaultValue ""   [cite: SageFs.Host/WorkerHttpTransport.fs:51#RoutePattern]
+  52|           let methods =
+  53|             match re.Metadata.GetMetadata<IHttpMethodMetadata>() with   [cite: SageFs.Host/WorkerHttpTransport.fs:53#IHttpMethodMetadata]
+  54|             | null -> [ "*" ]   [cite: SageFs.Host/WorkerHttpTransport.fs:54#null]
+  55|             | m -> m.HttpMethods |> Seq.toList   [cite: SageFs.Host/WorkerHttpTransport.fs:55#HttpMethods]
+  56|           methods |> List.map (fun m -> m, template)
+  57|         | _ -> [])
+  58|       |> Seq.toList
+  59|     interface IAsyncDisposable with
+  60|       member _.DisposeAsync() = app.StopAsync() |> ValueTask   [cite: SageFs.Host/WorkerHttpTransport.fs:60#DisposeAsync]
+  61|     interface IDisposable with
+  62|       member _.Dispose() =
+  63|         // `IDisposable.Dispose` cannot await, and `IAsyncDisposable` above is what an awaiting caller uses; this   [cite: SageFs.Host/WorkerHttpTransport.fs:63#awaiting]
+  64|         // fallback is bounded by `workerHttpServerStop`, so a stop that hangs gives up and no wait outlives it.   [cite: SageFs.Host/WorkerHttpTransport.fs:64#fallback]
+  65|         use cts = new System.Threading.CancellationTokenSource(Timeouts.workerHttpServerStop)
+  66|         try app.StopAsync(cts.Token).GetAwaiter().GetResult()   [cite: SageFs.Host/WorkerHttpTransport.fs:66#GetAwaiter]
+  67|         with _ -> ()
+  68| 
+  69|   /// Map WorkerMessage → (httpMethod, path, bodyJson option).   [cite: SageFs.Host/WorkerHttpTransport.fs:69#httpMethod]
+  70|   /// Delegates to HttpWorkerClient in SageFs.Core.
+  71|   let toRoute = HttpWorkerClient.toRoute   [cite: SageFs.Host/WorkerHttpTransport.fs:71#toRoute]
+  72| 
+  73|   let readBody (ctx: HttpContext) : Task<string> = task {
+  74|     use reader = new StreamReader(ctx.Request.Body)   [cite: SageFs.Host/WorkerHttpTransport.fs:74#StreamReader]
+  75|     return! reader.ReadToEndAsync()   [cite: SageFs.Host/WorkerHttpTransport.fs:75#ReadToEndAsync]
+  76|   }
+  77| 
+  78|   let jsonProp (doc: JsonDocument) (name: string) =
+  79|     doc.RootElement.GetProperty(name)   [cite: SageFs.Host/WorkerHttpTransport.fs:79#GetProperty]
+  80| 
+  81|   let respond
+  82|     (handler: WorkerMessage -> Async<WorkerResponse>)
+  83|     (ctx: HttpContext)
+  84|     (msg: WorkerMessage)
+  85|     = task {
+  86|     let! resp = handler msg |> Async.StartAsTask
+  87|     ctx.Response.ContentType <- "application/json"
+  88|     do! ctx.Response.WriteAsync(Serialization.serialize resp)
+  89|   }
+  90| 
+  91|   /// A request field that is not the shape the wire says it is: a 400 that names the field and why.
+  92|   let rejectUnreadable (ctx: HttpContext) (field: string) (error: SageFsError) : Task = task {
+  93|     ctx.Response.StatusCode <- 400
+  94|     ctx.Response.ContentType <- "application/json"
+  95|     do! ctx.Response.WriteAsync(Serialization.serialize {| message = sprintf "the request's %s could not be read: %s" field (SageFsError.describe error) |})
+  96|   }
+  97| 
+  98|   /// The worker's route table: every case of `WorkerRoute` (SageFs.Core/WorkerRoute.fs), the one home of the wire paths.   [cite: SageFs.Host/WorkerHttpTransport.fs:98#home]
+  99|   /// `startServer` maps endpoints only through it, and the origin gate classifies requests from it.   [cite: SageFs.Host/WorkerHttpTransport.fs:99#classifies]
+ 100|   let routes : WorkerRoute list = WorkerRoute.all
+ 101| 
+ 102|   /// Declared access of every GET route, matched the way ASP.NET routing   [cite: SageFs.Host/WorkerHttpTransport.fs:102#Declared]
+ 103|   /// matches: case-insensitively, trailing slash optional.   [cite: SageFs.Host/WorkerHttpTransport.fs:103#insensitively]
+ 104|   let private getAccessByPath =
+ 105|     let d = Dictionary<string, RouteAccess>(StringComparer.OrdinalIgnoreCase)   [cite: SageFs.Host/WorkerHttpTransport.fs:105#OrdinalIgnoreCase]
+ 106|     for route in routes do
+ 107|       match WorkerRoute.getAccess route with
+ 108|       | Some access -> d[WorkerRoute.path route] <- access
+ 109|       | None -> ()
+ 110|     d
+ 111| 
+ 112|   /// Classify one request. Method-driven: every non-GET/HEAD request is   [cite: SageFs.Host/WorkerHttpTransport.fs:112#Classify]
+ 113|   /// Mutating, whatever its path — so a newly mapped POST (or a path the table   [cite: SageFs.Host/WorkerHttpTransport.fs:113#newly]
+ 114|   /// does not know, or `/EVAL` in any casing) can never land on a weaker check.   [cite: SageFs.Host/WorkerHttpTransport.fs:114#casing]
+ 115|   /// GET/HEAD take the declared access of their route; unknown GETs 404 and
+ 116|   /// are read-only.
+ 117|   let classify (route: RequestRoute) : RouteAccess =
+ 118|     let path = route.Path
+ 119|     match route.HttpMethod.Trim().ToUpperInvariant() with   [cite: SageFs.Host/WorkerHttpTransport.fs:119#ToUpperInvariant]
+ 120|     | "GET" | "HEAD" ->
+ 121|       let normalized =
+ 122|         match path.Length > 1 && path.EndsWith("/", StringComparison.Ordinal) with   [cite: SageFs.Host/WorkerHttpTransport.fs:122#StringComparison]
+ 123|         | true -> path.TrimEnd('/')   [cite: SageFs.Host/WorkerHttpTransport.fs:123#TrimEnd]
+ 124|         | false -> path
+ 125|       match getAccessByPath.TryGetValue normalized with
+ 126|       | true, access -> access
+ 127|       | false, _ -> RouteAccess.ReadOnly
+ 128|     | _ -> RouteAccess.Mutating
+ 129| 
+ 130|   [<RequireQualifiedAccess>]
+ 131|   type GuardVerdict =
+ 132|     | Allow
+ 133|     /// Allow, and reflect this (loopback) origin in Access-Control-Allow-Origin.
+ 134|     | AllowCrossOrigin of origin: string
+ 135|     | Reject of SageFs.Server.HttpOriginGuard.Rejection
+ 136| 
+ 137|   /// The origin/CSRF decision for one worker request — pure, so every route   [cite: SageFs.Host/WorkerHttpTransport.fs:137#decision]
+ 138|   /// and header combination is testable without a server.   [cite: SageFs.Host/WorkerHttpTransport.fs:138#combination]
+ 139|   ///
+ 140|   /// Same threat model as the daemon (see HttpOriginGuard). The daemon proxies   [cite: SageFs.Host/WorkerHttpTransport.fs:140#threat]
+ 141|   /// to the worker with NO browser headers and JSON bodies, so it passes.   [cite: SageFs.Host/WorkerHttpTransport.fs:141#headers]
+ 142|   /// Mutating requests get exactly the daemon's gate (HttpOriginGuard.decide   [cite: SageFs.Host/WorkerHttpTransport.fs:142#exactly]
+ 143|   /// against `own`, the worker's own listener origins): a page on another   [cite: SageFs.Host/WorkerHttpTransport.fs:143#against]
+ 144|   /// localhost port — same-site, loopback Origin — cannot eval. The DevReload   [cite: SageFs.Host/WorkerHttpTransport.fs:144#localhost]
+ 145|   /// stream is the one surface the user's dev app reads cross-origin, so it   [cite: SageFs.Host/WorkerHttpTransport.fs:145#cross]
+ 146|   /// reflects a loopback origin (never `*`); read-only GETs reject non-loopback
+ 147|   /// origins (the browser's same-origin policy already hides their responses).   [cite: SageFs.Host/WorkerHttpTransport.fs:147#already]
+ 148|   let decide
+ 149|     (own: SageFs.Server.HttpOriginGuard.OwnOrigins)
+ 150|     (path: string)
+ 151|     (request: SageFs.Server.HttpOriginGuard.Request)
+ 152|     : GuardVerdict =
+ 153|     match request.Host with
+ 154|     // Non-loopback Host = DNS rebinding / proxy — reject everything.   [cite: SageFs.Host/WorkerHttpTransport.fs:154#everything]
+ 155|     | Some h when not (SageFs.Server.HttpOriginGuard.isLoopbackHost h) ->   [cite: SageFs.Host/WorkerHttpTransport.fs:155#isLoopbackHost]
+ 156|       GuardVerdict.Reject (SageFs.Server.HttpOriginGuard.Rejection.ForeignHost h)   [cite: SageFs.Host/WorkerHttpTransport.fs:156#ForeignHost]
+ 157|     | _ ->
+ 158|       match classify { HttpMethod = request.Method; Path = path } with
+ 159|       | RouteAccess.Mutating ->
+ 160|         match SageFs.Server.HttpOriginGuard.decide own request with
+ 161|         | SageFs.Server.HttpOriginGuard.Verdict.Allow -> GuardVerdict.Allow
+ 162|         | SageFs.Server.HttpOriginGuard.Verdict.Reject rejection -> GuardVerdict.Reject rejection
+ 163|       | RouteAccess.CrossOriginStream ->   [cite: SageFs.Host/WorkerHttpTransport.fs:163#CrossOriginStream]
+ 164|         match request.Origin with
+ 165|         | Some o when SageFs.Server.HttpOriginGuard.isLoopbackOrigin o -> GuardVerdict.AllowCrossOrigin o
+ 166|         | Some o -> GuardVerdict.Reject (SageFs.Server.HttpOriginGuard.Rejection.ForeignOrigin o)
+ 167|         | None -> GuardVerdict.Allow
+ 168|       | RouteAccess.ReadOnly ->
+ 169|         match request.Origin with
+ 170|         | Some o when not (SageFs.Server.HttpOriginGuard.isLoopbackOrigin o) ->
+ 171|           GuardVerdict.Reject (SageFs.Server.HttpOriginGuard.Rejection.ForeignOrigin o)
+ 172|         | _ -> GuardVerdict.Allow
+ 173| 
+ 174|   /// The parts of a request the origin gate decides on.   [cite: SageFs.Host/WorkerHttpTransport.fs:174#decides]
+ 175|   let guardRequestOf (ctx: HttpContext) : SageFs.Server.HttpOriginGuard.Request =
+ 176|     let header (name: string) =
+ 177|       match ctx.Request.Headers.TryGetValue(name) with
+ 178|       | true, v when v.Count > 0 && not (String.IsNullOrWhiteSpace(string v)) -> Some (string v)   [cite: SageFs.Host/WorkerHttpTransport.fs:178#IsNullOrWhiteSpace]
+ 179|       | _ -> None
+ 180|     { Method = ctx.Request.Method
+ 181|       Host =
+ 182|         match ctx.Request.Host.HasValue with
+ 183|         | true -> Some (string ctx.Request.Host)
+ 184|         | false -> None
+ 185|       SecFetchSite = header "Sec-Fetch-Site"   [cite: SageFs.Host/WorkerHttpTransport.fs:185#SecFetchSite]
+ 186|       Origin = header "Origin"
+ 187|       ContentType = header "Content-Type"
+ 188|       Body =
+ 189|         match ctx.Request.ContentLength with   [cite: SageFs.Host/WorkerHttpTransport.fs:189#ContentLength]
+ 190|         | length when length.HasValue ->
+ 191|           match length.Value > 0L with
+ 192|           | true -> SageFs.Server.HttpOriginGuard.Body.Present
+ 193|           | false -> SageFs.Server.HttpOriginGuard.Body.Empty
+ 194|         | _ ->
+ 195|           // No Content-Length: a chunked body is still a body.   [cite: SageFs.Host/WorkerHttpTransport.fs:195#chunked]
+ 196|           match ctx.Request.Headers.TransferEncoding.Count with   [cite: SageFs.Host/WorkerHttpTransport.fs:196#TransferEncoding]
+ 197|           | 0 -> SageFs.Server.HttpOriginGuard.Body.Empty
+ 198|           | _ -> SageFs.Server.HttpOriginGuard.Body.Present }
+ 199| 
+ 200|   /// What a route that threw tells its caller: the route, the exception's type and its message (the message of a   [cite: SageFs.Host/WorkerHttpTransport.fs:200#tells]
+ 201|   /// failed assembly load names the assembly). The full exception, with its stack, goes to the worker log.   [cite: SageFs.Host/WorkerHttpTransport.fs:201#assembly]
+ 202|   let describeRouteFailure (route: RequestRoute) (ex: exn) : string =
+ 203|     sprintf "the worker threw while handling %s %s: %s: %s" route.HttpMethod route.Path (ex.GetType().Name) ex.Message   [cite: SageFs.Host/WorkerHttpTransport.fs:203#GetType]
+ 204| 
+ 205|   /// Outermost middleware: a route that throws is logged through the worker's own log (this host has no `ILogger`   [cite: SageFs.Host/WorkerHttpTransport.fs:205#Outermost]
+ 206|   /// provider, so ASP.NET's own record of the exception goes nowhere) and answered as a 500 whose body says what threw.   [cite: SageFs.Host/WorkerHttpTransport.fs:206#answered]
+ 207|   /// Before this, such a request reached the daemon as a bare "500 (Internal Server Error)" with nothing in the worker log.   [cite: SageFs.Host/WorkerHttpTransport.fs:207#Internal]
+ 208|   let workerFailureGuard (ctx: HttpContext) (next: Func<Task>) = task {
+ 209|     try
+ 210|       do! next.Invoke()
+ 211|     with
+ 212|     | ex when not (ex :? OperationCanceledException) ->
+ 213|       let path = ctx.Request.Path.Value |> Option.ofObj |> Option.defaultValue ""
+ 214|       let text = describeRouteFailure { HttpMethod = ctx.Request.Method; Path = path } ex
+ 215|       Log.error "[WorkerHttp] %s\n%s" text (ex.ToString())
+ 216|       match ctx.Response.HasStarted with   [cite: SageFs.Host/WorkerHttpTransport.fs:216#HasStarted]
+ 217|       | true -> ()
+ 218|       | false ->
+ 219|         ctx.Response.StatusCode <- 500
+ 220|         ctx.Response.ContentType <- "text/plain; charset=utf-8"   [cite: SageFs.Host/WorkerHttpTransport.fs:220#charset]
+ 221|         do! ctx.Response.WriteAsync text
+ 222|   }
+ 223| 
+ 224|   /// Origin/CSRF gate middleware for the worker HTTP surface — applies `decide`
+ 225|   /// with the listener's own origins.
+ 226|   let workerOriginGuard (ctx: HttpContext) (next: Func<Task>) = task {
+ 227|     let own = SageFs.Server.HttpOriginGuard.OwnOrigins.ofPorts [ ctx.Connection.LocalPort ]   [cite: SageFs.Host/WorkerHttpTransport.fs:227#LocalPort]
+ 228|     let path = ctx.Request.Path.Value |> Option.ofObj |> Option.defaultValue ""
+ 229|     match decide own path (guardRequestOf ctx) with
+ 230|     | GuardVerdict.Allow -> do! next.Invoke()
+ 231|     | GuardVerdict.AllowCrossOrigin o ->
+ 232|       ctx.Response.Headers["Access-Control-Allow-Origin"] <- o
+ 233|       do! next.Invoke()
+ 234|     | GuardVerdict.Reject rejection ->
+ 235|       ctx.Response.StatusCode <- SageFs.Server.HttpOriginGuard.Rejection.statusCode rejection
+ 236|       do! ctx.Response.WriteAsync(sprintf "Forbidden: %s" (SageFs.Server.HttpOriginGuard.Rejection.describe rejection))   [cite: SageFs.Host/WorkerHttpTransport.fs:236#Forbidden]
+ 237|   }
+ 238| 
+ 239|   /// The worker's credential gate: every route but the browser's dev-reload stream needs the secret the daemon gave this   [cite: SageFs.Host/WorkerHttpTransport.fs:239#gave]
+ 240|   /// worker at spawn (`WorkerAuth`). Before it, anything that could reach loopback could POST /eval.   [cite: SageFs.Host/WorkerHttpTransport.fs:240#spawn]
+ 241|   let workerCredentialGate (expected: WorkerAuth.Expected) (ctx: HttpContext) (next: Func<Task>) = task {
+ 242|     let path = ctx.Request.Path.Value |> Option.ofObj |> Option.defaultValue ""
+ 243|     let credential = WorkerAuth.credentialOfRequest { HttpMethod = ctx.Request.Method; Path = path }   [cite: SageFs.Host/WorkerHttpTransport.fs:243#credentialOfRequest]
+ 244|     let authorization =
+ 245|       match ctx.Request.Headers.TryGetValue "Authorization" with   [cite: SageFs.Host/WorkerHttpTransport.fs:245#Authorization]
+ 246|       | true, v when v.Count > 0 -> Some (string v)
+ 247|       | _ -> None
+ 248|     match WorkerAuth.decide expected credential authorization with
+ 249|     | WorkerAuth.Verdict.Admit   [cite: SageFs.Host/WorkerHttpTransport.fs:249#Admit]
+ 250|     | WorkerAuth.Verdict.Exempt   [cite: SageFs.Host/WorkerHttpTransport.fs:250#Exempt]
+
+=== SageFs.Host/HostBoundState.fs (42 lines)
+   1| namespace SageFs.Server   [cite: SageFs.Host/HostBoundState.fs:1#namespace]
+   2| 
+   3| open System.Threading   [cite: SageFs.Host/HostBoundState.fs:3#Threading]
+   4| 
+   5| /// What the worker holds about the code in its FSI host, and so loses its meaning when the host is replaced.   [cite: SageFs.Host/HostBoundState.fs:5#meaning]
+   6| ///
+   7| /// A reset disposes the host and builds a new one. The worker kept four things that describe the old one: the run-test   [cite: SageFs.Host/HostBoundState.fs:7#disposes]
+   8| /// function an editor buffer's tests defined (it points into the disposed host), the tests that buffer discovered, and the two   [cite: SageFs.Host/HostBoundState.fs:8#points]
+   9| /// records of which modules have been evaluated into the host (one for the buffer evals, one for the file watcher's, which   [cite: SageFs.Host/HostBoundState.fs:9#records]
+  10| /// `preprocessForFsi` reads to decide what a file needs opened or wrapped). None of them was cleared, so after any reset a test   [cite: SageFs.Host/HostBoundState.fs:10#preprocessForFsi]
+  11| /// run could be handed to a disposed host and a file evaluated as if its modules were already there. `Forget` empties all four,   [cite: SageFs.Host/HostBoundState.fs:11#already]
+  12| /// and every reset the worker performs calls it.   [cite: SageFs.Host/HostBoundState.fs:12#performs]
+  13| type HostBound() =   [cite: SageFs.Host/HostBoundState.fs:13#HostBound]
+  14|   let mutable runTest : (SageFs.Features.LiveTesting.TestCase -> Async<SageFs.Features.LiveTesting.TestResult>) option = None   [cite: SageFs.Host/HostBoundState.fs:14#option]
+  15|   let mutable discovery : SageFs.Features.LiveTesting.TestCase array = [||]
+  16|   let mutable bufferEvals = SageFs.Middleware.CompilationContext.CompilationState.empty
+  17|   let mutable watcherEvals = SageFs.Middleware.CompilationContext.CompilationState.empty
+  18| 
+  19|   /// The run-test function tests defined from an editor buffer's eval left in the host, if any.   [cite: SageFs.Host/HostBoundState.fs:19#from]
+  20|   member _.RunTest = Volatile.Read(&runTest)
+  21|   member _.SetRunTest (value: SageFs.Features.LiveTesting.TestCase -> Async<SageFs.Features.LiveTesting.TestResult>) : unit =   [cite: SageFs.Host/HostBoundState.fs:21#SetRunTest]
+  22|     Volatile.Write(&runTest, Some value)   [cite: SageFs.Host/HostBoundState.fs:22#Some]
+  23| 
+  24|   /// The tests the latest buffer eval discovered.   [cite: SageFs.Host/HostBoundState.fs:24#latest]
+  25|   member _.Discovery = Volatile.Read(&discovery)
+  26|   member _.SetDiscovery (tests: SageFs.Features.LiveTesting.TestCase array) : unit = Volatile.Write(&discovery, tests)   [cite: SageFs.Host/HostBoundState.fs:26#SetDiscovery]
+  27| 
+  28|   /// Which modules the buffer evals have put in the host, and the parse cache beside it.   [cite: SageFs.Host/HostBoundState.fs:28#beside]
+  29|   member _.BufferEvals = Volatile.Read(&bufferEvals)
+  30|   member _.SetBufferEvals (state: SageFs.Middleware.CompilationContext.CompilationState) : unit = Volatile.Write(&bufferEvals, state)   [cite: SageFs.Host/HostBoundState.fs:30#SetBufferEvals]
+  31| 
+  32|   /// The same for the file watcher's evals.   [cite: SageFs.Host/HostBoundState.fs:32#same]
+  33|   member _.WatcherEvals = Volatile.Read(&watcherEvals)
+  34|   member _.SetWatcherEvals (state: SageFs.Middleware.CompilationContext.CompilationState) : unit = Volatile.Write(&watcherEvals, state)   [cite: SageFs.Host/HostBoundState.fs:34#SetWatcherEvals]
+  35| 
+  36|   /// The host was replaced: nothing that described the old one is true of the new one.   [cite: SageFs.Host/HostBoundState.fs:36#described]
+  37|   member _.Forget () : unit =
+  38|     Volatile.Write(&runTest, None)
+  39|     Volatile.Write(&discovery, [||])
+  40|     Volatile.Write(&bufferEvals, SageFs.Middleware.CompilationContext.CompilationState.empty)
+  41|     Volatile.Write(&watcherEvals, SageFs.Middleware.CompilationContext.CompilationState.empty)
+  42| 
+
+=== SageFs.Host/WorkerWireHelpers.fs (43 lines)
+   1| module SageFs.Server.WorkerWireHelpers   [cite: SageFs.Host/WorkerWireHelpers.fs:1#WorkerWireHelpers]
+   2| 
+   3| open System   [cite: SageFs.Host/WorkerWireHelpers.fs:3#System]
+   4| open SageFs
+   5| open SageFs.AppState   [cite: SageFs.Host/WorkerWireHelpers.fs:5#AppState]
+   6| open SageFs.WorkerProtocol   [cite: SageFs.Host/WorkerWireHelpers.fs:6#WorkerProtocol]
+   7| 
+   8| /// Convert internal Diagnostic to WorkerDiagnostic for transport.   [cite: SageFs.Host/WorkerWireHelpers.fs:8#transport]
+   9| let toWorkerDiagnostic (d: Features.Diagnostics.Diagnostic) : WorkerDiagnostic =   [cite: SageFs.Host/WorkerWireHelpers.fs:9#toWorkerDiagnostic]
+  10|   { Severity = d.Severity   [cite: SageFs.Host/WorkerWireHelpers.fs:10#Severity]
+  11|     Message = d.Message   [cite: SageFs.Host/WorkerWireHelpers.fs:11#Message]
+  12|     StartLine = d.Range.StartLine   [cite: SageFs.Host/WorkerWireHelpers.fs:12#StartLine]
+  13|     StartColumn = d.Range.StartColumn   [cite: SageFs.Host/WorkerWireHelpers.fs:13#StartColumn]
+  14|     EndLine = d.Range.EndLine   [cite: SageFs.Host/WorkerWireHelpers.fs:14#EndLine]
+  15|     EndColumn = d.Range.EndColumn   [cite: SageFs.Host/WorkerWireHelpers.fs:15#EndColumn]
+  16|     ErrorNumber = d.ErrorNumber }   [cite: SageFs.Host/WorkerWireHelpers.fs:16#ErrorNumber]
+  17| 
+  18| /// Single-case wrappers: code and name are both strings and passing them in the wrong order would   [cite: SageFs.Host/WorkerWireHelpers.fs:18#strings]
+  19| /// compile cleanly and give a wrong answer. The wrappers make the swap a compile error (SAGE-005).   [cite: SageFs.Host/WorkerWireHelpers.fs:19#cleanly]
+  20| type CompletionSource = CompletionSource of string
+  21| type Candidate = Candidate of string
+  22| 
+  23| /// The FCS tooltip closure lives in the process that holds the compiler. Ask for the one named   [cite: SageFs.Host/WorkerWireHelpers.fs:23#compiler]
+  24| /// candidate at the caret and send back its text: a CompletionEntry cannot carry a closure over the   [cite: SageFs.Host/WorkerWireHelpers.fs:24#CompletionEntry]
+  25| /// wire, and computing a tooltip for every candidate in a large set would cost a round trip each.   [cite: SageFs.Host/WorkerWireHelpers.fs:25#computing]
+  26| let describe (actor: AppActor) (CompletionSource code) (cursorPos: int) (Candidate name) : Async<string> =   [cite: SageFs.Host/WorkerWireHelpers.fs:26#describe]
+  27|   async {   [cite: SageFs.Host/WorkerWireHelpers.fs:27#async]
+  28|     let! answer =
+  29|       actor.PostAndAsyncReply(fun rc ->   [cite: SageFs.Host/WorkerWireHelpers.fs:29#PostAndAsyncReply]
+  30|         Autocomplete(code, cursorPos, name, Features.AutoCompletion.CompletionLimit.EveryMember, rc))   [cite: SageFs.Host/WorkerWireHelpers.fs:30#CompletionLimit]
+  31|       |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Completion   [cite: SageFs.Host/WorkerWireHelpers.fs:31#Instrumentation]
+  32|     return   [cite: SageFs.Host/WorkerWireHelpers.fs:32#return]
+  33|       match answer with   [cite: SageFs.Host/WorkerWireHelpers.fs:33#match]
+  34|       | Features.AutoCompletion.CompletionAnswer.Answered(items, _) ->   [cite: SageFs.Host/WorkerWireHelpers.fs:34#Answered]
+  35|         items
+  36|         |> List.tryFind (fun i -> i.DisplayText = name)   [cite: SageFs.Host/WorkerWireHelpers.fs:36#DisplayText]
+  37|         |> Option.bind (fun i ->   [cite: SageFs.Host/WorkerWireHelpers.fs:37#bind]
+  38|           i.GetDescription   [cite: SageFs.Host/WorkerWireHelpers.fs:38#GetDescription]
+  39|           |> Option.map (fun get -> get () |> Array.map (fun t -> t.Text) |> String.concat ""))   [cite: SageFs.Host/WorkerWireHelpers.fs:39#String]
+  40|         |> Option.defaultValue ""   [cite: SageFs.Host/WorkerWireHelpers.fs:40#defaultValue]
+  41|       | Features.AutoCompletion.CompletionAnswer.Unavailable _ -> ""   [cite: SageFs.Host/WorkerWireHelpers.fs:41#Unavailable]
+  42|   }
+  43| 
+
+=== SageFs.Host/WorkerMain.fs (2454 lines, cut after 250 lines)
+   1| module SageFs.Server.WorkerMain
+   2| 
+   3| open System
+   4| open System.Threading
+   5| open SageFs
+   6| open SageFs.Utils
+   7| open SageFs.WorkerProtocol
+   8| open SageFs.AppState
+   9| open SageFs.WarmUp
+  10| 
+  11| /// The version of SageFs.Core THIS WORKER PROCESS has loaded, reflected from   [cite: SageFs.Host/WorkerMain.fs:11#reflected]
+  12| /// inside the process that actually loaded it — not the daemon's. Computed   [cite: SageFs.Host/WorkerMain.fs:12#Computed]
+  13| /// once: the assembly a running process has loaded cannot change under it.
+  14| /// get_fsi_status (SageFs/Mcp.fs) reports this as the session's real loaded   [cite: SageFs.Host/WorkerMain.fs:14#get_fsi_status]
+  15| /// version, separately from the daemon's own — they can legitimately differ,   [cite: SageFs.Host/WorkerMain.fs:15#legitimately]
+  16| /// since a `hard_reset_fsi_session rebuild=true` respawns and rebuilds THIS   [cite: SageFs.Host/WorkerMain.fs:16#hard_reset_fsi_session]
+  17| /// worker without redeploying the daemon.   [cite: SageFs.Host/WorkerMain.fs:17#redeploying]
+  18| let workerCoreVersion : string =
+  19|   typeof<SageFsError>.Assembly.GetName().Version   [cite: SageFs.Host/WorkerMain.fs:19#GetName]
+  20|   |> Option.ofObj
+  21|   |> Option.map (fun v -> v.ToString())
+  22|   |> Option.defaultValue "unknown"   [cite: SageFs.Host/WorkerMain.fs:22#unknown]
+  23| 
+  24| /// Convert the session's status + EvalStats to WorkerStatusSnapshot.   [cite: SageFs.Host/WorkerMain.fs:24#Convert]
+  25| let toStatusSnapshot
+  26|   (status: SessionStatus)
+  27|   (stats: Affordances.EvalStats)
+  28|   (statusMsg: string option)
+  29|   (projects: SageFs.ProjectLoading.ClassifiedProject list)
+  30|   : WorkerStatusSnapshot =
+  31|   let avg =
+  32|     match stats.EvalCount > 0 with
+  33|     | true -> stats.TotalDuration.TotalMilliseconds / float stats.EvalCount |> int64   [cite: SageFs.Host/WorkerMain.fs:33#TotalDuration]
+  34|     | false -> 0L
+  35|   { Status = status
+  36|     StatusMessage = statusMsg
+  37|     EvalCount = stats.EvalCount
+  38|     AvgDurationMs = avg   [cite: SageFs.Host/WorkerMain.fs:38#AvgDurationMs]
+  39|     MinDurationMs = stats.MinDuration.TotalMilliseconds |> int64   [cite: SageFs.Host/WorkerMain.fs:39#MinDurationMs]
+  40|     MaxDurationMs = stats.MaxDuration.TotalMilliseconds |> int64   [cite: SageFs.Host/WorkerMain.fs:40#MaxDurationMs]
+  41|     Projects = projects
+  42|     CoreVersion = workerCoreVersion }
+  43| 
+  44| let mergeInitialDiscoveryResults   [cite: SageFs.Host/WorkerMain.fs:44#mergeInitialDiscoveryResults]
+  45|   (results: Features.LiveTesting.LiveTestHookResult array)
+  46|   : Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list =
+  47|   let tests =
+  48|     results
+  49|     |> Array.collect (fun r -> r.DiscoveredTests)
+  50|     |> Array.distinctBy (fun test -> test.Id)
+  51| 
+  52|   let providers =
+  53|     results
+  54|     |> Array.collect (fun r -> r.DetectedProviders |> List.toArray)   [cite: SageFs.Host/WorkerMain.fs:54#DetectedProviders]
+  55|     |> Array.distinctBy (fun provider ->
+  56|       match provider with
+  57|       | Features.LiveTesting.ProviderDescription.AttributeBased d -> d.Name   [cite: SageFs.Host/WorkerMain.fs:57#AttributeBased]
+  58|       | Features.LiveTesting.ProviderDescription.Custom d -> d.Name)   [cite: SageFs.Host/WorkerMain.fs:58#Custom]
+  59|     |> Array.toList
+  60| 
+  61|   tests, providers
+  62| 
+  63| let workerRuntimeCriticalAssemblyNames =
+  64|   set [
+  65|     "fsharp.core.dll"   [cite: SageFs.Host/WorkerMain.fs:65#core]
+  66|     "fsharp.systemtextjson.dll"   [cite: SageFs.Host/WorkerMain.fs:66#systemtextjson]
+  67|     "mono.cecil.dll"
+  68|     "mono.cecil.rocks.dll"   [cite: SageFs.Host/WorkerMain.fs:68#rocks]
+  69|     "mono.cecil.mdb.dll"
+  70|     "mono.cecil.pdb.dll"
+  71|   ]
+  72| 
+  73| let isWorkerRuntimeCritical (assemblyName: string) =
+  74|   workerRuntimeCriticalAssemblyNames
+  75|   |> Set.contains (assemblyName.ToLowerInvariant())   [cite: SageFs.Host/WorkerMain.fs:75#ToLowerInvariant]
+  76| 
+  77| let shouldQuarantineAssembly (assemblyName: string) =
+  78|   not (assemblyName.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))   [cite: SageFs.Host/WorkerMain.fs:78#OrdinalIgnoreCase]
+  79|   && not (isWorkerRuntimeCritical assemblyName)
+  80| 
+  81| /// How the worker runs its session's executable project (see AppRunner).   [cite: SageFs.Host/WorkerMain.fs:81#executable]
+  82| type AppRunHandlers = {
+  83|   Run: string -> AppRun.PreviousAddress -> Async<Result<AppRun.AppRunState, SageFsError>>   [cite: SageFs.Host/WorkerMain.fs:83#PreviousAddress]
+  84|   Stop: AppRun.StopScope -> Async<Result<AppRun.AppRunState, SageFsError>>   [cite: SageFs.Host/WorkerMain.fs:84#StopScope]
+  85|   AwaitChange: string -> Async<AppRun.AppRunState>
+  86| }
+  87| 
+  88| /// For hosts that do not run apps (test harnesses).
+  89| let noAppRuns : AppRunHandlers = {   [cite: SageFs.Host/WorkerMain.fs:89#noAppRuns]
+  90|   Run = fun project _ -> async { return Error (SageFsError.AppRunFailed (project, "This host does not run apps.")) }
+  91|   Stop = fun _ -> async { return Ok AppRun.AppRunState.NotRunning }
+  92|   AwaitChange = fun _ -> async { return AppRun.AppRunState.NotRunning }
+  93| }
+  94| 
+  95| /// How the worker holds a test for a debugger: asks the session's agent, which holds the test where the test runs.
+  96| type DebugTestHandlers = {
+  97|   Begin: Features.LiveTesting.TestCase -> Async<HostAgent.AgentReply<HostAgent.TestDebug.DebugBegin>>
+  98|   Continue: HostAgent.TestDebug.DebugTicket -> TimeSpan -> Async<HostAgent.AgentReply<HostAgent.TestDebug.DebugProgress>>
+  99| }
+ 100| 
+ 101| /// For hosts that do not debug tests (test harnesses).
+ 102| let noDebugTests : DebugTestHandlers = {   [cite: SageFs.Host/WorkerMain.fs:102#noDebugTests]
+ 103|   Begin = fun _ -> async { return HostAgent.AgentUnavailable "this host does not debug tests." }
+ 104|   Continue = fun _ _ -> async { return HostAgent.AgentUnavailable "this host does not debug tests." }
+ 105| }
+ 106| 
+ 107| /// The error a failed eval reports across the process boundary: a structured
+ 108| /// SageFsError the actor raised (e.g. EvalSupersededByReset) keeps its case;   [cite: SageFs.Host/WorkerMain.fs:108#EvalSupersededByReset]
+ 109| /// any other exception becomes `fallback` with the full exception text.   [cite: SageFs.Host/WorkerMain.fs:109#becomes]
+ 110| let rec private rootCause (e: exn) : exn =
+ 111|   match box e.InnerException with
+ 112|   | null -> e   [cite: SageFs.Host/WorkerMain.fs:112#null]
+ 113|   | _ -> rootCause e.InnerException
+ 114| 
+ 115| let private toWorkerError (fallback: string -> SageFsError) (ex: exn) : SageFsError =
+ 116|   match ex with
+ 117|   | :? SageFsErrorException as e -> e.Error   [cite: SageFs.Host/WorkerMain.fs:117#SageFsErrorException]
+ 118|   | _ ->
+ 119|     // Lead with the real (root-cause) exception type + message and the first   [cite: SageFs.Host/WorkerMain.fs:119#Lead]
+ 120|     // line of the user's own code in the stack, then the full text — so a
+ 121|     // runtime failure reads like an actionable location, not a raw stack dump   [cite: SageFs.Host/WorkerMain.fs:121#location]
+ 122|     // (roast UX-3). The full ex.ToString() (with inner stacks) is kept below.   [cite: SageFs.Host/WorkerMain.fs:122#stacks]
+ 123|     let root = rootCause ex
+ 124|     fallback (ErrorMessages.runtimeExceptionSummary { TypeName = root.GetType().Name; Message = root.Message } (ex.ToString()))   [cite: SageFs.Host/WorkerMain.fs:124#runtimeExceptionSummary]
+ 125| 
+ 126| /// The cancellation source of every `EvalCode` call in flight on this worker, by the request id the call carried. A timeout's
+ 127| /// `CancelEvalRequest` cancels the source of ITS request only: the cancel reaches that eval's own token, so it can never touch the
+ 128| /// eval of another caller that happens to be running or queued ahead of it.   [cite: SageFs.Host/WorkerMain.fs:128#ahead]
+ 129| let private inFlightEvals = System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>()
+ 130| 
+ 131| /// Cancel the eval of request `replyId`. False when it is not in flight (it answered, or never arrived).   [cite: SageFs.Host/WorkerMain.fs:131#arrived]
+ 132| let private cancelInFlight (replyId: string) : bool =
+ 133|   match inFlightEvals.TryGetValue replyId with
+ 134|   | true, source ->
+ 135|     try
+ 136|       source.Cancel()
+ 137|       true
+ 138|     with :? ObjectDisposedException -> false
+ 139|   | false, _ -> false
+ 140| 
+ 141| /// Handle a single WorkerMessage by dispatching to the actor.   [cite: SageFs.Host/WorkerMain.fs:141#dispatching]
+ 142| let handleMessage
+ 143|   (actor: AppActor)
+ 144|   (getStatus: unit -> SessionStatus)
+ 145|   (getStats: unit -> Affordances.EvalStats)
+ 146|   (getStatusMessage: unit -> string option)
+ 147|   (projects: SageFs.ProjectLoading.ClassifiedProject list)
+ 148|   (getRunTest: unit -> (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>))
+ 149|   (setRunTest: (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) -> unit)
+ 150|   (getInitialDiscovery: unit -> Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list)
+ 151|   (evalLiveTestFile: string -> string -> Async<Result<Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list, SageFsError>>)
+ 152|   (appRuns: AppRunHandlers)
+ 153|   (debugTests: DebugTestHandlers)
+ 154|   (msg: WorkerMessage)
+ 155|   : Async<WorkerResponse> =
+ 156|   async {
+ 157|     match msg with
+ 158|     | WorkerMessage.EvalCode(code, replyId) ->
+ 159|       let request = { Code = code; Args = Map.empty }
+ 160|       // Bound the eval the same way the daemon's HTTP client does — a wedged
+ 161|       // actor must not hang the eval forever even if the client disconnects   [cite: SageFs.Host/WorkerMain.fs:161#disconnects]
+ 162|       // without cancelling. (Roast-2 item 11 worker side.)   [cite: SageFs.Host/WorkerMain.fs:162#Roast]
+ 163|       use cts = new CancellationTokenSource(Timeouts.workerHttpRequest)
+ 164|       inFlightEvals[replyId] <- cts
+ 165|       use _ = { new IDisposable with member _.Dispose() = inFlightEvals.TryRemove replyId |> ignore }
+ 166|       let! response =
+ 167|         actor.PostAndAsyncReply(fun rc -> Eval(request, cts.Token, rc))
+ 168|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Repl
+ 169|       let diags = response.Diagnostics |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
+ 170|       let result = response.EvaluationResult |> Result.mapError (toWorkerError SageFsError.EvalFailed)
+ 171|       let metadata =
+ 172|         response.Metadata
+ 173|         |> Map.fold (fun acc k v ->
+ 174|           match v with
+ 175|           | :? SageFs.Features.LiveTesting.LiveTestHookResultDto as dto ->
+ 176|             acc |> Map.add k (WorkerProtocol.Serialization.serialize dto)
+ 177|           | :? EvalCost as cost -> acc |> Map.add k (WorkerProtocol.Serialization.serialize cost)   [cite: SageFs.Host/WorkerMain.fs:177#EvalCost]
+ 178|           | _ -> acc) Map.empty
+ 179|       // Capture RunTest closure from the latest discovery
+ 180|       let metaKeys = response.Metadata |> Map.toList |> List.map fst |> String.concat ", "
+ 181|       Log.debug "[WorkerMain] Metadata keys after eval: [%s]" metaKeys
+ 182|       match response.Metadata |> Map.tryFind "liveTestRunTest" with
+ 183|       | Some (:? (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) as runTest) ->
+ 184|         Log.debug "[WorkerMain] RunTest captured from eval metadata"
+ 185|         setRunTest runTest
+ 186|       | Some v ->
+ 187|         Log.warn "[WorkerMain] liveTestRunTest found but wrong type: %s" (v.GetType().FullName)
+ 188|       | None ->
+ 189|         Log.debug "[WorkerMain] liveTestRunTest NOT found in metadata"
+ 190|       return WorkerResponse.EvalResult(replyId, result, diags, metadata)   [cite: SageFs.Host/WorkerMain.fs:190#EvalResult]
+ 191| 
+ 192|     | WorkerMessage.CheckCode(code, replyId) ->   [cite: SageFs.Host/WorkerMain.fs:192#CheckCode]
+ 193|       let! diags =
+ 194|         actor.PostAndAsyncReply(fun rc -> GetDiagnostics(code, rc))   [cite: SageFs.Host/WorkerMain.fs:194#GetDiagnostics]
+ 195|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Check
+ 196|       let workerDiags = diags |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
+ 197|       return WorkerResponse.CheckResult(replyId, workerDiags)   [cite: SageFs.Host/WorkerMain.fs:197#CheckResult]
+ 198| 
+ 199|     | WorkerMessage.TypeCheckWithSymbols(code, filePath, replyId) ->
+ 200|       let! result =
+ 201|         actor.PostAndAsyncReply(fun rc -> GetTypeCheckWithSymbols(code, filePath, rc))   [cite: SageFs.Host/WorkerMain.fs:201#GetTypeCheckWithSymbols]
+ 202|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Check
+ 203|       let workerDiags = result.Diagnostics |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
+ 204|       let workerSymRefs = result.SymbolRefs |> List.map WorkerProtocol.WorkerSymbolRef.fromDomain   [cite: SageFs.Host/WorkerMain.fs:204#WorkerSymbolRef]
+ 205|       return WorkerResponse.TypeCheckWithSymbolsResult(replyId, workerDiags, workerSymRefs)   [cite: SageFs.Host/WorkerMain.fs:205#TypeCheckWithSymbolsResult]
+ 206| 
+ 207|     | WorkerMessage.GetCompletions(code, cursorPos, limit, replyId) ->   [cite: SageFs.Host/WorkerMain.fs:207#GetCompletions]
+ 208|       let word = ""
+ 209|       let! answer =
+ 210|         actor.PostAndAsyncReply(fun rc -> Autocomplete(code, cursorPos, word, limit, rc))   [cite: SageFs.Host/WorkerMain.fs:210#Autocomplete]
+ 211|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Completion
+ 212|       // The kind FCS gave each candidate and the size of the set cross the wire with the names.   [cite: SageFs.Host/WorkerMain.fs:212#size]
+ 213|       return WorkerResponse.CompletionResult(replyId, answer |> SageFs.Features.AutoCompletion.CompletionAnswer.map SageFs.Features.AutoCompletion.CompletionEntry.ofItem)   [cite: SageFs.Host/WorkerMain.fs:213#CompletionResult]
+ 214| 
+ 215|     | WorkerMessage.DescribeCompletion(code, cursorPos, name, replyId) ->   [cite: SageFs.Host/WorkerMain.fs:215#DescribeCompletion]
+ 216|       let! description = WorkerWireHelpers.describe actor (WorkerWireHelpers.CompletionSource code) cursorPos (WorkerWireHelpers.Candidate name)
+ 217|       return WorkerResponse.DescriptionResult(replyId, description)   [cite: SageFs.Host/WorkerMain.fs:217#DescriptionResult]
+ 218|     | WorkerMessage.CancelEval ->
+ 219|       let! cancelled = actor.PostAndAsyncReply(fun rc -> CancelEval rc)
+ 220|       return WorkerResponse.EvalCancelled cancelled
+ 221| 
+ 222|     | WorkerMessage.CancelEvalRequest replyId -> return WorkerResponse.EvalCancelled(cancelInFlight replyId)
+ 223| 
+ 224|     | WorkerMessage.LoadScript(filePath, replyId) ->   [cite: SageFs.Host/WorkerMain.fs:224#LoadScript]
+ 225|       let code = sprintf "#load @\"%s\"" filePath
+ 226|       let request = { Code = code; Args = Map.ofList ["hotReload", box true] }
+ 227|       use cts = new CancellationTokenSource()
+ 228|       let! response =
+ 229|         actor.PostAndAsyncReply(fun rc -> Eval(request, cts.Token, rc))
+ 230|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.HotReload
+ 231|       let result = response.EvaluationResult |> Result.mapError (toWorkerError SageFsError.ScriptLoadFailed)   [cite: SageFs.Host/WorkerMain.fs:231#ScriptLoadFailed]
+ 232|       return WorkerResponse.ScriptLoaded(replyId, result)   [cite: SageFs.Host/WorkerMain.fs:232#ScriptLoaded]
+ 233| 
+ 234|     | WorkerMessage.ResetSession replyId ->
+ 235|       let! result =
+ 236|         actor.PostAndAsyncReply(fun rc -> ResetSession rc)
+ 237|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Warmup
+ 238|       return WorkerResponse.ResetResult(replyId, result)
+ 239| 
+ 240|     | WorkerMessage.HardResetSession(rebuild, replyId) ->
+ 241|       let! result =
+ 242|         actor.PostAndAsyncReply(fun rc -> HardResetSession(rebuild, rc))
+ 243|         |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Warmup
+ 244|       return WorkerResponse.HardResetResult(replyId, result)   [cite: SageFs.Host/WorkerMain.fs:244#HardResetResult]
+ 245| 
+ 246|     // The worker's own `run` answers this before a message gets here, with its test-run gate and its run-test slot in the
+ 247|     // facts. A host with neither (a test harness) has no runs and no buffer tests to lose, so the actor alone decides.   [cite: SageFs.Host/WorkerMain.fs:247#neither]
+ 248|     | WorkerMessage.LevelRepl replyId ->
+ 249|       let outside : OutsideFacts = { DynamicTests = DynamicTests.Absent; TestRuns = TestRuns.Idle }   [cite: SageFs.Host/WorkerMain.fs:249#OutsideFacts]
+ 250|       let! answer = actor.PostAndAsyncReply(fun rc -> LevelSession(outside, rc))   [cite: SageFs.Host/WorkerMain.fs:250#LevelSession]
+
+=== SageFs.Host/Program.fs (66 lines)
+   1| module SageFs.Host.Program   [cite: SageFs.Host/Program.fs:1#Program]
+   2| 
+   3| /// Entry point for the SageFs.Host process — the minimal FSI host.   [cite: SageFs.Host/Program.fs:3#minimal]
+   4| ///
+   5| /// Spawned by the daemon's supervisor. Args: <sessionId> <httpPort> [<settings snapshot>]   [cite: SageFs.Host/Program.fs:5#Spawned]
+   6| /// (`SageFs.WorkerCommandLine`). The snapshot is the daemon's resolved settings (saved values and the machine   [cite: SageFs.Host/Program.fs:6#resolved]
+   7| /// tier); it is established first, before anything reads `Timeouts`.   [cite: SageFs.Host/Program.fs:7#Timeouts]
+   8| /// The project list, bare flag, and watch flag arrive via environment   [cite: SageFs.Host/Program.fs:8#arrive]
+   9| /// variables (SAGEFS_SESSION_PROJECTS etc.), exactly as the worker received   [cite: SageFs.Host/Program.fs:9#SAGEFS_SESSION_PROJECTS]
+  10| /// them before the host extraction.   [cite: SageFs.Host/Program.fs:10#extraction]
+  11| [<EntryPoint>]   [cite: SageFs.Host/Program.fs:11#EntryPoint]
+  12| let main args =
+  13|   let commandLine =
+  14|     match SageFs.WorkerCommandLine.parse args with   [cite: SageFs.Host/Program.fs:14#parse]
+  15|     | Ok line -> line   [cite: SageFs.Host/Program.fs:15#line]
+  16|     | Error SageFs.MissingSessionId ->   [cite: SageFs.Host/Program.fs:16#MissingSessionId]
+  17|       eprintfn "SageFs.Host: missing sessionId argument"
+  18|       exit 2
+  19|     | Error SageFs.MissingHttpPort ->   [cite: SageFs.Host/Program.fs:19#MissingHttpPort]
+  20|       eprintfn "SageFs.Host: missing httpPort argument"
+  21|       exit 2
+  22|     | Error (SageFs.InvalidHttpPort text) ->   [cite: SageFs.Host/Program.fs:22#InvalidHttpPort]
+  23|       eprintfn "SageFs.Host: invalid httpPort argument: %s" text   [cite: SageFs.Host/Program.fs:23#invalid]
+  24|       exit 2
+  25|     | Error (SageFs.InvalidSettings why) ->   [cite: SageFs.Host/Program.fs:25#InvalidSettings]
+  26|       eprintfn "SageFs.Host: the settings snapshot argument could not be read: %A" why   [cite: SageFs.Host/Program.fs:26#could]
+  27|       exit 2
+  28| 
+  29|   match SageFs.SettingsInForce.establish commandLine.Settings with   [cite: SageFs.Host/Program.fs:29#SettingsInForce]
+  30|   | SageFs.Establishment.EstablishedAfterReads ->   [cite: SageFs.Host/Program.fs:30#EstablishedAfterReads]
+  31|     eprintfn "SageFs.Host: a setting was read before the snapshot was established, so that value holds the environment's."   [cite: SageFs.Host/Program.fs:31#holds]
+  32|   | SageFs.Establishment.Established
+  33|   | SageFs.Establishment.AlreadyEstablished   [cite: SageFs.Host/Program.fs:33#AlreadyEstablished]
+  34|   | SageFs.Establishment.Conflicting _ -> ()   [cite: SageFs.Host/Program.fs:34#Conflicting]
+  35| 
+  36|   let sessionId = commandLine.SessionId
+  37|   let httpPort = commandLine.HttpPort
+  38| 
+  39|   let hostDir = System.AppContext.BaseDirectory   [cite: SageFs.Host/Program.fs:39#BaseDirectory]
+  40| 
+  41|   // Fail-closed: the host refuses to start if its own directory contains   [cite: SageFs.Host/Program.fs:41#directory]
+  42|   // anything outside the vetted manifest. A mis-packaged host must never   [cite: SageFs.Host/Program.fs:42#manifest]
+  43|   // serve — it exits loudly so the supervisor can surface the reason.   [cite: SageFs.Host/Program.fs:43#surface]
+  44|   match SageFs.HostManifest.check hostDir with   [cite: SageFs.Host/Program.fs:44#HostManifest]
+  45|   | Ok () -> ()
+  46|   | Error msg ->
+  47|     eprintfn "SageFs.Host: REFUSING TO START — %s" msg   [cite: SageFs.Host/Program.fs:47#REFUSING]
+  48|     exit 3
+  49| 
+  50|   // Give `Log.*` a real destination before anything runs. The host has no   [cite: SageFs.Host/Program.fs:50#destination]
+  51|   // ILogger provider, so without this every Log call after startup (project   [cite: SageFs.Host/Program.fs:51#provider]
+  52|   // loading, hot reload, warmup) was dropped and a degraded session left no   [cite: SageFs.Host/Program.fs:52#degraded]
+  53|   // trace. Fail-open: a worker that cannot open its log still serves, and says   [cite: SageFs.Host/Program.fs:53#cannot]
+  54|   // why on stderr, which the daemon keeps a bounded tail of.   [cite: SageFs.Host/Program.fs:54#bounded]
+  55|   use _workerLog =   [cite: SageFs.Host/Program.fs:55#_workerLog]
+  56|     match SageFs.WorkerLogFile.tryInstall SageFs.DaemonState.SageFsDir sessionId with   [cite: SageFs.Host/Program.fs:56#WorkerLogFile]
+  57|     | Ok writer -> writer :> System.IDisposable   [cite: SageFs.Host/Program.fs:57#writer]
+  58|     | Error err ->
+  59|       eprintfn "SageFs.Host: worker log file unavailable, Log goes to stderr only: %A" err   [cite: SageFs.Host/Program.fs:59#unavailable]
+  60|       { new System.IDisposable with member _.Dispose() = () }   [cite: SageFs.Host/Program.fs:60#Dispose]
+  61| 
+  62|   // The process entry point: `main` has to wait for the worker to finish, and nothing else is waiting on the pool.   [cite: SageFs.Host/Program.fs:62#nothing]
+  63|   SageFs.Server.WorkerMain.run sessionId httpPort   [cite: SageFs.Host/Program.fs:63#WorkerMain]
+  64|   |> Async.RunSynchronously   [cite: SageFs.Host/Program.fs:64#RunSynchronously]
+  65|   0
+  66| 
+
+=== SageFs.Host/Resources/devreload.js (322 lines, cut after 250 lines)
+   1| (function(){
+   2|   const s = document.querySelector('script[data-sagefs-injected="devreload"]');   [cite: SageFs.Host/Resources/devreload.js:2#devreload]
+   3|   if (s.dataset.sagefsDup) return;
+   4|   s.dataset.sagefsDup = '1';
+   5|   const style = document.createElement('style');
+   6|   style.textContent = '@keyframes sagefs-shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-4px)}75%{transform:translateX(4px)}} @keyframes sagefs-slide{from{transform:translateX(120%);opacity:0}to{transform:translateX(0);opacity:1}} #sagefs-error-panel{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.5} #sagefs-error-panel .sf-diag{margin:6px 0;padding:8px;background:rgba(0,0,0,.15);border-radius:4px;border-left:3px solid #f87171} #sagefs-error-panel .sf-diag-warn{border-left-color:#fbbf24} #sagefs-error-panel .sf-loc{color:#93c5fd;font-weight:600;margin-bottom:2px} #sagefs-error-panel .sf-loc a{color:#93c5fd;text-decoration:underline;text-decoration-color:rgba(147,197,253,.4)} #sagefs-error-panel .sf-loc a:hover{text-decoration-color:#93c5fd} #sagefs-error-panel .sf-msg{color:#fecaca} #sagefs-error-panel .sf-code{color:#a5b4fc;font-size:11px} #sagefs-error-panel .sf-src{background:rgba(0,0,0,.25);border-radius:3px;padding:4px 8px;margin:4px 0;font-size:11px;line-height:1.4;color:#d4d4d4;overflow-x:auto;white-space:pre} #sagefs-error-panel .sf-src-err{color:#fca5a5;font-weight:600} #sagefs-error-panel .sf-close{position:absolute;top:8px;right:12px;background:none;border:none;color:#fff;font-size:18px;cursor:pointer;opacity:.7;padding:0 4px;line-height:1} #sagefs-error-panel .sf-close:hover,#sagefs-error-panel .sf-close:focus{opacity:1;outline:2px solid #93c5fd;outline-offset:2px} #sagefs-error-panel .sf-summary{padding:6px 0;color:#d1d5db;font-size:11px;border-top:1px solid rgba(255,255,255,.1);margin-top:6px}';   [cite: SageFs.Host/Resources/devreload.js:6#translateX]
+   7|   document.head.appendChild(style);   [cite: SageFs.Host/Resources/devreload.js:7#head]
+   8|   const d = document.createElement('div');
+   9|   d.id = 'sagefs-reload-indicator';
+  10|   d.setAttribute('role', 'status');
+  11|   d.setAttribute('aria-live', 'polite');
+  12|   d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#2563eb;opacity:0;pointer-events:none;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word;animation:sagefs-slide .3s ease-out';
+  13|   document.body.appendChild(d);   [cite: SageFs.Host/Resources/devreload.js:13#body]
+  14|   let reloadCount = 0;
+  15|   let reloadTimer = null;
+  16|   let reconnectTimer = null;
+  17|   let compilingStart = null;
+  18|   let compilingTimer = null;
+  19|   let compilingLabel = '';
+  20|   let failureCount = 0;
+  21|   const originalTitle = document.title;
+  22|   const editorUrlPattern = '{{EDITOR_URL_PATTERN}}';   [cite: SageFs.Host/Resources/devreload.js:22#EDITOR_URL_PATTERN]
+  23|   const autoReloadThresholdMs = {{AUTO_RELOAD_THRESHOLD_MS}};   [cite: SageFs.Host/Resources/devreload.js:23#AUTO_RELOAD_THRESHOLD_MS]
+  24|   const longCompileWarningMs = {{LONG_COMPILE_WARNING_MS}};   [cite: SageFs.Host/Resources/devreload.js:24#LONG_COMPILE_WARNING_MS]
+  25|   try { const sy = sessionStorage.getItem('__sagefs_scrollY'); if (sy) { window.scrollTo(0, parseInt(sy)); sessionStorage.removeItem('__sagefs_scrollY'); } } catch(e) {}   [cite: SageFs.Host/Resources/devreload.js:25#scrollTo]
+  26|   const dismissPanel = function() {
+  27|     d.style.opacity = '0';
+  28|     d.style.pointerEvents = 'none';
+  29|     d.setAttribute('role', 'status');
+  30|     d.setAttribute('aria-live', 'polite');
+  31|     document.title = originalTitle;
+  32|   };
+  33|   document.addEventListener('keydown', function(e) {   [cite: SageFs.Host/Resources/devreload.js:33#addEventListener]
+  34|     if (e.key === 'Escape' && d.style.opacity === '1' && d.style.pointerEvents === 'auto') {   [cite: SageFs.Host/Resources/devreload.js:34#Escape]
+  35|       dismissPanel();
+  36|     }
+  37|   });
+  38|   const safeReload = function() {
+  39|     reloadCount++;
+  40|     if (reloadCount > {{RELOAD_GUARD_THRESHOLD}}) {   [cite: SageFs.Host/Resources/devreload.js:40#RELOAD_GUARD_THRESHOLD]
+  41|       d.textContent = '⚠ SageFs: too many reloads — paused. Save again to retry.';   [cite: SageFs.Host/Resources/devreload.js:41#paused]
+  42|       d.style.background = '#dc2626';
+  43|       d.style.opacity = '1';
+  44|       console.warn('[SageFs] Reload guard: stopped after ' + reloadCount + ' rapid reloads');   [cite: SageFs.Host/Resources/devreload.js:44#stopped]
+  45|       return;
+  46|     }
+  47|     clearTimeout(reloadTimer);
+  48|     reloadTimer = setTimeout(function(){ reloadCount = 0; }, {{RELOAD_RESET_WINDOW_MS}});   [cite: SageFs.Host/Resources/devreload.js:48#RELOAD_RESET_WINDOW_MS]
+  49|     try { sessionStorage.setItem('__sagefs_scrollY', '' + window.scrollY); } catch(e) {}
+  50|     window.location.reload();
+  51|   };
+  52|   const makeEditorLink = function(file, line, col) {
+  53|     if (!file) return '';
+  54|     var url = editorUrlPattern.replace('{file}', encodeURIComponent(file)).replace('{line}', line).replace('{col}', col);   [cite: SageFs.Host/Resources/devreload.js:54#encodeURIComponent]
+  55|     return '<a href="' + url + '" class="sf-loc" tabindex="0">';
+  56|   };
+  57|   const renderErrorPanel = function(msg) {
+  58|     const diags = msg.diagnostics;
+  59|     d.setAttribute('role', 'alert');   [cite: SageFs.Host/Resources/devreload.js:59#alert]
+  60|     d.setAttribute('aria-live', 'assertive');   [cite: SageFs.Host/Resources/devreload.js:60#assertive]
+  61|     if (!diags || !diags.length) {
+  62|       d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#dc2626;opacity:1;pointer-events:auto;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word;animation:sagefs-slide .3s ease-out';
+  63|       d.textContent = '✗ ' + (msg.error || 'Compilation failed');
+  64|       return;
+  65|     }
+  66|     d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:12px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#1e1e2e;opacity:1;pointer-events:auto;transition:opacity .2s;box-shadow:0 4px 24px rgba(0,0,0,.4);max-width:560px;max-height:60vh;overflow-y:auto;animation:sagefs-slide .3s ease-out';   [cite: SageFs.Host/Resources/devreload.js:66#e1e2e]
+  67|     d.id = 'sagefs-error-panel';
+  68|     const errors = diags.filter(function(x){ return x.Severity === 'error'; }).length;
+  69|     const warnings = diags.filter(function(x){ return x.Severity === 'warning'; }).length;
+  70|     const failNote = failureCount > 1 ? ' <span style="color:#fbbf24;font-size:12px">(attempt #' + failureCount + ')</span>' : '';   [cite: SageFs.Host/Resources/devreload.js:70#attempt]
+  71|     let html = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><span style="font-size:15px;font-weight:700">✗ Compilation failed' + failNote + '</span><button class="sf-close" tabindex="0" onclick="this.parentElement.parentElement.style.opacity=0;this.parentElement.parentElement.style.pointerEvents=\'none\';this.parentElement.parentElement.setAttribute(\'role\',\'status\');this.parentElement.parentElement.setAttribute(\'aria-live\',\'polite\');document.title=\'' + originalTitle.replace(/'/g,"\\'") + '\'" title="Dismiss (Esc)" aria-label="Dismiss error panel">×</button></div>';   [cite: SageFs.Host/Resources/devreload.js:71#parentElement]
+  72|     for (let i = 0; i < diags.length; i++) {
+  73|       const dg = diags[i];
+  74|       const cls = dg.Severity === 'warning' ? 'sf-diag sf-diag-warn' : 'sf-diag';
+  75|       const icon = dg.Severity === 'warning' ? '⚠' : '✗';
+  76|       const code = dg.DiagCode ? ' ' + dg.DiagCode : '';   [cite: SageFs.Host/Resources/devreload.js:76#DiagCode]
+  77|       html += '<div class="' + cls + '">';
+  78|       const locText = icon + ' ' + (dg.File || '') + ':' + dg.Line + ':' + dg.Column + '<span class="sf-code">' + code + '</span>';
+  79|       const link = makeEditorLink(dg.File, dg.Line, dg.Column);
+  80|       html += link ? '<div>' + link + locText + '</a></div>' : '<div class="sf-loc">' + locText + '</div>';
+  81|       html += '<div class="sf-msg">' + dg.Message.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</div>';   [cite: SageFs.Host/Resources/devreload.js:81#Message]
+  82|       if (dg.SourceContext && dg.SourceContext.length) {
+  83|         html += '<div class="sf-src">';
+  84|         const startLine = dg.SourceContextStartLine || 1;   [cite: SageFs.Host/Resources/devreload.js:84#SourceContextStartLine]
+  85|         for (let j = 0; j < dg.SourceContext.length; j++) {
+  86|           const lineNum = startLine + j;
+  87|           const isErr = lineNum === dg.Line;
+  88|           const prefix = isErr ? '>>>' : '   ';
+  89|           const cls2 = isErr ? ' class="sf-src-err"' : '';
+  90|           html += '<span' + cls2 + '>' + prefix + ' ' + String(lineNum).padStart(4) + ' | ' + dg.SourceContext[j].replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</span>\n';   [cite: SageFs.Host/Resources/devreload.js:90#padStart]
+  91|         }
+  92|         html += '</div>';
+  93|       }
+  94|       html += '</div>';
+  95|     }
+  96|     html += '<div class="sf-summary">';
+  97|     if (errors) html += errors + ' error' + (errors > 1 ? 's' : '');
+  98|     if (errors && warnings) html += ', ';
+  99|     if (warnings) html += warnings + ' warning' + (warnings > 1 ? 's' : '');
+ 100|     const dur = compilingStart ? ' · ' + ((Date.now() - compilingStart) / 1000).toFixed(1) + 's' : '';
+ 101|     html += dur + '</div>';
+ 102|     d.innerHTML = html;
+ 103|   };
+ 104|   const saveFormState = function() {
+ 105|     try {
+ 106|       const inputs = {};
+ 107|       document.querySelectorAll('input[name],textarea[name],select[name]').forEach(function(el) {   [cite: SageFs.Host/Resources/devreload.js:107#querySelectorAll]
+ 108|         if (el.type === 'checkbox' || el.type === 'radio') inputs[el.name + '__' + el.value] = el.checked;   [cite: SageFs.Host/Resources/devreload.js:108#checkbox]
+ 109|         else inputs[el.name] = el.value;
+ 110|       });
+ 111|       sessionStorage.setItem('__sagefs_forms', JSON.stringify(inputs));   [cite: SageFs.Host/Resources/devreload.js:111#stringify]
+ 112|     } catch(e) {}
+ 113|   };
+ 114|   const restoreFormState = function() {
+ 115|     try {
+ 116|       const raw = sessionStorage.getItem('__sagefs_forms');
+ 117|       if (!raw) return;
+ 118|       sessionStorage.removeItem('__sagefs_forms');
+ 119|       const inputs = JSON.parse(raw);
+ 120|       Object.keys(inputs).forEach(function(key) {   [cite: SageFs.Host/Resources/devreload.js:120#Object]
+ 121|         const isCheck = key.indexOf('__') > -1;   [cite: SageFs.Host/Resources/devreload.js:121#indexOf]
+ 122|         if (isCheck) {
+ 123|           const parts = key.split('__');   [cite: SageFs.Host/Resources/devreload.js:123#split]
+ 124|           const el = document.querySelector('[name="' + parts[0] + '"][value="' + parts[1] + '"]');
+ 125|           if (el) el.checked = inputs[key];
+ 126|         } else {
+ 127|           const el = document.querySelector('[name="' + key + '"]');
+ 128|           if (el) el.value = inputs[key];
+ 129|         }
+ 130|       });
+ 131|     } catch(e) {}
+ 132|   };
+ 133|   restoreFormState();
+ 134|   let connectionEstablished = false;   [cite: SageFs.Host/Resources/devreload.js:134#false]
+ 135|   const es = new EventSource('{{SSE_URL}}');   [cite: SageFs.Host/Resources/devreload.js:135#EventSource]
+ 136|   es.onopen = function() {   [cite: SageFs.Host/Resources/devreload.js:136#onopen]
+ 137|     connectionEstablished = true;   [cite: SageFs.Host/Resources/devreload.js:137#true]
+ 138|     d.id = 'sagefs-reload-indicator';
+ 139|     d.setAttribute('role', 'status');
+ 140|     d.setAttribute('aria-live', 'polite');
+ 141|     d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#15803d;opacity:1;pointer-events:none;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word;animation:sagefs-slide .3s ease-out';
+ 142|     d.textContent = '✓ SageFs connected';   [cite: SageFs.Host/Resources/devreload.js:142#connected]
+ 143|     document.title = originalTitle;
+ 144|     setTimeout(function(){ d.style.opacity = '0'; }, 2000);
+ 145|     console.debug('[SageFs] Connected to hot-reload SSE');   [cite: SageFs.Host/Resources/devreload.js:145#Connected]
+ 146|   };
+ 147|   d.textContent = '⟳ Connecting to SageFs...';   [cite: SageFs.Host/Resources/devreload.js:147#Connecting]
+ 148|   d.style.opacity = '1';
+ 149|   const connectionTimeout = setTimeout(function() {
+ 150|     if (!connectionEstablished) {
+ 151|       d.style.background = '#dc2626';
+ 152|       d.style.opacity = '1';
+ 153|       d.style.pointerEvents = 'auto';
+ 154|       d.textContent = '⚠ Could not connect to SageFs hot-reload.';   [cite: SageFs.Host/Resources/devreload.js:154#Could]
+ 155|       console.warn('[SageFs] Connection timeout — hot-reload SSE did not connect within {{SSE_TIMEOUT_MS}}ms');   [cite: SageFs.Host/Resources/devreload.js:155#Connection]
+ 156|     }
+ 157|   }, {{SSE_TIMEOUT_MS}});
+ 158|   es.onmessage = function(e) {   [cite: SageFs.Host/Resources/devreload.js:158#onmessage]
+ 159|     clearTimeout(reconnectTimer);
+ 160|     clearTimeout(connectionTimeout);
+ 161|     try {
+ 162|       const msg = JSON.parse(e.data);
+ 163|       console.debug('[SageFs]', msg.type, msg);
+ 164|       if (msg.type === 'compiling') {
+ 165|         compilingLabel = msg.file ? '⟳ Recompiling ' + msg.file + '...' : '⟳ Recompiling...';   [cite: SageFs.Host/Resources/devreload.js:165#Recompiling]
+ 166|         compilingStart = Date.now();
+ 167|         d.id = 'sagefs-reload-indicator';
+ 168|         d.setAttribute('role', 'status');
+ 169|         d.setAttribute('aria-live', 'polite');
+ 170|         d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#2563eb;opacity:1;pointer-events:none;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word';
+ 171|         d.textContent = compilingLabel;
+ 172|         d.style.animation = '';
+ 173|         clearInterval(compilingTimer);
+ 174|         compilingTimer = setInterval(function() {   [cite: SageFs.Host/Resources/devreload.js:174#setInterval]
+ 175|           const elapsed = Date.now() - compilingStart;
+ 176|           const elapsedSec = (elapsed / 1000).toFixed(1);
+ 177|           d.textContent = compilingLabel + ' (' + elapsedSec + 's)';
+ 178|           if (elapsed > longCompileWarningMs) {
+ 179|             d.style.background = '#b45309';
+ 180|             d.textContent = compilingLabel + ' (' + elapsedSec + 's) — taking longer than usual';   [cite: SageFs.Host/Resources/devreload.js:180#taking]
+ 181|           }
+ 182|         }, {{COMPILE_TIMER_MS}});   [cite: SageFs.Host/Resources/devreload.js:182#COMPILE_TIMER_MS]
+ 183|       } else if (msg.type === 'noeffect') {   [cite: SageFs.Host/Resources/devreload.js:183#noeffect]
+ 184|         // The save was processed and NOTHING in the running process changed.   [cite: SageFs.Host/Resources/devreload.js:184#processed]
+ 185|         // Refreshing here would fetch byte-identical code and report success —   [cite: SageFs.Host/Resources/devreload.js:185#Refreshing]
+ 186|         // the exact failure users read as "the tool is broken". So: no reload.   [cite: SageFs.Host/Resources/devreload.js:186#broken]
+ 187|         // The panel stays up and dismissable, because it carries a remedy the
+ 188|         // user has to read ("→ Restart the app to pick it up. To make 'routes'   [cite: SageFs.Host/Resources/devreload.js:188#routes]
+ 189|         // reloadable, ...").   [cite: SageFs.Host/Resources/devreload.js:189#reloadable]
+ 190|         clearInterval(compilingTimer);
+ 191|         compilingStart = null;
+ 192|         document.title = originalTitle;
+ 193|         d.id = 'sagefs-reload-indicator';
+ 194|         d.setAttribute('role', 'status');
+ 195|         d.setAttribute('aria-live', 'polite');
+ 196|         d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#b45309;opacity:1;pointer-events:auto;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word';
+ 197|         d.style.animation = '';
+ 198|         const counts = (typeof msg.considered === 'number' && msg.considered > 0)
+ 199|           ? ' (0 of ' + msg.considered + ')' : '';
+ 200|         d.textContent = '● ' + (msg.message || 'Saved, but nothing reached the running app.') + counts;   [cite: SageFs.Host/Resources/devreload.js:200#nothing]
+ 201|         d.onclick = dismissPanel;
+ 202|         console.info('[SageFs] No effect:', msg.outcome, msg.message, msg.reasons);
+ 203|       } else if (msg.type === 'restarted') {
+ 204|         // SageFs restarted the app it started. The process IS current, so the   [cite: SageFs.Host/Resources/devreload.js:204#current]
+ 205|         // page must refetch — but not before the app is listening again, or the   [cite: SageFs.Host/Resources/devreload.js:205#listening]
+ 206|         // user gets a connection error instead of their change.   [cite: SageFs.Host/Resources/devreload.js:206#instead]
+ 207|         clearInterval(compilingTimer);
+ 208|         failureCount = 0;
+ 209|         document.title = originalTitle;
+ 210|         d.id = 'sagefs-reload-indicator';
+ 211|         d.setAttribute('role', 'status');
+ 212|         d.setAttribute('aria-live', 'polite');
+ 213|         d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#2563eb;opacity:1;pointer-events:none;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word';
+ 214|         d.style.animation = '';
+ 215|         d.textContent = '⟳ ' + (msg.message || 'Restarted the app') + ' — waiting for it to come back...';   [cite: SageFs.Host/Resources/devreload.js:215#waiting]
+ 216|         console.info('[SageFs] Restarted:', msg.message, msg.reasons);
+ 217|         let waitTries = 0;
+ 218|         const waitForApp = function() {
+ 219|           waitTries++;
+ 220|           fetch(location.href, { method: 'HEAD', cache: 'no-store' })   [cite: SageFs.Host/Resources/devreload.js:220#method]
+ 221|             .then(function() { saveFormState(); safeReload(); })   [cite: SageFs.Host/Resources/devreload.js:221#then]
+ 222|             .catch(function() {
+ 223|               if (waitTries < 60) { setTimeout(waitForApp, 1000); return; }
+ 224|               d.style.background = '#dc2626';
+ 225|               d.style.pointerEvents = 'auto';
+ 226|               d.textContent = '⚠ The app did not come back after the restart.\n→ Check the SageFs dashboard for the app\'s state.';   [cite: SageFs.Host/Resources/devreload.js:226#dashboard]
+ 227|               d.onclick = dismissPanel;
+ 228|             });
+ 229|         };
+ 230|         setTimeout(waitForApp, 500);
+ 231|       } else if (msg.type === 'pending') {
+ 232|         // A patch is applied and its new code has not been seen running yet. The   [cite: SageFs.Host/Resources/devreload.js:232#applied]
+ 233|         // change may well be live, and the refresh is usually what makes the new   [cite: SageFs.Host/Resources/devreload.js:233#usually]
+ 234|         // code run, so the page refreshes. The verdict follows on this stream for   [cite: SageFs.Host/Resources/devreload.js:234#refreshes]
+ 235|         // the same save: 'patched' (the new code ran) or 'neverentered' (it did not   [cite: SageFs.Host/Resources/devreload.js:235#same]
+ 236|         // within the bound). Nothing here claims the change is live.   [cite: SageFs.Host/Resources/devreload.js:236#Nothing]
+ 237|         clearInterval(compilingTimer);
+ 238|         failureCount = 0;
+ 239|         const durMs = compilingStart ? (Date.now() - compilingStart) : 0;
+ 240|         const durText = durMs ? ' in ' + (durMs / 1000).toFixed(1) + 's' : '';
+ 241|         // "Applied 3" — what was put in front of the process, not what has been   [cite: SageFs.Host/Resources/devreload.js:241#front]
+ 242|         // seen running. A pending patch reports 0 confirmed, so no "0 of 3" here.   [cite: SageFs.Host/Resources/devreload.js:242#reports]
+ 243|         const patchText = (typeof msg.considered === 'number' && msg.considered > 0)
+ 244|           ? ' ' + msg.considered : '';
+ 245|         d.id = 'sagefs-reload-indicator';
+ 246|         d.setAttribute('role', 'status');
+ 247|         d.setAttribute('aria-live', 'polite');
+ 248|         d.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:8px 16px;border-radius:8px;font:13px/1.5 system-ui,sans-serif;color:#fff;background:#15803d;opacity:1;pointer-events:none;transition:opacity .2s;box-shadow:0 2px 12px rgba(0,0,0,.2);max-width:480px;white-space:pre-wrap;word-break:break-word';
+ 249|         d.style.animation = '';
+ 250|         document.title = originalTitle;

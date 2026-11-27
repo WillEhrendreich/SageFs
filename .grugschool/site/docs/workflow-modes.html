@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Understanding SageFs Workflow Modes</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="understanding-sagefs-workflow-modes">Understanding SageFs Workflow Modes</h1>
+<p>SageFs has <strong>three workflow modes</strong>, and live testing is <em>also</em> an independent feature that works in all of them. That double life is the thing people trip over, so this guide sorts it out.</p>
+<p>The set is closed and lives in one place, <a href="../SageFs.Core/WorkflowTypes.fs"><code>SageFs.Core/WorkflowTypes.fs</code></a>:</p>
+<pre><code class="language-fsharp">type SessionWorkflow =
+  | Interactive                              // &quot;REPL&quot;
+  | LiveTesting                              // &quot;Live Testing&quot;
+  | HotReload of BrowserRefreshConfig        // &quot;Hot Reload&quot;
+</code></pre>
+<blockquote>
+<p><strong>This page used to say there were two.</strong> It claimed live testing &ldquo;isn't a third mode&rdquo; and that SageFs &ldquo;has two workflow modes.&rdquo; <code>LiveTesting</code> has been a real workflow case since commit <code>90d8721a</code>; <code>switch_workflow target='livetesting'</code> has always selected it. The statement was wrong, and the correction is below.</p>
+</blockquote>
+<h2 id="the-30-second-version">The 30-Second Version</h2>
+<pre><code>+----------------------------------------------------------------------+
+|                        YOUR SAGEFS SESSION                           |
+|                                                                      |
+|  Pick ONE workflow:                                                  |
+|  +---------------+   +-----------------+   +---------------------+   |
+|  | REPL          |   | Live Testing    |   | Hot Reload          |   |
+|  | (Interactive, |   | (LiveTesting)   |   | (HotReload; also    |   |
+|  |  the default) |   |                 |   |  spelled &quot;live&quot;)    |   |
+|  |               |   |                 |   |                     |   |
+|  | [Y] Redefine  |   | [Y] Redefine    |   | [N] No redefine     |   |
+|  |     types     |   |     types       |   |     (FS0037)        |   |
+|  | [N] No browser|   | [N] No browser  |   | [Y] Browser hot     |   |
+|  |     hot reload|   |     hot reload  |   |     reload          |   |
+|  | [ ] Live test |   | [x] Live test   |   | [ ] Live testing    |   |
+|  |     off until |   |     ARMED for   |   |     off until you   |   |
+|  |     you ask   |   |     as you type |   |     ask             |   |
+|  +---------------+   +-----------------+   +---------------------+   |
+|                                                                      |
+|  Features you toggle independently, in ANY workflow:                 |
+|  [x] Live Testing  &lt;-- POST /api/live-testing/enable                 |
+|  [x] Coverage                                                        |
+|  [x] Diagnostics                                                     |
++----------------------------------------------------------------------+
+</code></pre>
+<p><strong>Live testing is both a workflow and a feature, and that is not a contradiction.</strong> The <em>feature</em> is a per-session on/off switch that works in every workflow. The <em>workflow</em> is the shortcut: choosing <code>LiveTesting</code> makes the daemon arm that switch for you the moment the session reaches Ready (<a href="../SageFs/DaemonMode.fs"><code>SageFs/DaemonMode.fs</code></a>, the <code>onSessionReadyExtra</code> hook), and the loop is driven by debounced keystrokes rather than by saves. If you never pick the workflow, you can still turn the feature on by hand and get everything except the automatic arming.</p>
+<hr />
+<h2 id="the-three-workflows-explained">The Three Workflows, Explained</h2>
+<h3 id="repl-mode-interactive-the-default">REPL Mode (Interactive): The Default</h3>
+<p><strong>What it feels like:</strong> An F# Interactive session. You type code, it runs instantly. You change a type definition, re-evaluate, and it just works. You're sketching, exploring, prototyping.</p>
+<p><strong>What you can do:</strong></p>
+<ul>
+<li>Redefine types (<code>type Order = ...</code>) as many times as you want</li>
+<li>Redefine modules, DUs, records, classes, everything</li>
+<li>Full interactive exploration with instant feedback</li>
+<li>The same MCP tool surface as Live mode (calls are gated by session state, not by workflow; see <a href="mcp-tools.md">MCP Tools</a>)</li>
+</ul>
+<p><strong>What you give up:</strong></p>
+<ul>
+<li>No automatic browser refresh. If you're running a web app, you'll need to refresh the browser manually after editing <code>.fs</code> files.</li>
+</ul>
+<p><strong>Who should use it:</strong></p>
+<ul>
+<li>You're designing domain types and changing their shape frequently</li>
+<li>You're exploring an API or library interactively</li>
+<li>You're writing and iterating on tests</li>
+<li>You're working in <code>.fsx</code> scripts</li>
+<li>You're not building a web app (or don't mind manual browser refresh)</li>
+</ul>
+<h3 id="live-testing-mode-for-red-green-loops">Live Testing Mode: For Red-Green Loops</h3>
+<p><strong>What it feels like:</strong> the same full REPL as above, except the test loop is already running when you arrive. You type; affected tests re-run against the buffer you are typing into.</p>
+<p><strong>What you can do:</strong></p>
+<ul>
+<li>Everything REPL mode can do: redefine types freely, full interactive exploration. The workflow adds no FSI flags (<a href="../SageFs.Core/WorkflowTypes.fs"><code>SessionWorkflow.fsiArgs</code></a> returns <code>[]</code> for it, exactly as for <code>Interactive</code>), because running tests never patches a running app, so the single-assembly constraint below does not apply.</li>
+<li>Live testing comes on automatically when the session is ready. You do not call Enable.</li>
+<li>Reruns are keystroke-driven, not save-driven: editors post the live buffer to <code>POST /api/sessions/{sid}/buffer-changed</code>.</li>
+</ul>
+<p><strong>What you give up:</strong></p>
+<ul>
+<li>Nothing relative to REPL mode. It is REPL mode with the test loop armed.</li>
+<li>Still no browser hot reload. That's the third workflow.</li>
+</ul>
+<p><strong>Who should use it:</strong></p>
+<ul>
+<li>You're doing TDD and want the red-green loop without arming it every session</li>
+<li>You want test feedback on code that does not compile yet</li>
+</ul>
+<p><strong>Select it with:</strong> <code>switch_workflow target='livetesting'</code> (aliases: <code>live-testing</code>, <code>testing</code>, <code>test</code>). Note the trap: plain <strong><code>live</code> means Hot Reload</strong>, not live testing. See the alias table at the bottom.</p>
+<h3 id="hot-reload-mode-also-spelled-live-weblive-for-web-developers">Hot Reload Mode (also spelled &ldquo;Live&rdquo; / &ldquo;WebLive&rdquo;): For Web Developers</h3>
+<p><strong>What it feels like:</strong> Save a file and the browser refreshes on its own. No rebuild, no restart, no manual F5.</p>
+<p><strong>What you can do:</strong></p>
+<ul>
+<li>Edit <strong>function bodies</strong>; saving re-emits the changed functions, Harmony re-points those methods in the running process, and an SSE refresh reaches the browser. This works even when the route table was captured once at startup, because the captured route still dispatches to the handler's method entry point.</li>
+<li>SageFs auto-injects dev-reload middleware into your ASP.NET pipeline, no config</li>
+<li>The same MCP tool surface as REPL mode (calls are gated by session state, not by workflow; see <a href="mcp-tools.md">MCP Tools</a>)</li>
+</ul>
+<blockquote>
+<p><strong>Not everything is patchable.</strong> A change to a function <em>body</em> reaches the running
+process; anything that takes effect at startup (a value binding the route captured, a
+type whose fields, cases or members changed, a <code>let mutable</code> whose type changed)
+needs a restart, and SageFs restarts the app rather than pretending. A changed
+signature patches when its callers are saved with it, and a <code>let mutable</code> you didn't
+touch keeps its live value. <a href="hot-reload.md">Hot Reload</a>
+is the authority. It carries the full shape matrix, each row pinned by an executable
+test. This page deliberately does not restate it.</p>
+</blockquote>
+<p><strong>What you give up:</strong></p>
+<ul>
+<li>You <strong>cannot redefine types</strong>. Trying to redefine a <code>type</code> in the REPL produces <code>FS0037: Duplicate definition of type</code>. This is a CLR constraint, not a SageFs bug (more on this below).</li>
+<li>You can still change function bodies, add new let bindings, and call functions. You just can't reshape a type definition once it exists in the session.</li>
+</ul>
+<p><strong>Who should use it:</strong></p>
+<ul>
+<li>You're building a web app with Falco.Datastar, Giraffe, Saturn, or ASP.NET</li>
+<li>You want save-and-see-it browser feedback</li>
+<li>Your types are stable and you're iterating on behavior</li>
+</ul>
+<hr />
+<h2 id="decision-tree">Decision Tree</h2>
+<pre><code>Do you need the browser to refresh on save?
+├── YES → Use HOT RELOAD (target='live')
+│         ...and accept that you cannot redefine types (FS0037)
+└── NO  → Do you want the test loop running as you type?
+          ├── YES → Use LIVE TESTING (target='livetesting')
+          └── NO  → Use REPL (the default)
+
+Are you frequently changing type definitions?
+├── YES → REPL or Live Testing — both keep full type redefinition.
+│         Hot Reload blocks it.
+└── NO  → Any of the three works — pick on browser vs. test-loop needs
+
+Not sure?
+└── Start with REPL. Switching later costs one session restart.
+</code></pre>
+<hr />
+<h2 id="why-cant-i-have-hot-reload-and-type-redefinition">Why Can't I Have Hot Reload <em>and</em> Type Redefinition?</h2>
+<p>Because of a hard constraint in the .NET runtime. (This section is only about Hot Reload. REPL and Live Testing both keep full type redefinition: neither passes <code>--multiemit-</code>.)</p>
+<p><strong>The chain of constraints:</strong></p>
+<ol>
+<li><strong>Browser hot reload</strong> needs to patch running methods without restarting the app</li>
+<li><strong>Method patching</strong> uses <a href="https://github.com/pardeike/Harmony">Harmony</a>, which hooks into the JIT compiler</li>
+<li><strong>Harmony's JIT hook</strong> only works when FSI emits all code into a <strong>single assembly</strong> (the <code>--multiemit-</code> flag)</li>
+<li><strong>Single-assembly mode</strong> means the CLR can't distinguish between &ldquo;old version of Type X&rdquo; and &ldquo;new version of Type X&rdquo;, so they collide → <code>FS0037</code></li>
+</ol>
+<pre><code>Hot reload needs Harmony → Harmony needs --multiemit- → --multiemit- blocks type redefinition
+</code></pre>
+<p>The CLR forces this; SageFs didn't choose it. If FSI changes how it emits assemblies, or Harmony learns to work with multi-emit, the limitation goes away. Until then you pick one per session. Switching between them is cheap (see below).</p>
+<hr />
+<h2 id="switching-between-modes">Switching Between Modes</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Client</th>
+<th style="text-align: left;">Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Neovim</strong></td>
+<td style="text-align: left;"><code>:SageFsWorkflow [name]</code> with <code>interactive</code>, <code>livetesting</code> or <code>hotreload</code>; no name opens a picker. It posts to <code>/api/sessions/{sid}/workflow</code>, so the same session id restarts in place and its REPL bindings are not kept (read from <a href="https://github.com/WillEhrendreich/sagefs.nvim/blob/master/lua/sagefs/commands.lua"><code>commands.lua</code></a>, checked 2026-10-18)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>VS Code</strong></td>
+<td style="text-align: left;">Command Palette → <code>SageFs: Switch Workflow</code> (picker offers all three workflows and marks which one you're in)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Web dashboard</strong></td>
+<td style="text-align: left;">The workflow dropdown next to the session (<code>#workflow-switcher</code>). Picking one restarts the same session id into it, spawn-first.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>MCP tool</strong></td>
+<td style="text-align: left;"><code>switch_workflow(target='repl' \| 'livetesting' \| 'live')</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="target-spellings">Target spellings</h3>
+<p>One alias table drives every surface (<code>SessionWorkflow.tryOfString</code> in <a href="../SageFs.Core/WorkflowTypes.fs"><code>WorkflowTypes.fs</code></a>), so the CLI, the HTTP API and MCP accept exactly the same spellings. <code>switch_workflow</code> calls it directly and <strong>rejects</strong> an unrecognised target; the convenience wrapper <code>ofString</code>, used where there is no one to report an error to (env vars, config), falls back to <code>Interactive</code> instead.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Workflow</th>
+<th style="text-align: left;">Accepted targets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">REPL</td>
+<td style="text-align: left;"><code>interactive</code>, <code>repl</code>, <code>normal</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Live Testing</td>
+<td style="text-align: left;"><code>livetesting</code>, <code>live-testing</code>, <code>testing</code>, <code>test</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Hot Reload</td>
+<td style="text-align: left;"><code>hotreload</code>, <code>weblive</code>, <code>live</code>, <code>web</code></td>
+</tr>
+</tbody>
+</table>
+<p>⚠️ <strong><code>live</code> means Hot Reload, not Live Testing.</strong> The workflow was once labelled &ldquo;Live&rdquo;, and the alias is kept for backward compatibility. If you want the test loop, ask for <code>livetesting</code>.</p>
+<h3 id="what-happens-when-you-switch">What happens when you switch</h3>
+<p>The mechanics now differ by client:</p>
+<ul>
+<li><strong>VS Code and the dashboard's own route</strong> (<code>POST /api/sessions/{sid}/workflow</code>) restart the <strong>same session id</strong> into the target workflow, spawn-first. There is no fork and never a moment where two sessions exist for one working directory.</li>
+<li><strong>The MCP tool</strong> <code>switch_workflow</code> still creates a <strong>new session</strong> in the target mode and stops the old one, so the session id changes.</li>
+</ul>
+<p>Either way, any definitions you made in the REPL are <strong>lost</strong> (they lived in the stopped process's memory), and your <code>.fs</code> files on disk are <strong>untouched</strong>. They reload into the replacement session automatically.</p>
+<p><strong>Tip:</strong> If you have important REPL work, persist it to a <code>.fsx</code> file before switching. Use the <code>export_session_transcript</code> MCP tool to save your session as a runnable script.</p>
+<h3 id="dry-run-preview">Dry-run preview</h3>
+<p>Not sure what you'd lose? Preview first:</p>
+<pre><code>switch_workflow(target='live', dryRun=true)
+→ &quot;Preview: switching from REPL to Live would lose 12 definitions and 5 cells&quot;
+</code></pre>
+<h3 id="auto-detection">Auto-detection</h3>
+<p>When SageFs detects web-oriented packages in your project, it suggests the Hot Reload workflow:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Package</th>
+<th style="text-align: left;">Suggestion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Falco.Datastar, StarFederation.Datastar</td>
+<td style="text-align: left;">&ldquo;Datastar project detected — Live mode enables SSE-driven DOM morphing&rdquo;</td>
+</tr>
+<tr>
+<td style="text-align: left;">Falco, Giraffe, Saturn, Oxpecker, Microsoft.AspNetCore (also the <code>Microsoft.AspNetCore.App</code> framework reference), or the <code>Microsoft.NET.Sdk.Web</code> SDK</td>
+<td style="text-align: left;">&ldquo;Web project detected — Live mode enables browser hot reload&rdquo;</td>
+</tr>
+</tbody>
+</table>
+<p>Matching is by case-insensitive substring, so <code>Falco.Htmx</code> counts through <code>Falco</code>, and a package that is only for the browser (Fable) is left out. The lists are <code>WebMarkers</code> in <code>WorkflowTypes.fs</code>. The wording is quoted from <code>WorkflowDetection.suggest</code> in <code>WorkflowTypes.fs</code>, and &ldquo;Live mode&rdquo; there is the old name for Hot Reload (the suggested workflow is <code>HotReload</code>). The suggestion arrives as text in a tool response. SageFs never auto-switches. You always choose.</p>
+<hr />
+<h2 id="live-testing-a-workflow-and-a-feature">Live Testing: a Workflow <em>and</em> a Feature</h2>
+<p>This is the most common confusion, and the reason is that both things are real.</p>
+<p><strong>The feature</strong> is a per-session on/off switch. It works in every workflow, including Hot Reload. Turning it on does not change how FSI works, does not affect type redefinition, and does not touch hot reload.</p>
+<p><strong>The workflow</strong> (<code>SessionWorkflow.LiveTesting</code>) is the shortcut. Choosing it makes the daemon flip that switch for you as soon as the session is ready, and it declares your intent to drive the loop from keystrokes rather than saves.</p>
+<p>So: <em>&quot;is live testing on?&quot;</em> and <em>&quot;which workflow am I in?&quot;</em> are two different questions with two different answers, and you can have live testing on in any of the three.</p>
+<h3 id="what-live-testing-does">What live testing does</h3>
+<p>When enabled, SageFs watches which functions your tests call (via a dependency graph). When you change a function, it automatically re-runs only the tests that cover that function. Results appear inline in your editor: a green mark for passing and a red one for failing, with failure details shown right next to the code (at the end of the test's line in VS Code, in the sign column in Neovim).</p>
+<h3 id="how-to-turn-the-feature-on">How to turn the feature on</h3>
+<ul>
+<li><strong>VS Code</strong>: Command Palette → <code>SageFs: Enable Live Testing</code></li>
+<li><strong>Neovim</strong>: <code>:SageFsEnableTesting</code> (and <code>:SageFsDisableTesting</code>)</li>
+<li><strong>Web dashboard</strong>: the live-testing control on the session card</li>
+</ul>
+<p>All three drive the daemon HTTP API (<code>POST /api/live-testing/enable</code>). There is no <code>enable_live_testing</code> MCP tool. The MCP testing tools are <code>list_tests</code>, <code>targeted_verify</code>, and <code>explain_test_failure</code>. See <a href="LIVE_TESTING_GUIDE.md"><code>LIVE_TESTING_GUIDE.md</code></a> for the full list of what is and is not an MCP tool.</p>
+<h3 id="how-to-pick-the-workflow-instead">How to pick the workflow instead</h3>
+<p><code>switch_workflow(target='livetesting')</code>, the workflow dropdown in the web dashboard, or <code>SageFs: Switch Workflow</code> in VS Code. This restarts the session. See <a href="#what-happens-when-you-switch">What happens when you switch</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: left;">REPL</th>
+<th style="text-align: left;">Live Testing</th>
+<th style="text-align: left;">Hot Reload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Live testing available</td>
+<td style="text-align: left;">✅ Turn it on</td>
+<td style="text-align: left;">✅ Already on</td>
+<td style="text-align: left;">✅ Turn it on</td>
+</tr>
+<tr>
+<td style="text-align: left;">Coverage tracking</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+</tr>
+<tr>
+<td style="text-align: left;">Failure narratives</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test source navigation</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+<td style="text-align: left;">✅ Works</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="real-world-scenarios">Real-World Scenarios</h2>
+<h3 id="scenario-1-im-designing-a-domain-model">Scenario 1: &ldquo;I'm designing a domain model&rdquo;</h3>
+<p><strong>Use REPL mode.</strong> You'll be reshaping types constantly:</p>
+<pre><code class="language-fsharp">type Order = { Items: Item list; Status: OrderStatus }  // v1
+// ... explore, test, think ...
+type Order = { Lines: OrderLine list; Status: OrderStatus; PlacedAt: DateTimeOffset }  // v2
+</code></pre>
+<p>REPL mode lets you redefine <code>Order</code> as many times as you need. Turn on live testing to get feedback as your tests catch up with each design change, or start the session in the <strong>Live Testing</strong> workflow so it is already on.</p>
+<h3 id="scenario-2-im-building-a-falco-web-app-with-datastar">Scenario 2: &ldquo;I'm building a Falco web app with Datastar&rdquo;</h3>
+<p><strong>Use Hot Reload mode</strong> (<code>target='live'</code>). Your types are defined in <code>.fs</code> files and are stable. You're iterating on handlers, views, and behavior:</p>
+<pre><code class="language-fsharp">let dashboardView model =
+  Elem.div [] [
+    Elem.h1 [] [ Text.raw (sprintf &quot;Welcome, %s&quot; model.UserName) ]
+    // Change this, save, browser updates instantly
+  ]
+</code></pre>
+<p>Save the file → Harmony re-points the method → SSE pushes to the browser → you see the change. (<code>dashboardView</code> is a function taking a parameter, which is what makes it patchable; see the shape matrix in <a href="hot-reload.md">Hot Reload</a>.) Turn live testing on to have your endpoint tests re-run too.</p>
+<h3 id="scenario-3-i-started-in-repl-mode-but-now-i-want-browser-hot-reload">Scenario 3: &ldquo;I started in REPL mode but now I want browser hot reload&rdquo;</h3>
+<p>Switch with <strong>SageFs: Switch Workflow</strong> in VS Code, the workflow dropdown in the web dashboard, or <code>switch_workflow(target='live')</code> over MCP. In Neovim run <code>:SageFsWorkflow hotreload</code>.</p>
+<p>Your REPL definitions are gone, but your <code>.fs</code> files reload automatically. The new Hot Reload session picks up right where your persisted code left off.</p>
+<h3 id="scenario-4-i-got-fs0037-duplicate-definition-of-type">Scenario 4: &ldquo;I got FS0037: Duplicate definition of type&rdquo;</h3>
+<p>You're in <strong>Hot Reload mode</strong> and tried to redefine a type in the REPL. You have two options:</p>
+<ol>
+<li><strong>Switch to REPL or Live Testing</strong> if you need to reshape the type (for example, the workflow dropdown in the web dashboard, or <code>switch_workflow(target='repl')</code>). Both keep full type redefinition.</li>
+<li><strong>Edit the <code>.fs</code> file instead</strong>: file-level type changes trigger a full reload that handles the redefinition correctly. It's REPL-level redefinition that's blocked.</li>
+</ol>
+<p>SageFs appends its own explanation to the FS0037 message when the session's REPL is
+expression-only (<a href="../SageFs.Core/WorkflowErrorContext.fs"><code>SageFs.Core/WorkflowErrorContext.fs</code></a>):</p>
+<blockquote>
+<p>🔄 Type redefinition is not available in the Hot Reload workflow (single-assembly FSI).
+Switch to the REPL workflow for full type redefinition: the switch_workflow MCP tool, the workflow dropdown in the web dashboard, or &lsquo;SageFs: Switch Workflow&rsquo; in VS Code.</p>
+</blockquote>
+<p>The hint is built from the closed set of clients that can switch (<code>SwitchSurface</code> in
+<code>WorkflowErrorContext.fs</code>): the MCP tool, the dashboard's workflow dropdown and VS Code.
+Neovim is not in that set yet, although <code>:SageFsWorkflow [name]</code> switches a session there now. The set was written when the command only showed the current workflow, and it has not been widened, so the hint does not name Neovim.</p>
+<hr />
+<h2 id="quick-reference">Quick Reference</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">REPL (default)</th>
+<th style="text-align: left;">Live Testing</th>
+<th style="text-align: left;">Hot Reload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong><code>SessionWorkflow</code> case</strong></td>
+<td style="text-align: left;"><code>Interactive</code></td>
+<td style="text-align: left;"><code>LiveTesting</code></td>
+<td style="text-align: left;"><code>HotReload</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Type redefinition</strong></td>
+<td style="text-align: left;">✅ Full</td>
+<td style="text-align: left;">✅ Full</td>
+<td style="text-align: left;">❌ FS0037</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Browser hot reload</strong></td>
+<td style="text-align: left;">❌ Manual refresh</td>
+<td style="text-align: left;">❌ Manual refresh</td>
+<td style="text-align: left;">✅ Automatic (see caveat)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Live testing</strong></td>
+<td style="text-align: left;">✅ Available, off by default</td>
+<td style="text-align: left;">✅ Armed automatically</td>
+<td style="text-align: left;">✅ Available, off by default</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Rerun trigger</strong></td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">Debounced keystrokes</td>
+<td style="text-align: left;">n/a</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Coverage &amp; diagnostics</strong></td>
+<td style="text-align: left;">✅ Full</td>
+<td style="text-align: left;">✅ Full</td>
+<td style="text-align: left;">✅ Full</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Best for</strong></td>
+<td style="text-align: left;">Prototyping, exploration, scripts</td>
+<td style="text-align: left;">TDD, red-green loops</td>
+<td style="text-align: left;">Web apps, UI iteration</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>FSI flag</strong></td>
+<td style="text-align: left;">(default)</td>
+<td style="text-align: left;">(default)</td>
+<td style="text-align: left;"><code>--multiemit-</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Switch target</strong></td>
+<td style="text-align: left;"><code>repl</code></td>
+<td style="text-align: left;"><code>livetesting</code></td>
+<td style="text-align: left;"><code>live</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Switch cost</strong></td>
+<td style="text-align: left;">REPL state lost; same session id from VS Code/dashboard, a new session id via the MCP tool</td>
+<td style="text-align: left;">REPL state lost; same session id from VS Code/dashboard, a new session id via the MCP tool</td>
+<td style="text-align: left;">REPL state lost; same session id from VS Code/dashboard, a new session id via the MCP tool</td>
+</tr>
+</tbody>
+</table>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

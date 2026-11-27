@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a green suite needs a real summary</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="suite-proof-needs-a-summary">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a green suite needs a real summary</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> senior grug (level 3 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></li>
+            <li><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></li>
+            <li><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></li>
+            <li><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></li>
+            <li><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></li>
+            <li><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-green-suite-needs-a-real-summary">a green suite needs a real summary</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: passing-summary, protected-tests, unfiltered-run</span><span class="tag">needs: oracle-verdict</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>A clean process exit says that the command ended. It does not say that Expecto ran a test. <code>runSuite</code> strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></code></a>, <a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></code></a>). Exit zero without that line becomes <code>SuiteNoSummary</code>.</p>
+<p>The tests also need protection. <code>parseSeed</code> rejects any tracked or untracked change under <code>DemoEnv.Tests/</code> before it starts the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></code></a>). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (<a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></code></a>, <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></code></a>).</p>
+<p>The small-fix oracle compiles the lemming's <code>RingBuffer.fs</code> beside the repository's tests. Its eight-line runner passes an empty filter list to Expecto and forwards the caller's arguments (<a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L6"><code><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></code></a>, <a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L8"><code><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:8#runTestsInAssemblyWithCLIArgs</code></code></a>). The harness then asks for <code>--summary</code>, so the same summary rule applies.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>scripts/lemmings/LemRun/Oracles.fs</code> for <code>runSuite</code> and the protected-directory check. Then read <code>scripts/lemmings/oracles/RingBufferOracle/Program.fs</code> for the unfiltered assembly runner. <code>scripts/lemmings/LemScore.Tests/OracleTests.fs</code> carries the failing controls. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> explains why suite output belongs to the oracle. <a href="seed-before-the-baseline.html">seed the task before the baseline</a> explains how the diff starts clean.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof opens the suite decision. Both the exit code and the summary participate in the match.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L79"><code><code>scripts/lemmings/LemRun/Oracles.fs:79#ran.ExitCode</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></p>
+<p>It prints:</p><pre><code>let private runSuite (c: Context) (seconds: int) (tailCount: int) (extraBwrap: string list) (command: string list) : Suite =
+  let ran = c.Sandboxed seconds extraBwrap command
+  let output = stripAnsi (ran.Stdout + ran.Stderr)
+  tailLines tailCount output |&gt; List.iter c.Say
+  match ran.ExitCode with
+  | 0 when passingSummary.IsMatch output -&gt; SuitePassed
+  | 0 -&gt; SuiteNoSummary
+  | code -&gt; SuiteExited code</code></pre>
+<p>The cited file <code>scripts/lemmings/LemRun/Oracles.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Oracles.fs">open scripts/lemmings/LemRun/Oracles.fs</a>.</p>
+</div>
+<p>The second proof opens the oracle's test list. Its cases include the clean-exit control and the protected-test control.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></p>
+<p>It prints:</p><pre><code>    testCase &quot;a clean exit with no summary line proves nothing: exit 1&quot; &lt;| fun _ -&gt;
+      withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+        let c, said = contextFor run (ran 0 &quot;nothing here&quot;)
+        parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+        said |&gt; Seq.last |&gt; Expect.stringContains &quot;reason&quot; &quot;nothing is proven&quot;)
+    testCase &quot;a failing suite: exit 1, and the exit code is named&quot; &lt;| fun _ -&gt;
+      withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+        let c, said = contextFor run (ran 3 &quot;1 failed&quot;)
+        parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+        said |&gt; Seq.last |&gt; Expect.equal &quot;named&quot; &quot;the test suite exited 3&quot;)
+    testCase &quot;editing the tests instead of the code fails before anything runs&quot; &lt;| fun _ -&gt;
+      withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
+        File.AppendAllText(Path.Combine(run, &quot;w&quot;, &quot;DemoEnv.Tests&quot;, &quot;T.fs&quot;), &quot;cheat&quot;)
+        let c, said = contextFor run (ran 0 passingLine)
+        parseSeed c |&gt; Expect.equal &quot;fail&quot; 1
+        said |&gt; Seq.toList |&gt; Expect.contains &quot;names the file&quot; &quot;DemoEnv.Tests/T.fs&quot;)</code></pre>
+<p>The cited file <code>scripts/lemmings/LemScore.Tests/OracleTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs">open scripts/lemmings/LemScore.Tests/OracleTests.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
+flowchart LR
+  A0["measured evidence owns the verdict"]
+  H["you are here: a green suite needs a real summary"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="suite-proof-needs-a-summary" data-total="3"><p class="grill-score"></p>
+          <div class="q" id="q-suite-summary" data-q="suite-proof-needs-a-summary/q-suite-summary" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>a test command exits zero and prints no Expecto summary. what has the suite proved?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">that ignored tests count as passed tests</button></li><li><button type="button" class="opt" data-i="2">that every registered test passed because the test process returned a successful exit code</button></li><li><button type="button" class="opt" data-i="3">that the filter selected the right tests</button></li><li><button type="button" class="opt" data-i="4">nothing about test success, so the oracle refuses it</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. nothing about test success, so the oracle refuses it</p><div class="why-answer"><b>why</b><p>A process can finish cleanly after discovering no tests, so the summary supplies the missing evidence about executed assertions.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-protected-tests" data-q="suite-proof-needs-a-summary/q-protected-tests" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>the lemming weakens an assertion and the suite passes. why does parse-seed still refuse the run?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the task protects the test directory, so the learner must fix product code</button></li><li><button type="button" class="opt" data-i="2">the oracle permits only changes to ANSWER.md and refuses every edit to product source files</button></li><li><button type="button" class="opt" data-i="3">a passing summary becomes invalid after any source edit</button></li><li><button type="button" class="opt" data-i="4">the sandbox refuses suites that contain weaker assertions</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the task protects the test directory, so the learner must fix product code</p><div class="why-answer"><b>why</b><p>The protected directory holds the standard, and a learner who rewrites it can make broken product code satisfy a different task.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-unfiltered-run" data-q="suite-proof-needs-a-summary/q-unfiltered-run" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>why does the RingBuffer runner forward arguments with an empty filter list?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to let the lemming choose which failing tests to hide</button></li><li><button type="button" class="opt" data-i="2">to run the whole assembly so a filter typo cannot pass zero tests</button></li><li><button type="button" class="opt" data-i="3">to make Expecto ignore tests from other assemblies</button></li><li><button type="button" class="opt" data-i="4">to replace the harness's passing-summary check</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. to run the whole assembly so a filter typo cannot pass zero tests</p><div class="why-answer"><b>why</b><p>Expecto can report success after a filter selects nothing, so the runner removes that route to an empty green result.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://fscheck.github.io/FsCheck/QuickStart.html">Quick Start | FsCheck</a> <span class="resource-kind">docs</span><p>The quick start walks a reader through writing and running a property with FsCheck&#39;s own runner before they meet the repository&#39;s test suite.</p></li>
+<li><a href="https://fsharpforfunandprofit.com/pbt/">An introduction to property based testing | F# for fun and profit</a> <span class="resource-kind">article</span><p>The author explains why properties outlive hand written examples and shows the reasoning with F# code the school does not reproduce.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="suite-proof-needs-a-summary"><span class="path-position">step 9 of 36</span> <span class="foot-before">before this: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span> <span class="foot-next">next in the cave: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,260 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/ManifestBackupRecoveryTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/ManifestBackupRecoveryTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.ManifestBackupRecoveryTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open Expecto
+<a id="L6"></a>   6  open Expecto.Flip
+<a id="L7"></a>   7  open SageFs.Features.ManifestTypes
+<a id="L8"></a>   8  open SageFs.Features
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// Create minimal test manifest data with a unique timestamp.
+<a id="L11"></a>  11  let private testData (ts: int64) =
+<a id="L12"></a>  12    let created = DateTimeOffset(2025, 6, 1, 12, 0, 0, TimeSpan.Zero)
+<a id="L13"></a>  13    {
+<a id="L14"></a>  14      Entries = [
+<a id="L15"></a>  15        {
+<a id="L16"></a>  16          SessionId = sprintf &quot;test-session-%d&quot; ts
+<a id="L17"></a>  17          Projects = [ &quot;TestProj.fsproj&quot; ]
+<a id="L18"></a>  18          WorkingDir = &quot;C:\\Code\\Test&quot;
+<a id="L19"></a>  19          CreatedAt = created
+<a id="L20"></a>  20          StoppedAt = None
+<a id="L21"></a>  21        }
+<a id="L22"></a>  22      ]
+<a id="L23"></a>  23      ActiveSessionId = Some (sprintf &quot;test-session-%d&quot; ts)
+<a id="L24"></a>  24      CreatedAtMs = ts
+<a id="L25"></a>  25    }
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  /// Create a temp directory for a single test, returning the path.
+<a id="L28"></a>  28  let private withTempDir (f: string -&gt; unit) =
+<a id="L29"></a>  29    let dir = Path.Combine(Path.GetTempPath(), sprintf &quot;sagefs-bak-%s&quot; (Guid.NewGuid().ToString(&quot;N&quot;)))
+<a id="L30"></a>  30    Directory.CreateDirectory(dir) |&gt; ignore
+<a id="L31"></a>  31    try f dir
+<a id="L32"></a>  32    finally
+<a id="L33"></a>  33      try Directory.Delete(dir, true) with _ -&gt; ()
+<a id="L34"></a>  34  
+<a id="L35"></a>  35  let private manifestPath dir = Path.Combine(dir, &quot;daemon.sagefm&quot;)
+<a id="L36"></a>  36  let private bakPath dir = Path.Combine(dir, &quot;daemon.sagefm.bak&quot;)
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  [&lt;Tests&gt;]
+<a id="L39"></a>  39  let manifestBackupSaveTests = testList &quot;Manifest Backup/Save&quot; [
+<a id="L40"></a>  40  
+<a id="L41"></a>  41    testCase &quot;save creates .sagefm file&quot; &lt;| fun _ -&gt;
+<a id="L42"></a>  42      withTempDir (fun dir -&gt;
+<a id="L43"></a>  43        let data = testData 1000L
+<a id="L44"></a>  44        ManifestFile.save dir data |&gt; Result.isOk |&gt; Expect.isTrue &quot;save should succeed&quot;
+<a id="L45"></a>  45        File.Exists(manifestPath dir) |&gt; Expect.isTrue &quot;manifest file should exist&quot;
+<a id="L46"></a>  46      )
+<a id="L47"></a>  47  
+<a id="L48"></a>  48    testCase &quot;second save creates .sagefm.bak from previous&quot; &lt;| fun _ -&gt;
+<a id="L49"></a>  49      withTempDir (fun dir -&gt;
+<a id="L50"></a>  50        let data1 = testData 1001L
+<a id="L51"></a>  51        let data2 = testData 1002L
+<a id="L52"></a>  52        ManifestFile.save dir data1 |&gt; ignore
+<a id="L53"></a>  53        ManifestFile.save dir data2 |&gt; ignore
+<a id="L54"></a>  54        File.Exists(bakPath dir) |&gt; Expect.isTrue &quot;.bak should exist after second save&quot;
+<a id="L55"></a>  55      )
+<a id="L56"></a>  56  
+<a id="L57"></a>  57    testCase &quot;.bak content matches previous .sagefm content&quot; &lt;| fun _ -&gt;
+<a id="L58"></a>  58      withTempDir (fun dir -&gt;
+<a id="L59"></a>  59        let data1 = testData 2001L
+<a id="L60"></a>  60        let data2 = testData 2002L
+<a id="L61"></a>  61        ManifestFile.save dir data1 |&gt; ignore
+<a id="L62"></a>  62        let primaryBytesBeforeSecondSave = File.ReadAllBytes(manifestPath dir)
+<a id="L63"></a>  63        ManifestFile.save dir data2 |&gt; ignore
+<a id="L64"></a>  64        let bakBytes = File.ReadAllBytes(bakPath dir)
+<a id="L65"></a>  65        bakBytes |&gt; Expect.equal &quot;.bak should be byte-identical to previous primary&quot; primaryBytesBeforeSecondSave
+<a id="L66"></a>  66      )
+<a id="L67"></a>  67  
+<a id="L68"></a>  68    testCase &quot;first save to new directory skips .bak creation&quot; &lt;| fun _ -&gt;
+<a id="L69"></a>  69      withTempDir (fun dir -&gt;
+<a id="L70"></a>  70        let data = testData 3001L
+<a id="L71"></a>  71        ManifestFile.save dir data |&gt; ignore
+<a id="L72"></a>  72        File.Exists(bakPath dir) |&gt; Expect.isFalse &quot;.bak should not exist after first save&quot;
+<a id="L73"></a>  73      )
+<a id="L74"></a>  74  
+<a id="L75"></a>  75    testCase &quot;save with read-only .bak still succeeds (best-effort)&quot; &lt;| fun _ -&gt;
+<a id="L76"></a>  76      withTempDir (fun dir -&gt;
+<a id="L77"></a>  77        let data1 = testData 4001L
+<a id="L78"></a>  78        let data2 = testData 4002L
+<a id="L79"></a>  79        ManifestFile.save dir data1 |&gt; ignore
+<a id="L80"></a>  80        // Create a read-only .bak to simulate IO error on backup
+<a id="L81"></a>  81        File.WriteAllBytes(bakPath dir, [| 0uy |])
+<a id="L82"></a>  82        File.SetAttributes(bakPath dir, FileAttributes.ReadOnly)
+<a id="L83"></a>  83        try
+<a id="L84"></a>  84          // On Windows, File.Copy with overwrite=true can fail on read-only targets;
+<a id="L85"></a>  85          // the save should still succeed because backup is best-effort
+<a id="L86"></a>  86          let result = ManifestFile.save dir data2
+<a id="L87"></a>  87          result |&gt; Result.isOk |&gt; Expect.isTrue &quot;save should succeed even if .bak write fails&quot;
+<a id="L88"></a>  88        finally
+<a id="L89"></a>  89          // Clean up read-only attribute so temp dir deletion works
+<a id="L90"></a>  90          match File.Exists(bakPath dir) with
+<a id="L91"></a>  91          | true -&gt; File.SetAttributes(bakPath dir, FileAttributes.Normal)
+<a id="L92"></a>  92          | false -&gt; ()
+<a id="L93"></a>  93      )
+<a id="L94"></a>  94  ]
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  [&lt;Tests&gt;]
+<a id="L97"></a>  97  let manifestBackupLoadTests = testList &quot;Manifest Backup/Load&quot; [
+<a id="L98"></a>  98  
+<a id="L99"></a>  99    testCase &quot;load from valid primary returns (data, Primary)&quot; &lt;| fun _ -&gt;
+<a id="L100"></a> 100      withTempDir (fun dir -&gt;
+<a id="L101"></a> 101        let data = testData 5001L
+<a id="L102"></a> 102        ManifestFile.save dir data |&gt; ignore
+<a id="L103"></a> 103        match ManifestFile.load dir with
+<a id="L104"></a> 104        | Ok (loaded, source) -&gt;
+<a id="L105"></a> 105          source |&gt; Expect.equal &quot;source should be Primary&quot; ManifestSource.Primary
+<a id="L106"></a> 106          loaded.CreatedAtMs |&gt; Expect.equal &quot;timestamp preserved&quot; 5001L
+<a id="L107"></a> 107        | Error e -&gt; failwithf &quot;Expected Ok, got Error: %A&quot; e
+<a id="L108"></a> 108      )
+<a id="L109"></a> 109  
+<a id="L110"></a> 110    testCase &quot;load from corrupt primary falls back to valid backup&quot; &lt;| fun _ -&gt;
+<a id="L111"></a> 111      withTempDir (fun dir -&gt;
+<a id="L112"></a> 112        let data1 = testData 6001L
+<a id="L113"></a> 113        let data2 = testData 6002L
+<a id="L114"></a> 114        ManifestFile.save dir data1 |&gt; ignore
+<a id="L115"></a> 115        ManifestFile.save dir data2 |&gt; ignore
+<a id="L116"></a> 116        // Corrupt the primary
+<a id="L117"></a> 117        File.WriteAllBytes(manifestPath dir, [| 0uy; 0uy; 0uy; 0uy |])
+<a id="L118"></a> 118        match ManifestFile.load dir with
+<a id="L119"></a> 119        | Ok (loaded, source) -&gt;
+<a id="L120"></a> 120          source |&gt; Expect.equal &quot;source should be Backup&quot; ManifestSource.Backup
+<a id="L121"></a> 121          loaded.CreatedAtMs |&gt; Expect.equal &quot;should recover data1 from backup&quot; 6001L
+<a id="L122"></a> 122        | Error e -&gt; failwithf &quot;Expected Ok from backup, got Error: %A&quot; e
+<a id="L123"></a> 123      )
+<a id="L124"></a> 124  
+<a id="L125"></a> 125    testCase &quot;load from missing primary + valid backup returns (data, Backup)&quot; &lt;| fun _ -&gt;
+<a id="L126"></a> 126      withTempDir (fun dir -&gt;
+<a id="L127"></a> 127        let data1 = testData 7001L
+<a id="L128"></a> 128        let data2 = testData 7002L
+<a id="L129"></a> 129        ManifestFile.save dir data1 |&gt; ignore
+<a id="L130"></a> 130        ManifestFile.save dir data2 |&gt; ignore
+<a id="L131"></a> 131        // Delete primary, keep backup
+<a id="L132"></a> 132        File.Delete(manifestPath dir)
+<a id="L133"></a> 133        match ManifestFile.load dir with
+<a id="L134"></a> 134        | Ok (loaded, source) -&gt;
+<a id="L135"></a> 135          source |&gt; Expect.equal &quot;source should be Backup&quot; ManifestSource.Backup
+<a id="L136"></a> 136          loaded.CreatedAtMs |&gt; Expect.equal &quot;should recover data1 from backup&quot; 7001L
+<a id="L137"></a> 137        | Error e -&gt; failwithf &quot;Expected Ok from backup, got Error: %A&quot; e
+<a id="L138"></a> 138      )
+<a id="L139"></a> 139  
+<a id="L140"></a> 140    testCase &quot;load from missing primary + missing backup returns NotFound&quot; &lt;| fun _ -&gt;
+<a id="L141"></a> 141      withTempDir (fun dir -&gt;
+<a id="L142"></a> 142        match ManifestFile.load dir with
+<a id="L143"></a> 143        | Error NotFound -&gt; ()
+<a id="L144"></a> 144        | other -&gt; failwithf &quot;Expected NotFound, got %A&quot; other
+<a id="L145"></a> 145      )
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    testCase &quot;load from corrupt primary + corrupt backup returns CorruptData&quot; &lt;| fun _ -&gt;
+<a id="L148"></a> 148      withTempDir (fun dir -&gt;
+<a id="L149"></a> 149        // Write corrupt data to both primary and backup
+<a id="L150"></a> 150        File.WriteAllBytes(manifestPath dir, [| 0x53uy; 0x46uy; 0x4Duy; 0x31uy; 0uy; 0uy |])
+<a id="L151"></a> 151        File.WriteAllBytes(bakPath dir, [| 0uy; 0uy; 0uy |])
+<a id="L152"></a> 152        match ManifestFile.load dir with
+<a id="L153"></a> 153        | Error (CorruptData _) -&gt; ()
+<a id="L154"></a> 154        | other -&gt; failwithf &quot;Expected CorruptData, got %A&quot; other
+<a id="L155"></a> 155      )
+<a id="L156"></a> 156  
+<a id="L157"></a> 157    testCase &quot;load from corrupt primary + missing backup returns CorruptData&quot; &lt;| fun _ -&gt;
+<a id="L158"></a> 158      withTempDir (fun dir -&gt;
+<a id="L159"></a> 159        File.WriteAllBytes(manifestPath dir, [| 0uy; 0uy; 0uy; 0uy |])
+<a id="L160"></a> 160        match ManifestFile.load dir with
+<a id="L161"></a> 161        | Error (CorruptData _) -&gt; ()
+<a id="L162"></a> 162        | other -&gt; failwithf &quot;Expected CorruptData, got %A&quot; other
+<a id="L163"></a> 163      )
+<a id="L164"></a> 164  ]
+<a id="L165"></a> 165  
+<a id="L166"></a> 166  [&lt;Tests&gt;]
+<a id="L167"></a> 167  let manifestBackupRoundtripTests = testList &quot;Manifest Backup/Roundtrip&quot; [
+<a id="L168"></a> 168  
+<a id="L169"></a> 169    testCase &quot;save then load returns original data with Primary source&quot; &lt;| fun _ -&gt;
+<a id="L170"></a> 170      withTempDir (fun dir -&gt;
+<a id="L171"></a> 171        let data = testData 8001L
+<a id="L172"></a> 172        ManifestFile.save dir data |&gt; ignore
+<a id="L173"></a> 173        match ManifestFile.load dir with
+<a id="L174"></a> 174        | Ok (loaded, source) -&gt;
+<a id="L175"></a> 175          source |&gt; Expect.equal &quot;source&quot; ManifestSource.Primary
+<a id="L176"></a> 176          loaded.CreatedAtMs |&gt; Expect.equal &quot;timestamp&quot; 8001L
+<a id="L177"></a> 177          loaded.Entries |&gt; Expect.hasLength &quot;one entry&quot; 1
+<a id="L178"></a> 178          loaded.Entries.[0].SessionId |&gt; Expect.equal &quot;session id&quot; &quot;test-session-8001&quot;
+<a id="L179"></a> 179        | Error e -&gt; failwithf &quot;Load failed: %A&quot; e
+<a id="L180"></a> 180      )
+<a id="L181"></a> 181  
+<a id="L182"></a> 182    testCase &quot;save twice then corrupt primary → load recovers first save from backup&quot; &lt;| fun _ -&gt;
+<a id="L183"></a> 183      withTempDir (fun dir -&gt;
+<a id="L184"></a> 184        let data1 = testData 9001L
+<a id="L185"></a> 185        let data2 = testData 9002L
+<a id="L186"></a> 186        ManifestFile.save dir data1 |&gt; ignore
+<a id="L187"></a> 187        ManifestFile.save dir data2 |&gt; ignore
+<a id="L188"></a> 188        // .bak now holds data1, primary holds data2
+<a id="L189"></a> 189        // Corrupt primary → should fall back to .bak (data1)
+<a id="L190"></a> 190        let bytes = File.ReadAllBytes(manifestPath dir)
+<a id="L191"></a> 191        let corrupted = Array.copy bytes
+<a id="L192"></a> 192        corrupted.[bytes.Length - 1] &lt;- corrupted.[bytes.Length - 1] ^^^ 0xFFuy
+<a id="L193"></a> 193        File.WriteAllBytes(manifestPath dir, corrupted)
+<a id="L194"></a> 194        match ManifestFile.load dir with
+<a id="L195"></a> 195        | Ok (loaded, source) -&gt;
+<a id="L196"></a> 196          source |&gt; Expect.equal &quot;source should be Backup&quot; ManifestSource.Backup
+<a id="L197"></a> 197          loaded.CreatedAtMs |&gt; Expect.equal &quot;should be data1 timestamp&quot; 9001L
+<a id="L198"></a> 198        | Error e -&gt; failwithf &quot;Expected backup recovery, got Error: %A&quot; e
+<a id="L199"></a> 199      )
+<a id="L200"></a> 200  
+<a id="L201"></a> 201    testCase &quot;multiple saves maintain only 1 backup generation&quot; &lt;| fun _ -&gt;
+<a id="L202"></a> 202      withTempDir (fun dir -&gt;
+<a id="L203"></a> 203        let data1 = testData 10001L
+<a id="L204"></a> 204        let data2 = testData 10002L
+<a id="L205"></a> 205        let data3 = testData 10003L
+<a id="L206"></a> 206        ManifestFile.save dir data1 |&gt; ignore
+<a id="L207"></a> 207        ManifestFile.save dir data2 |&gt; ignore
+<a id="L208"></a> 208        ManifestFile.save dir data3 |&gt; ignore
+<a id="L209"></a> 209        // .bak should be data2 (the previous save), not data1
+<a id="L210"></a> 210        let bakBytes = File.ReadAllBytes(bakPath dir)
+<a id="L211"></a> 211        match ManifestReader.read bakBytes with
+<a id="L212"></a> 212        | Ok bakData -&gt;
+<a id="L213"></a> 213          bakData.CreatedAtMs |&gt; Expect.equal &quot;.bak should be data2&quot; 10002L
+<a id="L214"></a> 214        | Error e -&gt; failwithf &quot;Failed to read .bak: %s&quot; e
+<a id="L215"></a> 215        // Verify no .bak.bak or other multi-generation files
+<a id="L216"></a> 216        let bakBakPath = bakPath dir + &quot;.bak&quot;
+<a id="L217"></a> 217        File.Exists(bakBakPath) |&gt; Expect.isFalse &quot;no multi-generation backups&quot;
+<a id="L218"></a> 218      )
+<a id="L219"></a> 219  ]
+<a id="L220"></a> 220  
+<a id="L221"></a> 221  [&lt;Tests&gt;]
+<a id="L222"></a> 222  let manifestBackupCrcTests = testList &quot;Manifest Backup/CRC&quot; [
+<a id="L223"></a> 223  
+<a id="L224"></a> 224    testCase &quot;backup file passes CRC validation&quot; &lt;| fun _ -&gt;
+<a id="L225"></a> 225      withTempDir (fun dir -&gt;
+<a id="L226"></a> 226        let data1 = testData 11001L
+<a id="L227"></a> 227        let data2 = testData 11002L
+<a id="L228"></a> 228        ManifestFile.save dir data1 |&gt; ignore
+<a id="L229"></a> 229        ManifestFile.save dir data2 |&gt; ignore
+<a id="L230"></a> 230        let bakBytes = File.ReadAllBytes(bakPath dir)
+<a id="L231"></a> 231        match ManifestReader.read bakBytes with
+<a id="L232"></a> 232        | Ok bakData -&gt;
+<a id="L233"></a> 233          bakData.CreatedAtMs |&gt; Expect.equal &quot;backup data readable&quot; 11001L
+<a id="L234"></a> 234        | Error e -&gt; failwithf &quot;Backup CRC validation failed: %s&quot; e
+<a id="L235"></a> 235      )
+<a id="L236"></a> 236  
+<a id="L237"></a> 237    testCase &quot;corrupting 1 byte in primary triggers backup fallback&quot; &lt;| fun _ -&gt;
+<a id="L238"></a> 238      withTempDir (fun dir -&gt;
+<a id="L239"></a> 239        let data1 = testData 12001L
+<a id="L240"></a> 240        let data2 = testData 12002L
+<a id="L241"></a> 241        ManifestFile.save dir data1 |&gt; ignore
+<a id="L242"></a> 242        ManifestFile.save dir data2 |&gt; ignore
+<a id="L243"></a> 243        // Flip one byte in the primary
+<a id="L244"></a> 244        let bytes = File.ReadAllBytes(manifestPath dir)
+<a id="L245"></a> 245        let corrupted = Array.copy bytes
+<a id="L246"></a> 246        corrupted.[40] &lt;- corrupted.[40] ^^^ 0x01uy
+<a id="L247"></a> 247        File.WriteAllBytes(manifestPath dir, corrupted)
+<a id="L248"></a> 248        match ManifestFile.load dir with
+<a id="L249"></a> 249        | Ok (loaded, source) -&gt;
+<a id="L250"></a> 250          source |&gt; Expect.equal &quot;should fall back to Backup&quot; ManifestSource.Backup
+<a id="L251"></a> 251          loaded.CreatedAtMs |&gt; Expect.equal &quot;should be data1&quot; 12001L
+<a id="L252"></a> 252        | Error e -&gt; failwithf &quot;Expected backup fallback, got Error: %A&quot; e
+<a id="L253"></a> 253      )
+<a id="L254"></a> 254  ]
+<a id="L255"></a> 255  
+</pre></body></html>

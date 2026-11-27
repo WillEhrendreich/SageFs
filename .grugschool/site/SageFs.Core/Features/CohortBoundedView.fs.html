@@ -1,0 +1,129 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/CohortBoundedView.fs</title></head><body>
+<p><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/CohortBoundedView.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs.Features
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open SageFs.Cohort
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// Bounded rows for the cohort&#39;s read surfaces (the dashboard panel and
+<a id="L6"></a>   6  /// `get_cohort_status`). `Cohort.Retention` bounds what `CohortState` KEEPS;
+<a id="L7"></a>   7  /// this bounds what a surface DRAWS in the meantime, so a burst of stale
+<a id="L8"></a>   8  /// members/claims/landings can never grow a panel without limit. Truncation is
+<a id="L9"></a>   9  /// never silent: every view carries how many rows it hid, by class, so the
+<a id="L10"></a>  10  /// surface can say &quot;+35 more claims (35 orphaned)&quot;.
+<a id="L11"></a>  11  ///
+<a id="L12"></a>  12  /// Shown rows are chosen most-actionable-first — a class&#39;s position in its DU
+<a id="L13"></a>  13  /// declaration IS its priority (F# orders DU cases by declaration), so a live
+<a id="L14"></a>  14  /// `Held` claim is never hidden behind stale orphans — and rows of one class
+<a id="L15"></a>  15  /// keep frame (index) order, so a re-render of an unchanged frame is stable.
+<a id="L16"></a>  16  module CohortBoundedView =
+<a id="L17"></a>  17  
+<a id="L18"></a>  18    /// Rows drawn per list before the overflow indicator takes over.
+<a id="L19"></a>  19    let rowCap = 10
+<a id="L20"></a>  20  
+<a id="L21"></a>  21    /// Declaration order = display priority. Do not reorder casually.
+<a id="L22"></a>  22    [&lt;RequireQualifiedAccess&gt;]
+<a id="L23"></a>  23    type ClaimClass =
+<a id="L24"></a>  24      | HeldClaim
+<a id="L25"></a>  25      | OrphanedClaim
+<a id="L26"></a>  26      | ReleasedClaim
+<a id="L27"></a>  27  
+<a id="L28"></a>  28    [&lt;RequireQualifiedAccess&gt;]
+<a id="L29"></a>  29    type MemberClass =
+<a id="L30"></a>  30      | PresentMember
+<a id="L31"></a>  31      | DepartedMember
+<a id="L32"></a>  32  
+<a id="L33"></a>  33    [&lt;RequireQualifiedAccess&gt;]
+<a id="L34"></a>  34    type LandingClass =
+<a id="L35"></a>  35      | LiveLanding
+<a id="L36"></a>  36      | SettledLanding
+<a id="L37"></a>  37  
+<a id="L38"></a>  38    /// `Shown` are indices into the frame&#39;s index-aligned arrays. `HiddenByClass`
+<a id="L39"></a>  39    /// carries only classes with something hidden.
+<a id="L40"></a>  40    type BoundedView&lt;&#39;c when &#39;c: comparison&gt; = {
+<a id="L41"></a>  41      Shown: int[]
+<a id="L42"></a>  42      HiddenTotal: int
+<a id="L43"></a>  43      HiddenByClass: Map&lt;&#39;c, int&gt;
+<a id="L44"></a>  44    }
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    let bound (cap: int) (classOf: int -&gt; &#39;c) (count: int) : BoundedView&lt;&#39;c&gt; =
+<a id="L47"></a>  47      let ordered = Array.init count id |&gt; Array.sortBy (fun i -&gt; classOf i, i)
+<a id="L48"></a>  48      let shown = ordered |&gt; Array.truncate (max 0 cap)
+<a id="L49"></a>  49      let hidden = ordered |&gt; Array.skip shown.Length
+<a id="L50"></a>  50      { Shown = shown
+<a id="L51"></a>  51        HiddenTotal = hidden.Length
+<a id="L52"></a>  52        HiddenByClass = hidden |&gt; Array.countBy classOf |&gt; Map.ofArray }
+<a id="L53"></a>  53  
+<a id="L54"></a>  54    /// TWIN — the naive shape a list gets when nobody thinks about bounds:
+<a id="L55"></a>  55    /// take the first `cap` rows in frame order and say nothing about the rest.
+<a id="L56"></a>  56    /// NOT wired into any product path; `CohortBoundedViewTests` proves it hides
+<a id="L57"></a>  57    /// live claims behind stale ones with no indicator.
+<a id="L58"></a>  58    let truncateTwin (cap: int) (count: int) : int[] =
+<a id="L59"></a>  59      Array.init count id |&gt; Array.truncate (max 0 cap)
+<a id="L60"></a>  60  
+<a id="L61"></a>  61    let private overflowLabel (noun: string) (nameOf: &#39;c -&gt; string) (view: BoundedView&lt;&#39;c&gt;) : string =
+<a id="L62"></a>  62      match view.HiddenTotal with
+<a id="L63"></a>  63      | 0 -&gt; &quot;&quot;
+<a id="L64"></a>  64      | hidden -&gt;
+<a id="L65"></a>  65        let breakdown =
+<a id="L66"></a>  66          view.HiddenByClass
+<a id="L67"></a>  67          |&gt; Map.toList
+<a id="L68"></a>  68          |&gt; List.map (fun (c, n) -&gt; sprintf &quot;%d %s&quot; n (nameOf c))
+<a id="L69"></a>  69          |&gt; String.concat &quot;, &quot;
+<a id="L70"></a>  70        sprintf &quot;+%d more %s (%s)&quot; hidden noun breakdown
+<a id="L71"></a>  71  
+<a id="L72"></a>  72    let claimOverflowLabel (view: BoundedView&lt;ClaimClass&gt;) : string =
+<a id="L73"></a>  73      overflowLabel &quot;claims&quot;
+<a id="L74"></a>  74        (function
+<a id="L75"></a>  75          | ClaimClass.HeldClaim -&gt; &quot;held&quot;
+<a id="L76"></a>  76          | ClaimClass.OrphanedClaim -&gt; &quot;orphaned&quot;
+<a id="L77"></a>  77          | ClaimClass.ReleasedClaim -&gt; &quot;released&quot;)
+<a id="L78"></a>  78        view
+<a id="L79"></a>  79  
+<a id="L80"></a>  80    let memberOverflowLabel (view: BoundedView&lt;MemberClass&gt;) : string =
+<a id="L81"></a>  81      overflowLabel &quot;members&quot;
+<a id="L82"></a>  82        (function
+<a id="L83"></a>  83          | MemberClass.PresentMember -&gt; &quot;present&quot;
+<a id="L84"></a>  84          | MemberClass.DepartedMember -&gt; &quot;departed&quot;)
+<a id="L85"></a>  85        view
+<a id="L86"></a>  86  
+<a id="L87"></a>  87    let landingOverflowLabel (view: BoundedView&lt;LandingClass&gt;) : string =
+<a id="L88"></a>  88      overflowLabel &quot;landings&quot;
+<a id="L89"></a>  89        (function
+<a id="L90"></a>  90          | LandingClass.LiveLanding -&gt; &quot;live&quot;
+<a id="L91"></a>  91          | LandingClass.SettledLanding -&gt; &quot;settled&quot;)
+<a id="L92"></a>  92        view
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    // ── frame projections ──────────────────────────────────────────────────
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    let claims (cap: int) (frame: CohortFrame&lt;&#39;m&gt;) : BoundedView&lt;ClaimClass&gt; =
+<a id="L97"></a>  97      bound cap
+<a id="L98"></a>  98        (fun i -&gt;
+<a id="L99"></a>  99          match frame.ClaimState.[i] with
+<a id="L100"></a> 100          | ClaimState.Held _ -&gt; ClaimClass.HeldClaim
+<a id="L101"></a> 101          | ClaimState.Orphaned _ -&gt; ClaimClass.OrphanedClaim
+<a id="L102"></a> 102          | ClaimState.Released _ -&gt; ClaimClass.ReleasedClaim)
+<a id="L103"></a> 103        frame.ClaimIds.Length
+<a id="L104"></a> 104  
+<a id="L105"></a> 105    let members (cap: int) (frame: CohortFrame&lt;&#39;m&gt;) : BoundedView&lt;MemberClass&gt; =
+<a id="L106"></a> 106      bound cap
+<a id="L107"></a> 107        (fun i -&gt;
+<a id="L108"></a> 108          match frame.MemberSeat.[i] with
+<a id="L109"></a> 109          | SeatState.Present -&gt; MemberClass.PresentMember
+<a id="L110"></a> 110          | SeatState.Departed _ -&gt; MemberClass.DepartedMember)
+<a id="L111"></a> 111        frame.MemberIds.Length
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    let landings (cap: int) (frame: CohortFrame&lt;&#39;m&gt;) : BoundedView&lt;LandingClass&gt; =
+<a id="L114"></a> 114      bound cap
+<a id="L115"></a> 115        (fun i -&gt;
+<a id="L116"></a> 116          match frame.LandingState.[i] with
+<a id="L117"></a> 117          | LandingState.Queued
+<a id="L118"></a> 118          | LandingState.Rebasing _
+<a id="L119"></a> 119          | LandingState.Verifying _ -&gt; LandingClass.LiveLanding
+<a id="L120"></a> 120          | LandingState.Blocked _
+<a id="L121"></a> 121          | LandingState.Landed _
+<a id="L122"></a> 122          | LandingState.Withdrawn -&gt; LandingClass.SettledLanding)
+<a id="L123"></a> 123        frame.LandingIds.Length
+<a id="L124"></a> 124  
+</pre></body></html>

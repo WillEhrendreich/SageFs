@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore.Tests/ClassifyTests.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/ClassifyTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module LemScore.Tests.ClassifyTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open Expecto
+<a id="L4"></a>   4  open Expecto.Flip
+<a id="L5"></a>   5  open LemScore.Types
+<a id="L6"></a>   6  open LemScore.CmdcStream
+<a id="L7"></a>   7  open LemScore.Classify
+<a id="L8"></a>   8  open LemScore.Tests.Samples
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  let private facts (s: RunStream) (exitCode: int) (oracle: OracleVerdict) : RunFacts =
+<a id="L11"></a>  11    { Stream = s; CmdcExit = exitCode; Oracle = oracle; OracleOutput = &quot;oracle said no&quot;; Cleanup = Clean; ResidueSessions = [] }
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  let private okSession = &quot;State Ready, loadedProjects [DemoEnv]&quot;
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  /// A clean run: status check, session, eval, reset, eval.
+<a id="L16"></a>  16  let private cleanRun : RunStream =
+<a id="L17"></a>  17    stream
+<a id="L18"></a>  18      [ sagefsCall 1 &quot;get_daemon_status&quot; &quot;{}&quot; &quot;&quot;&quot;{&quot;state&quot;:&quot;Ready&quot;}&quot;&quot;&quot;
+<a id="L19"></a>  19        sagefsCall 2 &quot;create_project_session&quot; &quot;{}&quot; &quot;session abc12345 created&quot;
+<a id="L20"></a>  20        sagefsCall 3 &quot;get_session_status&quot; &quot;{}&quot; okSession
+<a id="L21"></a>  21        sagefsCall 4 &quot;send_fsharp_code&quot; &quot;{}&quot; &quot;val it: int = 1&quot; ]
+<a id="L22"></a>  22      finishedOk
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  let private stageOf (a: Assessment) = a.FellOver |&gt; List.map _.Stage
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  [&lt;Tests&gt;]
+<a id="L27"></a>  27  let outcomeTests =
+<a id="L28"></a>  28    testList &quot;Classify outcome&quot; [
+<a id="L29"></a>  29      testCase &quot;oracle passed with nothing to recover from is Pass&quot; &lt;| fun _ -&gt;
+<a id="L30"></a>  30        (assess (facts cleanRun 0 OraclePassed)).Outcome |&gt; Expect.equal &quot;outcome&quot; Pass
+<a id="L31"></a>  31  
+<a id="L32"></a>  32      testCase &quot;oracle passed after a SageFs error is PassWithRecovery&quot; &lt;| fun _ -&gt;
+<a id="L33"></a>  33        let s =
+<a id="L34"></a>  34          stream
+<a id="L35"></a>  35            [ sagefsCall 1 &quot;create_project_session&quot; &quot;{}&quot; &quot;Failed to create session: bad path → Next: use an absolute path&quot;
+<a id="L36"></a>  36              sagefsCall 2 &quot;create_project_session&quot; &quot;{}&quot; &quot;session abc12345 created&quot;
+<a id="L37"></a>  37              sagefsCall 3 &quot;send_fsharp_code&quot; &quot;{}&quot; &quot;val it: int = 1&quot; ]
+<a id="L38"></a>  38            finishedOk
+<a id="L39"></a>  39        let a = assess (facts s 0 OraclePassed)
+<a id="L40"></a>  40        a.Outcome |&gt; Expect.equal &quot;outcome&quot; PassWithRecovery
+<a id="L41"></a>  41        stageOf a |&gt; Expect.contains &quot;the error is placed at its stage&quot; SessionCreate
+<a id="L42"></a>  42  
+<a id="L43"></a>  43      testCase &quot;oracle passed but a session was left behind is PassWithRecovery with a Cleanup finding&quot; &lt;| fun _ -&gt;
+<a id="L44"></a>  44        let f = { facts cleanRun 0 OraclePassed with ResidueSessions = [ &quot;abc12345&quot; ]; Cleanup = ResidueStopped }
+<a id="L45"></a>  45        let a = assess f
+<a id="L46"></a>  46        a.Outcome |&gt; Expect.equal &quot;outcome&quot; PassWithRecovery
+<a id="L47"></a>  47        stageOf a |&gt; Expect.contains &quot;residue is reported&quot; Cleanup
+<a id="L48"></a>  48  
+<a id="L49"></a>  49      testCase &quot;oracle passed at the turn cap is PassWithRecovery&quot; &lt;| fun _ -&gt;
+<a id="L50"></a>  50        (assess (facts cleanRun 8 OraclePassed)).Outcome |&gt; Expect.equal &quot;outcome&quot; PassWithRecovery
+<a id="L51"></a>  51  
+<a id="L52"></a>  52      testCase &quot;finished cleanly but the oracle failed is Fail, never the model&#39;s claim&quot; &lt;| fun _ -&gt;
+<a id="L53"></a>  53        let a = assess (facts cleanRun 0 (OracleFailed 1))
+<a id="L54"></a>  54        a.Outcome |&gt; Expect.equal &quot;outcome&quot; Fail
+<a id="L55"></a>  55        stageOf a |&gt; Expect.contains &quot;the oracle failure is a finding&quot; Oracle
+<a id="L56"></a>  56        a.FellOver |&gt; List.find (fun f -&gt; f.Stage = Oracle) |&gt; _.Evidence |&gt; Expect.equal &quot;evidence is the oracle output&quot; &quot;oracle said no&quot;
+<a id="L57"></a>  57  
+<a id="L58"></a>  58      testCase &quot;session setup errors and no eval, oracle failed, is Blocked&quot; &lt;| fun _ -&gt;
+<a id="L59"></a>  59        let s =
+<a id="L60"></a>  60          stream
+<a id="L61"></a>  61            [ sagefsCall 1 &quot;create_project_session&quot; &quot;{}&quot; &quot;Failed to create session: Not all DLLs are found → Next: build&quot;
+<a id="L62"></a>  62              sagefsCall 2 &quot;get_session_status&quot; &quot;{}&quot; &quot;&quot;&quot;{&quot;state&quot;:&quot;Faulted&quot;}&quot;&quot;&quot; ]
+<a id="L63"></a>  63            finishedOk
+<a id="L64"></a>  64        let a = assess (facts s 0 (OracleFailed 1))
+<a id="L65"></a>  65        a.Outcome |&gt; Expect.equal &quot;outcome&quot; Blocked
+<a id="L66"></a>  66        stageOf a |&gt; Expect.contains &quot;faulted warmup is named&quot; SessionWarmup
+<a id="L67"></a>  67  
+<a id="L68"></a>  68      testCase &quot;exit 8 with the oracle failing is MaxTurns and the budget finding says when SageFs was first used&quot; &lt;| fun _ -&gt;
+<a id="L69"></a>  69        let s = stream [ sagefsCall 1 &quot;get_daemon_status&quot; &quot;{}&quot; &quot;{}&quot;; sagefsCall 2 &quot;list_sessions&quot; &quot;{}&quot; &quot;[]&quot; ] [ runEnd &quot;max_turns&quot; 2; resultLine &quot;max_turns&quot; None &quot;&quot; ]
+<a id="L70"></a>  70        let a = assess (facts s 8 (OracleFailed 1))
+<a id="L71"></a>  71        a.Outcome |&gt; Expect.equal &quot;outcome&quot; MaxTurns
+<a id="L72"></a>  72        let budget = a.FellOver |&gt; List.find (fun f -&gt; f.Stage = Budget)
+<a id="L73"></a>  73        budget.Evidence |&gt; Expect.stringContains &quot;first eval never&quot; &quot;first successful eval at turn never&quot;
+<a id="L74"></a>  74  
+<a id="L75"></a>  75      testCase &quot;the harness timeout killing the run, oracle failing, is Incomplete&quot; &lt;| fun _ -&gt;
+<a id="L76"></a>  76        let s = stream [ sagefsCall 1 &quot;get_daemon_status&quot; &quot;{}&quot; &quot;{}&quot; ] []
+<a id="L77"></a>  77        (assess (facts s 124 (OracleFailed 1))).Outcome |&gt; Expect.equal &quot;outcome&quot; Incomplete
+<a id="L78"></a>  78  
+<a id="L79"></a>  79      testCase &quot;an oracle that did not run is a HarnessError, because there is no verdict&quot; &lt;| fun _ -&gt;
+<a id="L80"></a>  80        (assess (facts cleanRun 0 OracleNotRun)).Outcome |&gt; Expect.equal &quot;outcome&quot; HarnessError
+<a id="L81"></a>  81  
+<a id="L82"></a>  82      testCase &quot;no events at all is a HarnessError&quot; &lt;| fun _ -&gt;
+<a id="L83"></a>  83        (assess (facts emptyStream 1 (OracleFailed 1))).Outcome |&gt; Expect.equal &quot;outcome&quot; HarnessError
+<a id="L84"></a>  84  
+<a id="L85"></a>  85      testCase &quot;an auth failure inside the sandbox is a HarnessError, not a provider problem&quot; &lt;| fun _ -&gt;
+<a id="L86"></a>  86        (assess (facts emptyStream 3 (OracleFailed 1))).Outcome |&gt; Expect.equal &quot;outcome&quot; HarnessError
+<a id="L87"></a>  87    ]
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  [&lt;Tests&gt;]
+<a id="L90"></a>  90  let providerTests =
+<a id="L91"></a>  91    testList &quot;Classify provider errors&quot; [
+<a id="L92"></a>  92      testCase &quot;exit 5 is ProviderQuota, not a SageFs failure&quot; &lt;| fun _ -&gt;
+<a id="L93"></a>  93        let s = stream [] [ resultLine &quot;error&quot; (Some &quot;You&#39;ve reached today&#39;s limit on Ling 3.0 Flash Sante.&quot;) &quot;&quot; ]
+<a id="L94"></a>  94        let a = assess (facts s 5 (OracleFailed 1))
+<a id="L95"></a>  95        a.Outcome |&gt; Expect.equal &quot;outcome&quot; ProviderQuota
+<a id="L96"></a>  96        a.Provider |&gt; Expect.equal &quot;kind&quot; (Some RateLimited)
+<a id="L97"></a>  97  
+<a id="L98"></a>  98      testCase &quot;a quota run records no SageFs fellOver beyond the oracle&quot; &lt;| fun _ -&gt;
+<a id="L99"></a>  99        let s = stream [] [ resultLine &quot;error&quot; (Some &quot;You&#39;ve reached today&#39;s limit on X.&quot;) &quot;&quot; ]
+<a id="L100"></a> 100        let a = assess (facts s 5 (OracleFailed 1))
+<a id="L101"></a> 101        a.FellOver |&gt; List.filter (fun f -&gt; f.Stage &lt;&gt; Oracle &amp;&amp; f.Stage &lt;&gt; Registration) |&gt; Expect.isEmpty &quot;nothing else&quot;
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      testCase &quot;exit 10 is ProviderQuota (insufficient credits)&quot; &lt;| fun _ -&gt;
+<a id="L104"></a> 104        let a = assess (facts emptyStream 10 (OracleFailed 1))
+<a id="L105"></a> 105        a.Outcome |&gt; Expect.equal &quot;outcome&quot; ProviderQuota
+<a id="L106"></a> 106        a.Provider |&gt; Expect.equal &quot;kind&quot; (Some InsufficientCredits)
+<a id="L107"></a> 107  
+<a id="L108"></a> 108      testCase &quot;connection and server errors are provider outcomes too&quot; &lt;| fun _ -&gt;
+<a id="L109"></a> 109        (assess (facts emptyStream 6 (OracleFailed 1))).Provider |&gt; Expect.equal &quot;connection&quot; (Some ConnectionFailed)
+<a id="L110"></a> 110        (assess (facts emptyStream 7 (OracleFailed 1))).Provider |&gt; Expect.equal &quot;server&quot; (Some ServerFailed)
+<a id="L111"></a> 111  
+<a id="L112"></a> 112      testCase &quot;quota wording in a generic exit-1 error is still a quota&quot; &lt;| fun _ -&gt;
+<a id="L113"></a> 113        let s = stream [] [ resultLine &quot;error&quot; (Some &quot;Rate limit exceeded. Please wait.&quot;) &quot;&quot; ]
+<a id="L114"></a> 114        (assess (facts s 1 (OracleFailed 1))).Outcome |&gt; Expect.equal &quot;outcome&quot; ProviderQuota
+<a id="L115"></a> 115  
+<a id="L116"></a> 116      testCase &quot;a provider error after the oracle already passed does not erase the pass&quot; &lt;| fun _ -&gt;
+<a id="L117"></a> 117        let a = assess (facts cleanRun 5 OraclePassed)
+<a id="L118"></a> 118        (a.Outcome = ProviderQuota) |&gt; Expect.isFalse &quot;the work was done&quot;
+<a id="L119"></a> 119    ]
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  [&lt;Tests&gt;]
+<a id="L122"></a> 122  let fellOverTests =
+<a id="L123"></a> 123    testList &quot;Classify fellOver&quot; [
+<a id="L124"></a> 124      testCase &quot;reaching for dotnet build before any eval is an Adoption finding with the command&quot; &lt;| fun _ -&gt;
+<a id="L125"></a> 125        let s =
+<a id="L126"></a> 126          stream
+<a id="L127"></a> 127            [ sagefsCall 1 &quot;get_daemon_status&quot; &quot;{}&quot; &quot;{}&quot;
+<a id="L128"></a> 128              shellCall 2 &quot;dotnet build&quot; &quot;Build succeeded&quot; ]
+<a id="L129"></a> 129            finishedOk
+<a id="L130"></a> 130        let a = assess (facts s 0 (OracleFailed 1))
+<a id="L131"></a> 131        let f = a.FellOver |&gt; List.find (fun f -&gt; f.Stage = Adoption)
+<a id="L132"></a> 132        f.Evidence |&gt; Expect.stringContains &quot;the command&quot; &quot;dotnet build&quot;
+<a id="L133"></a> 133  
+<a id="L134"></a> 134      testCase &quot;dotnet after a successful eval is the final gate, not a finding&quot; &lt;| fun _ -&gt;
+<a id="L135"></a> 135        let s =
+<a id="L136"></a> 136          stream
+<a id="L137"></a> 137            [ sagefsCall 1 &quot;send_fsharp_code&quot; &quot;{}&quot; &quot;val it: int = 1&quot;
+<a id="L138"></a> 138              shellCall 2 &quot;dotnet run --project Tests&quot; &quot;passed&quot; ]
+<a id="L139"></a> 139            finishedOk
+<a id="L140"></a> 140        stageOf (assess (facts s 0 OraclePassed)) |&gt; Expect.isEmpty &quot;no findings&quot;
+<a id="L141"></a> 141  
+<a id="L142"></a> 142      testCase &quot;a lemming that never called SageFs is a Registration finding&quot; &lt;| fun _ -&gt;
+<a id="L143"></a> 143        let s = stream [ shellCall 1 &quot;ls&quot; &quot;x&quot; ] finishedOk
+<a id="L144"></a> 144        stageOf (assess (facts s 0 (OracleFailed 1))) |&gt; Expect.contains &quot;registration&quot; Registration
+<a id="L145"></a> 145  
+<a id="L146"></a> 146      testCase &quot;the same call three times in a row is a loop&quot; &lt;| fun _ -&gt;
+<a id="L147"></a> 147        let one n = sagefsCall n &quot;get_session_status&quot; &quot;&quot;&quot;{&quot;x&quot;:1}&quot;&quot;&quot; &quot;State Starting&quot;
+<a id="L148"></a> 148        let s = stream [ one 1 @ one 2 @ one 3 ] finishedOk
+<a id="L149"></a> 149        let a = assess (facts s 0 (OracleFailed 1))
+<a id="L150"></a> 150        a.FellOver |&gt; List.exists (fun f -&gt; f.Symptom.Contains &quot;repeated&quot;) |&gt; Expect.isTrue &quot;loop reported&quot;
+<a id="L151"></a> 151  
+<a id="L152"></a> 152      testCase &quot;identical errors collapse to one finding with a count&quot; &lt;| fun _ -&gt;
+<a id="L153"></a> 153        let bad n = sagefsCall n &quot;send_fsharp_code&quot; &quot;{}&quot; &quot;Error: session is busy → Next: wait&quot;
+<a id="L154"></a> 154        let s = stream [ bad 1 @ bad 2 ] finishedOk
+<a id="L155"></a> 155        let findings = (assess (facts s 0 OraclePassed)).FellOver |&gt; List.filter (fun f -&gt; f.Stage = Eval)
+<a id="L156"></a> 156        findings |&gt; List.length |&gt; Expect.equal &quot;one finding&quot; 1
+<a id="L157"></a> 157        (List.head findings).Symptom |&gt; Expect.stringContains &quot;counted&quot; &quot;(x2)&quot;
+<a id="L158"></a> 158  
+<a id="L159"></a> 159      testCase &quot;a tool Command Code refused as non-existent is a ToolSurface finding&quot; &lt;| fun _ -&gt;
+<a id="L160"></a> 160        let s = stream [ [ toolQueued &quot;c1&quot; &quot;sagefs_eval&quot; &quot;{}&quot;; toolDenied &quot;c1&quot; &quot;sagefs_eval&quot; ] ] finishedOk
+<a id="L161"></a> 161        stageOf (assess (facts s 0 OraclePassed)) |&gt; Expect.contains &quot;tool surface&quot; ToolSurface
+<a id="L162"></a> 162  
+<a id="L163"></a> 163      testCase &quot;a plain F# compile error inside an eval is the lemming&#39;s own, not a SageFs error&quot; &lt;| fun _ -&gt;
+<a id="L164"></a> 164        let s = stream [ sagefsCall 1 &quot;send_fsharp_code&quot; &quot;{}&quot; &quot;stdin(1,1): error FS0039: The value &#39;x&#39; is not defined&quot; ] finishedOk
+<a id="L165"></a> 165        (assess (facts s 0 OraclePassed)).Outcome |&gt; Expect.equal &quot;no recovery needed&quot; Pass
+<a id="L166"></a> 166  
+<a id="L167"></a> 167      testCase &quot;stop_session refusing another connection&#39;s session is placed at Cleanup&quot; &lt;| fun _ -&gt;
+<a id="L168"></a> 168        let s = sampleStream &quot;sagefs-error-and-shell.ndjson&quot;
+<a id="L169"></a> 169        let a = assess (facts s 0 (OracleFailed 1))
+<a id="L170"></a> 170        stageOf a |&gt; Expect.contains &quot;cleanup stage&quot; Cleanup
+<a id="L171"></a> 171    ]
+<a id="L172"></a> 172  
+</pre></body></html>

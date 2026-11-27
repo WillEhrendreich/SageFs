@@ -1,0 +1,1450 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/Program.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/Program.fs</h1>
+<pre>
+<a id="L1"></a>   1  // For more information see https://aka.ms/fsharp-console-apps
+<a id="L2"></a>   2  open System
+<a id="L3"></a>   3  open System.IO
+<a id="L4"></a>   4  open System.Text
+<a id="L5"></a>   5  open System.Reflection
+<a id="L6"></a>   6  open SageFs
+<a id="L7"></a>   7  open SageFs.Server
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  // The first thing this executable does: work out which saved settings apply and what machine it is on, and put both
+<a id="L10"></a>  10  // in the process&#39;s settings snapshot BEFORE anything reads `Timeouts`, which fixes every scaled wait the moment it is
+<a id="L11"></a>  11  // first read. Nothing is written to the environment: workers get the snapshot as an argument, and a daemon this
+<a id="L12"></a>  12  // process starts inherits only what a person set. A
+<a id="L13"></a>  13  // top-level `do` in the last file runs at entry, in order, ahead of every binding below it and ahead of `main`.
+<a id="L14"></a>  14  // (A first version did this inside `main`, and the daemon&#39;s own log said so: &quot;Timeouts were read before the
+<a id="L15"></a>  15  // machine tier was established&quot;. A top-level `do` in an EARLIER file did not run at all: those files initialise
+<a id="L16"></a>  16  // when something in them is first used. And asking `DaemonState.SageFsDir` for the directory to read the profile
+<a id="L17"></a>  17  // from fixed the waits at Fast on a slow machine, because DaemonState&#39;s static values build an HttpClient from
+<a id="L18"></a>  18  // `Timeouts`: hence `DataDirChoice.dataDirectory`, a function that touches neither.) Help and version read nothing and wait for nothing, so they skip it,
+<a id="L19"></a>  19  // and its probe.
+<a id="L20"></a>  20  do
+<a id="L21"></a>  21    let asksForNothing =
+<a id="L22"></a>  22      Environment.GetCommandLineArgs()
+<a id="L23"></a>  23      |&gt; Array.skip 1
+<a id="L24"></a>  24      |&gt; Array.exists (fun a -&gt; a = &quot;--help&quot; || a = &quot;-h&quot; || a = &quot;--version&quot; || a = &quot;-v&quot;)
+<a id="L25"></a>  25    match asksForNothing with
+<a id="L26"></a>  26    | true -&gt; ()
+<a id="L27"></a>  27    | false -&gt;
+<a id="L28"></a>  28      // What the Settings page saved is resolved against the environment (a person&#39;s variable wins), before the tier
+<a id="L29"></a>  29      // is worked out (a saved tier is a person&#39;s choice, like the variable) and before `Timeouts` is first read.
+<a id="L30"></a>  30      // It reads the layer file and nothing else: `SettingsBootstrap` and `EnvBackedSettings` do not touch `Timeouts`.
+<a id="L31"></a>  31      let dataDir = DataDirChoice.dataDirectory ()
+<a id="L32"></a>  32      let saved = SettingsBootstrap.resolveSaved dataDir
+<a id="L33"></a>  33      let forcedTier = SettingsInForce.lookup Environment.GetEnvironmentVariable saved.Snapshot MachineTier.envVar
+<a id="L34"></a>  34      let resolution = MachineStartup.establish dataDir forcedTier
+<a id="L35"></a>  35      let tierName, tierText = MachineStartup.tierEntry resolution
+<a id="L36"></a>  36      match SettingsSnapshot.add tierName tierText saved.Snapshot with
+<a id="L37"></a>  37      | Ok snapshot -&gt; SettingsInForce.establish snapshot |&gt; ignore
+<a id="L38"></a>  38      | Error why -&gt; eprintfn &quot;sagefs: the machine tier could not be added to the settings snapshot: %A&quot; why
+<a id="L39"></a>  39  
+<a id="L40"></a>  40  /// Wraps a TextWriter to normalize lone LF to CRLF.
+<a id="L41"></a>  41  /// Some console modes on Windows cause \n alone to not carriage-return.
+<a id="L42"></a>  42  /// This wrapper ensures all output uses \r\n.
+<a id="L43"></a>  43  type NewlineNormalizingWriter(inner: TextWriter) =
+<a id="L44"></a>  44    inherit TextWriter()
+<a id="L45"></a>  45    let mutable lastCharWasCR = false
+<a id="L46"></a>  46    override _.Encoding = inner.Encoding
+<a id="L47"></a>  47    override _.FormatProvider = inner.FormatProvider
+<a id="L48"></a>  48    override _.NewLine
+<a id="L49"></a>  49      with get () = inner.NewLine
+<a id="L50"></a>  50      and set v = inner.NewLine &lt;- v
+<a id="L51"></a>  51    override _.Write(value: char) =
+<a id="L52"></a>  52      match value with
+<a id="L53"></a>  53      | &#39;\n&#39; -&gt;
+<a id="L54"></a>  54        match lastCharWasCR with
+<a id="L55"></a>  55        | false -&gt; inner.Write &#39;\r&#39;
+<a id="L56"></a>  56        | true -&gt; ()
+<a id="L57"></a>  57        inner.Write &#39;\n&#39;
+<a id="L58"></a>  58        lastCharWasCR &lt;- false
+<a id="L59"></a>  59      | &#39;\r&#39; -&gt;
+<a id="L60"></a>  60        lastCharWasCR &lt;- true
+<a id="L61"></a>  61        inner.Write value
+<a id="L62"></a>  62      | _ -&gt;
+<a id="L63"></a>  63        lastCharWasCR &lt;- false
+<a id="L64"></a>  64        inner.Write value
+<a id="L65"></a>  65    override _.Write(value: string) =
+<a id="L66"></a>  66      match isNull value with
+<a id="L67"></a>  67      | true -&gt; ()
+<a id="L68"></a>  68      | false -&gt;
+<a id="L69"></a>  69        let normalized = value.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Replace(&quot;\n&quot;, &quot;\r\n&quot;)
+<a id="L70"></a>  70        inner.Write normalized
+<a id="L71"></a>  71    override _.Write(buffer: char[], index: int, count: int) =
+<a id="L72"></a>  72      let s = new string(buffer, index, count)
+<a id="L73"></a>  73      let normalized = s.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Replace(&quot;\n&quot;, &quot;\r\n&quot;)
+<a id="L74"></a>  74      inner.Write normalized
+<a id="L75"></a>  75    override _.Flush() = inner.Flush()
+<a id="L76"></a>  76    override _.FlushAsync() = inner.FlushAsync()
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  /// The port the daemon and its clients talk to: the command line first, then the
+<a id="L79"></a>  79  /// environment, then the port the Settings panel persisted, then the default. The
+<a id="L80"></a>  80  /// panel&#39;s row says it applies on the next daemon restart, and this is where that
+<a id="L81"></a>  81  /// promise is kept — the persisted value was written and then read by nobody.
+<a id="L82"></a>  82  /// `DaemonPort` owns the order because the watchdog and the stdio bridge have to
+<a id="L83"></a>  83  /// reach the same answer, and three places deciding it is three answers.
+<a id="L84"></a>  84  let resolveMcpPort (args: string array) : int = DaemonPort.resolve (Array.toList args)
+<a id="L85"></a>  85  
+<a id="L86"></a>  86  /// True when the command line asks for a port that is NOT the configured one, which is
+<a id="L87"></a>  87  /// what makes an invocation &quot;a port of one&#39;s own&quot;. A plain `sagefs`, and `sagefs
+<a id="L88"></a>  88  /// --mcp-port` naming exactly what is configured, both mean the daemon everybody shares;
+<a id="L89"></a>  89  /// only a flag that names something else starts a daemon of the caller&#39;s own. The
+<a id="L90"></a>  90  /// configured port — environment, panel, default — is the baseline, not the hard default:
+<a id="L91"></a>  91  /// a `SAGEFS_MCP_PORT` set for the whole machine used to read as &quot;a port of one&#39;s own&quot;
+<a id="L92"></a>  92  /// and made every plain `sagefs` spawn a second daemon beside the running one.
+<a id="L93"></a>  93  let explicitDaemonInvocationUsesAlternatePort (args: string array) : bool =
+<a id="L94"></a>  94    DaemonPort.hasOwnPort (Array.toList args)
+<a id="L95"></a>  95  
+<a id="L96"></a>  96  let deprecatedClientMessage name =
+<a id="L97"></a>  97    sprintf &quot;The &#39;%s&#39; client is deprecated and no longer shipped. Use http://localhost:37750/dashboard.&quot; name
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  let waitForDaemonReady
+<a id="L100"></a> 100    (sleep: int -&gt; unit)
+<a id="L101"></a> 101    (readOnPort: int -&gt; DaemonInfo option)
+<a id="L102"></a> 102    (mcpPort: int)
+<a id="L103"></a> 103    =
+<a id="L104"></a> 104    let mutable attempts = 0
+<a id="L105"></a> 105    let mutable info = None
+<a id="L106"></a> 106    let probeMs = int Timeouts.stdioBridgeProbeInterval.TotalMilliseconds
+<a id="L107"></a> 107    let maxAttempts = int (Math.Ceiling(Timeouts.daemonStartWait / Timeouts.stdioBridgeProbeInterval))
+<a id="L108"></a> 108    while attempts &lt; maxAttempts &amp;&amp; Option.isNone info do
+<a id="L109"></a> 109      sleep probeMs
+<a id="L110"></a> 110      info &lt;- readOnPort mcpPort
+<a id="L111"></a> 111      attempts &lt;- attempts + 1
+<a id="L112"></a> 112    match info with
+<a id="L113"></a> 113    | Some daemon -&gt; Ok daemon
+<a id="L114"></a> 114    | None -&gt; Error (SageFsError.DaemonStartFailed (sprintf &quot;Daemon started but did not become ready in %.0fs&quot; Timeouts.daemonStartWait.TotalSeconds))
+<a id="L115"></a> 115  
+<a id="L116"></a> 116  
+<a id="L117"></a> 117  /// What `sagefs hygiene` was asked to do: show the plan, run its safe part, or put a worktree&#39;s work on a branch.
+<a id="L118"></a> 118  [&lt;RequireQualifiedAccess&gt;]
+<a id="L119"></a> 119  type HygieneAction =
+<a id="L120"></a> 120    | ShowPlan
+<a id="L121"></a> 121    | TidySafe
+<a id="L122"></a> 122    | Rescue of worktreeName: string
+<a id="L123"></a> 123  
+<a id="L124"></a> 124  /// CLI command parsed from arguments — replaces if/elif chain with pattern matching.
+<a id="L125"></a> 125  type CliCommand =
+<a id="L126"></a> 126    | ShowHelp
+<a id="L127"></a> 127    | ShowVersion
+<a id="L128"></a> 128    | Stop
+<a id="L129"></a> 129    | Status
+<a id="L130"></a> 130    | Check
+<a id="L131"></a> 131    | InstallSkill of args: string list
+<a id="L132"></a> 132    /// `sagefs setup ...`: the arguments after `setup`.
+<a id="L133"></a> 133    | Setup of args: string list
+<a id="L134"></a> 134    /// `sagefs member ...`: the arguments after `member`, with `--mcp-port` still among them.
+<a id="L135"></a> 135    | Member of args: string list
+<a id="L136"></a> 136    /// `sagefs cohort seat ...`: the arguments after `cohort`, with `--mcp-port` still among them.
+<a id="L137"></a> 137    | Cohort of args: string list
+<a id="L138"></a> 138    /// `sagefs data clear ...`: the arguments after `data`, with `--mcp-port` still among them.
+<a id="L139"></a> 139    | Data of args: string list
+<a id="L140"></a> 140    /// `sagefs call ...`: the words after `call`, with every flag still among them. A tool&#39;s own flags are read against
+<a id="L141"></a> 141    /// the tool&#39;s input schema, so none of them may be taken for the CLI&#39;s here (`-v` is a value as often as a flag).
+<a id="L142"></a> 142    | Call of args: string list
+<a id="L143"></a> 143    | Sweep of kill: bool
+<a id="L144"></a> 144    | Hygiene of HygieneAction * repo: string
+<a id="L145"></a> 145    | DeprecatedClient of name: string
+<a id="L146"></a> 146    | Daemon of args: string array
+<a id="L147"></a> 147    | Jupyter of connectionFile: string
+<a id="L148"></a> 148    | Play of ledgerPath: string
+<a id="L149"></a> 149    | CohortExport of args: string list
+<a id="L150"></a> 150    | Mcp of args: string array
+<a id="L151"></a> 151    /// `sagefs uninstall ...`: the arguments after `uninstall`.
+<a id="L152"></a> 152    | Uninstall of args: string list
+<a id="L153"></a> 153    /// A first word that is not a flag and not a verb `sagefs` knows. It is refused: starting a daemon for a typo leaves a
+<a id="L154"></a> 154    /// terminal hanging on a process that never returns.
+<a id="L155"></a> 155    | UnknownCommand of word: string
+<a id="L156"></a> 156    /// A verb given without an argument it cannot do without (`sagefs play` with no ledger).
+<a id="L157"></a> 157    | MissingArgument of usage: string
+<a id="L158"></a> 158  
+<a id="L159"></a> 159  /// The first words `sagefs` knows. Anything else that is not a flag is refused.
+<a id="L160"></a> 160  [&lt;RequireQualifiedAccess&gt;]
+<a id="L161"></a> 161  type Verb =
+<a id="L162"></a> 162    | Call
+<a id="L163"></a> 163    | Stop
+<a id="L164"></a> 164    | Status
+<a id="L165"></a> 165    | Check
+<a id="L166"></a> 166    | InstallSkill
+<a id="L167"></a> 167    | Setup
+<a id="L168"></a> 168    | Member
+<a id="L169"></a> 169    | Cohort
+<a id="L170"></a> 170    | Data
+<a id="L171"></a> 171    | Sweep
+<a id="L172"></a> 172    | Hygiene
+<a id="L173"></a> 173    | Play
+<a id="L174"></a> 174    | CohortExport
+<a id="L175"></a> 175    | Mcp
+<a id="L176"></a> 176    | Help
+<a id="L177"></a> 177    | Tui
+<a id="L178"></a> 178    | Gui
+<a id="L179"></a> 179    | Uninstall
+<a id="L180"></a> 180  
+<a id="L181"></a> 181  module Verb =
+<a id="L182"></a> 182    let text (verb: Verb) : string =
+<a id="L183"></a> 183      match verb with
+<a id="L184"></a> 184      | Verb.Call -&gt; &quot;call&quot;
+<a id="L185"></a> 185      | Verb.Stop -&gt; &quot;stop&quot;
+<a id="L186"></a> 186      | Verb.Status -&gt; &quot;status&quot;
+<a id="L187"></a> 187      | Verb.Check -&gt; &quot;check&quot;
+<a id="L188"></a> 188      | Verb.InstallSkill -&gt; &quot;install-skill&quot;
+<a id="L189"></a> 189      | Verb.Setup -&gt; &quot;setup&quot;
+<a id="L190"></a> 190      | Verb.Member -&gt; &quot;member&quot;
+<a id="L191"></a> 191      | Verb.Cohort -&gt; &quot;cohort&quot;
+<a id="L192"></a> 192      | Verb.Data -&gt; &quot;data&quot;
+<a id="L193"></a> 193      | Verb.Sweep -&gt; &quot;sweep&quot;
+<a id="L194"></a> 194      | Verb.Hygiene -&gt; &quot;hygiene&quot;
+<a id="L195"></a> 195      | Verb.Play -&gt; &quot;play&quot;
+<a id="L196"></a> 196      | Verb.CohortExport -&gt; CohortExportCommand.commandName
+<a id="L197"></a> 197      | Verb.Mcp -&gt; &quot;mcp&quot;
+<a id="L198"></a> 198      | Verb.Help -&gt; &quot;help&quot;
+<a id="L199"></a> 199      | Verb.Tui -&gt; &quot;tui&quot;
+<a id="L200"></a> 200      | Verb.Gui -&gt; &quot;gui&quot;
+<a id="L201"></a> 201      | Verb.Uninstall -&gt; &quot;uninstall&quot;
+<a id="L202"></a> 202  
+<a id="L203"></a> 203    /// Every case, read off the union so a new verb cannot be left out of the refusal&#39;s list.
+<a id="L204"></a> 204    let all : Verb list =
+<a id="L205"></a> 205      Microsoft.FSharp.Reflection.FSharpType.GetUnionCases typeof&lt;Verb&gt;
+<a id="L206"></a> 206      |&gt; Array.map (fun case -&gt; Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(case, [||]) :?&gt; Verb)
+<a id="L207"></a> 207      |&gt; List.ofArray
+<a id="L208"></a> 208  
+<a id="L209"></a> 209    let tryParse (word: string) : Verb option = all |&gt; List.tryFind (fun verb -&gt; text verb = word)
+<a id="L210"></a> 210  
+<a id="L211"></a> 211    /// The verbs a person can still use: the deprecated clients are refused with their own message.
+<a id="L212"></a> 212    let current : Verb list =
+<a id="L213"></a> 213      all |&gt; List.filter (fun verb -&gt; verb &lt;&gt; Verb.Tui &amp;&amp; verb &lt;&gt; Verb.Gui)
+<a id="L214"></a> 214  
+<a id="L215"></a> 215    /// How many single-character edits a typo may be from a verb and still be offered as it.
+<a id="L216"></a> 216    let nearestRadius = 2
+<a id="L217"></a> 217  
+<a id="L218"></a> 218    /// The verb a mistyped word most likely meant: one it starts (`install` for `install-skill`), or one at most
+<a id="L219"></a> 219    /// `nearestRadius` edits away. Nothing near gets nothing, since a guess would only mislead.
+<a id="L220"></a> 220    let nearest (word: string) : Verb option =
+<a id="L221"></a> 221      let wanted = word.ToLowerInvariant()
+<a id="L222"></a> 222      current
+<a id="L223"></a> 223      |&gt; List.map (fun verb -&gt;
+<a id="L224"></a> 224        let known = text verb
+<a id="L225"></a> 225        let distance =
+<a id="L226"></a> 226          match wanted.Length &gt;= 3 &amp;&amp; known.StartsWith wanted with
+<a id="L227"></a> 227          | true -&gt; 0
+<a id="L228"></a> 228          | false -&gt; McpCall.ToolSpec.editDistance { From = wanted; To = known }
+<a id="L229"></a> 229        verb, distance)
+<a id="L230"></a> 230      |&gt; List.filter (fun (_, distance) -&gt; distance &lt;= nearestRadius)
+<a id="L231"></a> 231      |&gt; List.sortBy snd
+<a id="L232"></a> 232      |&gt; List.tryHead
+<a id="L233"></a> 233      |&gt; Option.map fst
+<a id="L234"></a> 234  
+<a id="L235"></a> 235  /// The exit code for a command line `sagefs` cannot act on: an unknown word or a missing argument.
+<a id="L236"></a> 236  let unknownCommandExitCode = 2
+<a id="L237"></a> 237  
+<a id="L238"></a> 238  /// What `sagefs &lt;word&gt;` says when it does not know the word.
+<a id="L239"></a> 239  let describeUnknownCommand (word: string) : string =
+<a id="L240"></a> 240    let suggestion =
+<a id="L241"></a> 241      match Verb.nearest word with
+<a id="L242"></a> 242      | Some verb -&gt; sprintf &quot; Did you mean `sagefs %s`?&quot; (Verb.text verb)
+<a id="L243"></a> 243      | None -&gt; &quot;&quot;
+<a id="L244"></a> 244    let verbs = Verb.current |&gt; List.map Verb.text |&gt; String.concat &quot;, &quot;
+<a id="L245"></a> 245    sprintf
+<a id="L246"></a> 246      &quot;sagefs: `%s` is not a command.%s\nCommands: %s.\n`sagefs` with no command (or with only flags) starts the daemon. `sagefs --help` shows what each command does.&quot;
+<a id="L247"></a> 247      word suggestion verbs
+<a id="L248"></a> 248  
+<a id="L249"></a> 249  module CliCommand =
+<a id="L250"></a> 250    let parse (args: string array) =
+<a id="L251"></a> 251      let hasFlag flag = args |&gt; Array.exists (fun a -&gt; a = flag)
+<a id="L252"></a> 252      let rest () = args |&gt; Array.skip 1 |&gt; List.ofArray
+<a id="L253"></a> 253      let first = Array.tryHead args
+<a id="L254"></a> 254      match first |&gt; Option.bind Verb.tryParse with
+<a id="L255"></a> 255      | Some Verb.Call -&gt; Call(rest ())
+<a id="L256"></a> 256      | _ when hasFlag &quot;--help&quot; || hasFlag &quot;-h&quot; -&gt; ShowHelp
+<a id="L257"></a> 257      | _ when hasFlag &quot;--version&quot; || hasFlag &quot;-v&quot; -&gt; ShowVersion
+<a id="L258"></a> 258      | Some verb -&gt;
+<a id="L259"></a> 259        match verb with
+<a id="L260"></a> 260        | Verb.Call -&gt; Call(rest ())
+<a id="L261"></a> 261        | Verb.Help -&gt; ShowHelp
+<a id="L262"></a> 262        | Verb.Stop -&gt; Stop
+<a id="L263"></a> 263        | Verb.Status -&gt; Status
+<a id="L264"></a> 264        | Verb.Check -&gt; Check
+<a id="L265"></a> 265        | Verb.InstallSkill -&gt; InstallSkill(rest ())
+<a id="L266"></a> 266        | Verb.Setup -&gt; Setup(rest ())
+<a id="L267"></a> 267        | Verb.Member -&gt; Member(rest ())
+<a id="L268"></a> 268        | Verb.Cohort -&gt; Cohort(rest ())
+<a id="L269"></a> 269        | Verb.Data -&gt; Data(rest ())
+<a id="L270"></a> 270        | Verb.Sweep -&gt; Sweep (hasFlag &quot;--kill&quot;)
+<a id="L271"></a> 271        | Verb.Hygiene -&gt;
+<a id="L272"></a> 272          let repo =
+<a id="L273"></a> 273            match args |&gt; Array.tryFindIndex (fun a -&gt; a = &quot;--repo&quot;) with
+<a id="L274"></a> 274            | Some i when i + 1 &lt; args.Length -&gt; args.[i + 1]
+<a id="L275"></a> 275            | _ -&gt; &quot;&quot;
+<a id="L276"></a> 276          let action =
+<a id="L277"></a> 277            match args |&gt; Array.tryFindIndex (fun a -&gt; a = &quot;--rescue&quot;) with
+<a id="L278"></a> 278            | Some i when i + 1 &lt; args.Length -&gt; HygieneAction.Rescue args.[i + 1]
+<a id="L279"></a> 279            | Some _
+<a id="L280"></a> 280            | None -&gt;
+<a id="L281"></a> 281              match hasFlag &quot;--tidy&quot; with
+<a id="L282"></a> 282              | true -&gt; HygieneAction.TidySafe
+<a id="L283"></a> 283              | false -&gt; HygieneAction.ShowPlan
+<a id="L284"></a> 284          Hygiene (action, repo)
+<a id="L285"></a> 285        | Verb.Play -&gt;
+<a id="L286"></a> 286          (match args.Length &gt; 1 with
+<a id="L287"></a> 287           | true -&gt; Play args.[1]
+<a id="L288"></a> 288           | false -&gt; MissingArgument &quot;sagefs play &lt;ledger.jsonl&gt;: name the ledger file to replay.&quot;)
+<a id="L289"></a> 289        | Verb.CohortExport -&gt; CohortExport (List.ofArray args.[1..])
+<a id="L290"></a> 290        | Verb.Mcp -&gt; Mcp args
+<a id="L291"></a> 291        | Verb.Tui -&gt; DeprecatedClient &quot;tui&quot;
+<a id="L292"></a> 292        | Verb.Gui -&gt; DeprecatedClient &quot;gui&quot;
+<a id="L293"></a> 293        | Verb.Uninstall -&gt; Uninstall(rest ())
+<a id="L294"></a> 294      | None -&gt;
+<a id="L295"></a> 295        match first with
+<a id="L296"></a> 296        | Some word when not (word.StartsWith &quot;-&quot;) -&gt; UnknownCommand word
+<a id="L297"></a> 297        | _ when hasFlag &quot;--jupyter&quot; -&gt;
+<a id="L298"></a> 298          let idx = args |&gt; Array.findIndex (fun a -&gt; a = &quot;--jupyter&quot;)
+<a id="L299"></a> 299          match idx + 1 &lt; args.Length with
+<a id="L300"></a> 300          | true -&gt; Jupyter args.[idx + 1]
+<a id="L301"></a> 301          | false -&gt; ShowHelp
+<a id="L302"></a> 302        | _ -&gt; Daemon args
+<a id="L303"></a> 303  
+<a id="L304"></a> 304  /// Human guidance for why an unimplemented daemon-startup flag was refused,
+<a id="L305"></a> 305  /// and what to do instead. This is CLI presentation text, kept separate from
+<a id="L306"></a> 306  /// `Args.UnimplementedFlag` (SageFs.Core), which only carries the closed set
+<a id="L307"></a> 307  /// of flags and detects their presence.
+<a id="L308"></a> 308  let private unimplementedFlagGuidance =
+<a id="L309"></a> 309    function
+<a id="L310"></a> 310    | Args.UnimplementedFlag.Proj
+<a id="L311"></a> 311    | Args.UnimplementedFlag.Sln -&gt;
+<a id="L312"></a> 312      &quot;The daemon no longer loads a project at startup — it always starts bare. Start `sagefs`, then create a session for your project from your editor, an MCP client, or the dashboard (http://localhost:37750/dashboard).&quot;
+<a id="L313"></a> 313    | Args.UnimplementedFlag.NoWatch -&gt;
+<a id="L314"></a> 314      &quot;File watching has no daemon-startup or session-creation control today — every worker is spawned with watching on, and no client (MCP, dashboard, editors) can request otherwise yet. This flag is accepted for recognition but does nothing.&quot;
+<a id="L315"></a> 315  
+<a id="L316"></a> 316  /// `sagefs &lt;unimplemented flags&gt;` must refuse rather than silently start a
+<a id="L317"></a> 317  /// daemon that ignored what was asked of it. Pure decision over the raw args:
+<a id="L318"></a> 318  /// which unimplemented flags (if any) block startup, paired with the message
+<a id="L319"></a> 319  /// to show for each.
+<a id="L320"></a> 320  let unimplementedFlagRejection (args: string array) : (Args.UnimplementedFlag * string) list =
+<a id="L321"></a> 321    Args.UnimplementedFlag.detectAll (Array.toList args)
+<a id="L322"></a> 322    |&gt; List.map (fun f -&gt; f, unimplementedFlagGuidance f)
+<a id="L323"></a> 323  
+<a id="L324"></a> 324  /// Ownership rule 2 (multi-agent vision &#167;3.1/&#167;10 item 2): resolve
+<a id="L325"></a> 325  /// `--owner-pid`/`--owner-start`/`--ttl` off the raw args, applying the
+<a id="L326"></a> 326  /// nested-checkout default (a daemon started inside another checkout, with
+<a id="L327"></a> 327  /// neither flag, defaults to a 30-minute TTL rather than running forever
+<a id="L328"></a> 328  /// unowned) and logging loudly when that default kicks in. A flag that is
+<a id="L329"></a> 329  /// present and wrong is an `Error`, so the daemon is refused at start rather
+<a id="L330"></a> 330  /// than running unowned.
+<a id="L331"></a> 331  let resolveOwnership
+<a id="L332"></a> 332    (args: string array)
+<a id="L333"></a> 333    (cwd: string)
+<a id="L334"></a> 334    : Result&lt;DaemonOwnership.Ownership, DaemonOwnership.OwnershipArgError list&gt; =
+<a id="L335"></a> 335    DaemonOwnership.Ownership.parse (Array.toList args)
+<a id="L336"></a> 336    |&gt; Result.map (fun parsed -&gt;
+<a id="L337"></a> 337      let nested = DaemonOwnership.isNestedCheckout SageFs.FileWatcher.hasCheckoutMarker cwd
+<a id="L338"></a> 338      let effective = DaemonOwnership.applyNestedCheckoutDefault nested parsed
+<a id="L339"></a> 339      match effective with
+<a id="L340"></a> 340      | DaemonOwnership.Ownership.ExpiresAfter (ttl, DaemonOwnership.TtlSource.NestedCheckoutDefault) -&gt;
+<a id="L341"></a> 341        eprintfn &quot;sagefs: started inside a nested checkout (%s) with no --owner-pid or --ttl — defaulting to --ttl %s so it self-terminates if abandoned&quot;
+<a id="L342"></a> 342          cwd (string ttl)
+<a id="L343"></a> 343      | DaemonOwnership.Ownership.Unowned
+<a id="L344"></a> 344      | DaemonOwnership.Ownership.OwnedByPid _
+<a id="L345"></a> 345      | DaemonOwnership.Ownership.ExpiresAfter (_, DaemonOwnership.TtlSource.Explicit)
+<a id="L346"></a> 346      | DaemonOwnership.Ownership.OwnedAndExpiring _ -&gt; ()
+<a id="L347"></a> 347      effective)
+<a id="L348"></a> 348  
+<a id="L349"></a> 349  /// What `sagefs` says when an ownership flag is wrong, one line per problem. The daemon is not
+<a id="L350"></a> 350  /// started: these flags exist to stop leaked daemons.
+<a id="L351"></a> 351  let describeOwnershipRefusal (errors: DaemonOwnership.OwnershipArgError list) : string =
+<a id="L352"></a> 352    errors
+<a id="L353"></a> 353    |&gt; List.map (fun error -&gt; &quot;sagefs: &quot; + DaemonOwnership.OwnershipArgError.describe error)
+<a id="L354"></a> 354    |&gt; String.concat Environment.NewLine
+<a id="L355"></a> 355  
+<a id="L356"></a> 356  /// The exit code for a daemon that was refused at start, before it bound anything.
+<a id="L357"></a> 357  let startupRefusedExitCode = 2
+<a id="L358"></a> 358  
+<a id="L359"></a> 359  /// Whether starting a daemon on `mcpPort` is allowed given the ownership
+<a id="L360"></a> 360  /// flags it was given. Refused, not allowed.
+<a id="L361"></a> 361  [&lt;RequireQualifiedAccess&gt;]
+<a id="L362"></a> 362  type CustomPortOwnershipDecision =
+<a id="L363"></a> 363    | Allowed
+<a id="L364"></a> 364    | Refused of message: string
+<a id="L365"></a> 365  
+<a id="L366"></a> 366  /// A daemon on a port other than the default is, by construction, somebody&#39;s
+<a id="L367"></a> 367  /// temporary daemon: a test harness, an agent&#39;s throwaway session, a demo
+<a id="L368"></a> 368  /// runner. The user&#39;s own long-lived daemon always runs on the default
+<a id="L369"></a> 369  /// port — that one is never gated, no matter what. Everything else has to
+<a id="L370"></a> 370  /// say who owns it (`--owner-pid`, so it dies with its spawner) or when it
+<a id="L371"></a> 371  /// should give up (`--ttl`, so an abandoned one self-terminates); this
+<a id="L372"></a> 372  /// closes the incident where a custom-port test daemon outlived the agent
+<a id="L373"></a> 373  /// that started it and nobody noticed until it had eaten hours of memory.
+<a id="L374"></a> 374  let decideCustomPortOwnership
+<a id="L375"></a> 375    (defaultMcpPort: int)
+<a id="L376"></a> 376    (mcpPort: int)
+<a id="L377"></a> 377    (ownership: DaemonOwnership.Ownership)
+<a id="L378"></a> 378    : CustomPortOwnershipDecision =
+<a id="L379"></a> 379    match mcpPort = defaultMcpPort, ownership with
+<a id="L380"></a> 380    | true, _ -&gt; CustomPortOwnershipDecision.Allowed
+<a id="L381"></a> 381    | false, DaemonOwnership.Ownership.Unowned -&gt;
+<a id="L382"></a> 382      CustomPortOwnershipDecision.Refused
+<a id="L383"></a> 383        (sprintf &quot;sagefs: --mcp-port %d needs --owner-pid &lt;pid&gt; or --ttl &lt;duration&gt; — a daemon on a non-default port is somebody&#39;s temporary daemon, and it has to say who owns it or when to give up.&quot; mcpPort)
+<a id="L384"></a> 384    | false, DaemonOwnership.Ownership.OwnedByPid _
+<a id="L385"></a> 385    | false, DaemonOwnership.Ownership.ExpiresAfter _
+<a id="L386"></a> 386    | false, DaemonOwnership.Ownership.OwnedAndExpiring _ -&gt; CustomPortOwnershipDecision.Allowed
+<a id="L387"></a> 387  
+<a id="L388"></a> 388  /// The one place the process entry point waits for the work its command started to end. `main` has nothing else to
+<a id="L389"></a> 389  /// do, and nothing else waits on the pool, so holding its thread cannot starve a handler.
+<a id="L390"></a> 390  let awaitAtEntryPoint (work: System.Threading.Tasks.Task&lt;&#39;a&gt;) : &#39;a =
+<a id="L391"></a> 391    work.GetAwaiter().GetResult()
+<a id="L392"></a> 392  
+<a id="L393"></a> 393  /// Run daemon mode (default behavior).
+<a id="L394"></a> 394  let runDaemon (args: string array) =
+<a id="L395"></a> 395    // Fail fast on a non-loopback SAGEFS_BIND_HOST before anything binds. The
+<a id="L396"></a> 396    // supervised watchdog&#39;s child daemon runs this check again.
+<a id="L397"></a> 397    match SageFsConfig.BindHost with
+<a id="L398"></a> 398    | Error message -&gt;
+<a id="L399"></a> 399      eprintfn &quot;%s&quot; message
+<a id="L400"></a> 400      startupRefusedExitCode
+<a id="L401"></a> 401    | Ok bindHost -&gt;
+<a id="L402"></a> 402    let mcpPort = resolveMcpPort args
+<a id="L403"></a> 403    let flags = Args.DaemonFlags.parse (Array.toList args)
+<a id="L404"></a> 404    // What this daemon was started with, so the Settings page can show the port it bound and the flags in force.
+<a id="L405"></a> 405    SettingsBootstrap.recordLaunch mcpPort (Array.toList args)
+<a id="L406"></a> 406    match resolveOwnership args Environment.CurrentDirectory with
+<a id="L407"></a> 407    | Error errors -&gt;
+<a id="L408"></a> 408      eprintfn &quot;%s&quot; (describeOwnershipRefusal errors)
+<a id="L409"></a> 409      startupRefusedExitCode
+<a id="L410"></a> 410    | Ok ownership -&gt;
+<a id="L411"></a> 411    match decideCustomPortOwnership (DaemonPort.configured ()) mcpPort ownership with
+<a id="L412"></a> 412    | CustomPortOwnershipDecision.Refused message -&gt;
+<a id="L413"></a> 413      eprintfn &quot;%s&quot; message
+<a id="L414"></a> 414      startupRefusedExitCode
+<a id="L415"></a> 415    | CustomPortOwnershipDecision.Allowed -&gt;
+<a id="L416"></a> 416    let isSupervised = args |&gt; Array.exists (fun a -&gt; a = &quot;--supervised&quot;)
+<a id="L417"></a> 417    match isSupervised with
+<a id="L418"></a> 418    | true -&gt;
+<a id="L419"></a> 419      let daemonArgs =
+<a id="L420"></a> 420        args
+<a id="L421"></a> 421        |&gt; Array.filter (fun a -&gt; a &lt;&gt; &quot;--supervised&quot;)
+<a id="L422"></a> 422        |&gt; Array.toList
+<a id="L423"></a> 423      use cts = new System.Threading.CancellationTokenSource()
+<a id="L424"></a> 424      Console.CancelKeyPress.Add(fun e -&gt;
+<a id="L425"></a> 425        e.Cancel &lt;- true
+<a id="L426"></a> 426        cts.Cancel())
+<a id="L427"></a> 427      // The daemon below the watchdog has the same owner and exits when it dies. The watchdog has to end with it: left
+<a id="L428"></a> 428      // running it sees a daemon that &quot;crashed&quot; and starts another for an owner that is gone, again and again (seven
+<a id="L429"></a> 429      // restarts in seven minutes when measured), and nothing on the machine says whose they are.
+<a id="L430"></a> 430      match DaemonOwnership.Ownership.monitoredOwner ownership with
+<a id="L431"></a> 431      | Some owner -&gt;
+<a id="L432"></a> 432        Async.Start(
+<a id="L433"></a> 433          OwnerMonitor.run OwnerMonitor.getProcessById owner cts (fun message -&gt; eprintfn &quot;[watchdog] %s&quot; message),
+<a id="L434"></a> 434          cts.Token)
+<a id="L435"></a> 435      | None -&gt; ()
+<a id="L436"></a> 436      // `main` is the process entry point: it has to wait for the daemon to end, and nothing else is waiting on the pool.
+<a id="L437"></a> 437      WatchdogRunner.run
+<a id="L438"></a> 438        SageFs.Watchdog.defaultConfig
+<a id="L439"></a> 439        daemonArgs
+<a id="L440"></a> 440        Environment.CurrentDirectory
+<a id="L441"></a> 441        cts.Token
+<a id="L442"></a> 442      |&gt; awaitAtEntryPoint
+<a id="L443"></a> 443      |&gt; WatchdogRunner.WatchdogEnd.exitCode
+<a id="L444"></a> 444    | false -&gt;
+<a id="L445"></a> 445      // The same entry-point wait, for the daemon itself.
+<a id="L446"></a> 446      DaemonMode.run bindHost mcpPort flags ownership
+<a id="L447"></a> 447      |&gt; awaitAtEntryPoint
+<a id="L448"></a> 448      0
+<a id="L449"></a> 449  
+<a id="L450"></a> 450  /// `sagefs sweep [--kill]` — reap daemons whose recorded owner is gone.
+<a id="L451"></a> 451  /// Read-only by default (report only); `--kill` also terminates the
+<a id="L452"></a> 452  /// process and removes its stale daemon-info/registry entry. Never matches
+<a id="L453"></a> 453  /// by process name or PPID — only by the owner (pid, startTime) recorded
+<a id="L454"></a> 454  /// in the daemon&#39;s own info file.
+<a id="L455"></a> 455  let sweepCommand (kill: bool) =
+<a id="L456"></a> 456    let isOwnerAlive (pid: int) (startTicks: int64 option) =
+<a id="L457"></a> 457      OwnerMonitor.isAlive OwnerMonitor.getProcessById { Pid = pid; StartTimeTicks = startTicks }
+<a id="L458"></a> 458    let realDir = DaemonOwnership.realHomeSageFsDir ()
+<a id="L459"></a> 459    let results = DaemonOwnership.sweep isOwnerAlive realDir
+<a id="L460"></a> 460    match results with
+<a id="L461"></a> 461    | [] -&gt;
+<a id="L462"></a> 462      printfn &quot;sweep: no known daemons under %s&quot; realDir
+<a id="L463"></a> 463      0
+<a id="L464"></a> 464    | _ -&gt;
+<a id="L465"></a> 465      let mutable reaped = 0
+<a id="L466"></a> 466      for (registryPath, info, verdict) in results do
+<a id="L467"></a> 467        match verdict with
+<a id="L468"></a> 468        | DaemonOwnership.SweepVerdict.Leave reason -&gt;
+<a id="L469"></a> 469          printfn &quot;sweep: leave  pid=%d (%s)&quot; info.Pid reason
+<a id="L470"></a> 470        | DaemonOwnership.SweepVerdict.Reap reason -&gt;
+<a id="L471"></a> 471          reaped &lt;- reaped + 1
+<a id="L472"></a> 472          match kill with
+<a id="L473"></a> 473          | false -&gt;
+<a id="L474"></a> 474            printfn &quot;sweep: reapable pid=%d (%s) — re-run with --kill to reap it&quot; info.Pid reason
+<a id="L475"></a> 475          | true -&gt;
+<a id="L476"></a> 476            let killOutcome =
+<a id="L477"></a> 477              try
+<a id="L478"></a> 478                let proc = System.Diagnostics.Process.GetProcessById(info.Pid)
+<a id="L479"></a> 479                match proc.HasExited with
+<a id="L480"></a> 480                | true -&gt; &quot;already exited&quot;
+<a id="L481"></a> 481                | false -&gt;
+<a id="L482"></a> 482                  // The whole tree: the daemon&#39;s FSI host workers are its children, and a daemon-only kill orphans them.
+<a id="L483"></a> 483                  proc.Kill(entireProcessTree = true)
+<a id="L484"></a> 484                  &quot;killed&quot;
+<a id="L485"></a> 485              with ex -&gt; sprintf &quot;could not kill: %s&quot; ex.Message
+<a id="L486"></a> 486            DaemonOwnership.DaemonInfoFile.delete info.DataDir
+<a id="L487"></a> 487            try
+<a id="L488"></a> 488              match String.Equals(Path.GetFullPath info.DataDir, Path.GetFullPath realDir, StringComparison.OrdinalIgnoreCase) with
+<a id="L489"></a> 489              | true -&gt; ()
+<a id="L490"></a> 490              | false -&gt; DaemonOwnership.unregisterSpawned realDir info.Pid
+<a id="L491"></a> 491            with _ -&gt; ()
+<a id="L492"></a> 492            // The registry entry might be the primary daemon-info.json itself
+<a id="L493"></a> 493            // (already handled by `delete info.DataDir` above) or a spawned
+<a id="L494"></a> 494            // registration file — remove whichever path this verdict came from.
+<a id="L495"></a> 495            try
+<a id="L496"></a> 496              match File.Exists registryPath with
+<a id="L497"></a> 497              | true -&gt; File.Delete registryPath
+<a id="L498"></a> 498              | false -&gt; ()
+<a id="L499"></a> 499            with _ -&gt; ()
+<a id="L500"></a> 500            printfn &quot;sweep: reaped pid=%d (%s, %s)&quot; info.Pid reason killOutcome
+<a id="L501"></a> 501      match kill, reaped with
+<a id="L502"></a> 502      | false, 0 -&gt; printfn &quot;sweep: nothing reapable&quot;
+<a id="L503"></a> 503      | _ -&gt; ()
+<a id="L504"></a> 504      0
+<a id="L505"></a> 505  
+<a id="L506"></a> 506  /// What the running daemon knows that hygiene cannot read off the disk: its sessions as (id, working directory), and the
+<a id="L507"></a> 507  /// checkouts a cohort holds as (path, who). A daemon that did not answer is `DidNotAnswer`, which is not &quot;holds nothing&quot;: a tidy
+<a id="L508"></a> 508  /// run on it could remove a checkout the cohort holds.
+<a id="L509"></a> 509  let private fetchDaemonFacts (info: DaemonInfo) : System.Threading.Tasks.Task&lt;HygieneService.DaemonFacts&gt; =
+<a id="L510"></a> 510    task {
+<a id="L511"></a> 511      try
+<a id="L512"></a> 512        use client = new System.Net.Http.HttpClient(Timeout = Timeouts.daemonSessionsProbe)
+<a id="L513"></a> 513        let! resp = client.GetAsync(sprintf &quot;http://localhost:%d/api/sessions&quot; info.Port)
+<a id="L514"></a> 514        match resp.IsSuccessStatusCode with
+<a id="L515"></a> 515        | false -&gt; return HygieneService.DaemonFacts.DidNotAnswer(sprintf &quot;it answered HTTP %d&quot; (int resp.StatusCode))
+<a id="L516"></a> 516        | true -&gt;
+<a id="L517"></a> 517          let! body = resp.Content.ReadAsStringAsync()
+<a id="L518"></a> 518          return HygieneService.parseSessionsReply body
+<a id="L519"></a> 519      with
+<a id="L520"></a> 520      | :? System.Net.Http.HttpRequestException as ex -&gt; return HygieneService.DaemonFacts.DidNotAnswer ex.Message
+<a id="L521"></a> 521      | :? System.Threading.Tasks.TaskCanceledException -&gt; return HygieneService.DaemonFacts.DidNotAnswer &quot;it did not answer in time&quot;
+<a id="L522"></a> 522    }
+<a id="L523"></a> 523  
+<a id="L524"></a> 524  /// `sagefs hygiene --rescue &lt;name&gt;`: the work of one worktree on `rescue/&lt;name&gt;`, rebased on the base, and what the base
+<a id="L525"></a> 525  /// already has of it.
+<a id="L526"></a> 526  let private rescueCommand (repo: string) (name: string) : System.Threading.Tasks.Task&lt;int&gt; =
+<a id="L527"></a> 527    task {
+<a id="L528"></a> 528      let ctx : HygieneRescue.RescueContext =
+<a id="L529"></a> 529        { Git = HygieneGather.runGit
+<a id="L530"></a> 530          GitEnv = HygieneGather.runGitEnv
+<a id="L531"></a> 531          Repo = repo
+<a id="L532"></a> 532          ScratchDir = Path.GetTempPath() }
+<a id="L533"></a> 533      let! result = HygieneRescue.rescue ctx name
+<a id="L534"></a> 534      printfn &quot;%s&quot; (HygieneRescue.describe result)
+<a id="L535"></a> 535      match result with
+<a id="L536"></a> 536      | HygieneRescue.RescueResult.Rescued _ -&gt; return 0
+<a id="L537"></a> 537      | HygieneRescue.RescueResult.NoSuchWorktree _
+<a id="L538"></a> 538      | HygieneRescue.RescueResult.CouldNotRescue _ -&gt; return 1
+<a id="L539"></a> 539    }
+<a id="L540"></a> 540  
+<a id="L541"></a> 541  /// `sagefs hygiene [--tidy | --rescue NAME] [--repo PATH]` — what agents left behind, as a dry-run plan. `--tidy` runs only the
+<a id="L542"></a> 542  /// safe part, for the plan it just printed, and every step looks at its target again before it acts. `--rescue` makes a branch
+<a id="L543"></a> 543  /// of one worktree&#39;s work.
+<a id="L544"></a> 544  let hygieneCommand (action: HygieneAction) (repoArg: string) (mcpPort: int) : System.Threading.Tasks.Task&lt;int&gt; =
+<a id="L545"></a> 545    task {
+<a id="L546"></a> 546      let start = match repoArg with | &quot;&quot; -&gt; Environment.CurrentDirectory | given -&gt; Path.GetFullPath given
+<a id="L547"></a> 547      match HygieneService.mainRepoOf start with
+<a id="L548"></a> 548      | None -&gt;
+<a id="L549"></a> 549        eprintfn &quot;hygiene: %s is not inside a git checkout. Run it from the repository, or pass --repo PATH.&quot; start
+<a id="L550"></a> 550        return 1
+<a id="L551"></a> 551      | Some repo -&gt;
+<a id="L552"></a> 552        match action with
+<a id="L553"></a> 553        | HygieneAction.Rescue name -&gt; return! rescueCommand repo name
+<a id="L554"></a> 554        | HygieneAction.ShowPlan
+<a id="L555"></a> 555        | HygieneAction.TidySafe -&gt;
+<a id="L556"></a> 556          let loc = HygieneService.locationsFor repo
+<a id="L557"></a> 557          let daemon = DaemonState.readOnPort mcpPort
+<a id="L558"></a> 558          let! facts =
+<a id="L559"></a> 559            match daemon with
+<a id="L560"></a> 560            | Some info -&gt; fetchDaemonFacts info
+<a id="L561"></a> 561            | None -&gt; System.Threading.Tasks.Task.FromResult HygieneService.DaemonFacts.NoDaemon
+<a id="L562"></a> 562          let sessions, cohortHeld =
+<a id="L563"></a> 563            match facts with
+<a id="L564"></a> 564            | HygieneService.DaemonFacts.Answered(sessions, held) -&gt; sessions, held
+<a id="L565"></a> 565            | HygieneService.DaemonFacts.NoDaemon
+<a id="L566"></a> 566            | HygieneService.DaemonFacts.DidNotAnswer _ -&gt; [], []
+<a id="L567"></a> 567          let owners = HygieneService.OwnerLedger.read loc.DataDir
+<a id="L568"></a> 568          let connection = match daemon with | Some _ -&gt; (fun (_: string) -&gt; true) | None -&gt; (fun (_: string) -&gt; false)
+<a id="L569"></a> 569          // This process has no capability table: what the daemon says a cohort holds is what counts here.
+<a id="L570"></a> 570          let live () = { HygieneService.liveFactsOf sessions owners connection with CohortHeld = cohortHeld }
+<a id="L571"></a> 571          let! snapshot = HygieneService.take loc (live ())
+<a id="L572"></a> 572          printfn &quot;%s&quot; (WorkspaceHygieneRender.renderPlan snapshot.Leftovers snapshot.Plan)
+<a id="L573"></a> 573          match SalvageRefs.describe DateTime.UtcNow snapshot.Salvage with
+<a id="L574"></a> 574          | Some line -&gt; printfn &quot;\n%s&quot; line
+<a id="L575"></a> 575          | None -&gt; ()
+<a id="L576"></a> 576          match facts with
+<a id="L577"></a> 577          | HygieneService.DaemonFacts.DidNotAnswer why -&gt;
+<a id="L578"></a> 578            eprintfn &quot;hygiene: the daemon on port %d did not answer (%s), so what it holds is unknown. The plan above does not know the cohort&#39;s checkouts.&quot; mcpPort why
+<a id="L579"></a> 579          | HygieneService.DaemonFacts.Answered _
+<a id="L580"></a> 580          | HygieneService.DaemonFacts.NoDaemon -&gt; ()
+<a id="L581"></a> 581          match action, facts with
+<a id="L582"></a> 582          | HygieneAction.ShowPlan, _
+<a id="L583"></a> 583          | HygieneAction.Rescue _, _ -&gt; return 0
+<a id="L584"></a> 584          | HygieneAction.TidySafe, HygieneService.DaemonFacts.DidNotAnswer _ -&gt;
+<a id="L585"></a> 585            eprintfn &quot;hygiene: nothing was tidied. Run it again once the daemon answers (`sagefs status`), or stop it first.&quot;
+<a id="L586"></a> 586            return 1
+<a id="L587"></a> 587          | HygieneAction.TidySafe, (HygieneService.DaemonFacts.Answered _ | HygieneService.DaemonFacts.NoDaemon) -&gt;
+<a id="L588"></a> 588            printfn &quot;&quot;
+<a id="L589"></a> 589            match! HygieneService.tidy loc live snapshot.Plan.Id with
+<a id="L590"></a> 590            | HygieneService.TidyOutcome.Tidied(report, _) -&gt;
+<a id="L591"></a> 591              printfn &quot;%s&quot; (WorkspaceHygieneRender.renderReport report)
+<a id="L592"></a> 592              return 0
+<a id="L593"></a> 593            | HygieneService.TidyOutcome.NotConfirmed _ -&gt;
+<a id="L594"></a> 594              eprintfn &quot;hygiene: the workspace changed while it was being looked at; run it again to see the new plan.&quot;
+<a id="L595"></a> 595              return 1
+<a id="L596"></a> 596    }
+<a id="L597"></a> 597  
+<a id="L598"></a> 598  type DaemonLaunchDecision =
+<a id="L599"></a> 599    | AttachToExistingDaemon of DaemonInfo
+<a id="L600"></a> 600    | StartNewDaemon
+<a id="L601"></a> 601  
+<a id="L602"></a> 602  let decideDaemonLaunch
+<a id="L603"></a> 603    (readOnPort: int -&gt; DaemonInfo option)
+<a id="L604"></a> 604    (mcpPort: int)
+<a id="L605"></a> 605    =
+<a id="L606"></a> 606    match readOnPort mcpPort with
+<a id="L607"></a> 607    | Some info -&gt; AttachToExistingDaemon info
+<a id="L608"></a> 608    | None -&gt; StartNewDaemon
+<a id="L609"></a> 609  
+<a id="L610"></a> 610  /// Result of the fallback force-kill performed when graceful shutdown fails.
+<a id="L611"></a> 611  type StopKillResult =
+<a id="L612"></a> 612    /// Process was found and terminated.
+<a id="L613"></a> 613    | StopKilled
+<a id="L614"></a> 614    /// Process is gone (stale PID from a dead daemon&#39;s state file).
+<a id="L615"></a> 615    | StopProcessGone of message: string
+<a id="L616"></a> 616    /// Process exists but could not be killed for another reason.
+<a id="L617"></a> 617    | StopKillFailed of message: string
+<a id="L618"></a> 618  
+<a id="L619"></a> 619  /// The `sagefs stop` command with every daemon interaction injected so exit
+<a id="L620"></a> 620  /// codes are testable without touching a real daemon:
+<a id="L621"></a> 621  ///   readOnPort     - the HTTP probe (stale-pid / no-daemon / running cases)
+<a id="L622"></a> 622  ///   wedgedPid      - a locally-recorded pid for this port, valid only while
+<a id="L623"></a> 623  ///                    that process is still alive (see DaemonPresence) — the
+<a id="L624"></a> 624  ///                    third state readOnPort alone cannot see: a daemon that
+<a id="L625"></a> 625  ///                    is holding the port but never answers HTTP
+<a id="L626"></a> 626  ///   requestShutdown - graceful HTTP shutdown request
+<a id="L627"></a> 627  ///   killProcess    - fallback force-kill of the recorded PID
+<a id="L628"></a> 628  ///   waitForExit    - whether the daemon&#39;s process actually exited after the request
+<a id="L629"></a> 629  /// A stop that did nothing is NOT success: &quot;No daemon running&quot; and
+<a id="L630"></a> 630  /// &quot;Daemon was not running (stale PID N)&quot; both exit NON-zero so automation can
+<a id="L631"></a> 631  /// tell a successful stop from a no-op.
+<a id="L632"></a> 632  /// Whether the daemon&#39;s process exited after a graceful shutdown request.
+<a id="L633"></a> 633  [&lt;RequireQualifiedAccess&gt;]
+<a id="L634"></a> 634  type StopWait =
+<a id="L635"></a> 635    | Exited
+<a id="L636"></a> 636    | StillRunning
+<a id="L637"></a> 637  
+<a id="L638"></a> 638  /// The exit code for a stop that ended the daemon while something will start a new one: a service unit, a watchdog,
+<a id="L639"></a> 639  /// or an agent&#39;s bridge. Exit 0 would tell a script there is no daemon, and five seconds later there is one.
+<a id="L640"></a> 640  let stopWillRestartExitCode = 3
+<a id="L641"></a> 641  
+<a id="L642"></a> 642  let stopCommand
+<a id="L643"></a> 643    (readOnPort: int -&gt; DaemonInfo option)
+<a id="L644"></a> 644    (wedgedPid: int -&gt; int option)
+<a id="L645"></a> 645    (requestShutdown: int -&gt; bool)
+<a id="L646"></a> 646    (killProcess: int -&gt; StopKillResult)
+<a id="L647"></a> 647    (waitForExit: int -&gt; StopWait)
+<a id="L648"></a> 648    (restartersOf: int -&gt; WatchdogRunner.Restarter list)
+<a id="L649"></a> 649    (mcpPort: int)
+<a id="L650"></a> 650    =
+<a id="L651"></a> 651    // `restarters` is read before the stop: what restarts a daemon is read off its process, which is gone afterwards.
+<a id="L652"></a> 652    let stopped (restarters: WatchdogRunner.Restarter list) (pid: int) =
+<a id="L653"></a> 653      printfn &quot;Daemon stopped (PID %d)&quot; pid
+<a id="L654"></a> 654      match restarters with
+<a id="L655"></a> 655      | [] -&gt; 0
+<a id="L656"></a> 656      | found -&gt;
+<a id="L657"></a> 657        printfn &quot;It will come back:&quot;
+<a id="L658"></a> 658        for restarter in found do
+<a id="L659"></a> 659          printfn &quot;  - %s&quot; (WatchdogRunner.Restarter.describe restarter)
+<a id="L660"></a> 660        stopWillRestartExitCode
+<a id="L661"></a> 661    let reportKill (restarters: WatchdogRunner.Restarter list) (pid: int) =
+<a id="L662"></a> 662      match killProcess pid with
+<a id="L663"></a> 663      | StopKilled -&gt; stopped restarters pid
+<a id="L664"></a> 664      | StopProcessGone message -&gt;
+<a id="L665"></a> 665        eprintfn &quot;Stop daemon error for PID %d: %s&quot; pid message
+<a id="L666"></a> 666        printfn &quot;Daemon was not running (stale PID %d)&quot; pid
+<a id="L667"></a> 667        1
+<a id="L668"></a> 668      | StopKillFailed message -&gt;
+<a id="L669"></a> 669        eprintfn &quot;Stop daemon error for PID %d: %s&quot; pid message
+<a id="L670"></a> 670        printfn &quot;Daemon was not running (stale PID %d)&quot; pid
+<a id="L671"></a> 671        1
+<a id="L672"></a> 672    match DaemonPresence.classify (readOnPort mcpPort) (wedgedPid mcpPort) with
+<a id="L673"></a> 673    | DaemonPresence.Running info -&gt;
+<a id="L674"></a> 674      let restarters = restartersOf info.Pid
+<a id="L675"></a> 675      match requestShutdown mcpPort with
+<a id="L676"></a> 676      | true -&gt;
+<a id="L677"></a> 677        // Accepting the request is not stopping: report success once the process is gone.
+<a id="L678"></a> 678        match waitForExit info.Pid with
+<a id="L679"></a> 679        | StopWait.Exited -&gt; stopped restarters info.Pid
+<a id="L680"></a> 680        | StopWait.StillRunning -&gt;
+<a id="L681"></a> 681          eprintfn &quot;Daemon PID %d did not exit after the shutdown request; killing it&quot; info.Pid
+<a id="L682"></a> 682          reportKill restarters info.Pid
+<a id="L683"></a> 683      | false -&gt; reportKill restarters info.Pid
+<a id="L684"></a> 684    | DaemonPresence.Wedged pid -&gt;
+<a id="L685"></a> 685      // It never answered HTTP, so a graceful shutdown request would just time
+<a id="L686"></a> 686      // out — go straight to the kill this state exists to enable.
+<a id="L687"></a> 687      eprintfn &quot;Daemon on port %d is wedged: process %d is holding the port but never answered. Killing it directly.&quot; mcpPort pid
+<a id="L688"></a> 688      reportKill (restartersOf pid) pid
+<a id="L689"></a> 689    | DaemonPresence.NotRunning -&gt;
+<a id="L690"></a> 690      printfn &quot;No daemon running&quot;
+<a id="L691"></a> 691      1
+<a id="L692"></a> 692  
+<a id="L693"></a> 693  let private stopKillProcess (pid: int) =
+<a id="L694"></a> 694    try
+<a id="L695"></a> 695      let proc = System.Diagnostics.Process.GetProcessById(pid)
+<a id="L696"></a> 696      if proc.HasExited then
+<a id="L697"></a> 697        StopProcessGone (sprintf &quot;process %d has already exited&quot; pid)
+<a id="L698"></a> 698      else
+<a id="L699"></a> 699        // The whole tree: the daemon&#39;s FSI host workers are its children, and a daemon-only kill orphans them.
+<a id="L700"></a> 700        proc.Kill(entireProcessTree = true)
+<a id="L701"></a> 701        proc.WaitForExit(int Timeouts.stopKillExit.TotalMilliseconds) |&gt; ignore
+<a id="L702"></a> 702        StopKilled
+<a id="L703"></a> 703    with ex -&gt;
+<a id="L704"></a> 704      StopProcessGone ex.Message
+<a id="L705"></a> 705  
+<a id="L706"></a> 706  /// Waits for the daemon&#39;s process to exit after a shutdown request.
+<a id="L707"></a> 707  let private stopWaitForExit (pid: int) : StopWait =
+<a id="L708"></a> 708    try
+<a id="L709"></a> 709      use proc = System.Diagnostics.Process.GetProcessById(pid)
+<a id="L710"></a> 710      // Room for a normal graceful shutdown (manifest save, stopping workers) before the fallback kill.
+<a id="L711"></a> 711      match proc.WaitForExit(int Timeouts.stopGracefulExit.TotalMilliseconds) with
+<a id="L712"></a> 712      | true -&gt; StopWait.Exited
+<a id="L713"></a> 713      | false -&gt; StopWait.StillRunning
+<a id="L714"></a> 714    with
+<a id="L715"></a> 715    | :? ArgumentException -&gt; StopWait.Exited
+<a id="L716"></a> 716    | :? InvalidOperationException -&gt; StopWait.Exited
+<a id="L717"></a> 717  
+<a id="L718"></a> 718  /// `sagefs uninstall`: what SageFs left on this machine, and how each piece goes. The plan is pure over what was
+<a id="L719"></a> 719  /// found; the edge (`uninstallCommand`) finds the pieces and carries out only what a flag asked for. By default it
+<a id="L720"></a> 720  /// prints, and user data goes only with both `--purge-data` and `--yes`.
+<a id="L721"></a> 721  module UninstallPlan =
+<a id="L722"></a> 722    /// The data folders SageFs writes outside a project.
+<a id="L723"></a> 723    [&lt;RequireQualifiedAccess&gt;]
+<a id="L724"></a> 724    type DataKind =
+<a id="L725"></a> 725      /// `~/.SageFs`: manifests, worker logs, daemon-info, settings, operator.token, the friction and cohort stores.
+<a id="L726"></a> 726      | State
+<a id="L727"></a> 727      /// The daemon&#39;s own log folder.
+<a id="L728"></a> 728      | Logs
+<a id="L729"></a> 729      /// The config folder (`ApplicationData/SageFs`).
+<a id="L730"></a> 730      | Config
+<a id="L731"></a> 731      /// The working directory a service runs the daemon in.
+<a id="L732"></a> 732      | ServiceWorkingDirectory
+<a id="L733"></a> 733      /// The macOS service&#39;s console logs.
+<a id="L734"></a> 734      | ServiceLogs
+<a id="L735"></a> 735      /// `scripts/install-local.fsx`&#39;s state, on a machine that builds SageFs from source.
+<a id="L736"></a> 736      | DeveloperInstallState
+<a id="L737"></a> 737      /// The release gate&#39;s checkouts and records, on a machine that builds SageFs from source.
+<a id="L738"></a> 738      | GateState
+<a id="L739"></a> 739  
+<a id="L740"></a> 740    module DataKind =
+<a id="L741"></a> 741      let describe (kind: DataKind) : string =
+<a id="L742"></a> 742        match kind with
+<a id="L743"></a> 743        | DataKind.State -&gt; &quot;SageFs state (sessions, settings, tokens, stores)&quot;
+<a id="L744"></a> 744        | DataKind.Logs -&gt; &quot;Daemon logs&quot;
+<a id="L745"></a> 745        | DataKind.Config -&gt; &quot;SageFs config&quot;
+<a id="L746"></a> 746        | DataKind.ServiceWorkingDirectory -&gt; &quot;The service&#39;s working directory&quot;
+<a id="L747"></a> 747        | DataKind.ServiceLogs -&gt; &quot;The service&#39;s console logs&quot;
+<a id="L748"></a> 748        | DataKind.DeveloperInstallState -&gt; &quot;install-local.fsx state&quot;
+<a id="L749"></a> 749        | DataKind.GateState -&gt; &quot;Release gate state&quot;
+<a id="L750"></a> 750  
+<a id="L751"></a> 751    /// One thing SageFs left behind.
+<a id="L752"></a> 752    [&lt;RequireQualifiedAccess&gt;]
+<a id="L753"></a> 753    type Leftover =
+<a id="L754"></a> 754      | Daemon of pid: int
+<a id="L755"></a> 755      /// The unit file, then its drop-in folder when it has one.
+<a id="L756"></a> 756      | SystemdUnit of paths: string list
+<a id="L757"></a> 757      | LaunchdAgent of plist: string
+<a id="L758"></a> 758      | AgentSkill of directory: string
+<a id="L759"></a> 759      | Data of kind: DataKind * path: string
+<a id="L760"></a> 760  
+<a id="L761"></a> 761    type Options = { Stop: bool; RemoveService: bool; PurgeData: bool; Yes: bool }
+<a id="L762"></a> 762  
+<a id="L763"></a> 763    /// What the edge does for a step a flag asked for.
+<a id="L764"></a> 764    [&lt;RequireQualifiedAccess&gt;]
+<a id="L765"></a> 765    type Effect =
+<a id="L766"></a> 766      | StopDaemon of pid: int
+<a id="L767"></a> 767      | RemoveSystemdUnit of paths: string list
+<a id="L768"></a> 768      | RemoveLaunchdAgent of plist: string
+<a id="L769"></a> 769      | DeletePath of path: string
+<a id="L770"></a> 770  
+<a id="L771"></a> 771    [&lt;RequireQualifiedAccess&gt;]
+<a id="L772"></a> 772    type Run =
+<a id="L773"></a> 773      | Perform of Effect
+<a id="L774"></a> 774      | PrintOnly
+<a id="L775"></a> 775  
+<a id="L776"></a> 776    type Step = { What: string; Command: string; Run: Run }
+<a id="L777"></a> 777  
+<a id="L778"></a> 778    /// The shell the printed commands are written for.
+<a id="L779"></a> 779    [&lt;RequireQualifiedAccess&gt;]
+<a id="L780"></a> 780    type Shell =
+<a id="L781"></a> 781      | Posix
+<a id="L782"></a> 782      | PowerShell
+<a id="L783"></a> 783  
+<a id="L784"></a> 784    let toolCommand = &quot;dotnet tool uninstall --global SageFs&quot;
+<a id="L785"></a> 785  
+<a id="L786"></a> 786    let parseArgs (args: string list) : Result&lt;Options, string&gt; =
+<a id="L787"></a> 787      let rec go (options: Options) (rest: string list) =
+<a id="L788"></a> 788        match rest with
+<a id="L789"></a> 789        | [] -&gt; Ok options
+<a id="L790"></a> 790        | &quot;--stop&quot; :: tail -&gt; go { options with Stop = true } tail
+<a id="L791"></a> 791        | &quot;--remove-service&quot; :: tail -&gt; go { options with RemoveService = true } tail
+<a id="L792"></a> 792        | &quot;--purge-data&quot; :: tail -&gt; go { options with PurgeData = true } tail
+<a id="L793"></a> 793        | &quot;--yes&quot; :: tail -&gt; go { options with Yes = true } tail
+<a id="L794"></a> 794        // The daemon to look for is read by the caller.
+<a id="L795"></a> 795        | &quot;--mcp-port&quot; :: _ :: tail -&gt; go options tail
+<a id="L796"></a> 796        | other :: _ -&gt;
+<a id="L797"></a> 797          Error (sprintf &quot;`%s` is not an uninstall flag. The flags are --stop, --remove-service, --purge-data, --yes and --mcp-port.&quot; other)
+<a id="L798"></a> 798      go { Stop = false; RemoveService = false; PurgeData = false; Yes = false } args
+<a id="L799"></a> 799  
+<a id="L800"></a> 800    /// The service goes first (it would start the daemon again), then the daemon, the skill and the data. The tool
+<a id="L801"></a> 801    /// itself is last.
+<a id="L802"></a> 802    let private rank (leftover: Leftover) : int =
+<a id="L803"></a> 803      match leftover with
+<a id="L804"></a> 804      | Leftover.SystemdUnit _
+<a id="L805"></a> 805      | Leftover.LaunchdAgent _ -&gt; 0
+<a id="L806"></a> 806      | Leftover.Daemon _ -&gt; 1
+<a id="L807"></a> 807      | Leftover.AgentSkill _ -&gt; 2
+<a id="L808"></a> 808      | Leftover.Data _ -&gt; 3
+<a id="L809"></a> 809  
+<a id="L810"></a> 810    let private removeCommand (shell: Shell) (path: string) : string =
+<a id="L811"></a> 811      match shell with
+<a id="L812"></a> 812      | Shell.Posix -&gt; sprintf &quot;rm -rf &#39;%s&#39;&quot; path
+<a id="L813"></a> 813      | Shell.PowerShell -&gt; sprintf &quot;Remove-Item -LiteralPath &#39;%s&#39; -Recurse -Force&quot; path
+<a id="L814"></a> 814  
+<a id="L815"></a> 815    let plan (options: Options) (shell: Shell) (found: Leftover list) : Step list =
+<a id="L816"></a> 816      let purge = options.PurgeData &amp;&amp; options.Yes
+<a id="L817"></a> 817      let performIf flag effect =
+<a id="L818"></a> 818        match flag with
+<a id="L819"></a> 819        | true -&gt; Run.Perform effect
+<a id="L820"></a> 820        | false -&gt; Run.PrintOnly
+<a id="L821"></a> 821      let stepOf leftover =
+<a id="L822"></a> 822        match leftover with
+<a id="L823"></a> 823        | Leftover.SystemdUnit paths -&gt;
+<a id="L824"></a> 824          let quoted = paths |&gt; List.map (sprintf &quot;&#39;%s&#39;&quot;) |&gt; String.concat &quot; &quot;
+<a id="L825"></a> 825          { What = sprintf &quot;The systemd user unit %s (it restarts the daemon)&quot; (List.head paths)
+<a id="L826"></a> 826            Command = sprintf &quot;systemctl --user disable --now sagefs &amp;&amp; rm -rf %s &amp;&amp; systemctl --user daemon-reload&quot; quoted
+<a id="L827"></a> 827            Run = performIf options.RemoveService (Effect.RemoveSystemdUnit paths) }
+<a id="L828"></a> 828        | Leftover.LaunchdAgent plist -&gt;
+<a id="L829"></a> 829          { What = sprintf &quot;The launchd agent %s (it restarts the daemon)&quot; plist
+<a id="L830"></a> 830            Command = sprintf &quot;launchctl bootout gui/$(id -u)/%s; rm -f &#39;%s&#39;&quot; WatchdogRunner.Restarter.launchdLabel plist
+<a id="L831"></a> 831            Run = performIf options.RemoveService (Effect.RemoveLaunchdAgent plist) }
+<a id="L832"></a> 832        | Leftover.Daemon pid -&gt;
+<a id="L833"></a> 833          { What = sprintf &quot;The running daemon (PID %d) and its FSI host workers&quot; pid
+<a id="L834"></a> 834            Command = &quot;sagefs stop&quot;
+<a id="L835"></a> 835            Run = performIf options.Stop (Effect.StopDaemon pid) }
+<a id="L836"></a> 836        | Leftover.AgentSkill dir -&gt;
+<a id="L837"></a> 837          { What = sprintf &quot;The sagefs agent skill in %s&quot; dir
+<a id="L838"></a> 838            Command = removeCommand shell dir
+<a id="L839"></a> 839            Run = performIf purge (Effect.DeletePath dir) }
+<a id="L840"></a> 840        | Leftover.Data (kind, path) -&gt;
+<a id="L841"></a> 841          { What = sprintf &quot;%s: %s&quot; (DataKind.describe kind) path
+<a id="L842"></a> 842            Command = removeCommand shell path
+<a id="L843"></a> 843            Run = performIf purge (Effect.DeletePath path) }
+<a id="L844"></a> 844      let tool = { What = &quot;The SageFs tool itself (run this last, from outside any SageFs process)&quot;; Command = toolCommand; Run = Run.PrintOnly }
+<a id="L845"></a> 845      (found |&gt; List.sortBy rank |&gt; List.map stepOf) @ [ tool ]
+<a id="L846"></a> 846  
+<a id="L847"></a> 847    /// The plan as text: each step, and whether it was done here or is the person&#39;s to run.
+<a id="L848"></a> 848    let render (options: Options) (steps: Step list) : string list =
+<a id="L849"></a> 849      let lines =
+<a id="L850"></a> 850        steps
+<a id="L851"></a> 851        |&gt; List.collect (fun step -&gt;
+<a id="L852"></a> 852          let mark =
+<a id="L853"></a> 853            match step.Run with
+<a id="L854"></a> 854            | Run.Perform _ -&gt; &quot;doing&quot;
+<a id="L855"></a> 855            | Run.PrintOnly -&gt; &quot;run&quot;
+<a id="L856"></a> 856          [ sprintf &quot;- %s&quot; step.What; sprintf &quot;    %s: %s&quot; mark step.Command ])
+<a id="L857"></a> 857      let refusedPurge =
+<a id="L858"></a> 858        match options.PurgeData, options.Yes with
+<a id="L859"></a> 859        | true, false -&gt; [ &quot;--purge-data deletes your SageFs data only together with --yes, so nothing was deleted.&quot; ]
+<a id="L860"></a> 860        | _ -&gt; []
+<a id="L861"></a> 861      let notes =
+<a id="L862"></a> 862        refusedPurge
+<a id="L863"></a> 863        @ [ &quot;Projects you opened keep a .SageFs folder (a warmup cache and its .gitignore). Delete those by hand if you want them gone.&quot; ]
+<a id="L864"></a> 864      [ &quot;SageFs on this machine:&quot; ] @ lines @ [ &quot;&quot; ] @ notes
+<a id="L865"></a> 865  
+<a id="L866"></a> 866  /// The `sagefs status` command with the daemon lookup and the optional live
+<a id="L867"></a> 867  /// session count injected — mirrors `stopCommand`&#39;s shape so the &quot;no daemon
+<a id="L868"></a> 868  /// running&quot; exit code/message is testable without touching a real daemon or
+<a id="L869"></a> 869  /// a real HTTP call. `fetchSessionCount` returns `None` on any failure to
+<a id="L870"></a> 870  /// reach the daemon&#39;s own `/api/sessions` (matching the original inline
+<a id="L871"></a> 871  /// try/with, which silently omitted the line rather than failing `status`).
+<a id="L872"></a> 872  /// What `sagefs status` found, one exit code each, so a script can tell a daemon that is down from one that is up with
+<a id="L873"></a> 873  /// a failed component or one that holds the port and never answers.
+<a id="L874"></a> 874  [&lt;RequireQualifiedAccess&gt;]
+<a id="L875"></a> 875  type StatusOutcome =
+<a id="L876"></a> 876    | Healthy
+<a id="L877"></a> 877    | NotRunning
+<a id="L878"></a> 878    | Degraded
+<a id="L879"></a> 879    | Wedged
+<a id="L880"></a> 880  
+<a id="L881"></a> 881  module StatusOutcome =
+<a id="L882"></a> 882    let exitCode (outcome: StatusOutcome) : int =
+<a id="L883"></a> 883      match outcome with
+<a id="L884"></a> 884      | StatusOutcome.Healthy -&gt; 0
+<a id="L885"></a> 885      | StatusOutcome.NotRunning -&gt; 1
+<a id="L886"></a> 886      | StatusOutcome.Degraded -&gt; 3
+<a id="L887"></a> 887      | StatusOutcome.Wedged -&gt; 4
+<a id="L888"></a> 888  
+<a id="L889"></a> 889  let statusCommand
+<a id="L890"></a> 890    (readOnPort: int -&gt; DaemonInfo option)
+<a id="L891"></a> 891    (wedgedPid: int -&gt; int option)
+<a id="L892"></a> 892    (fetchSessionCount: DaemonInfo -&gt; int option)
+<a id="L893"></a> 893    (mcpPort: int)
+<a id="L894"></a> 894    =
+<a id="L895"></a> 895    match DaemonPresence.classify (readOnPort mcpPort) (wedgedPid mcpPort) with
+<a id="L896"></a> 896    | DaemonPresence.Running info -&gt;
+<a id="L897"></a> 897      printfn &quot;SageFs daemon running&quot;
+<a id="L898"></a> 898      printfn &quot;  PID:        %d&quot; info.Pid
+<a id="L899"></a> 899      printfn &quot;  Port:       %d&quot; info.Port
+<a id="L900"></a> 900      printfn &quot;  Started:    %s&quot; (info.StartedAt.ToString(&quot;o&quot;))
+<a id="L901"></a> 901      printfn &quot;  Directory:  %s&quot; info.WorkingDirectory
+<a id="L902"></a> 902      printfn &quot;  Version:    %s&quot; info.Version
+<a id="L903"></a> 903      printfn &quot;  Dashboard:  http://localhost:%d/dashboard&quot; info.DashboardPort
+<a id="L904"></a> 904      printfn &quot;  MCP (SSE):  http://localhost:%d/sse&quot; info.Port
+<a id="L905"></a> 905      match fetchSessionCount info with
+<a id="L906"></a> 906      | Some count -&gt; printfn &quot;  Sessions:   %d active&quot; count
+<a id="L907"></a> 907      | None -&gt; ()
+<a id="L908"></a> 908      // Issue #136: read the daemon&#39;s own periodic NuGet check (cached under
+<a id="L909"></a> 909      // its data dir — no network call from this one-shot CLI invocation) and
+<a id="L910"></a> 910      // say so if it&#39;s genuinely behind. Silent for current/unknown/opted-out
+<a id="L911"></a> 911      // — see UpdateCheck.describe&#39;s own doc comment on why.
+<a id="L912"></a> 912      UpdateCheckService.evaluateForCli DaemonState.SageFsDir info.Version
+<a id="L913"></a> 913      |&gt; UpdateCheck.describe
+<a id="L914"></a> 914      |&gt; Option.iter (printfn &quot;\n%s&quot;)
+<a id="L915"></a> 915      // The daemon process answering this probe is not the same thing as
+<a id="L916"></a> 916      // every component it depends on actually working — a dead MCP server
+<a id="L917"></a> 917      // or a file watcher that gave up on a session&#39;s directory both show up
+<a id="L918"></a> 918      // here (see DaemonInfoContract.ComponentFailures), so &quot;running&quot; alone
+<a id="L919"></a> 919      // never gets the last word.
+<a id="L920"></a> 920      match info.ComponentFailures with
+<a id="L921"></a> 921      | [] -&gt; StatusOutcome.exitCode StatusOutcome.Healthy
+<a id="L922"></a> 922      | failures -&gt;
+<a id="L923"></a> 923        printfn &quot;&quot;
+<a id="L924"></a> 924        printfn &quot;  DEGRADED — %d component(s) reporting a failure:&quot; failures.Length
+<a id="L925"></a> 925        for f in failures do
+<a id="L926"></a> 926          printfn &quot;    - %s&quot; f
+<a id="L927"></a> 927        StatusOutcome.exitCode StatusOutcome.Degraded
+<a id="L928"></a> 928    | DaemonPresence.Wedged _ as presence -&gt;
+<a id="L929"></a> 929      DaemonPresence.unreachableLines mcpPort presence |&gt; List.iter (printfn &quot;%s&quot;)
+<a id="L930"></a> 930      StatusOutcome.exitCode StatusOutcome.Wedged
+<a id="L931"></a> 931    | DaemonPresence.NotRunning as presence -&gt;
+<a id="L932"></a> 932      DaemonPresence.unreachableLines mcpPort presence |&gt; List.iter (printfn &quot;%s&quot;)
+<a id="L933"></a> 933      StatusOutcome.exitCode StatusOutcome.NotRunning
+<a id="L934"></a> 934  
+<a id="L935"></a> 935  /// The pid a wedged-daemon recovery targets: a daemon-info file recorded
+<a id="L936"></a> 936  /// locally (written at daemon startup — see `DaemonOwnership.DaemonInfoFile`)
+<a id="L937"></a> 937  /// that names this exact port, whose process is still alive right now. Read
+<a id="L938"></a> 938  /// failures and stale records (process already gone) fall back to `None` —
+<a id="L939"></a> 939  /// a wedged-daemon report is a recovery hint on top of the HTTP probe,
+<a id="L940"></a> 940  /// never a reason to fail `stop`/`status` outright.
+<a id="L941"></a> 941  let private wedgedPidFor (mcpPort: int) : int option =
+<a id="L942"></a> 942    DaemonOwnership.DaemonInfoFile.tryRead DaemonState.SageFsDir
+<a id="L943"></a> 943    |&gt; Option.filter (fun info -&gt; info.McpPort = mcpPort &amp;&amp; DaemonState.isProcessAlive info.Pid)
+<a id="L944"></a> 944    |&gt; Option.map (fun info -&gt; info.Pid)
+<a id="L945"></a> 945  
+<a id="L946"></a> 946  /// The real session-count fetch: a real HTTP GET against the daemon&#39;s own
+<a id="L947"></a> 947  /// `/api/sessions`, exactly as the original inline `Status` branch did.
+<a id="L948"></a> 948  let private fetchSessionCountHttp (info: DaemonInfo) : int option =
+<a id="L949"></a> 949    try
+<a id="L950"></a> 950      use client = new System.Net.Http.HttpClient(Timeout = Timeouts.daemonSessionsProbe)
+<a id="L951"></a> 951      let resp = client.GetAsync(sprintf &quot;http://localhost:%d/api/sessions&quot; info.Port).Result
+<a id="L952"></a> 952      match resp.IsSuccessStatusCode with
+<a id="L953"></a> 953      | true -&gt;
+<a id="L954"></a> 954        let json = resp.Content.ReadAsStringAsync().Result
+<a id="L955"></a> 955        let doc = System.Text.Json.JsonDocument.Parse(json)
+<a id="L956"></a> 956        let sessions = doc.RootElement.GetProperty(&quot;sessions&quot;)
+<a id="L957"></a> 957        Some (sessions.GetArrayLength())
+<a id="L958"></a> 958      | false -&gt; None
+<a id="L959"></a> 959    with _ -&gt; None
+<a id="L960"></a> 960  
+<a id="L961"></a> 961  /// `sagefs --version`: the version, the payload the tool was installed as (the package carries a net10.0 and a net11.0
+<a id="L962"></a> 962  /// build, and `dotnet tool install` picks one by the SDK it runs under) and the runtime running it. A net10.0 payload
+<a id="L963"></a> 963  /// cannot load a net11.0 project, and this line is how a person finds out which one they have.
+<a id="L964"></a> 964  type VersionFacts = { Tool: Version; TargetFrameworkName: string; Runtime: Version }
+<a id="L965"></a> 965  
+<a id="L966"></a> 966  let versionLine (facts: VersionFacts) : string =
+<a id="L967"></a> 967    // &quot;.NETCoreApp,Version=v11.0&quot; is how the runtime names net11.0.
+<a id="L968"></a> 968    let payload =
+<a id="L969"></a> 969      match facts.TargetFrameworkName with
+<a id="L970"></a> 970      | null -&gt; &quot;unknown payload&quot;
+<a id="L971"></a> 971      | name -&gt;
+<a id="L972"></a> 972        match name.Split(&quot;Version=v&quot;) with
+<a id="L973"></a> 973        | [| _; number |] -&gt; &quot;net&quot; + number
+<a id="L974"></a> 974        | _ -&gt; name
+<a id="L975"></a> 975    sprintf &quot;SageFs version %O (%s, .NET %O)&quot; facts.Tool payload facts.Runtime
+<a id="L976"></a> 976  
+<a id="L977"></a> 977  /// The help&#39;s Examples section, as the words after `sagefs` and what they do. Kept as data so a test can run each one
+<a id="L978"></a> 978  /// through the parser and the ownership gate: the help once advertised `--mcp-port 47700`, which the gate refuses.
+<a id="L979"></a> 979  let helpExamples : (string list * string) list =
+<a id="L980"></a> 980    [ [], &quot;Start the bare daemon&quot;
+<a id="L981"></a> 981      [ &quot;--mcp-port&quot;; &quot;47700&quot;; &quot;--ttl&quot;; &quot;8h&quot; ], &quot;Start a throwaway daemon on another port (it stops after 8h idle)&quot;
+<a id="L982"></a> 982      [ &quot;--supervised&quot; ], &quot;Start with auto-restart&quot;
+<a id="L983"></a> 983      [ &quot;--jupyter&quot;; &quot;conn.json&quot; ], &quot;Run as Jupyter kernel&quot;
+<a id="L984"></a> 984      [ &quot;status&quot; ], &quot;Show daemon status&quot;
+<a id="L985"></a> 985      [ &quot;check&quot; ], &quot;Check environment before first run&quot;
+<a id="L986"></a> 986      [ &quot;install-skill&quot;; &quot;[--force]&quot; ], &quot;Install the sagefs agent skill (--dir &lt;folder&gt; for another skills folder)&quot; ]
+<a id="L987"></a> 987  
+<a id="L988"></a> 988  /// Who will start a new daemon on `mcpPort` once the daemon at a pid is stopped.
+<a id="L989"></a> 989  let private restartersOn (mcpPort: int) : int -&gt; WatchdogRunner.Restarter list =
+<a id="L990"></a> 990    fun pid -&gt; WatchdogRunner.Supervision.restartersOf ({ Port = mcpPort; Pid = pid } : WatchdogRunner.Supervision.Stopping)
+<a id="L991"></a> 991  
+<a id="L992"></a> 992  /// Runs a program to its end and says whether it succeeded, with its error output when it did not.
+<a id="L993"></a> 993  let private runToEnd (program: string) (arguments: string list) : Result&lt;unit, string&gt; =
+<a id="L994"></a> 994    try
+<a id="L995"></a> 995      let psi = System.Diagnostics.ProcessStartInfo(program, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true)
+<a id="L996"></a> 996      arguments |&gt; List.iter psi.ArgumentList.Add
+<a id="L997"></a> 997      use proc = System.Diagnostics.Process.Start psi
+<a id="L998"></a> 998      let errors = proc.StandardError.ReadToEndAsync()
+<a id="L999"></a> 999      proc.StandardOutput.ReadToEnd() |&gt; ignore
+<a id="L1000"></a>1000      proc.WaitForExit()
+<a id="L1001"></a>1001      match proc.ExitCode with
+<a id="L1002"></a>1002      | 0 -&gt; Ok ()
+<a id="L1003"></a>1003      | code -&gt; Error (sprintf &quot;%s %s exited %d: %s&quot; program (String.concat &quot; &quot; arguments) code (errors.Result.Trim()))
+<a id="L1004"></a>1004    with :? System.ComponentModel.Win32Exception as ex -&gt; Error (sprintf &quot;%s could not run: %s&quot; program ex.Message)
+<a id="L1005"></a>1005  
+<a id="L1006"></a>1006  /// Deletes files and folders, saying which one could not go and why.
+<a id="L1007"></a>1007  let private deletePaths (paths: string list) : Result&lt;unit, string&gt; =
+<a id="L1008"></a>1008    try
+<a id="L1009"></a>1009      for path in paths do
+<a id="L1010"></a>1010        match Directory.Exists path with
+<a id="L1011"></a>1011        | true -&gt; Directory.Delete(path, true)
+<a id="L1012"></a>1012        | false -&gt; File.Delete path
+<a id="L1013"></a>1013      Ok ()
+<a id="L1014"></a>1014    with
+<a id="L1015"></a>1015    | :? IOException as ex -&gt; Error ex.Message
+<a id="L1016"></a>1016    | :? UnauthorizedAccessException as ex -&gt; Error ex.Message
+<a id="L1017"></a>1017  
+<a id="L1018"></a>1018  /// What SageFs left on this machine, found on disk and in the daemon&#39;s port.
+<a id="L1019"></a>1019  let private findLeftovers (mcpPort: int) : UninstallPlan.Leftover list =
+<a id="L1020"></a>1020    let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
+<a id="L1021"></a>1021    let under (parts: string list) = Path.Combine(Array.ofList (home :: parts))
+<a id="L1022"></a>1022    let daemon =
+<a id="L1023"></a>1023      match DaemonPresence.classify (DaemonState.readOnPort mcpPort) (wedgedPidFor mcpPort) with
+<a id="L1024"></a>1024      | DaemonPresence.Running info -&gt; [ UninstallPlan.Leftover.Daemon info.Pid ]
+<a id="L1025"></a>1025      | DaemonPresence.Wedged pid -&gt; [ UninstallPlan.Leftover.Daemon pid ]
+<a id="L1026"></a>1026      | DaemonPresence.NotRunning -&gt; []
+<a id="L1027"></a>1027    let configHome =
+<a id="L1028"></a>1028      match Environment.GetEnvironmentVariable &quot;XDG_CONFIG_HOME&quot; with
+<a id="L1029"></a>1029      | null
+<a id="L1030"></a>1030      | &quot;&quot; -&gt; under [ &quot;.config&quot; ]
+<a id="L1031"></a>1031      | set -&gt; set
+<a id="L1032"></a>1032    let unitFile = Path.Combine(configHome, &quot;systemd&quot;, &quot;user&quot;, &quot;sagefs.service&quot;)
+<a id="L1033"></a>1033    let systemd =
+<a id="L1034"></a>1034      match File.Exists unitFile with
+<a id="L1035"></a>1035      | true -&gt; [ UninstallPlan.Leftover.SystemdUnit(unitFile :: ([ unitFile + &quot;.d&quot; ] |&gt; List.filter Directory.Exists)) ]
+<a id="L1036"></a>1036      | false -&gt; []
+<a id="L1037"></a>1037    let plist = under [ &quot;Library&quot;; &quot;LaunchAgents&quot;; WatchdogRunner.Restarter.launchdLabel + &quot;.plist&quot; ]
+<a id="L1038"></a>1038    let launchd =
+<a id="L1039"></a>1039      match File.Exists plist with
+<a id="L1040"></a>1040      | true -&gt; [ UninstallPlan.Leftover.LaunchdAgent plist ]
+<a id="L1041"></a>1041      | false -&gt; []
+<a id="L1042"></a>1042    let skillDir = SkillFiles.skillDirectory (SkillFiles.defaultRoot ())
+<a id="L1043"></a>1043    let skill =
+<a id="L1044"></a>1044      match Directory.Exists skillDir with
+<a id="L1045"></a>1045      | true -&gt; [ UninstallPlan.Leftover.AgentSkill skillDir ]
+<a id="L1046"></a>1046      | false -&gt; []
+<a id="L1047"></a>1047    let data =
+<a id="L1048"></a>1048      [ UninstallPlan.DataKind.State, DataDirChoice.dataDirectory ()
+<a id="L1049"></a>1049        UninstallPlan.DataKind.Logs, DaemonLog.userLogDirectory ()
+<a id="L1050"></a>1050        UninstallPlan.DataKind.Config, Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.ApplicationData, &quot;SageFs&quot;)
+<a id="L1051"></a>1051        UninstallPlan.DataKind.ServiceWorkingDirectory, under [ &quot;.local&quot;; &quot;state&quot;; &quot;sagefs&quot; ]
+<a id="L1052"></a>1052        UninstallPlan.DataKind.ServiceWorkingDirectory, under [ &quot;Library&quot;; &quot;Application Support&quot;; &quot;sagefs-daemon&quot; ]
+<a id="L1053"></a>1053        UninstallPlan.DataKind.ServiceLogs, under [ &quot;Library&quot;; &quot;Logs&quot;; &quot;sagefs&quot; ]
+<a id="L1054"></a>1054        UninstallPlan.DataKind.DeveloperInstallState, under [ &quot;.local&quot;; &quot;state&quot;; &quot;sagefs-install&quot; ]
+<a id="L1055"></a>1055        UninstallPlan.DataKind.GateState, under [ &quot;.local&quot;; &quot;share&quot;; &quot;sagefs-gate&quot; ] ]
+<a id="L1056"></a>1056      |&gt; List.distinctBy (fun (_, path) -&gt; Path.GetFullPath path)
+<a id="L1057"></a>1057      |&gt; List.filter (fun (_, path) -&gt; Directory.Exists path)
+<a id="L1058"></a>1058      |&gt; List.map UninstallPlan.Leftover.Data
+<a id="L1059"></a>1059    systemd @ launchd @ daemon @ skill @ data
+<a id="L1060"></a>1060  
+<a id="L1061"></a>1061  /// Carries out one step a flag asked for.
+<a id="L1062"></a>1062  let private performUninstallEffect (mcpPort: int) (effect: UninstallPlan.Effect) : Result&lt;unit, string&gt; =
+<a id="L1063"></a>1063    match effect with
+<a id="L1064"></a>1064    | UninstallPlan.Effect.StopDaemon _ -&gt;
+<a id="L1065"></a>1065      // The same stop as `sagefs stop`: the graceful request first, then the tree kill.
+<a id="L1066"></a>1066      match
+<a id="L1067"></a>1067        stopCommand
+<a id="L1068"></a>1068          DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
+<a id="L1069"></a>1069          (restartersOn mcpPort) mcpPort
+<a id="L1070"></a>1070        with
+<a id="L1071"></a>1071      | 0 -&gt; Ok ()
+<a id="L1072"></a>1072      | code -&gt; Error (sprintf &quot;sagefs stop exited %d&quot; code)
+<a id="L1073"></a>1073    | UninstallPlan.Effect.RemoveSystemdUnit paths -&gt;
+<a id="L1074"></a>1074      runToEnd &quot;systemctl&quot; [ &quot;--user&quot;; &quot;disable&quot;; &quot;--now&quot;; &quot;sagefs&quot; ]
+<a id="L1075"></a>1075      |&gt; Result.bind (fun () -&gt; deletePaths paths)
+<a id="L1076"></a>1076      |&gt; Result.bind (fun () -&gt; runToEnd &quot;systemctl&quot; [ &quot;--user&quot;; &quot;daemon-reload&quot; ])
+<a id="L1077"></a>1077    | UninstallPlan.Effect.RemoveLaunchdAgent plist -&gt;
+<a id="L1078"></a>1078      // `launchctl remove` unloads the agent by label in this user&#39;s domain. It fails when the agent is not loaded,
+<a id="L1079"></a>1079      // which is the state it is meant to reach, so only the plist&#39;s removal decides the step.
+<a id="L1080"></a>1080      match runToEnd &quot;launchctl&quot; [ &quot;remove&quot;; WatchdogRunner.Restarter.launchdLabel ] with
+<a id="L1081"></a>1081      | Ok ()
+<a id="L1082"></a>1082      | Error _ -&gt; deletePaths [ plist ]
+<a id="L1083"></a>1083    | UninstallPlan.Effect.DeletePath path -&gt; deletePaths [ path ]
+<a id="L1084"></a>1084  
+<a id="L1085"></a>1085  /// `sagefs uninstall [--stop] [--remove-service] [--purge-data --yes]`.
+<a id="L1086"></a>1086  let uninstallCommand (mcpPort: int) (options: UninstallPlan.Options) : int =
+<a id="L1087"></a>1087    let shell =
+<a id="L1088"></a>1088      match OperatingSystem.IsWindows() with
+<a id="L1089"></a>1089      | true -&gt; UninstallPlan.Shell.PowerShell
+<a id="L1090"></a>1090      | false -&gt; UninstallPlan.Shell.Posix
+<a id="L1091"></a>1091    let steps = UninstallPlan.plan options shell (findLeftovers mcpPort)
+<a id="L1092"></a>1092    UninstallPlan.render options steps |&gt; List.iter (printfn &quot;%s&quot;)
+<a id="L1093"></a>1093    let failures =
+<a id="L1094"></a>1094      steps
+<a id="L1095"></a>1095      |&gt; List.choose (fun step -&gt;
+<a id="L1096"></a>1096        match step.Run with
+<a id="L1097"></a>1097        | UninstallPlan.Run.Perform effect -&gt;
+<a id="L1098"></a>1098          match performUninstallEffect mcpPort effect with
+<a id="L1099"></a>1099          | Ok () -&gt;
+<a id="L1100"></a>1100            printfn &quot;done: %s&quot; step.What
+<a id="L1101"></a>1101            None
+<a id="L1102"></a>1102          | Error why -&gt;
+<a id="L1103"></a>1103            eprintfn &quot;failed: %s: %s&quot; step.What why
+<a id="L1104"></a>1104            Some why
+<a id="L1105"></a>1105        | UninstallPlan.Run.PrintOnly -&gt; None)
+<a id="L1106"></a>1106    match failures with
+<a id="L1107"></a>1107    | [] -&gt; 0
+<a id="L1108"></a>1108    | _ -&gt; 1
+<a id="L1109"></a>1109  
+<a id="L1110"></a>1110  [&lt;EntryPoint&gt;]
+<a id="L1111"></a>1111  let main args =
+<a id="L1112"></a>1112    let command = CliCommand.parse args
+<a id="L1113"></a>1113    match command with
+<a id="L1114"></a>1114    | Mcp _ -&gt; () // stdout IS the JSON-RPC protocol stream: no CRLF-normalizing wrapper, ever.
+<a id="L1115"></a>1115    | _ -&gt;
+<a id="L1116"></a>1116      // Wrap Console.Out to normalize \n to \r\n on Windows console.
+<a id="L1117"></a>1117      Console.SetOut(new NewlineNormalizingWriter(Console.Out))
+<a id="L1118"></a>1118  
+<a id="L1119"></a>1119    match command with
+<a id="L1120"></a>1120    | ShowHelp -&gt;
+<a id="L1121"></a>1121      printfn &quot;SageFs - F# Interactive daemon with MCP, hot reloading, and live dashboard&quot;
+<a id="L1122"></a>1122      printfn &quot;&quot;
+<a id="L1123"></a>1123      printfn &quot;Usage: sagefs [options]                Start daemon (default mode)&quot;
+<a id="L1124"></a>1124      printfn &quot;       sagefs help                     Show this help (also --help, -h)&quot;
+<a id="L1125"></a>1125      printfn &quot;       sagefs check                    Check environment before first run&quot;
+<a id="L1126"></a>1126      printfn &quot;       sagefs install-skill [--force]  Install the sagefs agent skill (~/.claude/skills; --dir &lt;folder&gt;)&quot;
+<a id="L1127"></a>1127      printfn &quot;       sagefs setup [--client C] [--dir D] [--write]&quot;
+<a id="L1128"></a>1128      printfn &quot;                                       Register SageFs as a stdio server in Claude Code, VS Code, Cursor and Claude Desktop (C is claude-code, vscode,&quot;
+<a id="L1129"></a>1129      printfn &quot;                                       cursor or claude-desktop). Prints what it would do; --write merges the entry into the client&#39;s config and installs the skill&quot;
+<a id="L1130"></a>1130      printfn &quot;       sagefs member mint --role R (--dir D | --session ID) [--scope S] [--ttl MINUTES] [--print-env VAR]&quot;
+<a id="L1131"></a>1131      printfn &quot;                                       Mint a member token with the operator credential (operator.token); --print-env prints an export line&quot;
+<a id="L1132"></a>1132      printfn &quot;       sagefs cohort seat [&lt;member id&gt; [--replace &lt;holder id&gt;]] [--dir D]&quot;
+<a id="L1133"></a>1133      printfn &quot;                                       Fill an empty conductor seat with a present member (operator.token); with --replace, take the seat from a holder whose connection is gone;&quot;
+<a id="L1134"></a>1134      printfn &quot;                                       with no member id, list who is present and where the seat stands (and whether the holder is silent)&quot;
+<a id="L1135"></a>1135      printfn &quot;       sagefs data clear [--store friction|cohort|all]&quot;
+<a id="L1136"></a>1136      printfn &quot;                                       Clear the local stores SageFs keeps (operator.token); a running cohort&#39;s ledger is left alone&quot;
+<a id="L1137"></a>1137      printfn &quot;       sagefs call --list              List the daemon&#39;s tools (name and first line of the description)&quot;
+<a id="L1138"></a>1138      printfn &quot;       sagefs call &lt;tool&gt; [--&lt;parameter&gt; &lt;value&gt; ...] | --json &#39;{...}&#39;&quot;
+<a id="L1139"></a>1139      printfn &quot;                                       Call one tool and print its answer. Values are typed from the tool&#39;s own input schema;&quot;
+<a id="L1140"></a>1140      printfn &quot;                                       a tool error goes to stderr with exit code 1. --token T or SAGEFS_MEMBER_TOKEN is the member&quot;
+<a id="L1141"></a>1141      printfn &quot;                                       it calls as (none is anonymous); --port P picks the daemon. Reaches the tools when the client has none.&quot;
+<a id="L1142"></a>1142      printfn &quot;       sagefs --supervised [options]   Start with watchdog auto-restart&quot;
+<a id="L1143"></a>1143      printfn &quot;       sagefs --jupyter &lt;conn.json&gt;    Run as Jupyter kernel&quot;
+<a id="L1144"></a>1144      printfn &quot;       sagefs mcp                      Speak MCP over stdio (spawns the daemon if needed)&quot;
+<a id="L1145"></a>1145      printfn &quot;       sagefs stop                     Stop running daemon (and its FSI host workers)&quot;
+<a id="L1146"></a>1146      printfn &quot;       sagefs uninstall [--stop] [--remove-service] [--purge-data --yes]&quot;
+<a id="L1147"></a>1147      printfn &quot;                                       List what SageFs left on this machine and the command that removes each; the flags do&quot;
+<a id="L1148"></a>1148      printfn &quot;                                       those steps here. Your data goes only with both --purge-data and --yes&quot;
+<a id="L1149"></a>1149      printfn &quot;       sagefs status                   Show daemon info&quot;
+<a id="L1150"></a>1150      printfn &quot;       sagefs sweep [--kill]           Reap daemons whose owner process is gone&quot;
+<a id="L1151"></a>1151      printfn &quot;       sagefs hygiene [--tidy]         Show what agents left behind (worktrees, gate checkouts, caches, temp dirs) as a dry-run plan; --tidy runs only the safe part&quot;
+<a id="L1152"></a>1152      printfn &quot;       sagefs hygiene --rescue &lt;name&gt;  Put the work of worktree &lt;name&gt; (commits and uncommitted files) on branch rescue/&lt;name&gt;, rebased on the base, and say whether the base already has it&quot;
+<a id="L1153"></a>1153      printfn &quot;       sagefs play &lt;ledger.jsonl&gt;      Replay a portable cohort ledger file offline&quot;
+<a id="L1154"></a>1154      printfn &quot;       sagefs %s &lt;out.jsonl&gt;   Write the cohort ledger to a file play can replay (%s &lt;path&gt;, %s &lt;dir&gt;)&quot; CohortExportCommand.commandName (CohortExportCommand.Flag.text CohortExportCommand.Flag.Scope) (CohortExportCommand.Flag.text CohortExportCommand.Flag.DataDir)
+<a id="L1155"></a>1155      printfn &quot;&quot;
+<a id="L1156"></a>1156      printfn &quot;Options:&quot;
+<a id="L1157"></a>1157      printfn &quot;  --version, -v          Show version information&quot;
+<a id="L1158"></a>1158      printfn &quot;  --help, -h             Show this help message&quot;
+<a id="L1159"></a>1159      printfn &quot;  --mcp-port PORT        Run on PORT for this run only (default: 37749). A port other than the configured&quot;
+<a id="L1160"></a>1160      printfn &quot;                         one needs --ttl or --owner-pid; to move your daemon for good, set SAGEFS_MCP_PORT.&quot;
+<a id="L1161"></a>1161      printfn &quot;  --jupyter FILE         Run as Jupyter kernel with given connection file&quot;
+<a id="L1162"></a>1162      printfn &quot;  --supervised           Run under watchdog supervisor (auto-restart on crash)&quot;
+<a id="L1163"></a>1163      printfn &quot;  --no-resume            Skip restoring previous sessions on daemon startup&quot;
+<a id="L1164"></a>1164      printfn &quot;  --prune                Mark all stale sessions as stopped and exit&quot;
+<a id="L1165"></a>1165      printfn &quot;  --owner-pid PID        Exit when the process at PID exits (fenced by --owner-start&quot;
+<a id="L1166"></a>1166      printfn &quot;                         when given). For daemons an agent, test, or demo spawns.&quot;
+<a id="L1167"></a>1167      printfn &quot;  --owner-start TICKS    UTC ticks of the owner&#39;s own start time, pairs with&quot;
+<a id="L1168"></a>1168      printfn &quot;                         --owner-pid to close the pid-reuse race.&quot;
+<a id="L1169"></a>1169      printfn &quot;  --ttl DURATION         Self-terminate after DURATION (e.g. 30m, 1h, 90s) with no&quot;
+<a id="L1170"></a>1170      printfn &quot;                         live sessions and no MCP/SSE clients.&quot;
+<a id="L1171"></a>1171      printfn &quot;                         A value that is not valid (--ttl 30min) stops the daemon at&quot;
+<a id="L1172"></a>1172      printfn &quot;                         start with exit code 2; it never starts unowned.&quot;
+<a id="L1173"></a>1173      printfn &quot;&quot;
+<a id="L1174"></a>1174      printfn &quot;  A small number of legacy or not-yet-wired flags are still recognized but&quot;
+<a id="L1175"></a>1175      printfn &quot;  are refused with an explanation instead of being silently accepted — pass&quot;
+<a id="L1176"></a>1176      printfn &quot;  one and read the error for what to do instead.&quot;
+<a id="L1177"></a>1177      printfn &quot;&quot;
+<a id="L1178"></a>1178      printfn &quot;Exit codes:&quot;
+<a id="L1179"></a>1179      printfn &quot;  sagefs check     0 = no check failed (warnings and notes are listed)   1 = at least one check failed&quot;
+<a id="L1180"></a>1180      printfn &quot;  sagefs stop      0 = stopped   1 = there was nothing to stop   3 = stopped, but a service, watchdog&quot;
+<a id="L1181"></a>1181      printfn &quot;                   or agent bridge will start a new one (the output names it and the command that stops it)&quot;
+<a id="L1182"></a>1182      printfn &quot;  sagefs status    0 = running and healthy   1 = not running   3 = running, a component failed&quot;
+<a id="L1183"></a>1183      printfn &quot;                   4 = wedged (a process holds the port and never answers)&quot;
+<a id="L1184"></a>1184      printfn &quot;  a word sagefs does not know, or a missing argument: 2&quot;
+<a id="L1185"></a>1185      printfn &quot;&quot;
+<a id="L1186"></a>1186      printfn &quot;Environment Variables:&quot;
+<a id="L1187"></a>1187      printfn &quot;  SAGEFS_MCP_PORT           The MCP port your daemon and its clients use (the dashboard takes the port after it)&quot;
+<a id="L1188"></a>1188      printfn &quot;  SAGEFS_BIND_HOST          Loopback bind address: localhost (default), 127.0.0.1 or ::1.&quot;
+<a id="L1189"></a>1189      printfn &quot;                            Non-loopback addresses are refused — SageFs has no authentication.&quot;
+<a id="L1190"></a>1190      printfn &quot;&quot;
+<a id="L1191"></a>1191      printfn &quot;Daemon:&quot;
+<a id="L1192"></a>1192      printfn &quot;  SageFs runs as a daemon by default. The daemon provides:&quot;
+<a id="L1193"></a>1193      printfn &quot;    MCP server      http://localhost:37749/     (Streamable HTTP)&quot;
+<a id="L1194"></a>1194      printfn &quot;                    http://localhost:37749/sse (SSE for older clients)&quot;
+<a id="L1195"></a>1195      printfn &quot;    Dashboard       http://localhost:37750/dashboard  (live web UI)&quot;
+<a id="L1196"></a>1196      printfn &quot;    File watcher    Auto-reload .fs/.fsx changes via #load&quot;
+<a id="L1197"></a>1197      printfn &quot;    Hot reload      Runtime function redefinition&quot;
+<a id="L1198"></a>1198      printfn &quot;&quot;
+<a id="L1199"></a>1199      printfn &quot;  The dashboard, MCP agents, and editor integrations are clients of the daemon.&quot;
+<a id="L1200"></a>1200      printfn &quot;  If a daemon is already running, `sagefs` reports its dashboard URL.&quot;
+<a id="L1201"></a>1201      printfn &quot;&quot;
+<a id="L1202"></a>1202      printfn &quot;Quick Start:&quot;
+<a id="L1203"></a>1203      printfn &quot;  1. sagefs check                      Verify your environment (SDK, ports, fsi)&quot;
+<a id="L1204"></a>1204      printfn &quot;  2. sagefs                            Start the daemon — it starts BARE, with no&quot;
+<a id="L1205"></a>1205      printfn &quot;                                        project loaded and no session created yet&quot;
+<a id="L1206"></a>1206      printfn &quot;  3. Open your editor (VS Code or Neovim), or visit the dashboard&quot;
+<a id="L1207"></a>1207      printfn &quot;  4. Create a session for your project — this is the concrete next step; the&quot;
+<a id="L1208"></a>1208      printfn &quot;                                        daemon does not do it for you&quot;
+<a id="L1209"></a>1209      printfn &quot;  5. Edit an F# file and save — live test results appear automatically&quot;
+<a id="L1210"></a>1210      printfn &quot;  Or visit http://localhost:37750/dashboard in your browser.&quot;
+<a id="L1211"></a>1211      printfn &quot;&quot;
+<a id="L1212"></a>1212      printfn &quot;Examples:&quot;
+<a id="L1213"></a>1213      for (words, what) in helpExamples do
+<a id="L1214"></a>1214        printfn &quot;  %-36s%s&quot; (String.concat &quot; &quot; (&quot;sagefs&quot; :: words)) what
+<a id="L1215"></a>1215      printfn &quot;&quot;
+<a id="L1216"></a>1216      0
+<a id="L1217"></a>1217  
+<a id="L1218"></a>1218    | ShowVersion -&gt;
+<a id="L1219"></a>1219      let assembly = Assembly.GetExecutingAssembly()
+<a id="L1220"></a>1220      printfn &quot;%s&quot; (versionLine { Tool = assembly.GetName().Version; TargetFrameworkName = AppContext.TargetFrameworkName; Runtime = Environment.Version })
+<a id="L1221"></a>1221      0
+<a id="L1222"></a>1222  
+<a id="L1223"></a>1223    | Stop -&gt;
+<a id="L1224"></a>1224      let mcpPort = resolveMcpPort args
+<a id="L1225"></a>1225      stopCommand
+<a id="L1226"></a>1226        DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
+<a id="L1227"></a>1227        (restartersOn mcpPort) mcpPort
+<a id="L1228"></a>1228  
+<a id="L1229"></a>1229    | Status -&gt;
+<a id="L1230"></a>1230      let mcpPort = resolveMcpPort args
+<a id="L1231"></a>1231      statusCommand DaemonState.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
+<a id="L1232"></a>1232  
+<a id="L1233"></a>1233    | Check -&gt;
+<a id="L1234"></a>1234      let mcpPort  = resolveMcpPort args
+<a id="L1235"></a>1235      let dashPort = mcpPort + 1
+<a id="L1236"></a>1236      let dir      = Environment.CurrentDirectory
+<a id="L1237"></a>1237      let results  = EnvCheck.runAll dir mcpPort dashPort
+<a id="L1238"></a>1238      let failures = EnvCheck.print results
+<a id="L1239"></a>1239      match failures with
+<a id="L1240"></a>1240      | 0 -&gt; 0
+<a id="L1241"></a>1241      | _ -&gt; 1
+<a id="L1242"></a>1242  
+<a id="L1243"></a>1243    | InstallSkill skillArgs -&gt;
+<a id="L1244"></a>1244      SkillInstallCommand.run (SkillInstallCommand.parseArgs skillArgs)
+<a id="L1245"></a>1245  
+<a id="L1246"></a>1246    | Setup setupArgs -&gt;
+<a id="L1247"></a>1247      match SetupCommand.parseArgs setupArgs with
+<a id="L1248"></a>1248      | Ok parsed -&gt; SetupCommand.run parsed
+<a id="L1249"></a>1249      | Error error -&gt;
+<a id="L1250"></a>1250        eprintfn &quot;sagefs setup: %s&quot; (SetupCommand.describeArgError error)
+<a id="L1251"></a>1251        1
+<a id="L1252"></a>1252  
+<a id="L1253"></a>1253    | Member memberArgs -&gt;
+<a id="L1254"></a>1254      // `--mcp-port` names the daemon to ask; the verb&#39;s own parser takes only the verb&#39;s flags.
+<a id="L1255"></a>1255      let port = resolveMcpPort (Array.ofList memberArgs)
+<a id="L1256"></a>1256      let verbArgs =
+<a id="L1257"></a>1257        memberArgs
+<a id="L1258"></a>1258        |&gt; List.fold
+<a id="L1259"></a>1259          (fun (kept, skipNext) arg -&gt;
+<a id="L1260"></a>1260            match skipNext, arg with
+<a id="L1261"></a>1261            | true, _ -&gt; kept, false
+<a id="L1262"></a>1262            | false, &quot;--mcp-port&quot; -&gt; kept, true
+<a id="L1263"></a>1263            | false, _ -&gt; arg :: kept, false)
+<a id="L1264"></a>1264          ([], false)
+<a id="L1265"></a>1265        |&gt; fst
+<a id="L1266"></a>1266        |&gt; List.rev
+<a id="L1267"></a>1267      match MemberMintCommand.parseArgs verbArgs with
+<a id="L1268"></a>1268      | Ok mintArgs -&gt; MemberMintCommand.run port (DataDirChoice.dataDirectory ()) mintArgs |&gt; awaitAtEntryPoint
+<a id="L1269"></a>1269      | Error refusal -&gt;
+<a id="L1270"></a>1270        eprintfn &quot;sagefs member: %s&quot; (MemberMintCommand.UsageRefusal.describe refusal)
+<a id="L1271"></a>1271        eprintfn &quot;%s&quot; MemberMintCommand.usage
+<a id="L1272"></a>1272        2
+<a id="L1273"></a>1273  
+<a id="L1274"></a>1274    | Cohort cohortArgs -&gt;
+<a id="L1275"></a>1275      let port = resolveMcpPort (Array.ofList cohortArgs)
+<a id="L1276"></a>1276      let verbArgs =
+<a id="L1277"></a>1277        cohortArgs
+<a id="L1278"></a>1278        |&gt; List.fold
+<a id="L1279"></a>1279          (fun (kept, skipNext) arg -&gt;
+<a id="L1280"></a>1280            match skipNext, arg with
+<a id="L1281"></a>1281            | true, _ -&gt; kept, false
+<a id="L1282"></a>1282            | false, &quot;--mcp-port&quot; -&gt; kept, true
+<a id="L1283"></a>1283            | false, _ -&gt; arg :: kept, false)
+<a id="L1284"></a>1284          ([], false)
+<a id="L1285"></a>1285        |&gt; fst
+<a id="L1286"></a>1286        |&gt; List.rev
+<a id="L1287"></a>1287      match CohortSeatCommand.parseArgs Environment.CurrentDirectory verbArgs with
+<a id="L1288"></a>1288      | Ok ask -&gt; CohortSeatCommand.run port (DataDirChoice.dataDirectory ()) ask |&gt; awaitAtEntryPoint
+<a id="L1289"></a>1289      | Error refusal -&gt;
+<a id="L1290"></a>1290        eprintfn &quot;sagefs cohort: %s&quot; (CohortSeatCommand.UsageRefusal.describe refusal)
+<a id="L1291"></a>1291        eprintfn &quot;%s&quot; CohortSeatCommand.usage
+<a id="L1292"></a>1292        2
+<a id="L1293"></a>1293  
+<a id="L1294"></a>1294    | Data dataArgs -&gt;
+<a id="L1295"></a>1295      let port = resolveMcpPort (Array.ofList dataArgs)
+<a id="L1296"></a>1296      let verbArgs =
+<a id="L1297"></a>1297        dataArgs
+<a id="L1298"></a>1298        |&gt; List.fold
+<a id="L1299"></a>1299          (fun (kept, skipNext) arg -&gt;
+<a id="L1300"></a>1300            match skipNext, arg with
+<a id="L1301"></a>1301            | true, _ -&gt; kept, false
+<a id="L1302"></a>1302            | false, &quot;--mcp-port&quot; -&gt; kept, true
+<a id="L1303"></a>1303            | false, _ -&gt; arg :: kept, false)
+<a id="L1304"></a>1304          ([], false)
+<a id="L1305"></a>1305        |&gt; fst
+<a id="L1306"></a>1306        |&gt; List.rev
+<a id="L1307"></a>1307      match LocalDataCommand.parseArgs verbArgs with
+<a id="L1308"></a>1308      | Ok ask -&gt; LocalDataCommand.run port (DataDirChoice.dataDirectory ()) ask |&gt; awaitAtEntryPoint
+<a id="L1309"></a>1309      | Error refusal -&gt;
+<a id="L1310"></a>1310        eprintfn &quot;sagefs data: %s&quot; (LocalDataCommand.UsageRefusal.describe refusal)
+<a id="L1311"></a>1311        eprintfn &quot;%s&quot; LocalDataCommand.usage
+<a id="L1312"></a>1312        2
+<a id="L1313"></a>1313  
+<a id="L1314"></a>1314    | Call callArgs -&gt;
+<a id="L1315"></a>1315      // A port named by `--port`/`--mcp-port` is read by the command itself; with none, the configured one answers.
+<a id="L1316"></a>1316      SageFs.Server.McpCallCommand.execute
+<a id="L1317"></a>1317        (fun port -&gt; DaemonPresence.classify (DaemonState.readOnPort port) (wedgedPidFor port))
+<a id="L1318"></a>1318        (fun () -&gt; resolveMcpPort [||])
+<a id="L1319"></a>1319        Environment.GetEnvironmentVariable
+<a id="L1320"></a>1320        callArgs
+<a id="L1321"></a>1321        Console.Out
+<a id="L1322"></a>1322        Console.Error
+<a id="L1323"></a>1323      |&gt; awaitAtEntryPoint
+<a id="L1324"></a>1324  
+<a id="L1325"></a>1325    | Sweep kill -&gt;
+<a id="L1326"></a>1326      sweepCommand kill
+<a id="L1327"></a>1327  
+<a id="L1328"></a>1328    | Hygiene(action, repo) -&gt;
+<a id="L1329"></a>1329      hygieneCommand action repo (resolveMcpPort args) |&gt; awaitAtEntryPoint
+<a id="L1330"></a>1330  
+<a id="L1331"></a>1331    | Mcp mcpArgs -&gt;
+<a id="L1332"></a>1332      let mcpPort = resolveMcpPort mcpArgs
+<a id="L1333"></a>1333      // The process entry point waiting for the bridge to end; the bridge is the whole process.
+<a id="L1334"></a>1334      SageFs.Server.McpStdioBridge.runMcpStdio mcpPort
+<a id="L1335"></a>1335      |&gt; awaitAtEntryPoint
+<a id="L1336"></a>1336  
+<a id="L1337"></a>1337    | Play ledgerPath -&gt;
+<a id="L1338"></a>1338      match CohortPlay.runPlay ledgerPath with
+<a id="L1339"></a>1339      | Ok summary -&gt;
+<a id="L1340"></a>1340        printfn &quot;%s&quot; summary
+<a id="L1341"></a>1341        0
+<a id="L1342"></a>1342      | Error message -&gt;
+<a id="L1343"></a>1343        eprintfn &quot;sagefs play: %s&quot; message
+<a id="L1344"></a>1344        1
+<a id="L1345"></a>1345  
+<a id="L1346"></a>1346    | CohortExport exportArgs -&gt;
+<a id="L1347"></a>1347      match CohortExportCommand.run exportArgs with
+<a id="L1348"></a>1348      | Ok summary -&gt;
+<a id="L1349"></a>1349        printfn &quot;%s&quot; summary
+<a id="L1350"></a>1350        0
+<a id="L1351"></a>1351      | Error error -&gt;
+<a id="L1352"></a>1352        eprintfn &quot;sagefs %s: %s&quot; CohortExportCommand.commandName (CohortExportCommand.describe error)
+<a id="L1353"></a>1353        1
+<a id="L1354"></a>1354  
+<a id="L1355"></a>1355    | DeprecatedClient name -&gt;
+<a id="L1356"></a>1356      eprintfn &quot;%s&quot; (deprecatedClientMessage name)
+<a id="L1357"></a>1357      2
+<a id="L1358"></a>1358  
+<a id="L1359"></a>1359    | UnknownCommand word -&gt;
+<a id="L1360"></a>1360      eprintfn &quot;%s&quot; (describeUnknownCommand word)
+<a id="L1361"></a>1361      unknownCommandExitCode
+<a id="L1362"></a>1362  
+<a id="L1363"></a>1363    | Uninstall uninstallArgs -&gt;
+<a id="L1364"></a>1364      match UninstallPlan.parseArgs uninstallArgs with
+<a id="L1365"></a>1365      | Ok options -&gt; uninstallCommand (resolveMcpPort args) options
+<a id="L1366"></a>1366      | Error why -&gt;
+<a id="L1367"></a>1367        eprintfn &quot;sagefs uninstall: %s&quot; why
+<a id="L1368"></a>1368        unknownCommandExitCode
+<a id="L1369"></a>1369  
+<a id="L1370"></a>1370    | MissingArgument usage -&gt;
+<a id="L1371"></a>1371      eprintfn &quot;sagefs: %s&quot; usage
+<a id="L1372"></a>1372      unknownCommandExitCode
+<a id="L1373"></a>1373  
+<a id="L1374"></a>1374    | Jupyter connectionFile -&gt;
+<a id="L1375"></a>1375      match File.Exists connectionFile with
+<a id="L1376"></a>1376      | false -&gt;
+<a id="L1377"></a>1377        eprintfn &quot;Connection file not found: %s&quot; connectionFile
+<a id="L1378"></a>1378        1
+<a id="L1379"></a>1379      | true -&gt;
+<a id="L1380"></a>1380        let json = File.ReadAllText connectionFile
+<a id="L1381"></a>1381        match JupyterKernel.ConnectionInfo.parse json with
+<a id="L1382"></a>1382        | Error msg -&gt;
+<a id="L1383"></a>1383          eprintfn &quot;Invalid connection file: %s&quot; msg
+<a id="L1384"></a>1384          1
+<a id="L1385"></a>1385        | Ok connInfo -&gt;
+<a id="L1386"></a>1386          let mcpPort = resolveMcpPort args
+<a id="L1387"></a>1387          match DaemonState.readOnPort mcpPort with
+<a id="L1388"></a>1388          | None -&gt;
+<a id="L1389"></a>1389            eprintfn &quot;SageFs daemon is not running on port %d.&quot; mcpPort
+<a id="L1390"></a>1390            eprintfn &quot;Start it first with &#39;sagefs&#39; (or &#39;sagefs --mcp-port %d&#39; if you passed a custom port), then reconnect the Jupyter kernel.&quot; mcpPort
+<a id="L1391"></a>1391            1
+<a id="L1392"></a>1392          | Some _ -&gt;
+<a id="L1393"></a>1393            printfn &quot;SageFs Jupyter kernel starting (transport=%s, ip=%s)&quot; connInfo.Transport connInfo.Ip
+<a id="L1394"></a>1394            printfn &quot;  Shell:   %d&quot; connInfo.ShellPort
+<a id="L1395"></a>1395            printfn &quot;  IOPub:   %d&quot; connInfo.IoPubPort
+<a id="L1396"></a>1396            printfn &quot;  Stdin:   %d&quot; connInfo.StdinPort
+<a id="L1397"></a>1397            printfn &quot;  Control: %d&quot; connInfo.ControlPort
+<a id="L1398"></a>1398            printfn &quot;  HB:      %d&quot; connInfo.HbPort
+<a id="L1399"></a>1399            printfn &quot;  Daemon:  http://localhost:%d (working directory %s)&quot; mcpPort Environment.CurrentDirectory
+<a id="L1400"></a>1400  
+<a id="L1401"></a>1401            // Route EvalCode to the running daemon over the same /exec
+<a id="L1402"></a>1402            // contract every editor integration already uses
+<a id="L1403"></a>1403            // (McpServer.fs&#39;s mapExecutionRoutes). See JupyterDaemonBridge
+<a id="L1404"></a>1404            // for session selection and the no-daemon/no-session error paths.
+<a id="L1405"></a>1405            let httpClient =
+<a id="L1406"></a>1406              new System.Net.Http.HttpClient(
+<a id="L1407"></a>1407                BaseAddress = Uri(sprintf &quot;http://localhost:%d&quot; mcpPort),
+<a id="L1408"></a>1408                Timeout = Timeouts.workerHttpRequest)
+<a id="L1409"></a>1409            let proxy =
+<a id="L1410"></a>1410              JupyterDaemonBridge.makeSessionProxy
+<a id="L1411"></a>1411                (JupyterDaemonBridge.httpPostJson httpClient (ApiPath &quot;/exec&quot;))
+<a id="L1412"></a>1412                (JupyterDaemonBridge.httpPostJson httpClient (ApiPath &quot;/api/sessions/create&quot;))
+<a id="L1413"></a>1413                (JupyterDaemonBridge.httpGetJson httpClient (ApiPath &quot;/api/sessions&quot;))
+<a id="L1414"></a>1414                Environment.CurrentDirectory
+<a id="L1415"></a>1415                Timeouts.jupyterSessionWarmup
+<a id="L1416"></a>1416            let exec, complete, isComplete = JupyterKernel.FsiBridge.fromProxy proxy
+<a id="L1417"></a>1417  
+<a id="L1418"></a>1418            use cts = new System.Threading.CancellationTokenSource()
+<a id="L1419"></a>1419            Console.CancelKeyPress.Add(fun e -&gt;
+<a id="L1420"></a>1420              e.Cancel &lt;- true
+<a id="L1421"></a>1421              cts.Cancel())
+<a id="L1422"></a>1422            printfn &quot;Kernel running. Press Ctrl+C to stop.&quot;
+<a id="L1423"></a>1423            JupyterTransport.run connInfo exec complete isComplete cts.Token
+<a id="L1424"></a>1424            0
+<a id="L1425"></a>1425  
+<a id="L1426"></a>1426    | Daemon _ -&gt;
+<a id="L1427"></a>1427      match unimplementedFlagRejection args with
+<a id="L1428"></a>1428      | (_ :: _) as rejected -&gt;
+<a id="L1429"></a>1429        for (flag, guidance) in rejected do
+<a id="L1430"></a>1430          eprintfn &quot;sagefs: %s is accepted for recognition but not implemented — refusing to start.&quot; (Args.UnimplementedFlag.text flag)
+<a id="L1431"></a>1431          eprintfn &quot;  -&gt; %s&quot; guidance
+<a id="L1432"></a>1432        2
+<a id="L1433"></a>1433      | [] -&gt;
+<a id="L1434"></a>1434      let mcpPort = resolveMcpPort args
+<a id="L1435"></a>1435      let forceDedicatedDaemon = explicitDaemonInvocationUsesAlternatePort args
+<a id="L1436"></a>1436      match forceDedicatedDaemon, decideDaemonLaunch DaemonState.readOnPort mcpPort with
+<a id="L1437"></a>1437      | true, _ -&gt;
+<a id="L1438"></a>1438        runDaemon args
+<a id="L1439"></a>1439      | false, AttachToExistingDaemon info -&gt;
+<a id="L1440"></a>1440        printfn &quot;SageFs daemon already running (PID %d, port %d).&quot; info.Pid info.Port
+<a id="L1441"></a>1441        printfn &quot;Dashboard: http://localhost:%d/dashboard&quot; info.DashboardPort
+<a id="L1442"></a>1442        0
+<a id="L1443"></a>1443      | false, StartNewDaemon -&gt;
+<a id="L1444"></a>1444        runDaemon args
+<a id="L1445"></a>1445  
+</pre></body></html>

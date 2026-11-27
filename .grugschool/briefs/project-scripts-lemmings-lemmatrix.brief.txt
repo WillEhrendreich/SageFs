@@ -1,0 +1,789 @@
+GRUG SCHOOL BRIEF: scripts/lemmings/LemMatrix
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (scripts/lemmings/LemMatrix) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 4
+lines of code: 379
+project file: LemMatrix.fsproj
+entry files (a program starts here):
+  scripts/lemmings/LemMatrix/Program.fs
+references these projects of the repository:
+  scripts/lemmings/LemRun
+  scripts/lemmings/LemScore
+referenced by these projects of the repository:
+  scripts/lemmings/LemScore.Tests
+test projects that reference it:
+  scripts/lemmings/LemScore.Tests
+folders by lines of code:
+  .: 4 files, 379 lines
+files with a demon-watch sign (a place where behaviour hides): none
+
+files in compile order (a file uses only what came before it):
+  scripts/lemmings/LemMatrix/Plan.fs (60 lines of code)
+  scripts/lemmings/LemMatrix/Scheduler.fs (46 lines of code)
+  scripts/lemmings/LemMatrix/Report.fs (101 lines of code)
+  scripts/lemmings/LemMatrix/Program.fs (172 lines of code)
+
+SOURCE: 4 of 4 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== scripts/lemmings/LemMatrix/Plan.fs (78 lines)
+   1| /// A matrix plan: which fixture x task x model combinations to run, and how many times each.   [cite: scripts/lemmings/LemMatrix/Plan.fs:1#combinations]
+   2| module LemMatrix.Plan   [cite: scripts/lemmings/LemMatrix/Plan.fs:2#LemMatrix]
+   3| 
+   4| open System
+   5| open System.IO
+   6| open LemScore   [cite: scripts/lemmings/LemMatrix/Plan.fs:6#LemScore]
+   7| 
+   8| /// One line of a plan file: `<fixture> <task> <model> [reps]`. `#` starts a comment.   [cite: scripts/lemmings/LemMatrix/Plan.fs:8#comment]
+   9| type Line =
+  10|   { Fixture: string
+  11|     Task: string
+  12|     Model: string
+  13|     Reps: int }
+  14| 
+  15| /// One run to dispatch: a line's repetition with its own unique run id.   [cite: scripts/lemmings/LemMatrix/Plan.fs:15#dispatch]
+  16| type Cell =
+  17|   { Fixture: string
+  18|     Task: string
+  19|     Model: string
+  20|     Rep: int
+  21|     RunId: string }
+  22| 
+  23| /// A repetition count above this is almost certainly a typo, and every run spends free quota.   [cite: scripts/lemmings/LemMatrix/Plan.fs:23#certainly]
+  24| let maxRepsPerLine = 20
+  25| 
+  26| let parseLine (lineNumber: int) (text: string) : Result<Line option, string> =   [cite: scripts/lemmings/LemMatrix/Plan.fs:26#option]
+  27|   let body =
+  28|     match text.IndexOf '#' with   [cite: scripts/lemmings/LemMatrix/Plan.fs:28#IndexOf]
+  29|     | -1 -> text
+  30|     | cut -> text.Substring(0, cut)   [cite: scripts/lemmings/LemMatrix/Plan.fs:30#Substring]
+  31|   match body.Split([| ' '; '\t' |], StringSplitOptions.RemoveEmptyEntries) with   [cite: scripts/lemmings/LemMatrix/Plan.fs:31#StringSplitOptions]
+  32|   | [||] -> Ok None
+  33|   | [| fixture; task; model |] -> Ok (Some { Fixture = fixture; Task = task; Model = model; Reps = 1 })
+  34|   | [| fixture; task; model; reps |] ->
+  35|     match Int32.TryParse reps with   [cite: scripts/lemmings/LemMatrix/Plan.fs:35#TryParse]
+  36|     | true, n when n >= 1 && n <= maxRepsPerLine -> Ok (Some { Fixture = fixture; Task = task; Model = model; Reps = n })   [cite: scripts/lemmings/LemMatrix/Plan.fs:36#true]
+  37|     | _ -> Error (sprintf "line %d: reps must be a whole number from 1 to %d, not '%s'" lineNumber maxRepsPerLine reps)   [cite: scripts/lemmings/LemMatrix/Plan.fs:37#number]
+  38|   | _ -> Error (sprintf "line %d: expected '<fixture> <task> <model> [reps]'" lineNumber)   [cite: scripts/lemmings/LemMatrix/Plan.fs:38#expected]
+  39| 
+  40| let parse (text: string) : Result<Line list, string> =
+  41|   text.Split('\n')
+  42|   |> Array.mapi (fun i l -> parseLine (i + 1) (l.TrimEnd '\r'))   [cite: scripts/lemmings/LemMatrix/Plan.fs:42#TrimEnd]
+  43|   |> Array.toList   [cite: scripts/lemmings/LemMatrix/Plan.fs:43#toList]
+  44|   |> List.fold
+  45|        (fun acc r ->
+  46|          match acc, r with
+  47|          | Error e, _ -> Error e
+  48|          | Ok xs, Ok (Some x) -> Ok (xs @ [ x ])
+  49|          | Ok xs, Ok None -> Ok xs
+  50|          | Ok _, Error e -> Error e)
+  51|        (Ok [])
+  52|   |> Result.bind (fun lines ->   [cite: scripts/lemmings/LemMatrix/Plan.fs:52#bind]
+  53|     match lines with
+  54|     | [] -> Error "the plan has no runs in it"   [cite: scripts/lemmings/LemMatrix/Plan.fs:54#runs]
+  55|     | _ -> Ok lines)
+  56| 
+  57| /// The task files a plan names must exist; naming one that does not is a plan error, not a   [cite: scripts/lemmings/LemMatrix/Plan.fs:57#naming]
+  58| /// run that starts and fails.   [cite: scripts/lemmings/LemMatrix/Plan.fs:58#fails]
+  59| let checkTasks (tasksDir: string) (lines: Line list) : Result<unit, string> =   [cite: scripts/lemmings/LemMatrix/Plan.fs:59#checkTasks]
+  60|   lines
+  61|   |> List.tryFind (fun l -> not (File.Exists(Path.Combine(tasksDir, l.Task + ".md"))))   [cite: scripts/lemmings/LemMatrix/Plan.fs:61#tryFind]
+  62|   |> function   [cite: scripts/lemmings/LemMatrix/Plan.fs:62#function]
+  63|     | Some l -> Error (sprintf "no task '%s' (looked for %s)" l.Task (Path.Combine(tasksDir, l.Task + ".md")))   [cite: scripts/lemmings/LemMatrix/Plan.fs:63#looked]
+  64|     | None -> Ok ()
+  65| 
+  66| /// Expands lines into cells with run ids that are unique across the whole plan and against   [cite: scripts/lemmings/LemMatrix/Plan.fs:66#Expands]
+  67| /// what is already under `root`, so two repetitions can never share a run directory.   [cite: scripts/lemmings/LemMatrix/Plan.fs:67#repetitions]
+  68| let expand (root: string) (lines: Line list) : Cell list =   [cite: scripts/lemmings/LemMatrix/Plan.fs:68#expand]
+  69|   let step (issued: Set<string>, cells: Cell list) (line: Line) =
+  70|     let ids = Catalog.runIdsAvoiding root issued line.Model line.Task line.Reps   [cite: scripts/lemmings/LemMatrix/Plan.fs:70#runIdsAvoiding]
+  71|     let made =
+  72|       ids |> List.mapi (fun i id -> { Fixture = line.Fixture; Task = line.Task; Model = line.Model; Rep = i + 1; RunId = id })
+  73|     Set.union issued (Set.ofList ids), cells @ made   [cite: scripts/lemmings/LemMatrix/Plan.fs:73#ofList]
+  74|   lines |> List.fold step (Set.empty, []) |> snd   [cite: scripts/lemmings/LemMatrix/Plan.fs:74#empty]
+  75| 
+  76| let models (lines: Line list) : string list =   [cite: scripts/lemmings/LemMatrix/Plan.fs:76#models]
+  77|   lines |> List.map _.Model |> List.distinct   [cite: scripts/lemmings/LemMatrix/Plan.fs:77#distinct]
+  78| 
+
+=== scripts/lemmings/LemMatrix/Scheduler.fs (67 lines)
+   1| /// The dispatch decisions of the matrix, pure: what to start next, what to skip, and when to   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:1#decisions]
+   2| /// stop sending a model more work because its free quota is gone.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:2#sending]
+   3| module LemMatrix.Scheduler   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:3#Scheduler]
+   4| 
+   5| open LemScore.Types   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:5#LemScore]
+   6| open LemMatrix.Plan   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:6#Plan]
+   7| 
+   8| /// After this many provider/quota errors a model gets no more runs in this matrix. Free models   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:8#errors]
+   9| /// have daily provider limits; hammering one after it said no helps nobody.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:9#hammering]
+  10| let defaultQuotaLimit = 2   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:10#defaultQuotaLimit]
+  11| 
+  12| /// How many lemmings run at once unless told otherwise.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:12#otherwise]
+  13| let defaultConcurrency = 3   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:13#defaultConcurrency]
+  14| 
+  15| type State =
+  16|   { Pending: Cell list
+  17|     Running: int
+  18|     QuotaHits: Map<string, int>
+  19|     /// Set when the shared daemon refused a run: nothing more is dispatched.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:19#dispatched]
+  20|     Aborted: string option }
+  21| 
+  22| type Step =
+  23|   | Dispatch of Cell
+  24|   | Skip of Cell * reason: string
+  25|   | Wait
+  26|   | Finished
+  27| 
+  28| let start (cells: Cell list) : State =
+  29|   { Pending = cells; Running = 0; QuotaHits = Map.empty; Aborted = None }   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:29#empty]
+  30| 
+  31| let quotaHits (state: State) (model: string) : int =
+  32|   state.QuotaHits |> Map.tryFind model |> Option.defaultValue 0
+  33| 
+  34| let isExhausted (limit: int) (state: State) (model: string) : bool =   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:34#bool]
+  35|   quotaHits state model >= limit
+  36| 
+  37| /// The next thing to do. Skips come first and one at a time, so each skipped cell gets its own   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:37#Skips]
+  38| /// row in the table; then a dispatch if there is a free slot; then wait or finish.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:38#table]
+  39| let next (limit: int) (concurrency: int) (state: State) : Step * State =
+  40|   let skipReason (cell: Cell) : string option =
+  41|     match state.Aborted with
+  42|     | Some why -> Some (sprintf "matrix aborted: %s" why)   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:42#aborted]
+  43|     | None when isExhausted limit state cell.Model -> Some (sprintf "%s hit its quota %d times, so no more runs were sent to it" cell.Model limit)   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:43#Model]
+  44|     | None -> None
+  45|   match state.Pending |> List.tryFind (fun c -> (skipReason c).IsSome) with   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:45#IsSome]
+  46|   | Some cell ->
+  47|     let reason = skipReason cell |> Option.defaultValue "skipped"
+  48|     Skip (cell, reason), { state with Pending = state.Pending |> List.filter (fun c -> c.RunId <> cell.RunId) }   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:48#filter]
+  49|   | None ->
+  50|     match state.Pending, state.Running < concurrency with
+  51|     | cell :: rest, true -> Dispatch cell, { state with Pending = rest; Running = state.Running + 1 }   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:51#rest]
+  52|     | [], _ when state.Running = 0 -> Finished, state
+  53|     | _ -> Wait, state
+  54| 
+  55| /// A run ended. A ProviderQuota outcome counts against its model.   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:55#against]
+  56| let finished (outcome: Outcome option) (model: string) (state: State) : State =   [cite: scripts/lemmings/LemMatrix/Scheduler.fs:56#finished]
+  57|   let hits =
+  58|     match outcome with
+  59|     | Some ProviderQuota -> state.QuotaHits |> Map.add model (quotaHits state model + 1)
+  60|     | _ -> state.QuotaHits
+  61|   { state with Running = state.Running - 1; QuotaHits = hits }
+  62| 
+  63| let abort (why: string) (state: State) : State =
+  64|   match state.Aborted with
+  65|   | Some _ -> state
+  66|   | None -> { state with Aborted = Some why }
+  67| 
+
+=== scripts/lemmings/LemMatrix/Report.fs (117 lines)
+   1| /// Reading each run's summary.json back, and the table the matrix prints at the end.   [cite: scripts/lemmings/LemMatrix/Report.fs:1#Reading]
+   2| module LemMatrix.Report   [cite: scripts/lemmings/LemMatrix/Report.fs:2#LemMatrix]
+   3| 
+   4| open System
+   5| open System.IO
+   6| open System.Text.Json
+   7| open LemScore.Types   [cite: scripts/lemmings/LemMatrix/Report.fs:7#LemScore]
+   8| 
+   9| type RowStatus =
+  10|   | Scored of Outcome
+  11|   | Skipped of reason: string
+  12|   /// run-lemming-cmd ended without leaving a summary.json (it refused, or died early).   [cite: scripts/lemmings/LemMatrix/Report.fs:12#lemming]
+  13|   | Unscored of reason: string
+  14| 
+  15| type Row =
+  16|   { RunId: string
+  17|     Model: string
+  18|     Fixture: string
+  19|     Task: string
+  20|     Status: RowStatus
+  21|     Seconds: int
+  22|     Turns: int
+  23|     SageCalls: int
+  24|     SageErrors: int
+  25|     FellOverCount: int }
+  26| 
+  27| let private intAt (path: string list) (root: JsonElement) : int =
+  28|   let rec walk (el: JsonElement) (keys: string list) =
+  29|     match keys with
+  30|     | [] -> if el.ValueKind = JsonValueKind.Number then el.GetInt32() else 0   [cite: scripts/lemmings/LemMatrix/Report.fs:30#GetInt32]
+  31|     | k :: rest ->
+  32|       match el.ValueKind with
+  33|       | JsonValueKind.Object ->   [cite: scripts/lemmings/LemMatrix/Report.fs:33#Object]
+  34|         match el.TryGetProperty k with
+  35|         | true, v -> walk v rest
+  36|         | _ -> 0
+  37|       | _ -> 0
+  38|   walk root path
+  39| 
+  40| let emptyRow (runId: string) (model: string) (fixture: string) (task: string) (status: RowStatus) : Row =   [cite: scripts/lemmings/LemMatrix/Report.fs:40#emptyRow]
+  41|   { RunId = runId; Model = model; Fixture = fixture; Task = task; Status = status
+  42|     Seconds = 0; Turns = 0; SageCalls = 0; SageErrors = 0; FellOverCount = 0 }
+  43| 
+  44| /// Reads <root>/<runId>/out/summary.json into a row, or says why it could not.   [cite: scripts/lemmings/LemMatrix/Report.fs:44#Reads]
+  45| let readSummary (root: string) (runId: string) (model: string) (fixture: string) (task: string) : Result<Row, string> =   [cite: scripts/lemmings/LemMatrix/Report.fs:45#readSummary]
+  46|   let path = Path.Combine(root, runId, "out", "summary.json")   [cite: scripts/lemmings/LemMatrix/Report.fs:46#Combine]
+  47|   match File.Exists path with   [cite: scripts/lemmings/LemMatrix/Report.fs:47#Exists]
+  48|   | false -> Error (sprintf "no summary.json at %s" path)
+  49|   | true ->
+  50|     try
+  51|       use doc = JsonDocument.Parse(File.ReadAllText path)   [cite: scripts/lemmings/LemMatrix/Report.fs:51#JsonDocument]
+  52|       let r = doc.RootElement   [cite: scripts/lemmings/LemMatrix/Report.fs:52#RootElement]
+  53|       let outcomeText = match r.TryGetProperty "outcome" with | true, v when v.ValueKind = JsonValueKind.String -> v.GetString() | _ -> ""   [cite: scripts/lemmings/LemMatrix/Report.fs:53#GetString]
+  54|       match Outcome.tryParse (outcomeText |> Option.ofObj |> Option.defaultValue "") with   [cite: scripts/lemmings/LemMatrix/Report.fs:54#defaultValue]
+  55|       | Error e -> Error e
+  56|       | Ok outcome ->
+  57|         let fell = match r.TryGetProperty "fellOver" with | true, a when a.ValueKind = JsonValueKind.Array -> a.GetArrayLength() | _ -> 0   [cite: scripts/lemmings/LemMatrix/Report.fs:57#GetArrayLength]
+  58|         Ok { RunId = runId; Model = model; Fixture = fixture; Task = task; Status = Scored outcome
+  59|              Seconds = intAt [ "seconds" ] r; Turns = intAt [ "turns" ] r   [cite: scripts/lemmings/LemMatrix/Report.fs:59#seconds]
+  60|              SageCalls = intAt [ "sagefsMcp"; "calls" ] r; SageErrors = intAt [ "sagefsMcp"; "errorCount" ] r   [cite: scripts/lemmings/LemMatrix/Report.fs:60#errorCount]
+  61|              FellOverCount = fell }
+  62|     with :? JsonException as ex -> Error (sprintf "summary.json is not JSON: %s" ex.Message)   [cite: scripts/lemmings/LemMatrix/Report.fs:62#JsonException]
+  63| 
+  64| let statusText (s: RowStatus) : string =
+  65|   match s with
+  66|   | Scored o -> Outcome.toString o
+  67|   | Skipped _ -> "Skipped"
+  68|   | Unscored _ -> "NoSummary"
+  69| 
+  70| let private pad (width: int) (text: string) : string =
+  71|   match text.Length >= width with
+  72|   | true -> text
+  73|   | false -> text + String(' ', width - text.Length)
+  74| 
+  75| let private shortFixture (fixture: string) : string =
+  76|   match fixture.StartsWith "sagefs-copy:" with   [cite: scripts/lemmings/LemMatrix/Report.fs:76#StartsWith]
+  77|   | true -> "sagefs-copy"
+  78|   | false -> fixture
+  79| 
+  80| let renderTable (rows: Row list) : string =   [cite: scripts/lemmings/LemMatrix/Report.fs:80#renderTable]
+  81|   let header = [ "run"; "outcome"; "secs"; "turns"; "sagefs"; "errs"; "fell"; "fixture/task" ]   [cite: scripts/lemmings/LemMatrix/Report.fs:81#secs]
+  82|   let body =
+  83|     rows
+  84|     |> List.map (fun r ->
+  85|       [ r.RunId; statusText r.Status; string r.Seconds; string r.Turns; string r.SageCalls; string r.SageErrors
+  86|         string r.FellOverCount; sprintf "%s/%s" (shortFixture r.Fixture) r.Task ])
+  87|   let all = header :: body
+  88|   let widths = header |> List.mapi (fun i _ -> all |> List.map (fun row -> (List.item i row).Length) |> List.max)
+  89|   let line (cells: string list) = cells |> List.mapi (fun i c -> pad (List.item i widths) c) |> String.concat "  " |> fun s -> s.TrimEnd()   [cite: scripts/lemmings/LemMatrix/Report.fs:89#TrimEnd]
+  90|   let notes =
+  91|     rows
+  92|     |> List.choose (fun r ->   [cite: scripts/lemmings/LemMatrix/Report.fs:92#choose]
+  93|       match r.Status with
+  94|       | Skipped why -> Some (sprintf "  %s skipped: %s" r.RunId why)
+  95|       | Unscored why -> Some (sprintf "  %s no summary: %s" r.RunId why)
+  96|       | Scored _ -> None)   [cite: scripts/lemmings/LemMatrix/Report.fs:96#None]
+  97|   [ yield line header
+  98|     yield String('-', (line header).Length)
+  99|     yield! body |> List.map line
+ 100|     if not notes.IsEmpty then   [cite: scripts/lemmings/LemMatrix/Report.fs:100#IsEmpty]
+ 101|       yield ""
+ 102|       yield! notes ]
+ 103|   |> String.concat "\n"
+ 104| 
+ 105| /// Outcome counts, in the closed set's own order, for the line under the table.   [cite: scripts/lemmings/LemMatrix/Report.fs:105#closed]
+ 106| let tally (rows: Row list) : string =   [cite: scripts/lemmings/LemMatrix/Report.fs:106#tally]
+ 107|   let counts =
+ 108|     Outcome.all
+ 109|     |> List.map (fun o -> o, rows |> List.filter (fun r -> r.Status = Scored o) |> List.length)
+ 110|     |> List.filter (fun (_, n) -> n > 0)
+ 111|     |> List.map (fun (o, n) -> sprintf "%s %d" (Outcome.toString o) n)
+ 112|   let skipped = rows |> List.filter (fun r -> match r.Status with Skipped _ -> true | _ -> false) |> List.length
+ 113|   let unscored = rows |> List.filter (fun r -> match r.Status with Unscored _ -> true | _ -> false) |> List.length
+ 114|   let extra = [ if skipped > 0 then yield sprintf "Skipped %d" skipped
+ 115|                 if unscored > 0 then yield sprintf "NoSummary %d" unscored ]
+ 116|   String.Join(", ", counts @ extra)   [cite: scripts/lemmings/LemMatrix/Report.fs:116#Join]
+ 117| 
+
+=== scripts/lemmings/LemMatrix/Program.fs (205 lines)
+   1| /// run-matrix: plans and dispatches a list of lemming runs, with a concurrency cap and   [cite: scripts/lemmings/LemMatrix/Program.fs:1#dispatches]
+   2| /// free-model quota awareness, then prints a table.   [cite: scripts/lemmings/LemMatrix/Program.fs:2#awareness]
+   3| ///
+   4| ///   run-matrix <plan-file|-> [--concurrency N] [--max-turns N] [--quota-limit N]
+   5| ///                            [--root DIR] [--runner PATH] [--dry-run]
+   6| ///
+   7| /// A plan line is `<fixture> <task> <model> [reps]`. Nothing is retried: a run that fails is   [cite: scripts/lemmings/LemMatrix/Program.fs:7#Nothing]
+   8| /// a result, and a model that hits its provider quota twice gets no more runs.   [cite: scripts/lemmings/LemMatrix/Program.fs:8#provider]
+   9| module LemMatrix.Program   [cite: scripts/lemmings/LemMatrix/Program.fs:9#Program]
+  10| 
+  11| open System
+  12| open System.Diagnostics   [cite: scripts/lemmings/LemMatrix/Program.fs:12#Diagnostics]
+  13| open System.IO
+  14| open System.Threading.Tasks
+  15| open LemScore
+  16| open LemScore.Types   [cite: scripts/lemmings/LemMatrix/Program.fs:16#Types]
+  17| open LemMatrix.Plan
+  18| open LemMatrix.Scheduler
+  19| open LemMatrix.Report   [cite: scripts/lemmings/LemMatrix/Program.fs:19#Report]
+  20| 
+  21| module ExitCode =
+  22|   let ok = 0
+  23|   let someUnscored = 1
+  24|   let usage = 2
+  25|   let sharedDaemonWontDo = 3
+  26| 
+  27| /// How long the matrix lets one run go (the runner itself caps cmdc at 25 minutes and the   [cite: scripts/lemmings/LemMatrix/Program.fs:27#minutes]
+  28| /// oracle at 15) before it kills that run's process tree.   [cite: scripts/lemmings/LemMatrix/Program.fs:28#oracle]
+  29| let runDeadline = TimeSpan.FromMinutes 45.0   [cite: scripts/lemmings/LemMatrix/Program.fs:29#FromMinutes]
+  30| 
+  31| /// run-lemming-cmd exit codes the matrix reacts to (see LemRun's Failure.fs: 3 shared daemon, 4 tool).   [cite: scripts/lemmings/LemMatrix/Program.fs:31#Failure]
+  32| let private runnerAbortsMatrix (exitCode: int) : bool =
+  33|   exitCode = 3 || exitCode = 4
+  34| 
+  35| type Options =
+  36|   { PlanPath: string
+  37|     Concurrency: int
+  38|     MaxTurns: int
+  39|     QuotaLimit: int
+  40|     Root: string
+  41|     /// A program to run instead of LemRun's run-cmd, given the same arguments (a fixture, a task, a model, an id, the turns).   [cite: scripts/lemmings/LemMatrix/Program.fs:41#instead]
+  42|     Runner: string option
+  43|     DryRun: bool }
+  44| 
+  45| let defaultMaxTurns = 60
+  46| let defaultRoot = "/tmp/lem"
+  47| 
+  48| let parseOptions (args: string list) : Result<Options, string> =
+  49|   let rec go (opts: Options) (rest: string list) =
+  50|     let intArg (name: string) (value: string) (apply: int -> Options) =
+  51|       match Int32.TryParse value with   [cite: scripts/lemmings/LemMatrix/Program.fs:51#TryParse]
+  52|       | true, n when n >= 1 -> Ok (apply n)
+  53|       | _ -> Error (sprintf "%s needs a whole number of at least 1, not '%s'" name value)   [cite: scripts/lemmings/LemMatrix/Program.fs:53#number]
+  54|     match rest with
+  55|     | [] -> Ok opts
+  56|     | "--concurrency" :: v :: tail -> intArg "--concurrency" v (fun n -> { opts with Concurrency = n }) |> Result.bind (fun o -> go o tail)
+  57|     | "--max-turns" :: v :: tail -> intArg "--max-turns" v (fun n -> { opts with MaxTurns = n }) |> Result.bind (fun o -> go o tail)
+  58|     | "--quota-limit" :: v :: tail -> intArg "--quota-limit" v (fun n -> { opts with QuotaLimit = n }) |> Result.bind (fun o -> go o tail)
+  59|     | "--root" :: v :: tail -> go { opts with Root = v } tail
+  60|     | "--runner" :: v :: tail -> go { opts with Runner = Some v } tail
+  61|     | "--dry-run" :: tail -> go { opts with DryRun = true } tail
+  62|     | flag :: _ when flag.StartsWith "--" -> Error (sprintf "unknown option %s" flag)   [cite: scripts/lemmings/LemMatrix/Program.fs:62#StartsWith]
+  63|     | path :: tail when opts.PlanPath = "" -> go { opts with PlanPath = path } tail
+  64|     | extra :: _ -> Error (sprintf "unexpected argument '%s'" extra)   [cite: scripts/lemmings/LemMatrix/Program.fs:64#unexpected]
+  65|   go { PlanPath = ""; Concurrency = defaultConcurrency; MaxTurns = defaultMaxTurns; QuotaLimit = defaultQuotaLimit   [cite: scripts/lemmings/LemMatrix/Program.fs:65#defaultConcurrency]
+  66|        Root = defaultRoot; Runner = None; DryRun = false } args
+  67|   |> Result.bind (fun o -> if o.PlanPath = "" then Error "no plan file given (use - for stdin)" else Ok o)   [cite: scripts/lemmings/LemMatrix/Program.fs:67#stdin]
+  68| 
+  69| /// How one run is started: a program and the arguments that come before the run's own.
+  70| type Runner =
+  71|   { File: string
+  72|     LeadingArgs: string list
+  73|     /// Where the tasks are, for refusing a plan whose task has no file before anything runs.   [cite: scripts/lemmings/LemMatrix/Program.fs:73#Where]
+  74|     TasksDir: string }
+  75| 
+  76| /// The runner is LemRun's `run-cmd`, which sits beside this binary; --runner replaces it with a program   [cite: scripts/lemmings/LemMatrix/Program.fs:76#replaces]
+  77| /// of the caller's own (its tasks are expected beside it).   [cite: scripts/lemmings/LemMatrix/Program.fs:77#caller]
+  78| let findRunner (given: string option) : Result<Runner, string> =
+  79|   match given with
+  80|   | Some path ->
+  81|     Ok { File = path; LeadingArgs = []; TasksDir = Path.Combine(Path.GetDirectoryName path |> Option.ofObj |> Option.defaultValue ".", "tasks") }   [cite: scripts/lemmings/LemMatrix/Program.fs:81#GetDirectoryName]
+  82|   | None ->
+  83|     let dll = Path.Combine(AppContext.BaseDirectory, "LemRun.dll")   [cite: scripts/lemmings/LemMatrix/Program.fs:83#BaseDirectory]
+  84|     match File.Exists dll with   [cite: scripts/lemmings/LemMatrix/Program.fs:84#Exists]
+  85|     | true -> Ok { File = "dotnet"; LeadingArgs = [ dll; "run-cmd" ]; TasksDir = Path.Combine(LemRun.Env.lemDir, "tasks") }   [cite: scripts/lemmings/LemMatrix/Program.fs:85#dotnet]
+  86|     | false -> Error "could not find LemRun.dll beside the binary (pass --runner)"   [cite: scripts/lemmings/LemMatrix/Program.fs:86#could]
+  87| 
+  88| /// Starts one run and returns its exit code. Output goes to a log under the root, not the terminal.   [cite: scripts/lemmings/LemMatrix/Program.fs:88#terminal]
+  89| let private runOne (runner: Runner) (opts: Options) (cell: Cell) : Task<int> =
+  90|   task {
+  91|     let logDir = Path.Combine(opts.Root, ".matrix-logs")   [cite: scripts/lemmings/LemMatrix/Program.fs:91#logs]
+  92|     Directory.CreateDirectory logDir |> ignore   [cite: scripts/lemmings/LemMatrix/Program.fs:92#CreateDirectory]
+  93|     let psi = ProcessStartInfo(runner.File, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false)   [cite: scripts/lemmings/LemMatrix/Program.fs:93#RedirectStandardOutput]
+  94|     runner.LeadingArgs @ [ cell.Fixture; cell.Task; cell.Model; cell.RunId; string opts.MaxTurns ] |> List.iter psi.ArgumentList.Add   [cite: scripts/lemmings/LemMatrix/Program.fs:94#ArgumentList]
+  95|     psi.Environment["LEM_ROOT"] <- opts.Root   [cite: scripts/lemmings/LemMatrix/Program.fs:95#Environment]
+  96|     use p = Process.Start psi
+  97|     use log = new StreamWriter(Path.Combine(logDir, cell.RunId + ".log"))   [cite: scripts/lemmings/LemMatrix/Program.fs:97#StreamWriter]
+  98|     let pump (reader: StreamReader) =   [cite: scripts/lemmings/LemMatrix/Program.fs:98#StreamReader]
+  99|       task {
+ 100|         let mutable line = reader.ReadLine()
+ 101|         while not (isNull line) do   [cite: scripts/lemmings/LemMatrix/Program.fs:101#isNull]
+ 102|           lock log (fun () -> log.WriteLine line; log.Flush())   [cite: scripts/lemmings/LemMatrix/Program.fs:102#WriteLine]
+ 103|           line <- reader.ReadLine()
+ 104|       }
+ 105|     let pumps = Task.WhenAll [ pump p.StandardOutput; pump p.StandardError ]   [cite: scripts/lemmings/LemMatrix/Program.fs:105#WhenAll]
+ 106|     use cts = new Threading.CancellationTokenSource(runDeadline)   [cite: scripts/lemmings/LemMatrix/Program.fs:106#CancellationTokenSource]
+ 107|     try
+ 108|       do! p.WaitForExitAsync cts.Token   [cite: scripts/lemmings/LemMatrix/Program.fs:108#WaitForExitAsync]
+ 109|       let! _ = pumps
+ 110|       return p.ExitCode
+ 111|     with :? OperationCanceledException ->   [cite: scripts/lemmings/LemMatrix/Program.fs:111#OperationCanceledException]
+ 112|       // The one place the matrix kills anything: the exact process it started, and its children.   [cite: scripts/lemmings/LemMatrix/Program.fs:112#children]
+ 113|       p.Kill true   [cite: scripts/lemmings/LemMatrix/Program.fs:113#Kill]
+ 114|       return -1
+ 115|   }
+ 116| 
+ 117| let private checkModels (lines: Line list) : Result<unit, string> =   [cite: scripts/lemmings/LemMatrix/Program.fs:117#unit]
+ 118|   match Catalog.liveText () with   [cite: scripts/lemmings/LemMatrix/Program.fs:118#liveText]
+ 119|   | Error e -> Error e
+ 120|   | Ok text ->
+ 121|     let catalog = Catalog.parse text
+ 122|     models lines   [cite: scripts/lemmings/LemMatrix/Program.fs:122#models]
+ 123|     |> List.map (Catalog.checkFree catalog)   [cite: scripts/lemmings/LemMatrix/Program.fs:123#checkFree]
+ 124|     |> List.tryPick (function Error e -> Some e | Ok _ -> None)   [cite: scripts/lemmings/LemMatrix/Program.fs:124#tryPick]
+ 125|     |> function Some e -> Error e | None -> Ok ()
+ 126| 
+ 127| let private run (opts: Options) (runner: Runner) (cells: Cell list) : Row list =
+ 128|   let rows = ResizeArray<Row>()
+ 129|   let mutable state = start cells
+ 130|   let running = ResizeArray<Task<Cell * int>>()
+ 131|   let mutable finished = false
+ 132|   while not finished do
+ 133|     let step, next' = next opts.QuotaLimit opts.Concurrency state
+ 134|     state <- next'
+ 135|     match step with
+ 136|     | Skip (cell, reason) ->
+ 137|       printfn "skip  %s: %s" cell.RunId reason   [cite: scripts/lemmings/LemMatrix/Program.fs:137#skip]
+ 138|       rows.Add(emptyRow cell.RunId cell.Model cell.Fixture cell.Task (Skipped reason))   [cite: scripts/lemmings/LemMatrix/Program.fs:138#Skipped]
+ 139|     | Dispatch cell ->   [cite: scripts/lemmings/LemMatrix/Program.fs:139#Dispatch]
+ 140|       printfn "start %s (%d running)" cell.RunId state.Running   [cite: scripts/lemmings/LemMatrix/Program.fs:140#Running]
+ 141|       running.Add(task { let! code = runOne runner opts cell in return cell, code })
+ 142|     | Wait ->
+ 143|       let done' = Task.WhenAny(running |> Seq.cast<Task>).GetAwaiter().GetResult()   [cite: scripts/lemmings/LemMatrix/Program.fs:143#GetAwaiter]
+ 144|       let finishedTask = running |> Seq.find (fun t -> obj.ReferenceEquals(t, done'))   [cite: scripts/lemmings/LemMatrix/Program.fs:144#ReferenceEquals]
+ 145|       running.Remove finishedTask |> ignore   [cite: scripts/lemmings/LemMatrix/Program.fs:145#Remove]
+ 146|       let cell, code = finishedTask.Result
+ 147|       match readSummary opts.Root cell.RunId cell.Model cell.Fixture cell.Task with   [cite: scripts/lemmings/LemMatrix/Program.fs:147#readSummary]
+ 148|       | Ok row ->
+ 149|         printfn "done  %s: %s" cell.RunId (statusText row.Status)   [cite: scripts/lemmings/LemMatrix/Program.fs:149#statusText]
+ 150|         rows.Add row
+ 151|         let outcome = match row.Status with Scored o -> Some o | _ -> None   [cite: scripts/lemmings/LemMatrix/Program.fs:151#Scored]
+ 152|         state <- Scheduler.finished outcome cell.Model state
+ 153|       | Error why ->
+ 154|         let reason = sprintf "runner exit %d; %s" code why
+ 155|         printfn "done  %s: no summary (%s)" cell.RunId reason   [cite: scripts/lemmings/LemMatrix/Program.fs:155#summary]
+ 156|         rows.Add(emptyRow cell.RunId cell.Model cell.Fixture cell.Task (Unscored reason))
+ 157|         state <- Scheduler.finished None cell.Model state
+ 158|         if runnerAbortsMatrix code then state <- Scheduler.abort (sprintf "%s exited %d" cell.RunId code) state   [cite: scripts/lemmings/LemMatrix/Program.fs:158#exited]
+ 159|     | Finished -> finished <- true   [cite: scripts/lemmings/LemMatrix/Program.fs:159#Finished]
+ 160|   rows |> Seq.toList   [cite: scripts/lemmings/LemMatrix/Program.fs:160#toList]
+ 161| 
+ 162| let main' (argv: string[]) : int =
+ 163|   match parseOptions (List.ofArray argv) with   [cite: scripts/lemmings/LemMatrix/Program.fs:163#ofArray]
+ 164|   | Error e ->
+ 165|     eprintfn "run-matrix: %s" e
+ 166|     eprintfn "usage: run-matrix <plan-file|-> [--concurrency N] [--max-turns N] [--quota-limit N] [--root DIR] [--runner PATH] [--dry-run]"
+ 167|     ExitCode.usage
+ 168|   | Ok opts ->
+ 169|     let planText = if opts.PlanPath = "-" then Console.In.ReadToEnd() else File.ReadAllText opts.PlanPath   [cite: scripts/lemmings/LemMatrix/Program.fs:169#ReadAllText]
+ 170|     let runnerResult = findRunner opts.Runner
+ 171|     let planned =
+ 172|       Plan.parse planText
+ 173|       |> Result.bind (fun lines ->
+ 174|         runnerResult
+ 175|         |> Result.bind (fun runner -> Plan.checkTasks runner.TasksDir lines)   [cite: scripts/lemmings/LemMatrix/Program.fs:175#checkTasks]
+ 176|         |> Result.bind (fun () -> checkModels lines)
+ 177|         |> Result.map (fun () -> lines))
+ 178|     match planned, runnerResult with
+ 179|     | Error e, _ | _, Error e ->
+ 180|       eprintfn "run-matrix: refused: %s" e   [cite: scripts/lemmings/LemMatrix/Program.fs:180#refused]
+ 181|       ExitCode.usage
+ 182|     | Ok lines, Ok runner ->
+ 183|       let cells = Plan.expand opts.Root lines   [cite: scripts/lemmings/LemMatrix/Program.fs:183#expand]
+ 184|       printfn "plan: %d run(s), concurrency %d, quota limit %d per model" cells.Length opts.Concurrency opts.QuotaLimit   [cite: scripts/lemmings/LemMatrix/Program.fs:184#Length]
+ 185|       match opts.DryRun with
+ 186|       | true ->
+ 187|         cells |> List.iter (fun c -> printfn "  %s  %s %s %s" c.RunId c.Fixture c.Task c.Model)
+ 188|         ExitCode.ok
+ 189|       | false ->
+ 190|         match SharedDaemon.health SharedDaemon.defaultMcpPort with   [cite: scripts/lemmings/LemMatrix/Program.fs:190#defaultMcpPort]
+ 191|         | Error e ->
+ 192|           eprintfn "run-matrix: refusing to start, the shared daemon is not answering: %s" e   [cite: scripts/lemmings/LemMatrix/Program.fs:192#answering]
+ 193|           ExitCode.sharedDaemonWontDo
+ 194|         | Ok _ ->
+ 195|           let rows = run opts runner cells
+ 196|           printfn ""
+ 197|           printfn "%s" (renderTable rows)   [cite: scripts/lemmings/LemMatrix/Program.fs:197#renderTable]
+ 198|           printfn ""
+ 199|           printfn "%s" (tally rows)   [cite: scripts/lemmings/LemMatrix/Program.fs:199#tally]
+ 200|           let unscored = rows |> List.exists (fun r -> match r.Status with Unscored _ -> true | _ -> false)   [cite: scripts/lemmings/LemMatrix/Program.fs:200#exists]
+ 201|           if unscored then ExitCode.someUnscored else ExitCode.ok
+ 202| 
+ 203| [<EntryPoint>]   [cite: scripts/lemmings/LemMatrix/Program.fs:203#EntryPoint]
+ 204| let main argv = main' argv
+ 205| 

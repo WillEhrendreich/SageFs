@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SSE Events Reference</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sse-events-reference">SSE Events Reference</h1>
+<p>Editors receive daemon events over the main SSE stream, <code>GET /events</code> on port 37749. Most events carry a <code>SessionId</code> field so a client can filter to the session it cares about. The four cohort events are the exception: a cohort spans every session in its <strong>repository</strong>, so they carry no <code>SessionId</code>.</p>
+<p>One daemon holds one cohort <strong>per repository</strong>, so these four describe whichever repository's cohort is relevant. The <code>state</code> stream's <code>cohortChanged</code> event is the one that says <em>which</em>, it carries the <code>CohortScope</code> that changed, so a client redrawing every cohort it happens to be showing is how you get a change attributed to the wrong repository. Filter on that scope, or on the repository you are working in.</p>
+<p>The daemon emits 25 event types across four sources: 22 <code>SseWriter</code> events on <code>/events</code>, one <code>session</code> event (8 subtypes), one <code>state</code> event (8 variants), and <code>diagnostics</code> on its own stream.</p>
+<h2 id="connection">Connection</h2>
+<pre><code>GET /events                      → SSE stream (all events below except diagnostics)
+GET /events?sessionId=&lt;id&gt;       → the same stream, narrowed to one session
+GET /api/live-testing/entries?session=&lt;id&gt; → the test rows `test_results_batch` no longer carries (the fetch hydrateFrame and batch_hydration make)
+GET /diagnostics                 → SSE stream (compiler diagnostics only — separate endpoint)
+</code></pre>
+<p>The daemon sends a <code>retry:</code> hint once a connection is caught up, so clients reconnect automatically. A client that reconnects names the last frame it saw and is sent what it missed (see &ldquo;Resuming after a drop&rdquo; below).</p>
+<h3 id="narrowing-a-connection-to-one-session">Narrowing a connection to one session</h3>
+<p>With no <code>sessionId</code>, <code>/events</code> is the firehose: every session's frames, and a catch-up on connect for whichever session is active. That is what the editors use today and it has not changed.</p>
+<p>With <code>?sessionId=&lt;id&gt;</code> the daemon does the filtering, so a client that only cares about one session never receives another's frames:</p>
+<ul>
+<li>You get that session's frames, plus the ones that are true for the whole daemon: the four cohort events, the <code>state</code> events that name no session (the <code>outputCount</code>/<code>diagCount</code> tick, <code>systemAlarm</code>, <code>cohortChanged</code>), and the keepalive.</li>
+<li>The catch-up on connect is for that session, whether or not it is the active one. Health is replayed for that session only.</li>
+<li>A malformed id is a <code>400</code> and an id the daemon does not hold is a <code>404</code>. Both bodies say what to do next. A bad id is never read as &ldquo;no id&rdquo;, because that would quietly widen the stream to everything.</li>
+</ul>
+<p>One limit worth knowing: the daemon keeps one catch-up slot per feature (<code>eval_diff</code>, <code>cell_dependencies</code>, <code>binding_scope_map</code>, <code>eval_timeline</code>), not one per session. Each slot remembers which session it was built for, so a stream for A is never handed B's, but if B evaluated last, A's connect-time replay of those four is empty until A evaluates again.</p>
+<h3 id="resuming-after-a-drop">Resuming after a drop</h3>
+<p>Every frame that arrives through the daemon's broadcasts is numbered <code>&lt;epoch&gt;:&lt;seq&gt;</code> and written with an <code>id:</code> line. The epoch is new each time the daemon starts, because the seqs start again at 1 then. The snapshots written on connect, the keepalive comments and the <code>/diagnostics</code> stream carry no id. The daemon keeps the most recent numbered frames, up to 2,000 or 16 MiB, whichever is reached first (<code>SseLog.productionLimits</code> in <code>SageFs.Core/SseLog.fs</code>). A frame can be a megabyte, so the log measures its size before it takes its lock, and builds the text a connection writes (the <code>id:</code> line and the frame) once, which every connection that writes the frame shares (<code>Replayable.toWire</code> in <code>SageFs.Core/SseReplay.fs</code>).</p>
+<p>A client that reconnects with <code>Last-Event-ID: &lt;the last id it saw&gt;</code> is sent, in this order:</p>
+<ol>
+<li><p>The frames it missed, oldest first, limited to what its stream may see: a connection narrowed to one session is not replayed another session's frames.</p>
+</li>
+<li><p>The snapshots a first connection gets (session state, cached test results, the cohort matrix, health, the bindings map and the four per-feature slots). A snapshot is current, and a replay carries what a snapshot cannot. The frames with no snapshot form are <code>eval_started</code>, <code>eval_heartbeat</code>, <code>eval_result</code>, <code>warmup_progress</code>, <code>test_run_completed</code>, <code>failure_narratives</code>, <code>test_trace</code>, <code>live_bindings</code>, <code>diagnosis_ready</code>, <code>save_observed</code>, and the <code>state</code> frames that announce a faulted session, a reload report or an alarm. A client that resyncs (no id, a foreign epoch, or an id the log has dropped) does not get those back, and the replay window is the only way to receive them after a drop. The snapshots are the warmup and hot-reload state, the session health, the test summary, results batch and source locations, <code>annotations_available</code>, every cohort's matrix, the bindings, and the four per-feature slots.</p>
+<p>The annotations are not in the snapshots. <code>annotations_available</code> lists the files of the session that have annotations (<code>SessionId</code>, <code>Generation</code>, <code>Files</code>), and a client asks for the ones it has open, with <code>GET /api/live-testing/file-annotations?session=&lt;id&gt;&amp;file=&lt;path&gt;</code>, which answers with the file's <code>file_annotations</code> object and a <code>CoverageViews</code> array. What a connection is sent therefore does not grow with the number of files: one frame, not a <code>file_annotations</code> frame and a <code>coverage_view</code> frame per function for every file, which on <code>SageFs.Tests</code> was minutes of CPU and megabytes per connect. The list is still one path per annotated file. A connect to a session on <code>SageFs.Tests</code> (17,973 tests discovered) measured on 2026-11-04 was 14 frames and 115,913 bytes, of which the list was 868 paths and 55,439 bytes.</p>
+</li>
+<li><p>An id-only frame: <code>id: &lt;epoch&gt;:&lt;seq&gt;</code> and no event. It names the newest id at the moment the connection attached, and a client reads it as &ldquo;caught up through here&rdquo;. A connection cut off in the middle of the snapshots has not read it, so its next reconnect asks again from the last id it had in full.</p>
+</li>
+<li><p>The <code>retry:</code> hint.</p>
+</li>
+</ol>
+<p>With no <code>Last-Event-ID</code>, or one the daemon cannot replay from, the connection gets steps 2 to 4 and no replayed frames. That is the case when the header is absent, is not <code>&lt;epoch&gt;:&lt;seq&gt;</code>, names a different run of the daemon, is ahead of anything this run has sent, or asks for a frame that was dropped to stay inside the limits (<code>SseReplay.ResyncReason</code> in <code>SageFs.Core/SseReplay.fs</code>). None of these is an error, and the daemon logs which one it was at debug level.</p>
+<p>On one connection each numbered frame arrives once, in the order the log numbered it. The daemon attaches the connection to its log before it writes anything, in the same step as it works out what was missed (<code>SseLog.Attach</code> in <code>SageFs.Core/SseLog.fs</code>), so a frame pushed while the catch-up is being written is queued behind it and arrives once. That order is the order frames reached the log. For the frames a model change pushes it is the order the handlers ran, and they run one at a time: a change that arrives while one is being handled replaces any change already waiting (<code>Coalescer</code> in <code>SageFs.Core/ChangeCoalescer.fs</code>), so a burst of output lines is handled once, not once per line.</p>
+<p>Two things can still reach a client twice. A snapshot can describe state that a later queued frame also describes, so the same change can arrive once in each form. And the four per-feature slots are logged and then written again from the slot on connect, the second copy without an id.</p>
+<p>A session starting, stopping or becoming the active one is announced as a <code>session</code> frame (<code>session_created</code>, <code>session_stopped</code>, <code>session_activated</code>). The daemon derives them from its session registry, by comparing it with what it announced last time (<code>SessionListEvents.observe</code>), so there is one record of a session's life and not a second one that could disagree. They are numbered in the replay log, so a client that was away is told in order what happened to the list while it was gone, and a replay that holds frames for a session stopped during the gap ends with the stop. The first look at the registry announces nothing: sessions already running are in the connect snapshot. A session the registry keeps listed as Stopped is announced once, when it stops. A client that needs the list itself reads <code>GET /api/sessions</code>, which is what both in-repo editors do when one of these frames arrives.</p>
+<p>While a connection is quiet, its keepalive carries the log's newest id whenever that has moved, as an id-only frame, so a client narrowed to one session keeps a recent last id while other sessions are busy. Without it, a quiet scoped client that reconnected after the log had moved on would be told to resync from snapshots having missed nothing.</p>
+<p>The test summary, the results batch and the whole <code>test_source_locations</code> list are pushed when they differ from the last one pushed for the session, and the connect snapshot carries all three. A model change that changes none of them pushes none of them, which keeps the log's 2,000 frames for frames that carry news.</p>
+<p>A client that falls behind is disconnected, not trimmed: when its queue fills, the connection closes and the client resumes from its last id (<code>SseOutbox</code> in <code>SageFs.Core/SseOutbox.fs</code>). The queue is full at 1,024 frames or 32 MiB, whichever comes first; a single frame larger than the cap is still accepted when nothing is waiting. Before this, the queue dropped its oldest frame without telling the client.</p>
+<p><code>SageFs.Simulation/SseReplaySim.fs</code> folds seeded connects, drops, publishes and daemon restarts through the real replay and checks three things: nothing visible is missed after a reconnect, nothing arrives twice or out of order, and a stream narrowed to one session never receives another's frame. Each check has a twin that breaks exactly that guarantee and is caught.</p>
+<hr />
+<h2 id="ssewriter-events-24">SseWriter Events (24)</h2>
+<p>The event names are defined in <code>allSseEventTypes</code> in <code>SageFs.Core/SseWriter.fs</code>.</p>
+<h3 id="warmup">Warmup</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>warmup_progress</code></td>
+<td style="text-align: left;"><code>Step</code>, <code>Total</code>, <code>Message</code>, <code>Progress</code>, <code>Phase</code></td>
+<td style="text-align: left;">Progress during session warmup (phases: creating_fsi, scanning_sources, loading_assemblies, opening_namespaces, finalizing).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="evaluation">Evaluation</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>eval_started</code></td>
+<td style="text-align: left;"><code>filePath</code>, <code>blockStartLine</code></td>
+<td style="text-align: left;">Eval began. Clients should mark inline decorations stale.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>eval_heartbeat</code></td>
+<td style="text-align: left;"><code>FilePath</code>, <code>BlockStartLine</code>, <code>ElapsedMs</code></td>
+<td style="text-align: left;">~500ms heartbeat during eval. Confirms the connection is alive and shows elapsed time.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>eval_result</code></td>
+<td style="text-align: left;"><code>filePath</code>, <code>blockStartLine</code>, <code>output</code>, <code>success</code>, <code>durationMs</code></td>
+<td style="text-align: left;">Final eval result with output text, success flag, and duration.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>eval_diff</code></td>
+<td style="text-align: left;"><code>Lines[]</code> (kind: Added/Removed/Modified/Unchanged), <code>Added</code>, <code>Removed</code>, <code>Modified</code>, <code>Unchanged</code></td>
+<td style="text-align: left;">Line-by-line diff between the two most recent eval outputs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>eval_timeline</code></td>
+<td style="text-align: left;"><code>Count</code>, <code>P50Ms</code>, <code>P95Ms</code>, <code>P99Ms</code>, <code>MeanMs</code>, <code>Sparkline</code></td>
+<td style="text-align: left;">Eval performance statistics with a sparkline.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="bindings">Bindings</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>bindings_snapshot</code></td>
+<td style="text-align: left;"><code>Bindings[]</code> (name, type, value, shadowCount), <code>BindingValues[]</code>, <code>blockStartLine</code>, <code>filePath</code></td>
+<td style="text-align: left;">Current FSI variable bindings with types, values, and shadow counts.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>binding_scope_map</code></td>
+<td style="text-align: left;"><code>Bindings[]</code>, <code>ActiveCount</code>, <code>ShadowedCount</code></td>
+<td style="text-align: left;">Scope hierarchy showing which bindings are active vs shadowed.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>live_bindings</code></td>
+<td style="text-align: left;"><code>LiveValueSnapshot</code> (expanded value tree per binding)</td>
+<td style="text-align: left;">Expanded, best-effort view of each bound value for the live watch view. What the walk will and won't touch is below the table.</td>
+</tr>
+</tbody>
+</table>
+<h4 id="what-the-live_bindings-walk-does-to-your-values">What the <code>live_bindings</code> walk does to your values</h4>
+<p>The walk has a mode, per session, and the default is <code>Safe</code> (<code>SageFs.Core/Features/LiveValueTree.fs</code>; the reasoning is in
+<a href="decisions.html#the-live-bindings-pane-starts-in-safe-mode-and-a-click-walks-the-binding-again">decisions.md</a>):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Mode</th>
+<th style="text-align: left;">What it does with a class instance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>Safe</code> (default)</td>
+<td style="text-align: left;">Reads fields. Runs a getter only when its compiled body provably does nothing. Every other getter is a <code>NotEvaluated</code> node.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Everything</code></td>
+<td style="text-align: left;">Runs every public getter, after every eval, under the one-second walk budget. That is your code running.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Off</code></td>
+<td style="text-align: left;">Does not open a class instance. Records, unions, tuples, lists and maps still show.</td>
+</tr>
+</tbody>
+</table>
+<p>A mode is chosen with <code>POST /api/sessions/{sid}/live-values/mode</code> (<code>{&quot;mode&quot;: &quot;Safe&quot; | &quot;Everything&quot; | &quot;Off&quot;}</code>), read back with
+<code>GET</code> on the same path, and set for new sessions in <code>.SageFs/config.fsx</code> with <code>ValueWalk = WalkSafe | WalkEverything | WalkOff</code>.</p>
+<p>A row the walk listed and did not read is a node whose <code>Kind</code> is <code>{&quot;Case&quot;:&quot;NotEvaluated&quot;,&quot;Fields&quot;:[&lt;reason&gt;]}</code>, and its <code>Preview</code>
+says why in words. The reason is one of <code>GetterRunsCode</code>, <code>GetterLoops</code>, <code>SequenceNotEnumerated</code>, <code>ClassesCollapsed</code>,
+<code>EvaluationTimedOut</code>, <code>EvaluationThrew</code> (with the message) and <code>EvaluationNotContained</code> (with why). The first two can be run on
+demand: <code>POST /api/sessions/{sid}/live-values/evaluate</code> with <code>{&quot;binding&quot;: &quot;box&quot;, &quot;path&quot;: [&quot;RunsCode&quot;]}</code> runs that one getter on a
+dedicated thread under a deadline and, on Linux x86-64, a syscall filter, answers with what it came to (and a containment line to
+show), and replaces that binding's tree. The event is pushed again after a click and after a mode switch, not only after an eval.
+The last three reasons are what a click came to when it did not give a value: show &ldquo;unknown&rdquo; and the reason, never an empty row.</p>
+<p>A node also carries <code>Assign</code>, which says whether the program can assign the place the value lives in: <code>{&quot;Case&quot;:&quot;Assignable&quot;}</code> for a
+record field declared <code>mutable</code>, <code>{&quot;Case&quot;:&quot;Fixed&quot;}</code> for a record field without it, and <code>{&quot;Case&quot;:&quot;NotKnown&quot;}</code> for every other node
+(a binding's root, a list or tuple item, a union field). Whether a top-level binding is <code>let mutable</code> is in the file that declares
+it and not in its value, so the walk does not say. The dashboard uses the field to tell a value the program changed from a value
+you tried (<code>evolved</code> and <code>tweaked</code> in the Live Bindings pane). A reader that does not know the field can ignore it.</p>
+<p>Whatever the mode:</p>
+<ul>
+<li>A <code>Task</code> is shown by its status. The walk never waits on it, and reads <code>Result</code>
+or <code>Exception</code> only once the task has finished. <code>ValueTask</code> is handled the same
+way.</li>
+<li>A <code>Lazy</code> is shown as created or not created, and <code>Value</code> is read only after it
+has been created. The walk never forces one.</li>
+<li>Each property is read once per walk, not twice.</li>
+<li>One walker thread takes the bindings in order, and the caller waits on each
+with a deadline, <code>Timeouts.liveValueBindingBudget</code> (1 second). A binding whose
+getter does not return in that time shows as unreadable, is not walked again,
+and the walk carries on with the next binding. Once 16 abandoned walkers are
+still stuck, the pass says so and stops starting new ones until the session
+restarts.</li>
+</ul>
+<p>What this does not cover. In <code>Everything</code> mode a getter stuck in an infinite loop (a <code>member this.Self = this.Self</code> compiles to
+one, because F# makes the self-call a tail call) never returns, and the abandoned walker thread keeps spinning a core for the life
+of the host. A getter that overflows the stack kills the host process. <code>Safe</code> mode never runs those on its own. A click can still
+run one, and the containment (a deadline, and a syscall filter where the OS has one) does not stop a spin, an overflow or an
+in-memory effect. The same is true of a getter a click runs on an OS with no filter, and the pane says so.</p>
+<h3 id="live-testing">Live Testing</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>test_summary</code></td>
+<td style="text-align: left;">Passed/failed/skipped/total counts, activation state</td>
+<td style="text-align: left;">Aggregate test-run statistics.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>test_results_batch</code></td>
+<td style="text-align: left;"><code>Completion</code>, <code>Freshness</code>, <code>Generation</code>, <code>LastDecision</code>, <code>Summary</code> (no list)</td>
+<td style="text-align: left;">The tally for one run. The rows are a fetch (<code>GET /api/live-testing/entries?session=&lt;id&gt;</code>): a 2,604-case list made this frame ~990 KB, so it moved off the stream in 0.6.928.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>test_trace</code></td>
+<td style="text-align: left;">Pre-serialized JSON trace data</td>
+<td style="text-align: left;">Execution trace with diagnostic metadata for test runs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>test_source_locations</code></td>
+<td style="text-align: left;"><code>Locations[]</code> (testId, filePath, lineNumber)</td>
+<td style="text-align: left;">Maps test names to source locations for jump-to-definition.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>file_annotations</code></td>
+<td style="text-align: left;"><code>testAnnotations[]</code>, <code>codeLenses[]</code>, <code>coverageAnnotations[]</code>, <code>inlineFailures[]</code></td>
+<td style="text-align: left;">Per-file test decorations, coverage data, and inline failure markers. Pushed when a file's annotations change; on connect a client asks for the files it has open instead (<code>annotations_available</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>annotations_available</code></td>
+<td style="text-align: left;"><code>SessionId</code>, <code>Generation</code>, <code>Files[]</code></td>
+<td style="text-align: left;">The files of a session that have annotations, sent on connect in place of the annotations themselves. A client asks for the ones it has open with <code>GET /api/live-testing/file-annotations?session=&amp;file=</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>failure_narratives</code></td>
+<td style="text-align: left;">Map of test → <code>{LastPassedAt, TimeSinceLastPass, CausalChanges[], PropertyViolation, Summary}</code></td>
+<td style="text-align: left;">Causal analysis for Passed→Failed transitions: what changed and when.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>coverage_view</code></td>
+<td style="text-align: left;"><code>Generation</code>, <code>Symbol</code>, <code>FilePath</code>, <code>DefinitionLine</code>, <code>TotalCount</code>, <code>Overflow</code>, <code>InlineBadgeText</code>, <code>Health</code></td>
+<td style="text-align: left;">Per-symbol coverage badge for inline display. Version-gated: an unchanged frame emits nothing. The same data for one file is on <code>GET /api/live-testing/file-annotations?session=&lt;id&gt;&amp;file=&lt;path&gt;</code>: the answer is that file's <code>file_annotations</code> object plus a <code>CoverageViews</code> array whose elements are exactly the <code>data:</code> of these frames, so a client's handlers take it unchanged.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="analysis">Analysis</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>cell_dependencies</code></td>
+<td style="text-align: left;"><code>Nodes[]</code> (Id, Produces, Consumes), <code>Edges[]</code> (From, To)</td>
+<td style="text-align: left;">Dependency graph of code cells.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>diagnosis_ready</code></td>
+<td style="text-align: left;"><code>Severity</code>, <code>FailureCount</code>, <code>AffectedCells</code>, <code>SuggestionCount</code>, <code>TopSuggestions[]</code>, <code>Failures[]</code>, <code>Performance</code>, <code>Summary</code></td>
+<td style="text-align: left;">Auto-diagnosis report with causal analysis and suggested fixes.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="multi-agent-cohort">Multi-Agent Cohort</h3>
+<p>One cohort spans every session and agent on the daemon, so these four events carry no <code>SessionId</code>. They are backed by <code>SageFs.Core/Features/CohortOwner.fs</code>, pushed live from its <code>Events</code> stream and replayed to a newly connected client on <code>/events</code>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>cohort_matrix</code></td>
+<td style="text-align: left;"><code>Version</code>, <code>CohortScope</code>, <code>Members[]</code> (id, role, seat, conductor), <code>Claims[]</code> (id, scope, holder, fence, state), <code>Tests[]</code>, <code>Rows[]</code> (generation, pass[], fail[], stale[])</td>
+<td style="text-align: left;">The full projected cohort frame: every member, every claim, and the test matrix. Version-gated per cohort: an unchanged frame emits nothing. The daemon runs one cohort per scope, <code>CohortScope</code> names the one the frame is about, and every cohort that exists is pushed and replayed on connect. <code>claim_changed</code>, <code>landing_changed</code> and <code>save_observed</code> come from the cohort the daemon was launched in only; for any other cohort the matrix is the whole report.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>claim_changed</code></td>
+<td style="text-align: left;"><code>ClaimId</code>, <code>Scope</code>, <code>Holder</code> (nullable), <code>Fence</code>, <code>Kind</code> (acquired|released|orphaned|reassigned|cleared)</td>
+<td style="text-align: left;">One claim's state changed. <code>Holder</code> is the current holder, or null when orphaned, released or cleared (the conductor released a claim whose holder had gone).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>landing_changed</code></td>
+<td style="text-align: left;"><code>LandingId</code>, <code>Requester</code>, <code>State</code> (queued|rebasing|verifying|blocked|landed|withdrawn), <code>Blocker</code>, <code>NextAction</code></td>
+<td style="text-align: left;">One landing's state changed. <code>Blocker</code> and <code>NextAction</code> are populated only when <code>State = &quot;blocked&quot;</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>save_observed</code></td>
+<td style="text-align: left;"><code>ClaimId</code>, <code>Observer</code>, <code>Holder</code>, <code>Scope</code>, <code>Path</code></td>
+<td style="text-align: left;">Claim early warning: a cohort member's file watcher saw a save land inside a different member's held claim. Advisory only: it never blocks the save.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="session-events-1-event-type-8-subtypes">Session Events (1 event type, 8 subtypes)</h2>
+<p>A single <code>session</code> event type carries a <code>type</code> discriminator for the subtype.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Subtype</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>warmup_context_snapshot</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>context</code> (sourceFilesScanned, warmupDurationMs, phaseTiming, assembliesLoaded, namespacesOpened, failedOpens)</td>
+<td style="text-align: left;">Warmup completion context with assemblies and namespace results.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>hotreload_snapshot</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>watchedFiles[]</code></td>
+<td style="text-align: left;">Current set of files under hot-reload watch.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>hotreload_file_toggled</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>file</code>, <code>watched</code></td>
+<td style="text-align: left;">A single file's hot-reload state changed.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>session_activated</code></td>
+<td style="text-align: left;"><code>sessionId</code></td>
+<td style="text-align: left;">Session became the active target (multi-session switch).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>session_created</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>projectNames[]</code></td>
+<td style="text-align: left;">New session initialized with loaded projects.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>session_stopped</code></td>
+<td style="text-align: left;"><code>sessionId</code></td>
+<td style="text-align: left;">Session terminated cleanly.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>workflow_switching</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>fromWorkflow</code>, <code>toWorkflow</code></td>
+<td style="text-align: left;">Workflow-mode transition started: the daemon accepted a replacement worker for the new workflow (<code>POST /api/sessions/{sid}/workflow</code>, the dashboard switcher, or <code>run_app</code> switching into hot reload). Scoped to that session.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>workflow_switched</code></td>
+<td style="text-align: left;"><code>sessionId</code>, <code>workflowLabel</code>, <code>replCapability</code>, <code>hotReloadActive</code></td>
+<td style="text-align: left;">Workflow-mode transition completed: the replacement worker is serving. Scoped to that session. A switch whose replacement worker faults sends <code>workflow_switching</code> and no <code>workflow_switched</code>; the session's <code>session_health_changed</code> says why.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="daemon-state-events-1-event-type-8-variants">Daemon State Events (1 event type, 8 variants)</h2>
+<p>A single <code>state</code> event carries variant-specific fields.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variant</th>
+<th style="text-align: left;">Payload</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>ModelChanged</code></td>
+<td style="text-align: left;"><code>outputCount</code>, <code>diagCount</code></td>
+<td style="text-align: left;">FSI output or diagnostics count changed.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SessionReady</code></td>
+<td style="text-align: left;"><code>sessionReady</code> (sessionId)</td>
+<td style="text-align: left;">Session warmup completed successfully.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>HotReloadChanged</code></td>
+<td style="text-align: left;"><code>hotReloadChanged: true</code></td>
+<td style="text-align: left;">Hot-reload state toggled.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ReloadReported</code></td>
+<td style="text-align: left;"><code>reloadReported</code> (<code>state</code>, then <code>outcome</code>, <code>mechanism</code>, <code>patched</code>, <code>considered</code>, <code>message</code>, <code>suggestedAction</code>, <code>callers</code> once finished; <code>null</code> before the first save), <code>sessionId</code></td>
+<td style="text-align: left;">What the worker said a save did to the running process. Sent once the worker has decided, so <code>NoEffect</code> and <code>RestartRequired</code> reach you even when the app has no browser page. A patch sends <code>PatchPending</code> first (applied, the new code has not been seen running), then <code>Patched</code> (it ran) or <code>NeverEntered</code> (the bound passed without it running). A patch applied in the worker's own process also carries <code>declarations</code>, the names it patched, because those are what the REPL, which keeps the build from before the patch, is then behind on (see <code>replFreshness</code> in <code>get_session_status</code> and <code>/api/sessions</code>: <code>{state: &quot;InSync&quot;}</code>, <code>{state: &quot;BehindApp&quot;, savesSince, declarations, message}</code> or <code>{state: &quot;Unknown&quot;, reason: {kind, detail}, message}</code> when it could not be read). <code>mechanism</code> says how a patch reached the process: <code>detour</code> (a method re-pointed in the reload agent's process) or <code>metadata-delta</code> (a delta applied to the assembly an app started with <code>run_app</code> runs from). It is an empty string for a verdict that is not a patch (a restart, a compile failure, nothing changed), and read it from here, never from the words in <code>message</code>. See <a href="hot-reload.html#what-patched-means">Hot Reload</a>. The same object is <code>lastReload</code> in <code>get_session_status</code> and <code>/api/sessions</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FileReloaded</code></td>
+<td style="text-align: left;"><code>fileReloaded</code> (path)</td>
+<td style="text-align: left;">File reloaded from disk.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SessionFaulted</code></td>
+<td style="text-align: left;"><code>sessionFaulted</code> (sessionId), <code>error</code></td>
+<td style="text-align: left;">Session entered a faulted state.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>WarmupProgress</code></td>
+<td style="text-align: left;"><code>warmupProgress: true</code>, <code>sessionId</code>, <code>step</code>, <code>total</code></td>
+<td style="text-align: left;">Session warmup step progress.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SystemAlarm</code></td>
+<td style="text-align: left;"><code>systemAlarm: true</code>, <code>phase</code>, <code>message</code></td>
+<td style="text-align: left;">Critical system event (resource exhaustion, shutdown).</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="diagnostics-endpoint-separate-stream">Diagnostics Endpoint (separate stream)</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Event</th>
+<th style="text-align: left;">Endpoint</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>diagnostics</code></td>
+<td style="text-align: left;"><code>GET /diagnostics</code></td>
+<td style="text-align: left;">F# compiler diagnostics as a JSON array. Emitted on its own SSE stream, not on <code>/events</code>.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="summary">Summary</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Category</th>
+<th style="text-align: left;">Count</th>
+<th style="text-align: left;">Events</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">SseWriter</td>
+<td style="text-align: left;">24</td>
+<td style="text-align: left;">warmup_progress, eval_started, eval_heartbeat, eval_result, eval_diff, eval_timeline, bindings_snapshot, binding_scope_map, live_bindings, test_summary, test_results_batch, test_run_completed, test_trace, test_source_locations, file_annotations, annotations_available, failure_narratives, coverage_view, cell_dependencies, diagnosis_ready, cohort_matrix, claim_changed, landing_changed, save_observed</td>
+</tr>
+<tr>
+<td style="text-align: left;">Session</td>
+<td style="text-align: left;">1 (8 subtypes)</td>
+<td style="text-align: left;">session</td>
+</tr>
+<tr>
+<td style="text-align: left;">Daemon state</td>
+<td style="text-align: left;">1 (8 variants)</td>
+<td style="text-align: left;">state</td>
+</tr>
+<tr>
+<td style="text-align: left;">Diagnostics</td>
+<td style="text-align: left;">1 (separate endpoint)</td>
+<td style="text-align: left;">diagnostics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Total</strong></td>
+<td style="text-align: left;"><strong>25</strong></td>
+<td style="text-align: left;"></td>
+</tr>
+</tbody>
+</table>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>The getter sandbox beyond Linux x86-64</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="the-getter-sandbox-beyond-linux-x86-64">The getter sandbox beyond Linux x86-64</h1>
+<p>Roadmap item: <code>getter-sandbox-beyond-linux</code> (Later, Platform). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898; line numbers below are from that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Before any click, the live-bindings pane says what a click can do on this machine, per facet (network, file writes, new processes), and after a click the row says what was enforced. On Linux arm64 the getter runs under the same seccomp filter as x86-64, and that claim is backed by the real-filter cases running green on an arm64 runner. On macOS and Windows the pane says the getter runs under its deadline alone, and why. Gate: (a) the pure program tests for aarch64 (interpreter plus a hand-written model) in the default suite on every OS; (b) the real-filter cases (<code>ThreadSandboxTests.fs:685-895</code>, run through <code>SandboxChild.fs</code>) green on the <code>linux-arm64</code> leg, which does not exist yet (<code>main.yml</code> has no arm job); (c) a host-tier case per platform that clicks three getters (loopback connect, file create, <code>Process.Start</code>) and compares the pane line and the result to the platform's row. Today only Linux x86-64 is proven. macOS, Windows and arm64 are unproven, and this machine is Linux x64.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>SageFs.Core/ThreadSandbox.fs</code> (647 lines, dependency free, compiled into Core at <code>SageFs.Core.fsproj:133</code>, embedded for the host at <code>:170</code>, compiled by <code>SageFs.FsiHost/FsiHost.fsproj:66</code>, listed in <code>FsiHostBuild.hostSourceNames</code> at <code>FsiHostBuild.fs:37</code>). <code>SandboxArchitecture = X86_64 | Aarch64</code> (<code>:14</code>), <code>SandboxPolicy</code> (<code>:26</code>), <code>SandboxUnavailable</code> (<code>:35</code>, now with <code>PoolNotReady</code>), <code>SandboxOutcome</code> (<code>:45</code>), <code>SandboxUnavailable.describe</code> (<code>:56</code>). <code>Seccomp.denyProgramFor threads arch policy</code> (<code>:269</code>; <code>Aarch64 -&gt; assemble []</code>, <code>:272</code>), <code>denyProgram</code> (<code>:275</code>), <code>support</code> (<code>:279</code>, <code>Aarch64 -&gt; Error (UnverifiedArchitecture &quot;Aarch64&quot;)</code>), <code>architectureOf</code> (<code>:286</code>, <code>Arm64 -&gt; Ok Aarch64</code>), <code>SandboxNative.LibcName = &quot;libc.so.6&quot;</code> (<code>:296</code>). <code>ThreadSandbox.availability</code> (<code>:589</code>), <code>runWithInstaller</code> (<code>:598</code>, the seam a test fakes), <code>installerFor</code> (<code>:621</code>), <code>run</code> (<code>:634</code>, now also <code>SandboxPool.prepare</code> and <code>heldDuringCalls</code>). The only product caller of <code>ThreadSandbox.run</code> is <code>SageFs.Core/Features/MemberEvaluation.fs:73</code>.</li>
+<li>The host picks containment once: <code>SageFs.FsiHost/Program.fs:229-236</code> (<code>ContainedBy NoNetworkNoWritesNoSpawn</code> with <code>MemberEvaluation.filtered</code>, else <code>NotContained why</code> with <code>unfiltered</code>). <code>Containment</code> is <code>SageFs.FsiHost/FsiProtocol.fs:106-110</code>, travels in <code>MemberShown</code> (<code>:129</code>); <code>FsiProtocol.fs</code> is compiled into Core too (<code>SageFs.Core.fsproj:628</code>), so Core already sees the type. <code>Response.Ready of runtime * fsharpCore</code> is <code>:192</code>; it carries no containment.</li>
+<li>The pane: <code>SageFs.Core/Features/LiveBindingsPane.fs</code> <code>ClickReport</code> (<code>:43</code>), <code>ContainmentLine = NothingClickedYet | LineSays</code> (<code>:48</code>), <code>containmentLine</code> (<code>:59-70</code>, the two sentences, plus the guard text from <code>withGuards</code>, <code>:53</code>), <code>notEvaluatedCount</code> (<code>:73</code>). The daemon turns it to text in <code>SageFs/McpServer.fs:4295-4298</code> (<code>liveBindingsLineText</code>, empty before a click) for <code>GET /api/sessions/{sid}/live-values/mode</code> and the evaluate reply (routes <code>:4404-4406</code>; contracts <code>EndpointContracts.fs:62-64</code>).</li>
+<li>Tests: <code>SageFs.Tests/ThreadSandboxTests.fs</code> (897 lines, <code>fsproj:667</code>): <code>auditArchAarch64 = 0xC00000B7u</code> (<code>:36</code>, already in the arch generator at <code>:227</code>); pure list <code>&quot;Seccomp.denyProgram (pure, every OS)&quot;</code> (<code>:359</code>); <code>isLinuxX64</code> (<code>:251</code>); <code>expectNoContainmentHere</code> (<code>:300</code>); <code>realFilterCase</code> (<code>:312</code>, runs the body on Linux x64 and the fail-closed shape elsewhere); the support case <code>&quot;WHY — an Aarch64 process is reported unavailable...&quot;</code> (<code>:588-592</code>, flips); the real list <code>&quot;ThreadSandbox.run (real seccomp filter, Linux x86-64)&quot;</code> (<code>:685</code>). <code>SageFs.Tests/SandboxChild.fs</code> (<code>fsproj:666</code>) runs each real scenario in a child process started with <code>--sandbox-child</code>, so GC safe points of other cases do not time it. <code>SageFs.Tests/LiveBindingsPanelTests.fs:219-224</code> asserts the containment line is absent before any click (the assertion step 3 reverses; the plan's &ldquo;line 179&rdquo; is stale).</li>
+<li>Docs: <code>docs/decisions.md:312-315</code> (&ldquo;Linux x86-64 is the only verified platform. Aarch64 is in the type and reported unverified&rdquo;).</li>
+<li><code>sagefs.nvim</code> shows whatever string arrives: <code>lua/sagefs/live_bindings.lua:263</code>, <code>:276</code> read <code>data.containment</code>; <code>lua/sagefs/bindings_view.lua:116</code>, <code>:162</code> keep it. <code>sagefs-vscode/src</code> has no live-values client.</li>
+<li>Syscall numbers for aarch64 can be transcribed here: <code>/usr/include/asm-generic/unistd.h</code> is on this machine (729 <code>__NR_</code> lines). The verification still needs an arm64 machine.</li>
+<li><code>[not verified]</code>: Windows <code>WRITE_RESTRICTED</code> impersonation behaviour; any newer macOS per-thread API; musl's libc name; the memory note that <code>fork</code> hangs on CoreCLR (not reopened).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>Pure domain. RED in <code>ThreadSandboxTests.fs</code> pure list: <code>&quot;WHY — an aarch64 NoNetwork program refuses socket and connect and allows read, as the model says&quot;</code>. Write the aarch64 model by hand from <code>asm-generic/unistd.h</code> (<code>__NR_socket 198</code>, <code>__NR_connect 203</code>, <code>__NR_read 63</code>; transcribe, do not trust these three from memory) in the test file, next to the x86-64 model. Fails today because <code>denyProgramFor Aarch64</code> is one ALLOW. Then an <code>aarch64Body</code> in <code>Seccomp</code> beside <code>x86_64Body</code>, built from a table of <code>*at</code> forms only (no <code>open</code>, <code>creat</code>, <code>mkdir</code>, <code>unlink</code>, <code>rename</code>, <code>fork</code>, <code>vfork</code>), <code>openat</code>/<code>openat2</code> decided on the flags argument, <code>clone</code> flags at argument 0, <code>clone3</code> answering ENOSYS. Property cases mirroring the two x86 ones (&ldquo;decides every syscall the way the model says&rdquo;) over both policies, plus &ldquo;never KILL or TRAP&rdquo;, &ldquo;ends in ALLOW or ERRNO&rdquo;, &ldquo;an unknown arch is ALLOWed&rdquo; for both architectures. Do not touch <code>support</code>. One commit red, one green.</li>
+<li>Pure domain. New module at the END of <code>ThreadSandbox.fs</code> (so the host compiles it too): <code>Mechanism</code>, <code>Facet</code>, <code>Containment = { Network; FileWrites; NewProcesses }</code>, <code>SandboxHost = LinuxOn of Architecture | MacOS of Architecture | WindowsOn of Architecture | OtherOs of string</code>, <code>Containment.forPlatform</code>, <code>Containment.describe</code> (the table under &ldquo;The pane&rdquo;). RED in a new <code>SageFs.Tests/ContainmentTests.fs</code> (register in <code>SageFs.Tests.fsproj</code> directly after line 667): one case per <code>SandboxHost</code> row, and &ldquo;describe names every facet&rdquo;. The existing <code>FsiProtocol.Containment</code> (<code>:106</code>) becomes the new record or wraps it; <code>containmentLine</code> reads facets. Sequential after 1 (same file).</li>
+<li>Edge. <code>Ready</code> (<code>FsiProtocol.fs:192</code>) gains the host's <code>Containment</code>; <code>Program.fs:229-236</code> computes it from <code>ThreadSandbox.availability ()</code> and the OS; read it where the daemon handles <code>Ready</code> (<code>SageFs.Core/FsiHostClient.fs</code> or <code>RemoteFsiSession.fs</code>, find the <code>Ready</code> match first) into the pane notes. <code>containmentLine</code> gains <code>Standing of text</code> shown when <code>notEvaluatedCount snapshot &gt; 0</code>. RED: a <code>LiveBindingsPaneTests.fs</code> case &ldquo;the standing line appears when a row is clickable and is absent when none is&rdquo;; rewrite <code>LiveBindingsPanelTests.fs:219-224</code> and say so in the commit. <code>McpServer.fs</code> text changes, so the commit carries <code>Plugin: done (standing line confirmed in the Neovim pane)</code> after checking it in real Neovim, or the real finding.</li>
+<li>The arm64 leg (needs <code>hot-reload-on-windows-and-macos</code> step 5): run the real-filter list there. Change <code>isLinuxX64</code> (<code>:251</code>) to &ldquo;Linux on X64 or Arm64&rdquo;, written out, not read from <code>Seccomp.support</code>. Only when green: flip <code>support Aarch64</code> to <code>Ok ()</code> and the case at <code>:588</code>, and edit <code>docs/decisions.md:312-315</code>, in one commit.</li>
+<li>Windows spike on the Windows leg: <code>WindowsIdentity.RunImpersonated</code> with a <code>WRITE_RESTRICTED</code> token; the four questions under &ldquo;Measure first&rdquo;. Pass: add <code>Mechanism.RestrictedThreadToken</code> and its row. Fail: record it in <code>docs/decisions.md</code> and keep the macOS sentence for Windows.</li>
+<li>One docs line per platform generated from <code>describe</code>, with a test tying the docs sentence to the function.</li>
+</ol>
+<p>DECISION: show the standing line before any click. Recommendation: yes.
+DECISION: build the managed Harmony fence for macOS and Windows. Recommendation: no (Design says why).
+DECISION: name Safe mode beside the platform statement. Recommendation: yes.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first (<code>Skill(skill: &quot;sagefs&quot;)</code>): <code>Seccomp.denyProgramFor</code> and the BPF interpreter in the tests are pure; prove the aarch64 body and the model agree in a session before writing the file. Do not <code>#load</code> <code>ThreadSandbox.fs</code> into a session that has Core loaded.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code></li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;Seccomp.denyProgram&quot; --summary</code>; for step 2, <code>--filter-test-list &quot;Containment&quot;</code>; for step 3, <code>--filter-test-list &quot;LiveBindingsPane&quot;</code>.</li>
+<li><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code></li>
+<li>Acceptance: the unfiltered default suite on Linux x64 for steps 1-3 (the real-filter list still runs here, unchanged); the <code>linux-arm64</code> leg for step 4; the Windows and macOS legs for the host-tier outcome case, none of which exist yet.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A file the host needs must be in three places (<code>FsiHostBuild.fs:20-69</code>, <code>SageFs.Core.fsproj</code> compile and embed, <code>FsiHost.fsproj</code>); adding the types to the end of <code>ThreadSandbox.fs</code> avoids a fourth file.</li>
+<li><code>ThreadSandbox.fs</code> is dependency free on purpose; <code>forPlatform</code> takes a <code>SandboxHost</code>, never reads <code>RuntimeInformation</code> itself.</li>
+<li>SAGE-005: <code>forPlatform : SandboxHost -&gt; Containment</code>, one closed argument. No two <code>string</code> parameters.</li>
+<li>Real-filter cases run in a child process (<code>SandboxChild.fs</code>); a new scenario is a new <code>Scenario</code> case there, not a new in-process <code>testTask</code>.</li>
+<li>No timing: the sandbox calls end on the outcome with <code>TestTimeouts.patienceInProcess</code> as a ceiling (<code>ThreadSandboxTests.fs:296</code>).</li>
+<li>Wire: <code>McpServer.fs</code> is on the wire-surface list, so step 3 needs a <code>Plugin:</code> trailer; the plugin renders the string as is, so it is <code>done</code> once checked in Neovim.</li>
+<li>Budgets only go down: <code>RatchetBudgets.fs:342</code> has <code>McpServer.fs</code> at 5056 lines and it is at 5056. Step 3 adds no line there (the text comes from <code>containmentLine</code>).</li>
+<li>Linux x64 machine: arm64, Windows and macOS rows stay unverified until the legs exist.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="13">
+<li>Step 1 is two days (the table and the model are the work); 2 is a day; 3 is a day plus the Neovim check; 4 waits on the arm64 leg; 5 is days and may end in &ldquo;no&rdquo;; 6 an hour. 1 then 2 then 3, one owner. First commit: the RED aarch64 model case in <code>ThreadSandboxTests.fs</code>, red because <code>denyProgramFor Aarch64 NoNetwork</code> allows <code>socket</code>.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>The managed fence (Harmony prefixes on <code>File</code>, <code>Socket</code>, <code>Process.Start</code>): a separate L item, detours CoreLib on a platform where detours are under suspicion (#149).</li>
+<li>A <code>PlatformSupport</code> row for the sandbox: belongs to <code>hot-reload-on-windows-and-macos</code>; this item works from <code>SandboxUnavailable</code> as today.</li>
+<li>musl support: measure on Alpine first (Measure first); a second libc name is a one-line change once known.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: an aarch64 program refuses socket and connect. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Clicking a &ldquo;not evaluated&rdquo; getter in the live-bindings pane does what the pane says it does on every platform, and the pane says it before the click, per capability. On Linux x86-64 and Linux arm64 the getter runs under a syscall filter that blocks network use, file writes and new processes, and the arm64 claim is backed by a CI leg on an arm64 runner. On macOS the pane says the getter runs under its deadline alone and what that means. On Windows it says the same unless a spike shows that a restricted thread token blocks file writes, in which case it says exactly that and no more.</p>
+<p>The outcome gate is a host-tier case per platform leg that clicks a getter which tries a loopback connect, a file create and a process start, and asserts the pane's line and the result per cell. Matrix: Linux x64, Linux arm64, macOS arm64, Windows x64, against three getters (network, file write, spawn) and two walk modes where a click is possible. Each cell has a stated expectation (blocked, or open with a stated reason). A platform that cannot run a cell has a row saying so; nothing skips.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>SageFs.Core/ThreadSandbox.fs</code> (371 lines when written; 647 on 2026-11-11, the growth is <code>SandboxPool</code> and the thread-creation refusal, see the Work order for current lines), dependency free on purpose because it is also compiled into the isolated FSI host (<code>FsiHostBuild.fs</code> line 31 lists it; <code>SageFs.Core.fsproj</code> and <code>FsiHost.fsproj</code> carry the entries). It holds:
+<ul>
+<li><code>SandboxArchitecture = X86_64 | Aarch64</code> (line 14), <code>SandboxPolicy = NoNetwork | NoNetworkNoWritesNoSpawn</code>, <code>SandboxUnavailable = NotLinux | UnverifiedArchitecture of string | InstallFailed of step * errno | LibraryNotFound of string</code>, <code>SandboxOutcome&lt;'T&gt; = Completed | Threw | Unavailable</code>, and <code>SandboxUnavailable.describe</code>, the one-line reason the pane shows.</li>
+<li><code>Seccomp.denyProgram arch policy</code> builds the classic-BPF bytes. For <code>X86_64</code> it assembles a deny list (network syscalls, file mutations, spawn calls, <code>open</code>/<code>openat</code>/<code>clone</code> decided on the flags argument, the x32 range, <code>clone3</code> answering ENOSYS). For <code>Aarch64</code> it returns <code>assemble []</code>, one ALLOW, with a comment: &ldquo;no unchecked list of numbers exists to be installed by mistake&rdquo;.</li>
+<li><code>Seccomp.support</code> (line 239) answers <code>Error (UnverifiedArchitecture &quot;Aarch64&quot;)</code>, and <code>Seccomp.architectureOf</code> maps <code>Architecture.Arm64</code> to <code>Aarch64</code>.</li>
+<li><code>ThreadSandbox.availability ()</code> (line 329) answers <code>Error NotLinux</code> off Linux, otherwise <code>architectureOf |&gt; bind support</code>. <code>ThreadSandbox.run policy work</code> starts a dedicated thread, installs the filter with <code>prctl(PR_SET_NO_NEW_PRIVS)</code> then <code>prctl(PR_SET_SECCOMP)</code> through a <code>DllImport</code> of <code>libc.so.6</code>, runs the work there, and returns <code>Unavailable</code> (work not run) if the install fails.</li>
+</ul>
+</li>
+<li><code>SageFs.FsiHost/Program.fs</code> line 224 picks, once at host start, <code>ContainedBy NoNetworkNoWritesNoSpawn</code> with a filtered evaluator, or <code>NotContained why</code> with <code>MemberEvaluation.unfiltered</code> (the getter runs on its own thread under the deadline and guards only). <code>Containment</code> is the two-case DU at <code>SageFs.FsiHost/FsiProtocol.fs</code> line 106 and travels in <code>MemberShown</code>.</li>
+<li><code>SageFs.Core/Features/LiveBindingsPane.fs</code> <code>containmentLine</code> (line 60) turns a click's outcome into one sentence: &ldquo;ran under a syscall filter (no network, no file writes, no new processes)&rdquo; or &quot;no I/O containment here: <reason>&quot;. Before any click the line is <code>NothingClickedYet</code>; <code>LiveBindingsPanelTests.fs</code> line 179 asserts nothing about the filter shows before a click. The same sentence goes out through <code>GET /api/sessions/{sid}/live-values/mode</code> as <code>containment</code> (<code>McpServer.fs</code> near line 3863).</li>
+<li>Safe mode, the default, runs a getter only when its compiled body provably does nothing; the click is the only path that runs a getter that might do I/O (<code>docs/decisions.md</code>, &ldquo;The live bindings pane starts in Safe mode&rdquo;).</li>
+<li><code>SageFs.Tests/ThreadSandboxTests.fs</code> (636 lines when written; 897 on 2026-11-11). The pure program tests run on every OS against a classic-BPF interpreter and a separately written model of x86-64 (<code>networkNrs</code>, <code>deniedOutrightNrs</code>, the flag masks, <code>auditArchAarch64</code> is already declared there). The real-filter cases are gated by <code>isLinuxX64</code> (line 251 now) and, elsewhere, assert <code>Unavailable</code> and that the work never ran (<code>expectNoContainmentHere</code>). Line 588 (404 when written) asserts <code>Seccomp.support Aarch64</code> is an error; that case flips. Since the plan was written the real scenarios run in a child process (<code>SageFs.Tests/SandboxChild.fs</code>).</li>
+<li><code>docs/decisions.md</code> (about line 313): &ldquo;Linux x86-64 is the only verified platform&hellip; Reopen it if: arm64 gets a machine to verify on.&rdquo; The <code>ubuntu-24.04-arm</code> hosted runner from <code>hot-reload-on-windows-and-macos</code> is that machine.</li>
+<li><code>main.yml</code> has no arm64 job today.</li>
+<li>The host is compiled at run time from embedded copies of its sources. <code>ThreadSandbox.fs</code> is listed in <code>SageFs.Core/FsiHostBuild.fs</code> (line 31), embedded by <code>SageFs.Core.fsproj</code> (line 118) and compiled by <code>FsiHost.fsproj</code> (line 52). A new file the host needs would have to be added in all three places.</li>
+<li>A note in Will's memory index (<code>reference_molina_fork_and_platform_findings</code>) says <code>fork(2)</code> hung on CoreCLR three times out of three and that seccomp needs no root. I did not open that file. If it is right, running a getter in a forked, sandboxed child (the usual macOS answer) is not available.</li>
+</ul>
+<h2 id="design">Design</h2>
+<h3 id="why-the-windows-and-macos-answers-differ-from-linux">Why the Windows and macOS answers differ from Linux</h3>
+<p>A getter reads a live object in the FSI host's own heap, so it has to run in that process. A sandbox that applies to a whole process would also confine the host's builds, file writes and the user's app. That rules out the per-process tools:</p>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Per-process tools</th>
+<th>Fits a getter in the host?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS</td>
+<td>Seatbelt (<code>sandbox_init</code>, <code>sandbox-exec</code>), App Sandbox</td>
+<td>No. They apply to the whole process, irreversibly. A child process would need the object, and fork is out.</td>
+</tr>
+<tr>
+<td>Windows</td>
+<td>Job objects, AppContainer, a restricted primary token</td>
+<td>No. They are set when a process is created and cover the whole process.</td>
+</tr>
+<tr>
+<td>Linux</td>
+<td>seccomp-bpf with a filter installed on one thread</td>
+<td>Yes. Per thread, and threads the getter starts inherit it.</td>
+</tr>
+</tbody>
+</table>
+<p>So the honest scope is: Linux arm64 gets the same mechanism, macOS gets deadline only, and Windows may get one facet through a thread-level mechanism that I believe exists but have not run: an impersonation token on the getter's thread (<code>WindowsIdentity.RunImpersonated</code>) made with <code>CreateRestrictedToken</code> using <code>WRITE_RESTRICTED</code>. File writes are access-checked against the thread's effective token, so writes should fail with <code>UnauthorizedAccessException</code> on that thread. A socket is not access-checked by a token, so network stays open; <code>CreateProcess</code> uses the process token, so spawn stays open. This is reasoning from how Windows access checks work. Nobody has run it.</p>
+<p>A fourth route works everywhere Harmony works: a managed fence, Harmony prefixes on a few .NET entry points (file open for write, delete, move, <code>Socket</code> connect and bind, <code>Process.Start</code>) that throw while a thread-static flag is set. It stops the .NET APIs and nothing native (a P/Invoke to <code>connect</code> walks past it), and it patches <code>System.Private.CoreLib</code>, which is the riskiest place to detour on a platform where #149 says detours already fail on one case. I list it as an option and recommend against building it now.</p>
+<h3 id="types">Types</h3>
+<p>Replace the single sentence with a statement per capability. <code>Containment</code> moves from <code>FsiProtocol.fs</code> into <code>ThreadSandbox.fs</code> (dependency free) so Core and the host share it:</p>
+<pre><code class="language-fsharp">type Mechanism =
+  | SyscallFilter of SandboxArchitecture
+  | RestrictedThreadToken      // Windows, only if the spike passes
+  | ManagedFence               // optional, see above
+
+type Facet =
+  | Blocked of Mechanism
+  | Open of why: SandboxUnavailable   // reuse the reasons, add NoThreadLevelMechanism of os: string
+
+type Containment = { Network: Facet; FileWrites: Facet; NewProcesses: Facet }
+
+type SandboxHost =
+  | LinuxOn of Architecture
+  | MacOS of Architecture
+  | WindowsOn of Architecture
+  | OtherOs of name: string
+
+module Containment =
+  val forPlatform : SandboxHost -&gt; Containment
+  val describe : Containment -&gt; string
+</code></pre>
+<p><code>forPlatform</code> takes a closed DU for the host, so there is no <code>Option</code> for &ldquo;unknown&rdquo;: <code>OtherOs</code> carries the name. It is pure, so every OS tests every row. <code>describe : Containment -&gt; string</code> is the pane's sentence; it names each blocked facet and each open one with its reason, never a bare &ldquo;contained&rdquo;. <code>ThreadSandbox.run</code> takes the <code>Containment</code> it will enforce, installs the mechanism of each blocked facet, and reports <code>Unavailable</code> (work not run) if any promised facet cannot be installed. The fail-closed rule is unchanged: a promise that cannot be kept means the getter does not run in the filtered path.</p>
+<h3 id="linux-arm64">Linux arm64</h3>
+<p>In <code>Seccomp</code>, add an arm64 table next to the x86-64 one and make <code>denyProgram Aarch64</code> build from it. The differences that matter, from the kernel's generic syscall table (<code>include/uapi/asm-generic/unistd.h</code>), which I have not opened here. The work transcribes the numbers from the header on an arm64 machine:</p>
+<ul>
+<li>Numbers differ, and <code>AUDIT_ARCH_AARCH64</code> is <code>0xC00000B7</code> (already in the tests).</li>
+<li>Legacy calls do not exist: no <code>open</code>, <code>creat</code>, <code>mkdir</code>, <code>rmdir</code>, <code>unlink</code>, <code>rename</code>, <code>link</code>, <code>symlink</code>, <code>chmod</code>, <code>chown</code>, <code>fork</code>, <code>vfork</code>. Only the <code>*at</code> forms, <code>openat</code>, <code>openat2</code>, <code>clone</code>, <code>clone3</code> and <code>execve</code> do. The deny lists are shorter and the open-flags check applies to <code>openat</code> alone.</li>
+<li>No x32 range. The AArch32 compat arch would be allowed, as the x86 filter allows <code>int 0x80</code> today, and the <code>ThreadSandbox</code> doc comment already lists that limit.</li>
+<li><code>clone</code>'s flags are still argument 0.</li>
+</ul>
+<p>Verification is the point. The BPF is built by a pure function, so the existing interpreter plus a second, separately written aarch64 model run on every OS. The real-filter cases then run on an actual arm64 machine, the <code>linux-arm64</code> leg. <code>Seccomp.support Aarch64</code> becomes <code>Ok ()</code> in the same commit that has a green arm64 leg, and the existing comment &ldquo;a platform that cannot be verified is absent, never assumed&rdquo; stays true because the leg is the verification.</p>
+<h3 id="the-pane">The pane</h3>
+<p><code>LiveBindingsPane.containmentLine</code> gets a standing case, <code>Standing of text</code>, shown when the snapshot has at least one clickable row (<code>notEvaluatedCount snapshot &gt; 0</code>, an existing function). The host sends its <code>Containment</code> once in its ready message (<code>FsiProtocol.Ready</code> at line 188 gains the field; I have not read the daemon-side handler that receives it, step 4 reads it first). Statements, as the text the tests assert:</p>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Statement before a click</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux x86-64, Linux arm64</td>
+<td>Getters you click run on their own thread under a syscall filter: no network, no file writes, no new processes.</td>
+</tr>
+<tr>
+<td>macOS</td>
+<td>Getters you click run with a time limit only. macOS has no per-thread sandbox, so a getter can use the network, write files and start processes. The default Safe mode runs only getters that provably do none of that.</td>
+</tr>
+<tr>
+<td>Windows, spike fails</td>
+<td>Same as macOS with &ldquo;Windows&rdquo;.</td>
+</tr>
+<tr>
+<td>Windows, spike passes</td>
+<td>File writes are blocked on the getter's thread by a restricted token. Network use and new processes are not.</td>
+</tr>
+<tr>
+<td>Other Linux architecture, or musl</td>
+<td>The syscall filter is not verified for this CPU or libc: time limit only. (The reason comes from <code>SandboxUnavailable.describe</code>.)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="wire-clients-token-cost">Wire, clients, token cost</h3>
+<p><code>GET .../live-values/mode</code> already returns the containment as a text line, so no field is added and <code>apiVersion</code> does not move. The line's wording changes, and <code>McpServer.fs</code> is on the wire-surface list, so the commit needs a <code>Plugin:</code> trailer. <code>sagefs.nvim</code> reads this line: <code>lua/sagefs/live_bindings.lua</code> stores <code>data.containment</code> from both the evaluate and the mode replies (lines 263 and 276) and keeps it in the view. It shows whatever string it is given, so the standing line should appear there with no plugin change, but that is a claim to check in real Neovim, so the trailer is <code>Plugin: done (confirmed the standing line renders in the pane)</code> or the real finding. <code>sagefs-vscode</code> has no live-values client that I found (<code>rg -i contain</code> over <code>sagefs-vscode/src</code> hits only unrelated words). <code>FsiProtocol.fs</code> is internal to the daemon and the host, which ship in one package. No new MCP tool.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first:</p>
+<ol>
+<li><code>ThreadSandboxTests</code>: &ldquo;WHY - an aarch64 NoNetwork program refuses socket and connect and allows read, as the model says&rdquo;. Today <code>denyProgram Aarch64</code> is one ALLOW, so <code>socket</code> is allowed and the case fails. The model lists the aarch64 numbers written again by hand from the header, as the x86 model does.</li>
+<li>Property tests mirroring the two x86 ones (&ldquo;decides every ... syscall the way the model says&rdquo;): a generator over syscall numbers (including every denied number, numbers just either side of each, the missing legacy numbers) and flag words, for both policies. Plus &ldquo;never KILL or TRAP&rdquo;, &ldquo;ends in ALLOW or ERRNO&rdquo;, &ldquo;an unknown arch is ALLOWed&rdquo;, reused over both architectures.</li>
+<li>&ldquo;WHY - <code>Seccomp.support Aarch64</code> is Ok only with a verified leg&rdquo;: the flip. It stays red-by-design until the arm64 leg is green, so it lands last.</li>
+<li><code>ContainmentTests</code>: <code>forPlatform</code> for each <code>SandboxHost</code> returns the table above, and <code>describe</code> names every facet. Pure, runs everywhere.</li>
+<li><code>LiveBindingsPaneTests</code>: the standing line appears when a row is clickable and is absent when none is. This replaces the assertion at <code>LiveBindingsPanelTests.fs</code> lines 219-224 (179 when written) on purpose; say so in the commit.</li>
+</ol>
+<p>Real-filter cases: <code>realFilterCase</code> is gated by <code>isLinuxX64</code> today. Change the guard to &ldquo;Linux on X64 or Arm64&rdquo; written out in the test (not read from <code>Seccomp.support</code>, which would let the product vouch for itself). Same cases, same assertions, run on the arm64 leg. Every cell on a platform without a filter asserts the same shape <code>expectNoContainmentHere</code> uses now: the getter ran on its own thread under the deadline, the pane line says what is open.</p>
+<p>Outcome gate: one <code>Integration.hostCaseTask</code> that creates a session on a fixture with three getters (loopback connect, create a file in a temp dir, <code>Process.Start</code> of <code>dotnet --version</code>), clicks each, and compares the pane text and the getter's result to the platform's row. Windows and macOS legs run it with the expectation &ldquo;open&rdquo;, so the row proves the pane tells the truth about an open platform.</p>
+<p>Simulation: nothing here is a schedule. The click lifecycle is already simulated (<code>SageFs.Simulation/GuardSim.fs</code>, <code>ClickLifecycle.step</code>); the sandbox adds no state to it. The twin that matters is for the filter: a mutated aarch64 table that omits one denied number must make property test 2 fail, which is what property test 2 is for. I found no mutation suite and no <code>SageFs.Simulation</code> file that mentions <code>ThreadSandbox</code> or <code>Seccomp</code> (<code>rg</code> over both directories hits only the test files <code>ThreadSandboxTests.fs</code>, <code>MemberEvaluationTests.fs</code>, <code>MemberEvaluationGuardTests.fs</code>, <code>FsiHostClientTests.fs</code> and <code>TestTimeouts.fs</code>), so the twin is a test-local mutation: build the table with one number removed and assert the property catches it.</p>
+<p>No wall-clock waits: the real-filter cases already run on a pool thread with <code>TestTimeouts.patienceInProcess</code> as a ceiling and end on the outcome.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Aarch64 table and <code>denyProgram</code>, tests 1 and 2, interpreter and model for aarch64. Owns <code>SageFs.Core/ThreadSandbox.fs</code> (the <code>Seccomp</code> module) and <code>SageFs.Tests/ThreadSandboxTests.fs</code>. Green on Linux x64 without touching <code>support</code>.</li>
+<li><code>Containment</code>, <code>SandboxHost</code>, <code>forPlatform</code>, <code>describe</code>, test 4. Moves the type out of <code>FsiProtocol.fs</code>. Owns <code>ThreadSandbox.fs</code> (new module at the end), <code>FsiProtocol.fs</code>, a new test file. Sequential after 1 (same file).</li>
+<li>The pane's standing line and the ready-message field, tests 5. Owns <code>LiveBindingsPane.fs</code>, <code>FsiHost/Program.fs</code>, <code>FsiProtocol.fs</code>, <code>LiveBindingsPaneTests.fs</code>, <code>LiveBindingsPanelTests.fs</code>, and the <code>McpServer.fs</code> text. Parallel with 1, file-disjoint, but it depends on step 2's types, so start it after 2.</li>
+<li>The arm64 leg: needs <code>hot-reload-on-windows-and-macos</code> step 5. Run the real-filter cases there, then flip <code>support</code> and test 3 in one commit, and update <code>docs/decisions.md</code> (the &ldquo;Reopen it if&rdquo; line).</li>
+<li>Windows spike (see Measure first), as a scratch test on the Windows leg. If it passes, add <code>RestrictedThreadToken</code> and its case; if not, record the result in <code>docs/decisions.md</code>.</li>
+<li>Readme or docs line per platform, from <code>describe</code>, with a test tying the docs sentence to it.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Does an arm64 Linux runner accept the filter at all, and does the .NET runtime run under it? The x86 test &ldquo;the filtered thread still allocates, collects garbage, JITs fresh code and gets a hot method promoted&rdquo; is the probe. If the runtime needs a syscall the arm64 deny list refuses, that shows up here.</li>
+<li>Windows: on a thread under <code>WindowsIdentity.RunImpersonated</code> with a <code>WRITE_RESTRICTED</code> token, does <code>File.WriteAllText</code> to a temp file fail, does a read succeed, does a managed thread started inside inherit the token (a .NET thread does not inherit an impersonation token by default; the x86 filter is inherited), and does <code>File.WriteAllText</code> from a pool thread the getter hands work to escape it? The second and third answers decide whether the facet is worth stating at all. If a thread started from the getter escapes, the statement must say so.</li>
+<li>macOS: nothing to measure; the claim is that no thread-level tool exists. I could be wrong about a newer API. One hour of reading Apple's sandbox documentation before step 5 is enough to confirm or find one.</li>
+<li>musl: <code>libc.so.6</code> is glibc's name. Alpine fails with <code>LibraryNotFound</code>. Measure on an Alpine container whether the right name is <code>libc</code> and whether the filter then works.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A wrong aarch64 number silently allows what it should block, or blocks something the runtime needs. The model written separately plus a real arm64 run are the two defenses; the plan ships nothing for arm64 on the model alone.</li>
+<li>Dependency: <code>hot-reload-on-windows-and-macos</code> for the arm64 and Windows legs. Its <code>PlatformSupport</code> table can carry a <code>ThreadSandbox</code> row per platform; this item works without it, using <code>SandboxUnavailable</code> as today.</li>
+<li>Anything else that calls <code>ThreadSandbox.run</code> besides <code>MemberEvaluation.filtered</code> would see the new signature. I found no other caller in <code>SageFs</code>, <code>SageFs.Core</code>, <code>SageFs.Host</code> or <code>SageFs.FsiHost</code>; test code is the other user.</li>
+<li>What would change my mind: if the Windows spike shows a pool thread escapes the token, drop the Windows facet and state macOS's sentence for Windows.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>Linux arm64 plus the pane statement is a week once the arm64 leg exists; the Windows spike adds days and may end in &ldquo;no&rdquo;. The managed fence, if ever built, is a separate L item.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Show the standing containment line before any click, whenever a clickable row exists? It adds one line to the pane and reverses the assertion at <code>LiveBindingsPanelTests.fs</code> line 179. I recommend yes: the user should know before clicking what the click can do.</li>
+<li>Build the managed fence for macOS and Windows? I recommend no. It stops only .NET APIs, detours CoreLib on a platform where detours are under suspicion, and a statement that says &ldquo;partly&rdquo; is easy to read as &ldquo;safe&rdquo;.</li>
+<li>Should Safe mode (the default) be described next to the platform statement, as in the macOS row? I recommend yes, since it is what makes &ldquo;deadline only&rdquo; acceptable as a default.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

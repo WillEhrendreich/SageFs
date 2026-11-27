@@ -1,0 +1,1213 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/WorkspaceHygiene.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/WorkspaceHygiene.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Workspace hygiene: what agents and orchestrators leave behind, what each leftover&#39;s STANDING is
+<a id="L2"></a>   2  /// (why it is or is not safe to reclaim), and the plan that would tidy it.
+<a id="L3"></a>   3  ///
+<a id="L4"></a>   4  /// Everything here is pure. The facts it decides over (git status, process tables, directory sizes) are
+<a id="L5"></a>   5  /// gathered at the edge by small interpreters (WorkspaceHygieneGather.fs) that tests replace with fakes.
+<a id="L6"></a>   6  /// Three rules shape it:
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  ///   * Standing says WHY, never yes or no. `InUse`, `Merged`, `CleanButUnmerged`, `DirtyGenerated`,
+<a id="L9"></a>   9  ///     `DirtyReal`, `Orphaned`, `Expired`, `WithinRetention` and `Unknown` each carry the evidence.
+<a id="L10"></a>  10  ///   * A plan is a description. Nothing in this file touches the disk. Running a plan needs a
+<a id="L11"></a>  11  ///     `Confirmation` that can only be built from the id of the plan the caller was shown, only runs
+<a id="L12"></a>  12  ///     the Safe risk class, and looks at each target&#39;s standing again right before it acts.
+<a id="L13"></a>  13  ///   * Fail closed. A path outside the roots SageFs knows, a symlink that leaves its root, a git that
+<a id="L14"></a>  14  ///     will not answer, an owner whose liveness cannot be decided: all of them are `Unknown`, and an
+<a id="L15"></a>  15  ///     `Unknown` is never removed.
+<a id="L16"></a>  16  module SageFs.WorkspaceHygiene
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  open System
+<a id="L19"></a>  19  open System.Security.Cryptography
+<a id="L20"></a>  20  open System.Text
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  // ─── Small closed types ───────────────────────────────────────────────
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  /// A list that cannot be empty. A `DirtyReal` with no files, or a `CleanButUnmerged` with no commits,
+<a id="L25"></a>  25  /// is not a state, so the type will not hold one.
+<a id="L26"></a>  26  type NonEmpty&lt;&#39;a&gt; = { Head: &#39;a; Tail: &#39;a list }
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  module NonEmpty =
+<a id="L29"></a>  29    let ofHeadTail (head: &#39;a) (tail: &#39;a list) : NonEmpty&lt;&#39;a&gt; = { Head = head; Tail = tail }
+<a id="L30"></a>  30    let tryOfList (items: &#39;a list) : NonEmpty&lt;&#39;a&gt; option =
+<a id="L31"></a>  31      match items with
+<a id="L32"></a>  32      | [] -&gt; None
+<a id="L33"></a>  33      | head :: tail -&gt; Some { Head = head; Tail = tail }
+<a id="L34"></a>  34    let toList (ne: NonEmpty&lt;&#39;a&gt;) : &#39;a list = ne.Head :: ne.Tail
+<a id="L35"></a>  35    let length (ne: NonEmpty&lt;&#39;a&gt;) : int = 1 + List.length ne.Tail
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  /// How a branch&#39;s work got into the base branch.
+<a id="L38"></a>  38  [&lt;RequireQualifiedAccess&gt;]
+<a id="L39"></a>  39  type MergeHow =
+<a id="L40"></a>  40    /// The branch tip is an ancestor of the base: a plain merge or fast-forward.
+<a id="L41"></a>  41    | Ancestor
+<a id="L42"></a>  42    /// Every commit has a patch-equivalent on the base (`git cherry` shows no `+`): a rebase or squash.
+<a id="L43"></a>  43    | PatchEquivalent
+<a id="L44"></a>  44    /// The branch&#39;s tree is byte-identical to the base&#39;s, whatever the history.
+<a id="L45"></a>  45    | TreeEqual
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  /// One commit the base does not have.
+<a id="L48"></a>  48  type Commit = { Sha: string; Subject: string }
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// Where an uncommitted change came from: something a build or a test run writes again, or work somebody did.
+<a id="L51"></a>  51  [&lt;RequireQualifiedAccess&gt;]
+<a id="L52"></a>  52  type ChangeOrigin =
+<a id="L53"></a>  53    | Generated of rule: string
+<a id="L54"></a>  54    | Real
+<a id="L55"></a>  55  
+<a id="L56"></a>  56  type ChangedFile = { Path: string; Origin: ChangeOrigin }
+<a id="L57"></a>  57  
+<a id="L58"></a>  58  /// Why SageFs could not decide, each one a reason to leave the thing alone.
+<a id="L59"></a>  59  [&lt;RequireQualifiedAccess&gt;]
+<a id="L60"></a>  60  type UnknownReason =
+<a id="L61"></a>  61    | GitUnavailable of detail: string
+<a id="L62"></a>  62    | StatusUnreadable of detail: string
+<a id="L63"></a>  63    | MergeUndecidable of detail: string
+<a id="L64"></a>  64    | PathOutsideKnownRoots of path: string
+<a id="L65"></a>  65    | SymlinkEscapesRoot of path: string * target: string
+<a id="L66"></a>  66    | OwnerLivenessUndecidable of detail: string
+<a id="L67"></a>  67    | NotReadable of detail: string
+<a id="L68"></a>  68    /// Nothing says how long this kind of thing is kept or who owns it.
+<a id="L69"></a>  69    | NoRuleToJudgeBy
+<a id="L70"></a>  70    /// A directory that looks like the leftover of a tool&#39;s run (gate tier work) with no process using it and nothing in
+<a id="L71"></a>  71    /// the current layout that owns it. SageFs lists it so a person looks, and never removes it.
+<a id="L72"></a>  72    | NoCurrentOwner of detail: string
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  /// What proves a leftover is still being used.
+<a id="L75"></a>  75  [&lt;RequireQualifiedAccess&gt;]
+<a id="L76"></a>  76  type InUseReason =
+<a id="L77"></a>  77    | LiveSession of sessionId: string
+<a id="L78"></a>  78    | LeaseHeld of holder: string
+<a id="L79"></a>  79    | ProcessWorkingDirectory of pid: int * name: string
+<a id="L80"></a>  80    | GateRunning of pid: int
+<a id="L81"></a>  81    | CheckedOutInWorktree of path: string
+<a id="L82"></a>  82    | OwnerAlive of pid: int
+<a id="L83"></a>  83    | UsedBySession of sessionId: string
+<a id="L84"></a>  84    | CurrentSdkHost of sdk: string
+<a id="L85"></a>  85    | LockedByLiveProcess of pid: int * reason: string
+<a id="L86"></a>  86    /// A running process was started from it (a host&#39;s own copy of the files it runs).
+<a id="L87"></a>  87    | RunsFrom of pid: int * name: string
+<a id="L88"></a>  88    /// A gate run for this repo is about to use it.
+<a id="L89"></a>  89    | InvokingGate of repo: string
+<a id="L90"></a>  90    /// A cohort knows it as a member&#39;s checkout (a member token is bound to it, or it is the cohort&#39;s own integration or
+<a id="L91"></a>  91    /// trunk checkout), so the conductor manages it and nothing else may tidy it.
+<a id="L92"></a>  92    | HeldByCohort of holder: string
+<a id="L93"></a>  93    /// A person locked it with `git worktree lock --reason ...`, git&#39;s own &quot;do not prune this&quot;. A lock in the harness&#39;s own format
+<a id="L94"></a>  94    /// is a different case (`LockedByLiveProcess`, or nothing once its process is gone); this is never released by SageFs.
+<a id="L95"></a>  95    | LockedByPerson of reason: string
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  /// What the world says about who made a leftover and whether they are still around.
+<a id="L98"></a>  98  [&lt;RequireQualifiedAccess&gt;]
+<a id="L99"></a>  99  type Lineage =
+<a id="L100"></a> 100    | OwnerGone of pid: int * since: DateTime
+<a id="L101"></a> 101    | WorkingDirectoryGone of path: string * since: DateTime
+<a id="L102"></a> 102    | OwnerAlive of pid: int
+<a id="L103"></a> 103    /// The MCP connection that created it has closed. A worktree&#39;s standing is its git state; this is only who to say it was.
+<a id="L104"></a> 104    | AgentGone of agentName: string * since: DateTime
+<a id="L105"></a> 105    | NoOwnerRecorded
+<a id="L106"></a> 106    | LineageUndecidable of why: string
+<a id="L107"></a> 107  
+<a id="L108"></a> 108  /// Who created a leftover, when SageFs recorded it. A connection id is the identity; an agent name is
+<a id="L109"></a> 109  /// only a label (two connections can declare the same name).
+<a id="L110"></a> 110  [&lt;RequireQualifiedAccess&gt;]
+<a id="L111"></a> 111  type Owner =
+<a id="L112"></a> 112    | CreatedByAgent of agentName: string * connectionId: string
+<a id="L113"></a> 113    | OwnedByProcess of pid: int
+<a id="L114"></a> 114    | OwnerUnrecorded
+<a id="L115"></a> 115  
+<a id="L116"></a> 116  /// The merge state of a branch, as gathered.
+<a id="L117"></a> 117  [&lt;RequireQualifiedAccess&gt;]
+<a id="L118"></a> 118  type MergeEvidence =
+<a id="L119"></a> 119    | MergedInto of MergeHow
+<a id="L120"></a> 120    | UnmergedCommits of NonEmpty&lt;Commit&gt;
+<a id="L121"></a> 121    | MergeNotDecidable of UnknownReason
+<a id="L122"></a> 122  
+<a id="L123"></a> 123  [&lt;RequireQualifiedAccess&gt;]
+<a id="L124"></a> 124  type GitEvidence =
+<a id="L125"></a> 125    /// Nothing to ask git (a cache directory, a log file).
+<a id="L126"></a> 126    | NoGitEvidence
+<a id="L127"></a> 127    /// A branch: only its merge state matters.
+<a id="L128"></a> 128    | Branch of MergeEvidence
+<a id="L129"></a> 129    /// A worktree: its merge state and what differs in its tree.
+<a id="L130"></a> 130    | Worktree of MergeEvidence * ChangedFile list
+<a id="L131"></a> 131    | GitUnreadable of UnknownReason
+<a id="L132"></a> 132  
+<a id="L133"></a> 133  /// What the thing is, in the world: a branch, a directory, a file, a process.
+<a id="L134"></a> 134  [&lt;RequireQualifiedAccess&gt;]
+<a id="L135"></a> 135  type Target =
+<a id="L136"></a> 136    | Directory of path: string
+<a id="L137"></a> 137    | File of path: string
+<a id="L138"></a> 138    | GitBranch of repo: string * name: string
+<a id="L139"></a> 139    | RunningProcess of pid: int * startTicks: int64
+<a id="L140"></a> 140  
+<a id="L141"></a> 141  /// How long a thing that nobody owns is kept before it is `Expired`, or how many of its kind are kept.
+<a id="L142"></a> 142  [&lt;RequireQualifiedAccess&gt;]
+<a id="L143"></a> 143  type Retention =
+<a id="L144"></a> 144    | KeepFor of TimeSpan
+<a id="L145"></a> 145    /// The newest `keep` of its kind are kept and the rest are superseded. `rank` is this one&#39;s place, from 0.
+<a id="L146"></a> 146    | KeepNewest of rank: int * keep: int
+<a id="L147"></a> 147    /// Never goes stale by age alone (a worktree: only its work decides).
+<a id="L148"></a> 148    | NeverExpires
+<a id="L149"></a> 149  
+<a id="L150"></a> 150  /// A kind of leftover, closed.
+<a id="L151"></a> 151  [&lt;RequireQualifiedAccess&gt;]
+<a id="L152"></a> 152  type LeftoverKind =
+<a id="L153"></a> 153    | AgentWorktree
+<a id="L154"></a> 154    | GateCheckout
+<a id="L155"></a> 155    | GateTierClone
+<a id="L156"></a> 156    /// The local gate&#39;s record of a commit that passed: its trust report and release bundle.
+<a id="L157"></a> 157    | GatePassRecord
+<a id="L158"></a> 158    | HostCacheEntry
+<a id="L159"></a> 159    | WorkerLogFile
+<a id="L160"></a> 160    | TempRunDir
+<a id="L161"></a> 161    | OrphanProcess
+<a id="L162"></a> 162    | StaleBranch
+<a id="L163"></a> 163    | SpawnedRegistryEntry
+<a id="L164"></a> 164  
+<a id="L165"></a> 165  [&lt;RequireQualifiedAccess&gt;]
+<a id="L166"></a> 166  type RepoLink =
+<a id="L167"></a> 167    | InRepo of path: string
+<a id="L168"></a> 168    | NoRepo
+<a id="L169"></a> 169  
+<a id="L170"></a> 170  [&lt;RequireQualifiedAccess&gt;]
+<a id="L171"></a> 171  type BranchLabel =
+<a id="L172"></a> 172    | OnBranch of name: string
+<a id="L173"></a> 173    | DetachedAt of sha: string
+<a id="L174"></a> 174    | NoBranch
+<a id="L175"></a> 175  
+<a id="L176"></a> 176  /// Everything `classify` needs to know about one leftover.
+<a id="L177"></a> 177  type Subject =
+<a id="L178"></a> 178    { Kind: LeftoverKind
+<a id="L179"></a> 179      Target: Target
+<a id="L180"></a> 180      SizeBytes: int64
+<a id="L181"></a> 181      LastTouched: DateTime
+<a id="L182"></a> 182      Owner: Owner
+<a id="L183"></a> 183      Repo: RepoLink
+<a id="L184"></a> 184      Branch: BranchLabel
+<a id="L185"></a> 185      /// What a person would call it: a process&#39;s command line, a file name.
+<a id="L186"></a> 186      Display: string
+<a id="L187"></a> 187      Uses: InUseReason list
+<a id="L188"></a> 188      Lineage: Lineage
+<a id="L189"></a> 189      Retention: Retention
+<a id="L190"></a> 190      Git: GitEvidence }
+<a id="L191"></a> 191  
+<a id="L192"></a> 192  // ─── Standing ──────────────────────────────────────────────────────────
+<a id="L193"></a> 193  
+<a id="L194"></a> 194  [&lt;RequireQualifiedAccess&gt;]
+<a id="L195"></a> 195  type Standing =
+<a id="L196"></a> 196    | InUse of first: InUseReason * more: InUseReason list
+<a id="L197"></a> 197    | Merged of MergeHow
+<a id="L198"></a> 198    | CleanButUnmerged of commits: NonEmpty&lt;Commit&gt;
+<a id="L199"></a> 199    /// Merged, and the only files that differ are ones a build or test run writes again. The merge is
+<a id="L200"></a> 200    /// carried because deleting the branch afterwards needs its evidence.
+<a id="L201"></a> 201    | DirtyGenerated of files: NonEmpty&lt;ChangedFile&gt; * merged: MergeHow
+<a id="L202"></a> 202    | DirtyReal of files: NonEmpty&lt;ChangedFile&gt;
+<a id="L203"></a> 203    | Orphaned of since: DateTime
+<a id="L204"></a> 204    /// Nobody has used it for longer than `after`.
+<a id="L205"></a> 205    | Expired of lastUsed: DateTime * after: TimeSpan
+<a id="L206"></a> 206    | WithinRetention of until: DateTime
+<a id="L207"></a> 207    /// One of the newest `keep` of its kind, which is what is kept; `rank` counts from 0.
+<a id="L208"></a> 208    | Newest of rank: int * keep: int
+<a id="L209"></a> 209    /// Older than the newest `keep` of its kind.
+<a id="L210"></a> 210    | Superseded of keep: int
+<a id="L211"></a> 211    | Unknown of why: UnknownReason
+<a id="L212"></a> 212  
+<a id="L213"></a> 213  /// What a standing allows. `Reclaimable` may be tidied after one confirm. `NeedsReview` is only ever
+<a id="L214"></a> 214  /// presented, with the command that saves the work first. `Untouchable` is left alone.
+<a id="L215"></a> 215  [&lt;RequireQualifiedAccess&gt;]
+<a id="L216"></a> 216  type Reclaimability =
+<a id="L217"></a> 217    | Reclaimable
+<a id="L218"></a> 218    | NeedsReview
+<a id="L219"></a> 219    | Untouchable
+<a id="L220"></a> 220  
+<a id="L221"></a> 221  type Entry =
+<a id="L222"></a> 222    { Target: Target
+<a id="L223"></a> 223      SizeBytes: int64
+<a id="L224"></a> 224      Age: TimeSpan
+<a id="L225"></a> 225      Owner: Owner
+<a id="L226"></a> 226      Lineage: Lineage
+<a id="L227"></a> 227      Standing: Standing }
+<a id="L228"></a> 228  
+<a id="L229"></a> 229  type WorktreeDetail = { Repo: RepoLink; Branch: BranchLabel }
+<a id="L230"></a> 230  
+<a id="L231"></a> 231  /// Whether a gate checkout is a worktree its repo still knows about.
+<a id="L232"></a> 232  [&lt;RequireQualifiedAccess&gt;]
+<a id="L233"></a> 233  type Registration =
+<a id="L234"></a> 234    | WorktreeOf of repo: string
+<a id="L235"></a> 235    | NotRegistered
+<a id="L236"></a> 236  
+<a id="L237"></a> 237  type ProcessInfo = { CommandLine: string }
+<a id="L238"></a> 238  
+<a id="L239"></a> 239  [&lt;RequireQualifiedAccess&gt;]
+<a id="L240"></a> 240  type Leftover =
+<a id="L241"></a> 241    | AgentWorktree of Entry * WorktreeDetail
+<a id="L242"></a> 242    | GateCheckout of Entry * Registration
+<a id="L243"></a> 243    | GateTierClone of Entry
+<a id="L244"></a> 244    | GatePassRecord of Entry
+<a id="L245"></a> 245    | HostCacheEntry of Entry * sdk: string
+<a id="L246"></a> 246    | WorkerLogFile of Entry
+<a id="L247"></a> 247    | TempRunDir of Entry
+<a id="L248"></a> 248    | OrphanProcess of Entry * ProcessInfo
+<a id="L249"></a> 249    | StaleBranch of Entry * repo: string
+<a id="L250"></a> 250    | SpawnedRegistryEntry of Entry
+<a id="L251"></a> 251  
+<a id="L252"></a> 252  // ─── Plans ─────────────────────────────────────────────────────────────
+<a id="L253"></a> 253  
+<a id="L254"></a> 254  [&lt;RequireQualifiedAccess&gt;]
+<a id="L255"></a> 255  type Risk =
+<a id="L256"></a> 256    /// Nothing anyone made is lost: merged, generated, orphaned or expired.
+<a id="L257"></a> 257    | Safe
+<a id="L258"></a> 258    /// Commits would stop being reachable. Presented with the command that keeps them.
+<a id="L259"></a> 259    | UnmergedCommits
+<a id="L260"></a> 260    /// Uncommitted work would be lost. Presented with the command that saves a patch first.
+<a id="L261"></a> 261    | UncommittedWork
+<a id="L262"></a> 262    /// SageFs could not tell. Left alone.
+<a id="L263"></a> 263    | Unverifiable
+<a id="L264"></a> 264    /// Something is using it right now, or it is too young to judge.
+<a id="L265"></a> 265    | Busy
+<a id="L266"></a> 266  
+<a id="L267"></a> 267  /// What running a step is allowed to do.
+<a id="L268"></a> 268  [&lt;RequireQualifiedAccess&gt;]
+<a id="L269"></a> 269  type Execution =
+<a id="L270"></a> 270    | RunsOnConfirm
+<a id="L271"></a> 271    | PresentedOnly
+<a id="L272"></a> 272  
+<a id="L273"></a> 273  [&lt;RequireQualifiedAccess&gt;]
+<a id="L274"></a> 274  type Action =
+<a id="L275"></a> 275    /// Delete the target: a worktree, a directory, a file, a merged branch.
+<a id="L276"></a> 276    | Remove
+<a id="L277"></a> 277    /// Remove the worktree and delete its merged branch with it.
+<a id="L278"></a> 278    | RemoveBranchToo of branch: string
+<a id="L279"></a> 279    /// Save the diff to a patch file, then remove. Never run by tidy.
+<a id="L280"></a> 280    | SaveDiffThenRemove of patchPath: string
+<a id="L281"></a> 281    /// Look at it first. Never run by tidy.
+<a id="L282"></a> 282    | KeepAndReview
+<a id="L283"></a> 283    | StopProcess of pid: int
+<a id="L284"></a> 284    /// Remove an entry of a cache that nobody has used for longer than this.
+<a id="L285"></a> 285    | PruneOlderThan of TimeSpan
+<a id="L286"></a> 286    | Nothing
+<a id="L287"></a> 287  
+<a id="L288"></a> 288  type StepId = StepId of string
+<a id="L289"></a> 289  
+<a id="L290"></a> 290  type Step =
+<a id="L291"></a> 291    { Id: StepId
+<a id="L292"></a> 292      Target: Leftover
+<a id="L293"></a> 293      Action: Action
+<a id="L294"></a> 294      /// The exact command that would run, or that a human should run.
+<a id="L295"></a> 295      Command: string
+<a id="L296"></a> 296      Reason: string
+<a id="L297"></a> 297      ReclaimsBytes: int64
+<a id="L298"></a> 298      Risk: Risk }
+<a id="L299"></a> 299  
+<a id="L300"></a> 300  type PlanId = PlanId of string
+<a id="L301"></a> 301  
+<a id="L302"></a> 302  type Plan =
+<a id="L303"></a> 303    { Id: PlanId
+<a id="L304"></a> 304      Steps: Step list
+<a id="L305"></a> 305      /// Total bytes the Safe steps would give back.
+<a id="L306"></a> 306      SafeBytes: int64
+<a id="L307"></a> 307      /// Total bytes the steps that need a look would give back.
+<a id="L308"></a> 308      ReviewBytes: int64 }
+<a id="L309"></a> 309  
+<a id="L310"></a> 310  // ─── Roots and the one path gate ───────────────────────────────────────
+<a id="L311"></a> 311  
+<a id="L312"></a> 312  [&lt;RequireQualifiedAccess&gt;]
+<a id="L313"></a> 313  type RootKind =
+<a id="L314"></a> 314    | AgentWorktrees
+<a id="L315"></a> 315    | GateState
+<a id="L316"></a> 316    | HostCache
+<a id="L317"></a> 317    | DataDir
+<a id="L318"></a> 318    | TempRuns
+<a id="L319"></a> 319  
+<a id="L320"></a> 320  /// The directories SageFs manages. A root with a prefix (the OS temp dir, which is shared) only counts for
+<a id="L321"></a> 321  /// entries directly inside it whose name starts with that prefix.
+<a id="L322"></a> 322  type Roots =
+<a id="L323"></a> 323    { Entries: (RootKind * string) list
+<a id="L324"></a> 324      NamePrefixes: (RootKind * string) list }
+<a id="L325"></a> 325  
+<a id="L326"></a> 326  /// Why a path could not be followed to where it really is.
+<a id="L327"></a> 327  [&lt;RequireQualifiedAccess&gt;]
+<a id="L328"></a> 328  type ResolveFailure =
+<a id="L329"></a> 329    | TooManyLinks of path: string
+<a id="L330"></a> 330    | Unreadable of path: string * detail: string
+<a id="L331"></a> 331  
+<a id="L332"></a> 332  [&lt;RequireQualifiedAccess&gt;]
+<a id="L333"></a> 333  type Refusal =
+<a id="L334"></a> 334    | OutsideKnownRoots of path: string
+<a id="L335"></a> 335    | IsARoot of path: string
+<a id="L336"></a> 336    | SymlinkEscapes of path: string * resolved: string
+<a id="L337"></a> 337    | CannotResolve of path: string * ResolveFailure
+<a id="L338"></a> 338  
+<a id="L339"></a> 339  /// A path that passed the gate. Only `Guard.accept` can make one.
+<a id="L340"></a> 340  type Accepted = private { AcceptedPath: string; AcceptedRoot: RootKind }
+<a id="L341"></a> 341  
+<a id="L342"></a> 342  [&lt;RequireQualifiedAccess&gt;]
+<a id="L343"></a> 343  type ForceNeed =
+<a id="L344"></a> 344    | NoForce
+<a id="L345"></a> 345    | OnlyGeneratedFilesDiffer
+<a id="L346"></a> 346    /// A gate checkout is reset hard before every run: nothing in it is anyone&#39;s work.
+<a id="L347"></a> 347    | DisposableCheckout
+<a id="L348"></a> 348  
+<a id="L349"></a> 349  [&lt;RequireQualifiedAccess&gt;]
+<a id="L350"></a> 350  type BranchDeletion =
+<a id="L351"></a> 351    | IfMerged
+<a id="L352"></a> 352    | BecauseMergedBy of MergeHow
+<a id="L353"></a> 353  
+<a id="L354"></a> 354  [&lt;RequireQualifiedAccess&gt;]
+<a id="L355"></a> 355  type Operation =
+<a id="L356"></a> 356    | RemoveWorktree of Accepted * repo: string * ForceNeed
+<a id="L357"></a> 357    | RemoveTree of Accepted
+<a id="L358"></a> 358    | RemoveFile of Accepted
+<a id="L359"></a> 359    | DeleteBranch of repo: string * name: string * BranchDeletion
+<a id="L360"></a> 360    | Terminate of pid: int * startTicks: int64
+<a id="L361"></a> 361  
+<a id="L362"></a> 362  /// What happened when an operation ran.
+<a id="L363"></a> 363  [&lt;RequireQualifiedAccess&gt;]
+<a id="L364"></a> 364  type Outcome =
+<a id="L365"></a> 365    | Done of reclaimedBytes: int64
+<a id="L366"></a> 366    | Failed of why: string
+<a id="L367"></a> 367  
+<a id="L368"></a> 368  /// What looking again right before acting found.
+<a id="L369"></a> 369  [&lt;RequireQualifiedAccess&gt;]
+<a id="L370"></a> 370  type Rechecked =
+<a id="L371"></a> 371    | Fresh of Leftover
+<a id="L372"></a> 372    | Gone
+<a id="L373"></a> 373    | CouldNotLook of why: string
+<a id="L374"></a> 374  
+<a id="L375"></a> 375  type Effects =
+<a id="L376"></a> 376    { /// Gather the facts about one target again and classify them.
+<a id="L377"></a> 377      Recheck: Target -&gt; Rechecked
+<a id="L378"></a> 378      /// Resolve a path to its real location (symlinks followed).
+<a id="L379"></a> 379      Resolve: string -&gt; Result&lt;string, ResolveFailure&gt;
+<a id="L380"></a> 380      Perform: Operation -&gt; Outcome }
+<a id="L381"></a> 381  
+<a id="L382"></a> 382  /// The same hands for a caller whose looking and doing wait on something outside the process (git, another process):
+<a id="L383"></a> 383  /// each is a Task, so the run awaits it and no thread is held while it waits. `Resolve` only reads the file system.
+<a id="L384"></a> 384  type AsyncEffects =
+<a id="L385"></a> 385    { Recheck: Target -&gt; System.Threading.Tasks.Task&lt;Rechecked&gt;
+<a id="L386"></a> 386      Resolve: string -&gt; Result&lt;string, ResolveFailure&gt;
+<a id="L387"></a> 387      Perform: Operation -&gt; System.Threading.Tasks.Task&lt;Outcome&gt; }
+<a id="L388"></a> 388  
+<a id="L389"></a> 389  /// What a confirmation is for. Built from the id of the plan the caller was shown.
+<a id="L390"></a> 390  type Confirmation = private ConfirmedSafe of PlanId
+<a id="L391"></a> 391  
+<a id="L392"></a> 392  [&lt;RequireQualifiedAccess&gt;]
+<a id="L393"></a> 393  type SkipReason =
+<a id="L394"></a> 394    | StandingChanged of Standing
+<a id="L395"></a> 395    | IdentityChanged
+<a id="L396"></a> 396    | Refused of Refusal
+<a id="L397"></a> 397    | LookFailed of why: string
+<a id="L398"></a> 398  
+<a id="L399"></a> 399  [&lt;RequireQualifiedAccess&gt;]
+<a id="L400"></a> 400  type StepResult =
+<a id="L401"></a> 401    | Ran of Outcome
+<a id="L402"></a> 402    | AlreadyGone
+<a id="L403"></a> 403    | Skipped of SkipReason
+<a id="L404"></a> 404    | Presented
+<a id="L405"></a> 405  
+<a id="L406"></a> 406  type Executed = { Step: Step; Result: StepResult }
+<a id="L407"></a> 407  
+<a id="L408"></a> 408  type Report =
+<a id="L409"></a> 409    { Executed: Executed list
+<a id="L410"></a> 410      ReclaimedBytes: int64 }
+<a id="L411"></a> 411  
+<a id="L412"></a> 412  [&lt;RequireQualifiedAccess&gt;]
+<a id="L413"></a> 413  type ConfirmError =
+<a id="L414"></a> 414    /// The plan the caller was shown is not the plan that exists now.
+<a id="L415"></a> 415    | PlanChanged of shown: PlanId * current: PlanId
+<a id="L416"></a> 416  
+<a id="L417"></a> 417  // ─── Policy: the named numbers ─────────────────────────────────────────
+<a id="L418"></a> 418  
+<a id="L419"></a> 419  module Thresholds =
+<a id="L420"></a> 420    /// A repo with more leftover worktrees than this gets the one-line nudge in session replies. Two is a
+<a id="L421"></a> 421    /// normal amount of parallel work; the machine this was written for had a hundred.
+<a id="L422"></a> 422    let leftoverWorktreeNudge = 5
+<a id="L423"></a> 423    /// The gate&#39;s state dir past this size gets the nudge. One checkout and its tier clones is a few GB; the
+<a id="L424"></a> 424    /// 172 GB this was written for is what a missing reaper does.
+<a id="L425"></a> 425    let gateDirNudgeBytes = 40L * 1024L * 1024L * 1024L
+<a id="L426"></a> 426    /// How many files a standing or a step names before it says &quot;and N more&quot;.
+<a id="L427"></a> 427    let filesNamed = 5
+<a id="L428"></a> 428  
+<a id="L429"></a> 429  // ─── Describing ────────────────────────────────────────────────────────
+<a id="L430"></a> 430  
+<a id="L431"></a> 431  module Kind =
+<a id="L432"></a> 432    let describe (kind: LeftoverKind) : string =
+<a id="L433"></a> 433      match kind with
+<a id="L434"></a> 434      | LeftoverKind.AgentWorktree -&gt; &quot;agent worktree&quot;
+<a id="L435"></a> 435      | LeftoverKind.GateCheckout -&gt; &quot;gate checkout&quot;
+<a id="L436"></a> 436      | LeftoverKind.GateTierClone -&gt; &quot;gate tier clone&quot;
+<a id="L437"></a> 437      | LeftoverKind.GatePassRecord -&gt; &quot;gate pass record&quot;
+<a id="L438"></a> 438      | LeftoverKind.HostCacheEntry -&gt; &quot;host cache entry&quot;
+<a id="L439"></a> 439      | LeftoverKind.WorkerLogFile -&gt; &quot;worker log&quot;
+<a id="L440"></a> 440      | LeftoverKind.TempRunDir -&gt; &quot;temp run&quot;
+<a id="L441"></a> 441      | LeftoverKind.OrphanProcess -&gt; &quot;orphan process&quot;
+<a id="L442"></a> 442      | LeftoverKind.StaleBranch -&gt; &quot;agent branch&quot;
+<a id="L443"></a> 443      | LeftoverKind.SpawnedRegistryEntry -&gt; &quot;spawned-daemon registry entry&quot;
+<a id="L444"></a> 444  
+<a id="L445"></a> 445    let all : LeftoverKind list =
+<a id="L446"></a> 446      [ LeftoverKind.AgentWorktree; LeftoverKind.GateCheckout; LeftoverKind.GateTierClone; LeftoverKind.GatePassRecord
+<a id="L447"></a> 447        LeftoverKind.HostCacheEntry; LeftoverKind.WorkerLogFile; LeftoverKind.TempRunDir
+<a id="L448"></a> 448        LeftoverKind.OrphanProcess; LeftoverKind.StaleBranch; LeftoverKind.SpawnedRegistryEntry ]
+<a id="L449"></a> 449  
+<a id="L450"></a> 450  module Target =
+<a id="L451"></a> 451    let describe (target: Target) : string =
+<a id="L452"></a> 452      match target with
+<a id="L453"></a> 453      | Target.Directory path -&gt; path
+<a id="L454"></a> 454      | Target.File path -&gt; path
+<a id="L455"></a> 455      | Target.GitBranch(repo, name) -&gt; sprintf &quot;%s [branch %s]&quot; repo name
+<a id="L456"></a> 456      | Target.RunningProcess(pid, _) -&gt; sprintf &quot;pid %d&quot; pid
+<a id="L457"></a> 457  
+<a id="L458"></a> 458  module UnknownReason =
+<a id="L459"></a> 459    let describe (why: UnknownReason) : string =
+<a id="L460"></a> 460      match why with
+<a id="L461"></a> 461      | UnknownReason.GitUnavailable detail -&gt; sprintf &quot;git would not answer (%s)&quot; detail
+<a id="L462"></a> 462      | UnknownReason.StatusUnreadable detail -&gt; sprintf &quot;its status could not be read (%s)&quot; detail
+<a id="L463"></a> 463      | UnknownReason.MergeUndecidable detail -&gt; sprintf &quot;whether it is merged could not be decided (%s)&quot; detail
+<a id="L464"></a> 464      | UnknownReason.PathOutsideKnownRoots path -&gt; sprintf &quot;%s is outside every directory SageFs manages&quot; path
+<a id="L465"></a> 465      | UnknownReason.SymlinkEscapesRoot(path, target) -&gt; sprintf &quot;%s is a link that leaves its directory (to %s)&quot; path target
+<a id="L466"></a> 466      | UnknownReason.OwnerLivenessUndecidable detail -&gt; sprintf &quot;whether its owner is alive could not be decided (%s)&quot; detail
+<a id="L467"></a> 467      | UnknownReason.NotReadable detail -&gt; sprintf &quot;it could not be read (%s)&quot; detail
+<a id="L468"></a> 468      | UnknownReason.NoRuleToJudgeBy -&gt; &quot;nothing says how long it is kept or who owns it&quot;
+<a id="L469"></a> 469      | UnknownReason.NoCurrentOwner detail -&gt; sprintf &quot;no process uses it and nothing in the gate&#39;s current layout owns it (%s); look before removing it&quot; detail
+<a id="L470"></a> 470  
+<a id="L471"></a> 471  module InUseReason =
+<a id="L472"></a> 472    let describe (reason: InUseReason) : string =
+<a id="L473"></a> 473      match reason with
+<a id="L474"></a> 474      | InUseReason.LiveSession id -&gt; sprintf &quot;session %s is running in it&quot; id
+<a id="L475"></a> 475      | InUseReason.LeaseHeld holder -&gt; sprintf &quot;%s holds a lease on it&quot; holder
+<a id="L476"></a> 476      | InUseReason.ProcessWorkingDirectory(pid, name) -&gt; sprintf &quot;%s (pid %d) has it as its working directory&quot; name pid
+<a id="L477"></a> 477      | InUseReason.GateRunning pid -&gt; sprintf &quot;a gate run (pid %d) is using it&quot; pid
+<a id="L478"></a> 478      | InUseReason.CheckedOutInWorktree path -&gt; sprintf &quot;it is checked out in %s&quot; path
+<a id="L479"></a> 479      | InUseReason.OwnerAlive pid -&gt; sprintf &quot;its owner (pid %d) is alive&quot; pid
+<a id="L480"></a> 480      | InUseReason.UsedBySession id -&gt; sprintf &quot;session %s uses it&quot; id
+<a id="L481"></a> 481      | InUseReason.CurrentSdkHost sdk -&gt; sprintf &quot;it is the host for the SDK the daemon resolves now (%s)&quot; sdk
+<a id="L482"></a> 482      | InUseReason.LockedByLiveProcess(pid, reason) -&gt; sprintf &quot;locked by a live process (pid %d): %s&quot; pid reason
+<a id="L483"></a> 483      | InUseReason.RunsFrom(pid, name) -&gt; sprintf &quot;%s (pid %d) is running from it&quot; name pid
+<a id="L484"></a> 484      | InUseReason.InvokingGate repo -&gt; sprintf &quot;the gate run for %s is about to use it&quot; repo
+<a id="L485"></a> 485      | InUseReason.HeldByCohort holder -&gt; sprintf &quot;a cohort holds it (%s), so the conductor manages it&quot; holder
+<a id="L486"></a> 486      | InUseReason.LockedByPerson reason -&gt;
+<a id="L487"></a> 487        sprintf &quot;a person locked it with git worktree lock (reason: \&quot;%s\&quot;); SageFs never releases that, `git worktree unlock &lt;path&gt;` does&quot; reason
+<a id="L488"></a> 488  
+<a id="L489"></a> 489  module MergeHow =
+<a id="L490"></a> 490    let describe (how: MergeHow) : string =
+<a id="L491"></a> 491      match how with
+<a id="L492"></a> 492      | MergeHow.Ancestor -&gt; &quot;an ancestor of the base branch&quot;
+<a id="L493"></a> 493      | MergeHow.PatchEquivalent -&gt; &quot;every commit has an equivalent on the base branch (rebased or squashed)&quot;
+<a id="L494"></a> 494      | MergeHow.TreeEqual -&gt; &quot;its tree is identical to the base branch&#39;s&quot;
+<a id="L495"></a> 495  
+<a id="L496"></a> 496  /// Which paths a build or a test run writes again, and so are not anyone&#39;s work.
+<a id="L497"></a> 497  module Generated =
+<a id="L498"></a> 498    let private segments (path: string) : string list =
+<a id="L499"></a> 499      path.Replace(&#39;\\&#39;, &#39;/&#39;).Split([| &#39;/&#39; |], StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
+<a id="L500"></a> 500  
+<a id="L501"></a> 501    /// The rule that says a changed path is regenerated, if one does.
+<a id="L502"></a> 502    let ruleFor (path: string) : string option =
+<a id="L503"></a> 503      let parts = segments path
+<a id="L504"></a> 504      let name = match List.tryLast parts with | Some n -&gt; n | None -&gt; &quot;&quot;
+<a id="L505"></a> 505      let directories = match parts with | [] -&gt; [] | _ -&gt; List.take (parts.Length - 1) parts
+<a id="L506"></a> 506      let inDirectory (dir: string) = directories |&gt; List.contains dir
+<a id="L507"></a> 507      match () with
+<a id="L508"></a> 508      | _ when inDirectory &quot;bin&quot; || inDirectory &quot;obj&quot; -&gt; Some &quot;build output&quot;
+<a id="L509"></a> 509      | _ when name = &quot;packages.lock.json&quot; -&gt; Some &quot;restore lock file the build rewrites&quot;
+<a id="L510"></a> 510      | _ when name.Contains &quot;.received.&quot; -&gt; Some &quot;snapshot output a failed Verify run leaves&quot;
+<a id="L511"></a> 511      | _ when inDirectory &quot;node_modules&quot; -&gt; Some &quot;installed packages&quot;
+<a id="L512"></a> 512      | _ when inDirectory &quot;TestResults&quot; || inDirectory &quot;test-results&quot; -&gt; Some &quot;test results&quot;
+<a id="L513"></a> 513      | _ when inDirectory &quot;.fable&quot; || inDirectory &quot;fable_modules&quot; -&gt; Some &quot;Fable output&quot;
+<a id="L514"></a> 514      | _ when inDirectory &quot;.vs&quot; || inDirectory &quot;.ionide&quot; || inDirectory &quot;.idea&quot; -&gt; Some &quot;editor state&quot;
+<a id="L515"></a> 515      | _ when inDirectory &quot;.cache&quot; || inDirectory &quot;__pycache__&quot; || inDirectory &quot;.paket&quot; || inDirectory &quot;.fake&quot; || inDirectory &quot;.nuget&quot; -&gt; Some &quot;tool cache&quot;
+<a id="L516"></a> 516      | _ when inDirectory &quot;.SageFs&quot; -&gt; Some &quot;SageFs&#39;s own warmup state&quot;
+<a id="L517"></a> 517      | _ -&gt; None
+<a id="L518"></a> 518  
+<a id="L519"></a> 519  module Standing =
+<a id="L520"></a> 520    let private files (ne: NonEmpty&lt;ChangedFile&gt;) : string =
+<a id="L521"></a> 521      let all = NonEmpty.toList ne |&gt; List.map (fun f -&gt; f.Path)
+<a id="L522"></a> 522      let shown = all |&gt; List.truncate Thresholds.filesNamed
+<a id="L523"></a> 523      let more = all.Length - shown.Length
+<a id="L524"></a> 524      match more with
+<a id="L525"></a> 525      | 0 -&gt; String.Join(&quot;, &quot;, shown)
+<a id="L526"></a> 526      | n -&gt; sprintf &quot;%s and %d more&quot; (String.Join(&quot;, &quot;, shown)) n
+<a id="L527"></a> 527  
+<a id="L528"></a> 528    let describe (standing: Standing) : string =
+<a id="L529"></a> 529      match standing with
+<a id="L530"></a> 530      | Standing.InUse(first, more) -&gt;
+<a id="L531"></a> 531        sprintf &quot;in use: %s&quot; (String.Join(&quot;; &quot;, (first :: more) |&gt; List.map InUseReason.describe))
+<a id="L532"></a> 532      | Standing.Merged how -&gt; sprintf &quot;merged: %s&quot; (MergeHow.describe how)
+<a id="L533"></a> 533      | Standing.CleanButUnmerged commits -&gt;
+<a id="L534"></a> 534        sprintf &quot;%d commit(s) the base branch lacks (%s)&quot; (NonEmpty.length commits) commits.Head.Subject
+<a id="L535"></a> 535      | Standing.DirtyGenerated(listed, how) -&gt;
+<a id="L536"></a> 536        sprintf &quot;merged (%s); only build output differs: %s&quot; (MergeHow.describe how) (files listed)
+<a id="L537"></a> 537      | Standing.DirtyReal listed -&gt; sprintf &quot;uncommitted work: %s&quot; (files listed)
+<a id="L538"></a> 538      | Standing.Orphaned since -&gt; sprintf &quot;orphaned: its owner has been gone since %s&quot; (since.ToString &quot;yyyy-MM-dd&quot;)
+<a id="L539"></a> 539      | Standing.Expired(lastUsed, after) -&gt;
+<a id="L540"></a> 540        sprintf &quot;expired: last used %s, kept for %g day(s)&quot; (lastUsed.ToString &quot;yyyy-MM-dd&quot;) after.TotalDays
+<a id="L541"></a> 541      | Standing.WithinRetention until -&gt; sprintf &quot;kept until %s&quot; (until.ToString &quot;yyyy-MM-dd&quot;)
+<a id="L542"></a> 542      | Standing.Newest(rank, keep) -&gt; sprintf &quot;kept: number %d of the newest %d&quot; (rank + 1) keep
+<a id="L543"></a> 543      | Standing.Superseded keep -&gt; sprintf &quot;superseded: older than the newest %d&quot; keep
+<a id="L544"></a> 544      | Standing.Unknown why -&gt; sprintf &quot;unknown: %s&quot; (UnknownReason.describe why)
+<a id="L545"></a> 545  
+<a id="L546"></a> 546    /// Whether a worktree with this standing holds work that exists nowhere else: commits the base branch lacks, or uncommitted
+<a id="L547"></a> 547    /// files that are somebody&#39;s. A worktree somebody is using is not counted, its work is in front of them.
+<a id="L548"></a> 548    let holdsWork (standing: Standing) : bool =
+<a id="L549"></a> 549      match standing with
+<a id="L550"></a> 550      | Standing.CleanButUnmerged _
+<a id="L551"></a> 551      | Standing.DirtyReal _ -&gt; true
+<a id="L552"></a> 552      | Standing.InUse _
+<a id="L553"></a> 553      | Standing.Merged _
+<a id="L554"></a> 554      | Standing.DirtyGenerated _
+<a id="L555"></a> 555      | Standing.Orphaned _
+<a id="L556"></a> 556      | Standing.Expired _
+<a id="L557"></a> 557      | Standing.WithinRetention _
+<a id="L558"></a> 558      | Standing.Newest _
+<a id="L559"></a> 559      | Standing.Superseded _
+<a id="L560"></a> 560      | Standing.Unknown _ -&gt; false
+<a id="L561"></a> 561  
+<a id="L562"></a> 562    /// Whether a standing is one a merged worktree can have, and so one a grace can hold back.
+<a id="L563"></a> 563    let isMerged (standing: Standing) : bool =
+<a id="L564"></a> 564      match standing with
+<a id="L565"></a> 565      | Standing.Merged _
+<a id="L566"></a> 566      | Standing.DirtyGenerated _ -&gt; true
+<a id="L567"></a> 567      | Standing.InUse _
+<a id="L568"></a> 568      | Standing.CleanButUnmerged _
+<a id="L569"></a> 569      | Standing.DirtyReal _
+<a id="L570"></a> 570      | Standing.Orphaned _
+<a id="L571"></a> 571      | Standing.Expired _
+<a id="L572"></a> 572      | Standing.WithinRetention _
+<a id="L573"></a> 573      | Standing.Newest _
+<a id="L574"></a> 574      | Standing.Superseded _
+<a id="L575"></a> 575      | Standing.Unknown _ -&gt; false
+<a id="L576"></a> 576  
+<a id="L577"></a> 577    /// Whether the worktree has uncommitted files that are somebody&#39;s work: the ones a salvage commit holds.
+<a id="L578"></a> 578    let hasUncommittedWork (standing: Standing) : bool =
+<a id="L579"></a> 579      match standing with
+<a id="L580"></a> 580      | Standing.DirtyReal _ -&gt; true
+<a id="L581"></a> 581      | Standing.InUse _
+<a id="L582"></a> 582      | Standing.Merged _
+<a id="L583"></a> 583      | Standing.CleanButUnmerged _
+<a id="L584"></a> 584      | Standing.DirtyGenerated _
+<a id="L585"></a> 585      | Standing.Orphaned _
+<a id="L586"></a> 586      | Standing.Expired _
+<a id="L587"></a> 587      | Standing.WithinRetention _
+<a id="L588"></a> 588      | Standing.Newest _
+<a id="L589"></a> 589      | Standing.Superseded _
+<a id="L590"></a> 590      | Standing.Unknown _ -&gt; false
+<a id="L591"></a> 591  
+<a id="L592"></a> 592    /// Whether something is using it right now, which is what makes a worktree &quot;in use&quot; and not &quot;quiet&quot; in the ledger.
+<a id="L593"></a> 593    let isInUse (standing: Standing) : bool =
+<a id="L594"></a> 594      match standing with
+<a id="L595"></a> 595      | Standing.InUse _ -&gt; true
+<a id="L596"></a> 596      | Standing.Merged _
+<a id="L597"></a> 597      | Standing.CleanButUnmerged _
+<a id="L598"></a> 598      | Standing.DirtyGenerated _
+<a id="L599"></a> 599      | Standing.DirtyReal _
+<a id="L600"></a> 600      | Standing.Orphaned _
+<a id="L601"></a> 601      | Standing.Expired _
+<a id="L602"></a> 602      | Standing.WithinRetention _
+<a id="L603"></a> 603      | Standing.Newest _
+<a id="L604"></a> 604      | Standing.Superseded _
+<a id="L605"></a> 605      | Standing.Unknown _ -&gt; false
+<a id="L606"></a> 606  
+<a id="L607"></a> 607    let reclaimability (standing: Standing) : Reclaimability =
+<a id="L608"></a> 608      match standing with
+<a id="L609"></a> 609      | Standing.Merged _
+<a id="L610"></a> 610      | Standing.DirtyGenerated _
+<a id="L611"></a> 611      | Standing.Orphaned _
+<a id="L612"></a> 612      | Standing.Expired _
+<a id="L613"></a> 613      | Standing.Superseded _ -&gt; Reclaimability.Reclaimable
+<a id="L614"></a> 614      | Standing.CleanButUnmerged _
+<a id="L615"></a> 615      | Standing.DirtyReal _ -&gt; Reclaimability.NeedsReview
+<a id="L616"></a> 616      | Standing.InUse _
+<a id="L617"></a> 617      | Standing.WithinRetention _
+<a id="L618"></a> 618      | Standing.Newest _
+<a id="L619"></a> 619      | Standing.Unknown _ -&gt; Reclaimability.Untouchable
+<a id="L620"></a> 620  
+<a id="L621"></a> 621  // ─── Classifying ───────────────────────────────────────────────────────
+<a id="L622"></a> 622  
+<a id="L623"></a> 623  let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing =
+<a id="L624"></a> 624    let real = changes |&gt; List.filter (fun f -&gt; f.Origin = ChangeOrigin.Real)
+<a id="L625"></a> 625    let generated = changes |&gt; List.filter (fun f -&gt; f.Origin &lt;&gt; ChangeOrigin.Real)
+<a id="L626"></a> 626    match NonEmpty.tryOfList real with
+<a id="L627"></a> 627    | Some files -&gt; Standing.DirtyReal files
+<a id="L628"></a> 628    | None -&gt;
+<a id="L629"></a> 629      match merge with
+<a id="L630"></a> 630      | MergeEvidence.UnmergedCommits commits -&gt; Standing.CleanButUnmerged commits
+<a id="L631"></a> 631      | MergeEvidence.MergeNotDecidable why -&gt; Standing.Unknown why
+<a id="L632"></a> 632      | MergeEvidence.MergedInto how -&gt;
+<a id="L633"></a> 633        match NonEmpty.tryOfList generated with
+<a id="L634"></a> 634        | Some files -&gt; Standing.DirtyGenerated(files, how)
+<a id="L635"></a> 635        | None -&gt; Standing.Merged how
+<a id="L636"></a> 636  
+<a id="L637"></a> 637  /// A merged worktree is not reclaimable until it has been quiet for its grace. The agent that made it may be resumed (the gate
+<a id="L638"></a> 638  /// often finds a flake in what an agent wrote), and a resume needs its worktree. A subject says how long by `Retention.KeepFor`
+<a id="L639"></a> 639  /// and when it was last in use by `LastTouched`. Only a merged standing can wait: work that exists nowhere else is judged by
+<a id="L640"></a> 640  /// what git says, however recently it was used, and a grace never makes anything more reclaimable than it was.
+<a id="L641"></a> 641  let private withinGrace (now: DateTime) (subject: Subject) (standing: Standing) : Standing =
+<a id="L642"></a> 642    match subject.Retention with
+<a id="L643"></a> 643    | Retention.KeepFor grace when subject.Kind = LeftoverKind.AgentWorktree &amp;&amp; Standing.isMerged standing -&gt;
+<a id="L644"></a> 644      let until = subject.LastTouched + grace
+<a id="L645"></a> 645      match now &lt; until with
+<a id="L646"></a> 646      | true -&gt; Standing.WithinRetention until
+<a id="L647"></a> 647      | false -&gt; standing
+<a id="L648"></a> 648    | Retention.KeepFor _
+<a id="L649"></a> 649    | Retention.KeepNewest _
+<a id="L650"></a> 650    | Retention.NeverExpires -&gt; standing
+<a id="L651"></a> 651  
+<a id="L652"></a> 652  let private byLineage (now: DateTime) (subject: Subject) : Standing =
+<a id="L653"></a> 653    match subject.Lineage with
+<a id="L654"></a> 654    | Lineage.OwnerGone(_, since) -&gt; Standing.Orphaned since
+<a id="L655"></a> 655    | Lineage.WorkingDirectoryGone(_, since) -&gt; Standing.Orphaned since
+<a id="L656"></a> 656    | Lineage.AgentGone(_, since) -&gt; Standing.Orphaned since
+<a id="L657"></a> 657    | Lineage.OwnerAlive pid -&gt; Standing.InUse(InUseReason.OwnerAlive pid, [])
+<a id="L658"></a> 658    | Lineage.LineageUndecidable why -&gt; Standing.Unknown(UnknownReason.OwnerLivenessUndecidable why)
+<a id="L659"></a> 659    | Lineage.NoOwnerRecorded -&gt;
+<a id="L660"></a> 660      match subject.Retention with
+<a id="L661"></a> 661      | Retention.NeverExpires -&gt; Standing.Unknown UnknownReason.NoRuleToJudgeBy
+<a id="L662"></a> 662      | Retention.KeepFor keep -&gt;
+<a id="L663"></a> 663        let until = subject.LastTouched + keep
+<a id="L664"></a> 664        match now &gt;= until with
+<a id="L665"></a> 665        | true -&gt; Standing.Expired(subject.LastTouched, keep)
+<a id="L666"></a> 666        | false -&gt; Standing.WithinRetention until
+<a id="L667"></a> 667      | Retention.KeepNewest(rank, keep) -&gt;
+<a id="L668"></a> 668        match rank &lt; keep with
+<a id="L669"></a> 669        | true -&gt; Standing.Newest(rank, keep)
+<a id="L670"></a> 670        | false -&gt; Standing.Superseded keep
+<a id="L671"></a> 671  
+<a id="L672"></a> 672  /// Decide a standing from the facts. Total and deterministic: the same subject and clock give the same answer.
+<a id="L673"></a> 673  let standingOf (now: DateTime) (subject: Subject) : Standing =
+<a id="L674"></a> 674    match subject.Uses with
+<a id="L675"></a> 675    | first :: more -&gt; Standing.InUse(first, more)
+<a id="L676"></a> 676    | [] -&gt;
+<a id="L677"></a> 677      match subject.Git with
+<a id="L678"></a> 678      | GitEvidence.GitUnreadable why -&gt; Standing.Unknown why
+<a id="L679"></a> 679      | GitEvidence.Branch merge -&gt; byGit merge []
+<a id="L680"></a> 680      | GitEvidence.Worktree(merge, changes) -&gt; byGit merge changes |&gt; withinGrace now subject
+<a id="L681"></a> 681      | GitEvidence.NoGitEvidence -&gt; byLineage now subject
+<a id="L682"></a> 682  
+<a id="L683"></a> 683  /// Classify gathered facts into a leftover of the subject&#39;s kind.
+<a id="L684"></a> 684  let classify (now: DateTime) (subject: Subject) : Leftover =
+<a id="L685"></a> 685    let entry : Entry =
+<a id="L686"></a> 686      { Target = subject.Target
+<a id="L687"></a> 687        SizeBytes = subject.SizeBytes
+<a id="L688"></a> 688        Age = now - subject.LastTouched
+<a id="L689"></a> 689        Owner = subject.Owner
+<a id="L690"></a> 690        Lineage = subject.Lineage
+<a id="L691"></a> 691        Standing = standingOf now subject }
+<a id="L692"></a> 692    let nameOf (target: Target) =
+<a id="L693"></a> 693      match target with
+<a id="L694"></a> 694      | Target.Directory p
+<a id="L695"></a> 695      | Target.File p -&gt; IO.Path.GetFileName(p.TrimEnd(&#39;/&#39;, &#39;\\&#39;))
+<a id="L696"></a> 696      | other -&gt; Target.describe other
+<a id="L697"></a> 697    match subject.Kind with
+<a id="L698"></a> 698    | LeftoverKind.AgentWorktree -&gt; Leftover.AgentWorktree(entry, { Repo = subject.Repo; Branch = subject.Branch })
+<a id="L699"></a> 699    | LeftoverKind.GateCheckout -&gt;
+<a id="L700"></a> 700      let registration =
+<a id="L701"></a> 701        match subject.Repo with
+<a id="L702"></a> 702        | RepoLink.InRepo repo -&gt; Registration.WorktreeOf repo
+<a id="L703"></a> 703        | RepoLink.NoRepo -&gt; Registration.NotRegistered
+<a id="L704"></a> 704      Leftover.GateCheckout(entry, registration)
+<a id="L705"></a> 705    | LeftoverKind.GateTierClone -&gt; Leftover.GateTierClone entry
+<a id="L706"></a> 706    | LeftoverKind.GatePassRecord -&gt; Leftover.GatePassRecord entry
+<a id="L707"></a> 707    | LeftoverKind.HostCacheEntry -&gt; Leftover.HostCacheEntry(entry, nameOf subject.Target)
+<a id="L708"></a> 708    | LeftoverKind.WorkerLogFile -&gt; Leftover.WorkerLogFile entry
+<a id="L709"></a> 709    | LeftoverKind.TempRunDir -&gt; Leftover.TempRunDir entry
+<a id="L710"></a> 710    | LeftoverKind.OrphanProcess -&gt; Leftover.OrphanProcess(entry, { CommandLine = subject.Display })
+<a id="L711"></a> 711    | LeftoverKind.StaleBranch -&gt;
+<a id="L712"></a> 712      let repo = match subject.Repo with | RepoLink.InRepo r -&gt; r | RepoLink.NoRepo -&gt; &quot;&quot;
+<a id="L713"></a> 713      Leftover.StaleBranch(entry, repo)
+<a id="L714"></a> 714    | LeftoverKind.SpawnedRegistryEntry -&gt; Leftover.SpawnedRegistryEntry entry
+<a id="L715"></a> 715  
+<a id="L716"></a> 716  module Leftover =
+<a id="L717"></a> 717    let entry (leftover: Leftover) : Entry =
+<a id="L718"></a> 718      match leftover with
+<a id="L719"></a> 719      | Leftover.AgentWorktree(e, _)
+<a id="L720"></a> 720      | Leftover.GateCheckout(e, _)
+<a id="L721"></a> 721      | Leftover.HostCacheEntry(e, _)
+<a id="L722"></a> 722      | Leftover.OrphanProcess(e, _)
+<a id="L723"></a> 723      | Leftover.StaleBranch(e, _) -&gt; e
+<a id="L724"></a> 724      | Leftover.GateTierClone e
+<a id="L725"></a> 725      | Leftover.GatePassRecord e
+<a id="L726"></a> 726      | Leftover.WorkerLogFile e
+<a id="L727"></a> 727      | Leftover.TempRunDir e
+<a id="L728"></a> 728      | Leftover.SpawnedRegistryEntry e -&gt; e
+<a id="L729"></a> 729  
+<a id="L730"></a> 730    let kind (leftover: Leftover) : LeftoverKind =
+<a id="L731"></a> 731      match leftover with
+<a id="L732"></a> 732      | Leftover.AgentWorktree _ -&gt; LeftoverKind.AgentWorktree
+<a id="L733"></a> 733      | Leftover.GateCheckout _ -&gt; LeftoverKind.GateCheckout
+<a id="L734"></a> 734      | Leftover.GateTierClone _ -&gt; LeftoverKind.GateTierClone
+<a id="L735"></a> 735      | Leftover.GatePassRecord _ -&gt; LeftoverKind.GatePassRecord
+<a id="L736"></a> 736      | Leftover.HostCacheEntry _ -&gt; LeftoverKind.HostCacheEntry
+<a id="L737"></a> 737      | Leftover.WorkerLogFile _ -&gt; LeftoverKind.WorkerLogFile
+<a id="L738"></a> 738      | Leftover.TempRunDir _ -&gt; LeftoverKind.TempRunDir
+<a id="L739"></a> 739      | Leftover.OrphanProcess _ -&gt; LeftoverKind.OrphanProcess
+<a id="L740"></a> 740      | Leftover.StaleBranch _ -&gt; LeftoverKind.StaleBranch
+<a id="L741"></a> 741      | Leftover.SpawnedRegistryEntry _ -&gt; LeftoverKind.SpawnedRegistryEntry
+<a id="L742"></a> 742  
+<a id="L743"></a> 743    let target (leftover: Leftover) : Target = (entry leftover).Target
+<a id="L744"></a> 744  
+<a id="L745"></a> 745    let private branchOf (leftover: Leftover) : string =
+<a id="L746"></a> 746      match leftover with
+<a id="L747"></a> 747      | Leftover.AgentWorktree(_, detail) -&gt;
+<a id="L748"></a> 748        match detail.Branch with
+<a id="L749"></a> 749        | BranchLabel.OnBranch name -&gt; name
+<a id="L750"></a> 750        | BranchLabel.DetachedAt sha -&gt; &quot;detached:&quot; + sha
+<a id="L751"></a> 751        | BranchLabel.NoBranch -&gt; &quot;&quot;
+<a id="L752"></a> 752      | _ -&gt; &quot;&quot;
+<a id="L753"></a> 753  
+<a id="L754"></a> 754    /// What makes this leftover the same one across two looks: its kind, target and branch.
+<a id="L755"></a> 755    let identity (leftover: Leftover) : string =
+<a id="L756"></a> 756      sprintf &quot;%s|%s|%s&quot; (Kind.describe (kind leftover)) (Target.describe (target leftover)) (branchOf leftover)
+<a id="L757"></a> 757  
+<a id="L758"></a> 758  // ─── The one path gate ─────────────────────────────────────────────────
+<a id="L759"></a> 759  
+<a id="L760"></a> 760  module Guard =
+<a id="L761"></a> 761    /// Collapse `.` and `..` and mixed separators without touching the disk.
+<a id="L762"></a> 762    let normalize (path: string) : string =
+<a id="L763"></a> 763      let parts = path.Replace(&#39;\\&#39;, &#39;/&#39;).Split([| &#39;/&#39; |], StringSplitOptions.RemoveEmptyEntries)
+<a id="L764"></a> 764      let folded =
+<a id="L765"></a> 765        parts
+<a id="L766"></a> 766        |&gt; Array.fold (fun (acc: string list) part -&gt;
+<a id="L767"></a> 767          match part with
+<a id="L768"></a> 768          | &quot;.&quot; -&gt; acc
+<a id="L769"></a> 769          | &quot;..&quot; -&gt; (match acc with | _ :: rest -&gt; rest | [] -&gt; [])
+<a id="L770"></a> 770          | other -&gt; other :: acc) []
+<a id="L771"></a> 771        |&gt; List.rev
+<a id="L772"></a> 772      &quot;/&quot; + String.Join(&quot;/&quot;, folded)
+<a id="L773"></a> 773  
+<a id="L774"></a> 774    let private insideOf (root: string) (path: string) : bool =
+<a id="L775"></a> 775      path.StartsWith(root + &quot;/&quot;, StringComparison.Ordinal)
+<a id="L776"></a> 776  
+<a id="L777"></a> 777    /// Accept a path only if it is strictly inside a root SageFs manages, and still is after following links.
+<a id="L778"></a> 778    let accept (roots: Roots) (resolve: string -&gt; Result&lt;string, ResolveFailure&gt;) (path: string) : Result&lt;Accepted, Refusal&gt; =
+<a id="L779"></a> 779      let normalized = normalize path
+<a id="L780"></a> 780      let known = roots.Entries |&gt; List.map (fun (kind, root) -&gt; kind, normalize root)
+<a id="L781"></a> 781      // A root with name prefixes only owns the entries directly inside it that carry one of them.
+<a id="L782"></a> 782      let namedRight (kind: RootKind) (root: string) : bool =
+<a id="L783"></a> 783        match roots.NamePrefixes |&gt; List.filter (fun (k, _) -&gt; k = kind) with
+<a id="L784"></a> 784        | [] -&gt; true
+<a id="L785"></a> 785        | prefixes -&gt;
+<a id="L786"></a> 786          let first = normalized.Substring(root.Length + 1).Split(&#39;/&#39;).[0]
+<a id="L787"></a> 787          prefixes |&gt; List.exists (fun (_, prefix) -&gt; first.StartsWith(prefix, StringComparison.Ordinal))
+<a id="L788"></a> 788      match known |&gt; List.tryFind (fun (_, root) -&gt; root = normalized) with
+<a id="L789"></a> 789      | Some _ -&gt; Result.Error(Refusal.IsARoot normalized)
+<a id="L790"></a> 790      | None -&gt;
+<a id="L791"></a> 791        match known |&gt; List.tryFind (fun (kind, root) -&gt; insideOf root normalized &amp;&amp; namedRight kind root) with
+<a id="L792"></a> 792        | None -&gt; Result.Error(Refusal.OutsideKnownRoots normalized)
+<a id="L793"></a> 793        | Some(kind, root) -&gt;
+<a id="L794"></a> 794          match resolve normalized, resolve root with
+<a id="L795"></a> 795          | Result.Error why, _
+<a id="L796"></a> 796          | _, Result.Error why -&gt; Result.Error(Refusal.CannotResolve(normalized, why))
+<a id="L797"></a> 797          | Result.Ok real, Result.Ok realRoot -&gt;
+<a id="L798"></a> 798            let real = normalize real
+<a id="L799"></a> 799            match insideOf (normalize realRoot) real with
+<a id="L800"></a> 800            | true -&gt; Result.Ok { AcceptedPath = normalized; AcceptedRoot = kind }
+<a id="L801"></a> 801            | false -&gt; Result.Error(Refusal.SymlinkEscapes(normalized, real))
+<a id="L802"></a> 802  
+<a id="L803"></a> 803    let path (accepted: Accepted) : string = accepted.AcceptedPath
+<a id="L804"></a> 804    let root (accepted: Accepted) : RootKind = accepted.AcceptedRoot
+<a id="L805"></a> 805  
+<a id="L806"></a> 806  // ─── Planning ──────────────────────────────────────────────────────────
+<a id="L807"></a> 807  
+<a id="L808"></a> 808  module Planner =
+<a id="L809"></a> 809    let execution (risk: Risk) : Execution =
+<a id="L810"></a> 810      match risk with
+<a id="L811"></a> 811      | Risk.Safe -&gt; Execution.RunsOnConfirm
+<a id="L812"></a> 812      | Risk.UnmergedCommits
+<a id="L813"></a> 813      | Risk.UncommittedWork
+<a id="L814"></a> 814      | Risk.Unverifiable
+<a id="L815"></a> 815      | Risk.Busy -&gt; Execution.PresentedOnly
+<a id="L816"></a> 816  
+<a id="L817"></a> 817    let private riskRank (risk: Risk) : int =
+<a id="L818"></a> 818      match risk with
+<a id="L819"></a> 819      | Risk.Safe -&gt; 0
+<a id="L820"></a> 820      | Risk.UnmergedCommits -&gt; 1
+<a id="L821"></a> 821      | Risk.UncommittedWork -&gt; 2
+<a id="L822"></a> 822      | Risk.Unverifiable -&gt; 3
+<a id="L823"></a> 823      | Risk.Busy -&gt; 4
+<a id="L824"></a> 824  
+<a id="L825"></a> 825    let private repoOf (link: RepoLink) : string =
+<a id="L826"></a> 826      match link with
+<a id="L827"></a> 827      | RepoLink.InRepo r -&gt; r
+<a id="L828"></a> 828      | RepoLink.NoRepo -&gt; &quot;.&quot;
+<a id="L829"></a> 829  
+<a id="L830"></a> 830    let private q (path: string) : string = if path.Contains &#39; &#39; then &quot;&#39;&quot; + path + &quot;&#39;&quot; else path
+<a id="L831"></a> 831  
+<a id="L832"></a> 832    let private pathOf (target: Target) : string =
+<a id="L833"></a> 833      match target with
+<a id="L834"></a> 834      | Target.Directory p
+<a id="L835"></a> 835      | Target.File p -&gt; p
+<a id="L836"></a> 836      | other -&gt; Target.describe other
+<a id="L837"></a> 837  
+<a id="L838"></a> 838    let private forceFlag (standing: Standing) : string =
+<a id="L839"></a> 839      match standing with
+<a id="L840"></a> 840      | Standing.DirtyGenerated _ -&gt; &quot; --force&quot;
+<a id="L841"></a> 841      | _ -&gt; &quot;&quot;
+<a id="L842"></a> 842  
+<a id="L843"></a> 843    let private branchDeleteFlag (how: MergeHow) : string =
+<a id="L844"></a> 844      match how with
+<a id="L845"></a> 845      | MergeHow.Ancestor -&gt; &quot;-d&quot;
+<a id="L846"></a> 846      | MergeHow.PatchEquivalent
+<a id="L847"></a> 847      | MergeHow.TreeEqual -&gt; &quot;-D&quot;
+<a id="L848"></a> 848  
+<a id="L849"></a> 849    let private mergedHow (standing: Standing) : MergeHow option =
+<a id="L850"></a> 850      match standing with
+<a id="L851"></a> 851      | Standing.Merged how
+<a id="L852"></a> 852      | Standing.DirtyGenerated(_, how) -&gt; Some how
+<a id="L853"></a> 853      | _ -&gt; None
+<a id="L854"></a> 854  
+<a id="L855"></a> 855    /// What would reclaim this one, as the action and the exact command.
+<a id="L856"></a> 856    let private reclaim (coveredBranch: string option) (leftover: Leftover) : Action * string =
+<a id="L857"></a> 857      let entry = Leftover.entry leftover
+<a id="L858"></a> 858      let path = pathOf entry.Target
+<a id="L859"></a> 859      match leftover with
+<a id="L860"></a> 860      | Leftover.OrphanProcess _ -&gt;
+<a id="L861"></a> 861        match entry.Target with
+<a id="L862"></a> 862        | Target.RunningProcess(pid, _) -&gt; Action.StopProcess pid, sprintf &quot;kill %d&quot; pid
+<a id="L863"></a> 863        | _ -&gt; Action.Remove, &quot;&quot;
+<a id="L864"></a> 864      | Leftover.StaleBranch(_, repo) -&gt;
+<a id="L865"></a> 865        match entry.Target, mergedHow entry.Standing with
+<a id="L866"></a> 866        | Target.GitBranch(_, name), Some how -&gt; Action.Remove, sprintf &quot;git -C %s branch %s %s&quot; (q repo) (branchDeleteFlag how) name
+<a id="L867"></a> 867        | _ -&gt; Action.Remove, &quot;&quot;
+<a id="L868"></a> 868      | Leftover.AgentWorktree(_, detail) -&gt;
+<a id="L869"></a> 869        let remove = sprintf &quot;git -C %s worktree remove%s %s&quot; (q (repoOf detail.Repo)) (forceFlag entry.Standing) (q path)
+<a id="L870"></a> 870        match coveredBranch, mergedHow entry.Standing with
+<a id="L871"></a> 871        | Some name, Some how -&gt;
+<a id="L872"></a> 872          Action.RemoveBranchToo name, sprintf &quot;%s &amp;&amp; git -C %s branch %s %s&quot; remove (q (repoOf detail.Repo)) (branchDeleteFlag how) name
+<a id="L873"></a> 873        | _ -&gt; Action.Remove, remove
+<a id="L874"></a> 874      | Leftover.GateCheckout(_, Registration.WorktreeOf repo) -&gt;
+<a id="L875"></a> 875        Action.Remove, sprintf &quot;git -C %s worktree remove --force %s&quot; (q repo) (q path)
+<a id="L876"></a> 876      | Leftover.GateCheckout(_, Registration.NotRegistered)
+<a id="L877"></a> 877      | Leftover.GateTierClone _
+<a id="L878"></a> 878      | Leftover.GatePassRecord _
+<a id="L879"></a> 879      | Leftover.HostCacheEntry _
+<a id="L880"></a> 880      | Leftover.TempRunDir _
+<a id="L881"></a> 881      | Leftover.WorkerLogFile _
+<a id="L882"></a> 882      | Leftover.SpawnedRegistryEntry _ -&gt;
+<a id="L883"></a> 883        let command =
+<a id="L884"></a> 884          match entry.Target with
+<a id="L885"></a> 885          | Target.File _ -&gt; sprintf &quot;rm %s&quot; (q path)
+<a id="L886"></a> 886          | _ -&gt; sprintf &quot;rm -rf %s&quot; (q path)
+<a id="L887"></a> 887        match entry.Standing with
+<a id="L888"></a> 888        | Standing.Expired(_, after) -&gt; Action.PruneOlderThan after, command
+<a id="L889"></a> 889        | _ -&gt; Action.Remove, command
+<a id="L890"></a> 890  
+<a id="L891"></a> 891    let private patchPathFor (path: string) : string = path.TrimEnd(&#39;/&#39;) + &quot;.hygiene.patch&quot;
+<a id="L892"></a> 892  
+<a id="L893"></a> 893    let private ownerNote (entry: Entry) : string =
+<a id="L894"></a> 894      match entry.Owner, entry.Lineage with
+<a id="L895"></a> 895      | Owner.CreatedByAgent(agent, _), Lineage.AgentGone _
+<a id="L896"></a> 896      | Owner.CreatedByAgent(agent, _), Lineage.OwnerGone _ -&gt; sprintf &quot; Made by agent %s, which is gone.&quot; agent
+<a id="L897"></a> 897      | Owner.CreatedByAgent(agent, _), _ -&gt; sprintf &quot; Made by agent %s.&quot; agent
+<a id="L898"></a> 898      | _ -&gt; &quot;&quot;
+<a id="L899"></a> 899  
+<a id="L900"></a> 900    let private stepOf (coveredBranch: string option) (leftover: Leftover) : Step =
+<a id="L901"></a> 901      let entry = Leftover.entry leftover
+<a id="L902"></a> 902      let describe = Standing.describe entry.Standing
+<a id="L903"></a> 903      let path = pathOf entry.Target
+<a id="L904"></a> 904      let identity = Leftover.identity leftover
+<a id="L905"></a> 905      let make action command reason bytes risk =
+<a id="L906"></a> 906        { Id = StepId(sprintf &quot;%s#%A&quot; identity action)
+<a id="L907"></a> 907          Target = leftover
+<a id="L908"></a> 908          Action = action
+<a id="L909"></a> 909          Command = command
+<a id="L910"></a> 910          Reason = reason + ownerNote entry
+<a id="L911"></a> 911          ReclaimsBytes = bytes
+<a id="L912"></a> 912          Risk = risk }
+<a id="L913"></a> 913      match entry.Standing with
+<a id="L914"></a> 914      | Standing.InUse _ -&gt; make Action.Nothing &quot;&quot; describe 0L Risk.Busy
+<a id="L915"></a> 915      | Standing.WithinRetention _ -&gt; make Action.Nothing &quot;&quot; describe 0L Risk.Busy
+<a id="L916"></a> 916      | Standing.Newest _ -&gt; make Action.Nothing &quot;&quot; describe 0L Risk.Busy
+<a id="L917"></a> 917      | Standing.Unknown _ -&gt; make Action.Nothing &quot;&quot; describe 0L Risk.Unverifiable
+<a id="L918"></a> 918      | Standing.Merged _
+<a id="L919"></a> 919      | Standing.DirtyGenerated _
+<a id="L920"></a> 920      | Standing.Orphaned _
+<a id="L921"></a> 921      | Standing.Superseded _
+<a id="L922"></a> 922      | Standing.Expired _ -&gt;
+<a id="L923"></a> 923        let action, command = reclaim coveredBranch leftover
+<a id="L924"></a> 924        let bytes =
+<a id="L925"></a> 925          match action with
+<a id="L926"></a> 926          | Action.StopProcess _ -&gt; 0L
+<a id="L927"></a> 927          | _ -&gt; entry.SizeBytes
+<a id="L928"></a> 928        make action command describe bytes Risk.Safe
+<a id="L929"></a> 929      | Standing.CleanButUnmerged commits -&gt;
+<a id="L930"></a> 930        let command =
+<a id="L931"></a> 931          match leftover with
+<a id="L932"></a> 932          | Leftover.AgentWorktree(_, detail) -&gt;
+<a id="L933"></a> 933            let repo = q (repoOf detail.Repo)
+<a id="L934"></a> 934            match detail.Branch with
+<a id="L935"></a> 935            | BranchLabel.OnBranch name -&gt;
+<a id="L936"></a> 936              sprintf &quot;git -C %s worktree remove %s   # the work stays reachable on branch %s&quot; repo (q path) name
+<a id="L937"></a> 937            | BranchLabel.DetachedAt sha -&gt;
+<a id="L938"></a> 938              sprintf &quot;git -C %s branch rescue/%s %s &amp;&amp; git -C %s worktree remove %s&quot; repo (IO.Path.GetFileName(path.TrimEnd(&#39;/&#39;))) sha repo (q path)
+<a id="L939"></a> 939            | BranchLabel.NoBranch -&gt; sprintf &quot;git -C %s log --oneline&quot; (q path)
+<a id="L940"></a> 940          | Leftover.StaleBranch(_, repo) -&gt;
+<a id="L941"></a> 941            match entry.Target with
+<a id="L942"></a> 942            | Target.GitBranch(_, name) -&gt; sprintf &quot;git -C %s log --oneline %s --not HEAD   # merge, or push it, then delete&quot; (q repo) name
+<a id="L943"></a> 943            | _ -&gt; &quot;&quot;
+<a id="L944"></a> 944          | _ -&gt; sprintf &quot;ls -la %s&quot; (q path)
+<a id="L945"></a> 945        make Action.KeepAndReview command describe entry.SizeBytes Risk.UnmergedCommits
+<a id="L946"></a> 946      | Standing.DirtyReal _ -&gt;
+<a id="L947"></a> 947        let patch = patchPathFor path
+<a id="L948"></a> 948        let repo =
+<a id="L949"></a> 949          match leftover with
+<a id="L950"></a> 950          | Leftover.AgentWorktree(_, detail) -&gt; repoOf detail.Repo
+<a id="L951"></a> 951          | _ -&gt; &quot;.&quot;
+<a id="L952"></a> 952        let command =
+<a id="L953"></a> 953          sprintf &quot;git -C %s add -N . &amp;&amp; git -C %s diff HEAD &gt; %s &amp;&amp; git -C %s worktree remove --force %s&quot; (q path) (q path) (q patch) (q repo) (q path)
+<a id="L954"></a> 954        make (Action.SaveDiffThenRemove patch) command describe entry.SizeBytes Risk.UncommittedWork
+<a id="L955"></a> 955  
+<a id="L956"></a> 956    let private idOf (steps: Step list) : PlanId =
+<a id="L957"></a> 957      let text =
+<a id="L958"></a> 958        steps
+<a id="L959"></a> 959        |&gt; List.map (fun s -&gt; let (StepId id) = s.Id in sprintf &quot;%s=%A&quot; id s.Risk)
+<a id="L960"></a> 960        |&gt; List.sort
+<a id="L961"></a> 961        |&gt; String.concat &quot;\n&quot;
+<a id="L962"></a> 962      use sha = SHA256.Create()
+<a id="L963"></a> 963      let hash = sha.ComputeHash(Encoding.UTF8.GetBytes text)
+<a id="L964"></a> 964      PlanId(Convert.ToHexString(hash).Substring(0, 12).ToLowerInvariant())
+<a id="L965"></a> 965  
+<a id="L966"></a> 966    let plan (leftovers: Leftover list) : Plan =
+<a id="L967"></a> 967      // A merged branch whose worktree is also being removed is removed with the worktree, in one step.
+<a id="L968"></a> 968      let branchesOf (l: Leftover) =
+<a id="L969"></a> 969        match l with
+<a id="L970"></a> 970        | Leftover.StaleBranch(entry, repo) -&gt;
+<a id="L971"></a> 971          match entry.Target, mergedHow entry.Standing with
+<a id="L972"></a> 972          | Target.GitBranch(_, name), Some _ -&gt; Some(repo, name)
+<a id="L973"></a> 973          | _ -&gt; None
+<a id="L974"></a> 974        | _ -&gt; None
+<a id="L975"></a> 975      let removableBranches = leftovers |&gt; List.choose branchesOf |&gt; Set.ofList
+<a id="L976"></a> 976      let coveredBranchOf (l: Leftover) : string option =
+<a id="L977"></a> 977        match l with
+<a id="L978"></a> 978        | Leftover.AgentWorktree(entry, detail) -&gt;
+<a id="L979"></a> 979          match detail.Repo, detail.Branch, mergedHow entry.Standing with
+<a id="L980"></a> 980          | RepoLink.InRepo repo, BranchLabel.OnBranch name, Some _ when Set.contains (repo, name) removableBranches -&gt; Some name
+<a id="L981"></a> 981          | _ -&gt; None
+<a id="L982"></a> 982        | _ -&gt; None
+<a id="L983"></a> 983      let covered =
+<a id="L984"></a> 984        leftovers
+<a id="L985"></a> 985        |&gt; List.choose (fun l -&gt;
+<a id="L986"></a> 986          match coveredBranchOf l, l with
+<a id="L987"></a> 987          | Some name, Leftover.AgentWorktree(_, { Repo = RepoLink.InRepo repo }) -&gt; Some(repo, name)
+<a id="L988"></a> 988          | _ -&gt; None)
+<a id="L989"></a> 989        |&gt; Set.ofList
+<a id="L990"></a> 990      // A branch that a worktree in this list is checked out on, and that worktree is not going, cannot go either.
+<a id="L991"></a> 991      let heldBranches =
+<a id="L992"></a> 992        leftovers
+<a id="L993"></a> 993        |&gt; List.choose (fun l -&gt;
+<a id="L994"></a> 994          match l with
+<a id="L995"></a> 995          | Leftover.AgentWorktree(_, { Repo = RepoLink.InRepo repo; Branch = BranchLabel.OnBranch name }) -&gt; Some(repo, name)
+<a id="L996"></a> 996          | _ -&gt; None)
+<a id="L997"></a> 997        |&gt; Set.ofList
+<a id="L998"></a> 998      let heldStep (l: Leftover) : Step =
+<a id="L999"></a> 999        let step = stepOf None l
+<a id="L1000"></a>1000        { step with
+<a id="L1001"></a>1001            Action = Action.Nothing
+<a id="L1002"></a>1002            Command = &quot;&quot;
+<a id="L1003"></a>1003            Risk = Risk.Busy
+<a id="L1004"></a>1004            ReclaimsBytes = 0L
+<a id="L1005"></a>1005            Reason = &quot;a worktree is checked out on this branch and is not being removed&quot; }
+<a id="L1006"></a>1006      let steps =
+<a id="L1007"></a>1007        leftovers
+<a id="L1008"></a>1008        |&gt; List.filter (fun l -&gt;
+<a id="L1009"></a>1009          match branchesOf l with
+<a id="L1010"></a>1010          | Some key -&gt; not (Set.contains key covered)
+<a id="L1011"></a>1011          | None -&gt; true)
+<a id="L1012"></a>1012        |&gt; List.map (fun l -&gt;
+<a id="L1013"></a>1013          match branchesOf l with
+<a id="L1014"></a>1014          | Some key when Set.contains key heldBranches -&gt; heldStep l
+<a id="L1015"></a>1015          | _ -&gt; stepOf (coveredBranchOf l) l)
+<a id="L1016"></a>1016        |&gt; List.sortBy (fun s -&gt; riskRank s.Risk, -s.ReclaimsBytes, (let (StepId id) = s.Id in id))
+<a id="L1017"></a>1017      let total risk = steps |&gt; List.filter (fun s -&gt; s.Risk = risk) |&gt; List.sumBy (fun s -&gt; s.ReclaimsBytes)
+<a id="L1018"></a>1018      { Id = idOf steps
+<a id="L1019"></a>1019        Steps = steps
+<a id="L1020"></a>1020        SafeBytes = total Risk.Safe
+<a id="L1021"></a>1021        ReviewBytes = total Risk.UnmergedCommits + total Risk.UncommittedWork }
+<a id="L1022"></a>1022  
+<a id="L1023"></a>1023  module Confirmation =
+<a id="L1024"></a>1024    /// A confirmation for `shown`, only while it is still the plan that exists.
+<a id="L1025"></a>1025    let safeOnly (current: Plan) (shown: PlanId) : Result&lt;Confirmation, ConfirmError&gt; =
+<a id="L1026"></a>1026      match current.Id = shown with
+<a id="L1027"></a>1027      | true -&gt; Result.Ok(ConfirmedSafe shown)
+<a id="L1028"></a>1028      | false -&gt; Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+<a id="L1029"></a>1029  
+<a id="L1030"></a>1030  // ─── Running ───────────────────────────────────────────────────────────
+<a id="L1031"></a>1031  
+<a id="L1032"></a>1032  module Executor =
+<a id="L1033"></a>1033    let private accept (roots: Roots) (resolve: string -&gt; Result&lt;string, ResolveFailure&gt;) (path: string) : Result&lt;Accepted, SkipReason&gt; =
+<a id="L1034"></a>1034      Guard.accept roots resolve path |&gt; Result.mapError SkipReason.Refused
+<a id="L1035"></a>1035  
+<a id="L1036"></a>1036    let private pathOf (target: Target) : string =
+<a id="L1037"></a>1037      match target with
+<a id="L1038"></a>1038      | Target.Directory p
+<a id="L1039"></a>1039      | Target.File p -&gt; p
+<a id="L1040"></a>1040      | other -&gt; Target.describe other
+<a id="L1041"></a>1041  
+<a id="L1042"></a>1042    let private deletion (how: MergeHow) : BranchDeletion =
+<a id="L1043"></a>1043      match how with
+<a id="L1044"></a>1044      | MergeHow.Ancestor -&gt; BranchDeletion.IfMerged
+<a id="L1045"></a>1045      | other -&gt; BranchDeletion.BecauseMergedBy other
+<a id="L1046"></a>1046  
+<a id="L1047"></a>1047    let private mergeOf (standing: Standing) : MergeHow option =
+<a id="L1048"></a>1048      match standing with
+<a id="L1049"></a>1049      | Standing.Merged how
+<a id="L1050"></a>1050      | Standing.DirtyGenerated(_, how) -&gt; Some how
+<a id="L1051"></a>1051      | _ -&gt; None
+<a id="L1052"></a>1052  
+<a id="L1053"></a>1053    /// The operations that carry a step out, built from what the target looks like NOW.
+<a id="L1054"></a>1054    let private operationsFor
+<a id="L1055"></a>1055      (roots: Roots)
+<a id="L1056"></a>1056      (resolve: string -&gt; Result&lt;string, ResolveFailure&gt;)
+<a id="L1057"></a>1057      (step: Step)
+<a id="L1058"></a>1058      (fresh: Leftover)
+<a id="L1059"></a>1059      : Result&lt;Operation list, SkipReason&gt; =
+<a id="L1060"></a>1060      let entry = Leftover.entry fresh
+<a id="L1061"></a>1061      let tree () =
+<a id="L1062"></a>1062        match entry.Target with
+<a id="L1063"></a>1063        | Target.File p -&gt; accept roots resolve p |&gt; Result.map (fun a -&gt; [ Operation.RemoveFile a ])
+<a id="L1064"></a>1064        | Target.Directory p -&gt; accept roots resolve p |&gt; Result.map (fun a -&gt; [ Operation.RemoveTree a ])
+<a id="L1065"></a>1065        | _ -&gt; Result.Error(SkipReason.LookFailed &quot;that kind of thing is not a path&quot;)
+<a id="L1066"></a>1066      match fresh with
+<a id="L1067"></a>1067      | Leftover.AgentWorktree(_, detail) -&gt;
+<a id="L1068"></a>1068        let force =
+<a id="L1069"></a>1069          match entry.Standing with
+<a id="L1070"></a>1070          | Standing.DirtyGenerated _ -&gt; ForceNeed.OnlyGeneratedFilesDiffer
+<a id="L1071"></a>1071          | _ -&gt; ForceNeed.NoForce
+<a id="L1072"></a>1072        match detail.Repo with
+<a id="L1073"></a>1073        | RepoLink.NoRepo -&gt; tree ()
+<a id="L1074"></a>1074        | RepoLink.InRepo repo -&gt;
+<a id="L1075"></a>1075          match accept roots resolve (pathOf entry.Target) with
+<a id="L1076"></a>1076          | Result.Error skip -&gt; Result.Error skip
+<a id="L1077"></a>1077          | Result.Ok a -&gt;
+<a id="L1078"></a>1078            let removeWorktree = Operation.RemoveWorktree(a, repo, force)
+<a id="L1079"></a>1079            match step.Action, mergeOf entry.Standing with
+<a id="L1080"></a>1080            | Action.RemoveBranchToo name, Some how -&gt; Result.Ok [ removeWorktree; Operation.DeleteBranch(repo, name, deletion how) ]
+<a id="L1081"></a>1081            | _ -&gt; Result.Ok [ removeWorktree ]
+<a id="L1082"></a>1082      | Leftover.GateCheckout(_, Registration.WorktreeOf repo) -&gt;
+<a id="L1083"></a>1083        accept roots resolve (pathOf entry.Target)
+<a id="L1084"></a>1084        |&gt; Result.map (fun a -&gt; [ Operation.RemoveWorktree(a, repo, ForceNeed.DisposableCheckout) ])
+<a id="L1085"></a>1085      | Leftover.GateCheckout(_, Registration.NotRegistered)
+<a id="L1086"></a>1086      | Leftover.GateTierClone _
+<a id="L1087"></a>1087      | Leftover.GatePassRecord _
+<a id="L1088"></a>1088      | Leftover.HostCacheEntry _
+<a id="L1089"></a>1089      | Leftover.TempRunDir _
+<a id="L1090"></a>1090      | Leftover.WorkerLogFile _
+<a id="L1091"></a>1091      | Leftover.SpawnedRegistryEntry _ -&gt; tree ()
+<a id="L1092"></a>1092      | Leftover.OrphanProcess _ -&gt;
+<a id="L1093"></a>1093        match entry.Target with
+<a id="L1094"></a>1094        | Target.RunningProcess(pid, ticks) -&gt; Result.Ok [ Operation.Terminate(pid, ticks) ]
+<a id="L1095"></a>1095        | _ -&gt; Result.Error(SkipReason.LookFailed &quot;an orphan process has no pid&quot;)
+<a id="L1096"></a>1096      | Leftover.StaleBranch(_, repo) -&gt;
+<a id="L1097"></a>1097        match entry.Target, mergeOf entry.Standing with
+<a id="L1098"></a>1098        | Target.GitBranch(_, name), Some how -&gt; Result.Ok [ Operation.DeleteBranch(repo, name, deletion how) ]
+<a id="L1099"></a>1099        | _ -&gt; Result.Error(SkipReason.LookFailed &quot;no merge evidence for the branch&quot;)
+<a id="L1100"></a>1100  
+<a id="L1101"></a>1101    /// What a step comes to once its target has been looked at again: settled without touching anything, or a list of
+<a id="L1102"></a>1102    /// operations to carry out. The decision is the same for a run that waits on its effects and one that awaits them,
+<a id="L1103"></a>1103    /// so it is made here once.
+<a id="L1104"></a>1104    [&lt;RequireQualifiedAccess&gt;]
+<a id="L1105"></a>1105    type AfterLook =
+<a id="L1106"></a>1106      | Settled of StepResult
+<a id="L1107"></a>1107      | Operate of Operation list
+<a id="L1108"></a>1108  
+<a id="L1109"></a>1109    let afterLook
+<a id="L1110"></a>1110      (roots: Roots)
+<a id="L1111"></a>1111      (resolve: string -&gt; Result&lt;string, ResolveFailure&gt;)
+<a id="L1112"></a>1112      (step: Step)
+<a id="L1113"></a>1113      (looked: Rechecked)
+<a id="L1114"></a>1114      : AfterLook =
+<a id="L1115"></a>1115      match looked with
+<a id="L1116"></a>1116      | Rechecked.Gone -&gt; AfterLook.Settled StepResult.AlreadyGone
+<a id="L1117"></a>1117      | Rechecked.CouldNotLook why -&gt; AfterLook.Settled(StepResult.Skipped(SkipReason.LookFailed why))
+<a id="L1118"></a>1118      | Rechecked.Fresh fresh -&gt;
+<a id="L1119"></a>1119        match Leftover.identity fresh = Leftover.identity step.Target with
+<a id="L1120"></a>1120        | false -&gt; AfterLook.Settled(StepResult.Skipped SkipReason.IdentityChanged)
+<a id="L1121"></a>1121        | true -&gt;
+<a id="L1122"></a>1122          let standing = (Leftover.entry fresh).Standing
+<a id="L1123"></a>1123          match Standing.reclaimability standing with
+<a id="L1124"></a>1124          | Reclaimability.NeedsReview
+<a id="L1125"></a>1125          | Reclaimability.Untouchable -&gt; AfterLook.Settled(StepResult.Skipped(SkipReason.StandingChanged standing))
+<a id="L1126"></a>1126          | Reclaimability.Reclaimable -&gt;
+<a id="L1127"></a>1127            match operationsFor roots resolve step fresh with
+<a id="L1128"></a>1128            | Result.Error skip -&gt; AfterLook.Settled(StepResult.Skipped skip)
+<a id="L1129"></a>1129            | Result.Ok operations -&gt; AfterLook.Operate operations
+<a id="L1130"></a>1130  
+<a id="L1131"></a>1131    /// What one more operation adds to the outcome so far: the first failure ends it, and nothing after a failure runs.
+<a id="L1132"></a>1132    let afterOperation (soFar: Outcome) (next: unit -&gt; Outcome) : Outcome =
+<a id="L1133"></a>1133      match soFar with
+<a id="L1134"></a>1134      | Outcome.Failed _ -&gt; soFar
+<a id="L1135"></a>1135      | Outcome.Done bytes -&gt;
+<a id="L1136"></a>1136        match next () with
+<a id="L1137"></a>1137        | Outcome.Done more -&gt; Outcome.Done(bytes + more)
+<a id="L1138"></a>1138        | Outcome.Failed why -&gt; Outcome.Failed why
+<a id="L1139"></a>1139  
+<a id="L1140"></a>1140    let perform (effects: Effects) (operations: Operation list) : Outcome =
+<a id="L1141"></a>1141      operations |&gt; List.fold (fun acc op -&gt; afterOperation acc (fun () -&gt; effects.Perform op)) (Outcome.Done 0L)
+<a id="L1142"></a>1142  
+<a id="L1143"></a>1143    let runStep (effects: Effects) (roots: Roots) (step: Step) : StepResult =
+<a id="L1144"></a>1144      match Planner.execution step.Risk with
+<a id="L1145"></a>1145      | Execution.PresentedOnly -&gt; StepResult.Presented
+<a id="L1146"></a>1146      | Execution.RunsOnConfirm -&gt;
+<a id="L1147"></a>1147        match afterLook roots effects.Resolve step (effects.Recheck(Leftover.target step.Target)) with
+<a id="L1148"></a>1148        | AfterLook.Settled result -&gt; result
+<a id="L1149"></a>1149        | AfterLook.Operate operations -&gt; StepResult.Ran(perform effects operations)
+<a id="L1150"></a>1150  
+<a id="L1151"></a>1151    /// The report for the steps that were run: what each did, and how much was given back.
+<a id="L1152"></a>1152    let reportOf (steps: Executed list) : Report =
+<a id="L1153"></a>1153      let reclaimed =
+<a id="L1154"></a>1154        steps
+<a id="L1155"></a>1155        |&gt; List.sumBy (fun e -&gt;
+<a id="L1156"></a>1156          match e.Result with
+<a id="L1157"></a>1157          | StepResult.Ran(Outcome.Done bytes) -&gt; bytes
+<a id="L1158"></a>1158          | _ -&gt; 0L)
+<a id="L1159"></a>1159      { Executed = steps; ReclaimedBytes = reclaimed }
+<a id="L1160"></a>1160  
+<a id="L1161"></a>1161    /// Run the plan&#39;s Safe steps, each after looking at its target again. A confirmation made for another
+<a id="L1162"></a>1162    /// plan runs nothing.
+<a id="L1163"></a>1163    let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
+<a id="L1164"></a>1164      let (ConfirmedSafe confirmed) = confirmation
+<a id="L1165"></a>1165      match confirmed = plan.Id with
+<a id="L1166"></a>1166      | true -&gt; plan.Steps |&gt; List.map (fun step -&gt; { Step = step; Result = runStep effects roots step }) |&gt; reportOf
+<a id="L1167"></a>1167      | false -&gt; plan.Steps |&gt; List.map (fun step -&gt; { Step = step; Result = StepResult.Presented }) |&gt; reportOf
+<a id="L1168"></a>1168  
+<a id="L1169"></a>1169    let performAsync (effects: AsyncEffects) (operations: Operation list) : System.Threading.Tasks.Task&lt;Outcome&gt; =
+<a id="L1170"></a>1170      task {
+<a id="L1171"></a>1171        let mutable outcome = Outcome.Done 0L
+<a id="L1172"></a>1172        for op in operations do
+<a id="L1173"></a>1173          match outcome with
+<a id="L1174"></a>1174          | Outcome.Failed _ -&gt; ()
+<a id="L1175"></a>1175          | Outcome.Done _ -&gt;
+<a id="L1176"></a>1176            let! result = effects.Perform op
+<a id="L1177"></a>1177            outcome &lt;- afterOperation outcome (fun () -&gt; result)
+<a id="L1178"></a>1178        return outcome
+<a id="L1179"></a>1179      }
+<a id="L1180"></a>1180  
+<a id="L1181"></a>1181    let runStepAsync (effects: AsyncEffects) (roots: Roots) (step: Step) : System.Threading.Tasks.Task&lt;StepResult&gt; =
+<a id="L1182"></a>1182      task {
+<a id="L1183"></a>1183        match Planner.execution step.Risk with
+<a id="L1184"></a>1184        | Execution.PresentedOnly -&gt; return StepResult.Presented
+<a id="L1185"></a>1185        | Execution.RunsOnConfirm -&gt;
+<a id="L1186"></a>1186          let! looked = effects.Recheck(Leftover.target step.Target)
+<a id="L1187"></a>1187          match afterLook roots effects.Resolve step looked with
+<a id="L1188"></a>1188          | AfterLook.Settled result -&gt; return result
+<a id="L1189"></a>1189          | AfterLook.Operate operations -&gt;
+<a id="L1190"></a>1190            let! outcome = performAsync effects operations
+<a id="L1191"></a>1191            return StepResult.Ran outcome
+<a id="L1192"></a>1192      }
+<a id="L1193"></a>1193  
+<a id="L1194"></a>1194    /// `run` for hands that await: each step is looked at and carried out in turn, and no thread is held while a look or
+<a id="L1195"></a>1195    /// an operation waits on git or a process.
+<a id="L1196"></a>1196    let runAsync (effects: AsyncEffects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : System.Threading.Tasks.Task&lt;Report&gt; =
+<a id="L1197"></a>1197      task {
+<a id="L1198"></a>1198        let (ConfirmedSafe confirmed) = confirmation
+<a id="L1199"></a>1199        let executed = ResizeArray&lt;Executed&gt;()
+<a id="L1200"></a>1200        for step in plan.Steps do
+<a id="L1201"></a>1201          match confirmed = plan.Id with
+<a id="L1202"></a>1202          | true -&gt;
+<a id="L1203"></a>1203            let! result = runStepAsync effects roots step
+<a id="L1204"></a>1204            executed.Add { Step = step; Result = result }
+<a id="L1205"></a>1205          | false -&gt; executed.Add { Step = step; Result = StepResult.Presented }
+<a id="L1206"></a>1206        return reportOf (List.ofSeq executed)
+<a id="L1207"></a>1207      }
+<a id="L1208"></a>1208  
+</pre></body></html>

@@ -1,0 +1,263 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/RepoPaths.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/RepoPaths.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Runtime-located paths for THIS repository.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// ## Why this exists instead of `__SOURCE_DIRECTORY__`
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  /// In COMPILED code `__SOURCE_DIRECTORY__` is a build-time F# constant: the compiler
+<a id="L6"></a>   6  /// bakes the source directory into the assembly when it compiles. A test that locates a
+<a id="L7"></a>   7  /// CHECKED-OUT repository through it therefore measures wherever the assembly was
+<a id="L8"></a>   8  /// COMPILED, not wherever it RUNS. That is the whole failure: the fixture looks right,
+<a id="L9"></a>   9  /// the paths look plausible, and it silently resolves against a stale or absent tree.
+<a id="L10"></a>  10  ///
+<a id="L11"></a>  11  /// (In a `.fsx` SCRIPT the same constant is correct — the FSI host expands it per run,
+<a id="L12"></a>  12  /// naming the script&#39;s real location regardless of the working directory. That is why
+<a id="L13"></a>  13  /// the script locators in `scripts/` keep it as the START of an upward walk. This file
+<a id="L14"></a>  14  /// is the answer for the compiled case only.)
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// The fix is to resolve at RUNTIME, from the executing assembly&#39;s own location, and
+<a id="L17"></a>  17  /// walk up until a marker that only a real checkout has. Every path here is built with
+<a id="L18"></a>  18  /// `System.IO.Path`, so the composed result is platform-independent by construction and
+<a id="L19"></a>  19  /// no absolute path is ever written into source.
+<a id="L20"></a>  20  ///
+<a id="L21"></a>  21  /// ## How to use it
+<a id="L22"></a>  22  ///
+<a id="L23"></a>  23  /// This module declares NO namespace — it is a global-namespace
+<a id="L24"></a>  24  /// `[&lt;RequireQualifiedAccess&gt;] module` — so `open SageFs.RepoPaths` fails with FS0039.
+<a id="L25"></a>  25  /// Call it fully qualified:
+<a id="L26"></a>  26  ///
+<a id="L27"></a>  27  /// ```fsharp
+<a id="L28"></a>  28  /// RepoPaths.repoPath [| &quot;samples&quot;; &quot;getting-started.fsx&quot; |]
+<a id="L29"></a>  29  /// ```
+<a id="L30"></a>  30  ///
+<a id="L31"></a>  31  /// A fixture sitting BESIDE a test&#39;s source file is NOT at the repo root; for that,
+<a id="L32"></a>  32  /// use the assembly&#39;s own directory (see `design.md`).
+<a id="L33"></a>  33  ///
+<a id="L34"></a>  34  /// Prefer `Path.Combine` over string concatenation with separators: it is what makes
+<a id="L35"></a>  35  /// this platform-independent, and it is why this file exists at all.
+<a id="L36"></a>  36  ///
+<a id="L37"></a>  37  /// The values live in a `[&lt;RequireQualifiedAccess&gt;]` module rather than directly in the
+<a id="L38"></a>  38  /// namespace: F# forbids value declarations in a `namespace`, and qualifying every call
+<a id="L39"></a>  39  /// (`RepoPaths.repoRoot ()`) also keeps the helper from colliding with a call site&#39;s own
+<a id="L40"></a>  40  /// `Path`/`File` opens.
+<a id="L41"></a>  41  [&lt;RequireQualifiedAccess&gt;]
+<a id="L42"></a>  42  module RepoPaths
+<a id="L43"></a>  43  
+<a id="L44"></a>  44  open System
+<a id="L45"></a>  45  open System.IO
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  /// The file that identifies a directory as the root of THIS repository. A checkout has
+<a id="L48"></a>  48  /// exactly one at its root; a build output directory, a temp dir, or a published package
+<a id="L49"></a>  49  /// does not.
+<a id="L50"></a>  50  [&lt;Literal&gt;]
+<a id="L51"></a>  51  let private RepoMarker = &quot;SageFs.slnx&quot;
+<a id="L52"></a>  52  
+<a id="L53"></a>  53  /// How far up to walk looking for the marker before giving up.
+<a id="L54"></a>  54  ///
+<a id="L55"></a>  55  /// A CI agent can build into a deep path, and an artifact can be unpacked somewhere
+<a id="L56"></a>  56  /// unusual, so this is generous on purpose — but it is FINITE, so a genuinely missing
+<a id="L57"></a>  57  /// checkout produces a clear failure instead of an unbounded walk.
+<a id="L58"></a>  58  [&lt;Literal&gt;]
+<a id="L59"></a>  59  let private MaxWalkDepth = 24
+<a id="L60"></a>  60  
+<a id="L61"></a>  61  /// Is `dir` the root of this repository?
+<a id="L62"></a>  62  ///
+<a id="L63"></a>  63  /// Probes both as a FILE and a DIRECTORY, because `.git` is a directory in a normal
+<a id="L64"></a>  64  /// checkout and a FILE in a worktree — and a probe that only checks one of the two
+<a id="L65"></a>  65  /// silently fails on half of every real repository. `RepoMarker` is the primary signal
+<a id="L66"></a>  66  /// (a source file, never ambiguous); `.git` is accepted as well so the helper still
+<a id="L67"></a>  67  /// works in a checkout where the solution file has been removed.
+<a id="L68"></a>  68  let isRepoRoot (dir: string) : bool =
+<a id="L69"></a>  69      if String.IsNullOrWhiteSpace dir then
+<a id="L70"></a>  70          false
+<a id="L71"></a>  71      else
+<a id="L72"></a>  72          let marker = Path.Combine(dir, RepoMarker)
+<a id="L73"></a>  73          let git = Path.Combine(dir, &quot;.git&quot;)
+<a id="L74"></a>  74          File.Exists marker || Directory.Exists marker || File.Exists git || Directory.Exists git
+<a id="L75"></a>  75  
+<a id="L76"></a>  76  /// Walk from `start` towards the filesystem root, returning the first repository root.
+<a id="L77"></a>  77  ///
+<a id="L78"></a>  78  /// Returns `None` when no ancestor qualifies, which is the honest answer: &quot;I looked and
+<a id="L79"></a>  79  /// there was nothing&quot; is not the same as &quot;here is the root&quot; — and a caller that treats
+<a id="L80"></a>  80  /// the failure as success ends up reading a fixture from the wrong tree.
+<a id="L81"></a>  81  let findRepoRootUpward (start: string) : string option =
+<a id="L82"></a>  82      if String.IsNullOrWhiteSpace start then
+<a id="L83"></a>  83          None
+<a id="L84"></a>  84      else
+<a id="L85"></a>  85      // `GetFullPath` collapses `..` and `.` LEXICALLY. A trailing separator survives
+<a id="L86"></a>  86      // it and would defeat the directory probe below, so trim to the canonical form
+<a id="L87"></a>  87      // FIRST — and never trim a filesystem root to the empty string.
+<a id="L88"></a>  88      let mutable dir =
+<a id="L89"></a>  89          try
+<a id="L90"></a>  90              let full = Path.GetFullPath start
+<a id="L91"></a>  91              let root = Path.GetPathRoot full
+<a id="L92"></a>  92              if full = root then full else Path.TrimEndingDirectorySeparator full
+<a id="L93"></a>  93          with _ -&gt;
+<a id="L94"></a>  94              start
+<a id="L95"></a>  95  
+<a id="L96"></a>  96      let mutable depth = 0
+<a id="L97"></a>  97      let mutable found = None
+<a id="L98"></a>  98  
+<a id="L99"></a>  99      while found.IsNone &amp;&amp; depth &lt;= MaxWalkDepth &amp;&amp; not (String.IsNullOrEmpty dir) do
+<a id="L100"></a> 100          if isRepoRoot dir then
+<a id="L101"></a> 101              found &lt;- Some dir
+<a id="L102"></a> 102          else
+<a id="L103"></a> 103              let parent = Path.GetDirectoryName dir
+<a id="L104"></a> 104              // `GetDirectoryName` returns null at a filesystem root, which is the
+<a id="L105"></a> 105              // natural end of the walk.
+<a id="L106"></a> 106              if String.IsNullOrEmpty parent || parent = dir then
+<a id="L107"></a> 107                  dir &lt;- &quot;&quot;
+<a id="L108"></a> 108              else
+<a id="L109"></a> 109                  dir &lt;- Path.TrimEndingDirectorySeparator parent
+<a id="L110"></a> 110              depth &lt;- depth + 1
+<a id="L111"></a> 111  
+<a id="L112"></a> 112      found
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  /// The root of the repository this assembly was BUILT INTO, found at runtime.
+<a id="L115"></a> 115  ///
+<a id="L116"></a> 116  /// ## Why `Assembly.Location` and NOT `AppContext.BaseDirectory`
+<a id="L117"></a> 117  ///
+<a id="L118"></a> 118  /// `AppContext.BaseDirectory` is the base directory of the currently-running HOST, not
+<a id="L119"></a> 119  /// of the assembly that called it. Measured under `dotnet fsi`, where a script `#r`s a
+<a id="L120"></a> 120  /// compiled assembly:
+<a id="L121"></a> 121  ///
+<a id="L122"></a> 122  /// ```
+<a id="L123"></a> 123  /// AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
+<a id="L124"></a> 124  /// SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+<a id="L125"></a> 125  /// ```
+<a id="L126"></a> 126  ///
+<a id="L127"></a> 127  /// So walking up from `BaseDirectory` walks up from the F# COMPILER&#39;s install directory,
+<a id="L128"></a> 128  /// finds no repository, and a script run from a perfectly good checkout cannot locate it.
+<a id="L129"></a> 129  /// That is the same class of bug as the build-time constant, wearing a runtime hat: a
+<a id="L130"></a> 130  /// path that measures the wrong thing while looking perfectly reasonable.
+<a id="L131"></a> 131  ///
+<a id="L132"></a> 132  /// `typeof&lt;...&gt;.Assembly.Location` is the assembly&#39;s own directory, which is a property
+<a id="L133"></a> 133  /// of the RUN and survives both scenarios. A single-file publish has an empty `Location`,
+<a id="L134"></a> 134  /// so that case falls through to the working directory rather than throwing — `None` is
+<a id="L135"></a> 135  /// the honest answer there, not a fabricated path.
+<a id="L136"></a> 136  let assemblyRepoRoot () : string option =
+<a id="L137"></a> 137      let asmDir =
+<a id="L138"></a> 138          try
+<a id="L139"></a> 139              let loc = Reflection.Assembly.GetExecutingAssembly().Location
+<a id="L140"></a> 140              if String.IsNullOrWhiteSpace loc then None else Some loc
+<a id="L141"></a> 141          with _ -&gt;
+<a id="L142"></a> 142              // A shadow-copied or otherwise relocated assembly can refuse to report its
+<a id="L143"></a> 143              // location. Falling back to the host base directory is still better than
+<a id="L144"></a> 144              // inventing a path, and the caller falls back again if it is not in a repo.
+<a id="L145"></a> 145              Some AppContext.BaseDirectory
+<a id="L146"></a> 146  
+<a id="L147"></a> 147      match asmDir with
+<a id="L148"></a> 148      | None -&gt; None
+<a id="L149"></a> 149      | Some loc -&gt;
+<a id="L150"></a> 150          match Path.GetDirectoryName loc with
+<a id="L151"></a> 151          | d when not (String.IsNullOrWhiteSpace d) -&gt; findRepoRootUpward d
+<a id="L152"></a> 152          | _ -&gt; findRepoRootUpward AppContext.BaseDirectory
+<a id="L153"></a> 153  
+<a id="L154"></a> 154  /// The root of the repository the CALLER is running in, found at runtime.
+<a id="L155"></a> 155  ///
+<a id="L156"></a> 156  /// This is the correct answer for scripts and tools, which run from a directory the user
+<a id="L157"></a> 157  /// chose. It walks up from the working directory, so `dotnet fsi scripts/foo.fsx` works
+<a id="L158"></a> 158  /// from anywhere inside the checkout. It is deliberately NOT cached across calls, because
+<a id="L159"></a> 159  /// a test may change the working directory between cases and a cached value would
+<a id="L160"></a> 160  /// silently describe the first one.
+<a id="L161"></a> 161  let cwdRepoRoot () : string option =
+<a id="L162"></a> 162      findRepoRootUpward (Directory.GetCurrentDirectory())
+<a id="L163"></a> 163  
+<a id="L164"></a> 164  /// The repository root, from whichever signal is available.
+<a id="L165"></a> 165  ///
+<a id="L166"></a> 166  /// Order matters: an explicit `SAGEFS_REPO_ROOT` wins (an operator who knows where their
+<a id="L167"></a> 167  /// checkout is should not have to be guessed at), then the assembly&#39;s own location (the
+<a id="L168"></a> 168  /// most trustworthy, because it is where this code provably came from), then the working
+<a id="L169"></a> 169  /// directory for a script with no assembly of its own.
+<a id="L170"></a> 170  ///
+<a id="L171"></a> 171  /// Never returns a hardcoded path, so a checkout anywhere on the machine works.
+<a id="L172"></a> 172  let repoRoot () : string option =
+<a id="L173"></a> 173      let fromEnv =
+<a id="L174"></a> 174          match Environment.GetEnvironmentVariable &quot;SAGEFS_REPO_ROOT&quot; with
+<a id="L175"></a> 175          | null
+<a id="L176"></a> 176          | &quot;&quot; -&gt; None
+<a id="L177"></a> 177          | v -&gt; Some v
+<a id="L178"></a> 178  
+<a id="L179"></a> 179      match fromEnv with
+<a id="L180"></a> 180      | Some r -&gt; findRepoRootUpward r
+<a id="L181"></a> 181      | None -&gt;
+<a id="L182"></a> 182          match assemblyRepoRoot () with
+<a id="L183"></a> 183          | Some r -&gt; Some r
+<a id="L184"></a> 184          | None -&gt; cwdRepoRoot ()
+<a id="L185"></a> 185  
+<a id="L186"></a> 186  /// The repository root, or a thrown error that says where it looked.
+<a id="L187"></a> 187  ///
+<a id="L188"></a> 188  /// For call sites that genuinely cannot proceed without it — most tests that read a
+<a id="L189"></a> 189  /// checked-in fixture. The message names BOTH signals tried, because &quot;file not found&quot;
+<a id="L190"></a> 190  /// without that is a debugging session and with it is one line.
+<a id="L191"></a> 191  let requireRepoRoot () : string =
+<a id="L192"></a> 192      match repoRoot () with
+<a id="L193"></a> 193      | Some r -&gt; r
+<a id="L194"></a> 194      | None -&gt;
+<a id="L195"></a> 195          failwithf
+<a id="L196"></a> 196              &quot;Could not locate the %s repository. Looked upward from the assembly location (%s) and the working directory (%s). \
+<a id="L197"></a> 197               Run from inside a checkout, or set SAGEFS_REPO_ROOT to point at it.&quot;
+<a id="L198"></a> 198              RepoMarker
+<a id="L199"></a> 199              (AppContext.BaseDirectory)
+<a id="L200"></a> 200              (Directory.GetCurrentDirectory())
+<a id="L201"></a> 201  
+<a id="L202"></a> 202  /// What a worktree&#39;s `.git` FILE starts with before the path of its admin directory.
+<a id="L203"></a> 203  [&lt;Literal&gt;]
+<a id="L204"></a> 204  let GitFilePointerPrefix = &quot;gitdir:&quot;
+<a id="L205"></a> 205  
+<a id="L206"></a> 206  /// The name of git&#39;s own directory, both at a checkout&#39;s root and at the top of a worktree&#39;s admin path.
+<a id="L207"></a> 207  [&lt;Literal&gt;]
+<a id="L208"></a> 208  let GitDirName = &quot;.git&quot;
+<a id="L209"></a> 209  
+<a id="L210"></a> 210  /// The MAIN checkout `root` belongs to. A normal checkout is its own main checkout. A git worktree has a `.git`
+<a id="L211"></a> 211  /// FILE whose pointer names `&lt;main&gt;/.git/worktrees/&lt;name&gt;`, so its main checkout is the parent of the `.git`
+<a id="L212"></a> 212  /// directory that pointer passes through (a relative pointer is read against the worktree). Anything unreadable
+<a id="L213"></a> 213  /// answers `root` itself: a guess at another directory would be worse than the honest one.
+<a id="L214"></a> 214  let mainCheckoutRoot (root: string) : string =
+<a id="L215"></a> 215      let gitPath = Path.Combine(root, GitDirName)
+<a id="L216"></a> 216      match File.Exists gitPath with
+<a id="L217"></a> 217      | false -&gt; root
+<a id="L218"></a> 218      | true -&gt;
+<a id="L219"></a> 219          try
+<a id="L220"></a> 220              let contents = (File.ReadAllText gitPath).Trim()
+<a id="L221"></a> 221              let pointer =
+<a id="L222"></a> 222                  match contents.StartsWith(GitFilePointerPrefix, StringComparison.OrdinalIgnoreCase) with
+<a id="L223"></a> 223                  | true -&gt; contents.Substring(GitFilePointerPrefix.Length).Trim()
+<a id="L224"></a> 224                  | false -&gt; contents
+<a id="L225"></a> 225              let adminDir =
+<a id="L226"></a> 226                  match Path.IsPathRooted pointer with
+<a id="L227"></a> 227                  | true -&gt; pointer
+<a id="L228"></a> 228                  | false -&gt; Path.GetFullPath(Path.Combine(root, pointer))
+<a id="L229"></a> 229              let rec upToGitDir (dir: string) : string option =
+<a id="L230"></a> 230                  match String.IsNullOrEmpty dir with
+<a id="L231"></a> 231                  | true -&gt; None
+<a id="L232"></a> 232                  | false -&gt;
+<a id="L233"></a> 233                      match Path.GetFileName(Path.TrimEndingDirectorySeparator dir) = GitDirName with
+<a id="L234"></a> 234                      | true -&gt; Path.GetDirectoryName dir |&gt; Option.ofObj
+<a id="L235"></a> 235                      | false -&gt; upToGitDir (Path.GetDirectoryName dir)
+<a id="L236"></a> 236              upToGitDir adminDir |&gt; Option.defaultValue root
+<a id="L237"></a> 237          with _ -&gt;
+<a id="L238"></a> 238              root
+<a id="L239"></a> 239  
+<a id="L240"></a> 240  /// Where a repository that lives NEXT TO this one (`sagefs.nvim`) is checked out: a child of the main checkout&#39;s
+<a id="L241"></a> 241  /// parent. From a worktree the repo root&#39;s own parent is `&lt;main&gt;/.claude/worktrees`, which holds no siblings,
+<a id="L242"></a> 242  /// so the lookup goes through `mainCheckoutRoot` and finds the same directory from either kind of checkout.
+<a id="L243"></a> 243  let siblingCheckoutDir (root: string) (name: string) : string =
+<a id="L244"></a> 244      Path.Combine(Path.GetDirectoryName(mainCheckoutRoot root), name) |&gt; Path.GetFullPath
+<a id="L245"></a> 245  
+<a id="L246"></a> 246  /// `requireRepoRoot` joined with one or more relative segments.
+<a id="L247"></a> 247  ///
+<a id="L248"></a> 248  /// The single place relative paths are built, so no call site concatenates separators
+<a id="L249"></a> 249  /// by hand.
+<a id="L250"></a> 250  let repoPath ([&lt;ParamArray&gt;] segments: string array) : string =
+<a id="L251"></a> 251      segments |&gt; Array.fold (fun acc seg -&gt; Path.Combine(acc, seg)) (requireRepoRoot ())
+<a id="L252"></a> 252  
+<a id="L253"></a> 253  /// `repoPath`, resolved to a canonical full path.
+<a id="L254"></a> 254  ///
+<a id="L255"></a> 255  /// `Path.GetFullPath` collapses `.` and `..` without touching the filesystem, so this is
+<a id="L256"></a> 256  /// free and makes two spellings of one location compare equal.
+<a id="L257"></a> 257  let repoPathFull ([&lt;ParamArray&gt;] segments: string array) : string =
+<a id="L258"></a> 258      repoPath segments |&gt; Path.GetFullPath
+</pre></body></html>

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Session options a user can set</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="session-options-a-user-can-set">Session options a user can set</h1>
+<p>Roadmap item: <code>session-options</code> (Later, Repl). Plan written 2026-11-07 against master 4827ab9a.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done, 2026-11-10 (all six steps). The integration-tier gates have run on this machine only, and &ldquo;Next action&rdquo; lists what is unproven.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">master, the main checkout</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;"><code>git log --oneline -- SageFs.Core/SessionOptionSettings.fs</code> names the commit that added the rows</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Nothing is open in the item. What is still unproven: the full gate has not run these cases on a second machine or under both SDKs; the artifacts conflict check asks MSBuild about the first project of a session only, and not at all for a solution target; the settings rows show what the last session started in the directory resolved, and a session's own status does not yet print its options (it would be a wire change). A second row can also be edited from the page while <code>config.fsx</code> sets the same option, and the row says that the file wins but the page does not refuse the save.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;"><code>InitScript</code> is deleted, in favour of the file-name discovery that works (<code>.SageFs/init.fsx</code>). <code>IsRoot</code> and <code>SessionName</code> are deleted with it: the Readme said they were parsed and stored and &ldquo;not wired to anything&rdquo;, and a grep finds no reader. <code>DefaultArgs</code> is wired. <code>Gc</code> and <code>SessionEnv</code> are config-only, as recommended. The GC cases are <code>WorkstationGc</code> and <code>ServerGc</code>: a case named <code>Server</code> makes the compiler resolve <code>SageFs.Server.HttpOriginGuard...</code> in patterns as the case, and <code>SageFs.Host/WorkerHttpTransport.fs</code> stopped compiling.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">All the options travel one way, and a roast (2026-11-08) said the first version had three: the daemon resolves a directory's config once, when a session is created (<code>DirectoryConfig.prepareForCreate</code>, the only writer of <code>SessionOptionsRegistry</code>, counted by a ratchet), the daemon's own builds read that entry, the worker is spawned with the whole options value in one variable (<code>SAGEFS_SESSION_OPTIONS</code>), and the worker, its rebuilds and its project loader read that variable and nothing else (the worker no longer evaluates <code>config.fsx</code>, which also removed one FSI host start per session). <code>DirectoryConfig.load</code> returns the config and writes nothing, so a dashboard render cannot change what a build uses. The artifacts path must be absolute: a relative one is refused with its reason instead of guessed against a directory. The same wire lesson as before: the FSI host's protocol has no tuples, so anything in <code>DirectoryConfig</code> is a record, a union or a list of them.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-2026-11-10-pass-rows-outcome-gates-per-session-options-the-projects-own-artifactspath">The 2026-11-10 pass: rows, outcome gates, per-session options, the project's own ArtifactsPath</h3>
+<p>What was built, and what the work found.</p>
+<ul>
+<li><strong>Rows.</strong> <code>SageFs.Core/SessionOptionSettings.fs</code> declares <code>session.gc</code>, <code>session.environment</code> and <code>session.artifactsPath</code> in the Session group. They are repo-overridable and apply to the next session started in the directory, which is a new applicability, <code>NextSession</code> (chip &ldquo;next session&rdquo;), because &ldquo;restart&rdquo; said the daemon and these rows do not need one. Text becomes a value in one place, the descriptor's parser, which uses the checks <code>config.fsx</code> uses, so a refused entry says the same thing from either file. A refused save writes nothing and shows its reason and next step in the panel's banner.</li>
+<li><strong>Who wins.</strong> Option by option, a <code>config.fsx</code> field that is not its default beats the row; the repo layer beats the global layer. <code>config.fsx</code> cannot ask for the default over a saved row, because &ldquo;left at the default&rdquo; is how the file says nothing. The row says under its value when the file supplied the option at the last create.</li>
+<li><strong>Open question (c), two sessions in one directory.</strong> Decided: each session carries its own options from its first spawn. <code>SessionOptionsRegistry</code> now has a pending book (by directory, written by create) and a held book (by session id, fixed at the first spawn, released on stop). A restart, rebuild or reset reads the held book, and a build finds its session by directory and projects, which the manager makes unique. The red case: <code>remember dir A</code>, spawn, <code>remember dir B</code>, and a read for the first session returned B. The outcome gate restarts the first session's worker after a second create and reads <code>IsServerGC</code> back.</li>
+<li><strong>Open question (d), a project that sets <code>ArtifactsPath</code> in its own props.</strong> Tested with real MSBuild: an environment variable loses to the project's props, a <code>-p:</code> global property wins over them. SageFs passed the artifacts path to builds as an environment variable and to the project loader as a global property, so the build wrote to the project's folder and the loader looked in the session's. Decision: the project's choice stays and the session's request is refused with a message naming both folders and what to do. Builds now pass <code>-p:ArtifactsPath=</code> (escaped for <code>%</code>, <code>;</code> and <code>,</code>), so the build and the load always read one folder, and <code>ProjectArtifactsProbe</code> asks MSBuild before the session starts, with no <code>ArtifactsPath</code> in its environment, so imports and <code>UseArtifactsOutput</code> count. The probe asks about the first project only.</li>
+<li><strong>Found on the way, all with the artifacts path.</strong> The daemon resolved options after the recovery build and the preflight, so a first create built without the path; it resolves them first now. <code>BuildPreflight</code> looked for <code>obj/project.assets.json</code> under the project, which an artifacts path moves, so a create would have refused with <code>NeedsRebuild</code> after a good build; <code>checkUnder</code> looks under the artifacts path. The host's <code>AppContext.BaseDirectory</code> (issue 142's way back to the project's output) and the native-library restore record were found only under the project's own <code>bin</code> and <code>obj</code>; both follow the artifacts path now.</li>
+<li><strong>Gates.</strong> <code>SageFs.Tests/SessionOptionsOutcomeTests.fs</code> (integration-host tier) starts real workers and reads back: Server GC from <code>config.fsx</code>, a variable from <code>config.fsx</code>, both from rows, precedence of file over row, the artifacts folder holding <code>Small.dll</code> with the project's <code>bin</code> and <code>obj</code> absent and the host's output folder under it, and the restart case. <code>SessionOptionSettingsTests.fs</code> has the pure cases and three real-MSBuild cases (the probe, the props conflict end to end, an odd folder name).</li>
+</ul>
+<h3 id="the-probe-2026-11-07">The probe, 2026-11-07</h3>
+<p>Question: do <code>InitScript</code> and <code>DefaultArgs</code> reach a session? Answer from the tree: no. A grep of every <code>.fs</code> and <code>.fsx</code> file for both names finds the type, the default, the equality check in <code>DirectoryConfig.ensureAutoOpenNamespacesOptIn</code> and tests that set them and read them back. The only place the FSI host's arguments are made is <code>AppState.createFsiSession</code> (<code>solutionToFsiArgs</code>), and it never read a config. The Readme already said <code>InitScript</code>, <code>DefaultArgs</code>, <code>IsRoot</code> and <code>SessionName</code> &ldquo;are parsed and stored but not wired to anything yet&rdquo;. That is a defect by the plan's own rule (accepted and ignored is worse than absent). The guard is <code>SessionOptionsTests</code>: every field of <code>DirectoryConfig</code> has a row in <code>SessionOptions.fieldReaders</code> naming who reads it, and a field that the session host reads must change what the host gets.</p>
+<h2 id="why-this-item-exists">Why this item exists</h2>
+<p>FsiMcp 0.3.0's <code>load_project</code> takes four options that stay in force across loads, resets and timeout restarts until changed: <code>prelude</code> (a script loaded into every new session, its module and top-level opens opened), <code>gc_server</code> (the session runs under Server GC, so code is timed under the GC it will really run with; the author says allocation-heavy code can run about twice as fast under it), <code>artifacts_path</code> (a directory for <code>bin</code> and <code>obj</code>, so nothing is written under the project), and <code>env</code> (environment variables for the session process). Read from <code>Server.fs</code> and <code>docs/how-it-works.md</code>. A person who benchmarks in the REPL, or whose project builds into an artifacts folder, reaches for each of them. The question for each is whether SageFs already has it.</p>
+<h2 id="what-exists-today-checked-in-the-tree-option-by-option">What exists today (checked in the tree), option by option</h2>
+<ul>
+<li>Prelude: it exists, under another shape. <code>StartupProfile.tryFindInitScript</code> finds <code>.SageFs/init.fsx</code> or <code>.SageFsrc</code> in the primary project's folder and then the session's folder, and the script is evaluated in every new session (<code>SageFs.Core/StartupProfile.fs</code>, <code>RespawnAfterReap.fs</code>). The text is evaluated as written, so what it defines is in scope unqualified, which is the effect FsiMcp gets by <code>#load</code>ing the file and opening its module. I did not trace whether a reset re-runs it; a test in step 1 should say. A hot-reload level swap wipes the definitions, including the init script's, as <code>level-the-repl-without-losing-it</code> says. So this option is not a gap, and the item does not rebuild it. What differs: FsiMcp sets it in a tool call and remembers it, and SageFs finds a file by name.</li>
+<li>A real question about the config fields: <code>DirectoryConfig</code> has <code>InitScript</code> and <code>DefaultArgs</code> (<code>SageFs.Core/DirectoryConfigTypes.fs</code>), and a test shows <code>config.fsx</code> can set them (<code>DirectoryConfigTests.fs:36</code> and <code>:40</code>). I found no reader of either field outside those tests and an equality check in <code>SageFs/DirectoryConfig.fs:129</code>. If that holds they are accepted and ignored, which is worse than absent. The first probe settles it.</li>
+<li>Server GC: absent. I searched for <code>DOTNET_gcServer</code>, <code>ServerGarbageCollector</code> and <code>gcserver</code> in the sources and the project files and found nothing. A session's FSI host runs under whatever the tool's runtime config and the daemon's environment give it.</li>
+<li>Environment variables for the session process: the seam exists and has no user. <code>FsiHostClient</code> takes <code>Environment: (string * string) list</code> for the host process (<code>SageFs.Core/FsiHostClient.fs:58</code>), and <code>IsolatedFsiSession</code> fills it with the project output, native paths, roll-forward and value-read settings (<code>IsolatedFsiSession.fs:774</code>). Nothing a user wrote reaches it. Workers inherit the daemon's environment minus a list of MSBuild poisoners (<code>ProcessEnvironment.poisonedVariables</code>), so a variable set before starting the daemon reaches every session, but not one session.</li>
+<li>Artifacts path: absent as a setting. SageFs asks MSBuild for the project's <code>TargetPath</code> through Ionide, so a project that already builds into an artifacts folder works as an input, and the watcher skips a directory named <code>artifacts</code> (<code>FileWatcher.excludedDirNames</code>). I found no way to tell SageFs's own session build to put its output somewhere else, such as <code>-p:ArtifactsPath=&lt;dir&gt;</code>. A person who does not want a session's build to dirty the project's <code>bin</code> and <code>obj</code> has no switch.</li>
+</ul>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A user sets, per directory in <code>.SageFs/config.fsx</code> and at session creation in the dashboard and the MCP tools: the GC mode (Workstation or Server), an artifacts path for the session's own builds, environment variables for the session process, and the prelude. Each is one named field with a closed type, shown in the session's status so the person can see what the session runs under (the runtime line already says the .NET version). A setting that cannot be honored says why: an environment variable that is on the poisoned list is refused, naming the reason, and an artifacts path the build cannot write is refused before the build. The options stay in force across resets and restarts of that session, and a second session in another directory is not affected. The fields that are accepted and ignored today either work or are removed. The outcome gate runs a real session for each option and reads the effect back from inside the host: <code>GCSettings.IsServerGC</code>, an environment variable's value, the path of the built assembly.</p>
+<h2 id="design">Design</h2>
+<p>Pure, in the file <code>DirectoryConfigTypes.fs</code> (dependency-free, compiled into the daemon and the host): <code>type GcMode = Workstation | Server</code> (no <code>bool</code>), <code>type SessionEnv = SessionEnv of (string * string) list</code> built only by <code>SessionEnv.tryCreate</code>, which refuses a poisoned name and an empty name with a typed reason, and <code>ArtifactsPath</code> built only by a smart constructor that makes the path absolute and refuses one under <code>/proc</code> or empty. <code>DirectoryConfig</code> gains <code>Gc</code>, <code>SessionEnv</code> and <code>ArtifactsPath</code>, and <code>DirectoryConfigDefaults.empty</code> leaves them at today's behavior. The fields <code>InitScript</code> and <code>DefaultArgs</code> get their first probe's verdict: wired, or deleted in the same commit as the wiring of the others.</p>
+<p>Edge: the three options meet <code>IsolatedFsiSession.options.Environment</code> (<code>DOTNET_gcServer=1</code> for <code>Server</code>, the user's list after the SageFs ones, with a SageFs name winning a clash and the clash reported) and the session build's argument list (<code>-p:ArtifactsPath=</code>, in <code>SessionBuild.fs</code> beside <code>-p:Optimize=false</code>). The output assembly lookup must follow the artifacts path (it reads <code>TargetPath</code> from the evaluation, so it should; a test proves it). The settings catalog and the dashboard panel list the options (<code>SettingsCatalog.fs</code>), and an MCP creation parameter is added only if the benchmark and first-run work say it earns its place in the tool list (see <code>small-default-tool-list</code>).</p>
+<h2 id="the-failing-test-to-write-first">The failing test to write first</h2>
+<p><code>SageFs.Tests/SessionOptionsTests.fs</code>: <code>WHY - a Server GC choice puts DOTNET_gcServer=1 in the host's environment and Workstation does not</code>. A pure function from <code>DirectoryConfig</code> to the host's environment list. Fails to compile today. Then:</p>
+<ol start="2">
+<li><code>WHY - a session environment entry on the poisoned list is refused with its reason, and the rest are kept</code>. Property over generated names.</li>
+<li><code>WHY - a user variable that clashes with one SageFs sets is reported and SageFs's value wins</code>.</li>
+<li><code>WHY - the session build's arguments carry the artifacts path and the output assembly is found under it</code> (a real build of a tiny project in a temp directory, in the integration tier).</li>
+<li><code>WHY - an option set for one session does not reach another</code> (two sessions, two directories).</li>
+<li>Outcome gate: a real session with <code>Server</code> reports <code>GCSettings.IsServerGC = true</code> from an eval; with an environment entry reports its value from <code>Environment.GetEnvironmentVariable</code>; with an artifacts path leaves the project's <code>bin</code> and <code>obj</code> untouched, checked by a file listing before and after.</li>
+<li><code>WHY - a config field that a config file can set reaches the session</code> for each field of <code>DirectoryConfig</code>, a property over the record's fields by reflection, so a future dead field fails the build. This is the guard against what <code>InitScript</code> and <code>DefaultArgs</code> may be today.</li>
+</ol>
+<h2 id="steps">Steps</h2>
+<ol>
+<li>Probe: a throwaway daemon (port 38300 to 38399, <code>--owner-pid</code>), a config that sets <code>DefaultArgs = [&quot;--no-warn:1182&quot;]</code> and an <code>InitScript</code>, and a session that shows whether either took effect. Record the result here. Test 7 follows from it.</li>
+<li>Test 1 and the pure types.</li>
+<li>The environment path (tests 2, 3, 5, 6), with Server GC as its first user.</li>
+<li>The artifacts path (test 4).</li>
+<li>Settings catalog and dashboard rows, docs in <code>docs/configuration.md</code> and the session docs.</li>
+<li>Fix or remove the dead fields (test 7).</li>
+</ol>
+<p>Wire impact: <code>DirectoryConfigTypes.fs</code> is compiled into the FSI host, so the host and the daemon move together. Settings payloads gain fields: check <code>sagefs.nvim</code> and <code>sagefs-vscode</code> for readers of the settings list before choosing <code>Plugin: done</code> or <code>Plugin: n/a</code>.</p>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>The probe above: do <code>DefaultArgs</code> and the config's <code>InitScript</code> do anything? It decides whether the item removes two fields.</li>
+<li>Server GC on a real session: does <code>DOTNET_gcServer=1</code> in the host's environment take effect on the isolated host (the host is started through <code>dotnet</code>, so the variable should apply), and what does it do to the host's memory on this machine (it commits a heap per core)? Check the host's resident size with and without, on the quiet machine. Not written here.</li>
+<li>Does a project with <code>UseArtifactsOutput</code> or <code>ArtifactsPath</code> set in <code>Directory.Build.props</code> load, build and reload correctly today? If it does, the setting only matters for a project that does not set it itself.</li>
+<li>How much of FsiMcp's claim, allocation-heavy code about twice as fast under Server GC, holds in the host. That is for the benchmark harness, on a quiet machine, and the figure is not written here.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Server GC raises memory use. It stays opt-in and the status line names it. The daemon already supervises memory (<code>MemorySupervisor</code>), so the admission code should see a larger host.</li>
+<li>An environment variable can change how the user's own code behaves, which is its purpose. The refusal list is the guard for SageFs's own needs.</li>
+<li><code>DirectoryConfigTypes.fs</code> is compiled into two projects. A field added there changes the host's wire (<code>ConfigResult</code>), so the change is made in one commit across both.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The types and the environment path are small. The artifacts path and the outcome gates are the cost.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Delete <code>InitScript</code> and <code>DefaultArgs</code> if the probe shows they do nothing, or wire them? Recommendation: wire <code>DefaultArgs</code> (a person may want <code>--no-warn</code>), and delete <code>InitScript</code> in favor of the file-name discovery that works, saying so in the docs.</li>
+<li>Should Server GC be settable per session from the MCP creation tools, or only in <code>config.fsx</code> and the dashboard? Recommendation: config and dashboard only, so the tool list does not grow.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,344 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/ToolDescriptionTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/ToolDescriptionTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.ToolDescriptionTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open Expecto
+<a id="L4"></a>   4  open Expecto.Flip
+<a id="L5"></a>   5  open VerifyExpecto
+<a id="L6"></a>   6  open VerifyTests
+<a id="L7"></a>   7  open System
+<a id="L8"></a>   8  open System.IO
+<a id="L9"></a>   9  open System.ComponentModel
+<a id="L10"></a>  10  open System.Reflection
+<a id="L11"></a>  11  open SageFs.Server.McpTools
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  let verifyText name (value: string) =
+<a id="L14"></a>  14    SageFs.Tests.TestInfrastructure.Snapshots.verify &quot;ToolDescriptionTests&quot; name &quot;txt&quot; value
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  /// Extract all [&lt;Description&gt;] attributes from MCP tool methods
+<a id="L17"></a>  17  let toolDescriptions =
+<a id="L18"></a>  18    typeof&lt;SageFsTools&gt;.GetMethods(BindingFlags.Instance ||| BindingFlags.Public)
+<a id="L19"></a>  19    |&gt; Array.choose (fun m -&gt;
+<a id="L20"></a>  20      m.GetCustomAttribute&lt;DescriptionAttribute&gt;()
+<a id="L21"></a>  21      |&gt; Option.ofObj
+<a id="L22"></a>  22      |&gt; Option.map (fun attr -&gt; m.Name, attr.Description))
+<a id="L23"></a>  23    |&gt; Array.toList
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  let registeredToolDescriptions =
+<a id="L26"></a>  26    typeof&lt;SageFsTools&gt;.GetMethods(BindingFlags.Instance ||| BindingFlags.Public)
+<a id="L27"></a>  27    |&gt; Array.filter (fun m -&gt;
+<a id="L28"></a>  28      m.GetCustomAttributes(true)
+<a id="L29"></a>  29      |&gt; Array.exists (fun attr -&gt; attr.GetType().Name = &quot;McpServerToolAttribute&quot;))
+<a id="L30"></a>  30    |&gt; Array.choose (fun m -&gt;
+<a id="L31"></a>  31      m.GetCustomAttribute&lt;DescriptionAttribute&gt;()
+<a id="L32"></a>  32      |&gt; Option.ofObj
+<a id="L33"></a>  33      |&gt; Option.map (fun attr -&gt; m.Name, attr.Description))
+<a id="L34"></a>  34    |&gt; Array.toList
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  /// Registered MCP tool methods (those carrying [&lt;McpServerTool&gt;])
+<a id="L37"></a>  37  let registeredToolMethods =
+<a id="L38"></a>  38    typeof&lt;SageFsTools&gt;.GetMethods(BindingFlags.Instance ||| BindingFlags.Public)
+<a id="L39"></a>  39    |&gt; Array.filter (fun m -&gt;
+<a id="L40"></a>  40      m.GetCustomAttributes(true)
+<a id="L41"></a>  41      |&gt; Array.exists (fun attr -&gt; attr.GetType().Name = &quot;McpServerToolAttribute&quot;))
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  /// Public SageFsTools members that carry a [&lt;Description&gt;] (i.e. are written
+<a id="L44"></a>  44  /// to look like MCP tools). Every one of them must also carry
+<a id="L45"></a>  45  /// [&lt;McpServerTool&gt;] — otherwise it is a write-only member that no agent can
+<a id="L46"></a>  46  /// ever call (roast-2 item 7: ~17 feature tools were unreachable because they
+<a id="L47"></a>  47  /// had a Description but no registration attribute).
+<a id="L48"></a>  48  let describedToolMethods =
+<a id="L49"></a>  49    typeof&lt;SageFsTools&gt;.GetMethods(BindingFlags.Instance ||| BindingFlags.Public)
+<a id="L50"></a>  50    |&gt; Array.filter (fun m -&gt; m.GetCustomAttribute&lt;DescriptionAttribute&gt;() |&gt; Option.ofObj |&gt; Option.isSome)
+<a id="L51"></a>  51  
+<a id="L52"></a>  52  /// WHY — MCP SDK reflection marks every parameter WITHOUT a default value as
+<a id="L53"></a>  53  /// REQUIRED in the tool schema. A parameter whose handler tolerates absence but
+<a id="L54"></a>  54  /// whose signature lacks a default makes the schema lie to agents: omitting it
+<a id="L55"></a>  55  /// throws ArgumentException inside the marshaller instead of reaching the handler
+<a id="L56"></a>  56  /// (observed 2026-08: send_fsharp_code without block_start_line crashed the tool call).
+<a id="L57"></a>  57  /// Because — every parameter must either be genuinely required or carry a default,
+<a id="L58"></a>  58  /// so the reflected schema matches what handlers actually accept.
+<a id="L59"></a>  59  let requiredParamsByTool =
+<a id="L60"></a>  60    [ &quot;send_fsharp_code&quot;, set [&quot;agentName&quot;; &quot;code&quot;]
+<a id="L61"></a>  61      &quot;write_back&quot;, set [&quot;agentName&quot;; &quot;code&quot;; &quot;file_path&quot;; &quot;block_start_line&quot;]
+<a id="L62"></a>  62      &quot;check_fsharp_code&quot;, set [&quot;code&quot;]
+<a id="L63"></a>  63      &quot;create_project_session&quot;, set [&quot;project&quot;; &quot;working_directory&quot;]
+<a id="L64"></a>  64      &quot;create_solution_session&quot;, set [&quot;solution&quot;; &quot;working_directory&quot;]
+<a id="L65"></a>  65      &quot;create_bare_session&quot;, set [&quot;working_directory&quot;]
+<a id="L66"></a>  66      &quot;release_work_lease&quot;, set [&quot;lease_id&quot;]
+<a id="L67"></a>  67      &quot;stop_session&quot;, set [&quot;session_id&quot;]
+<a id="L68"></a>  68      &quot;switch_session&quot;, set [&quot;session_id&quot;]
+<a id="L69"></a>  69      &quot;switch_workflow&quot;, set [&quot;target&quot;]
+<a id="L70"></a>  70      &quot;targeted_verify&quot;, set [&quot;behavior&quot;]
+<a id="L71"></a>  71      &quot;report_friction&quot;, set [&quot;tool_name&quot;; &quot;feedback_kind&quot;; &quot;short_reason&quot;]
+<a id="L72"></a>  72      &quot;explain_test_failure&quot;, set [&quot;test_name&quot;]
+<a id="L73"></a>  73      &quot;decompose_pipeline&quot;, set [&quot;code&quot;]
+<a id="L74"></a>  74      &quot;plan_ripple&quot;, set [&quot;changed_cells&quot;]
+<a id="L75"></a>  75      &quot;preview_what_if&quot;, set [&quot;binding_name&quot;; &quot;new_code&quot;]
+<a id="L76"></a>  76      &quot;manage_scratch_pad&quot;, set [&quot;action&quot;]
+<a id="L77"></a>  77      &quot;suggest_repair&quot;, set [&quot;test_name&quot;]
+<a id="L78"></a>  78      // Claims v1 cohort tools (cohort-integration-plan.md Slice 2) — every
+<a id="L79"></a>  79      // arg is required (v1 has no optional working_directory/session_id
+<a id="L80"></a>  80      // routing; cohort membership is daemon-scoped, not session-scoped).
+<a id="L81"></a>  81      &quot;join_cohort&quot;, set [&quot;agentName&quot;; &quot;role&quot;]
+<a id="L82"></a>  82      &quot;leave_cohort&quot;, set [&quot;agentName&quot;]
+<a id="L83"></a>  83      &quot;acquire_claim&quot;, set [&quot;agentName&quot;; &quot;scope&quot;; &quot;purpose&quot;]
+<a id="L84"></a>  84      &quot;release_claim&quot;, set [&quot;agentName&quot;; &quot;claimId&quot;; &quot;fence&quot;]
+<a id="L85"></a>  85      &quot;reassign_claim&quot;, set [&quot;agentName&quot;; &quot;claimId&quot;; &quot;toMember&quot;]
+<a id="L86"></a>  86      &quot;delegate_conductor&quot;, set [&quot;agentName&quot;; &quot;toMember&quot;]
+<a id="L87"></a>  87      &quot;seat_conductor&quot;, set [&quot;agentName&quot;]
+<a id="L88"></a>  88      &quot;withdraw_landing&quot;, set [&quot;agentName&quot;; &quot;landingId&quot;]
+<a id="L89"></a>  89      &quot;veto_landing&quot;, set [&quot;agentName&quot;; &quot;landingId&quot;; &quot;reason&quot;]
+<a id="L90"></a>  90      &quot;resolve_veto&quot;, set [&quot;agentName&quot;; &quot;landingId&quot;]
+<a id="L91"></a>  91      &quot;request_landing&quot;, set [&quot;agentName&quot;; &quot;claims&quot;; &quot;commits&quot;; &quot;statement&quot;]
+<a id="L92"></a>  92      // Item 14c: both args required — v1 has no optional routing here either.
+<a id="L93"></a>  93      &quot;set_integration_ref&quot;, set [&quot;agentName&quot;; &quot;integrationRef&quot;]
+<a id="L94"></a>  94      // Per-run member tokens (Capability.fs): who is minting and the role are required; scope, lifetime and
+<a id="L95"></a>  95      // checkout default to the whole repo, the default lifetime and no session. Revoking names the member.
+<a id="L96"></a>  96      &quot;mint_member&quot;, set [&quot;agentName&quot;; &quot;role&quot;]
+<a id="L97"></a>  97      &quot;revoke_member&quot;, set [&quot;agentName&quot;; &quot;member_id&quot;]
+<a id="L98"></a>  98      // The nudge door: every call says what it is doing; the file, address, hash and value depend on the action.
+<a id="L99"></a>  99      &quot;nudge_value&quot;, set [&quot;action&quot;]
+<a id="L100"></a> 100      // The symbol ladder&#39;s first rung: the name to list is required; the offset and the directory default.
+<a id="L101"></a> 101      &quot;list_members&quot;, set [&quot;qualified_name&quot;]
+<a id="L102"></a> 102      // The rung below it: the name to find references to is required; the offset and the directory default.
+<a id="L103"></a> 103      &quot;list_references&quot;, set [&quot;qualified_name&quot;]
+<a id="L104"></a> 104      // The profile tool: who is asking and the code are required; the mode and the routing default.
+<a id="L105"></a> 105      &quot;profile&quot;, set [&quot;agentName&quot;; &quot;code&quot;]
+<a id="L106"></a> 106      // The signature tool: the caret address is required; the routing defaults.
+<a id="L107"></a> 107      &quot;signature_at_caret&quot;, set [&quot;file_path&quot;; &quot;line&quot;; &quot;column&quot;] ]
+<a id="L108"></a> 108    |&gt; Map.ofList
+<a id="L109"></a> 109  
+<a id="L110"></a> 110  [&lt;Tests&gt;]
+<a id="L111"></a> 111  let toolSchemaHonestyTests =
+<a id="L112"></a> 112    testList &quot;MCP tool schema honesty&quot; [
+<a id="L113"></a> 113  
+<a id="L114"></a> 114      testCase &quot;WHY — registered MCP tools — every non-defaulted parameter is intentionally required because reflection turns missing defaults into hard schema requirements that crash agent calls&quot;
+<a id="L115"></a> 115      &lt;| fun _ -&gt;
+<a id="L116"></a> 116        let failures =
+<a id="L117"></a> 117          registeredToolMethods
+<a id="L118"></a> 118          |&gt; Array.collect (fun m -&gt;
+<a id="L119"></a> 119            let expected =
+<a id="L120"></a> 120              requiredParamsByTool
+<a id="L121"></a> 121              |&gt; Map.tryFind m.Name
+<a id="L122"></a> 122              |&gt; Option.defaultWith (fun _ -&gt; Set.empty)
+<a id="L123"></a> 123            let actualRequired =
+<a id="L124"></a> 124              m.GetParameters()
+<a id="L125"></a> 125              |&gt; Array.filter (fun p -&gt; not p.HasDefaultValue)
+<a id="L126"></a> 126              |&gt; Array.map (fun p -&gt; p.Name)
+<a id="L127"></a> 127              |&gt; set
+<a id="L128"></a> 128            if actualRequired = expected then [||]
+<a id="L129"></a> 129            else [| sprintf &quot;%s: schema-required [%s] but design-required [%s]&quot;
+<a id="L130"></a> 130                      m.Name
+<a id="L131"></a> 131                      (actualRequired |&gt; Set.toList |&gt; String.concat &quot;, &quot;)
+<a id="L132"></a> 132                      (expected |&gt; Set.toList |&gt; String.concat &quot;, &quot;) |])
+<a id="L133"></a> 133        failures
+<a id="L134"></a> 134        |&gt; Array.toList
+<a id="L135"></a> 135        |&gt; Expect.equal &quot;every registered tool&#39;s required-parameter set must match its design&quot; []
+<a id="L136"></a> 136  
+<a id="L137"></a> 137      testCase &quot;WHY — send_fsharp_code — optional args (eval_mode, block_start_line, intent, working_directory, file_path) are omitted by well-behaved agents because descriptions say so, so their absence must not throw&quot;
+<a id="L138"></a> 138      &lt;| fun _ -&gt;
+<a id="L139"></a> 139        let m = registeredToolMethods |&gt; Array.find (fun m -&gt; m.Name = &quot;send_fsharp_code&quot;)
+<a id="L140"></a> 140        for p in m.GetParameters() do
+<a id="L141"></a> 141          if p.Name &lt;&gt; &quot;agentName&quot; &amp;&amp; p.Name &lt;&gt; &quot;code&quot; then
+<a id="L142"></a> 142            p.HasDefaultValue
+<a id="L143"></a> 143            |&gt; Expect.isTrue (sprintf &quot;parameter &#39;%s&#39; should have a default value&quot; p.Name)
+<a id="L144"></a> 144    ]
+<a id="L145"></a> 145  
+<a id="L146"></a> 146  [&lt;Tests&gt;]
+<a id="L147"></a> 147  let descriptionSnapshotTests =
+<a id="L148"></a> 148    testSequenced &lt;| testList &quot;Tool description snapshots&quot; [
+<a id="L149"></a> 149  
+<a id="L150"></a> 150      testTask &quot;send_fsharp_code description&quot; {
+<a id="L151"></a> 151        let desc =
+<a id="L152"></a> 152          toolDescriptions
+<a id="L153"></a> 153          |&gt; List.find (fun (name, _) -&gt; name = &quot;send_fsharp_code&quot;)
+<a id="L154"></a> 154          |&gt; snd
+<a id="L155"></a> 155        do! verifyText &quot;send_fsharp_code_description&quot; desc
+<a id="L156"></a> 156      }
+<a id="L157"></a> 157  
+<a id="L158"></a> 158      testTask &quot;load_fsharp_script description&quot; {
+<a id="L159"></a> 159        let desc =
+<a id="L160"></a> 160          toolDescriptions
+<a id="L161"></a> 161          |&gt; List.find (fun (name, _) -&gt; name = &quot;load_fsharp_script&quot;)
+<a id="L162"></a> 162          |&gt; snd
+<a id="L163"></a> 163        do! verifyText &quot;load_fsharp_script_description&quot; desc
+<a id="L164"></a> 164      }
+<a id="L165"></a> 165  
+<a id="L166"></a> 166      testTask &quot;get_daemon_status description&quot; {
+<a id="L167"></a> 167        let desc =
+<a id="L168"></a> 168          toolDescriptions
+<a id="L169"></a> 169          |&gt; List.find (fun (name, _) -&gt; name = &quot;get_daemon_status&quot;)
+<a id="L170"></a> 170          |&gt; snd
+<a id="L171"></a> 171        do! verifyText &quot;get_daemon_status_description&quot; desc
+<a id="L172"></a> 172      }
+<a id="L173"></a> 173  
+<a id="L174"></a> 174      testTask &quot;get_session_status description&quot; {
+<a id="L175"></a> 175        let desc =
+<a id="L176"></a> 176          toolDescriptions
+<a id="L177"></a> 177          |&gt; List.find (fun (name, _) -&gt; name = &quot;get_session_status&quot;)
+<a id="L178"></a> 178          |&gt; snd
+<a id="L179"></a> 179        do! verifyText &quot;get_session_status_description&quot; desc
+<a id="L180"></a> 180      }
+<a id="L181"></a> 181    ]
+<a id="L182"></a> 182  
+<a id="L183"></a> 183  [&lt;Tests&gt;]
+<a id="L184"></a> 184  let descriptionPropertyTests =
+<a id="L185"></a> 185    testList &quot;Tool description properties&quot; [
+<a id="L186"></a> 186  
+<a id="L187"></a> 187      testCase &quot;all MCP tools have substantive descriptions (&gt;= 30 chars)&quot;
+<a id="L188"></a> 188      &lt;| fun _ -&gt;
+<a id="L189"></a> 189        for (name, desc) in toolDescriptions do
+<a id="L190"></a> 190          Expect.isTrue
+<a id="L191"></a> 191            (sprintf &quot;Tool &#39;%s&#39; description should be &gt;= 30 chars but was %d&quot; name desc.Length)
+<a id="L192"></a> 192            (desc.Length &gt;= 30)
+<a id="L193"></a> 193  
+<a id="L194"></a> 194      testCase &quot;send_fsharp_code description teaches incremental usage&quot;
+<a id="L195"></a> 195      &lt;| fun _ -&gt;
+<a id="L196"></a> 196        let desc =
+<a id="L197"></a> 197          toolDescriptions
+<a id="L198"></a> 198          |&gt; List.find (fun (name, _) -&gt; name = &quot;send_fsharp_code&quot;)
+<a id="L199"></a> 199          |&gt; snd
+<a id="L200"></a> 200        desc
+<a id="L201"></a> 201        |&gt; Expect.stringContains
+<a id="L202"></a> 202          &quot;Should mention ;; as statement separator&quot;
+<a id="L203"></a> 203          &quot;;;&quot;
+<a id="L204"></a> 204  
+<a id="L205"></a> 205      testCase &quot;send_fsharp_code description warns about large blocks&quot;
+<a id="L206"></a> 206      &lt;| fun _ -&gt;
+<a id="L207"></a> 207        let desc =
+<a id="L208"></a> 208          toolDescriptions
+<a id="L209"></a> 209          |&gt; List.find (fun (name, _) -&gt; name = &quot;send_fsharp_code&quot;)
+<a id="L210"></a> 210          |&gt; snd
+<a id="L211"></a> 211        let mentionsIncremental =
+<a id="L212"></a> 212          desc.Contains(&quot;incremental&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L213"></a> 213          || desc.Contains(&quot;small&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L214"></a> 214        mentionsIncremental
+<a id="L215"></a> 215        |&gt; Expect.isTrue
+<a id="L216"></a> 216          &quot;Should teach agents to submit small/incremental blocks&quot;
+<a id="L217"></a> 217  
+<a id="L218"></a> 218      testCase &quot;send_fsharp_code description explains error recovery&quot;
+<a id="L219"></a> 219      &lt;| fun _ -&gt;
+<a id="L220"></a> 220        let desc =
+<a id="L221"></a> 221          toolDescriptions
+<a id="L222"></a> 222          |&gt; List.find (fun (name, _) -&gt; name = &quot;send_fsharp_code&quot;)
+<a id="L223"></a> 223          |&gt; snd
+<a id="L224"></a> 224        let mentionsRecovery =
+<a id="L225"></a> 225          desc.Contains(&quot;previous&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L226"></a> 226          || desc.Contains(&quot;session&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L227"></a> 227        mentionsRecovery
+<a id="L228"></a> 228        |&gt; Expect.isTrue
+<a id="L229"></a> 229          &quot;Should explain that errors don&#39;t corrupt session state&quot;
+<a id="L230"></a> 230  
+<a id="L231"></a> 231      testCase &quot;get_session_status description stays focused on session readiness&quot;
+<a id="L232"></a> 232      &lt;| fun _ -&gt;
+<a id="L233"></a> 233        let desc =
+<a id="L234"></a> 234          toolDescriptions
+<a id="L235"></a> 235          |&gt; List.find (fun (name, _) -&gt; name = &quot;get_session_status&quot;)
+<a id="L236"></a> 236          |&gt; snd
+<a id="L237"></a> 237        desc.Contains(&quot;get_live_test_status&quot;, StringComparison.OrdinalIgnoreCase)
+<a id="L238"></a> 238        |&gt; Expect.isFalse &quot;get_session_status should not redirect MCP agents into live-testing tooling&quot;
+<a id="L239"></a> 239  
+<a id="L240"></a> 240      testCase &quot;targeted_verify description teaches trust-first workflow&quot;
+<a id="L241"></a> 241      &lt;| fun _ -&gt;
+<a id="L242"></a> 242        let desc =
+<a id="L243"></a> 243          toolDescriptions
+<a id="L244"></a> 244          |&gt; List.find (fun (name, _) -&gt; name = &quot;targeted_verify&quot;)
+<a id="L245"></a> 245          |&gt; snd
+<a id="L246"></a> 246        desc |&gt; Expect.stringContains &quot;should mention snippet-first trust&quot; &quot;local snippet-first proof&quot;
+<a id="L247"></a> 247  
+<a id="L248"></a> 248      testCase &quot;reduced MCP surface keeps the tool count surgical&quot;
+<a id="L249"></a> 249      &lt;| fun _ -&gt;
+<a id="L250"></a> 250        // 41 + the 7 Claims v1 cohort tools (cohort-integration-plan.md
+<a id="L251"></a> 251        // Slice 2: join_cohort/leave_cohort/acquire_claim/release_claim/
+<a id="L252"></a> 252        // reassign_claim/request_landing/get_cohort_status) + the 1 item-14c
+<a id="L253"></a> 253        // cohort tool (set_integration_ref) + reset_hot_reload_state, the one
+<a id="L254"></a> 254        // way an agent can see and reset live state a hot-reload save kept
+<a id="L255"></a> 255        // (hot-reload-state-spec.md rule 3).
+<a id="L256"></a> 256        // + manage_local_data, the one way to see and clear what SageFs keeps
+<a id="L257"></a> 257        // under its data dir (friction.db, cohort.ledger.db).
+<a id="L258"></a> 258        // + set_reflection_read_mode, the way an agent sees and answers rule 2&#39;s
+<a id="L259"></a> 259        // reflection read question.
+<a id="L260"></a> 260        // + get_workspace_hygiene and tidy_workspace: what agents left behind, and the plan that tidies it.
+<a id="L261"></a> 261        // + mint_member and revoke_member: per-run member tokens (Capability.fs).
+<a id="L262"></a> 262        // + nudge_value: the door onto the live-tweak engine.
+<a id="L263"></a> 263        // + delegate_conductor, withdraw_landing, veto_landing and resolve_veto: the four cohort commands that
+<a id="L264"></a> 264        // existed in the core with no tool to issue them.
+<a id="L265"></a> 265        // + list_members: the progressive map&#39;s first rung (docs/progressive-map-research-2026-10-24.md).
+<a id="L266"></a> 266        // + list_references: the rung below it, whose reply states its scope first.
+<a id="L267"></a> 267        // + seat_conductor: a seated member asks, and a person&#39;s yes fills an empty conductor seat.
+<a id="L268"></a> 268        // + profile: run F# under a recording of the session&#39;s host and report where the CPU time went.
+<a id="L269"></a> 269        registeredToolDescriptions.Length |&gt; Expect.equal &quot;tool count should stay intentionally small&quot; 76
+<a id="L270"></a> 270  
+<a id="L271"></a> 271      testCase &quot;every tool-shaped member is registered — no write-only MCP surface&quot;
+<a id="L272"></a> 272      &lt;| fun _ -&gt;
+<a id="L273"></a> 273        // A [&lt;Description&gt;] advertises a callable MCP tool to agents. If the
+<a id="L274"></a> 274        // member lacks [&lt;McpServerTool&gt;], `.WithTools&lt;SageFsTools&gt;()` never
+<a id="L275"></a> 275        // reflects it and the tool is unreachable dead surface (roast-2 item 7:
+<a id="L276"></a> 276        // ~17 feature tools carried only [&lt;Description&gt;] and were never
+<a id="L277"></a> 277        // callable). Registration must be structural: any future tool-shaped
+<a id="L278"></a> 278        // member without the attribute fails this test.
+<a id="L279"></a> 279        // The only tolerated exceptions are the legacy members deliberately
+<a id="L280"></a> 280        // retired from the MCP surface in 3e73861 (&quot;reduce agent tool surface&quot;)
+<a id="L281"></a> 281        // — they keep their Description but must never grow back a registration.
+<a id="L282"></a> 282        let deliberatelyRetired =
+<a id="L283"></a> 283          set [
+<a id="L284"></a> 284            &quot;load_fsharp_script&quot;
+<a id="L285"></a> 285            &quot;get_startup_info&quot;
+<a id="L286"></a> 286            &quot;switch_workflow&quot;
+<a id="L287"></a> 287            &quot;get_elm_state&quot;
+<a id="L288"></a> 288            &quot;explain_test_run&quot;
+<a id="L289"></a> 289          ]
+<a id="L290"></a> 290        let registered =
+<a id="L291"></a> 291          registeredToolMethods
+<a id="L292"></a> 292          |&gt; Array.map (fun m -&gt; m.Name)
+<a id="L293"></a> 293          |&gt; Set.ofArray
+<a id="L294"></a> 294        let unregistered =
+<a id="L295"></a> 295          describedToolMethods
+<a id="L296"></a> 296          |&gt; Array.filter (fun m -&gt;
+<a id="L297"></a> 297            Set.contains m.Name registered |&gt; not
+<a id="L298"></a> 298            &amp;&amp; Set.contains m.Name deliberatelyRetired |&gt; not)
+<a id="L299"></a> 299          |&gt; Array.map (fun m -&gt; m.Name)
+<a id="L300"></a> 300        unregistered
+<a id="L301"></a> 301        |&gt; Array.toList
+<a id="L302"></a> 302        |&gt; Expect.equal
+<a id="L303"></a> 303          &quot;every [&lt;Description&gt;]-attributed SageFsTools member must carry [&lt;McpServerTool&gt;] or be a known-retired legacy member&quot; []
+<a id="L304"></a> 304    ]
+<a id="L305"></a> 305  
+<a id="L306"></a> 306  /// A tool that can change a file on disk says so where an agent reads about it. `send_fsharp_code` spliced the
+<a id="L307"></a> 307  /// declaration it redefined back into the file once `file_path` and `block_start_line` were both given, and its
+<a id="L308"></a> 308  /// description called those two arguments &quot;module detection&quot; and nothing else.
+<a id="L309"></a> 309  [&lt;Tests&gt;]
+<a id="L310"></a> 310  let evalWriteBackDescriptionTests =
+<a id="L311"></a> 311    let sendMethod = typeof&lt;SageFsTools&gt;.GetMethod &quot;send_fsharp_code&quot;
+<a id="L312"></a> 312    let descriptionOfMember (m: MemberInfo) = (m.GetCustomAttribute&lt;DescriptionAttribute&gt;()).Description
+<a id="L313"></a> 313    let parameterDescription name =
+<a id="L314"></a> 314      sendMethod.GetParameters()
+<a id="L315"></a> 315      |&gt; Array.find (fun p -&gt; p.Name = name)
+<a id="L316"></a> 316      |&gt; fun p -&gt; (p.GetCustomAttribute&lt;DescriptionAttribute&gt;()).Description
+<a id="L317"></a> 317    let docsRow =
+<a id="L318"></a> 318      let docs = File.ReadAllText(Path.Combine(RepoPaths.requireRepoRoot (), &quot;docs&quot;, &quot;mcp-tools.md&quot;))
+<a id="L319"></a> 319      docs.Split(&#39;\n&#39;) |&gt; Array.find (fun l -&gt; l.StartsWith &quot;| `send_fsharp_code` |&quot;)
+<a id="L320"></a> 320  
+<a id="L321"></a> 321    testList &quot;send_fsharp_code says it can write to a file&quot; [
+<a id="L322"></a> 322  
+<a id="L323"></a> 323      testCase &quot;the tool description has a section on writing to the source file&quot; &lt;| fun _ -&gt;
+<a id="L324"></a> 324        let description = descriptionOfMember sendMethod
+<a id="L325"></a> 325        description |&gt; Expect.stringContains &quot;it says the eval can change a file&quot; &quot;written back&quot;
+<a id="L326"></a> 326        description |&gt; Expect.stringContains &quot;it says how to get the write undone&quot; &quot;nudge_value&quot;
+<a id="L327"></a> 327        description |&gt; Expect.stringContains &quot;it says what the result carries&quot; &quot;not persisted&quot;
+<a id="L328"></a> 328  
+<a id="L329"></a> 329      testCase &quot;file_path says it asks for a write, not only module context&quot; &lt;| fun _ -&gt;
+<a id="L330"></a> 330        parameterDescription &quot;file_path&quot; |&gt; Expect.stringContains &quot;file_path names the write&quot; &quot;write&quot;
+<a id="L331"></a> 331  
+<a id="L332"></a> 332      testCase &quot;block_start_line says it locates the declaration that is replaced&quot; &lt;| fun _ -&gt;
+<a id="L333"></a> 333        parameterDescription &quot;block_start_line&quot; |&gt; Expect.stringContains &quot;block_start_line names the write&quot; &quot;write&quot;
+<a id="L334"></a> 334  
+<a id="L335"></a> 335      testCase &quot;docs/mcp-tools.md says the same in the send_fsharp_code row&quot; &lt;| fun _ -&gt;
+<a id="L336"></a> 336        docsRow |&gt; Expect.stringContains &quot;the row says the eval can write&quot; &quot;written back&quot;
+<a id="L337"></a> 337        docsRow |&gt; Expect.stringContains &quot;the row says how to undo it&quot; &quot;nudge_value&quot;
+<a id="L338"></a> 338    ]
+<a id="L339"></a> 339  
+</pre></body></html>

@@ -1,0 +1,208 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/SourceStateProbe.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/SourceStateProbe.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The edge of `SourceState`: the file system reads that turn &quot;a session loaded these projects&quot; into the evidence
+<a id="L2"></a>   2  /// `SourceState.decide` weighs. Every failure to read becomes a case of the evidence, never an exception and never a
+<a id="L3"></a>   3  /// default, so a file that cannot be read is reported as one that could not be read.
+<a id="L4"></a>   4  module SageFs.SourceStateProbe
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  open System
+<a id="L7"></a>   7  open System.IO
+<a id="L8"></a>   8  open System.Xml.Linq
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// A file and its last-write time. `File.GetLastWriteTimeUtc` answers the year 1601 for a file that is not there and for one
+<a id="L11"></a>  11  /// behind a directory that cannot be entered, and a stamp of 1601 reads as &quot;older than any build&quot;. `GetAttributes` throws for
+<a id="L12"></a>  12  /// both, so the stat that fails is the one that says why.
+<a id="L13"></a>  13  let private stampOf (path: string) : StampedFile =
+<a id="L14"></a>  14    try
+<a id="L15"></a>  15      File.GetAttributes path |&gt; ignore
+<a id="L16"></a>  16      { Path = path; Stamp = StampRead.Written (File.GetLastWriteTimeUtc path) }
+<a id="L17"></a>  17    with ex -&gt; { Path = path; Stamp = StampRead.Unreadable ex.Message }
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  /// What a project file says builds into its assembly.
+<a id="L20"></a>  20  type private Listing =
+<a id="L21"></a>  21    { AssemblyName: string
+<a id="L22"></a>  22      Sources: string list }
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  /// An item that names no single file: a wildcard, or an MSBuild property or item reference.
+<a id="L25"></a>  25  let private needsEvaluation (item: string) : bool =
+<a id="L26"></a>  26    item.IndexOfAny [| &#39;*&#39;; &#39;?&#39;; &#39;$&#39;; &#39;@&#39;; &#39;%&#39; |] &gt;= 0
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// The assembly name and the Compile items an .fsproj lists. A wildcard or an MSBuild property in a Compile item cannot be
+<a id="L29"></a>  29  /// listed without evaluating the project, and a guess at what the build contained is exactly what this must not make.
+<a id="L30"></a>  30  let private listProject (projectFile: string) : Result&lt;Listing, string&gt; =
+<a id="L31"></a>  31    try
+<a id="L32"></a>  32      let doc = XDocument.Load projectFile
+<a id="L33"></a>  33      let projectDir = Path.GetDirectoryName (Path.GetFullPath projectFile)
+<a id="L34"></a>  34      let named (name: string) = doc.Descendants() |&gt; Seq.filter (fun element -&gt; element.Name.LocalName = name)
+<a id="L35"></a>  35      let includes =
+<a id="L36"></a>  36        named &quot;Compile&quot;
+<a id="L37"></a>  37        |&gt; Seq.choose (fun element -&gt; match element.Attribute &quot;Include&quot; with null -&gt; None | attribute -&gt; Some attribute.Value)
+<a id="L38"></a>  38        |&gt; List.ofSeq
+<a id="L39"></a>  39      match includes |&gt; List.tryFind needsEvaluation with
+<a id="L40"></a>  40      | Some item -&gt; Result.Error (sprintf &quot;it lists a Compile item with a wildcard or an MSBuild property, which cannot be listed without evaluating the project (%s)&quot; item)
+<a id="L41"></a>  41      | None -&gt;
+<a id="L42"></a>  42        let assemblyName =
+<a id="L43"></a>  43          named &quot;AssemblyName&quot;
+<a id="L44"></a>  44          |&gt; Seq.tryHead
+<a id="L45"></a>  45          |&gt; Option.map (fun element -&gt; element.Value.Trim())
+<a id="L46"></a>  46          |&gt; Option.filter (fun name -&gt; name &lt;&gt; &quot;&quot; &amp;&amp; not (needsEvaluation name))
+<a id="L47"></a>  47          |&gt; Option.defaultValue (Path.GetFileNameWithoutExtension projectFile)
+<a id="L48"></a>  48        Result.Ok
+<a id="L49"></a>  49          { AssemblyName = assemblyName
+<a id="L50"></a>  50            Sources = includes |&gt; List.map (fun item -&gt; Path.GetFullPath (Path.Combine (projectDir, item.Replace (&#39;\\&#39;, &#39;/&#39;)))) }
+<a id="L51"></a>  51    with ex -&gt; Result.Error ex.Message
+<a id="L52"></a>  52  
+<a id="L53"></a>  53  /// What the edge read about one project: its project file and Compile items, and the build output the worker loaded.
+<a id="L54"></a>  54  let private evidenceFor (warmup: WarmupContext) (projectFile: string) : ProjectEvidence =
+<a id="L55"></a>  55    match listProject projectFile with
+<a id="L56"></a>  56    | Result.Error reason -&gt; ProjectEvidence.NotInspectable (projectFile, reason)
+<a id="L57"></a>  57    | Result.Ok listing -&gt;
+<a id="L58"></a>  58      match warmup.AssembliesLoaded |&gt; List.tryFind (fun loaded -&gt; String.Equals (loaded.Name, listing.AssemblyName, StringComparison.OrdinalIgnoreCase)) with
+<a id="L59"></a>  59      | None -&gt; ProjectEvidence.NotInspectable (projectFile, sprintf &quot;the worker loaded no assembly named %s&quot; listing.AssemblyName)
+<a id="L60"></a>  60      | Some assembly -&gt;
+<a id="L61"></a>  61        ProjectEvidence.Inspected (projectFile, stampOf assembly.Path, projectFile :: listing.Sources |&gt; List.map stampOf)
+<a id="L62"></a>  62  
+<a id="L63"></a>  63  /// What a session&#39;s projects, its worker&#39;s warmup and its rebuild record say about whether the build it runs is behind the
+<a id="L64"></a>  64  /// files on disk. A rebuild in progress answers without reading the disk, and a worker that did not report its warmup leaves
+<a id="L65"></a>  65  /// nothing to compare the files to.
+<a id="L66"></a>  66  let probe (rebuild: LastRebuild) (projectFiles: string list) (warmup: WarmupContext option) : SourceState =
+<a id="L67"></a>  67    match rebuild, warmup with
+<a id="L68"></a>  68    | LastRebuild.Latest (RebuildOutcome.InProgress _), _ -&gt;
+<a id="L69"></a>  69      SourceState.decide rebuild (LoadedAt.NotReported &quot;a rebuild is in progress&quot;) []
+<a id="L70"></a>  70    | _, None -&gt;
+<a id="L71"></a>  71      let reason = &quot;the worker did not report its warmup&quot;
+<a id="L72"></a>  72      SourceState.decide rebuild (LoadedAt.NotReported reason) (projectFiles |&gt; List.map (fun project -&gt; ProjectEvidence.NotInspectable (project, reason)))
+<a id="L73"></a>  73    | _, Some context -&gt;
+<a id="L74"></a>  74      SourceState.decide rebuild (LoadedAt.Reported context.StartedAt.UtcDateTime) (projectFiles |&gt; List.map (evidenceFor context))
+<a id="L75"></a>  75  
+<a id="L76"></a>  76  /// The same, for a session the registry knows.
+<a id="L77"></a>  77  let ofSession (info: WorkerProtocol.SessionInfo) (warmup: WarmupContext option) : SourceState =
+<a id="L78"></a>  78    probe info.Rebuild (info.ProjectRoles |&gt; List.map (fun p -&gt; p.Path)) warmup
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// The same, for a session id the registry may not know: a session with no record has no build the daemon can name.
+<a id="L81"></a>  81  let ofSessionRecord (info: WorkerProtocol.SessionInfo option) (warmup: WarmupContext option) : SourceState =
+<a id="L82"></a>  82    match info with
+<a id="L83"></a>  83    | Some session -&gt; ofSession session warmup
+<a id="L84"></a>  84    | None -&gt; SourceState.Unknown (UnknownReason.LoadTimeNotReported &quot;the registry has no record of the session&quot;)
+<a id="L85"></a>  85  
+<a id="L86"></a>  86  /// What a run&#39;s `source` field on the wire could be, decided from what the daemon has to read it.
+<a id="L87"></a>  87  ///
+<a id="L88"></a>  88  /// THE FACT IS `SourceState`, NOT THIS. A reader who wants &quot;which build did that run use?&quot; is
+<a id="L89"></a>  89  /// holding `Assessed` — the same closed DU `/api/sessions` and `list_sessions` carry, spelled by
+<a id="L90"></a>  90  /// `SourceState.toWire`. The cases here are only the ABSENT side: &quot;this run has no verdict&quot;,
+<a id="L91"></a>  91  /// which reaches the wire as NO `source` field at all, never a null a reader could mistake for
+<a id="L92"></a>  92  /// &quot;nothing was stale&quot;. `SourceSourceRefusal` (the name is `Source` + `Source`, the first for
+<a id="L93"></a>  93  /// the field and the second for `SourceState` — there is no second state type here).
+<a id="L94"></a>  94  ///
+<a id="L95"></a>  95  /// NOT TO BE CONFLATED WITH `LiveTestDecision`&#39;s `Trust`/`Freshness` on the same payload. That
+<a id="L96"></a>  96  /// is a DIFFERENT question — &quot;was the code EDITED SINCE THIS RUN WAS DISPATCHED&quot; — against
+<a id="L97"></a>  97  /// `Assessed`&#39;s &quot;is the DISK AHEAD OF THE BUILD&quot;. They are true together, apart, or not at all,
+<a id="L98"></a>  98  /// and neither implies the other. A reader must not read a `Fresh` freshness as an in-sync
+<a id="L99"></a>  99  /// build, or an `InSync` source as code that was not edited mid-run.
+<a id="L100"></a> 100  [&lt;RequireQualifiedAccess&gt;]
+<a id="L101"></a> 101  type SourceSourceRefusal =
+<a id="L102"></a> 102    /// The run carries no session id, so there is no session whose build could be named.
+<a id="L103"></a> 103    | NoSessionToRead
+<a id="L104"></a> 104    /// The session id is well-formed but the registry has no record of that session.
+<a id="L105"></a> 105    | SessionNotKnown
+<a id="L106"></a> 106    /// A reading the daemon can put on the wire.
+<a id="L107"></a> 107    | Assessed of SourceState
+<a id="L108"></a> 108  
+<a id="L109"></a> 109  /// What one run says about the build it ran against, decided from what is available for it.
+<a id="L110"></a> 110  ///
+<a id="L111"></a> 111  /// A named session plus a registry that knows it plus a reading, if the caller has one, is
+<a id="L112"></a> 112  /// `Assessed` — the verdict, spelled on the wire by `SourceState.toWire`. Anything less is one of
+<a id="L113"></a> 113  /// the refusal cases, and a refusal produces NO `source` field: the plugin&#39;s `run_source_is_authoritative`
+<a id="L114"></a> 114  /// stays false, so it keeps asking the session list exactly as it did against a daemon with no such
+<a id="L115"></a> 115  /// field at all. Absence is never read as &quot;in sync&quot;.
+<a id="L116"></a> 116  ///
+<a id="L117"></a> 117  /// `readings` is `None` when the caller holds no way to get one (a publish site with no session
+<a id="L118"></a> 118  /// ops wired), which is `Assessed (Unknown LoadTimeNotReported ...)` rather than a refusal: the
+<a id="L119"></a> 119  /// session IS known and the honest answer to &quot;which build?&quot; is then &quot;could not be told&quot;, which the
+<a id="L120"></a> 120  /// plugin already understands as a non-authoritative verdict.
+<a id="L121"></a> 121  let runSourceOf
+<a id="L122"></a> 122    (sessionId: string option)
+<a id="L123"></a> 123    (readings: (unit -&gt; WorkerProtocol.SessionInfo option * WarmupContext option) option)
+<a id="L124"></a> 124    : SourceSourceRefusal =
+<a id="L125"></a> 125    match sessionId with
+<a id="L126"></a> 126    | None -&gt; SourceSourceRefusal.NoSessionToRead
+<a id="L127"></a> 127    | Some sid -&gt;
+<a id="L128"></a> 128      match readings with
+<a id="L129"></a> 129      | None -&gt; SourceSourceRefusal.Assessed (SourceState.Unknown (UnknownReason.LoadTimeNotReported &quot;no way to read the session registry was wired&quot;))
+<a id="L130"></a> 130      | Some read -&gt;
+<a id="L131"></a> 131        let (info, warmup) = read ()
+<a id="L132"></a> 132        match info with
+<a id="L133"></a> 133        | None -&gt; SourceSourceRefusal.SessionNotKnown
+<a id="L134"></a> 134        | Some _ -&gt; SourceSourceRefusal.Assessed (ofSessionRecord info warmup)
+<a id="L135"></a> 135  
+<a id="L136"></a> 136  /// Every listed session&#39;s source state, each read off the disk and the worker&#39;s own warmup report, all sessions at once. The
+<a id="L137"></a> 137  /// session list a client reads (`list_sessions`, `sessions://list`) takes this map, so each row says what was read for it.
+<a id="L138"></a> 138  let readAll
+<a id="L139"></a> 139    (warmupOf: string -&gt; System.Threading.Tasks.Task&lt;WarmupContext option&gt;)
+<a id="L140"></a> 140    (sessions: WorkerProtocol.SessionInfo list)
+<a id="L141"></a> 141    : System.Threading.Tasks.Task&lt;Map&lt;string, SourceState&gt;&gt; =
+<a id="L142"></a> 142    task {
+<a id="L143"></a> 143      let! readings =
+<a id="L144"></a> 144        sessions
+<a id="L145"></a> 145        |&gt; List.map (fun session -&gt;
+<a id="L146"></a> 146          task {
+<a id="L147"></a> 147            let sid = WorkerProtocol.SessionId.value session.Id
+<a id="L148"></a> 148            let! warmup = warmupOf sid
+<a id="L149"></a> 149            return sid, ofSession session warmup
+<a id="L150"></a> 150          })
+<a id="L151"></a> 151        |&gt; System.Threading.Tasks.Task.WhenAll
+<a id="L152"></a> 152      return Map.ofArray readings
+<a id="L153"></a> 153    }
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  /// What `targeted_verify` makes of a source state: current only when it is in sync, stale when files changed after the build,
+<a id="L156"></a> 156  /// and unknown otherwise (a rebuild in progress included), which it refuses just as it refuses stale. `artifact` names what
+<a id="L157"></a> 157  /// was loaded.
+<a id="L158"></a> 158  let loadedDefinitionOf (artifact: string) (source: SourceState) : Features.Verification.LoadedDefinitionState =
+<a id="L159"></a> 159    match source with
+<a id="L160"></a> 160    | SourceState.InSync _ -&gt; Features.Verification.LoadedDefinitionState.ConfirmedCurrent artifact
+<a id="L161"></a> 161    | SourceState.Stale (first :: _) -&gt;
+<a id="L162"></a> 162      Features.Verification.LoadedDefinitionState.ConfirmedStale (first.Path, &quot;the build this session loaded&quot;)
+<a id="L163"></a> 163    | SourceState.Stale [] -&gt; Features.Verification.LoadedDefinitionState.UnknownLoadState &quot;the source is stale, but no file was named&quot;
+<a id="L164"></a> 164    | SourceState.Rebuilding _
+<a id="L165"></a> 165    | SourceState.Unknown _ -&gt; Features.Verification.LoadedDefinitionState.UnknownLoadState (SourceState.describe source)
+<a id="L166"></a> 166  
+<a id="L167"></a> 167  /// `list_sessions`&#39; text: each session as `SessionOperations.formatSessionInfo` says it, with its source line under it. A
+<a id="L168"></a> 168  /// session the sources map has no reading for says it was not read, never that it is in sync.
+<a id="L169"></a> 169  let formatSessionListWithOwners
+<a id="L170"></a> 170    (now: DateTime)
+<a id="L171"></a> 171    (occupancy: Map&lt;string, SessionOperations.SessionOccupancy list&gt; option)
+<a id="L172"></a> 172    (sources: Map&lt;string, SourceState&gt;)
+<a id="L173"></a> 173    (owners: Map&lt;string, string&gt;)
+<a id="L174"></a> 174    (sessions: WorkerProtocol.SessionInfo list)
+<a id="L175"></a> 175    : string =
+<a id="L176"></a> 176    match sessions with
+<a id="L177"></a> 177    | [] -&gt; &quot;No active sessions.&quot;
+<a id="L178"></a> 178    | _ -&gt;
+<a id="L179"></a> 179      sessions
+<a id="L180"></a> 180      |&gt; List.map (fun info -&gt;
+<a id="L181"></a> 181        let sid = WorkerProtocol.SessionId.value info.Id
+<a id="L182"></a> 182        let occ = occupancy |&gt; Option.map (fun m -&gt; m |&gt; Map.tryFind sid |&gt; Option.defaultValue [])
+<a id="L183"></a> 183        let source = sources |&gt; Map.tryFind sid |&gt; Option.defaultValue (SourceState.Unknown UnknownReason.NotAssessed)
+<a id="L184"></a> 184        // A session an agent made says whether its owner is still here, above the source line (which stays last). A session
+<a id="L185"></a> 185        // a person made has no owner line.
+<a id="L186"></a> 186        let ownerLine =
+<a id="L187"></a> 187          match owners |&gt; Map.tryFind sid with
+<a id="L188"></a> 188          | Some line when line &lt;&gt; &quot;&quot; -&gt; sprintf &quot;\n  %s&quot; line
+<a id="L189"></a> 189          | Some _
+<a id="L190"></a> 190          | None -&gt; &quot;&quot;
+<a id="L191"></a> 191        sprintf &quot;%s%s\n  %s&quot; (SessionOperations.formatSessionInfo now occ info) ownerLine (SourceState.listLine source))
+<a id="L192"></a> 192      |&gt; String.concat &quot;\n\n&quot;
+<a id="L193"></a> 193      |&gt; sprintf &quot;%d active session(s):\n\n%s&quot; sessions.Length
+<a id="L194"></a> 194  
+<a id="L195"></a> 195  /// `formatSessionListWithOwners` for a caller that has no owner lines to show.
+<a id="L196"></a> 196  let formatSessionList
+<a id="L197"></a> 197    (now: DateTime)
+<a id="L198"></a> 198    (occupancy: Map&lt;string, SessionOperations.SessionOccupancy list&gt; option)
+<a id="L199"></a> 199    (sources: Map&lt;string, SourceState&gt;)
+<a id="L200"></a> 200    (sessions: WorkerProtocol.SessionInfo list)
+<a id="L201"></a> 201    : string =
+<a id="L202"></a> 202    formatSessionListWithOwners now occupancy sources Map.empty sessions
+<a id="L203"></a> 203  
+</pre></body></html>

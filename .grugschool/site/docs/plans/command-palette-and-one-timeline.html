@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A command palette and one timeline</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-command-palette-and-one-timeline">A command palette and one timeline</h1>
+<p>Roadmap item: <code>command-palette-and-one-timeline</code> (Exploring, Dashboard). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898.</p>
+<h2 id="work-order">Work order</h2>
+<p>Two deliverables, one shared idea. The palette is the first half and ships alone. The timeline is the second half and is large; its work order starts at step 7.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Palette: today every dashboard action is a button somewhere on the page or a key in <code>KeyBindings.all</code>, and there is no Ctrl+K. After the palette, Ctrl+K or a header button opens a <code>&lt;dialog&gt;</code> listing every action, typing narrows it, an action that cannot run now is listed greyed with its reason in the vocabulary the panels already use (<code>PaneRelevance.ReasonLine</code>), Enter runs the first match, and a destructive action asks first with the same sentence the key does.</p>
+<p>Timeline: today only evals have history (<code>EvalStore</code>, <code>EvalTimeline</code>); hot-reload verdicts, test runs and tweaks keep at most their last value. After the timeline, one strip per session shows all four kinds on one axis, a per-tab cursor scrubs it, a drawer shows what each entry recorded, and <code>get_message_journal</code> reads the same record instead of synthesising one from eval history.</p>
+<p>Outcome gates: palette, a headless Chromium journey (<code>DashboardMobileBrowserTests.fs</code> technique) that opens the palette by button and by Ctrl+K, types &ldquo;hot&rdquo;, sees only matching rows, presses Enter and observes the route's effect, presses Esc and finds focus back on the button, at 375, 768 and 1400 px, with zero console and <code>PatchElementsNoTargetsFound</code> errors. Timeline, the browser matrix in &ldquo;What done looks like&rdquo; plus one assertion per kind inside the journey that already drives that kind. Linux only; the Ctrl+K browser-shortcut collision is unproven in Firefox and in Chromium outside Playwright.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>Verified by reading on 2026-11-11.</p>
+<p>Palette:</p>
+<ul>
+<li><code>KeyBindings.all</code> is <code>SageFs/Dashboard.fs:230</code> (not ~192); <code>Confirmation</code> <code>:196</code>; <code>tableJson</code> <code>:261</code>; the inline keyboard script is the <code>sprintf</code> at <code>:347</code>. <code>Ctrl+K</code> appears nowhere in <code>Dashboard.fs</code> (grep count 0). <code>Ctrl+Tab</code> is bound at <code>:245</code>.</li>
+<li>The inline JS budget is 6,144 bytes (<code>SageFs.Tests/DashboardSnapshotTests.fs:858-867</code>), and <code>:842-856</code> forbids state management and GET fetches in inline scripts.</li>
+<li>The modal pattern is <code>SageFs/NewSessionDialogView.fs</code>: <code>Signals.NewSessionOpen</code> (<code>:30-45</code>), <code>SuggestDebounce = &quot;250ms&quot;</code> (<code>:26</code>), <code>showModal()</code> from a <code>Ds.effect</code> (<code>:36</code>).</li>
+<li><code>createEndpoints</code> is <code>Dashboard.fs:3848</code>; the action routes are literal strings at <code>:3932-4130</code> (<code>/dashboard/eval</code>, <code>/reset</code>, <code>/hard-reset</code>, <code>/cancel-eval</code>, <code>/switch-workflow</code>, <code>/clear-output</code>, <code>/hygiene/scan</code>, <code>/set-theme</code>, <code>/live-testing/enable</code>, <code>/disable</code>, <code>/session/create</code>, <code>/session/stop-others</code>, <code>/layout</code>, <code>/cohort/scrub</code>, <code>/cohort/seat</code>, and more). No <code>DashboardRoutes.fs</code> exists; the literals are inline.</li>
+<li><code>dashboard-follows-context</code> is Done. Its vocabulary is <code>PaneRelevance = OnPage | ReasonLine of name | NothingToShow of why</code> (<code>SageFs/PaneMenuView.fs:21-27</code>) computed by <code>relevanceOf (facts: PanelFacts) (pane: PanelId)</code> (<code>:76</code>); <code>PanelFacts</code> is built at <code>Dashboard.fs:1057</code>. The plan's <code>HiddenBecause</code> does not exist; use <code>PaneRelevance</code>.</li>
+<li><code>move-and-dock-dashboard-panes</code> is In progress (step 3 of 8): the six sidebar panels already move, close, reopen and reset from a Panels menu (<code>PaneMenuView.fs</code>), so <code>ShowPane</code>/<code>ClosePane</code>/<code>ResetLayout</code> have routes to call (<code>/dashboard/layout</code>, <code>:4103</code>).</li>
+<li>The per-tab scrub model: <code>renderCohortScrubControl</code> (<code>SageFs/DashboardFragments.fs:3776</code>), <code>DashboardStreamCommand.SetCohortViewingSeq</code> (<code>SageFs/DashboardTypes.fs:1646</code>), <code>StreamBurst.add</code> (<code>Dashboard.fs:792</code>), <code>Features.CohortScrubber</code> (<code>SageFs.Core/Features/CohortScrubber.fs</code>).</li>
+</ul>
+<p>Timeline:</p>
+<ul>
+<li>Eval: <code>Mcp.recordEvalForSession</code> (<code>SageFs/Mcp.fs:126</code>, called at <code>:1170</code>) into <code>FeatureHooks.recordEvalWithCost</code>; <code>CachedTimeline: EvalTimeline.TimelineState</code> (<code>SageFs.Core/Features/FeatureHooks.fs:25</code>, recorded at <code>:79</code>). <code>getEvalTimeline</code> <code>Mcp.fs:2980</code>. <code>getMessageJournal</code> is <code>Mcp.fs:2943</code>, comment &ldquo;synthesized from eval history&rdquo; at <code>:2942</code>; the tool is <code>McpTools.fs:2297</code>.</li>
+<li>Hot reload: <code>ensureReloadRelay</code> (<code>SageFs/DaemonMode.fs:3775</code>) posts <code>SessionCommand.ReloadObserved</code> (<code>SageFs.Core/SessionManager.fs:112</code>, handled <code>:1254</code>) and raises <code>ReloadReported</code>. Last verdict only.</li>
+<li>Test run: <code>TuiEvent.TestRunCompleted</code> dispatched at <code>SageFs/SageFsEffectHandler.fs:1157</code> and <code>:1190</code>; <code>formatTestRunCompletedEvent</code> at <code>McpServer.fs:2230</code>.</li>
+<li>Tweak: <code>TweakLog.LoggedEvent = { Id; At: int64; Event }</code> (<code>SageFs.Core/Features/Tweak/TweakLog.fs:195</code>), <code>At</code> is a sim-clock reading (<code>:64-66</code>); the journal path is <code>NudgeFs.journalPathFor</code> wired at <code>SageFs/EvalWriteBackWire.fs:94</code>; <code>SageFs/LiveBindingsTweakService.fs</code> exists. Which store is live is still untraced.</li>
+<li><code>SageFs/SseEvent.fs</code> has 22 cases (not 20). <code>SageFs.Core/TimeTravel.fs</code> and <code>ModelSnapshot.fs</code> have no caller outside their own files (grep); <code>RingBuffer.fs</code> exists.</li>
+<li>Lanes: <code>Features.CohortLanes.project : LedgerEntry list -&gt; LaneModel</code> (<code>SageFs.Core/Features/CohortLanes.fs:224</code>); the SVG is drawn by <code>CohortTerritory.toSvg</code> (named in <code>CohortLanes.fs:294</code>), not <code>CohortLanes.toSvg</code>.</li>
+<li>Simulation building blocks: <code>SageFs.Simulation/FaultInjection.fs</code> (fsproj <code>:50</code>), <code>RetentionSim.fs</code> and <code>RetentionSimInvariants.fs</code> (<code>:265-266</code>), tests <code>SageFs.Tests/RetentionSimDstTests.fs</code>.</li>
+<li>Browser journeys named in the plan all exist: <code>DashboardMobileBrowserTests.fs</code>, <code>HotReloadBrowserTests.fs</code>, <code>LiveTestingBrowserTests.fs</code>, <code>DashboardLiveBindingsTweakBrowserTests.fs</code>.</li>
+<li>Tool list budget: <code>RatchetBudgets.toolList</code> is 38,286 characters for the full catalog (<code>SageFs.Tests/RatchetBudgets.fs:462</code>). A longer <code>get_message_journal</code> description fails <code>ToolListBudgetTests</code>; the new description must be no longer than the old one or the budget is raised in the same commit with the reason, as the <code>:455-461</code> comment records earlier raises.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>Palette:</p>
+<ol>
+<li>Measure (one hour). Render one node with the typed <code>Ds.onEvent</code> and a <code>__window</code> modifier and read the attribute; if it passes through, Ctrl+K costs no inline bytes. Record the current inline JS byte count from the <code>DashboardSnapshotTests</code> message. Open the dashboard in a real Firefox and Chromium (headless screenshot only, per house rule) and note whether Ctrl+K reaches the page.</li>
+<li>RED, pure. <code>SageFs.Tests/DashboardCommandsTests.fs</code>, list <code>DashboardCommands</code>: &ldquo;WHY - every keyboard action that is not ClientOnly is a palette command with the same confirmation&rdquo;. Register in <code>SageFs.Tests/SageFs.Tests.fsproj</code> next to <code>DashboardSnapshotTests.fs</code> (line 239). Fails to compile. Commit red.</li>
+<li>GREEN, pure. <code>SageFs/DashboardCommands.fs</code>: <code>DashboardCommand</code>, <code>CommandAvailability = Available | Unavailable of PaneRelevance</code>, <code>catalogue : PanelFacts -&gt; SessionInfo list -&gt; Command list</code>, <code>Invoke = PostRoute of string | OpenSignal of string | Navigate of string</code>. Add to <code>SageFs/SageFs.fsproj</code> before <code>Dashboard.fs</code>. The property &ldquo;catalogue is total and every Unavailable has a non-empty reason&rdquo;.</li>
+<li>Edge. <code>SageFs/PaletteView.fs</code>: the <code>&lt;dialog&gt;</code>, <code>Signals.PaletteOpen</code>, <code>Signals.PaletteQuery</code>, one <code>&lt;button&gt;</code> per command with <code>Ds.show</code> over the lowercased search string, Enter through a <code>Ds.onEvent</code> expression. Snapshot test in <code>DashboardSnapshotTests.fs</code> that the dialog is in the shell and the JS budget still holds.</li>
+<li>Edge. The header &ldquo;Commands&rdquo; button and Ctrl+K: a <code>KeyBindings</code> row with <code>Effect.ClientOnly</code> if step 1 found the attribute route, else about 100 bytes in the keyboard script at <code>Dashboard.fs:347</code>. <code>dashboard.css</code> rows.</li>
+<li>Browser journey (the palette gate above) in <code>DashboardMobileBrowserTests.fs</code> style, run in <code>--integration-browser</code>.</li>
+</ol>
+<p>Timeline:</p>
+<ol start="7">
+<li>Measure (half a day). Count producer events during one <code>HotReloadBrowserTests</code> and one <code>LiveTestingBrowserTests</code> run; read <code>LiveBindingsTweakService.fs</code> and <code>EvalWriteBackWire.fs</code> and write down which tweak store is live and whether its <code>At</code> is wall time; run one eval through <code>/exec</code> and one through MCP in a test host and count <code>recordEvalForSession</code> calls.</li>
+<li>RED, pure. <code>SageFs.Tests/SessionTimelineTests.fs</code>, list <code>SessionTimeline</code>: &ldquo;WHY - an eval, a reload, a test run and a tweak recorded out of order come back in sequence order, each once&rdquo;, plus the capacity and <code>Evicted</code> properties. Commit red.</li>
+<li>GREEN, pure. <code>SageFs.Core/Features/SessionTimeline.fs</code> with the types in Design (<code>TimelineKind</code>, <code>TimelineEntry</code>, <code>TimelineCursor</code>, <code>Resolved</code>), a single-writer ring. Add to <code>SageFs.Core.fsproj</code> after <code>EvalTimeline.fs</code>.</li>
+<li><code>SageFs.Core/Features/TimelineOwner.fs</code> in the <code>CohortOwner.fs</code> style (mailbox, published immutable snapshot), and <code>SageFs.Simulation/SessionTimelineSim.fs</code> with invariants (a) to (e) and the double-door twin; registered in both fsproj files.</li>
+<li>Producer hooks, one commit each, file-disjoint: <code>Mcp.fs:126</code> (eval, deduplicated with the <code>/exec</code> door by session and cell), <code>DaemonMode.fs:3775</code> (reload), <code>SageFsEffectHandler.fs:1157</code> and <code>:1190</code> (test run), the tweak completion in <code>LiveBindingsTweakService.fs</code>. Each adds one call and one test through its own door.</li>
+<li><code>DashboardStreamCommand.SetTimelineCursor</code> beside <code>SetCohortViewingSeq</code> (<code>DashboardTypes.fs:1646</code>), a case in <code>StreamBurst.add</code> (<code>Dashboard.fs:792</code>), <code>SageFs/TimelineView.fs</code> (SVG marks with a shape per kind, labelled; range input with arrow keys; drawer), and the <code>#main</code> morph.</li>
+<li><code>getMessageJournal</code> (<code>Mcp.fs:2943</code>) reads the timeline; description in <code>McpTools.fs:2297</code> and <code>docs/mcp-tools.md</code> updated; trailer <code>Plugin: n/a no client reads this tool</code>. Per-kind browser assertions in the four journeys.</li>
+</ol>
+<p>DECISION: split the roadmap item in two (palette, timeline). Recommendation: yes, before step 7.
+DECISION: scrub is inspect-only for v1. Recommendation: yes; state restore is its own item.
+DECISION: Ctrl+K only, plus the button. Recommendation: yes.
+DECISION: in memory per session (recommended) or persisted beside the tweak log.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> the <code>catalogue</code> property and the ring cases before writing files.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (JS budget, tool list, type scale, glyphs).</li>
+<li>Filtered: <code>... --summary --filter-test-list &quot;DashboardCommands&quot;</code>, <code>&quot;SessionTimeline&quot;</code>, <code>&quot;Dashboard snapshot&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (TRUST <code>Trusted</code>); <code>--integration-browser --summary</code> for the palette and strip journeys; <code>--integration-hr</code> and <code>--integration-lt</code> for the reload and run entries.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Budgets only go down: the 6,144-byte inline JS cap, <code>RatchetBudgets.toolList</code>, <code>DashboardTypeScaleTests</code> (rem/em only, no px), <code>DashboardGlyphTests</code> (monochrome glyphs from the closed <code>Glyph</code> type, no emoji).</li>
+<li>Theme tokens: pick colours by meaning; a kind is told apart by shape and a word, never by colour alone.</li>
+<li>The &ldquo;one morph, one <code>#main</code>&rdquo; invariant: the dialog and the strip are part of the shell every render state composes, or the SSE morph throws <code>PatchElementsNoTargetsFound</code>.</li>
+<li>SAGE-005: <code>catalogue</code> takes <code>PanelFacts</code> and a typed list; <code>TimelineEntry</code> carries <code>SessionId</code> and a unit-of-measure seq, never two <code>int64</code>s side by side.</li>
+<li>No <code>let mutable</code> in the pure ring: the owner holds the mutable state at the edge.</li>
+<li>Timing: browser waits are <code>waitForSSE</code> on a morph, never a sleep; the simulation injects its clock.</li>
+<li><code>Mcp.fs</code> and <code>DaemonMode.fs</code> are the largest files in the repo and in <code>RatchetBudgets.fileSize</code>; a hook is one call, and the budget is not raised.</li>
+<li><code>McpTools.fs</code> and <code>docs/mcp-tools.md</code> are wire-surface files: those commits carry <code>Plugin:</code> trailers.</li>
+<li>Commit <code>.fsproj</code> files whole. Linux only.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Palette, steps 1 to 6: about a week. Timeline, steps 7 to 13: three weeks or more. Step 2 first; 3 and 4 serial; 5 after 1. Step 11's four hooks can run in parallel once step 9's types are committed. First commit: <code>test(palette): RED every keyboard action that is not client-only is a palette command</code> with <code>DashboardCommandsTests.fs</code> and the fsproj line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>State restore by scrubbing (<code>TimeTravel.fs</code>, <code>ModelSnapshot.fs</code>): unused code; a separate item with its own measurement of <code>SageFsModel</code> sharing.</li>
+<li>The live bindings and app output as movable panes: <code>move-and-dock-dashboard-panes</code>, in progress.</li>
+<li>Ctrl+Shift+P and other bindings: only if someone asks.</li>
+<li>Persisting the timeline across daemon restarts.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">palette M, timeline L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: every keyboard action is a palette command. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<p>The item is two things with one shared idea (the dashboard's actions and events as data). They can ship separately: the palette
+is small and should go first, the timeline is large.</p>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Ctrl+K (and a visible button) opens a palette listing every dashboard action. Typing narrows the list. An action that cannot run
+right now is listed greyed out with the reason in one line, in the vocabulary of <code>dashboard-follows-context</code>. Enter runs the
+first match, and a destructive action asks first, as the keyboard shortcuts do. Separately, a timeline strip shows one
+session's evals, hot-reload saves, test runs and tweaks on one axis, each kind distinguishable without colour. You can drag a
+cursor along it, or use the arrow keys, and a detail drawer shows what that entry recorded. &ldquo;Back to live&rdquo; returns. The cursor
+is yours: another tab keeps following live. The outcome gate is a browser matrix over {empty timeline, one kind, all four kinds,
+a ring that has wrapped} x {live, scrubbed to the middle, scrubbed to an evicted entry} x {375, 768, 1400 px}, plus, for each kind,
+an assertion inside the browser journey that already drives that kind.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified by reading the code.</p>
+<p>Palette side:</p>
+<ul>
+<li>Keys are data: <code>KeyBindings.all</code> in <code>SageFs/Dashboard.fs</code> (line 230 on 2026-11-11) lists each binding with <code>Keys</code>, <code>Shown</code>, <code>Help</code>,
+<code>Effect</code> and <code>Confirm</code>, and <code>tableJson</code> feeds the one inline keyboard script. <code>Ctrl+K</code> is not bound. The script already
+handles <code>Ctrl+Tab</code>, <code>Ctrl+=</code>, <code>Ctrl+-</code>, and clicks the viewing card's Stop button for confirmed stops.</li>
+<li>The inline JavaScript is capped at 6144 bytes (<code>DashboardSnapshotTests.fs</code>, &ldquo;total inline JS payload is under 6KB&rdquo;), and a
+second test requires no state management in it. A palette written as script would fight that budget; one written as
+Datastar attributes does not touch it.</li>
+<li>The pattern for a modal is <code>NewSessionDialogView.fs</code>: a native <code>&lt;dialog&gt;</code> with <code>Ds.effect</code> calling <code>showModal()</code> from a signal
+(<code>Signals.NewSessionOpen</code>), <code>Ds.preserveAttr &quot;open&quot;</code>, and a <code>close</code> handler folding Esc back into the signal. It debounces typing
+with Datastar's own <code>250ms</code> modifier (<code>SuggestDebounce</code>).</li>
+<li>The actions are existing routes. <code>Dashboard.fs</code> <code>createEndpoints</code> (line 3848 on 2026-11-11) maps (lines 3932 to 4130) among others:
+<code>/dashboard/session/create</code>, <code>/dashboard/reset</code>, <code>/dashboard/hard-reset</code>, <code>/dashboard/cancel-eval</code>, <code>/dashboard/clear-output</code>,
+<code>/dashboard/switch-workflow</code>, <code>/dashboard/live-testing/enable</code> and <code>/disable</code>, <code>/dashboard/set-theme</code>,
+<code>/dashboard/hygiene/scan</code> and <code>/tidy/{plan}</code>, <code>/dashboard/session/switch/{id}</code>, <code>/dashboard/settings</code> (page). The palette needs
+no new action routes.</li>
+<li>A scrubber exists for the cohort: <code>renderCohortScrubControl</code> (<code>SageFs/DashboardFragments.fs:3776</code>, a range input posting <code>/dashboard/cohort/scrub</code>),
+<code>DashboardStreamCommand.SetCohortViewingSeq</code> (<code>SageFs/DashboardTypes.fs:1646</code>) on the tab's own channel, and the pure <code>CohortScrubber</code> (<code>SageFs.Core/Features/CohortScrubber.fs</code>). It is the model for a
+per-tab cursor. It builds its post with a hand-written <code>@post('...')</code> string in <code>Ds.onEvent</code>; the new cursor should use the
+typed builders.</li>
+</ul>
+<p>Timeline side, event by event:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Where it is recorded today</th>
+<th>What is kept</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Eval</td>
+<td><code>FeatureHooks.recordEvalWithCost</code> into <code>FeaturePushState.History</code> (<code>EvalStore</code>, bounded to a byte budget and a cell cap), and <code>CachedTimeline</code> (<code>EvalTimeline</code>, <code>FeatureHooks.fs:25</code>, <code>:79</code>)</td>
+<td>per-session store via <code>Mcp.recordEvalForSession</code> (<code>Mcp.fs:126</code>), and a global store for the <code>/exec</code> door that has no MCP connection, so two feeds exist</td>
+</tr>
+<tr>
+<td>Hot reload</td>
+<td><code>ensureReloadRelay</code> in <code>DaemonMode.fs</code> (line 3775) receives each worker verdict, posts <code>SessionManager.ReloadObserved</code> (<code>SessionManager.fs:112</code>) and triggers <code>ReloadReported</code></td>
+<td>only the last verdict, in <code>SessionInfo.Reload</code>. No history</td>
+</tr>
+<tr>
+<td>Test run</td>
+<td><code>SageFsEffectHandler.fs</code> (lines 1157, 1190) dispatches <code>TuiEvent.TestRunCompleted</code>; <code>McpServer.fs:2230</code> emits <code>test_run_completed</code></td>
+<td><code>LiveTestState</code> keeps per-test <code>History</code> (the previous duration) and <code>LastTiming</code>; no list of runs</td>
+</tr>
+<tr>
+<td>Tweak</td>
+<td><code>SageFs.Core/Features/Tweak/TweakLog.fs</code> (an event-sourced <code>EventLog</code> with <code>At: int64</code> from a &ldquo;sim clock&rdquo;) and the nudge journal (<code>NudgeFs.journalPathFor</code>, used by <code>LiveBindingsTweakService</code>)</td>
+<td>two stores; I did not trace which is the live one</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>get_message_journal</code> (<code>Mcp.fs:2943</code>, tool at <code>McpTools.fs:2297</code>) is &ldquo;synthesized from eval history&rdquo;: it builds a <code>MessageJournal.Journal</code> from
+<code>EvalHistory</code> code strings with source <code>&quot;eval&quot;</code>. There is no real journal of events. <code>get_eval_timeline</code> and
+<code>get_session_filmstrip</code> read the same eval history. <code>sagefs.nvim</code> and <code>sagefs-vscode</code> consume only the <code>eval_timeline</code> SSE event
+(sparkline stats); neither calls <code>get_message_journal</code>.</li>
+<li><code>SageFs.Core/TimeTravel.fs</code> and <code>ModelSnapshot.fs</code> implement a ring of immutable model snapshots with step back and forward.
+I found no caller outside their own files, so they are unused. <code>SageFs.Core/RingBuffer.fs</code> is the copy-on-write ring (each push
+copies the whole backing array).</li>
+<li><code>SseEvent</code> (<code>SageFs/SseEvent.fs</code>) has 22 cases on two channels (counted 2026-11-11); none is a timeline entry.</li>
+</ul>
+<p>So the sources exist, but only evals have history. Hot-reload verdicts, test runs and tweaks each need a recorder.</p>
+<h2 id="design">Design</h2>
+<h3 id="palette">Palette</h3>
+<pre><code class="language-fsharp">type CommandAvailability =
+  | Available
+  | Unavailable of because: PaneRelevance          // the case type dashboard-follows-context built (SageFs/PaneMenuView.fs:21)
+
+type Confirmation = NoPrompt | AskFirst of prompt: string      // reuse KeyBindings.Confirmation
+
+type DashboardCommand =
+  | NewSession | StopViewingSession | ResetSession | HardResetSession | CancelEval | ClearOutput
+  | SwitchWorkflowTo of SessionWorkflow | EnableLiveTesting | DisableLiveTesting
+  | SwitchToSession of SessionId | OpenSettings | OpenEvaluate | SetTheme of themeName: string
+  | ScanWorkspace | TidyWorkspace
+  | ShowPane of PaneId | ClosePane of PaneId | ResetLayout          // from move-and-dock-dashboard-panes
+  | OpenFrictionPreview                                            // from friction-reports-you-can-read-first
+</code></pre>
+<p><code>DashboardCommands.catalogue : PanelFacts -&gt; SessionInfo list -&gt; Command list</code> is pure and exhaustive. Each <code>Command</code> carries
+a label, a group, search keywords, availability, a confirmation and an <code>Invoke</code>: <code>PostRoute of string</code> (a <code>DashboardRoutes</code>
+literal), <code>OpenSignal of signalName</code>, or <code>Navigate of href</code>. A test requires every <code>KeyBindings.Effect</code> other than <code>ClientOnly</code>
+to have a command with the same confirmation, so the two lists cannot drift.</p>
+<p>Render: the palette is a <code>&lt;dialog id=&quot;palette&quot;&gt;</code> in the shell, always present, driven by <code>Signals.PaletteOpen</code>, with
+<code>Ds.effect</code> for <code>showModal()</code>, an input bound to <code>Signals.PaletteQuery</code>, and one <code>&lt;button&gt;</code> per command. Filtering is client side
+and instant: each row has <code>Ds.show</code> over a search string the server rendered (label plus keywords, lowercased) and the query.
+Availability is server truth in the morph, so a command that becomes unavailable updates with the next push; the query is a
+signal, so a morph never clears it. Enter runs the first visible, enabled row through a short <code>Ds.onEvent</code> expression (an
+attribute, so the inline script budget is untouched). Ctrl+K needs one line in the keyboard script (about 100 bytes) that clicks a visible
+&ldquo;Commands&rdquo; button, the same trick the stop shortcut uses, or a <code>Ds.onEvent</code> with the <code>__window</code> modifier if the typed builder
+passes it through (measure first).</p>
+<h3 id="timeline">Timeline</h3>
+<p>New vertical slice in <code>SageFs.Core/Features/SessionTimeline.fs</code> (pure) plus <code>TimelineOwner.fs</code> (a mailbox owner in the style
+of <code>CohortOwner.fs</code>/<code>ManifestOwner.fs</code>, publishing an immutable snapshot that readers dereference without touching the mailbox).</p>
+<pre><code class="language-fsharp">type TimelineKind =
+  | EvalRan of cell: int * outcome: EvalStatus * durationMs: int64
+  | HotReloadSaved of file: string * verdict: ReloadCase * patched: int * considered: int
+  | TestRunFinished of passed: int * failed: int * skipped: int * durationMs: int64
+  | TweakWritten of binding: string * undone: UndoState        // UndoState = Applied | Undone | RolledBack
+
+type TimelineEntry = { Seq: int64&lt;timelineSeq&gt;; At: DateTimeOffset; Session: SessionId; Kind: TimelineKind }
+
+type TimelineCursor = AtLive | AtEntry of Seq: int64&lt;timelineSeq&gt;      // per tab, a DU not an option
+type Resolved = Live | Entry of TimelineEntry | Evicted of Seq: int64&lt;timelineSeq&gt; * oldestKept: int64&lt;timelineSeq&gt;
+</code></pre>
+<p>An entry holds identifiers and small numbers and carries no payload. The detail drawer asks the owner of the payload (<code>EvalStore</code> by
+cell, <code>SessionInfo.Reload</code> or the stored facts for a save, the test summary, the tweak log), so the timeline never duplicates
+what is already bounded elsewhere. The ring is per session, capacity 2000, newest wins; <code>Evicted</code> is a real answer, so a cursor
+on an evicted entry says so instead of showing a wrong one.</p>
+<p>Producers, four small hooks, one per file: eval at <code>Mcp.recordEvalForSession</code> and its <code>/exec</code> twin (deduplicated by session and
+cell id); hot reload at <code>ensureReloadRelay</code>; test run at the <code>TestRunCompleted</code> dispatch; tweak at the nudge completion. Each
+posts a command to the owner; none blocks the producer.</p>
+<p>Scrub means &ldquo;inspect an entry&rdquo;. It does not restore state. Restoring REPL bindings at a past moment needs snapshots the product does
+not take, and <code>TimeTravel.fs</code> is unused. The honest v1 shows, per kind, what was recorded (eval code, result and the existing
+<code>EvalDiff</code> against the previous eval; the reload verdict, declarations and suggested action; the run tally and failing tests;
+the tweak's before and after). Whether to go further is a decision below.</p>
+<p>The cursor is per tab: <code>DashboardStreamCommand.SetTimelineCursor</code> beside <code>SetCohortViewingSeq</code>, with a case in <code>StreamBurst.add</code>
+(<code>Dashboard.fs:792</code>) so a burst keeps the last cursor. The strip is part of the snapshot and the one <code>#main</code> morph, drawn
+as SVG marks the way <code>CohortTerritory.toSvg</code> draws the lanes <code>Features.CohortLanes.project</code> builds: one lane per kind, a distinct shape per kind, each mark labelled
+for screen readers, a range input with arrow-key stepping. At 480 px and below the strip scrolls horizontally inside its own
+box and the drawer stacks under it.</p>
+<p><code>get_message_journal</code> is rewritten to read this timeline. Same tool, same arguments, so no new tool and no catalogue growth
+(the catalogue is about 28,000 tokens already); only its description changes, from &ldquo;synthesized from eval history&rdquo; to the
+real thing. The <code>eval_timeline</code> SSE event the editors read is unchanged.</p>
+<p>Persistence: in memory, for the life of the session. A daemon restart empties it. Nothing is added to the binary manifest.</p>
+<p>Wire and clients: the palette and strip are dashboard-only. The <code>get_message_journal</code> change touches <code>Mcp.fs</code> and
+<code>docs/mcp-tools.md</code> (a wire-surface file by the repo's list), so those commits carry <code>Plugin: n/a no client reads this tool</code>
+(I grepped <code>sagefs.nvim/lua</code> and <code>sagefs-vscode/src</code> and found no use), and <code>DashboardTypes.fs</code> commits carry
+<code>Plugin: n/a dashboard markup only</code>. <code>apiVersion</code> stays 4: the tool's text gains entries, it loses none.</p>
+<p>Files: new <code>DashboardCommands.fs</code>, <code>PaletteView.fs</code>, <code>SessionTimeline.fs</code>, <code>TimelineOwner.fs</code>, <code>TimelineView.fs</code>,
+<code>DashboardRoutes.fs</code> (shared with the context plan); changed <code>Dashboard.fs</code>, <code>DashboardTypes.fs</code>, <code>DashboardFragments.fs</code>
+(shell), <code>Mcp.fs</code>, <code>DaemonMode.fs</code>, <code>SageFsEffectHandler.fs</code>, <code>LiveBindingsTweakService.fs</code>, <code>dashboard.css</code>.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>DashboardCommandsTests</code>: &ldquo;every keyboard action that is not client-only is a palette command with the same confirmation&rdquo;.
+Compile-red.</li>
+<li><code>SessionTimelineTests</code>: &ldquo;an eval, a reload, a test run and a tweak recorded out of order come back in sequence order, each
+once&rdquo;. Compile-red.</li>
+<li>Properties: capacity is never exceeded and the newest N are kept; <code>Resolved</code> of an evicted seq is <code>Evicted</code>, never another
+entry; <code>catalogue</code> is total over generated facts and every <code>Unavailable</code> has a non-empty reason.</li>
+<li>Palette outcome: Playwright types &ldquo;hot&rdquo; and sees only matching rows, presses Enter and the action's route is hit (a
+loopback request log or the effect on the page), and Esc returns focus to the button that opened it.</li>
+<li>Mutation: a <code>Mutant</code> that drops the confirmation, one that drops the dedupe.</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/SessionTimelineSim.fs</code>, <code>SessionTimelineSimInvariants.fs</code>, tests <code>SessionTimelineSimDstTests.fs</code>,
+after <code>RetentionSim.fs</code>). Pool: two sessions, four producers, two tabs. Ops: the four producer events with reorder and
+duplicate faults (<code>FaultInjection.fs</code>), <code>EvalViaExecDoor</code> and <code>EvalViaMcpDoor</code> for the same cell, <code>SessionStopped</code>, <code>TabScrubs</code>,
+<code>TabGoesLive</code>, <code>RingFills</code>. Invariants: (a) sequence numbers are strictly increasing in storage order; (b) the ring holds the
+newest <code>capacity</code> entries with no gap at the new end; (c) one producer event gives exactly one entry; (d) a tab's cursor never
+moves because another tab's did; (e) an <code>AtEntry</code> cursor resolves to that entry or to <code>Evicted</code>. Twin: record on both eval doors
+without the dedupe, which violates (c). Clock injected, no waits.</p>
+<p>Outcome gates: the in-memory browser matrix above (<code>DashboardMobileBrowserTests.fs</code> technique). Per kind, an extra assertion in the
+journey that already drives it: the eval entry in the browser dashboard journey, the reload entry in <code>HotReloadBrowserTests.fs</code>
+(<code>--integration-hr</code>), the run entry in <code>LiveTestingBrowserTests.fs</code> (<code>--integration-lt</code>), the tweak entry in
+<code>DashboardLiveBindingsTweakBrowserTests.fs</code>. Each waits on an SSE morph (<code>waitForSSE</code>), never a sleep, and checks zero console
+and <code>PatchElementsNoTargetsFound</code> errors.</p>
+<h2 id="steps-1">Steps</h2>
+<p>Palette (first, about a week):</p>
+<ol>
+<li>RED test 1. <code>DashboardCommands.fs</code> and <code>DashboardRoutes.fs</code> literals. Owns those files and <code>DashboardCommandsTests.fs</code>.</li>
+<li><code>PaletteView.fs</code>: dialog, query signal, rows, Enter. Owns <code>PaletteView.fs</code>, <code>dashboard.css</code>.</li>
+<li>Ctrl+K and the header button. Owns the keyboard script and <code>KeyBindings</code> in <code>Dashboard.fs</code>.</li>
+<li>Availability from <code>decisions</code>; browser journey. Needs the context plan.</li>
+</ol>
+<p>Timeline (after the palette):</p>
+<ol start="5">
+<li>RED test 2 and the pure <code>SessionTimeline.fs</code> with properties. Owns the new file and tests.</li>
+<li><code>TimelineOwner.fs</code> and the simulation with its twin. Parallel with 5 once the types exist.</li>
+<li>Producer hooks, one per sub-agent, file-disjoint: <code>Mcp.fs</code>, <code>DaemonMode.fs</code>, <code>SageFsEffectHandler.fs</code>,
+<code>LiveBindingsTweakService.fs</code>. Each adds a recorder call and a test through its own door.</li>
+<li><code>SetTimelineCursor</code>, the strip and the drawer. Owns <code>TimelineView.fs</code>, <code>Dashboard.fs</code> (stream region), <code>DashboardTypes.fs</code>.</li>
+<li><code>get_message_journal</code> reads the timeline; docs line; per-kind browser assertions.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Does the typed <code>Ds.onEvent</code> pass a <code>__window</code> modifier through to <code>data-on:keydown__window</code>? Experiment: render one node and
+read the attribute. If it does, Ctrl+K costs no inline bytes. Also confirm in real Chromium and Firefox windows that
+<code>preventDefault</code> on Ctrl+K stops the address-bar focus; Playwright dispatches to the page, so it cannot show this. I have not
+verified it.</li>
+<li>How often do producers fire and how big is a ring? Experiment: count entries during the existing live-testing and hot-reload
+journeys, and measure the retained size of 2000 entries. <code>RingBuffer.push</code> copies the whole backing array per push; at 2000
+entries that is a 16 KB copy per event, probably fine at a few events per second, and a single-writer mutable ring in the
+owner is the fallback.</li>
+<li>Is the eval double feed real? Run one eval through <code>/exec</code> and one through MCP in a test host and count timeline calls.</li>
+<li>Which tweak store is live, and is its <code>At</code> wall time or a simulated clock? Read <code>LiveBindingsTweakService.fs</code> and
+<code>EvalWriteBackWire.fs</code>; the timeline needs real timestamps.</li>
+<li>Does <code>SageFsModel</code> structural sharing make a snapshot ring affordable? Only needed if Will wants state scrubbing.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Ctrl+K collides with browser shortcuts (Firefox search, Chromium omnibox on some platforms). The visible button is the
+fallback.</li>
+<li>A timeline that is empty after every daemon restart may disappoint; say so in the drawer (&ldquo;kept for this session only&rdquo;).</li>
+<li>The producer hooks sit in the largest files in the repo (<code>Mcp.fs</code>, <code>DaemonMode.fs</code>); keep each hook to a call and a test.</li>
+<li>Depends on <code>dashboard-follows-context</code> (availability reasons) and <code>move-and-dock-dashboard-panes</code> (pane commands, the strip as
+a pane). <code>friction-reports-you-can-read-first</code> supplies one command.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>Palette M (about a week). Timeline L (three weeks or more: four recorders, an owner, a strip, a drawer, a simulation). Overall L;
+splitting the roadmap item in two is cleaner.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Split into two roadmap items, palette first? Recommend yes.</li>
+<li>Scrub as inspect-only for v1, or invest in state snapshots? Recommend inspect-only; state restore is a separate item with its
+own measurement.</li>
+<li>Ctrl+K only, or also Ctrl+Shift+P? Recommend Ctrl+K plus the button, and add the second only if someone asks.</li>
+<li>Keep the timeline in memory per session (recommended), or persist it beside the tweak log?</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

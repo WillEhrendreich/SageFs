@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Contributing to SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="contributing-to-sagefs">Contributing to SageFs</h1>
+<p>Welcome. SageFs is open source and I'm glad of any help, whether that's a typo, a doc fix, a bug report or a whole feature. If you're from the F# community and want to pitch in, you're in the right place.</p>
+<h2 id="quick-links">Quick Links</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">What</th>
+<th style="text-align: left;">Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Report a bug</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/issues/new?labels=bug">GitHub Issues</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Suggest a feature</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/issues/new?labels=enhancement">GitHub Issues</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Ask a question</td>
+<td style="text-align: left;"><a href="https://github.com/WillEhrendreich/SageFs/discussions">GitHub Discussions</a> or open an issue</td>
+</tr>
+<tr>
+<td style="text-align: left;">Code standards</td>
+<td style="text-align: left;"><a href="AGENTS.md">AGENTS.md</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="getting-started">Getting Started</h2>
+<h3 id="prerequisites">Prerequisites</h3>
+<ul>
+<li>The .NET SDK that <code>global.json</code> pins, which is the stable .NET 11 SDK (<code>11.0.100</code>, with <code>allowPrerelease</code> off; <code>rollForward</code> is <code>latestFeature</code>, so a later 11.0.1xx feature band also works). The repo builds for <code>net11.0</code> by default, and the shipped tool (<code>SageFs</code>, <code>SageFs.Core</code>, <code>SageFs.Host</code>) multi-targets <code>net10.0;net11.0</code> so a .NET 10 user can install it. Get the SDK from <a href="https://dotnet.microsoft.com/download/dotnet/11.0">dotnet.microsoft.com/download/dotnet/11.0</a></li>
+<li>Git</li>
+<li>An editor: VS Code with Ionide, Neovim, Rider, or your preference</li>
+</ul>
+<h3 id="clone-and-build">Clone and Build</h3>
+<pre><code class="language-bash">git clone https://github.com/WillEhrendreich/SageFs.git
+cd SageFs
+dotnet fsi build.fsx
+</code></pre>
+<p>The build script (one step) clones the <a href="https://github.com/WillEhrendreich/ModelContextProtocolSdk">forked MCP SDK</a>, packs it into a local <code>mcp-sdk-nupkg/</code> directory, and builds the solution. This is necessary because <code>nuget.config</code> points at that local directory as a package source. It also lists <code>harmony-nupkg/</code> as a source. That one holds the packed Harmony fork (<code>SageFs.Harmony</code>, built from <a href="https://github.com/WillEhrendreich/LibHarmony">LibHarmony</a> with a patched MonoMod so detours work on .NET 11), and the package is checked in, so there is nothing to fetch for it.</p>
+<blockquote>
+<p><strong>Why a forked MCP SDK?</strong> SageFs depends on a fork of <code>ModelContextProtocol</code> with additional features not yet upstream. The fork is public. The build script clones and packs it automatically, so there are no manual steps.</p>
+</blockquote>
+<p>After the first run, <code>dotnet build</code> works normally (the <code>mcp-sdk-nupkg/</code> directory persists). If you get <code>NU1301: The local source 'mcp-sdk-nupkg' doesn't exist</code>, re-run <code>dotnet fsi build.fsx</code> to regenerate it.</p>
+<h3 id="build-script">Build Script</h3>
+<pre><code class="language-bash">dotnet fsi build.fsx              # fetch MCP SDK + build (first-time setup)
+dotnet fsi build.fsx -- test      # build + run tests
+dotnet fsi build.fsx -- install   # build + pack + install as global tool
+dotnet fsi build.fsx -- ext       # build + package + install editor extensions
+dotnet fsi build.fsx -- all       # everything
+</code></pre>
+<h3 id="install-your-local-build">Install Your Local Build</h3>
+<pre><code class="language-bash">dotnet pack SageFs -o nupkg
+dotnet tool install --global SageFs --add-source ./nupkg --no-cache
+</code></pre>
+<p>Now <code>sagefs</code> on your PATH is your locally-built version.</p>
+<h3 id="run-it">Run It</h3>
+<pre><code class="language-bash"># Start the daemon. It starts bare and waits for a client to create a session
+sagefs
+
+# Create a session for any F# project from an editor integration, an MCP client or the dashboard
+# Dashboard: http://localhost:37750/dashboard
+</code></pre>
+<h2 id="project-structure">Project Structure</h2>
+<pre><code>SageFs.Core/       — Shared engine, session, testing, persistence, and protocol logic (start here!)
+SageFs/            — CLI tool, daemon, MCP server, dashboard, plus retained deprecated TUI source
+SageFs.Host/       — The worker process the daemon spawns per session
+SageFs.FsiHost/    — The isolated FSI host: the FSI session, your running code, the hot reload and live testing agent
+SageFs.Simulation/ — Deterministic simulation (DST) models that fold the real cores
+SageFs.Tests/      — Expecto test project (thousands of tests; the README badge is auto-derived)
+sagefs-vscode/     — VS Code extension (F# via Fable → JavaScript)
+docs/              — User docs, design decisions, troubleshooting and feature references
+</code></pre>
+<p>The Neovim plugin lives in a separate repo: <a href="https://github.com/WillEhrendreich/sagefs.nvim">sagefs.nvim</a>.</p>
+<p>The built-in SageTUI client and legacy TUI are deprecated; their source stays inside <code>SageFs/</code>. Do not extend them as current product surfaces. The <code>SageFs.Gui</code> Raylib frontend and the Visual Studio extension were removed on 2026-11-03 and are in git history. The Raylib application and game demos under <code>samples/</code> remain valuable examples of SageFs game-project support and should be preserved.</p>
+<p><strong>Good starting points for reading code:</strong></p>
+<ul>
+<li><code>SageFs/DaemonMode.fs</code>, daemon composition and client routing</li>
+<li><code>SageFs/Dashboard.fs</code>, current browser dashboard</li>
+<li><code>SageFs/McpServer.fs</code> and <code>SageFs/McpTools.fs</code>. MCP transport and tools</li>
+<li><code>SageFs.Tests/</code>, the test project shows how every module is exercised</li>
+</ul>
+<h2 id="debugging-sagefs">Debugging SageFs</h2>
+<p>This is the section your friend probably wants. Here's how to actually debug and develop SageFs day-to-day.</p>
+<h3 id="the-development-loop">The Development Loop</h3>
+<p>SageFs is its own development environment. The recommended workflow is:</p>
+<pre><code>1. Run SageFs against the test project
+2. Use the live FSI session to iterate on code
+3. Write tests in the REPL, see them fail, make them pass
+4. Save proven code to .fs files
+5. Rebuild and verify
+</code></pre>
+<h3 id="step-by-step-your-first-debugging-session">Step-by-Step: Your First Debugging Session</h3>
+<p><strong>1. Start SageFs against its own test project:</strong></p>
+<pre><code class="language-bash">sagefs
+</code></pre>
+<p>Then create a session for <code>SageFs.Tests/SageFs.Tests.fsproj</code> from your editor, MCP client, or the dashboard. That session loads the project into a live F# Interactive session with hot reload.</p>
+<p><strong>2. Connect your editor.</strong> SageFs serves MCP at <code>http://localhost:37749/</code> (streamable HTTP) and <code>http://localhost:37749/sse</code> (legacy SSE). If you're using VS Code with the SageFs extension, it auto-connects. For other editors and for an agent (<code>claude mcp add sagefs -- sagefs mcp</code>), see the <a href="Readme.md">README</a> and <a href="docs/agents.md">docs/agents.md</a>.</p>
+<p><strong>3. Edit a <code>.fs</code> file and save.</strong> SageFs notices the change (the watcher waits 200 ms for a burst of write events to settle), brings the session up to date, and if you have live testing enabled, the affected tests re-run. In the Hot Reload workflow the changed functions are patched into the running process instead. <a href="docs/hot-reload.md">docs/hot-reload.md</a> says what patches and what restarts.</p>
+<p><strong>4. Run tests from the SageFs session</strong> (not <code>dotnet test</code>). The <code>run_tests</code> MCP tool, the dashboard and your editor all ask the same live-testing engine. To run one module from the REPL:</p>
+<pre><code class="language-fsharp">Expecto.Tests.runTestsWithCLIArgs [] [||] SageFs.Tests.SomeModule.tests;;
+</code></pre>
+<blockquote>
+<p><strong>Signature note:</strong> <code>runTestsWithCLIArgs</code> takes <code>(cliArguments: string list, argv: string[], test: Test)</code>, and the <strong>third argument is a single <code>Test</code> value</strong>, not an array. A <code>[&lt;Tests&gt;]</code> module binding like <code>SomeModule.tests</code> is already a single combined <code>Test</code>; do NOT wrap it in <code>[| ... |]</code>. Passing an array lands it in the <code>argv</code> slot and produces the confusing error <code>expected string but got Test</code>.</p>
+</blockquote>
+<p><strong>5. Check the verdict, not the colour.</strong> The direct runner ends with a <code>TRUST</code> line: <code>Trusted</code> (unfiltered, everything registered ran, nothing failed), <code>NarrowedRun</code> (it passed, but a filter narrowed it), <code>TestsFailed</code>, <code>NothingRan</code>, or <code>CountMismatch</code>. The last two exit with 3, because a run that executed nothing is not a green run. A filtered run is never the acceptance check. The table and the filter traps are in <a href="AGENTS.html#filters-filter-test-list-matches-lists-filter-test-case-matches-leaves">AGENTS.md</a>.</p>
+<h3 id="debugging-with-breakpoints">Debugging with Breakpoints</h3>
+<p>For traditional breakpoint debugging:</p>
+<pre><code class="language-bash"># Build in Debug configuration (default)
+dotnet build
+
+# Attach your debugger to the SageFs process, or:
+# Run the test project directly with a debugger attached
+dotnet run --project SageFs.Tests -- --filter &quot;test name&quot;
+</code></pre>
+<p>VS Code: Use the built-in .NET debugger. Create a <code>launch.json</code> that targets <code>SageFs.Tests.dll</code>.</p>
+<p>Visual Studio / Rider: Open <code>SageFs.slnx</code>, set <code>SageFs.Tests</code> as the startup project, and hit F5.</p>
+<h3 id="performance-guards">Performance guards</h3>
+<p>Performance is guarded locally, in the normal test run, not by a separate CI
+job on noisy shared runners. The heavyweight BenchmarkDotNet suite was removed:
+it gated releases on microbenchmark variance for paths no user feels (the
+deprecated TUI, features with no product consumer), while the one benchmark that
+measured a real hot path, the per-eval binding-scope rebuild, was never in the
+threshold gate at all.</p>
+<p>In its place, <code>PerfTests.fs</code> carries lightweight guards that run every time you
+run the suite. They assert <strong>algorithmic scaling ratios</strong> (<code>PerfBudget.fs</code>)
+rather than absolute wall-clock budgets: the ratio of a large-workload cost to a
+small one isolates the algorithm's growth and is independent of how fast or busy
+the machine is, so the check is meaningful locally and never flakes. The current
+guard proves <code>recordEval</code> stays sub-linear as the eval history grows (the O(n^2)
+regression the roast flagged). Add a new guard the same way when you touch a
+genuine hot path; do heavier one-off profiling ad hoc in the REPL.</p>
+<h3 id="the-packreinstall-cycle">The Pack/Reinstall Cycle</h3>
+<p>When you change SageFs's own source code (anything in <code>SageFs/</code> or <code>SageFs.Core/</code>), you need to rebuild and reinstall:</p>
+<pre><code class="language-bash"># Stop the running instance, rebuild, repackage, reinstall
+dotnet build &amp;&amp; dotnet pack SageFs -o nupkg
+dotnet tool update --global SageFs --add-source ./nupkg --no-cache
+</code></pre>
+<p>Then restart SageFs. If you only changed test code, a simpler rebuild is enough, no reinstall needed.</p>
+<h3 id="viewing-logs">Viewing Logs</h3>
+<ul>
+<li><strong>Daemon console</strong>: real-time output in the terminal where SageFs is running</li>
+<li><strong>Dashboard</strong>, <code>http://localhost:37750/dashboard</code> shows session state, events, test results</li>
+<li><strong>Log files</strong>: the daemon writes <code>mcp-server&lt;yyyyMMdd&gt;.log</code> and each session's worker writes <code>&lt;data dir&gt;/workers/&lt;sessionId&gt;.log</code>. <code>GET http://localhost:37750/api/daemon-info</code> returns the daemon log's path as <code>logPath</code>. See <a href="docs/TROUBLESHOOTING.html#where-the-logs-are">Where the logs are</a>.</li>
+<li><strong>OpenTelemetry</strong>: start with <code>dotnet fsi scripts/start-sagefs-otel.fsx</code> (it sets the OTEL variables and runs <code>sagefs</code>) for structured traces, or set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> yourself on any platform</li>
+</ul>
+<h2 id="running-tests">Running Tests</h2>
+<p>SageFs uses <a href="https://github.com/haf/expecto">Expecto</a> for testing, with <a href="https://github.com/fscheck/FsCheck">FsCheck</a> for property-based tests and <a href="https://github.com/VerifyTests/Verify">Verify</a> for snapshot tests.</p>
+<pre><code class="language-bash"># Quick: run all tests via build script
+dotnet fsi build.fsx -- test
+
+# Direct: run the test project
+dotnet run --project SageFs.Tests -- --summary
+
+# Filter: run specific tests (the inner loop only, see the TRUST note above)
+dotnet run --project SageFs.Tests -- --filter &quot;CellGrid&quot;
+</code></pre>
+<p>For local development, prefer running tests inside SageFs's own REPL for instant feedback.</p>
+<p><code>--summary</code> runs the default suite. The integration, browser and mutation tiers each have their own entry point (<code>--integration-host</code>, <code>--integration-browser</code> and so on), and <code>ci-pipeline.fsx</code> runs every one of them and prints a trust report.</p>
+<h3 id="what-a-pull-request-gets-and-what-the-maintainer-runs">What a pull request gets, and what the maintainer runs</h3>
+<p>A pull request runs <code>dotnet fsi ci-pipeline.fsx -- ci</code> on a GitHub-hosted <code>ubuntu-latest</code> runner (job <code>pr</code> in <code>.github/workflows/main.yml</code>). That is every stage of the maintainer's gate except <code>release</code>: source ratchets, build, ratchets, then the default suite, the net10 default suite, the host shards, the mutation tier and the browser tiers. The job has a 60 minute cap. A run never touches the maintainer's machine.</p>
+<p>The stages run in order and the first red stage stops the rest, so most red PR checks fail in the first few minutes, at a ratchet, and name the case with its file and line (the <code>FAILURE case:</code> lines in the <code>Run pipeline</code> log). The 2026-10-23 runs ended that way, after about seven to ten minutes. Whether the whole tier set finishes inside 60 minutes on a hosted runner has not been shown: the last PR runs that got past the ratchets were on 2026-09-18, when the suite was smaller. The maintainer's own gate, with the tiers running in parallel on a 16-thread desktop, took 66 and 69 minutes on 2026-11-10 (8 minutes for a rerun that reused green tiers). A run that is still going at 60 minutes is cancelled, and that cancellation says nothing about your change.</p>
+<p>A release comes from the maintainer's local gate, <code>scripts/ship.fsx</code>: it builds, runs the ratchet lane, gates the exact commit on the maintainer's machine, then pushes it. The check on your PR is an early signal and the local gate has the last word. A green PR can still fail the local gate, and a PR whose run was cancelled at the cap is not a bad PR. To get the same early signal yourself, run the ratchet lane before you push:</p>
+<pre><code class="language-bash">dotnet build SageFs.Tests -c Release
+dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets
+</code></pre>
+<p>Then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary</code> runs the default suite. Fork PRs also wait for a maintainer to approve the run (next section).</p>
+<h3 id="test-categories">Test Categories</h3>
+<p>Tests are auto-categorized:</p>
+<ul>
+<li><strong>Unit</strong>: pure logic, runs on every change</li>
+<li><strong>Integration</strong>: needs external resources, runs on demand by default</li>
+<li><strong>Browser</strong>: Playwright .NET tests, runs on demand</li>
+<li><strong>Property</strong>: FsCheck generative tests</li>
+<li><strong>Benchmark</strong>: performance tests</li>
+</ul>
+<h2 id="coding-standards">Coding Standards</h2>
+<p>The full coding standards are in <a href="AGENTS.md">AGENTS.md</a>. Here are the essentials:</p>
+<h3 id="the-non-negotiables">The Non-Negotiables</h3>
+<ul>
+<li><strong>2 spaces for indentation</strong>: not 4, not tabs. The entire codebase uses 2 spaces.</li>
+<li><strong>Conventional Commits</strong>, <code>feat(core): add session routing</code>, <code>fix(dashboard): handle reconnect</code>, <code>docs: update contributing guide</code></li>
+<li><strong>No <code>Version</code> in PackageReference</strong>, all NuGet versions live in <code>Directory.Packages.props</code></li>
+</ul>
+<h3 id="f-style">F# Style</h3>
+<pre><code class="language-fsharp">// ✅ Pattern matching, not if/else
+match user.Role with
+| Admin -&gt; doAdmin()
+| Regular -&gt; doRegular()
+
+// ✅ Result for errors, not Option or bool
+let validate input : Result&lt;ValidInput, ValidationError&gt; = ...
+
+// ✅ Immutable records with { with } for updates
+let updated = { user with Name = newName }
+
+// ✅ Pipeline operators
+input |&gt; validate |&gt; Result.map transform |&gt; Result.mapError formatError
+
+// ✅ Small, composable functions in modules
+module User =
+  let create name email = { Name = name; Email = email }
+  let rename newName user = { user with Name = newName }
+</code></pre>
+<h3 id="testing-style-expecto.flip">Testing Style (Expecto.Flip)</h3>
+<p>Message is <strong>always the first argument</strong>:</p>
+<pre><code class="language-fsharp">actual |&gt; Expect.equal &quot;should be 42&quot; 42
+actual |&gt; Expect.isTrue &quot;should be true&quot;
+list |&gt; Expect.hasLength &quot;should have 3 items&quot; 3
+</code></pre>
+<h2 id="making-a-pull-request">Making a Pull Request</h2>
+<h3 id="before-you-start">Before You Start</h3>
+<ol>
+<li><strong>Check existing issues</strong>: someone may already be working on it</li>
+<li><strong>Open an issue first</strong> for large changes: let's discuss the approach before you invest time</li>
+<li><strong>Small PRs are better</strong>: easier to review, faster to merge</li>
+</ol>
+<h3 id="pr-workflow">PR Workflow</h3>
+<ol>
+<li>Fork the repo and create a branch: <code>git checkout -b feat/my-feature</code></li>
+<li>Make your changes with tests</li>
+<li>Ensure <code>dotnet build</code> succeeds with no warnings (warnings are errors)</li>
+<li>Run <code>dotnet fsi build.fsx -- test</code> to verify tests pass</li>
+<li>Commit with conventional commit messages</li>
+<li>Push and open a PR against <code>master</code></li>
+</ol>
+<h3 id="fork-prs-wait-for-a-maintainer-to-approve-the-run">Fork PRs wait for a maintainer to approve the run</h3>
+<p>The <code>main build</code> workflow runs on <code>pull_request</code>, and a run from a fork sits at
+<code>action_required</code> until a maintainer approves it. While it waits, <code>gh pr checks</code> says
+<code>no checks reported</code>, so a missing result says nothing about your change. The approval
+is one command, and after it the run behaves like any other:</p>
+<pre><code class="language-bash">gh api -X POST &quot;repos/WillEhrendreich/SageFs/actions/runs/&lt;run-id&gt;/approve&quot;
+</code></pre>
+<p>The run id is on the PR's Checks tab, or from the API with the head sha:</p>
+<pre><code class="language-bash">gh api &quot;repos/WillEhrendreich/SageFs/actions/runs?head_sha=&lt;sha&gt;&quot; --jq '.workflow_runs[].id'
+</code></pre>
+<p>A PR whose head has no run at all has nothing to approve. Closing and reopening it makes
+<code>pull_request</code> fire again, and pushing a commit to the branch does the same.</p>
+<h3 id="what-makes-a-great-pr">What Makes a Great PR</h3>
+<ul>
+<li><strong>Tests included</strong>: new features need tests, bug fixes need a regression test</li>
+<li><strong>Small and focused</strong>: one logical change per PR</li>
+<li><strong>Clear description</strong>: what changed, why, and how to verify</li>
+<li><strong>Passes the early checks</strong>: a clean build, no new warnings, and the ratchet lane green (see &ldquo;What a pull request gets&rdquo; above for what the PR check can and cannot tell you)</li>
+</ul>
+<h3 id="what-well-review">What We'll Review</h3>
+<ul>
+<li>Does it follow F# idioms? (pattern matching, immutability, composition)</li>
+<li>Does it have tests?</li>
+<li>Does it use 2-space indentation?</li>
+<li>Does it affect multiple current clients? (VS Code, Neovim, web dashboard, MCP)</li>
+<li>Are commit messages conventional?</li>
+</ul>
+<h2 id="good-first-contributions">Good First Contributions</h2>
+<p>Not sure where to start? Here are some areas where help is especially welcome:</p>
+<ul>
+<li><strong>Documentation</strong>: improve docs, add examples, fix typos</li>
+<li><strong>Test coverage</strong>: add property-based tests, improve edge case coverage</li>
+<li><strong>Snapshot tests</strong>: add Verify snapshot tests for rendered output</li>
+<li><strong>Bug fixes</strong>: check the issue tracker for bugs labeled <code>good-first-issue</code></li>
+<li><strong>Error messages</strong>: make diagnostics clearer and more helpful</li>
+</ul>
+<h2 id="architecture-overview">Architecture Overview</h2>
+<p>SageFs is <strong>daemon-first</strong>, one long-running server, many clients:</p>
+<pre><code>                ┌───────────────┐
+                │  SageFs Daemon│
+                │  ┌─────────┐  │
+                │  │ FSI Actor│  │  ← F# Interactive session
+                │  └─────────┘  │
+                │  ┌─────────┐  │
+                │  │  File    │  │  ← watches .fs/.fsx changes
+                │  │ Watcher  │  │
+                │  └─────────┘  │
+                │  ┌─────────┐  │
+                │  │  MCP     │  │  ← AI + editor communication
+                │  │ Server   │  │
+                │  └─────────┘  │
+                 └──┬──┬──┬──┬───┘
+                    │  │  │  │
+     ┌───────┐ ┌────┴──┐ ┌┴──────┐  ┌──────────┐
+     │VS Code│ │Neovim │ │ Web   │  │MCP Client│
+     └───────┘ └───────┘ │ Dash  │  └──────────┘
+                          └───────┘
+</code></pre>
+<p>Key architectural concepts:</p>
+<ul>
+<li><strong>Thin clients</strong>: editors, dashboard tabs, and MCP clients use the same session-scoped daemon contracts</li>
+<li><strong>Web dashboard</strong>: browser operations and state updates use Falco.Datastar and SSE</li>
+<li><strong>Worker isolation</strong>: each FSI session runs in an isolated sub-process (Erlang-style)</li>
+<li><strong>SSE for reads</strong>: all state changes push to clients via Server-Sent Events</li>
+<li><strong>POST for commands</strong>: write operations are POST-only, return acknowledgment only</li>
+</ul>
+<h2 id="questions">Questions?</h2>
+<ul>
+<li>Open a <a href="https://github.com/WillEhrendreich/SageFs/discussions">Discussion</a> for general questions</li>
+<li>Open an <a href="https://github.com/WillEhrendreich/SageFs/issues">Issue</a> for bugs or feature requests</li>
+<li>PRs are always welcome: even small ones</li>
+</ul>
+<p>Thank you for contributing! 🎉</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

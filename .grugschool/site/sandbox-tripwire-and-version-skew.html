@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the sandbox walls processes while the daemon keeps owner access</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sandbox-tripwire-and-version-skew">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the sandbox walls processes while the daemon keeps owner access</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></li>
+            <li><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></li>
+            <li><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></li>
+            <li><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></li>
+            <li><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></li>
+            <li><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-sandbox-walls-processes-while-the-daemon-keeps-owner-access">the sandbox walls processes while the daemon keeps owner access</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: process-sandbox, daemon-code-limit, path-tripwire, strict-containment, version-skew</span><span class="tag">needs: oracle-verdict, pure-classification</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>The sandbox is a set of bubblewrap arguments that a test can read. It clears the environment, creates private process and system namespaces, mounts the toolchain read-only and leaves the work directory, scratch area and run-owned NuGet cache writable (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></code></a>). The model's network stays open so its bridge can reach the daemon. An oracle that runs the lemming's code asks for network isolation instead (<a href="scripts/lemmings/LemRun/Sandbox.fs.html#L91"><code><code>scripts/lemmings/LemRun/Sandbox.fs:91#execArgs</code></code></a>).</p>
+<p>That wall covers the lemming's processes. Code sent through <code>send_fsharp_code</code>, <code>check_fsharp_code</code>, hot reload or session creation runs in the shared daemon's FSI host and build processes. Those processes sit outside the sandbox and hold the daemon owner's file access (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L72"><code><code>scripts/lemmings/LemScore/Provenance.fs:72#NOT</code></code></a>). The summary combines skew, assessment and path findings (<a href="scripts/lemmings/LemScore/Summary.fs.html#L177"><code><code>scripts/lemmings/LemScore/Summary.fs:177#outsideRunDir</code></code></a>).</p>
+<p>The path scanner is a tripwire over five daemon-facing tools. It reads paths from the recorded input and reports a hit without stopping the call (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L93"><code><code>scripts/lemmings/LemScore/Provenance.fs:93#runtime</code></code></a>, <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></code></a>). A path built at runtime can evade the scan. A path inside a comment can trigger it. The finding says that a path was named, so it does not claim that a read or write happened.</p>
+<p>Containment uses the exact directory or a slash after it. The test with a home directory that only shares a string prefix pins that boundary (<a href="scripts/lemmings/LemScore.Tests/ProvenanceTests.fs.html#L82"><code><code>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs:82#containment</code></code></a>).</p>
+<p>Bridge and daemon versions also belong in preflight. <code>compareBuilds</code> treats matching commit prefixes as the same build, compares plain versions when neither side has a hash and returns <code>UnknownBuild</code> when only one side has a hash (<a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></code></a>). The bridge prints <code>VERSION SKEW</code> before it copies a build, and <code>LEM_REQUIRE_SAME_VERSION</code> turns that warning into a refusal (<a href="scripts/lemmings/LemRun/Bridge.fs.html#L64"><code><code>scripts/lemmings/LemRun/Bridge.fs:64#SKEW</code></code></a>, <a href="scripts/lemmings/LemRun/Bridge.fs.html#L67"><code><code>scripts/lemmings/LemRun/Bridge.fs:67#refusing</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Treating the sandbox as total containment hides the daemon's owner access. Treating the scanner as a wall creates a stronger claim than its evidence supports. A raw string-prefix check marks a sibling directory as contained. Calling an unknown version pair equal also hides a possible protocol difference. Version skew can explain a tool-surface failure before the model or product gets blamed.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>scripts/lemmings/LemRun/Sandbox.fs</code> for the process wall, <code>scripts/lemmings/LemScore/Provenance.fs</code> for its limits and detectors, then <code>scripts/lemmings/LemRun/Bridge.fs</code> for preflight. <code>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</code> pins containment and version cases. <code>scripts/lemmings/LemScore/Summary.fs</code> places skew, isolation findings and known limits in the report. <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a> shows why these facts stay separate from the oracle verdict.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof opens the core argument builder. Its mounts and namespace flags describe the process boundary.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Sandbox.fs.html#L46"><code><code>scripts/lemmings/LemRun/Sandbox.fs:46#clearenv</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;46,57p&#39; scripts/lemmings/LemRun/Sandbox.fs</code></p>
+<p>It prints:</p><pre><code>  [ [ &quot;--die-with-parent&quot;; &quot;--unshare-pid&quot;; &quot;--unshare-ipc&quot;; &quot;--unshare-uts&quot;; &quot;--clearenv&quot; ]
+    roBind &quot;/usr&quot; @ roBind &quot;/etc&quot;
+    [ &quot;--symlink&quot;; &quot;usr/bin&quot;; &quot;/bin&quot;; &quot;--symlink&quot;; &quot;usr/sbin&quot;; &quot;/sbin&quot;; &quot;--symlink&quot;; &quot;usr/lib&quot;; &quot;/lib&quot;; &quot;--symlink&quot;; &quot;usr/lib64&quot;; &quot;/lib64&quot; ]
+    roBind &quot;/run/systemd/resolve&quot;
+    [ &quot;--proc&quot;; &quot;/proc&quot;; &quot;--dev&quot;; &quot;/dev&quot;; &quot;--tmpfs&quot;; &quot;/tmp&quot;; &quot;--tmpfs&quot;; c.Home ]
+    roBind (Path.Combine(c.Home, &quot;.dotnet&quot;))
+    roBind (Path.Combine(c.Home, &quot;.local&quot;, &quot;share&quot;, &quot;mise&quot;))
+    bind c.Workdir
+    roBind (binDir c)
+    (c.ReadOnlyMounts |&gt; List.collect roBind)
+    bind (dotnetHome c)
+    bind (sbxDir c)</code></pre>
+<p>The cited file <code>scripts/lemmings/LemRun/Sandbox.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Sandbox.fs">open scripts/lemmings/LemRun/Sandbox.fs</a>.</p>
+</div>
+<p>The second proof opens the scanner. It filters daemon tools, extracts watched paths and applies the containment check.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L96"><code><code>scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;96,107p&#39; scripts/lemmings/LemScore/Provenance.fs</code></p>
+<p>It prints:</p><pre><code>let outsideRunDir (runDir: string) (calls: ToolCall list) : FellOver list =
+  let hits =
+    calls
+    |&gt; List.filter (fun c -&gt; isSagefsCall c &amp;&amp; pathTools.Contains(sagefsToolName c))
+    |&gt; List.choose (fun c -&gt;
+      let paths =
+        systemPath.Matches c.Input
+        |&gt; Seq.map _.Value
+        |&gt; Seq.filter (fun p -&gt; not (under runDir p))
+        |&gt; Seq.distinct
+        |&gt; List.ofSeq
+      match paths with</code></pre>
+<p>The cited file <code>scripts/lemmings/LemScore/Provenance.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemScore/Provenance.fs">open scripts/lemmings/LemScore/Provenance.fs</a>.</p>
+</div>
+<p>The third proof opens the build comparison. Hash evidence takes precedence over the version string.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemScore/Provenance.fs.html#L53"><code><code>scripts/lemmings/LemScore/Provenance.fs:53#true</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;53,58p&#39; scripts/lemmings/LemScore/Provenance.fs</code></p>
+<p>It prints:</p><pre><code>      | true -&gt; SameBuild
+      | false -&gt; SkewedBuild
+    | dm, bm when not dm.Success &amp;&amp; not bm.Success -&gt; if d = b then SameBuild else SkewedBuild
+    | _ -&gt; UnknownBuild
+  | _ -&gt; UnknownBuild</code></pre>
+<p>The cited file <code>scripts/lemmings/LemScore/Provenance.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemScore/Provenance.fs">open scripts/lemmings/LemScore/Provenance.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a>, <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></p><pre class="mermaid">
+flowchart LR
+  A0["measured evidence owns the verdict"]
+  A1["scoring stays pure so failure and recovery stay separate"]
+  H["you are here: the sandbox walls processes while the daemon keeps owner access"]
+  A0 --> H
+  A1 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sandbox-tripwire-and-version-skew" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-sandbox-process" data-q="sandbox-tripwire-and-version-skew/q-sandbox-process" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>which promise belongs to the core lemming sandbox?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the lemming's child processes are constrained by mounts and namespaces while the shared daemon remains outside</button></li><li><button type="button" class="opt" data-i="2">the model API loses network access on every run</button></li><li><button type="button" class="opt" data-i="3">sessions started elsewhere disappear from the shared daemon</button></li><li><button type="button" class="opt" data-i="4">all daemon eval code stays inside the sandbox namespaces and inherits the lemming's writable mounts</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the lemming's child processes are constrained by mounts and namespaces while the shared daemon remains outside</p><div class="why-answer"><b>why</b><p>Bubblewrap constrains child processes through mounts and namespaces, while the shared daemon remains outside that sandbox.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-daemon-code-limit" data-q="sandbox-tripwire-and-version-skew/q-daemon-code-limit" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>why does every summary name the daemon's owner access?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to prove that the path scanner blocked each outside read before the daemon could act on it</button></li><li><button type="button" class="opt" data-i="2">to show that bubblewrap also wraps the daemon's FSI host</button></li><li><button type="button" class="opt" data-i="3">to explain why the model's shell owns the shared daemon</button></li><li><button type="button" class="opt" data-i="4">to state that daemon-run code sits outside the process sandbox</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. to state that daemon-run code sits outside the process sandbox</p><div class="why-answer"><b>why</b><p>The daemon executes requested code with its own permissions, so the report states the exposure beside every verdict.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-path-tripwire" data-q="sandbox-tripwire-and-version-skew/q-path-tripwire" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>a recorded eval input names a home path in a comment. what does the tripwire establish?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the sandbox stopped the call before the daemon received it</button></li><li><button type="button" class="opt" data-i="2">the path was inside the run because comments do not execute and the scanner ignores their text</button></li><li><button type="button" class="opt" data-i="3">the stream named an outside path, so the run gets an Isolation finding</button></li><li><button type="button" class="opt" data-i="4">the daemon read that path, so the run has a proven leak</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the stream named an outside path, so the run gets an Isolation finding</p><div class="why-answer"><b>why</b><p>The scanner reads serialized input rather than memory, so comments count and runtime string construction can escape detection.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-strict-containment" data-q="sandbox-tripwire-and-version-skew/q-strict-containment" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>a sibling directory shares the run directory's name as a prefix. why does the scanner call it outside?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">because containment requires the exact root or a slash after it</button></li><li><button type="button" class="opt" data-i="2">because the home root is always writable by the daemon</button></li><li><button type="button" class="opt" data-i="3">because every absolute path is outside the run directory</button></li><li><button type="button" class="opt" data-i="4">because the scanner compares path strings by length</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. because containment requires the exact root or a slash after it</p><div class="why-answer"><b>why</b><p>The slash boundary prevents a sibling with a shared prefix from inheriting the run's access classification.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-version-skew" data-q="sandbox-tripwire-and-version-skew/q-version-skew" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>the daemon and bridge carry different commit hashes but the same version number. what should preflight do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">report skew because commit hashes take precedence</button></li><li><button type="button" class="opt" data-i="2">return unknown because hashes never affect compatibility</button></li><li><button type="button" class="opt" data-i="3">refuse every run because different hashes prove a product defect</button></li><li><button type="button" class="opt" data-i="4">call them equal because the version strings match</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. report skew because commit hashes take precedence</p><div class="why-answer"><b>why</b><p>A commit identifies the code that speaks the protocol, so it carries stronger evidence than a release number alone.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sandbox-tripwire-and-version-skew"><span class="path-position">step 26 of 36</span> <span class="foot-before">before this: <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a></span> <span class="foot-next">next in the cave: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,191 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/RestartPolicy.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/RestartPolicy.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// Pure, deterministic restart policy for Erlang-style supervision.
+<a id="L6"></a>   6  /// Used by SessionManager for worker auto-restart and
+<a id="L7"></a>   7  /// by Supervisor for daemon-level watchdog.
+<a id="L8"></a>   8  /// No IO, no side effects — just decisions based on state.
+<a id="L9"></a>   9  module RestartPolicy =
+<a id="L10"></a>  10  
+<a id="L11"></a>  11    /// Configuration for restart behavior.
+<a id="L12"></a>  12    type Policy = {
+<a id="L13"></a>  13      /// Maximum number of restarts before giving up.
+<a id="L14"></a>  14      MaxRestarts: int
+<a id="L15"></a>  15      /// Base delay for exponential backoff (e.g. 1 second).
+<a id="L16"></a>  16      BackoffBase: TimeSpan
+<a id="L17"></a>  17      /// Maximum delay cap (e.g. 30 seconds).
+<a id="L18"></a>  18      BackoffMax: TimeSpan
+<a id="L19"></a>  19      /// Window for counting restarts. Restarts older than this are forgotten.
+<a id="L20"></a>  20      /// Prevents permanent give-up after spaced-out transient failures.
+<a id="L21"></a>  21      ResetWindow: TimeSpan
+<a id="L22"></a>  22      /// Circuit breaker: a crash within this window of the previous restart is
+<a id="L23"></a>  23      /// a STARTUP crash (host failing to come up). Startup crashes back off 4x
+<a id="L24"></a>  24      /// and give up at a lower ceiling — a host that fails to start is almost
+<a id="L25"></a>  25      /// always a permanent config error, so fail fast rather than burn cycles.
+<a id="L26"></a>  26      StartupCrashWindow: TimeSpan
+<a id="L27"></a>  27      /// Ceiling for startup-crash loops (lower than MaxRestarts).
+<a id="L28"></a>  28      StartupCrashMaxRestarts: int
+<a id="L29"></a>  29    }
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    /// Per-session restart tracking state.
+<a id="L32"></a>  32    type State = {
+<a id="L33"></a>  33      /// How many restarts have occurred within the reset window.
+<a id="L34"></a>  34      RestartCount: int
+<a id="L35"></a>  35      /// When the last restart happened.
+<a id="L36"></a>  36      LastRestartAt: DateTime option
+<a id="L37"></a>  37      /// When the window started (first restart in current window).
+<a id="L38"></a>  38      WindowStart: DateTime option
+<a id="L39"></a>  39    }
+<a id="L40"></a>  40  
+<a id="L41"></a>  41    /// Decision from the restart policy.
+<a id="L42"></a>  42    [&lt;RequireQualifiedAccess&gt;]
+<a id="L43"></a>  43    type Decision =
+<a id="L44"></a>  44      /// Restart the worker after waiting the specified delay.
+<a id="L45"></a>  45      | Restart of delay: TimeSpan
+<a id="L46"></a>  46      /// Give up — too many restarts in the window.
+<a id="L47"></a>  47      | GiveUp of SageFsError
+<a id="L48"></a>  48  
+<a id="L49"></a>  49    let emptyState : State = {
+<a id="L50"></a>  50      RestartCount = 0
+<a id="L51"></a>  51      LastRestartAt = None
+<a id="L52"></a>  52      WindowStart = None
+<a id="L53"></a>  53    }
+<a id="L54"></a>  54  
+<a id="L55"></a>  55    let defaultPolicy : Policy = {
+<a id="L56"></a>  56      MaxRestarts = 5
+<a id="L57"></a>  57      BackoffBase = Timeouts.restartBaseBackoff
+<a id="L58"></a>  58      BackoffMax = Timeouts.restartMaxBackoff
+<a id="L59"></a>  59      ResetWindow = Timeouts.restartCountResetWindow
+<a id="L60"></a>  60      StartupCrashWindow = Timeouts.restartStartupCrashWindow
+<a id="L61"></a>  61      StartupCrashMaxRestarts = 3
+<a id="L62"></a>  62    }
+<a id="L63"></a>  63  
+<a id="L64"></a>  64    /// Calculate the backoff delay for a given restart count.
+<a id="L65"></a>  65    /// Exponential: base * 2^(count-1), capped at max.
+<a id="L66"></a>  66    let nextBackoff (policy: Policy) (restartCount: int) : TimeSpan =
+<a id="L67"></a>  67      match restartCount &lt;= 0 with
+<a id="L68"></a>  68      | true -&gt; policy.BackoffBase
+<a id="L69"></a>  69      | false -&gt;
+<a id="L70"></a>  70        let exponent = min restartCount 20
+<a id="L71"></a>  71        let multiplier = Math.Pow(2.0, float (exponent - 1))
+<a id="L72"></a>  72        let delay = policy.BackoffBase.TotalMilliseconds * multiplier
+<a id="L73"></a>  73        let capped = min delay policy.BackoffMax.TotalMilliseconds
+<a id="L74"></a>  74        TimeSpan.FromMilliseconds(capped)
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    /// The seed a jittered delay is drawn from. A single-case union, so a seed is never mistaken for a
+<a id="L77"></a>  77    /// count, a pid or a delay. The caller supplies it (a hash of the session id and the crash time is
+<a id="L78"></a>  78    /// enough), which keeps the policy pure: the same seed always gives the same delay.
+<a id="L79"></a>  79    [&lt;Struct&gt;]
+<a id="L80"></a>  80    type JitterSeed = JitterSeed of int64
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    /// The lowest a jittered delay may fall, as a fraction of the computed delay. Jitter spreads a delay
+<a id="L83"></a>  83    /// over [MinDelayFraction, 1] of itself: half the delay is the most it may be shortened, and it is
+<a id="L84"></a>  84    /// never lengthened, so the exponential schedule and the cap still hold. A band of +/-20% was only
+<a id="L85"></a>  85    /// about 200ms on a 1s first delay, which barely breaks a herd, and at the cap the upward half was
+<a id="L86"></a>  86    /// clamped so delays piled up on the cap itself.
+<a id="L87"></a>  87    [&lt;Literal&gt;]
+<a id="L88"></a>  88    let MinDelayFraction = 0.5
+<a id="L89"></a>  89  
+<a id="L90"></a>  90    /// How many bits the sample keeps. A double holds exactly 53 bits of mantissa, so a 53 bit integer
+<a id="L91"></a>  91    /// over 2^53 is uniform in [0, 1) and never reaches 1.
+<a id="L92"></a>  92    [&lt;Literal&gt;]
+<a id="L93"></a>  93    let private SampleBits = 53
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    /// A number in [0, 1) that is a pure function of the seed. SplitMix64&#39;s finalizer, so seeds that
+<a id="L96"></a>  96    /// differ by one (session ids in a row) land far apart rather than next to each other.
+<a id="L97"></a>  97    let jitterSample (JitterSeed seed) : float =
+<a id="L98"></a>  98      let step1 = uint64 seed + 0x9E3779B97F4A7C15UL
+<a id="L99"></a>  99      let step2 = (step1 ^^^ (step1 &gt;&gt;&gt; 30)) * 0xBF58476D1CE4E5B9UL
+<a id="L100"></a> 100      let step3 = (step2 ^^^ (step2 &gt;&gt;&gt; 27)) * 0x94D049BB133111EBUL
+<a id="L101"></a> 101      let mixed = step3 ^^^ (step3 &gt;&gt;&gt; 31)
+<a id="L102"></a> 102      float (mixed &gt;&gt;&gt; (64 - SampleBits)) / float (1UL &lt;&lt;&lt; SampleBits)
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    /// Spread a delay so sessions whose workers died together do not all retry at the same instant.
+<a id="L105"></a> 105    /// The result is within [MinDelayFraction * delay, min(delay, cap)]: never below half the delay and
+<a id="L106"></a> 106    /// never above the delay or the policy cap. Pure: the same seed and delay always give the same result.
+<a id="L107"></a> 107    let withJitter (policy: Policy) (seed: JitterSeed) (delay: TimeSpan) : TimeSpan =
+<a id="L108"></a> 108      let keptFraction = MinDelayFraction + (1.0 - MinDelayFraction) * jitterSample seed
+<a id="L109"></a> 109      let jitteredMs = delay.TotalMilliseconds * keptFraction
+<a id="L110"></a> 110      let boundedMs = max 0.0 (min jitteredMs policy.BackoffMax.TotalMilliseconds)
+<a id="L111"></a> 111      TimeSpan.FromMilliseconds boundedMs
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    /// Should we restart? Pure function: policy + state + current time → decision + new state.
+<a id="L114"></a> 114    ///
+<a id="L115"></a> 115    /// Rules:
+<a id="L116"></a> 116    /// 1. If the reset window has expired since the first restart, counts reset to zero.
+<a id="L117"></a> 117    /// 2. Circuit breaker: if the previous crash was a STARTUP crash (within
+<a id="L118"></a> 118    ///    StartupCrashWindow of the prior restart), the ceiling drops to
+<a id="L119"></a> 119    ///    StartupCrashMaxRestarts and the backoff multiplies by 4x.
+<a id="L120"></a> 120    /// 3. If restart count has reached the (effective) max, give up.
+<a id="L121"></a> 121    /// 4. Otherwise, restart with exponential backoff delay.
+<a id="L122"></a> 122    let decide
+<a id="L123"></a> 123      (policy: Policy)
+<a id="L124"></a> 124      (state: State)
+<a id="L125"></a> 125      (now: DateTime)
+<a id="L126"></a> 126      : Decision * State =
+<a id="L127"></a> 127      // Check if the restart window has expired — reset count if so
+<a id="L128"></a> 128      let effectiveState =
+<a id="L129"></a> 129        match state.WindowStart with
+<a id="L130"></a> 130        | Some start when (now - start) &gt; policy.ResetWindow -&gt;
+<a id="L131"></a> 131          emptyState
+<a id="L132"></a> 132        | _ -&gt; state
+<a id="L133"></a> 133  
+<a id="L134"></a> 134      // Circuit breaker: is this a startup-crash loop? The previous restart was
+<a id="L135"></a> 135      // recent (within StartupCrashWindow of now) — the host keeps dying right
+<a id="L136"></a> 136      // after starting.
+<a id="L137"></a> 137      let isStartupCrash =
+<a id="L138"></a> 138        match effectiveState.LastRestartAt with
+<a id="L139"></a> 139        | Some last when (now - last) &lt;= policy.StartupCrashWindow -&gt; true
+<a id="L140"></a> 140        | _ -&gt; false
+<a id="L141"></a> 141  
+<a id="L142"></a> 142      let maxRestarts =
+<a id="L143"></a> 143        match isStartupCrash with
+<a id="L144"></a> 144        | true -&gt; min policy.StartupCrashMaxRestarts policy.MaxRestarts
+<a id="L145"></a> 145        | false -&gt; policy.MaxRestarts
+<a id="L146"></a> 146  
+<a id="L147"></a> 147      match effectiveState.RestartCount &gt;= maxRestarts with
+<a id="L148"></a> 148      | true -&gt;
+<a id="L149"></a> 149        let error =
+<a id="L150"></a> 150          SageFsError.RestartLimitExceeded(
+<a id="L151"></a> 151            effectiveState.RestartCount,
+<a id="L152"></a> 152            policy.ResetWindow.TotalMinutes)
+<a id="L153"></a> 153        Decision.GiveUp error, effectiveState
+<a id="L154"></a> 154      | false -&gt;
+<a id="L155"></a> 155        let newCount = effectiveState.RestartCount + 1
+<a id="L156"></a> 156        // Startup crashes back off at a fixed 4x base (circuit breaker): the
+<a id="L157"></a> 157        // second startup-crash backoff is 4x the first (1s -&gt; 4s), not 2x.
+<a id="L158"></a> 158        let delay =
+<a id="L159"></a> 159          match isStartupCrash with
+<a id="L160"></a> 160          | true -&gt;
+<a id="L161"></a> 161            let multiplied = policy.BackoffBase.TotalMilliseconds * 4.0
+<a id="L162"></a> 162            TimeSpan.FromMilliseconds(min multiplied policy.BackoffMax.TotalMilliseconds)
+<a id="L163"></a> 163          | false -&gt; nextBackoff policy newCount
+<a id="L164"></a> 164        let newState = {
+<a id="L165"></a> 165          RestartCount = newCount
+<a id="L166"></a> 166          LastRestartAt = Some now
+<a id="L167"></a> 167          WindowStart =
+<a id="L168"></a> 168            match effectiveState.WindowStart with
+<a id="L169"></a> 169            | None -&gt; Some now
+<a id="L170"></a> 170            | Some _ as ws -&gt; ws
+<a id="L171"></a> 171        }
+<a id="L172"></a> 172        Decision.Restart delay, newState
+<a id="L173"></a> 173  
+<a id="L174"></a> 174    /// `decide`, with the restart delay spread by `withJitter`. The next state and the give-up decision
+<a id="L175"></a> 175    /// are exactly what `decide` returns: jitter only moves the delay, never the count or the window.
+<a id="L176"></a> 176    let decideWithJitter
+<a id="L177"></a> 177      (policy: Policy)
+<a id="L178"></a> 178      (seed: JitterSeed)
+<a id="L179"></a> 179      (state: State)
+<a id="L180"></a> 180      (now: DateTime)
+<a id="L181"></a> 181      : Decision * State =
+<a id="L182"></a> 182      let decision, newState = decide policy state now
+<a id="L183"></a> 183      match decision with
+<a id="L184"></a> 184      | Decision.Restart delay -&gt; Decision.Restart(withJitter policy seed delay), newState
+<a id="L185"></a> 185      | Decision.GiveUp _ -&gt; decision, newState
+<a id="L186"></a> 186  
+</pre></body></html>

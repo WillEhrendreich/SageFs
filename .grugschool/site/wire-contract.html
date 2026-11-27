@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>one wire shape, one plan per type, one first error</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="wire-contract">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> one wire shape, one plan per type, one first error</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:3#BCL</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:139#daemon</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:281#Proves</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:312#complete</code></li>
+            <li><code>SageFs.FsiHost/FsiProtocol.fs:345#ConcurrentDictionary</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="one-wire-shape-one-plan-per-type-one-first-error">one wire shape, one plan per type, one first error</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/FsiProtocolTests.fs</code>:</p><ul><li>reflection in 8 place(s) (line 54, 56, 57 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>the host runs user code beside as little SageFs as possible. FsiProtocol.fs therefore compiles into both processes and may reference only the BCL and FSharp.Core (SageFs.FsiHost/FsiProtocol.fs:3#BCL). Request and Response are the protocol's only message definition, from EvalConfig's host-only evaluation to Ready's runtime and core pair (SageFs.FsiHost/FsiProtocol.fs:139#daemon, SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore). the generic codec reads those types, so a new case or field changes both directions together.</p>
+<p>the codec refuses a type it cannot carry before the host starts. checkSupported walks Request and Response through strings, integers, booleans, dates, durations, lists, arrays, records and unions (SageFs.FsiHost/FsiProtocol.fs:281#Proves). an unsupported member becomes NotRepresentable, so the failure arrives during the proof instead of during a user's reply.</p>
+<p>the decisive line is SageFs.FsiHost/FsiProtocol.fs:281#Proves.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;281,285p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<p>It prints:</p><pre><code>/// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.
+let checkSupported () : Result&lt;unit, ProtocolError&gt; =
+  [ typeof&lt;Request&gt;; typeof&lt;Response&gt; ]
+  |&gt; List.fold (fun acc t -&gt; acc |&gt; Result.bind (fun () -&gt; isSupported Set.empty t)) (Result.Ok())</code></pre>
+<p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
+</div>
+<p>reflection answers the same questions for every value of a type. the codec pays that cost once. PlanSlot holds a place for a recursive type, planCache stores finished slots, and planBuildLock serializes construction until every slot is complete (SageFs.FsiHost/FsiProtocol.fs:312#complete, SageFs.FsiHost/FsiProtocol.fs:345#ConcurrentDictionary, SageFs.FsiHost/FsiProtocol.fs:373#field.PropertyType). later values run through the published plan. TimeSpan crosses as ticks, and DateTimeOffset uses round-trip text (SageFs.FsiHost/FsiProtocol.fs:441#independent, SageFs.FsiHost/FsiProtocol.fs:440#System.Globalization.CultureInfo.InvariantCulture).</p>
+<p>the decisive line is SageFs.FsiHost/FsiProtocol.fs:420#serialized.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;420,424p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<p>It prints:</p><pre><code>/// serialized so two threads never build (or half-publish) the same recursive type.
+let private slotFor (t: Type) : PlanSlot =
+  match planCache.TryGetValue t with
+  | true, slot -&gt; slot
+  | false, _ -&gt;</code></pre>
+<p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
+</div>
+<p>the plan cache has a measured reason. a late AgentAfterEvalResult grows to about 276 KB, and per-value reflection used to cost 262 to 331 ms, with spikes up to 1.5 s (SageFs.Tests/FsiProtocolThroughputTests.fs:5#Measured, SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the throughput test keeps a realistic reply band of 200 to 330 KB and records best-of-seven floors of 8 MB/s decode and 18 MB/s encode (SageFs.Tests/FsiProtocolThroughputTests.fs:33#band, SageFs.Tests/FsiProtocolThroughputTests.fs:38#Floors). its comment records idle plan-codec rates of about 64 MB/s decode and 270 MB/s encode (SageFs.Tests/FsiProtocolThroughputTests.fs:39#270).</p>
+<p>the decisive line is SageFs.Tests/FsiProtocolThroughputTests.fs:5#Measured.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;5,16p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></p>
+<p>It prints:</p><pre><code>/// Measured in production: an `AgentAfterEvalResult` grows to about 276 KB (every discovered test, every redirected
+/// method), and the worker spent 262 to 331 ms (up to 1.5 s) decoding one, about 1 ms per KB. The codec reasoned
+/// about the type AGAIN for every value (reflection per record, per union case, per list), which is where that time
+/// went. The floors below hold the codec to a plan worked out once per type.
+///
+/// Each figure is the best of several runs after a warm-up, so one slow run on a loaded machine (the gate runs its
+/// tiers in parallel at a load of 16 to 40) cannot fail it. The floors sit well under what an idle machine reaches
+/// and far over what the per-value reflection reaches.
+open Expecto
+open Expecto.Flip
+open SageFs.HostAgent</code></pre>
+<p>The cited file <code>SageFs.Tests/FsiProtocolThroughputTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/FsiProtocolThroughputTests.fs">open SageFs.Tests/FsiProtocolThroughputTests.fs</a>.</p>
+</div>
+<p>the decisive line is SageFs.Tests/FsiProtocolThroughputTests.fs:38#Floors.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;38,42p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></p>
+<p>It prints:</p><pre><code>/// Floors, in megabytes of JSON per second. Each is about the geometric mean of what the per-value reflection reaches
+/// (decode 0.8 to 1.1, encode 0.8 to 1.7) and what the plan codec reaches idle (decode about 64, encode about 270),
+/// so a loaded machine still clears them with a wide margin and the old codec cannot.
+let private decodeFloorMBps = 8.0
+let private encodeFloorMBps = 18.0</code></pre>
+<p>The cited file <code>SageFs.Tests/FsiProtocolThroughputTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/FsiProtocolThroughputTests.fs">open SageFs.Tests/FsiProtocolThroughputTests.fs</a>.</p>
+</div>
+<p>malformed input is a value. ProtocolError names NotJson, MissingField, WrongShape, UnknownCase and NotRepresentable (SageFs.FsiHost/FsiProtocol.fs:221#encoded). stop records the first error in document order, and later readers return a placeholder that the caller never uses (SageFs.FsiHost/FsiProtocol.fs:483#reported). decode returns Result and catches JSON syntax failures as NotJson (SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse).</p>
+<p>these windows prove the supported shape, the publication rule, the measured floors and the error path. the floors are test thresholds on realistic replies, and they do not promise a live socket rate.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>a SageFs package reference in the shared file pulls a package into the user's host. the built-host ratchet rejects SageFs-owned assemblies in that closure, with the renamed host Harmony as its one exception (SageFs.Tests/FsiHostBuildTests.fs:275#closure).</p>
+<p>a hand-written wire string can drift from the union it names. the golden tests sample every union case and compare each encoded line with pinned text (SageFs.Tests/FsiProtocolTests.fs:138#reach, SageFs.Tests/FsiProtocolWireGoldenTests.fs:343#encodes). a missing union field is an error, not a default value (SageFs.FsiHost/FsiProtocol.fs:507#JsonValueKind.Object).</p>
+<p>publishing a PlanSlot before its recursive child is filled lets a reader see Text where a node belongs. the cache publishes only after slotWithin finishes the whole building dictionary (SageFs.FsiHost/FsiProtocol.fs:429#entry.Key, SageFs.FsiHost/FsiProtocol.fs:429#entry.Value).</p>
+<p>replacing the plan cache with a simpler codec needs evidence on realistic replies. a toy message or one warm run can hide the per-value reflection cost that produced the 262 to 331 ms decode (SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the replacement must clear the same size band and floors while keeping the golden wire contract.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> first for the SDK and source closure. then read FsiProtocol.fs in this order: Request, Response, ProtocolError, checkSupported, Plan, slotFor and decode. <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> adds request ids, pending calls and process endings. <a href="session-seam.html">the worker asks a session port, not a compiler service</a> maps these wire values into the worker-facing session port.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>take the malformed request {&ldquo;case&rdquo;:&ldquo;Eval&rdquo;,&ldquo;fields&rdquo;:{&ldquo;id&rdquo;:1}}.</li>
+<li>follow propertyOf as it asks for code, then follow stop as it records MissingField.</li>
+<li>run the decoder window below. the Result.Error path returns the typed reason, and the JSON exception path returns NotJson.</li>
+</ol>
+<p>the decisive line is SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;634,642p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<p>It prints:</p><pre><code>    use document = JsonDocument.Parse line
+    let outcome = ReadOutcome()
+    let value = readPlan outcome (slotFor typeof&lt;&#39;T&gt;).Plan document.RootElement
+    match outcome.Verdict with
+    | Result.Ok _ -&gt; Result.Ok(value :?&gt; &#39;T)
+    | Result.Error error -&gt; Result.Error error
+  with :? JsonException as ex -&gt;
+    Result.Error(NotJson ex.Message)</code></pre>
+<p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></p><pre class="mermaid">
+flowchart LR
+  H["you are here: one wire shape, one plan per type, one first error"]
+  B0["the worker asks a session port, not a compiler service"]
+  H --> B0
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="wire-contract" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-shared-wire-boundary" data-q="wire-contract/q-shared-wire-boundary" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>why is FsiProtocol.fs compiled into both processes?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so System.Text.Json can choose a different union encoding on each side and drift after release</button></li><li><button type="button" class="opt" data-i="2">so each side can add its own package references without a shared dependency or a common message source</button></li><li><button type="button" class="opt" data-i="3">so sender and receiver use one message definition while the host stays free of SageFs packages</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. so sender and receiver use one message definition while the host stays free of SageFs packages</p><div class="why-answer"><b>why</b><p>two independently compiled copies still need identical names and fields. sharing source gives that agreement without pulling the daemon's dependency closure into user code.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-plan-cache-recursion" data-q="wire-contract/q-plan-cache-recursion" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a recursive protocol type points back to its own PlanSlot. what must happen before publication?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">publish the outer slot first so readers can wait for the recursive child to finish construction</button></li><li><button type="button" class="opt" data-i="2">cache each field separately and let readers lock the dictionary for every value they decode</button></li><li><button type="button" class="opt" data-i="3">fill every slot completely, then publish the built set under the build lock</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. fill every slot completely, then publish the built set under the build lock</p><div class="why-answer"><b>why</b><p>a recursive slot starts as a placeholder. publishing it early would let a reader treat a child node as text before construction finishes.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-first-decode-error" data-q="wire-contract/q-first-decode-error" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>a request has valid JSON, an unknown case, and a missing field. what does decode report?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the missing field because object fields are read before the case tag</button></li><li><button type="button" class="opt" data-i="2">the last error because later reads overwrite the earlier verdict</button></li><li><button type="button" class="opt" data-i="3">the first error in document order as a typed ProtocolError</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the first error in document order as a typed ProtocolError</p><div class="why-answer"><b>why</b><p>one verdict per document keeps the reason stable. later reads stop after the first failure, so their placeholder values never reach the caller.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-plan-cache-evidence" data-q="wire-contract/q-plan-cache-evidence" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>grug wants to replace the plan cache with a simpler codec. what evidence justifies the swap?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">one warm run beats the old decoder without a size band or a repeated timing rule</button></li><li><button type="button" class="opt" data-i="2">realistic 200-330 KB replies clear the 8/18 MB/s floors best-of-seven and keep golden parity</button></li><li><button type="button" class="opt" data-i="3">a toy message encodes faster on an idle laptop with no realistic reply floor</button></li><li><button type="button" class="opt" data-i="4">the simpler codec removes reflection calls but keeps the same wire bytes and no measured rate</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. realistic 200-330 KB replies clear the 8/18 MB/s floors best-of-seven and keep golden parity</p><div class="why-answer"><b>why</b><p>the old cost appeared on large late-session replies. a replacement needs the same realistic size band, repeated timing floor and wire parity before the cache loses its job.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/">Parse, don’t validate</a> <span class="resource-kind">article</span><p>The essay gives the type-driven rule and its tradeoffs in the author&#39;s own words, so a reader can apply it to input shapes the school never mentions.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="wire-contract"><span class="path-position">step 21 of 36</span> <span class="foot-before">before this: <a href="fsharp-core-variant.html">give a newer project core its own host folder</a></span> <span class="foot-next">next in the cave: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>What the DST and mutation harness can already do</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="what-the-dst-and-mutation-harness-can-already-do">What the DST and mutation harness can already do</h1>
+<p>Read this before writing a test, so you reach for what exists instead of
+re-inventing it or settling for a few examples. The point of the list is that
+<strong>the watchers are watched</strong>: every area below already has deterministic
+simulation or mutation coverage, so a change to one of them without new evidence
+is a regression in the evidence, not just in the code.</p>
+<p>Everything here is in <code>SageFs.Simulation/</code> and <code>SageFs.Tests/</code>. The counts are
+from 2026-10-04: <strong>44 simulations, 41 invariant modules, 21 generator modules,
+19 mutation suites</strong> (20 on that date; the <code>ResultEx</code> suite went with its unused module on 2026-11-11).</p>
+<h2 id="the-shape-every-simulation-shares">The shape every simulation shares</h2>
+<p><code>SageFs.Simulation/Scenario.fs</code> sets the rules, and they are the reason this
+harness finds things:</p>
+<ul>
+<li><strong>Chaos is DATA.</strong> A <code>Scenario</code> carries an explicit, ordered, SEEDED schedule
+of events and faults, not ambient randomness. The same seed produces the
+identical run, so any failure replays exactly.</li>
+<li><strong>Time is injected.</strong> The run threads a simulated clock (<code>StartTime</code> plus
+accumulated <code>ClockAdvance</code> spans). Nothing calls <code>DateTime.Now</code>.</li>
+<li><strong>The REAL code is the subject.</strong> The sim folds events through the actual
+production function, <code>RestartPolicy.decide</code>, <code>SessionLifecycle.onWorkerExited</code>,
+<code>Cohort.decide</code>, and there is no reimplemented &ldquo;candidate&rdquo; to compare against.</li>
+<li><strong>The oracle is a set of named invariants</strong>, each a property the real code is
+claimed to satisfy, each in its own <code>*Invariants.fs</code>.</li>
+</ul>
+<h2 id="the-three-pieces-you-compose">The three pieces you compose</h2>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>File</th>
+<th>What it gives you</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scenarios</td>
+<td><code>Scenario.fs</code></td>
+<td>seeded event schedules, an injected clock, the fold over real code</td>
+</tr>
+<tr>
+<td>Generators</td>
+<td><code>Generators.fs</code> + 20 per-area modules</td>
+<td>valid-by-construction inputs; never emit a case the validator would reject</td>
+</tr>
+<tr>
+<td>Invariants</td>
+<td>39 <code>*Invariants.fs</code></td>
+<td>one named property per rule, pure over a single reachable state</td>
+</tr>
+<tr>
+<td>Faults</td>
+<td><code>FaultInjection.fs</code></td>
+<td>PURE combinators that rewrite a schedule: clock skew, reorder, DROP, DUPLICATE</td>
+</tr>
+<tr>
+<td>Shrinking</td>
+<td><code>Shrink.fs</code></td>
+<td>ddmin-style delta debugging: a failing 40-event run shrinks to a MINIMAL repro</td>
+</tr>
+</tbody>
+</table>
+<p><code>FaultInjection.fs</code> matters more than its size suggests: because a fault is
+data, you can compose it with a generator and assert the twin catches it. That
+is how &ldquo;the watchers are watched&rdquo; actually works, the fault injection is not
+decorative chaos, it is the mutant.</p>
+<h2 id="where-the-coverage-already-is">Where the coverage already is</h2>
+<p><strong>This list is derived from the filesystem, not written by hand</strong>, an earlier
+draft of this file invented nine module names that do not exist, which is the
+exact rot this document exists to prevent. If you extend it, derive the names
+(<code>ls SageFs.Simulation/*.fs</code>) rather than recalling them.</p>
+<p>Anything you touch in these areas needs new evidence, because the existing
+evidence is what you are changing.</p>
+<p><strong>Sessions, workers and restarts</strong>
+<code>WorkerLifecycleSim</code> (with <code>SupervisorSim</code>, <code>SupervisorWatchdogSim</code>,
+<code>GranularRestartSim</code>, <code>ReadyWaitSim</code>, <code>StartEscalationSim</code>, <code>WatcherLifecycleSim</code>,
+<code>WorkflowSwitchSim</code>, <code>MemoryShedSim</code>)</p>
+<p><strong>Reload, hot reload and the file watcher</strong>
+<code>FileReloadRoutingSim</code>, <code>DeltaRouteSim</code>, <code>LiveCheckPumpSim</code>, <code>HolderSim</code>,
+<code>HolderRewriteSim</code>, <code>FsiEmitSim</code>, <code>FsiDiscoveryIdentitySim</code>, <code>RewriteValidationSim</code>,
+<code>TrunkFollowSim</code>, <code>StartLearningSim</code></p>
+<p><strong>Builds, confirmation and warmup</strong>
+<code>BuildConfirmationSim</code>, <code>PatchConfirmationSim</code>, <code>WarmupSim</code>, <code>SourceStateSim</code>,
+<code>SessionStatusReconciliationSim</code></p>
+<p><strong>The release gate itself</strong>
+<code>PassRecordSim</code>, same-commit tier reuse (<code>build/PassRecord.fs</code>): seeded histories of
+commits, byte-different rebuilds, a dirty tree, flaky tiers and a damaged record
+store, with twins that ignore the product binaries, ignore a dirty tree, or never
+reuse. The gate's other rules are plain unit tests, because nothing in them is a
+schedule.</p>
+<p><strong>Testing, coverage and results</strong>
+<code>Coverage</code> (its own project-level sim), <code>ManifestSim</code>, <code>RetentionSim</code>,
+<code>TestDebugSim</code>, <code>TypeShapeMigrationSim</code></p>
+<p><strong>Cohort and landings</strong>
+<code>CohortLandingSim</code>, plus the two <strong>exhaustive</strong> specs, <code>CohortSpec</code> enumerates
+every reachable state over a bounded model, so it is a proof rather than a
+sample, and <code>CohortVacancySpec</code> carries the vacancy invariants with a twin that
+genuinely breaks them.</p>
+<p><strong>Capability tokens, gates and authority</strong>
+<code>CapabilitySim</code>, <code>GuardSim</code>, <code>ValueReadSim</code>, <code>ReflectionReadSim</code>, <code>TweakSim</code></p>
+<p><strong>Health, hygiene and leases</strong>
+<code>HealthAnomalySim</code>, <code>HygieneSim</code>, <code>LeaseSim</code></p>
+<p><strong>The stdio bridge</strong>
+<code>McpStdioBridgeSim</code>, worth knowing about when a bridge change is yours, since
+the startup race it models is a real class of bug.</p>
+<p><strong>Shared, not per-area</strong>: <code>Scenario.fs</code>, <code>Generators.fs</code>, <code>Shrink.fs</code>,
+<code>FaultInjection.fs</code>, <code>Invariant.fs</code>, <code>Oracle.fs</code>, <code>Runner.fs</code>, <code>SeedCorpus.fs</code>,
+<code>Linearizability.fs</code>, <code>ReferenceModel.fs</code>.</p>
+<h2 id="mutation-testing-and-what-it-is-for">Mutation testing, and what it is for</h2>
+<p><code>SageFs.Tests/MutationTestingFramework.fs</code> defines a <code>Mutant&lt;'a&gt;</code>: a named
+transformation that breaks exactly one thing, applied to real code, where the
+requirement is that an existing assertion then FAILS.</p>
+<p>There are <strong>19 mutation suites</strong>, for: <code>Affordances</code>, <code>BinaryPrimitives</code>,
+<code>CohortGit</code>, <code>CoverageView</code>, <code>CoverageViewProject</code>, <code>EvalStore</code>,
+<code>EventsStreamScope</code>, <code>HotReloadState</code>, <code>Nudge</code>, <code>ReloadPlanningDecision</code>,
+<code>RestartPolicyBoundary</code>, <code>SageFsError</code>, <code>SessionDisplay</code>,
+<code>SessionLifecycle</code>, <code>SessionOperations</code>, <code>SseWriterCohort</code>,
+<code>TestCachePersistence</code>, <code>Watchdog</code>, <code>WorkflowTypes</code>.</p>
+<p><strong>The two layers the framework's own header names</strong>, which is a useful way to
+think about where a gap actually is:</p>
+<ol>
+<li><strong>Correspondence tests</strong>: model ↔ implementation alignment.</li>
+<li><strong>Mutation tests</strong>: whether the TEST SUITE would notice a wrong answer.</li>
+</ol>
+<p>A module with examples but no mutants is at layer 2 blind, however green it is.
+(There was a third layer, Lean proofs of the models. They were removed on
+2026-11-03 and are in git history.)</p>
+<h2 id="what-this-means-for-your-change">What this means for your change</h2>
+<ol>
+<li>Touching one of these areas? The existing sim or mutant is your BASELINE and
+it is about to become wrong. Update it, and say how.</li>
+<li>Adding a new decision function? It wants both: a sim with named invariants
+over the real function, and mutants for each branch.</li>
+<li>Adding a new area? Follow <code>Scenario.fs</code>'s contract rather than inventing
+randomness, or the failure you find at 3am will not replay.</li>
+</ol>
+<p>A claim like &ldquo;tests pass&rdquo; means very little on its own here. What means
+something is: the invariant is named, the twin breaks it, the mutant is killed,
+and the run replays from its seed.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

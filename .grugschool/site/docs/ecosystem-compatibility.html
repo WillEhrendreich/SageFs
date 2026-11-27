@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Can I use SageFs with…?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="can-i-use-sagefs-with">Can I use SageFs with…?</h1>
+<p>The short answer for most of the F# ecosystem is <strong>yes</strong>. This page says exactly where the
+edges are, and why they're there, so you can tell in advance which half of your project
+SageFs is the right tool for. I'd rather tell you the edge exists than have you find it
+yourself at 11pm.</p>
+<p>Every claim here was checked against a real project that was actually built and run. Where
+something doesn't work, the page quotes the error you'll actually see, because I hate docs
+that describe a limitation in the abstract and then leave you guessing whether the error
+you're staring at is the one they meant.</p>
+<p>If your question is about a kind of project rather than a library (a Blazor app, a WPF or Avalonia
+window, a game, a worker service), <a href="project-types-and-loading.md">Project types SageFs can load</a>
+has the table: which shared framework and native packs each one needs, and how it reloads.</p>
+<hr />
+<h2 id="the-one-rule-that-explains-every-row">The one rule that explains every row</h2>
+<p>SageFs runs your code in a live .NET process. Its REPL is F# Interactive; its hot reload
+patches <strong>.NET method bodies in that running process</strong> (via Harmony method detours); its live
+testing and coverage read .NET assemblies.</p>
+<p>So there is exactly one question behind every row below:</p>
+<blockquote>
+<p><strong>Is the thing you want SageFs to change a .NET method, running under the JIT, in a process
+SageFs controls?</strong></p>
+</blockquote>
+<ul>
+<li><strong>Yes</strong> → everything works: REPL, hot reload, live testing, coverage, <code>run_app</code>.</li>
+<li><strong>No, it's JavaScript in a browser</strong> (Fable client code) → SageFs can't patch it, because
+there's no .NET method there to patch. Vite's HMR already does that job well, and better
+than I could.</li>
+<li><strong>No, it's an already-AOT-compiled native binary</strong> → nothing can patch it. There's no JIT
+and no reflection-emit in that process, so F# Interactive can't exist inside it.</li>
+</ul>
+<p>Those last two aren't missing features. They're different machines.</p>
+<hr />
+<h2 id="compatibility-at-a-glance">Compatibility at a glance</h2>
+<table>
+<thead>
+<tr>
+<th>You're building</th>
+<th>REPL</th>
+<th>Hot reload</th>
+<th>Live testing + coverage</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Falco</strong></td>
+<td>✅</td>
+<td>✅ browser refresh</td>
+<td>✅</td>
+<td>Fully supported; used by SageFs's own dashboard</td>
+</tr>
+<tr>
+<td><strong>Giraffe</strong></td>
+<td>✅</td>
+<td>✅ browser refresh</td>
+<td>✅</td>
+<td>Fully supported</td>
+</tr>
+<tr>
+<td><strong>Saturn</strong></td>
+<td>✅</td>
+<td>✅ browser refresh</td>
+<td>✅</td>
+<td>Fully supported</td>
+</tr>
+<tr>
+<td><strong>Oxpecker</strong></td>
+<td>✅</td>
+<td>✅ browser refresh</td>
+<td>✅</td>
+<td>Supported since the detection fix below</td>
+</tr>
+<tr>
+<td><strong>Plain ASP.NET Core / Minimal API</strong></td>
+<td>✅</td>
+<td>✅ browser refresh</td>
+<td>✅</td>
+<td>Supported since the detection fix below</td>
+</tr>
+<tr>
+<td><strong>Shared / domain projects</strong> (SAFE <code>Shared</code>)</td>
+<td>✅</td>
+<td>✅</td>
+<td>✅</td>
+<td>Ordinary .NET. The best-supported thing in the list</td>
+</tr>
+<tr>
+<td><strong>Fable / Elmish / Feliz client</strong></td>
+<td>⚠️ partial</td>
+<td>❌ for browser code</td>
+<td>⚠️ partial</td>
+<td>Builds and loads fine; browser bindings throw when evaluated. Use Vite HMR</td>
+</tr>
+<tr>
+<td><strong>SAFE-stack full-stack app</strong></td>
+<td>✅ server + shared</td>
+<td>✅ server + shared</td>
+<td>✅ server + shared</td>
+<td>Point SageFs at Server and Shared; let Vite handle Client</td>
+</tr>
+<tr>
+<td><strong>React / Vue / Angular front end + F# API</strong></td>
+<td>✅</td>
+<td>✅</td>
+<td>✅</td>
+<td>Your front end is a separate process SageFs never touches; nothing to support</td>
+</tr>
+<tr>
+<td><strong>Native AOT</strong> (developing one)</td>
+<td>✅</td>
+<td>✅</td>
+<td>✅</td>
+<td>Dev-time is JIT. See the caveat below; it's real</td>
+</tr>
+<tr>
+<td><strong>Native AOT</strong> (an already-published binary)</td>
+<td>❌</td>
+<td>❌</td>
+<td>❌</td>
+<td>Impossible on any tool. CLR limit</td>
+</tr>
+<tr>
+<td><strong>.NET Framework</strong> (<code>net48</code> etc.)</td>
+<td>❌</td>
+<td>❌</td>
+<td>❌</td>
+<td>Refused up front with a clear message, see <a href="https://github.com/WillEhrendreich/SageFs/issues/135">issue #135</a></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="web-frameworks-falco-giraffe-saturn-oxpecker-plain-asp.net">Web frameworks: Falco, Giraffe, Saturn, Oxpecker, plain ASP.NET</h2>
+<p>All four frameworks, and plain ASP.NET Core / Minimal APIs, are fully supported: full REPL,
+hot reload with browser refresh, live testing, coverage, and <code>run_app</code>.</p>
+<p><strong>Oxpecker</strong> specifically:</p>
+<table>
+<thead>
+<tr>
+<th>Package</th>
+<th>Supported</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Oxpecker</code></td>
+<td>✅ server</td>
+</tr>
+<tr>
+<td><code>Oxpecker.ViewEngine</code></td>
+<td>✅ server</td>
+</tr>
+<tr>
+<td><code>Oxpecker.Htmx</code></td>
+<td>✅ server</td>
+</tr>
+<tr>
+<td><code>Oxpecker.OpenApi</code></td>
+<td>✅ server</td>
+</tr>
+<tr>
+<td><code>Oxpecker.Solid</code>, <code>Oxpecker.Solid.FablePlugin</code></td>
+<td>⚠️ these are <strong>Fable/Solid.js client</strong> packages, see the Fable section</td>
+</tr>
+</tbody>
+</table>
+<p>Both Oxpecker project shapes work. You don't need the Web SDK: the <code>Oxpecker</code> package
+declares its own <code>Microsoft.AspNetCore.App</code> framework reference, so a plain
+<code>Sdk=&quot;Microsoft.NET.Sdk&quot;</code> project builds and runs.</p>
+<pre><code class="language-xml">&lt;Project Sdk=&quot;Microsoft.NET.Sdk&quot;&gt;
+  &lt;PropertyGroup&gt;
+    &lt;OutputType&gt;Exe&lt;/OutputType&gt;
+    &lt;TargetFramework&gt;net10.0&lt;/TargetFramework&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;ItemGroup&gt;&lt;Compile Include=&quot;Program.fs&quot; /&gt;&lt;/ItemGroup&gt;
+  &lt;ItemGroup&gt;&lt;PackageReference Include=&quot;Oxpecker&quot; Version=&quot;2.1.1&quot; /&gt;&lt;/ItemGroup&gt;
+&lt;/Project&gt;
+</code></pre>
+<h3 id="what-was-actually-broken-until-recently">What was actually broken until recently</h3>
+<p>SageFs decided &ldquo;is this a web app?&rdquo; by looking only at <code>&lt;PackageReference&gt;</code> names. A modern
+ASP.NET Core or Minimal API project gets ASP.NET from <code>Sdk=&quot;Microsoft.NET.Sdk.Web&quot;</code> plus a
+<code>&lt;FrameworkReference Include=&quot;Microsoft.AspNetCore.App&quot; /&gt;</code>, <strong>not</strong> from any package
+reference. So those projects got classified as console apps and were never offered the
+hot-reload workflow. An Oxpecker project hit the same wall twice: Oxpecker wasn't in the list,
+and the project shape didn't help either. Embarrassing bug, easy fix once I actually looked.</p>
+<p>SageFs now reads the SDK attribute and framework references out of the <code>.fsproj</code> itself, so a
+web project with zero package references is recognised as one. It also reads
+<code>paket.references</code>, because Paket-managed projects (the SAFE template among them) carry no
+<code>&lt;PackageReference&gt;</code> at all.</p>
+<hr />
+<h2 id="fable-elmish-feliz-and-spa-clients">Fable, Elmish, Feliz and SPA clients</h2>
+<p>This is the interesting row, and the common assumptions about it are wrong in both directions.</p>
+<h3 id="what-is-true">What is true</h3>
+<p><strong>A Fable client project builds fine.</strong> <code>Fable.Core</code>, <code>Feliz</code>, <code>Fable.Browser.Dom</code>,
+<code>Fable.Elmish</code> and <code>Fable.Elmish.React</code> all restore and <code>dotnet build</code> with <strong>zero warnings</strong>
+on a <code>net10.0</code> project. Every one of them ships a real <code>lib/netstandard2.0/*.dll</code>, and none
+injects MSBuild targets. There's no compile error to report.</p>
+<p><strong>A Fable project doesn't poison your session.</strong> A SAFE-shaped
+<code>Server</code> / <code>Shared</code> / <code>Client</code> solution builds clean, and the Client produces a real
+<code>Client.dll</code>. Building the Server alone works. Building the Client alone works. A SageFs
+session over that solution warms up without a single build error.</p>
+<p><strong><code>Fable.Elmish</code> genuinely runs on .NET.</strong> Its MVU core is a portable library:
+<code>Program.mkSimple ... |&gt; Program.run</code> really does execute its update/view loop in a plain
+console app. &ldquo;Fable packages are JavaScript-only&rdquo; is not true as a blanket claim, and I was
+mildly surprised by that too.</p>
+<h3 id="what-does-not-work">What does not work</h3>
+<p>Evaluating the <strong>browser bindings</strong> in the REPL. They're stubs on .NET, and each family fails
+differently:</p>
+<table>
+<thead>
+<tr>
+<th>You evaluate</th>
+<th>You get</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Fable.Core.JS.*</code>, <code>JsInterop.importDefault</code></td>
+<td><code>System.Exception: You've hit dummy code used for Fable bindings. This probably means you're compiling Fable code to .NET by mistake, please check.</code></td>
+</tr>
+<tr>
+<td><code>Browser.Dom.document</code>, <code>window</code></td>
+<td><code>System.TypeInitializationException</code> → inner <code>System.Exception: JS only</code></td>
+</tr>
+<tr>
+<td><code>Feliz</code> view builders (<code>Html.div [ ... ]</code>)</td>
+<td><code>System.InvalidCastException: Unable to cast object of type 'System.Tuple</code>2[System.String,System.Object]' to type &lsquo;Feliz.IReactProperty&rsquo;.`</td>
+</tr>
+</tbody>
+</table>
+<p>And hot reload of client code doesn't apply at all. Fable's output is JavaScript; there's no
+.NET method for Harmony to detour. It's a category difference, nothing unfinished about it,
+and I'm not going to build a fake progress bar toward a thing that's structurally impossible.</p>
+<h3 id="so-what-should-you-actually-do">So what should you actually do?</h3>
+<p>For a SAFE-stack or any Fable + F#-server app, the work splits cleanly:</p>
+<table>
+<thead>
+<tr>
+<th>Part of your app</th>
+<th>Tool</th>
+<th>What you get</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Server</strong> (Falco / Giraffe / Saturn / Oxpecker / ASP.NET)</td>
+<td><strong>SageFs</strong></td>
+<td>Full REPL, hot reload, browser refresh, live testing, coverage</td>
+</tr>
+<tr>
+<td><strong>Shared / domain <code>.fs</code></strong></td>
+<td><strong>SageFs</strong></td>
+<td>Full REPL, hot reload, live testing, coverage (plain .NET)</td>
+</tr>
+<tr>
+<td><strong>Client</strong> (Fable → JS)</td>
+<td><strong>Vite HMR</strong></td>
+<td>Fable's own toolchain already does sub-second client hot reload well</td>
+</tr>
+</tbody>
+</table>
+<p>Point SageFs at <code>Server.fsproj</code> and <code>Shared.fsproj</code>. Run <code>dotnet fable watch</code> / Vite alongside,
+as you already would. You lose nothing, because the client half was never SageFs's job.</p>
+<p>Since your <code>Shared</code> project is usually where the domain types, validation and business rules
+live, that's exactly where live testing and the REPL help most.</p>
+<p>SageFs will tell you this itself: create a session on a Fable client project and the reply
+names the project, the references that identified it, what still works, and what to use
+instead.</p>
+<h3 id="other-spa-front-ends-react-vue-angular-svelte-htmx">Other SPA front ends: React, Vue, Angular, Svelte, HTMX</h3>
+<p>If your front end is TypeScript or JavaScript talking to an F# API over HTTP, <strong>there's nothing
+to support</strong>. Your front end runs in its own dev server, in its own process, and SageFs never
+sees it. SageFs hot-reloads your F# API; your front end's own dev server hot-reloads itself.
+That combination works today and always has, because neither side needs the other to change.</p>
+<p>HTMX and Datastar go further: because the server renders the markup, hot-reloading the server
+<em>is</em> hot-reloading the UI. SageFs pushes a browser refresh over SSE on save. <code>Falco.Htmx</code>,
+<code>Oxpecker.Htmx</code> and <code>Falco.Datastar</code> / <code>StarFederation.Datastar.FSharp</code> all work. This
+combination is basically my daily driver.</p>
+<hr />
+<h2 id="native-aot">Native AOT</h2>
+<h3 id="developing-an-app-you-will-later-aot-publish-fully-supported">Developing an app you will later AOT-publish: fully supported</h3>
+<p>Add <code>&lt;PublishAot&gt;true&lt;/PublishAot&gt;</code> and keep using SageFs normally. Warmup, eval, hot reload,
+live testing and <code>run_app</code> all behave exactly as they do for any other project.</p>
+<p>The reason is that SageFs's FSI host is a <strong>separate process with its own runtime
+configuration</strong>. Your project's DLL is loaded into it as a library, not as the entry assembly,
+so your project's AOT settings don't govern that process. I verified this directly: loading
+an AOT-flagged assembly into an FSI host leaves <code>RuntimeFeature.IsDynamicCodeSupported = true</code>,
+and reflection-emit, <code>System.Text.Json</code> and eval all work.</p>
+<p><code>run_app</code> is the same story: SageFs invokes your project's entry point <strong>in-process</strong> via
+<code>Assembly.LoadFrom</code>, so your app's own <code>runtimeconfig.json</code> is never read.</p>
+<p>Two smaller worries that turn out to be unfounded:</p>
+<ul>
+<li><strong><code>PublishAot</code> does not enable <code>InvariantGlobalization</code>.</strong> Culture-sensitive string comparison
+behaves normally; <code>tr-TR</code> <code>ToUpper('i')</code> still gives <code>İ</code>.</li>
+<li><strong><code>&lt;IsAotCompatible&gt;true&lt;/IsAotCompatible&gt;</code> cannot fail your F# build.</strong> The trim/AOT analyzers
+are Roslyn analyzers and don't run on F#, so you get zero <code>IL2xxx</code>/<code>IL3xxx</code> warnings at build
+time even with <code>TreatWarningsAsErrors</code>.</li>
+</ul>
+<h3 id="the-caveat-that-is-real-and-is-not-about-sagefs">The caveat that is real, and is not about SageFs</h3>
+<p><code>&lt;PublishAot&gt;true&lt;/PublishAot&gt;</code> <strong>does</strong> change your <code>bin/Debug</code> output, not just <code>dotnet publish</code>.
+The SDK writes AOT feature switches into your app's <code>runtimeconfig.json</code> at <strong>build</strong> time:</p>
+<pre><code class="language-json">&quot;System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported&quot;: false,
+&quot;System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault&quot;: false,
+&quot;System.Linq.Expressions.CanEmitObjectArrayDelegate&quot;: false
+</code></pre>
+<p>So if you run your app <strong>standalone</strong> with <code>dotnet run</code>, reflection-based <code>System.Text.Json</code>
+and <code>Reflection.Emit</code> throw:</p>
+<pre><code>InvalidOperationException: Reflection-based serialization has been disabled for this application.
+PlatformNotSupportedException: Dynamic code generation is not supported on this platform.
+</code></pre>
+<p><strong>Practical consequence, stated plainly: SageFs is more permissive than your own app.</strong> Because
+<code>run_app</code> hosts your entry point inside the FSI worker, those switches never apply, so code that
+works under SageFs can still fail under <code>dotnet run</code> and fail again at <code>dotnet publish</code>.
+<strong>SageFs cannot tell you your app is AOT-safe.</strong> Since F# gets no AOT analyzer coverage either,
+<code>dotnet publish -r &lt;rid&gt;</code> is the only thing that will, and it remains a required step in your CI.
+I'd rather say that plainly than let a green SageFs session give you false confidence.</p>
+<h3 id="hosting-an-already-aot-compiled-binary-impossible">Hosting an already-AOT-compiled binary: impossible</h3>
+<p>Once your app is published with Native AOT it's a native executable with no JIT, no
+reflection-emit and no runtime code generation. F# Interactive can't exist in that process, and
+Harmony can't patch it. No tool can do this. It's what AOT <em>means</em>. Develop under JIT, publish
+to AOT.</p>
+<hr />
+<h2 id="net-framework">.NET Framework</h2>
+<p>Not supported. SageFs's FSI host runs on modern .NET (Core) and can't load .NET Framework
+assemblies. SageFs refuses the session up front with a message naming the project, its target
+framework, and why, rather than letting warmup fail with a misleading &ldquo;project has not been
+built&rdquo;.</p>
+<p>Follow or push on it at <a href="https://github.com/WillEhrendreich/SageFs/issues/135">issue #135</a> if
+you need it. I'm not against it, it just needs a second host and I haven't built one.</p>
+<hr />
+<h2 id="what-we-think-is-worth-supporting-and-why">What we think is worth supporting, and why</h2>
+<p>The ask behind this page was &ldquo;what's worth supporting and why&rdquo;. Here's the reasoning behind
+each verdict.</p>
+<p><strong>1. Oxpecker: worth it, and done.</strong> It's a real, growing ASP.NET Core framework in the
+Giraffe lineage with roughly 87k downloads on the core package. The cost was near
+zero: it's an ordinary ASP.NET app, so everything already worked except <em>recognising</em> it. The
+fix was one entry in a marker list. When supporting a framework costs one list entry and the
+framework has thousands of users, the question answers itself.</p>
+<p><strong>2. Plain ASP.NET / Minimal API: worth it, and it was a bug, not a feature.</strong> This wasn't a
+&ldquo;should we support X&rdquo; question at all. Every Minimal API project in F# was silently misclassified
+as a console app. That's the single highest-value fix on this page, because it affects a shape
+far more common than any named framework.</p>
+<p><strong>3. Shared/domain projects in a SAFE app: the thing actually worth emphasising.</strong> This is the
+one I think is under-sold. The <code>Shared</code> project is where the domain types and business rules
+live, and it's 100% ordinary .NET. Live testing on save, full REPL, coverage: all of it applies.
+When someone asks &quot;does SageFs work with SAFE?&quot;, the useful answer is &ldquo;yes, for the
+two thirds of your code where it helps most.&rdquo;</p>
+<p><strong>4. Fable client hot reload: not worth building, and I should say so loudly.</strong> I couldn't
+build it if I wanted to: there's no .NET method to patch. But even if a JS-side reload
+mechanism were bolted on, it would duplicate Vite HMR, which is already excellent, already
+what Fable users run, and already faster than anything I'd ship. Building a worse copy of a
+tool you already have is the wrong use of my time. <strong>What is worth doing is the
+truthfulness work</strong>: detecting the case and explaining it, which is what shipped.</p>
+<p><strong>5. Native AOT: worth a warning, not a feature.</strong> Dev-time already works, and post-publish
+hosting is impossible. The genuinely useful thing is the caveat above: SageFs is <em>more</em>
+permissive than your own app's <code>dotnet run</code>, so a green SageFs session is not evidence of AOT
+safety. That gap is worth stating clearly and isn't worth trying to close, because closing it
+would mean reproducing AOT's restrictions inside the REPL and making the REPL worse for the 99%
+of users who don't publish AOT.</p>
+<p><strong>6. .NET Framework: the one genuine gap.</strong> Unlike the Fable and AOT rows, this isn't a
+category difference; it's a real limitation with real users behind it, and it would require a
+second host. It's tracked, not dismissed.</p>
+<p>The pattern: I support what is .NET-and-JIT, because that's where SageFs has something no
+other tool has. Where another tool already owns the job (Vite for browser code) or where the
+platform forbids it (AOT, .NET Framework's assembly format), the valuable work is telling you
+the truth quickly instead of failing in a confusing way.</p>
+<hr />
+<h2 id="how-these-answers-were-verified">How these answers were verified</h2>
+<p>Not from documentation or memory. For each claim:</p>
+<ul>
+<li><strong>Detection</strong>: checked against this repo's own
+<code>SageFs.Tests/fixtures/WebAppFixture/WebAppFixture.fsproj</code> (an <code>Sdk=&quot;Microsoft.NET.Sdk.Web&quot;</code>
+project), which the running daemon reported with <code>PackageRefs: []</code>, confirming that package
+references alone can't see an ASP.NET project. Covered by tests in
+<code>SageFs.Tests/ProjectClassificationTests.fs</code>.</li>
+<li><strong>Fable</strong>: five packages restored and built individually and together on <code>net10.0</code>; their
+nupkg layouts inspected; a program written that calls the browser bindings and run, capturing
+the verbatim exceptions quoted above; and a full <code>Server</code>/<code>Shared</code>/<code>Client</code> solution built as a
+solution, server-only and client-only.</li>
+<li><strong>Oxpecker</strong>: package ids and their nuspecs read from nuget.org. That's how
+<code>Oxpecker.Solid</code> was identified as a Fable/Solid.js client (&ldquo;F# web framework built on top of
+Solid.js&rdquo;, depending on <code>Fable.Core</code> and <code>Fable.Browser.Dom</code>) rather than a server package.
+Hello-world projects built in both the Web SDK and plain SDK shapes.</li>
+<li><strong>Native AOT</strong>: MSBuild properties evaluated at build and at publish; the generated
+<code>runtimeconfig.json</code> diffed against a control project; dynamic-code, <code>System.Text.Json</code> and
+<code>Reflection.Emit</code> probes run side by side under <code>dotnet run</code>; and the AOT-flagged assembly
+loaded into an FSI host to confirm the host's own configuration governs.</li>
+</ul>
+<hr />
+<h2 id="see-also">See also</h2>
+<ul>
+<li><a href="workflow-modes.md">Workflow Modes</a>: REPL vs Live, and which to pick</li>
+<li><a href="hot-reload.md">Hot Reload</a>: how the reload pipeline works and its current limits</li>
+<li><a href="TROUBLESHOOTING.md">Troubleshooting</a></li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

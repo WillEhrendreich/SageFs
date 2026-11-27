@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Path not in this school</title><link rel="stylesheet" href="grug.css"></head>
+<body data-page="wayfinder">
+<nav class="doc-back"><a href="index.html">back to the school</a></nav>
+<main class="wayfinder">
+<h1>Path not in this school</h1>
+<p>The path this link named does not exist in this school. The document may ship under another path.</p>
+<p class="wayfinder-missing">missing path: <code id="wayfinder-path"></code></p>
+<form class="wayfinder-search"><label>find a page by file name or title <input id="wayfinder-query" type="search" autocomplete="off"></label></form>
+<ul class="wayfinder-results" id="wayfinder-results"></ul>
+<script src="search-index.js"></script>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var missing = params.get('missing') || '';
+  var named = document.getElementById('wayfinder-path');
+  if (named) named.textContent = missing ? missing : 'the link did not name one';
+  var box = document.getElementById('wayfinder-query');
+  var out = document.getElementById('wayfinder-results');
+  if (!box || !out) return;
+  var norm = function (value) { return String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(); };
+  var render = function () {
+    var words = norm(box.value); out.textContent = '';
+    if (!words) return;
+    (window.GRUG_INDEX || []).forEach(function (entry) {
+      var file = entry.u || entry.s + '.html';
+      var shown = entry.t || entry.s;
+      if (norm(entry.s).indexOf(words) < 0 && norm(file).indexOf(words) < 0 && norm(shown).indexOf(words) < 0) return;
+      var li = document.createElement('li'), link = document.createElement('a');
+      link.href = file; link.textContent = shown + ' (' + file + ')';
+      li.appendChild(link); out.appendChild(li);
+    });
+  };
+  box.addEventListener('input', render);
+}());
+</script>
+</main>
+</body>
+</html>

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A file descriptor closed under a read in the default test tier</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-file-descriptor-closed-under-a-read-in-the-default-test-tier">A file descriptor closed under a read in the default test tier</h1>
+<p>Written 2026-11-10 against master 75f8a696. Status: the cause is not found. This page holds the evidence, what each experiment
+ruled out, the tool that will name the culprit on the next occurrence, and how to run it.</p>
+<h2 id="the-symptom">The symptom</h2>
+<p>The default tier is one <code>dotnet SageFs.Tests.dll</code> process that runs about 16,650 Expecto cases in parallel, many of which start
+child processes. About one gate pass in five fails a case in it with an operation on a file descriptor that was valid a moment
+before. .NET maps <code>EBADF</code> to <code>UnauthorizedAccessException</code> (&ldquo;Access to the path ... is denied&rdquo;) with an inner <code>IOException: Bad file descriptor</code>, so the real errno is <code>EBADF</code>. A descriptor the parent holds, or one it opened microseconds earlier, was closed
+(or replaced) by something else.</p>
+<p>The failing operation is always the first use of a fresh descriptor: <code>read</code> after <code>open</code> (<code>File.ReadAllText</code>), <code>lseek</code> after
+<code>open</code> (the <code>CanSeek</code> probe that makes Cecil throw &ldquo;Stream does not support seeking&rdquo;), <code>read</code> on a facts file the child wrote.
+The runtime computes <code>CanSeek</code> and <code>SupportsRandomAccess</code> lazily with <code>lseek</code> on the first use, so an <code>EBADF</code> there reads as an
+unseekable stream, and the following <code>read</code> fails the same way.</p>
+<h2 id="evidence-every-occurrence-on-record">Evidence: every occurrence on record</h2>
+<table>
+<thead>
+<tr>
+<th>When (CST)</th>
+<th>Gate pass</th>
+<th>Tier</th>
+<th>Case and seed</th>
+<th>Message</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026-11-07 about 10:50</td>
+<td>the pass that wrote <code>ship4.log</code></td>
+<td>default</td>
+<td><code>metadata delta emitter.WHY - a body that tells the probe registry it started ...</code> seeds 3000 and 3001, 76 s into the tier</td>
+<td>seed 3000: &ldquo;the child printed 0 evaluations, wanted 5&rdquo;, exit 0, empty stderr. Seed 3001: <code>NotSupportedException: Stream does not support seeking</code> at <code>DeltaProgram.fs:524</code> (Cecil <code>assembly.Write path</code>). Both in one case run.</td>
+</tr>
+<tr>
+<td>2026-11-08</td>
+<td>a pass in the 97252b11 work (<code>docs/plans/sandboxed-getters-keep-the-pool-clean.md</code>)</td>
+<td>default-net10</td>
+<td>the same list</td>
+<td><code>UnauthorizedAccessException</code> on <code>facts.txt</code>, inner &ldquo;Bad file descriptor&rdquo;. The same list then passed 6 of 6 reruns on net10.</td>
+</tr>
+<tr>
+<td>2026-11-09 23:00</td>
+<td>75f8a696 (<code>logs/75f8a696.failure.txt</code>, tier log <code>checkout-41322401.tiers/default.log</code>, search <code>4012</code>)</td>
+<td>default</td>
+<td><code>metadata delta emitter.WHY - the baseline is the Cecil-instrumented module ...</code> seed 4012, after 12.5 s</td>
+<td><code>UnauthorizedAccessException ... stdout.txt</code> inner &ldquo;Bad file descriptor&rdquo; from <code>File.ReadAllText</code> at <code>DeltaChild.fs:499</code>, on a descriptor opened a moment earlier. The parent's <code>StreamWriter</code> on the same file had been open for 12 s. Passed 3 of 3 reruns alone.</td>
+</tr>
+</tbody>
+</table>
+<p>Fifteen gate logs from 2026-11-07 to 2026-11-09 are on disk, with seven failure reports. One of the seven is this symptom. The
+first two rows come from a scratch copy of a gate log and from the commit messages of <code>cd4a1f6a</code>, <code>1f4daeee</code> and <code>97252b11</code>,
+because the gate logs of those passes are gone. That is three occurrences in about fifteen to twenty passes of the tier.</p>
+<p>Every occurrence is in the <code>metadata delta emitter</code> list. That list is the one place where four cases at a time each hold a
+<code>StreamWriter</code> open for the whole life of a child process (4 to 12 s), start that child with both output streams redirected, write
+assemblies with Cecil, and read the child's files back. It is also the list that keeps a descriptor open the longest, so it may be
+the most exposed victim and not the cause.</p>
+<p>The first occurrence is 2026-11-07, one day after the machine rebooted (2026-11-06 11:51) following a <code>systemd 262.1</code> and
+<code>linux-omarchy 7.2.15-1</code> upgrade. The running kernel is still 7.2.8-9-omarchy, because the boot entry did not pick up the new
+image. The delta tests have run in the gate since 2026-10-01.</p>
+<h2 id="upstream-history-of-the-same-signature">Upstream history of the same signature</h2>
+<ul>
+<li>dotnet/runtime#54589 (2021): &ldquo;Sporadic failure in file enumeration tests on Unix&rdquo;, <code>EBADF</code> right after <code>open</code>. jkotas gave the
+sequence that fits: thread A closes N, thread B opens and gets N, thread A closes N a second time (the bug) and takes B's
+descriptor, thread B then gets <code>EBADF</code>. Root cause: a test wrapped a raw pipe descriptor in a <code>SafeFileHandle</code> and also disposed
+the pipe, so two owners closed one descriptor.</li>
+<li>dotnet/runtime#107933 (open, last touched 2026-11-10): <code>Process.Start</code> with redirected output fails <code>EBADF</code> inside
+<code>AnonymousPipeClientStream.Init</code> on the descriptor <code>ForkAndExecProcess</code> just returned, on osx x64 and linux arm32. Same
+signature in the runtime's own test suite, root cause not stated.</li>
+</ul>
+<h2 id="what-the-product-and-test-code-can-do-to-a-descriptor">What the product and test code can do to a descriptor</h2>
+<p>The repository has no raw <code>close</code>, <code>dup2</code> or <code>close_range</code> call, no <code>SafeFileHandle</code>, <code>SafePipeHandle</code>, named or anonymous pipe,
+and no <code>FileStream</code> over a foreign handle (grepped over <code>SageFs.Core</code>, <code>SageFs</code>, <code>SageFs.Host</code>, <code>SageFs.Simulation</code>,
+<code>SageFs.Tests</code>). The P/Invokes are <code>clock_gettime</code>, <code>link</code>, <code>prctl</code> and the seccomp installer in <code>ThreadSandbox.fs</code>, whose filter
+answers <code>EPERM</code> or <code>ENOSYS</code> only. The only <code>Console</code> handle code is <code>Console.OpenStandardOutput()</code> and <code>OpenStandardError()</code>, which
+wrap a duplicate of the descriptor.</p>
+<p>In-process machinery that touches shared runtime state: Harmony patches of <code>MethodBase.Invoke</code> and the other reflection entry points
+(<code>ValueReadTracking.fs</code>), <code>ThreadSandbox.run</code> and its <code>PoolHold</code> (process-wide thread pool limits), and <code>ThreadPool</code> use of every
+test. None of them calls into descriptor code.</p>
+<h2 id="experiments-all-under-the-canary-see-the-canary">Experiments, all under the canary (see &ldquo;The canary&rdquo;)</h2>
+<p>Every run below used <code>LD_PRELOAD=fdshim.so</code>, which logs a <code>close</code> that fails with <code>EBADF</code>, any read, write, <code>lseek</code>, <code>fstat</code>
+or <code>ftruncate</code> told its descriptor is not open, any close of descriptor 0, 1 or 2, and any <code>dup2</code>, <code>dup3</code> or <code>close_range</code>, with a
+stack and the thread that last opened and last closed that number.</p>
+<table>
+<thead>
+<tr>
+<th>Experiment</th>
+<th>Size</th>
+<th>Events in a dotnet process</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Default tier, quiet machine, <code>TMPDIR</code> on tmpfs</td>
+<td>1 run, 16,651 of 16,651 cases ran</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Default tier under 14 busy loops, <code>TMPDIR</code> on tmpfs</td>
+<td>3 runs</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Default tier under 14 busy loops, <code>TMPDIR</code> on btrfs (the gate's filesystem)</td>
+<td>1 run</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Default tier started the way the gate starts a tier (<code>unshare --user --map-root-user --mount</code>, private <code>/tmp</code> bind mount, then a nested <code>unshare --user --map-user</code>, as <code>TierPlan.isolatedArgv</code> builds it)</td>
+<td>1 run</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Same, two tiers at once, twice</td>
+<td>4 runs</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Same, three tiers at once, twice, under 6 busy loops</td>
+<td>6 runs</td>
+<td>0</td>
+</tr>
+<tr>
+<td>Same, three tiers at once, with <code>DOTNET_TieredPGO=0</code> and <code>SAGEFS_DATA_DIR</code> set as <code>ci-pipeline.fsx</code> sets them</td>
+<td>3 runs</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>metadata delta emitter</code> list alone under 12 busy loops</td>
+<td>8 runs of 23 cases</td>
+<td>0</td>
+</tr>
+<tr>
+<td>The shape of <code>DeltaChild.runReading</code> (held <code>StreamWriter</code>, redirected streams drained by events, <code>WaitForExitAsync</code> then <code>WaitForExit</code>, then reads of the written file and of a child-written file), 16 lanes</td>
+<td>6,916 runs in 90 s</td>
+<td>0, no failed read</td>
+</tr>
+<tr>
+<td>.NET <code>Process.Start</code> of <code>/bin/echo</code> from 8 threads while 8 threads open, write, <code>SetLength</code> and close files</td>
+<td>98,003 spawns, 921,582 opens in 40 s</td>
+<td>0, no empty output</td>
+</tr>
+<tr>
+<td>Pure C: 12 threads doing <code>pipe2</code> x3, <code>vfork</code>, <code>dup2</code>, <code>execve</code>, drain, <code>waitpid</code> while 12 threads open, <code>pwrite</code>, <code>pread</code>, <code>fstat</code>, <code>close</code></td>
+<td>448,503 spawns, 49,270,841 file cycles on tmpfs; 847,269 and 134,867 on btrfs</td>
+<td>0 errors, 0 data mismatches</td>
+</tr>
+<tr>
+<td>Same with 6,000 ballast descriptors and 500-descriptor bursts every 16 opens, so the table grows, shrinks and is copied by <code>vfork</code></td>
+<td>642,117 spawns, 5,020,004 file cycles</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>The <code>EBADF</code> closes the canary did report in these runs (12 per tier run) all came from the tier's own shell helpers (<code>sh -c</code> with a
+<code>sha256sum | cut</code> pipeline in <code>sagefs-npm-guard</code>), none from a dotnet process. They are an ordinary double close of a pipe end
+inside bash and they hit a number nobody else was using.</p>
+<p>Of the failing cases in these runs (8 to 15 per run), none touched a descriptor. They are other agents' edits that were in the tree
+at the time (tool counts in <code>docs/mcp-tools.md</code>).</p>
+<h2 id="what-is-ruled-out">What is ruled out</h2>
+<ul>
+<li>A double close inside <code>Process.Start</code>, <code>Process</code> disposal, <code>FileStream</code> or <code>SafeFileHandle</code> as the runtime ships in <code>11.0.0-rc.2</code>
+on this machine, under the call pattern of the delta harness at far above the gate's rate (6,916 harness-shaped runs in 90 s).
+The canary reports any <code>EBADF</code> on a close, and none came.</li>
+<li>The kernel's descriptor table under concurrent <code>vfork</code> and <code>open</code>, at 450,000 spawns and tens of millions of file cycles,
+including a table that grows and shrinks under the copy.</li>
+<li>The seccomp sandbox as the closer: its filter returns <code>EPERM</code> or <code>ENOSYS</code>, and no case reaches it with <code>EBADF</code>.</li>
+<li>The native fork path read in source (<code>pal_process.c</code> at v10.0.13 and v11.0.0-rc.1): each pipe end is closed once, on every
+path, and <code>RestrictHandleInheritance</code> only sets <code>FD_CLOEXEC</code>.</li>
+<li>The gate's namespaces, private <code>/tmp</code>, tmpfs against btrfs, and busy-loop contention, each alone and together, at the rate this
+machine could produce.</li>
+</ul>
+<h2 id="what-is-not-ruled-out-in-order">What is not ruled out, in order</h2>
+<ol>
+<li>A close that does not go through libc <code>close</code>: a raw <code>syscall(SYS_close, ...)</code> from native code. The canary sees <code>close</code>,
+<code>closedir</code>, <code>fclose</code> and <code>close_range</code>, not a raw syscall.</li>
+<li>A race that needs the gate's full load: eighteen tiers at once, with the daemon, browser and FSI host tiers beside the default
+tier. Here the canary saw nothing in 19 full tier runs and 8 delta-list runs, against roughly one in five tier runs in the gate.</li>
+<li>A native library loaded in the test process that closes a descriptor it does not own (SQLite, tree-sitter). Neither was seen
+closing anything with <code>EBADF</code>.</li>
+<li>The Harmony patches of <code>MethodBase.Invoke</code> and the other reflection entry points (<code>ValueReadTracking.fs</code>). Every run logged
+&ldquo;the runtime recompiled MethodBase.Invoke and SageFs's watch on it stopped seeing reads for a while&rdquo;, so a detour does lose its
+place when the runtime re-JITs a patched method. No run showed a descriptor error beside that warning, including the three
+with <code>DOTNET_TieredPGO=0</code>. A detour that writes into a stale code address would corrupt whatever sits there, which would look
+like a random double close, but nothing here links the two.</li>
+</ol>
+<p>Item 2 needs the gate: run it with the canary below. Items 3 and 4 get their answer from the same run, because a hit names the
+frame that closed the descriptor.</p>
+<h2 id="experiment-move-the-delta-children-out-of-the-default-tier">Experiment: move the delta children out of the default tier</h2>
+<p>Proposed 2026-11-11 (hot reload roast 2.1, finding C5). Not run. It is a bisection the experiments above did not do: every hit is in
+the <code>metadata delta emitter</code> list, and that list never ran in a process of its own under the gate's load.</p>
+<p>The cases that start a child are the <code>testTask</code> cases of <code>SageFs.Tests/MetadataDeltaTests.fs</code> from the one at <code>:632</code> (&quot;a delta takes
+a running process to the next version ...&quot;) to the one at <code>:886</code> (&quot;a child whose stdout nobody reads ...&quot;), the <code>DELTA-BENCH</code> case at
+<code>:794</code> among them. Each holds two writable descriptors for its child's whole life (4 to 12 s, <code>DeltaChild.runReading</code>), and four
+run at once. The cases above <code>:632</code> (closed sets, the differ, the Cecil rewrites) start no child and stay where they are.</p>
+<p>Steps:</p>
+<ol>
+<li><p>Split the list: keep the child-free cases in <code>testList &quot;metadata delta emitter&quot;</code>, and move the child-spawning ones into a new
+list registered as a dedicated tier: <code>testList ... |&gt; Integration.register (Integration.Dedicated &quot;--integration-delta-children&quot;)</code>,
+the shape <code>SageFs.Tests/DashboardDisconnectIndicatorBrowserTests.fs:479</code> uses (registration in
+<code>SageFs.Tests/TestInfrastructure.fs:470-535</code>), a runner arm in <code>SageFs.Tests/Program.fs</code> that calls
+<code>TrustSignal.run &quot;--integration-delta-children&quot;</code> (the <code>--integration-disconnect</code> arm at <code>Program.fs:444-448</code> is the pattern), and a
+<code>--integration-delta-children --summary</code> tier stage in <code>ci-pipeline.fsx</code> next to <code>--integration-disconnect</code> (<code>:2021</code>).
+<code>TrustSignalTests</code> fails the fast suite until the pipeline invokes it.</p>
+</li>
+<li><p>Build and check the split locally: <code>dotnet build SageFs.Tests -c Release</code>, <code>--ratchets</code>, then the default suite with <code>--summary</code>
+(the moved cases must be gone from it, and <code>ran=</code> must drop by their count) and the new tier alone (its <code>ran=</code> is their count).</p>
+</li>
+<li><p>Run the gate with the canary on, through <code>SAGEFS_PIPELINE_ENV</code> so only the pipeline and its tiers carry it:</p>
+<pre><code>gcc -O1 -g -shared -fPIC -fno-omit-frame-pointer -o ~/.cache/fdshim/fdshim.so docs/fd-canary/fdshim.c -ldl
+mkdir -p ~/.cache/fdshim/perf
+SAGEFS_PIPELINE_ENV=&quot;LD_PRELOAD=$HOME/.cache/fdshim/fdshim.so;FDSHIM_LOG=$HOME/.cache/fdshim/gate.log;DOTNET_PerfMapEnabled=3;DOTNET_PerfMapJitDumpPath=$HOME/.cache/fdshim/perf&quot; \
+  dotnet fsi scripts/local-gate.fsx -- --keep-going
+</code></pre>
+<p>Repeat until there are as many tier runs as the table above needed for three hits (fifteen to twenty passes), or until a hit.</p>
+</li>
+<li><p>Read the answer:</p>
+<ul>
+<li>The flake follows the list into <code>--integration-delta-children</code>: the closer is in the list's own code or the runtime path it
+drives (<code>Process.Start</code> with redirected streams, <code>DeltaChild.runReading</code>). Start at dotnet/runtime#107933.</li>
+<li>The flake stays in <code>default</code> and names a different case: the delta list was the most exposed victim, and the new victim's stack
+is the next lead.</li>
+<li>No hit in either: the move removed the window. Keep the split (the list is integration-shaped anyway: a child process and a
+20 s to 120 s budget, <code>TestTimeouts.bigAssemblyDelta</code>) and record the passes here.</li>
+</ul>
+</li>
+<li><p>Add a row to the experiments table above with the count of passes and hits, whatever the answer.</p>
+</li>
+</ol>
+<h2 id="the-canary">The canary</h2>
+<p><code>docs/fd-canary/fdshim.c</code> is an <code>LD_PRELOAD</code> library, and <code>docs/fd-canary/resolve.sh</code> names the JIT frames in its log from the
+runtime's perf map. It was checked on a forced double close (two <code>SafeFileHandle</code>s over one descriptor, the 2021 bug):</p>
+<pre><code>EBADF-CLOSE pid=705847 fd=102
+   fdshim.so+0x1d47(close)
+   libSystem.Native.so+0xda8b(SystemNative_Close)
+   int32 [System.Private.CoreLib] Interop+Sys::Close(native int)
+   instance bool [System.Private.CoreLib] Microsoft.Win32.SafeHandles.SafeFileHandle::ReleaseHandle()
+   instance void [System.Private.CoreLib] System.Runtime.InteropServices.SafeHandle::InternalRelease(bool)
+   void [FSI-ASSEMBLY-MULTI] &lt;StartupCode$FSI_0001&gt;.$FSI_0001::main@()
+</code></pre>
+<p>Run it under the gate by exporting these before <code>scripts/ship.fsx</code> (the library and the log must live outside <code>/tmp</code>, because every
+tier gets a private <code>/tmp</code>):</p>
+<pre><code>gcc -O1 -g -shared -fPIC -fno-omit-frame-pointer -o ~/.cache/fdshim/fdshim.so docs/fd-canary/fdshim.c -ldl
+export LD_PRELOAD=$HOME/.cache/fdshim/fdshim.so FDSHIM_LOG=$HOME/.cache/fdshim/gate.log
+export DOTNET_ReadyToRun=0 DOTNET_PerfMapEnabled=3 DOTNET_PerfMapJitDumpPath=$HOME/.cache/fdshim/perf
+mkdir -p $HOME/.cache/fdshim/perf
+</code></pre>
+<p><code>DOTNET_ReadyToRun=0</code> makes the runtime JIT its own library code, so the perf map names every frame. It slows startup by about a
+minute per process. After the gate, <code>docs/fd-canary/resolve.sh $FDSHIM_LOG $HOME/.cache/fdshim/perf</code> prints each hit with its
+stack. The log is shared by every process the gate starts, so the <code>PROC</code> lines map a pid to an executable. A hit from a dotnet pid
+is the one that matters.</p>
+<p>How to read a hit: an <code>EBADF-CLOSE</code> stack is the second closer. The <code>last close</code> line says which call closed that number just
+before. If the number was reopened in between, the second closer's own close succeeds, and the evidence is a <code>VICTIM</code> line (the new
+owner's failing call) followed later by that owner's <code>EBADF-CLOSE</code>. In both cases the closer's stack names the managed frame that
+owns the stale descriptor.</p>
+<h2 id="what-a-contributor-does-when-this-flake-hits">What a contributor does when this flake hits</h2>
+<p>The gate stops at the first red tier, and its failure report (the <code>FAILURE</code> lines, also kept in
+<code>~/.local/share/sagefs-gate/logs/&lt;sha&gt;.failure.txt</code>) names the case, the file and line, the exact <code>rerun:</code> command and a <code>history:</code>
+line. A hit of this flake is a <code>default</code> or <code>default-net10</code> case, usually in the <code>metadata delta emitter</code> list, whose message holds
+<code>Bad file descriptor</code> or <code>Stream does not support seeking</code>. Run the <code>rerun:</code> command alone, the way the report prints it. The gate
+also does this itself once the tiers end, three times, and prints the verdict under the report:</p>
+<ul>
+<li><code>not reproduced: passed 3 of 3 reruns alone. It did not fail by itself, so start at the machine's load or at what ran beside it.</code>
+This is what this flake looks like, and it means the case is probably not broken. It does not clear the pass: the gate stays red.
+Rerun the gate for the same commit (<code>dotnet fsi scripts/ship.fsx</code>, or <code>scripts/local-gate.fsx -- &lt;sha&gt;</code>). Tiers that already went
+green keep their pass records and are not run again, so only the red tier and the ones after it cost time.</li>
+<li><code>deterministic: failed 3 of 3 reruns alone. It fails by itself every time, so start at the case.</code> This is not this flake. Fix the
+case.</li>
+<li><code>flaky: failed N of 3 reruns alone ...</code> fails by itself only some of the time. Start at timing or state shared between runs, and
+do not assume it is this flake unless the message names a bad descriptor.</li>
+<li><code>unclassified: ...</code> the rerun could not be judged (the filter matched nothing, or the process died before it reported). Run the
+<code>rerun:</code> command by hand.</li>
+</ul>
+<p>If a <code>Bad file descriptor</code> hit shows up, keep its <code>&lt;sha&gt;.failure.txt</code> and the tier log named in the report, and add the row to the
+table above. A hit under the canary (see &ldquo;The canary&rdquo;) is the one that names the closer.</p>
+<h2 id="what-this-page-does-not-change">What this page does not change</h2>
+<p>No test or product code changed. The harness could stop holding <code>stdout.txt</code> open for the child's life and use the lines it already
+has in memory, and that would remove two of the victims in the table. It would not remove the facts-file read or the Cecil writes,
+which open fresh descriptors, so it would hide the symptom in the most-hit list without touching the cause. It stays undone until a
+hit names the closer.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

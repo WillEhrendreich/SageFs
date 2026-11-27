@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs and `dotnet watch`</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-and-dotnet-watch">SageFs and <code>dotnet watch</code></h1>
+<p>People keep asking how this differs from <code>dotnet watch</code>, and &ldquo;watch mode, but faster&rdquo; is a fair way to put the question. <code>dotnet watch</code> rebuilds when you save. SageFs keeps your project loaded in a session, so it can answer before a build would finish. What follows says where each one wins. Every claim links to the page or the test it comes from.</p>
+<h2 id="re-running-tests">Re-running tests</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;"><code>dotnet watch test</code></th>
+<th style="text-align: left;">SageFs live testing</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">What triggers it</td>
+<td style="text-align: left;">A file save</td>
+<td style="text-align: left;">A save, or a keystroke before you save, in VS Code and Neovim (VS Code waits 300 ms after your last edit, then sends the whole buffer)</td>
+</tr>
+<tr>
+<td style="text-align: left;">What runs</td>
+<td style="text-align: left;">The test command you gave it, so every test unless you filter</td>
+<td style="text-align: left;">The tests the edit can reach, worked out from the symbols the test and the code share and from per-test coverage. When it cannot tell, it runs all of them rather than none (<a href="how-live-testing-works.md">how the choice is made</a>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">What it runs against</td>
+<td style="text-align: left;">A build of your saved files</td>
+<td style="text-align: left;">Code evaluated in the live session, and a real build of the saved text confirms or contradicts it once you stop typing for two seconds. Each result says which one it ran against</td>
+</tr>
+<tr>
+<td style="text-align: left;">Speed</td>
+<td style="text-align: left;">I have not timed it</td>
+<td style="text-align: left;">Keystroke to verdict p50 712 ms, save to all green p50 542 ms. That is 11 tests on one machine, so read it as &ldquo;fast on a small project&rdquo;. I have no figure for a large solution (<a href="how-live-testing-works.md">the numbers and their limits</a>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Where you see it</td>
+<td style="text-align: left;">The terminal</td>
+<td style="text-align: left;">Marks in your editor, the web dashboard, or an MCP client. There is no plain-terminal pass/fail printout yet</td>
+</tr>
+</tbody>
+</table>
+<p>A type error in the buffer means nothing is evaluated and nothing runs. The last results stay up, marked as blocked by compile errors (<a href="live-testing-as-you-type.md">live-testing-as-you-type.md</a>).</p>
+<h2 id="updating-the-running-app">Updating the running app</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;"><code>dotnet watch run</code></th>
+<th style="text-align: left;">SageFs hot reload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">C#</td>
+<td style="text-align: left;">Applies the change to the running process</td>
+<td style="text-align: left;">SageFs's hot reload is built for F#</td>
+</tr>
+<tr>
+<td style="text-align: left;">F#</td>
+<td style="text-align: left;">Restarts the app. The SDK tracks this in <a href="https://github.com/dotnet/sdk/issues/55464">sdk#55464</a> and the F# compiler team has <a href="https://github.com/dotnet/fsharp/issues/19941">work in progress</a></td>
+<td style="text-align: left;">Re-points the changed methods in the process that is already running and keeps its state. It says when a change needs a restart and why (<a href="how-hot-reload-works.md">how hot reload works</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>The F# row is as of 2026-10-01 and will go stale when Microsoft ships F# support. One thing has moved since: Nat Elkins published <a href="https://www.nuget.org/packages/fsharp-watch"><code>fsharp-watch</code></a> as a NuGet preview (<code>0.2.0-preview.20261027.*</code>, source <a href="https://github.com/NatElkins/hot_reload_poc">NatElkins/hot_reload_poc</a>). It is a <code>dotnet watch</code> style tool for F# that uses the compiler's hot reload API. Its README says the stock SDKs it tested (<code>10.0.401</code> and <code>11.0.100-rc.1.26420.103</code>) lack that API, so it needs an SDK with the F# compiler changes today and otherwise rebuilds and restarts. I have not run it. The comparison in <a href="how-hot-reload-works.md">how-hot-reload-works.md</a> is the one I keep current.</p>
+<h2 id="when-dotnet-watch-is-the-better-pick">When <code>dotnet watch</code> is the better pick</h2>
+<ul>
+<li>Your app is small, a rebuild takes a second or two, and there is no state worth keeping.</li>
+<li>It is a C# project, where <code>dotnet watch</code> hot reload is first-party and works.</li>
+<li>You want nothing extra on the machine. <code>dotnet watch</code> ships in the SDK. SageFs is a daemon plus a client, and it runs your code, so it asks for some trust.</li>
+</ul>
+<h2 id="when-sagefs-earns-its-place">When SageFs earns its place</h2>
+<ul>
+<li>The suite is big enough that re-running all of it on each save is the slow part.</li>
+<li>Restarting the app costs you state: a logged-in session, a loaded dataset, a game in progress.</li>
+<li>You want an agent in the same session you are looking at, running the same tests you see.</li>
+</ul>
+<p>Something here wrong or out of date? Tell me in an <a href="https://github.com/WillEhrendreich/SageFs/issues">issue</a> or in the F# Discord.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

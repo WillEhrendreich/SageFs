@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/RestartPolicyBoundaryMutationTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/RestartPolicyBoundaryMutationTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// ## RestartPolicy Boundary Mutation Tests
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// Complements SessionLifecycleMutationTests.fs (which pins the common-path
+<a id="L4"></a>   4  /// `decide`/`nextBackoff` behavior) with the EXACT boundary conditions that a
+<a id="L5"></a>   5  /// `&lt;` vs `&lt;=`, `&gt;` vs `&gt;=`, or `min`/`max` swap mutant would flip: the
+<a id="L6"></a>   6  /// reset-window expiry edge, the startup-crash-window edge, the
+<a id="L7"></a>   7  /// startup-crash-ceiling-vs-MaxRestarts interaction, and backoff exponent
+<a id="L8"></a>   8  /// capping. Each case asserts EXACT equality against the correct value so
+<a id="L9"></a>   9  /// any other wrong value is killed too.
+<a id="L10"></a>  10  module RestartPolicyBoundaryMutationTests
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open Expecto
+<a id="L13"></a>  13  open Expecto.Flip
+<a id="L14"></a>  14  open SageFs
+<a id="L15"></a>  15  open System
+<a id="L16"></a>  16  
+<a id="L17"></a>  17  let policy = RestartPolicy.defaultPolicy
+<a id="L18"></a>  18  let now = DateTime.UtcNow
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  let restartPolicyBoundaryMutationTests = testList &quot;RestartPolicy boundary mutations&quot; [
+<a id="L21"></a>  21  
+<a id="L22"></a>  22    // ── ResetWindow expiry: `&gt;` not `&gt;=` ────────────────────────────────────
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    testCase &quot;WHY — resetWindow_exactly_at_boundary_does_not_reset — a restart AT the window edge must still count against it&quot; &lt;| fun () -&gt;
+<a id="L25"></a>  25      let state : RestartPolicy.State = { RestartCount = 2; LastRestartAt = Some (now - policy.ResetWindow); WindowStart = Some (now - policy.ResetWindow) }
+<a id="L26"></a>  26      // Time elapsed since WindowStart is EXACTLY ResetWindow — `&gt;` must be
+<a id="L27"></a>  27      // false here, so the window has NOT expired and the count carries over.
+<a id="L28"></a>  28      let decideAt = now - policy.ResetWindow + policy.ResetWindow
+<a id="L29"></a>  29      RestartPolicy.decide policy state decideAt
+<a id="L30"></a>  30      |&gt; fst
+<a id="L31"></a>  31      |&gt; Expect.equal &quot;exactly at the reset-window edge, restart count 2 -&gt; 3, not reset to 1&quot;
+<a id="L32"></a>  32        (RestartPolicy.Decision.Restart(RestartPolicy.nextBackoff policy 3))
+<a id="L33"></a>  33  
+<a id="L34"></a>  34    testCase &quot;WHY — resetWindow_one_tick_past_boundary_resets — a restart just past the window edge must reset the count&quot; &lt;| fun () -&gt;
+<a id="L35"></a>  35      let state : RestartPolicy.State = { RestartCount = 2; LastRestartAt = Some (now - policy.ResetWindow); WindowStart = Some (now - policy.ResetWindow) }
+<a id="L36"></a>  36      let decideAt = now - policy.ResetWindow + policy.ResetWindow + TimeSpan.FromTicks 1L
+<a id="L37"></a>  37      RestartPolicy.decide policy state decideAt
+<a id="L38"></a>  38      |&gt; fst
+<a id="L39"></a>  39      |&gt; Expect.equal &quot;one tick past the reset-window edge, the count must reset and restart as if fresh&quot;
+<a id="L40"></a>  40        (RestartPolicy.Decision.Restart(RestartPolicy.nextBackoff policy 1))
+<a id="L41"></a>  41  
+<a id="L42"></a>  42    // ── StartupCrashWindow: `&lt;=` not `&lt;` ────────────────────────────────────
+<a id="L43"></a>  43  
+<a id="L44"></a>  44    testCase &quot;WHY — startupCrashWindow_exactly_at_boundary_is_startup_crash — a crash exactly at the startup window edge is still a startup crash&quot; &lt;| fun () -&gt;
+<a id="L45"></a>  45      let s0 = RestartPolicy.emptyState
+<a id="L46"></a>  46      let _, s1 = RestartPolicy.decide policy s0 now
+<a id="L47"></a>  47      // s1.LastRestartAt = now. Deciding exactly StartupCrashWindow later must
+<a id="L48"></a>  48      // still be classified as a startup crash (isStartupCrash uses `&lt;=`).
+<a id="L49"></a>  49      let decideAt = now + policy.StartupCrashWindow
+<a id="L50"></a>  50      let real, _ = RestartPolicy.decide policy s1 decideAt
+<a id="L51"></a>  51      real
+<a id="L52"></a>  52      |&gt; Expect.equal &quot;exactly at the startup-crash-window edge, the 4x circuit-breaker backoff applies&quot;
+<a id="L53"></a>  53        (RestartPolicy.Decision.Restart(TimeSpan.FromMilliseconds(policy.BackoffBase.TotalMilliseconds * 4.0)))
+<a id="L54"></a>  54  
+<a id="L55"></a>  55    testCase &quot;WHY — startupCrashWindow_one_tick_past_boundary_is_not_startup_crash — a crash just past the startup window edge is an ordinary crash&quot; &lt;| fun () -&gt;
+<a id="L56"></a>  56      let s0 = RestartPolicy.emptyState
+<a id="L57"></a>  57      let _, s1 = RestartPolicy.decide policy s0 now
+<a id="L58"></a>  58      let decideAt = now + policy.StartupCrashWindow + TimeSpan.FromTicks 1L
+<a id="L59"></a>  59      let real, _ = RestartPolicy.decide policy s1 decideAt
+<a id="L60"></a>  60      real
+<a id="L61"></a>  61      |&gt; Expect.equal &quot;one tick past the startup-crash-window edge, ordinary exponential backoff applies (restart 2 = 2s)&quot;
+<a id="L62"></a>  62        (RestartPolicy.Decision.Restart(RestartPolicy.nextBackoff policy 2))
+<a id="L63"></a>  63  
+<a id="L64"></a>  64    // ── Startup-crash ceiling: min policy.StartupCrashMaxRestarts policy.MaxRestarts ──
+<a id="L65"></a>  65  
+<a id="L66"></a>  66    testCase &quot;WHY — startupCrashCeiling_uses_min_of_both_limits — a startup ceiling ABOVE MaxRestarts must not raise the limit&quot; &lt;| fun () -&gt;
+<a id="L67"></a>  67      // If the effective max were just StartupCrashMaxRestarts (dropping the
+<a id="L68"></a>  68      // `min`), this would give up at 10; the real ceiling must still be capped
+<a id="L69"></a>  69      // to MaxRestarts (5) since the policy&#39;s ordinary limit is lower.
+<a id="L70"></a>  70      let lenientPolicy = { policy with StartupCrashMaxRestarts = 10 }
+<a id="L71"></a>  71      let s0 = RestartPolicy.emptyState
+<a id="L72"></a>  72      let _, s1 = RestartPolicy.decide lenientPolicy s0 now
+<a id="L73"></a>  73      let _, s2 = RestartPolicy.decide lenientPolicy s1 (now.AddSeconds 1.0)
+<a id="L74"></a>  74      let _, s3 = RestartPolicy.decide lenientPolicy s2 (now.AddSeconds 2.0)
+<a id="L75"></a>  75      let _, s4 = RestartPolicy.decide lenientPolicy s3 (now.AddSeconds 3.0)
+<a id="L76"></a>  76      let _, s5 = RestartPolicy.decide lenientPolicy s4 (now.AddSeconds 4.0)
+<a id="L77"></a>  77      let real, _ = RestartPolicy.decide lenientPolicy s5 (now.AddSeconds 5.0)
+<a id="L78"></a>  78      real
+<a id="L79"></a>  79      |&gt; Expect.equal &quot;the 6th rapid crash must give up at min(10, MaxRestarts=5) = 5, not 10&quot;
+<a id="L80"></a>  80        (RestartPolicy.Decision.GiveUp(SageFsError.RestartLimitExceeded(5, policy.ResetWindow.TotalMinutes)))
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    // ── nextBackoff exponent cap: min restartCount 20 ───────────────────────
+<a id="L83"></a>  83  
+<a id="L84"></a>  84    testCase &quot;WHY — nextBackoff_exponent_capped_at_20_beyond_20 — restart counts beyond 20 must not overflow the exponent&quot; &lt;| fun () -&gt;
+<a id="L85"></a>  85      (RestartPolicy.nextBackoff policy 20, RestartPolicy.nextBackoff policy 21, RestartPolicy.nextBackoff policy 1000)
+<a id="L86"></a>  86      |&gt; Expect.equal &quot;restart counts 20, 21 and 1000 must all compute the SAME capped backoff (BackoffMax, since 2^19 already exceeds it)&quot;
+<a id="L87"></a>  87        (policy.BackoffMax, policy.BackoffMax, policy.BackoffMax)
+<a id="L88"></a>  88  
+<a id="L89"></a>  89    testCase &quot;WHY — nextBackoff_negative_restartCount_returns_base — a negative count must not be treated as a positive exponent&quot; &lt;| fun () -&gt;
+<a id="L90"></a>  90      RestartPolicy.nextBackoff policy -5
+<a id="L91"></a>  91      |&gt; Expect.equal &quot;a negative restart count must fall into the `&lt;= 0` branch and return BackoffBase&quot; policy.BackoffBase
+<a id="L92"></a>  92  
+<a id="L93"></a>  93    // ── WindowStart is set once, then preserved ─────────────────────────────
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    testCase &quot;WHY — windowStart_set_on_first_restart_then_preserved — WindowStart must anchor to the FIRST restart, not update on every restart&quot; &lt;| fun () -&gt;
+<a id="L96"></a>  96      let _, s1 = RestartPolicy.decide policy RestartPolicy.emptyState now
+<a id="L97"></a>  97      let _, s2 = RestartPolicy.decide policy s1 (now.AddSeconds 1.0)
+<a id="L98"></a>  98      let _, s3 = RestartPolicy.decide policy s2 (now.AddSeconds 2.0)
+<a id="L99"></a>  99      s3.WindowStart
+<a id="L100"></a> 100      |&gt; Expect.equal &quot;WindowStart must still be the time of the FIRST restart (now), not the third&quot; (Some now)
+<a id="L101"></a> 101  
+<a id="L102"></a> 102    testCase &quot;WHY — lastRestartAt_updates_on_every_restart — LastRestartAt must track the MOST RECENT restart, not the first&quot; &lt;| fun () -&gt;
+<a id="L103"></a> 103      let _, s1 = RestartPolicy.decide policy RestartPolicy.emptyState now
+<a id="L104"></a> 104      let _, s2 = RestartPolicy.decide policy s1 (now.AddSeconds 1.0)
+<a id="L105"></a> 105      let decideAt = now.AddSeconds 2.0
+<a id="L106"></a> 106      let _, s3 = RestartPolicy.decide policy s2 decideAt
+<a id="L107"></a> 107      s3.LastRestartAt
+<a id="L108"></a> 108      |&gt; Expect.equal &quot;LastRestartAt must be the time of the MOST RECENT decide call&quot; (Some decideAt)
+<a id="L109"></a> 109  
+<a id="L110"></a> 110    // ── RestartCount increments by exactly 1 ────────────────────────────────
+<a id="L111"></a> 111  
+<a id="L112"></a> 112    testCase &quot;WHY — restartCount_increments_by_exactly_one — the count must not skip or double-count&quot; &lt;| fun () -&gt;
+<a id="L113"></a> 113      let _, s1 = RestartPolicy.decide policy RestartPolicy.emptyState now
+<a id="L114"></a> 114      let _, s2 = RestartPolicy.decide policy s1 (now.AddSeconds 1.0)
+<a id="L115"></a> 115      (s1.RestartCount, s2.RestartCount)
+<a id="L116"></a> 116      |&gt; Expect.equal &quot;restart counts after 1 and 2 decisions must be exactly 1 and 2&quot; (1, 2)
+<a id="L117"></a> 117  ]
+<a id="L118"></a> 118  
+</pre></body></html>

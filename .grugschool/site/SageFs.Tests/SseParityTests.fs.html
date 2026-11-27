@@ -1,0 +1,483 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/SseParityTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/SseParityTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.SseParityTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Living contract test: every daemon SSE event type MUST be explicitly handled
+<a id="L4"></a>   4  /// in the VS Code extension, and SHOULD be handled in the Neovim plugin.
+<a id="L5"></a>   5  ///
+<a id="L6"></a>   6  /// Outcome-gate-sweep.md Gap C / &#167;2.4: this file used to claim to be &quot;the
+<a id="L7"></a>   7  /// single source of parity truth&quot; while keeping the VS Code handled set as a
+<a id="L8"></a>   8  /// hand-copied literal that nothing checked against
+<a id="L9"></a>   9  /// `sagefs-vscode/src/LiveTestingListener.fs`&#39;s actual `processEvent` match
+<a id="L10"></a>  10  /// arms. It drifted silently: the literal claimed `cohort_matrix`,
+<a id="L11"></a>  11  /// `claim_changed`, `landing_changed`, and `save_observed` were handled
+<a id="L12"></a>  12  /// (with a comment promising a &quot;follow-up item&quot;), but `processEvent`&#39;s real
+<a id="L13"></a>  13  /// match arms fall through to `| _ -&gt; ()` for all four — a fact this test
+<a id="L14"></a>  14  /// never noticed because it never read the source it claimed to police.
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// The VS Code half below is now DERIVED — parsed out of the real
+<a id="L17"></a>  17  /// `processEvent` source, not typed by hand — so that gap is now visible
+<a id="L18"></a>  18  /// (`vscodeKnownGaps`, pinned explicitly) instead of silently claimed away,
+<a id="L19"></a>  19  /// and a genuinely new unhandled event (not just these four) fails the
+<a id="L20"></a>  20  /// per-event test below.
+<a id="L21"></a>  21  ///
+<a id="L22"></a>  22  /// The Neovim half is NOW DERIVED, the same way the VS Code half is, and for
+<a id="L23"></a>  23  /// the same reason. `sagefs.nvim` IS a sibling checkout on this machine
+<a id="L24"></a>  24  /// (`../sagefs.nvim`, the one `scripts/sync-nvim-version.fsx` already reads),
+<a id="L25"></a>  25  /// so the claim that &quot;there is no source here to parse&quot; was only true while
+<a id="L26"></a>  26  /// nobody wrote the parser. A hand-kept mirror cannot catch its own rot, and
+<a id="L27"></a>  27  /// this one had already rotted: it listed 23 event names NO F# source emits —
+<a id="L28"></a>  28  /// most starkly `test_run_started` / `test_run_completed`, which
+<a id="L29"></a>  29  /// `grep -rn &quot;test_run_completed&quot; --include=*.fs` resolves to this very file
+<a id="L30"></a>  30  /// and nothing else. The per-event test below only walked
+<a id="L31"></a>  31  /// `allDaemonSseEvents` (daemon -&gt; mirror), so those 23 phantoms were
+<a id="L32"></a>  32  /// invisible: the mirror could claim to handle events that do not exist and
+<a id="L33"></a>  33  /// the gate stayed green. Reading the real `EVENT_CATALOG` table makes that
+<a id="L34"></a>  34  /// impossible to assert — a phantom has to be deleted, not defended.
+<a id="L35"></a>  35  ///
+<a id="L36"></a>  36  /// The derivation is deliberately narrower than the VS Code one. A name in
+<a id="L37"></a>  37  /// `EVENT_CATALOG` only means the plugin can FIRE a User autocmd with that
+<a id="L38"></a>  38  /// name; whether it also DISPATCHES the daemon&#39;s `event:` is a separate
+<a id="L39"></a>  39  /// question (`sse.lua`&#39;s `type_to_action`, wired in `init.lua`). So this
+<a id="L40"></a>  40  /// checks the catalogue, and `neovimDispatchDerived` below checks the
+<a id="L41"></a>  41  /// dispatch table, rather than pretending one number means both.
+<a id="L42"></a>  42  ///
+<a id="L43"></a>  43  /// Adding a new event to SseWriter.fs:
+<a id="L44"></a>  44  ///   1. Add a match arm in sagefs-vscode/src/LiveTestingListener.fs processEvent
+<a id="L45"></a>  45  ///      (or add it to `vscodeKnownGaps` below with a reason, if deliberately deferred)
+<a id="L46"></a>  46  ///   2. Add an entry in sagefs.nvim/lua/sagefs/events.lua EVENT_CATALOG, and a
+<a id="L47"></a>  47  ///      dispatch entry in its sse.lua `type_to_action` if it is a daemon event
+<a id="L48"></a>  48  ///   3. Nothing here to update by hand — both halves are derived. The counts
+<a id="L49"></a>  49  ///      below are the only thing that must move, and they are self-describing.
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  open System.IO
+<a id="L52"></a>  52  open System.Text.RegularExpressions
+<a id="L53"></a>  53  open Expecto
+<a id="L54"></a>  54  open Expecto.Flip
+<a id="L55"></a>  55  open SageFs
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  // ── Authoritative daemon event list ─────────────────────────────────────────
+<a id="L58"></a>  58  
+<a id="L59"></a>  59  /// All SSE events the daemon can emit on /events.
+<a id="L60"></a>  60  /// Composed from SseWriter.allSseEventTypes (22 formatters — item 15a added
+<a id="L61"></a>  61  /// cohort_matrix/claim_changed/landing_changed; the cohort claim
+<a id="L62"></a>  62  /// early-warning item added save_observed; roast-8 &#167;2 deleted domain_model,
+<a id="L63"></a>  63  /// which had zero production callers for the emitter OR its data source)
+<a id="L64"></a>  64  /// + the unified SseEvent vocabulary&#39;s two channel names (roast-5 &#167;1
+<a id="L65"></a>  65  /// merged the former SessionEvents.sessionEventType and
+<a id="L66"></a>  66  /// DaemonStateChange.sseEventType into one classifier).
+<a id="L67"></a>  67  let allDaemonSseEvents : string list =
+<a id="L68"></a>  68    SseWriter.allSseEventTypes
+<a id="L69"></a>  69    @ [ SageFs.Server.SseEvent.sseEventTypeSession
+<a id="L70"></a>  70        SageFs.Server.SseEvent.sseEventTypeState ]
+<a id="L71"></a>  71  
+<a id="L72"></a>  72  // ── VS Code handled set — DERIVED from the real source, not hand-typed ──────
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  let private repoRoot = RepoPaths.repoPathFull [||]
+<a id="L75"></a>  75  
+<a id="L76"></a>  76  let private vscodeListenerSourcePath : string =
+<a id="L77"></a>  77    Path.Combine(repoRoot, &quot;sagefs-vscode&quot;, &quot;src&quot;, &quot;LiveTestingListener.fs&quot;)
+<a id="L78"></a>  78    |&gt; Path.GetFullPath
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// Parse the real `processEvent` function&#39;s match arms out of
+<a id="L81"></a>  81  /// `LiveTestingListener.fs` source text. Every quoted lowercase_snake string
+<a id="L82"></a>  82  /// literal appearing right after a `|` inside that function&#39;s body counts as
+<a id="L83"></a>  83  /// &quot;handled&quot; — including ones inside a nested match on a different
+<a id="L84"></a>  84  /// discriminant (e.g. the `&quot;session&quot;` case&#39;s inner match on `subtype`);
+<a id="L85"></a>  85  /// that only widens the derived set with names the daemon never emits as a
+<a id="L86"></a>  86  /// top-level `eventType`, which is harmless for this check (it only needs
+<a id="L87"></a>  87  /// every REAL daemon event type to be found in the set, not the reverse).
+<a id="L88"></a>  88  let extractVscodeProcessEventHandledTypes (source: string) : Set&lt;string&gt; =
+<a id="L89"></a>  89    let startMarker = &quot;let processEvent (eventType: string) (data: obj) =&quot;
+<a id="L90"></a>  90    let endMarker = &quot;let disconnectFn =&quot;
+<a id="L91"></a>  91    let startIdx = source.IndexOf(startMarker)
+<a id="L92"></a>  92    let endIdx = source.IndexOf(endMarker)
+<a id="L93"></a>  93    match startIdx &gt;= 0 &amp;&amp; endIdx &gt; startIdx with
+<a id="L94"></a>  94    | false -&gt;
+<a id="L95"></a>  95      failwithf
+<a id="L96"></a>  96        &quot;Could not locate processEvent&#39;s match block in %s (expected to find %s ... %s). \
+<a id="L97"></a>  97         LiveTestingListener.fs&#39;s structure changed — update this extractor to match it.&quot;
+<a id="L98"></a>  98        vscodeListenerSourcePath startMarker endMarker
+<a id="L99"></a>  99    | true -&gt;
+<a id="L100"></a> 100      let block = source.Substring(startIdx, endIdx - startIdx)
+<a id="L101"></a> 101      Regex.Matches(block, &quot;(?m)^\\s*\\|\\s*\&quot;([a-z][a-z0-9_]*)\&quot;&quot;)
+<a id="L102"></a> 102      |&gt; Seq.cast&lt;Match&gt;
+<a id="L103"></a> 103      |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L104"></a> 104      |&gt; Set.ofSeq
+<a id="L105"></a> 105  
+<a id="L106"></a> 106  /// What `processEvent` ACTUALLY handles today, read straight from source.
+<a id="L107"></a> 107  let vscodeHandledEventsDerived : Set&lt;string&gt; =
+<a id="L108"></a> 108    vscodeListenerSourcePath
+<a id="L109"></a> 109    |&gt; File.ReadAllText
+<a id="L110"></a> 110    |&gt; extractVscodeProcessEventHandledTypes
+<a id="L111"></a> 111  
+<a id="L112"></a> 112  /// Item 15a shipped the cohort SSE events on the daemon side
+<a id="L113"></a> 113  /// (`cohort_matrix` / `claim_changed` / `landing_changed`), and the claim
+<a id="L114"></a> 114  /// early-warning item shipped `save_observed` — but the VS Code UI for all
+<a id="L115"></a> 115  /// four is a separate, not-yet-landed follow-up (15b/15c). This names that
+<a id="L116"></a> 116  /// gap explicitly instead of a hand-typed set silently claiming it closed:
+<a id="L117"></a> 117  /// when a handler lands, remove its name here (the pinning test below will
+<a id="L118"></a> 118  /// force that edit); if a genuinely new daemon event goes unhandled for any
+<a id="L119"></a> 119  /// other reason, it must NOT be added here without a matching comment
+<a id="L120"></a> 120  /// explaining why — that is exactly the drift this test exists to catch.
+<a id="L121"></a> 121  let vscodeKnownGaps : Set&lt;string&gt; =
+<a id="L122"></a> 122    Set.ofList [ &quot;cohort_matrix&quot;; &quot;claim_changed&quot;; &quot;landing_changed&quot;; &quot;save_observed&quot; ]
+<a id="L123"></a> 123  
+<a id="L124"></a> 124  // ── Neovim half — DERIVED from the real sibling checkout, not hand-typed ─────
+<a id="L125"></a> 125  // sagefs.nvim is a SEPARATE repository that lives as a sibling of this one, so its
+<a id="L126"></a> 126  // files are not under the repo root. It is located at RUNTIME: `SAGEFS_NVIM_DIR` if
+<a id="L127"></a> 127  // set, else `RepoPaths.siblingCheckoutDir`, which looks next to the MAIN checkout —
+<a id="L128"></a> 128  // the repo root&#39;s own parent is not that inside a git worktree. Never a build-time
+<a id="L129"></a> 129  // constant. Both sets below are parsed out of that repo&#39;s Lua source, so a phantom
+<a id="L130"></a> 130  // cannot be asserted here: to claim the plugin handles an event, this file has to
+<a id="L131"></a> 131  // point at a line of real Lua.
+<a id="L132"></a> 132  let private nvimRepoDir : string =
+<a id="L133"></a> 133    match System.Environment.GetEnvironmentVariable &quot;SAGEFS_NVIM_DIR&quot; with
+<a id="L134"></a> 134    | null | &quot;&quot; -&gt; RepoPaths.siblingCheckoutDir repoRoot &quot;sagefs.nvim&quot;
+<a id="L135"></a> 135    | dir -&gt; Path.GetFullPath dir
+<a id="L136"></a> 136  
+<a id="L137"></a> 137  let private nvimEventsPath : string =
+<a id="L138"></a> 138    Path.Combine(nvimRepoDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;events.lua&quot;)
+<a id="L139"></a> 139  
+<a id="L140"></a> 140  let private nvimSsePath : string =
+<a id="L141"></a> 141    Path.Combine(nvimRepoDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;sse.lua&quot;)
+<a id="L142"></a> 142  
+<a id="L143"></a> 143  /// Every `{ &quot;&lt;event_name&gt;&quot;, &quot;SageFsUserEvent&quot; }` row in events.lua&#39;s
+<a id="L144"></a> 144  /// `EVENT_CATALOG` table. Both strings are captured; only the first is the
+<a id="L145"></a> 145  /// daemon-facing `event:` name, which is what the parity check needs.
+<a id="L146"></a> 146  let extractNvimEventCatalogNames (source: string) : Set&lt;string&gt; =
+<a id="L147"></a> 147    Regex.Matches(source, &quot;\{\\s*\&quot;([a-z][a-z0-9_]*)\&quot;\\s*,\\s*\&quot;SageFs[A-Za-z]+\&quot;&quot;)
+<a id="L148"></a> 148    |&gt; Seq.cast&lt;Match&gt;
+<a id="L149"></a> 149    |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L150"></a> 150    |&gt; Set.ofSeq
+<a id="L151"></a> 151  
+<a id="L152"></a> 152  /// Every `type_to_action` ENTRY as a (wire name -&gt; action) pair. The KEYS are
+<a id="L153"></a> 153  /// what the daemon may put in `event:` — that is the side the parity check
+<a id="L154"></a> 154  /// needs. The values are the action names init.lua registers handlers under,
+<a id="L155"></a> 155  /// so a wire name only counts as handled when its action is registered too.
+<a id="L156"></a> 156  let extractNvimDispatchMap (source: string) : Map&lt;string, string&gt; =
+<a id="L157"></a> 157    let startMarker = &quot;local type_to_action = {&quot;
+<a id="L158"></a> 158    let startIdx = source.IndexOf(startMarker)
+<a id="L159"></a> 159    if startIdx &lt; 0 then
+<a id="L160"></a> 160      failwithf
+<a id="L161"></a> 161        &quot;Could not locate type_to_action in %s (expected to find %s). sse.lua&#39;s shape \
+<a id="L162"></a> 162         changed — update this extractor to match it.&quot;
+<a id="L163"></a> 163        nvimSsePath startMarker
+<a id="L164"></a> 164    let rest = source.Substring(startIdx + startMarker.Length)
+<a id="L165"></a> 165    let closeIdx = rest.IndexOf(&quot;\n  }&quot;, System.StringComparison.Ordinal)
+<a id="L166"></a> 166    let block = if closeIdx &gt; 0 then rest.Substring(0, closeIdx) else rest
+<a id="L167"></a> 167    Regex.Matches(block, &quot;(?m)^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*\&quot;([a-z][a-z0-9_]*)\&quot;&quot;)
+<a id="L168"></a> 168    |&gt; Seq.cast&lt;Match&gt;
+<a id="L169"></a> 169    |&gt; Seq.map (fun m -&gt; (m.Groups.[1].Value, m.Groups.[2].Value))
+<a id="L170"></a> 170    |&gt; Map.ofSeq
+<a id="L171"></a> 171  
+<a id="L172"></a> 172  /// Every `{ action = &quot;&lt;x&gt;&quot;` in init.lua&#39;s SSE_HANDLER_DEFS, plus every
+<a id="L173"></a> 173  /// `handlers.&lt;name&gt; =` custom handler. Together: the actions the plugin
+<a id="L174"></a> 174  /// actually has code for.
+<a id="L175"></a> 175  let extractNvimHandledActions (source: string) : Set&lt;string&gt; =
+<a id="L176"></a> 176    let defs =
+<a id="L177"></a> 177      Regex.Matches(source, &quot;\\{\\s*action\\s*=\\s*\&quot;([a-z][a-z0-9_]*)\&quot;&quot;)
+<a id="L178"></a> 178      |&gt; Seq.cast&lt;Match&gt;
+<a id="L179"></a> 179      |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L180"></a> 180    let custom =
+<a id="L181"></a> 181      Regex.Matches(source, &quot;handlers\\.([a-z][a-z0-9_]*)\\s*=\\s*function&quot;)
+<a id="L182"></a> 182      |&gt; Seq.cast&lt;Match&gt;
+<a id="L183"></a> 183      |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L184"></a> 184    Seq.append defs custom |&gt; Set.ofSeq
+<a id="L185"></a> 185  
+<a id="L186"></a> 186  /// A file of the sagefs.nvim checkout. Read only when a test asks for it, so a missing checkout fails the tests that
+<a id="L187"></a> 187  /// need it, saying how to fix it, and does not stop the whole assembly from being discovered. Read at module
+<a id="L188"></a> 188  /// initialisation it did the second: a fresh clone with no plugin next to it ran no test at all, and nothing said why.
+<a id="L189"></a> 189  let private readPluginFile (path: string) : string =
+<a id="L190"></a> 190    match File.Exists path with
+<a id="L191"></a> 191    | true -&gt; File.ReadAllText path
+<a id="L192"></a> 192    | false -&gt;
+<a id="L193"></a> 193      failwithf
+<a id="L194"></a> 194        &quot;sagefs.nvim is not checked out where these tests look (%s is missing). Clone WillEhrendreich/sagefs.nvim next to this repo, or set SAGEFS_NVIM_DIR to its folder.&quot;
+<a id="L195"></a> 195        path
+<a id="L196"></a> 196  
+<a id="L197"></a> 197  /// What the plugin&#39;s EVENT_CATALOG really contains, read from its own source.
+<a id="L198"></a> 198  let neovimCatalogDerived : Lazy&lt;Set&lt;string&gt;&gt; =
+<a id="L199"></a> 199    lazy (nvimEventsPath |&gt; readPluginFile |&gt; extractNvimEventCatalogNames)
+<a id="L200"></a> 200  
+<a id="L201"></a> 201  let private neovimSseSource : Lazy&lt;string&gt; = lazy (readPluginFile nvimSsePath)
+<a id="L202"></a> 202  
+<a id="L203"></a> 203  let private neovimInitSource : Lazy&lt;string&gt; =
+<a id="L204"></a> 204    lazy (Path.Combine(nvimRepoDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;init.lua&quot;) |&gt; readPluginFile)
+<a id="L205"></a> 205  
+<a id="L206"></a> 206  /// The daemon `event:` names the plugin actually ROUTES to a handler. The
+<a id="L207"></a> 207  /// honest &quot;handled&quot; set: a wire name counts only when sse.lua maps it onto an
+<a id="L208"></a> 208  /// action AND init.lua registers a handler under that action.
+<a id="L209"></a> 209  let neovimDispatchDerived : Lazy&lt;Set&lt;string&gt;&gt; =
+<a id="L210"></a> 210    lazy
+<a id="L211"></a> 211      (let registered = neovimInitSource.Value |&gt; extractNvimHandledActions
+<a id="L212"></a> 212       neovimSseSource.Value
+<a id="L213"></a> 213       |&gt; extractNvimDispatchMap
+<a id="L214"></a> 214       |&gt; Map.toList
+<a id="L215"></a> 215       |&gt; List.choose (fun (wire, action) -&gt;
+<a id="L216"></a> 216         if registered.Contains action &amp;&amp; Regex.IsMatch(wire, &quot;^[a-z][a-z0-9_]*$&quot;) then
+<a id="L217"></a> 217           Some wire
+<a id="L218"></a> 218         else
+<a id="L219"></a> 219           None)
+<a id="L220"></a> 220       |&gt; Set.ofList)
+<a id="L221"></a> 221  
+<a id="L222"></a> 222  /// The daemon&#39;s SSE events that sagefs.nvim does NOT route to a handler — a
+<a id="L223"></a> 223  /// real gap in the plugin, named with a reason each. Measured, not asserted:
+<a id="L224"></a> 224  /// `neovimDispatchDerived` is read out of the plugin&#39;s own dispatch table, so
+<a id="L225"></a> 225  /// an entry here is either true or the set does not match. The pin test
+<a id="L226"></a> 226  /// below is what keeps it from growing by accident.
+<a id="L227"></a> 227  let neovimKnownGaps : Set&lt;string&gt; =
+<a id="L228"></a> 228    // `eval_started`: a push-only eval decoration. The plugin drives its own
+<a id="L229"></a> 229    // eval lifecycle from the /exec response, so this costs nothing to ignore
+<a id="L230"></a> 230    // — but the daemon does send it, so it is declared rather than assumed away.
+<a id="L231"></a> 231    // `eval_heartbeat` sat beside it until the plugin routed it and rendered the
+<a id="L232"></a> 232    // elapsed time under the output header; a handler landing is what shrinks
+<a id="L233"></a> 233    // this set, which is what the pin below is for.
+<a id="L234"></a> 234    // `diagnosis_ready`: the diagnose() agent&#39;s report. The plugin surfaces
+<a id="L235"></a> 235    // diagnosis through the /diagnostics HTTP route, not the push row.
+<a id="L236"></a> 236    // `live_bindings`: the reflection-walked watch window. The plugin has no
+<a id="L237"></a> 237    // bindings-view UI bound to it yet; it reads bindings from the
+<a id="L238"></a> 238    // bindings_snapshot row instead.
+<a id="L239"></a> 239    Set.ofList [ &quot;eval_started&quot;; &quot;diagnosis_ready&quot;; &quot;live_bindings&quot; ]
+<a id="L240"></a> 240  
+<a id="L241"></a> 241  // ── Tests ────────────────────────────────────────────────────────────────────
+<a id="L242"></a> 242  
+<a id="L243"></a> 243  [&lt;Tests&gt;]
+<a id="L244"></a> 244  let sseParityTests = testList &quot;SSE Parity&quot; [
+<a id="L245"></a> 245  
+<a id="L246"></a> 246    test &quot;allDaemonSseEvents contains 26 entries (24 SseWriter + session + state)&quot; {
+<a id="L247"></a> 247      allDaemonSseEvents
+<a id="L248"></a> 248      |&gt; Expect.hasLength &quot;should have 26 daemon SSE event types&quot; 26
+<a id="L249"></a> 249    }
+<a id="L250"></a> 250  
+<a id="L251"></a> 251    test &quot;SseWriter.allSseEventTypes contains exactly 24 formatter event types&quot; {
+<a id="L252"></a> 252      SseWriter.allSseEventTypes
+<a id="L253"></a> 253      |&gt; Expect.hasLength &quot;SseWriter exposes 24 event type names&quot; 24
+<a id="L254"></a> 254    }
+<a id="L255"></a> 255  
+<a id="L256"></a> 256    test &quot;no duplicate entries in allDaemonSseEvents&quot; {
+<a id="L257"></a> 257      let distinct = allDaemonSseEvents |&gt; List.distinct
+<a id="L258"></a> 258      distinct
+<a id="L259"></a> 259      |&gt; Expect.hasLength &quot;daemon event list has no duplicates&quot; allDaemonSseEvents.Length
+<a id="L260"></a> 260    }
+<a id="L261"></a> 261  
+<a id="L262"></a> 262    test &quot;the extractor actually parsed real match arms out of LiveTestingListener.fs (sanity: a broken extractor must not silently pass)&quot; {
+<a id="L263"></a> 263      (vscodeHandledEventsDerived.Count, 15)
+<a id="L264"></a> 264      |&gt; Expect.isGreaterThan
+<a id="L265"></a> 265           &quot;extractVscodeProcessEventHandledTypes found suspiciously few event names — \
+<a id="L266"></a> 266            either processEvent&#39;s shape changed (update the start/end markers) or the \
+<a id="L267"></a> 267            regex stopped matching; either way this must be investigated, not ignored.&quot;
+<a id="L268"></a> 268    }
+<a id="L269"></a> 269  
+<a id="L270"></a> 270    testList &quot;VS Code handles every daemon SSE event (derived from real processEvent source), or the gap is explicitly tracked&quot; [
+<a id="L271"></a> 271      for eventType in allDaemonSseEvents do
+<a id="L272"></a> 272        test (sprintf &quot;VS Code handles &#39;%s&#39;, or it is a named gap in vscodeKnownGaps&quot; eventType) {
+<a id="L273"></a> 273          (vscodeHandledEventsDerived.Contains(eventType) || vscodeKnownGaps.Contains(eventType))
+<a id="L274"></a> 274          |&gt; Expect.isTrue
+<a id="L275"></a> 275               (sprintf
+<a id="L276"></a> 276                 &quot;Event &#39;%s&#39; is emitted by the daemon but has no handler in LiveTestingListener.fs processEvent \
+<a id="L277"></a> 277                  (parsed from source), and it is not listed in vscodeKnownGaps either. Add a match arm \
+<a id="L278"></a> 278                  (even a no-op, to signal conscious handling), or add it to vscodeKnownGaps with a reason.&quot;
+<a id="L279"></a> 279                 eventType)
+<a id="L280"></a> 280        }
+<a id="L281"></a> 281    ]
+<a id="L282"></a> 282  
+<a id="L283"></a> 283    test &quot;vscodeKnownGaps names exactly the cohort rows still awaiting a VS Code handler (item 15b/15c) — no more, no less&quot; {
+<a id="L284"></a> 284      vscodeKnownGaps
+<a id="L285"></a> 285      |&gt; Expect.equal
+<a id="L286"></a> 286           &quot;if this fails because the set shrank, a handler landed — great, but also update the comment \
+<a id="L287"></a> 287            above vscodeKnownGaps. If it fails because the set grew, a NEW daemon event went unhandled \
+<a id="L288"></a> 288            without anyone deciding that was OK — that is a real regression, not a test to relax.&quot;
+<a id="L289"></a> 289           (Set.ofList [ &quot;cohort_matrix&quot;; &quot;claim_changed&quot;; &quot;landing_changed&quot;; &quot;save_observed&quot; ])
+<a id="L290"></a> 290    }
+<a id="L291"></a> 291  
+<a id="L292"></a> 292    test &quot;the Neovim extractors actually parsed real rows out of the plugin (sanity: a broken extractor must not silently pass)&quot; {
+<a id="L293"></a> 293      (neovimCatalogDerived.Value.Count, 20)
+<a id="L294"></a> 294      |&gt; Expect.isGreaterThan
+<a id="L295"></a> 295           &quot;extractNvimEventCatalogNames found suspiciously few event names — either events.lua&#39;s \
+<a id="L296"></a> 296            EVENT_CATALOG shape changed (update the regex) or the sibling checkout moved; either way \
+<a id="L297"></a> 297            this must be investigated, not ignored.&quot;
+<a id="L298"></a> 298      (neovimDispatchDerived.Value.Count, 10)
+<a id="L299"></a> 299      |&gt; Expect.isGreaterThan
+<a id="L300"></a> 300           &quot;extractNvimDispatchActions ∩ extractNvimHandledActions found suspiciously few names — \
+<a id="L301"></a> 301            sse.lua&#39;s type_to_action or init.lua&#39;s SSE_HANDLER_DEFS shape changed.&quot;
+<a id="L302"></a> 302    }
+<a id="L303"></a> 303  
+<a id="L304"></a> 304    testList &quot;Neovim handles every daemon SSE event (derived from the real sagefs.nvim source), or the gap is explicitly tracked&quot; [
+<a id="L305"></a> 305      for eventType in allDaemonSseEvents do
+<a id="L306"></a> 306        test (sprintf &quot;Neovim handles &#39;%s&#39;, or it is a named gap in neovimKnownGaps&quot; eventType) {
+<a id="L307"></a> 307          (neovimDispatchDerived.Value.Contains(eventType) || neovimKnownGaps.Contains(eventType))
+<a id="L308"></a> 308          |&gt; Expect.isTrue
+<a id="L309"></a> 309               (sprintf
+<a id="L310"></a> 310                 &quot;Event &#39;%s&#39; is emitted by the daemon but sagefs.nvim routes it nowhere: sse.lua&#39;s \
+<a id="L311"></a> 311                  type_to_action maps no wire name onto it, or init.lua registers no handler for the \
+<a id="L312"></a> 312                  action it maps to. Add the dispatch entry (and the handler) in that repo, or add \
+<a id="L313"></a> 313                  &#39;%s&#39; to neovimKnownGaps with a reason.&quot;
+<a id="L314"></a> 314                 eventType eventType)
+<a id="L315"></a> 315        }
+<a id="L316"></a> 316    ]
+<a id="L317"></a> 317  
+<a id="L318"></a> 318    test &quot;the hand-kept Neovim mirror&#39;s retired names are gone: nothing asserts daemon coverage for an event no emitter produces&quot; {
+<a id="L319"></a> 319      // The old hand-kept `neovimHandledEvents` listed 23 event names that NO
+<a id="L320"></a> 320      // F# source emits — a graveyard of retired daemon events kept as if it
+<a id="L321"></a> 321      // were live coverage. The per-event test only ever walked
+<a id="L322"></a> 322      // `allDaemonSseEvents` (daemon -&gt; mirror), so every one of those phantoms
+<a id="L323"></a> 323      // was invisible: the mirror could claim to handle events that do not
+<a id="L324"></a> 324      // exist and the gate stayed green.
+<a id="L325"></a> 325      //
+<a id="L326"></a> 326      // `test_run_completed` was the sharpest case, and this list is why: the
+<a id="L327"></a> 327      // formatter existed, the registry entry existed, and NO emitter produced the
+<a id="L328"></a> 328      // event — `grep -rn &quot;test_run_completed&quot; --include=*.fs` resolved to this
+<a id="L329"></a> 329      // file alone. Registering the name therefore demanded handler coverage for
+<a id="L330"></a> 330      // an event no client could ever receive. It is now genuinely emitted (the
+<a id="L331"></a> 331      // daemon publishes it once per finished run, gated on a real transition), so
+<a id="L332"></a> 332      // it has left this list for the same reason it was on it: an event the
+<a id="L333"></a> 333      // daemon does not emit must never be claimed as coverage.
+<a id="L334"></a> 334      //
+<a id="L335"></a> 335      // The rot is now impossible to reintroduce by hand (both halves are
+<a id="L336"></a> 336      // derived), so this pins the DIRECTION that matters: an event the daemon
+<a id="L337"></a> 337      // does not emit must never enter `allDaemonSseEvents`, because every
+<a id="L338"></a> 338      // coverage test here is walked FROM that list. A phantom there would
+<a id="L339"></a> 339      // demand handler coverage nobody can provide.
+<a id="L340"></a> 340      let emitted = allDaemonSseEvents |&gt; Set.ofList
+<a id="L341"></a> 341      let retired =
+<a id="L342"></a> 342        [ &quot;test_run_started&quot;
+<a id="L343"></a> 343          &quot;test_passed&quot;
+<a id="L344"></a> 344          &quot;test_failed&quot;
+<a id="L345"></a> 345          &quot;test_state&quot;
+<a id="L346"></a> 346          &quot;connected&quot;
+<a id="L347"></a> 347          &quot;disconnected&quot;
+<a id="L348"></a> 348          &quot;warmup_context&quot;
+<a id="L349"></a> 349          &quot;warmup_completed&quot;
+<a id="L350"></a> 350          &quot;hotreload_snapshot&quot;
+<a id="L351"></a> 351          &quot;hot_reload_triggered&quot;
+<a id="L352"></a> 352          &quot;providers_detected&quot;
+<a id="L353"></a> 353          &quot;test_recovery_needed&quot;
+<a id="L354"></a> 354          &quot;coverage_updated&quot;
+<a id="L355"></a> 355          &quot;reconnecting&quot;
+<a id="L356"></a> 356          &quot;run_tests_requested&quot; ]
+<a id="L357"></a> 357      let leaked = retired |&gt; List.filter (fun e -&gt; Set.contains e emitted)
+<a id="L358"></a> 358      leaked
+<a id="L359"></a> 359      |&gt; Expect.equal
+<a id="L360"></a> 360           (sprintf
+<a id="L361"></a> 361             &quot;These retired daemon events must NOT be in allDaemonSseEvents — no emitter produces \
+<a id="L362"></a> 362              them, so they are not daemon coverage. Leaked: %s&quot;
+<a id="L363"></a> 363             (String.concat &quot;, &quot; leaked))
+<a id="L364"></a> 364           ([]: string list)
+<a id="L365"></a> 365    }
+<a id="L366"></a> 366  
+<a id="L367"></a> 367    test &quot;every daemon event the plugin does not route is a NAMED gap, and the set is pinned&quot; {
+<a id="L368"></a> 368      // `neovimKnownGaps` is the plugin&#39;s honest, hand-written list of daemon
+<a id="L369"></a> 369      // events it does not route. Each entry is a real gap, so the pin is
+<a id="L370"></a> 370      // &quot;exactly these three&quot;: shrink it when a handler lands, and never grow it
+<a id="L371"></a> 371      // silently — a new unrouted daemon event must be a decision, not an
+<a id="L372"></a> 372      // accident. (`eval_heartbeat` left this list when the plugin started
+<a id="L373"></a> 373      // routing it; that shrink is the pin doing its job.)
+<a id="L374"></a> 374      neovimKnownGaps
+<a id="L375"></a> 375      |&gt; Expect.equal
+<a id="L376"></a> 376           &quot;a handler landed (delete it here) or a NEW daemon event went unrouted without anyone \
+<a id="L377"></a> 377            deciding that was OK (a real gap, not a test to relax)&quot;
+<a id="L378"></a> 378           (Set.ofList [ &quot;eval_started&quot;; &quot;diagnosis_ready&quot;; &quot;live_bindings&quot; ])
+<a id="L379"></a> 379    }
+<a id="L380"></a> 380  
+<a id="L381"></a> 381    test &quot;the derived Neovim dispatch set covers every daemon event except the three named gaps&quot; {
+<a id="L382"></a> 382      allDaemonSseEvents
+<a id="L383"></a> 383      |&gt; List.filter (neovimDispatchDerived.Value.Contains &gt;&gt; not)
+<a id="L384"></a> 384      |&gt; Set.ofList
+<a id="L385"></a> 385      |&gt; Expect.equal
+<a id="L386"></a> 386           &quot;these daemon events are emitted but the plugin routes none of them&quot;
+<a id="L387"></a> 387           neovimKnownGaps
+<a id="L388"></a> 388    }
+<a id="L389"></a> 389  
+<a id="L390"></a> 390    test &quot;vscodeHandledEventsDerived superset check — no typos in the derived set&quot; {
+<a id="L391"></a> 391      // Ensure every entry the extractor found is a valid lowercase_snake_case string —
+<a id="L392"></a> 392      // guards against the regex accidentally matching a non-event string literal.
+<a id="L393"></a> 393      vscodeHandledEventsDerived
+<a id="L394"></a> 394      |&gt; Set.iter (fun e -&gt;
+<a id="L395"></a> 395        let valid = Regex.IsMatch(e, &quot;^[a-z][a-z0-9_]*$&quot;)
+<a id="L396"></a> 396        valid |&gt; Expect.isTrue (sprintf &quot;VS Code derived event &#39;%s&#39; should be lowercase_snake_case&quot; e))
+<a id="L397"></a> 397    }
+<a id="L398"></a> 398  
+<a id="L399"></a> 399    test &quot;neovim derived sets superset check — no typos in the derived sets&quot; {
+<a id="L400"></a> 400      Set.iter
+<a id="L401"></a> 401        (fun e -&gt;
+<a id="L402"></a> 402          let valid = Regex.IsMatch(e, &quot;^[a-z][a-z0-9_]*$&quot;)
+<a id="L403"></a> 403          valid |&gt; Expect.isTrue (sprintf &quot;Neovim event &#39;%s&#39; should be lowercase_snake_case&quot; e))
+<a id="L404"></a> 404        (Set.union neovimCatalogDerived.Value neovimDispatchDerived.Value)
+<a id="L405"></a> 405    }
+<a id="L406"></a> 406  
+<a id="L407"></a> 407    test &quot;adding new daemon event requires updating this test (self-documenting)&quot; {
+<a id="L408"></a> 408      // If this count changes, a developer added a new SSE event. The two
+<a id="L409"></a> 409      // handler sets are derived, so nothing hand-kept needs editing — but the
+<a id="L410"></a> 410      // vscode/neovim gap tests will fail if neither extension handles it, and
+<a id="L411"></a> 411      // that failure is the point.
+<a id="L412"></a> 412      allDaemonSseEvents.Length
+<a id="L413"></a> 413      |&gt; Expect.equal
+<a id="L414"></a> 414           &quot;if this fails, you added a daemon SSE event - the VS Code and Neovim coverage tests above \
+<a id="L415"></a> 415             will tell you whether either extension handles it&quot;
+<a id="L416"></a> 416           26
+<a id="L417"></a> 417    }
+<a id="L418"></a> 418  ]
+<a id="L419"></a> 419  
+<a id="L420"></a> 420  do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant sseParityTests |&gt; ignore
+<a id="L421"></a> 421  
+<a id="L422"></a> 422  // ── Live-testing wire values: every value the daemon can send, each client can read ─────────────────────────
+<a id="L423"></a> 423  // A row status the editor cannot parse falls through to its catch-all, and a quarantined row read as &quot;unknown
+<a id="L424"></a> 424  // status&quot; says less than the daemon did. The cases are read from the server&#39;s own union, never typed here.
+<a id="L425"></a> 425  
+<a id="L426"></a> 426  /// The quoted literals matched at the start of a match arm inside one function&#39;s body.
+<a id="L427"></a> 427  let private matchArmLiterals (source: string) (startMarker: string) (endMarker: string) : Set&lt;string&gt; =
+<a id="L428"></a> 428    let startIdx = source.IndexOf(startMarker: string)
+<a id="L429"></a> 429    let endIdx = if startIdx &gt;= 0 then source.IndexOf(endMarker, startIdx) else -1
+<a id="L430"></a> 430    match startIdx &gt;= 0 &amp;&amp; endIdx &gt; startIdx with
+<a id="L431"></a> 431    | false -&gt; failwithf &quot;Could not find %s ... %s; the client&#39;s source changed shape, so update the markers&quot; startMarker endMarker
+<a id="L432"></a> 432    | true -&gt;
+<a id="L433"></a> 433      Regex.Matches(source.Substring(startIdx, endIdx - startIdx), &quot;(?m)^\\s*\\|\\s*\&quot;([A-Za-z_]+)\&quot;&quot;)
+<a id="L434"></a> 434      |&gt; Seq.cast&lt;Match&gt;
+<a id="L435"></a> 435      |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value)
+<a id="L436"></a> 436      |&gt; Set.ofSeq
+<a id="L437"></a> 437  
+<a id="L438"></a> 438  let private rowStatusCases : Set&lt;string&gt; =
+<a id="L439"></a> 439    Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof&lt;SageFs.Features.LiveTesting.TestRunStatus&gt;)
+<a id="L440"></a> 440    |&gt; Array.map (fun c -&gt; c.Name)
+<a id="L441"></a> 441    |&gt; Set.ofArray
+<a id="L442"></a> 442  
+<a id="L443"></a> 443  [&lt;Tests&gt;]
+<a id="L444"></a> 444  let liveTestingWireValueParity = testList &quot;Live-testing wire values reach both editors&quot; [
+<a id="L445"></a> 445    test &quot;VS Code parses every row status the daemon can send&quot; {
+<a id="L446"></a> 446      let parsed = matchArmLiterals (File.ReadAllText vscodeListenerSourcePath) &quot;let parseTestResult&quot; &quot;let durationMs&quot;
+<a id="L447"></a> 447      Set.difference rowStatusCases parsed
+<a id="L448"></a> 448      |&gt; Expect.isEmpty &quot;these TestRunStatus cases fall through to the listener&#39;s catch-all&quot;
+<a id="L449"></a> 449    }
+<a id="L450"></a> 450  
+<a id="L451"></a> 451    test &quot;Neovim accepts every row status the daemon can send&quot; {
+<a id="L452"></a> 452      let source = readPluginFile (Path.Combine(nvimRepoDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;testing.lua&quot;))
+<a id="L453"></a> 453      let startIdx = source.IndexOf &quot;M.VALID_TEST_STATUSES = {&quot;
+<a id="L454"></a> 454      let block = source.Substring(startIdx, source.IndexOf(&quot;}&quot;, startIdx) - startIdx)
+<a id="L455"></a> 455      let accepted = Regex.Matches(block, &quot;(?m)^\\s*([A-Za-z]+)\\s*=\\s*true&quot;) |&gt; Seq.cast&lt;Match&gt; |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value) |&gt; Set.ofSeq
+<a id="L456"></a> 456      Set.difference rowStatusCases accepted
+<a id="L457"></a> 457      |&gt; Expect.isEmpty &quot;these TestRunStatus cases are invalid statuses to the plugin&quot;
+<a id="L458"></a> 458    }
+<a id="L459"></a> 459  ]
+<a id="L460"></a> 460  
+<a id="L461"></a> 461  [&lt;Tests&gt;]
+<a id="L462"></a> 462  let selectionPrecisionParity = testList &quot;Every selection precision the daemon can send reaches VS Code&quot; [
+<a id="L463"></a> 463    test &quot;VS Code parses every SelectionPrecision wire value the daemon writes&quot; {
+<a id="L464"></a> 464      let sent =
+<a id="L465"></a> 465        Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof&lt;SageFs.Features.LiveTesting.SelectionPrecision&gt;)
+<a id="L466"></a> 466        |&gt; Array.map (fun c -&gt;
+<a id="L467"></a> 467          Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(c, [||]) :?&gt; SageFs.Features.LiveTesting.SelectionPrecision
+<a id="L468"></a> 468          |&gt; SageFs.Features.LiveTesting.LiveTestingDecision.precisionToWireValue)
+<a id="L469"></a> 469        |&gt; Set.ofArray
+<a id="L470"></a> 470      let source = File.ReadAllText vscodeListenerSourcePath
+<a id="L471"></a> 471      let startIdx = source.IndexOf &quot;let parseSelectionPrecision&quot;
+<a id="L472"></a> 472      let block = source.Substring(startIdx, source.IndexOf(&quot;let parseFreshnessTrust&quot;, startIdx) - startIdx)
+<a id="L473"></a> 473      let parsed = Regex.Matches(block, &quot;(?m)^\\s*\\|\\s*\&quot;([a-z_]+)\&quot;&quot;) |&gt; Seq.cast&lt;Match&gt; |&gt; Seq.map (fun m -&gt; m.Groups.[1].Value) |&gt; Set.ofSeq
+<a id="L474"></a> 474      Set.difference sent parsed
+<a id="L475"></a> 475      |&gt; Expect.isEmpty &quot;a precision VS Code cannot parse makes the whole decision None, and the tooltip says nothing&quot;
+<a id="L476"></a> 476    }
+<a id="L477"></a> 477  ]
+<a id="L478"></a> 478  
+</pre></body></html>

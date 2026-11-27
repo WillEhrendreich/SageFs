@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a live worker must know what it can still trust</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="worker-host-continuity">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" aria-label="search every topic"><ul id="results" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a live worker must know what it can still trust</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim</code></li>
+            <li><code>SageFs.Host/RunAppDelta.fs:136#DeltaApply.check</code></li>
+            <li><code>SageFs.Host/RunAppDelta.fs:51#names</code></li>
+            <li><code>SageFs.Host/RunAppDelta.fs:199#retires</code></li>
+            <li><code>SageFs.Host/HostBoundState.fs:37#_.Forget</code></li>
+            <li><code>docs/LIVE_TESTING_GUIDE.md:333#throwaway</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-live-worker-must-know-what-it-can-still-trust">a live worker must know what it can still trust</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: serialized-delta-route, fault-answers-restart, host-bound-reset, debug-hold-liveness, silent-host-bound</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/DebugTestRequest.fs</code>:</p><ul><li>reflection in 1 place(s) (line 16): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>Grug serializes a <code>run_app</code> save because each metadata delta continues the chain before it. <code>RunAppDelta.Session</code> holds a semaphore around build, prepare and apply (SageFs.Host/RunAppDelta.fs:88#SemaphoreSlim). It asks the decision again at apply time against the current standing (SageFs.Host/RunAppDelta.fs:136#DeltaApply.check). Two saves in flight would otherwise prepare from the same generation.</p>
+<p>Every save owes an answer. <code>answerFaults</code> turns an escaping exception into a restart that names it (SageFs.Host/RunAppDelta.fs:51#names). Once the runtime has received the delta, a later exception retires the route (SageFs.Host/RunAppDelta.fs:199#retires). Grug refuses to keep serving from a chain whose process state is unknown.</p>
+<p>A reset replaces the FSI host, so <code>HostBound.Forget</code> clears the run-test closure, discovered tests and both compilation states (SageFs.Host/HostBoundState.fs:37#_.Forget). Those values describe the disposed host. A new host needs an empty starting point.</p>
+<p>A debug hold has a physical lifetime. The host holds one test and returns a pid and ticket. A confirming build uses a throwaway worker when a hold exists, so the session keeps the host and ticket (docs/LIVE_TESTING_GUIDE.md:333#throwaway). A silent host is still alive and still holds the test. <code>continue</code> ends with <code>host_not_answering</code> after a bounded park, and the ticket remains valid (SageFs.Core/DebugTestRequest.fs:89#host_not_answering, SageFs.Core/Timeouts.fs:745#debugContinuePark).</p>
+<p><code>DeltaRouteSim</code> folds the real decisions through reordered operations, and <code>DeltaRouteInvariants</code> names what a trace must preserve (SageFs.Simulation/DeltaRouteSim.fs:31#Twins, SageFs.Simulation/DeltaRouteInvariants.fs:33#anything). The twins put back the bad rules so a vacuous invariant has somewhere to fail.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Concurrent saves can prepare against one generation and apply against another. The process then runs a mix of builds.</p>
+<p>A watcher that records an internal fault while the old body keeps serving gives the person a false state. A restart answer names the failure and starts recovery.</p>
+<p>A reset that keeps the old run-test closure hands work to a disposed host. Keeping the old module cache can skip code the new host never evaluated.</p>
+<p>Swapping the worker during a debug hold destroys the process the debugger attached to. The ticket then answers <code>no_such_hold</code>.</p>
+<p>An unbounded <code>continue</code> waits forever when a breakpoint or inspector freezes the runtime. The bounded answer tells the person to release the host and ask again.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read SageFs.Host/RunAppDelta.fs first, then SageFs.Host/HostBoundState.fs and SageFs.Core/DebugTestRequest.fs. Grug reads <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> for the spawn boundary before this page. <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a> shows how bounded simulations give a state machine teeth.</p>
+<h2 id="try-it">try it</h2>
+<p>Start with a running app and hold one test for a debugger. Confirm an edit. The session worker keeps its pid while a throwaway worker runs the confirmation. Release the ticket and the original host answers. Freeze that host at a breakpoint and call <code>continue</code> again. The daemon returns <code>host_not_answering</code> after the park and grace.</p>
+<p>The decisive line is SageFs.Host/RunAppDelta.fs:51#names.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;51,55p&#39; SageFs.Host/RunAppDelta.fs</code></p>
+<p>It prints:</p><pre><code>/// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.
+let answerFaults (onFault: exn -&gt; unit) (save: unit -&gt; Async&lt;SaveResult&gt;) : Async&lt;SaveResult&gt; =
+  async {
+    match! Async.Catch(async { return! save () }) with
+    | Choice1Of2 result -&gt; return result</code></pre>
+<p>The cited file <code>SageFs.Host/RunAppDelta.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Host/RunAppDelta.fs">open SageFs.Host/RunAppDelta.fs</a>.</p>
+</div>
+<p>The build widens the function to its catch. Read the catch beside <code>handedToRuntime</code>. An exception before the runtime call leaves the process alone. An exception after it retires the route.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p><pre class="mermaid">
+flowchart LR
+  A0["cohort authority lives in state that can tell the truth"]
+  H["you are here: a live worker must know what it can still trust"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="worker-host-continuity" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-delta-serialization" data-q="worker-host-continuity/q-delta-serialization" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>Why does Save hold a semaphore around build, prepare and apply?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It prevents the app from serving requests during a build.</button></li><li><button type="button" class="opt" data-i="2">It keeps the project compiler from starting a second process.</button></li><li><button type="button" class="opt" data-i="3">It lets two saves prepare deltas from the same generation.</button></li><li><button type="button" class="opt" data-i="4">Two saves must not prepare deltas from the same chain generation.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. Two saves must not prepare deltas from the same chain generation.</p><div class="why-answer"><b>why</b><p>A delta encodes the module generation it continues, so parallel preparation would give the second save a stale basis.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-fault-answer" data-q="worker-host-continuity/q-fault-answer" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>What does answerFaults guarantee when an unhandled step throws?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The semaphore stays held until the process exits.</button></li><li><button type="button" class="opt" data-i="2">The old body keeps serving while the watcher retries silently.</button></li><li><button type="button" class="opt" data-i="3">The save returns a restart that names the exception.</button></li><li><button type="button" class="opt" data-i="4">The route commits the delta that prepared before the throw and reports success.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The old body keeps serving while the watcher retries silently.</p><div class="why-answer"><b>why</b><p>The caller needs a recovery decision even when an unexpected exception bypasses every named result case.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-host-reset" data-q="worker-host-continuity/q-host-reset" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>What must Forget clear after an FSI host replacement?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The daemon session id and the worker HTTP port.</button></li><li><button type="button" class="opt" data-i="2">The app runner state and the project build outputs.</button></li><li><button type="button" class="opt" data-i="3">The watcher directory claims and the debounce timer.</button></li><li><button type="button" class="opt" data-i="4">The run-test closure, discovery and both compilation states.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. The run-test closure, discovery and both compilation states.</p><div class="why-answer"><b>why</b><p>Closures and compilation caches point into the old FSI host, so carrying them across disposal invokes objects that no longer exist.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-debug-hold" data-q="worker-host-continuity/q-debug-hold" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">Swapping the session worker would destroy the host and ticket.</button></li><li><button type="button" class="opt" data-i="2">The held test needs a second host to finish its assertion.</button></li><li><button type="button" class="opt" data-i="3">The debugger attaches to every worker in the cohort.</button></li><li><button type="button" class="opt" data-i="4">The session worker cannot build while a ticket is open.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The debugger attaches to every worker in the cohort.</p><div class="why-answer"><b>why</b><p>The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-silent-host" data-q="worker-host-continuity/q-silent-host" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q5 · </b>What does host_not_answering establish about a silent test host?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The daemon lost the session record during a rebuild.</button></li><li><button type="button" class="opt" data-i="2">The process still holds the test and the ticket remains valid.</button></li><li><button type="button" class="opt" data-i="3">The host exited and the ticket can never be used again.</button></li><li><button type="button" class="opt" data-i="4">The test failed because its debugger stopped responding.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. The daemon lost the session record during a rebuild.</p><div class="why-answer"><b>why</b><p>A breakpoint stops managed execution without closing the transport, so silence describes a live host waiting for the debugger.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="worker-host-continuity"><span class="path-position">step 23 of 27</span> <span class="foot-before">before this: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,267 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/RemoteFsiSession.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/RemoteFsiSession.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// `IFsiSession` over an isolated FSI host process (FsiHostClient). Nothing here touches a compiler-service
+<a id="L2"></a>   2  /// type: the user&#39;s code runs in the host, next to nothing of SageFs.
+<a id="L3"></a>   3  ///
+<a id="L4"></a>   4  /// Capability status (kept honest, and mirrored by which contract tests run for this implementation):
+<a id="L5"></a>   5  ///   implemented: Eval, ReadFlag, BoundValue (display text), LiveValuesJson (typed snapshot over the wire), Dispose
+<a id="L6"></a>   6  ///   also implemented: Completions (candidates from the host, ranked in SageFs; descriptions fetched lazily),
+<a id="L7"></a>   7  ///   Diagnose and TypeCheckWithSymbols (FCS runs in the host and answers with wire types)
+<a id="L8"></a>   8  ///   in-process by nature until the host agent exists: DynamicAssemblies (hot reload / live testing) -&gt; empty
+<a id="L9"></a>   9  module SageFs.RemoteFsiSession
+<a id="L10"></a>  10  
+<a id="L11"></a>  11  open System
+<a id="L12"></a>  12  open System.Reflection
+<a id="L13"></a>  13  open System.Threading
+<a id="L14"></a>  14  open FSharp.Compiler.EditorServices
+<a id="L15"></a>  15  open FSharp.Compiler.Text
+<a id="L16"></a>  16  open Microsoft.FSharp.Reflection
+<a id="L17"></a>  17  open SageFs.Features
+<a id="L18"></a>  18  open SageFs.FsiHost.FsiProtocol
+<a id="L19"></a>  19  open SageFs.FsiHostClient
+<a id="L20"></a>  20  open SageFs.FsiSession
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  let private severityOf (severity: DiagnosticSeverity) : Diagnostics.DiagnosticSeverity =
+<a id="L23"></a>  23    match severity with
+<a id="L24"></a>  24    | DiagHidden -&gt; Diagnostics.DiagnosticSeverity.Hidden
+<a id="L25"></a>  25    | DiagInfo -&gt; Diagnostics.DiagnosticSeverity.Info
+<a id="L26"></a>  26    | DiagWarning -&gt; Diagnostics.DiagnosticSeverity.Warning
+<a id="L27"></a>  27    | DiagError -&gt; Diagnostics.DiagnosticSeverity.Blocking
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  let private toDiagnostic (d: FsiDiagnostic) : Diagnostics.Diagnostic =
+<a id="L30"></a>  30    { Message = d.Message
+<a id="L31"></a>  31      Subcategory = d.Subcategory
+<a id="L32"></a>  32      ErrorNumber = d.ErrorNumber
+<a id="L33"></a>  33      Severity = severityOf d.Severity
+<a id="L34"></a>  34      Range =
+<a id="L35"></a>  35        { StartLine = d.StartLine
+<a id="L36"></a>  36          StartColumn = d.StartColumn
+<a id="L37"></a>  37          EndLine = d.EndLine
+<a id="L38"></a>  38          EndColumn = d.EndColumn } }
+<a id="L39"></a>  39  
+<a id="L40"></a>  40  let private toSymbolReference (symbol: WireSymbolRef) : LiveTesting.SymbolReference =
+<a id="L41"></a>  41    { SymbolFullName = symbol.SymbolFullName
+<a id="L42"></a>  42      UseKind =
+<a id="L43"></a>  43        (match symbol.Use with
+<a id="L44"></a>  44         | WireDefinition -&gt; LiveTesting.SymbolUseKind.Definition
+<a id="L45"></a>  45         | WireUsage -&gt; LiveTesting.SymbolUseKind.Reference)
+<a id="L46"></a>  46      UsedInTestId = None
+<a id="L47"></a>  47      FilePath = symbol.FilePath
+<a id="L48"></a>  48      Line = symbol.Line }
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// Every case of this FCS&#39;s `FSharpGlyph`, by name, already mapped through the exhaustive `ofGlyph`. Built once, on first
+<a id="L51"></a>  51  /// use: scanning the union cases and calling `MakeUnion` for each completion item cost about 120 microseconds an item,
+<a id="L52"></a>  52  /// 62 ms for a list of 500 on every keystroke.
+<a id="L53"></a>  53  let completionKindsByGlyphName : Lazy&lt;Map&lt;string, AutoCompletion.CompletionKind&gt;&gt; =
+<a id="L54"></a>  54    lazy
+<a id="L55"></a>  55      (FSharpType.GetUnionCases typeof&lt;FSharpGlyph&gt;
+<a id="L56"></a>  56       |&gt; Array.map (fun case -&gt;
+<a id="L57"></a>  57         case.Name, AutoCompletion.CompletionKind.ofGlyph (FSharpValue.MakeUnion(case, [||]) :?&gt; FSharpGlyph))
+<a id="L58"></a>  58       |&gt; Map.ofArray)
+<a id="L59"></a>  59  
+<a id="L60"></a>  60  /// Map FCS&#39;s glyph name (sent by the host, taken from ITS FSharpGlyph type) back to SageFs&#39;s CompletionKind through
+<a id="L61"></a>  61  /// the existing exhaustive `ofGlyph`. A glyph this SageFs&#39;s FCS does not know (a newer SDK&#39;s) degrades to Type.
+<a id="L62"></a>  62  let kindOfGlyph (name: string) : AutoCompletion.CompletionKind =
+<a id="L63"></a>  63    completionKindsByGlyphName.Value
+<a id="L64"></a>  64    |&gt; Map.tryFind name
+<a id="L65"></a>  65    |&gt; Option.defaultValue AutoCompletion.CompletionKind.Type
+<a id="L66"></a>  66  
+<a id="L67"></a>  67  /// The one sync-over-async seam of this file. `IFsiSession` is a synchronous port (an in-process FSI is), and its
+<a id="L68"></a>  68  /// callers run on the session&#39;s dedicated eval/actor threads, so a remote call blocks one of those and never a
+<a id="L69"></a>  69  /// request handler&#39;s pool thread.
+<a id="L70"></a>  70  let private blockOnHost (call: Async&lt;&#39;a&gt;) : &#39;a = Async.RunSynchronously call
+<a id="L71"></a>  71  
+<a id="L72"></a>  72  let private toCompletionItem (host: FsiHostSession) (completionsId: int64) (index: int) (item: WireCompletion) : AutoCompletion.CompletionItem =
+<a id="L73"></a>  73    { DisplayText = item.DisplayText
+<a id="L74"></a>  74      ReplacementText = item.ReplacementText
+<a id="L75"></a>  75      Kind = kindOfGlyph item.Glyph
+<a id="L76"></a>  76      // Fetched on demand, like the in-process closure over FCS&#39;s tooltip.
+<a id="L77"></a>  77      GetDescription =
+<a id="L78"></a>  78        Some(fun () -&gt;
+<a id="L79"></a>  79          match blockOnHost (host.Describe(completionsId, index)) with
+<a id="L80"></a>  80          | Answered text when text.Length &gt; 0 -&gt; [| TaggedText.tagText text |]
+<a id="L81"></a>  81          | Answered _
+<a id="L82"></a>  82          | HostGone _ -&gt; [||]) }
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  /// A session whose FSI lives in an isolated host process.
+<a id="L85"></a>  85  [&lt;Sealed; AllowNullLiteral&gt;]
+<a id="L86"></a>  86  type RemoteFsiSession(host: FsiHostSession, started: HostAgent.AgentStarted) =
+<a id="L87"></a>  87    let wait (call: Async&lt;&#39;a&gt;) : &#39;a = blockOnHost call
+<a id="L88"></a>  88  
+<a id="L89"></a>  89    member _.Host = host
+<a id="L90"></a>  90  
+<a id="L91"></a>  91    interface IFsiSession with
+<a id="L92"></a>  92      member _.HostLifetime = SeparateHost host.Ended
+<a id="L93"></a>  93  
+<a id="L94"></a>  94      member _.Eval(code, cancellationToken) =
+<a id="L95"></a>  95        match wait (host.Eval(code, cancellationToken)) with
+<a id="L96"></a>  96        | Completed(outcome, diagnostics, cost) -&gt;
+<a id="L97"></a>  97          { Outcome =
+<a id="L98"></a>  98              match outcome with
+<a id="L99"></a>  99              | EvalSucceeded -&gt; FsiSucceeded
+<a id="L100"></a> 100              | EvalFailed message -&gt; FsiFailed(Exception message)
+<a id="L101"></a> 101              | EvalInterrupted -&gt; FsiInterrupted
+<a id="L102"></a> 102              // Queued behind another eval when its caller cancelled it: say so, as a named failure, not as an interrupted run.
+<a id="L103"></a> 103              | EvalNeverRan -&gt;
+<a id="L104"></a> 104                FsiFailed(SageFsErrorException(SageFsError.EvalFailed &quot;the eval was still queued behind another eval when its call was cancelled, so it never ran and nothing was evaluated.&quot;))
+<a id="L105"></a> 105            Diagnostics = diagnostics |&gt; List.map toDiagnostic |&gt; List.toArray
+<a id="L106"></a> 106            Cost = cost }
+<a id="L107"></a> 107        | HostLost reason -&gt;
+<a id="L108"></a> 108          { Outcome = FsiFailed(InvalidOperationException reason)
+<a id="L109"></a> 109            Diagnostics = [||]
+<a id="L110"></a> 110            Cost = EvalCost.unmeasured }
+<a id="L111"></a> 111        // The structured case, so the worker boundary and the agent see a crash, not a sentence to classify.
+<a id="L112"></a> 112        | HostCrashed crash -&gt;
+<a id="L113"></a> 113          { Outcome = FsiFailed(SageFsErrorException(SageFsError.FsiHostCrashed crash))
+<a id="L114"></a> 114            Diagnostics = [||]
+<a id="L115"></a> 115            Cost = EvalCost.unmeasured }
+<a id="L116"></a> 116  
+<a id="L117"></a> 117      member _.ReadFlag(name) =
+<a id="L118"></a> 118        match wait (host.ReadFlag name) with
+<a id="L119"></a> 119        | Answered FlagWasUnbound -&gt; FlagUnbound
+<a id="L120"></a> 120        | Answered(FlagWasBool value) -&gt; FlagBound value
+<a id="L121"></a> 121        | Answered(FlagWasNotBool typeName) -&gt; FlagNotBool typeName
+<a id="L122"></a> 122        // A lost host has no gates set: report unbound, the same as a session that never ran base.fsx.
+<a id="L123"></a> 123        | HostGone _ -&gt; FlagUnbound
+<a id="L124"></a> 124  
+<a id="L125"></a> 125      member _.BoundValue(name) =
+<a id="L126"></a> 126        match wait (host.ReadValue name) with
+<a id="L127"></a> 127        | Answered(ValueText(_, text)) -&gt; box text
+<a id="L128"></a> 128        | Answered ValueUnbound
+<a id="L129"></a> 129        | HostGone _ -&gt; null
+<a id="L130"></a> 130  
+<a id="L131"></a> 131      member _.LiveValuesJson(generation) =
+<a id="L132"></a> 132        let next = Interlocked.Increment(&amp;generation.contents)
+<a id="L133"></a> 133        match wait (host.ReadLiveValues next) with
+<a id="L134"></a> 134        | Answered snapshot -&gt; WorkerProtocol.Serialization.serialize snapshot
+<a id="L135"></a> 135        // A lost host has no values: an empty snapshot, exactly what a session with no bindings reports.
+<a id="L136"></a> 136        | HostGone _ -&gt; WorkerProtocol.Serialization.serialize (LiveValueTree.buildSnapshot &quot;&quot; next [])
+<a id="L137"></a> 137  
+<a id="L138"></a> 138      member _.EvaluateMember(binding, path) =
+<a id="L139"></a> 139        let outcome =
+<a id="L140"></a> 140          match wait (host.EvaluateMember(binding, path)) with
+<a id="L141"></a> 141          | Answered outcome -&gt; outcome
+<a id="L142"></a> 142          | HostGone reason -&gt; MemberUnavailable(HostNotRunning reason)
+<a id="L143"></a> 143        WorkerProtocol.Serialization.serialize outcome
+<a id="L144"></a> 144  
+<a id="L145"></a> 145      member _.SetWalkMode(mode) =
+<a id="L146"></a> 146        match wait (host.SetWalkMode mode) with
+<a id="L147"></a> 147        | Answered held -&gt; WalkModeNow held
+<a id="L148"></a> 148        | HostGone reason -&gt; WalkModeNotSet(HostNotRunning reason)
+<a id="L149"></a> 149  
+<a id="L150"></a> 150      member _.Completions(text, caret, word, limit) =
+<a id="L151"></a> 151        // F# candidates come from the host, unsorted; SageFs ranks them exactly as it does in-process.
+<a id="L152"></a> 152        let fromHost (queryText: string) (queryCaret: int) (_word: string) : Result&lt;AutoCompletion.CompletionItem seq, AutoCompletion.CompletionUnavailable&gt; =
+<a id="L153"></a> 153          match wait (host.Complete(queryText, queryCaret)) with
+<a id="L154"></a> 154          | Answered(Result.Ok(completionsId, items)) -&gt;
+<a id="L155"></a> 155            Result.Ok(items |&gt; List.mapi (fun index item -&gt; toCompletionItem host completionsId index item) |&gt; Seq.ofList)
+<a id="L156"></a> 156          | Answered(Result.Error ListingFlaggedError) -&gt;
+<a id="L157"></a> 157            Result.Error(AutoCompletion.CompletionUnavailable.CompilerError AutoCompletion.FsCompletions.compilerErrorMessage)
+<a id="L158"></a> 158          | Answered(Result.Error(CheckRaised message)) -&gt; Result.Error(AutoCompletion.CompletionUnavailable.CheckThrew message)
+<a id="L159"></a> 159          | HostGone reason -&gt; Result.Error(AutoCompletion.CompletionUnavailable.HostLost reason)
+<a id="L160"></a> 160        AutoCompletion.getCompletionsWith fromHost limit text caret (AutoCompletion.EnteredWord word)
+<a id="L161"></a> 161  
+<a id="L162"></a> 162      member _.Diagnose(text) =
+<a id="L163"></a> 163        match wait (host.Check text) with
+<a id="L164"></a> 164        | Answered diagnostics -&gt; diagnostics |&gt; List.map toDiagnostic |&gt; List.toArray
+<a id="L165"></a> 165        | HostGone _ -&gt; [||]
+<a id="L166"></a> 166  
+<a id="L167"></a> 167      member _.TypeCheckWithSymbols(filePath, text) =
+<a id="L168"></a> 168        match wait (host.CheckWithSymbols(filePath, text)) with
+<a id="L169"></a> 169        | Answered(diagnostics, symbols) -&gt;
+<a id="L170"></a> 170          { Diagnostics.TypeCheckWithSymbolsResult.Diagnostics = diagnostics |&gt; List.map toDiagnostic |&gt; List.toArray
+<a id="L171"></a> 171            SymbolRefs = symbols |&gt; List.map toSymbolReference }
+<a id="L172"></a> 172        | HostGone _ -&gt;
+<a id="L173"></a> 173          { Diagnostics.TypeCheckWithSymbolsResult.Diagnostics = [||]
+<a id="L174"></a> 174            SymbolRefs = [] }
+<a id="L175"></a> 175  
+<a id="L176"></a> 176      // Hot reload and live testing act on the user&#39;s assemblies, so they run in the host, beside the user&#39;s code. A lost
+<a id="L177"></a> 177      // host is AgentUnavailable with its reason: never an empty report standing in for &quot;nothing found&quot;.
+<a id="L178"></a> 178      member _.AgentStarted = HostAgent.AgentAnswered started
+<a id="L179"></a> 179  
+<a id="L180"></a> 180      member _.AfterEval(request) =
+<a id="L181"></a> 181        match wait (host.AgentAfterEval request) with
+<a id="L182"></a> 182        | Answered report -&gt; HostAgent.AgentAnswered report
+<a id="L183"></a> 183        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L184"></a> 184  
+<a id="L185"></a> 185      member _.TakeCoverage() =
+<a id="L186"></a> 186        match wait (host.AgentTakeCoverage()) with
+<a id="L187"></a> 187        | Answered coverage -&gt; HostAgent.AgentAnswered coverage
+<a id="L188"></a> 188        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L189"></a> 189  
+<a id="L190"></a> 190      member _.LoadedAssemblyNames() =
+<a id="L191"></a> 191        match wait (host.AgentLoadedAssemblies()) with
+<a id="L192"></a> 192        | Answered names -&gt; HostAgent.AgentAnswered names
+<a id="L193"></a> 193        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L194"></a> 194  
+<a id="L195"></a> 195      member _.ValueReads(values) =
+<a id="L196"></a> 196        match wait (host.AgentValueReads values) with
+<a id="L197"></a> 197        | Answered evidence -&gt; HostAgent.AgentAnswered evidence
+<a id="L198"></a> 198        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L199"></a> 199  
+<a id="L200"></a> 200      member _.ReflectionReads() =
+<a id="L201"></a> 201        match wait (host.AgentReflectionReads()) with
+<a id="L202"></a> 202        | Answered report -&gt; HostAgent.AgentAnswered report
+<a id="L203"></a> 203        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L204"></a> 204  
+<a id="L205"></a> 205      member _.SetReflectionMode(mode) =
+<a id="L206"></a> 206        match wait (host.AgentSetReflectionMode mode) with
+<a id="L207"></a> 207        | Answered report -&gt; HostAgent.AgentAnswered report
+<a id="L208"></a> 208        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L209"></a> 209  
+<a id="L210"></a> 210      member _.DiscoverLoaded() =
+<a id="L211"></a> 211        match wait (host.AgentDiscoverLoaded()) with
+<a id="L212"></a> 212        | Answered discovery -&gt; HostAgent.AgentAnswered discovery
+<a id="L213"></a> 213        | HostGone reason -&gt; HostAgent.AgentUnavailable reason
+<a id="L214"></a> 214  
+<a id="L215"></a> 215      member _.AwaitEntries(probes, bound) =
+<a id="L216"></a> 216        async {
+<a id="L217"></a> 217          match! host.AgentAwaitEntries(probes, bound) with
+<a id="L218"></a> 218          | Answered reading -&gt; return HostAgent.AgentAnswered reading
+<a id="L219"></a> 219          | HostGone reason -&gt; return HostAgent.AgentUnavailable reason
+<a id="L220"></a> 220        }
+<a id="L221"></a> 221  
+<a id="L222"></a> 222      member _.RunTest(test) =
+<a id="L223"></a> 223        async {
+<a id="L224"></a> 224          match! host.AgentRunTest test with
+<a id="L225"></a> 225          | Answered result -&gt; return HostAgent.AgentAnswered result
+<a id="L226"></a> 226          | HostGone reason -&gt; return HostAgent.AgentUnavailable reason
+<a id="L227"></a> 227        }
+<a id="L228"></a> 228  
+<a id="L229"></a> 229      member _.DebugBegin(test) =
+<a id="L230"></a> 230        async {
+<a id="L231"></a> 231          match! host.AgentDebugBegin test with
+<a id="L232"></a> 232          | Answered answer -&gt; return HostAgent.AgentAnswered answer
+<a id="L233"></a> 233          | HostGone reason -&gt; return HostAgent.AgentUnavailable reason
+<a id="L234"></a> 234        }
+<a id="L235"></a> 235  
+<a id="L236"></a> 236      member _.DebugContinue(ticket, park) =
+<a id="L237"></a> 237        async {
+<a id="L238"></a> 238          match! host.AgentDebugContinue(ticket, park) with
+<a id="L239"></a> 239          | Answered progress -&gt; return HostAgent.AgentAnswered progress
+<a id="L240"></a> 240          | HostGone reason -&gt; return HostAgent.AgentUnavailable reason
+<a id="L241"></a> 241        }
+<a id="L242"></a> 242  
+<a id="L243"></a> 243      member _.Dispose() = (host :&gt; IDisposable).Dispose()
+<a id="L244"></a> 244  
+<a id="L245"></a> 245  /// Why a session could not be attached to a running host.
+<a id="L246"></a> 246  type AttachError = AgentDidNotStart of reason: string
+<a id="L247"></a> 247  
+<a id="L248"></a> 248  let describeAttachError (error: AttachError) : string =
+<a id="L249"></a> 249    match error with
+<a id="L250"></a> 250    | AgentDidNotStart reason -&gt; sprintf &quot;the isolated FSI host is running but its hot reload / live testing agent did not start: %s&quot; reason
+<a id="L251"></a> 251  
+<a id="L252"></a> 252  /// Attach a session to a running host. The agent is started FIRST, so a session never exists without one; if it cannot
+<a id="L253"></a> 253  /// start, the host is disposed rather than left running.
+<a id="L254"></a> 254  let attach (host: FsiHostSession) (init: HostAgent.AgentInit) : Async&lt;Result&lt;RemoteFsiSession, AttachError&gt;&gt; =
+<a id="L255"></a> 255    async {
+<a id="L256"></a> 256      match! host.AgentStart init with
+<a id="L257"></a> 257      | Answered started -&gt; return Result.Ok(new RemoteFsiSession(host, started))
+<a id="L258"></a> 258      | HostGone reason -&gt;
+<a id="L259"></a> 259        (host :&gt; IDisposable).Dispose()
+<a id="L260"></a> 260        return Result.Error(AgentDidNotStart reason)
+<a id="L261"></a> 261    }
+<a id="L262"></a> 262  
+</pre></body></html>

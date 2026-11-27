@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Implementation plans</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="implementation-plans">Implementation plans</h1>
+<p>One plan for each roadmap item that is not built yet. The roadmap links each item to its plan, so whoever picks an item up opens
+the plan first. A plan names the real files and symbols the work starts from, the first failing test, the commits in order, what to
+measure before building where the answer changes the design, and the questions only the maintainer can answer.</p>
+<p>These were written on 26 October 2026 against master <code>59a8692c</code>. A plan goes stale as the code moves. Before starting one, check
+that the symbols it cites still exist, and if the plan has a &ldquo;Measure first&rdquo; section, run that first.</p>
+<h2 id="picking-up-an-item-in-any-harness">Picking up an item in any harness</h2>
+<p>Every plan carries its own handoff in its &ldquo;Resume here&rdquo; block, and this section is the one place the rules that apply to every item
+are written. Nothing else has to be passed along. A test fails if an open roadmap item has no plan, if a plan names no item, or if a
+plan has no block or no valid status, so this cannot quietly rot.</p>
+<h3 id="start">Start</h3>
+<ol>
+<li>Open the item's plan and read &ldquo;Resume here&rdquo; first. If Status is &ldquo;In progress&rdquo; or &ldquo;Blocked&rdquo;, the last green commit (and the branch, if one was taken) and
+the next action are in it. Start from those, not from step 1.</li>
+<li>Check the plan against the tree. The date and the master commit it was written against are under the title. Confirm the symbols it
+cites still exist before relying on them. &ldquo;I could not find X&rdquo; in a plan means exactly that.</li>
+<li>Read <code>AGENTS.md</code>, then load the SageFs skill (<code>skills/sagefs/SKILL.md</code>). The REPL is the inner loop and <code>dotnet build</code> and the test
+suite are the final gate. A harness that cannot reach the SageFs MCP server says so and uses the narrowest build it can, never a
+build after every edit.</li>
+<li>Check the daemon runs the build you are working against: <code>dotnet fsi scripts/install-local.fsx -- --status</code>. Make your own session in
+your own worktree. A git worktree is a routing boundary, so do not use a session rooted somewhere else.</li>
+<li>Work on master and commit to it as each step goes green. Take a temporary branch and worktree (<code>plan/&lt;item-id&gt;</code>) only when a cohort or a
+parallel agent needs its own checkout, merge it back to master as soon as it is green, and delete it. If you took one, write it into
+&ldquo;Resume here&rdquo; straight away.</li>
+<li>Read &ldquo;Measure first&rdquo; and &ldquo;Decisions for Will&rdquo;. A measurement that can end the item runs before any code. A decision that blocks a
+step gets an answer from the maintainer before that step.</li>
+</ol>
+<h3 id="while-working">While working</h3>
+<ul>
+<li>Failing test first. Commit it red with the plan's step number, then the change that turns it green. Every other commit is green on its own.</li>
+<li>Take a lease (<code>acquire_full_build_lease</code>, <code>acquire_test_suite_lease</code>) before a build or test run you start, and release it.</li>
+<li>Tests and features do not wait on a wall-clock deadline for work that is making progress. Wait on an event or a state change, and
+remove the cause of a race instead of tolerating it.</li>
+<li>Conventional Commits, with the attribution lines the harness or <code>AGENTS.md</code> asks for. A commit that touches the wire surface carries
+<code>Plugin: done ...</code> or <code>Plugin: n/a ...</code> (the file list is in <code>AGENTS.md</code>), and the plugin lands first.</li>
+<li>Writing (docs, comments, commit messages) is plain English: no em dashes, no &ldquo;not X, but Y&rdquo; pairs, no marketing words.</li>
+<li>Update &ldquo;Resume here&rdquo; in the same commit as the work:
+<ul>
+<li><strong>Status</strong> is <code>Not started</code>, <code>In progress (step N of M)</code>, <code>Blocked (on X)</code>, <code>Stopped: &lt;why&gt;</code> (the work was measured or tried and ended on purpose; the item stays on the roadmap with the reason) or <code>Done</code>.</li>
+<li><strong>Branch and worktree</strong> (only when you took one) and <strong>Last green commit</strong> say where the work is.</li>
+<li><strong>Next action</strong> is stated exactly enough that a stranger could do it.</li>
+<li><strong>Decisions made</strong> records each decision with its date and who made it.</li>
+<li><strong>Surprises</strong> records what the plan got wrong or missed. A surprise that changes the plan changes the plan, in the same commit.</li>
+</ul>
+</li>
+</ul>
+<h3 id="stopping-part-way-a-new-tool-person-or-session">Stopping part-way (a new tool, person or session)</h3>
+<p>Commit what works to master (or to your temporary branch, if you took one), even if the item is unfinished. Set Status, Last green commit and Next action so someone with no
+other context can carry on. Leave nothing running: release leases and stop the sessions you created. Do not write a separate handoff
+file. The block in the plan is the handoff.</p>
+<h3 id="finishing">Finishing</h3>
+<ol>
+<li>Run the unfiltered suite (<code>dotnet &lt;tests dll&gt; --summary</code>) and the ratchet lane (<code>--ratchets</code>). A filtered run is never the
+acceptance check.</li>
+<li>Add the item's landmark (a file and a symbol) in <code>scripts/roadmap/RoadmapItems.fs</code>, run <code>dotnet fsi scripts/gen-roadmap.fsx</code>, and
+set Status to <code>Done</code>. The item moves to Built by itself once the landmark is in the tree, and the guard test requires Status <code>Done</code>
+exactly when the item is Built.</li>
+<li>Shipping is <code>dotnet fsi scripts/ship.fsx</code>: one push to master is one release, and only with the maintainer's go. Run it as
+<code>SAGEFS_KEEP_GOING=1 dotnet fsi scripts/ship.fsx</code> so one pass reports every failing tier. The retry of a failed gate is the same
+command on the same commit, because pass records belong to the commit.</li>
+<li>After the work merges, tidy up: <code>get_workspace_hygiene</code>, then <code>tidy_workspace</code> with the plan id it returns.</li>
+</ol>
+<h2 id="the-plans">The plans</h2>
+<p>Sizes are against recent pace: S is days, M a week or two, L more. Where a plan has phases the size of each is given.</p>
+<h3 id="live-testing">Live testing</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="debug-failing-tests-in-vscode.md">Debug failing tests in VS Code</a></td>
+<td style="text-align: left;">M for the Next scope, L overall</td>
+<td style="text-align: left;"><code>holdBody</code> carries the session id</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="debug-row-journeys-run-green.md">The debug-row journeys run green</a></td>
+<td style="text-align: left;">S to M</td>
+<td style="text-align: left;">none new: <code>oneTestRow</code> and <code>threeTestsOneAttach</code> pass from the tier after one hand run against a real attach</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="bound-the-connect-catch-up.md">Bound what a connection is sent on connect</a></td>
+<td style="text-align: left;">S to M</td>
+<td style="text-align: left;">a catch-up for a 10,000-file session writes a fixed number of frames</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="markers-on-expecto-cases.md">Markers on individual Expecto cases</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">two cases under one <code>testList</code> get two lines</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="confirm-builds-without-restarting-the-worker.md">Confirm builds without restarting the worker</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">a verifying session is always refused a venue</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="live-testing-numbers-on-bigger-projects.md">Live testing numbers on bigger projects</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a latency record with no machine is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="run-tests-reuses-proven-results.md">run_tests reuses proven results</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a stored pass under the current key is reused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="mutants-in-the-live-session.md">Mutation testing in the live session</a></td>
+<td style="text-align: left;">S for the experiment, L for the feature</td>
+<td style="text-align: left;">apply a mutant, the covering test fails, revert, it passes</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="test-selection-that-learns.md">Test selection that learns</a></td>
+<td style="text-align: left;">S for the recorder, the model unsized</td>
+<td style="text-align: left;">ordering is a permutation of its input</td>
+</tr>
+</tbody>
+</table>
+<h3 id="hot-reload">Hot reload</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="repl-eval-reaches-the-running-app.md">A REPL eval changes the running app</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a grafted method is sent again by the next save</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="level-the-repl-without-losing-it.md">Level the REPL after a patch</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">an idle REPL with nothing to lose levels</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="type-change-keeps-state.md">Type changes keep your running state</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;"><code>FieldZero</code> for every kind (property)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="delta-adds-fields-and-types.md">Adding a field without a restart</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">a capability probe, then <code>addLambdaCapturing</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="browser-refresh-beyond-pages.md">Refresh CSS and static files</a></td>
+<td style="text-align: left;">S to M</td>
+<td style="text-align: left;">the two copies of <code>devreload.js</code> are byte-identical</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="use-the-fsharp-compilers-deltas.md">Use the F# compiler's own deltas</a></td>
+<td style="text-align: left;">S for the seam, M to L for the adapter</td>
+<td style="text-align: left;">the emitter wrapped as a source gives the answer <code>DeltaChain</code> gave</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="breakpoints-in-patched-code.md">Breakpoints in patched code</a></td>
+<td style="text-align: left;">A is S, C is M, B is M to L</td>
+<td style="text-align: left;">a detour save reports <code>NoSymbolsInPatch</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="redefine-a-value-a-handler-renders.md">Redefine a value a handler renders</a></td>
+<td style="text-align: left;">M to L</td>
+<td style="text-align: left;">a concatenated read returned ends in the response</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="hot-reload-without-tiering-off.md">Hot reload without turning tiering off</a></td>
+<td style="text-align: left;">S if the first measurement closes it, M if not</td>
+<td style="text-align: left;">an entry point is never patched before it is promoted</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-repl-and-editors">The REPL and editors</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="sessions-learn-the-load-order.md">Sessions learn the load order</a></td>
+<td style="text-align: left;">stopped: the premise was not borne out</td>
+<td style="text-align: left;">none, the code is on <code>archive/2026-11-07/rescue-load-order</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="jupyter-kernel-that-works.md">A Jupyter kernel that installs and works</a></td>
+<td style="text-align: left;">M, then M for the value tree</td>
+<td style="text-align: left;">an <code>execute_request</code> is answered with <code>status</code> ok</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="a-notebook-over-a-live-session.md">A notebook over a live session</a></td>
+<td style="text-align: left;">L, M for the first slice</td>
+<td style="text-align: left;"><code>CellSplitter.split</code> on <code>;;</code> and blank-line files</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="faster-time-to-ready.md">Faster time to Ready</a></td>
+<td style="text-align: left;">S to measure, S to M for the first change</td>
+<td style="text-align: left;">the plan segment excludes FSI creation</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="editors-beyond-vscode-and-neovim.md">Rider, Zed, Helix and Emacs</a></td>
+<td style="text-align: left;">S for the contract, M for Emacs, L for Rider</td>
+<td style="text-align: left;">the thin-editor endpoints exist and are mapped</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="eval-output-for-an-llm.md">Eval output shaped for the agent that reads it</a></td>
+<td style="text-align: left;">S for head and tail, M for the print limits</td>
+<td style="text-align: left;">a clipped result keeps its head and its tail</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="eval-cost-line.md">A cost line on a slow or allocation-heavy eval</a></td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;">a fast small eval carries no line</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="profile-tool.md">A profile tool</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">the rows of a CPU report sum to the sampled total</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="session-options.md">Session options you can set</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a Server GC choice becomes <code>DOTNET_gcServer=1</code> in the host's environment</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="session-status-reads-write-the-registry.md">One rule decides what a worker's report writes into the registry</a></td>
+<td style="text-align: left;">S to M</td>
+<td style="text-align: left;">a status read for a worker that reports Starting over a Ready registry writes nothing</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="project-check-with-overlays.md">Check the whole project with a file replaced</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">an overlay for a file the project does not compile is refused with the project's files</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="repl-benchmark-against-other-tools.md">A head-to-head benchmark for REPL servers</a></td>
+<td style="text-align: left;">M, then one run per page</td>
+<td style="text-align: left;">a result with no machine, load or version is refused</td>
+</tr>
+</tbody>
+</table>
+<h3 id="agents-and-cohorts">Agents and cohorts</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="walk-the-rest-of-the-symbol-ladder.md">Walk the rest of the symbol ladder</a></td>
+<td style="text-align: left;">S, M with the shared contract</td>
+<td style="text-align: left;">a name that stops at its parent names the nearest candidates</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="a-token-for-every-daemon-call.md">A token for every daemon call</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">a route with no declared access cannot be added</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="tokens-survive-a-restart.md">Member tokens survive a restart</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a revoked token is still revoked after restore</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="a-token-per-subagent-in-claude-code.md">A token per sub-agent in Claude Code</a></td>
+<td style="text-align: left;">S for phase 0, M for phase 2</td>
+<td style="text-align: left;">a string-referenced server is reported as sharing the parent</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="confirmation-gates-in-every-agent-host.md">Confirmation gates in every agent host</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">each destructive tool is <code>HostMustAsk</code> or <code>ServerWillAsk</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="repl-guard-for-other-agents.md">A REPL guard for other agents</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">the Claude adapter's output matches today's, byte for byte</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="check-the-scope-before-the-write.md">Check the scope before the write</a></td>
+<td style="text-align: left;">M, L with four hosts</td>
+<td style="text-align: left;">a write onto another member's claim is refused naming the holder</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="watch-your-agents-from-your-phone.md">Watch your agents from your phone</a></td>
+<td style="text-align: left;">L, M for the read-only view</td>
+<td style="text-align: left;">the viewer listener maps no route that mutates</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="claim-an-interface.md">Claim an interface</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">claim overlap is symmetric and total over every scope pair</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="plan-a-cohort-as-code.md">Plan a cohort as code</a></td>
+<td style="text-align: left;">S for the builder, M with the applier</td>
+<td style="text-align: left;">two members claiming one file give <code>ClaimsOverlap</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="fork-and-rewind.md">Fork a cohort or a session</a></td>
+<td style="text-align: left;">M for the offline cohort fork</td>
+<td style="text-align: left;">a fork departs every member and seats the forker</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="a-cohort-across-machines.md">A cohort across machines</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">a duplicated <code>AcquireClaim</code> envelope returns the first outcome</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="ask-the-live-codebase-in-fsharp.md">Ask the live codebase in F#</a></td>
+<td style="text-align: left;">M to L, then S</td>
+<td style="text-align: left;">every role's verdict equals <code>admitTool</code> for the matching tool</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="drive-real-agents-as-members.md">Drive real agents as cohort members</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">an edit at <code>../outside.fs</code> is rejected <code>OutsideCheckout</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="small-default-tool-list.md">A small tool list for a first session</a></td>
+<td style="text-align: left;">M, M</td>
+<td style="text-align: left;">the registered tools' definitions weigh no more than the recorded budget</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="big-landings-pass-the-verifier.md">A big landing waits on the run's progress</a></td>
+<td style="text-align: left;">M for the stop, S to M for the smaller set</td>
+<td style="text-align: left;">a run that keeps reporting past the old budget is never judged stalled, and one that stopped reporting for a window is <code>Stalled</code> (built; a real landing through a daemon running it is not run)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="lapsed-members-claims-can-be-cleared.md">A conductor can clear a lapsed member's claims</a></td>
+<td style="text-align: left;">S for the command, M with the tool and the panel</td>
+<td style="text-align: left;">a conductor releases an orphaned claim with no present member to take it</td>
+</tr>
+</tbody>
+</table>
+<h3 id="dashboard">Dashboard</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="more-settings-editable.md">More settings editable</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a saved per-test timeout is in force after a restart</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="dashboard-follows-context.md">Panels that follow your context</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">the hidden live-testing panel's reason links to enable it</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="move-and-dock-dashboard-panes.md">Move and dock panes</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">moving a pane leaves every pane placed exactly once</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="friction-reports-you-can-read-first.md">Friction reports you can read first</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">the bytes the transport gets are the bytes the preview showed</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="command-palette-and-one-timeline.md">A command palette and one timeline</a></td>
+<td style="text-align: left;">palette M, timeline L</td>
+<td style="text-align: left;">every keyboard action is a palette command</td>
+</tr>
+</tbody>
+</table>
+<h3 id="platform-and-install">Platform and install</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Item</th>
+<th style="text-align: left;">Size</th>
+<th style="text-align: left;">First failing test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><a href="hot-reload-on-windows-and-macos.md">Hot reload on Windows and macOS</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a platform nobody listed is Unproven</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="start-on-login-windows.md">Start on login for Windows</a></td>
+<td style="text-align: left;">S for files and tests, M with a Windows check</td>
+<td style="text-align: left;">the task definition parses</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="getter-sandbox-beyond-linux.md">The getter sandbox beyond Linux x86-64</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">an aarch64 program refuses socket and connect</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="sandboxed-getters-keep-the-pool-clean.md">A sandboxed getter leaves no filtered thread behind</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">after a getter that queues pool work in a child process, no thread but the sandbox's reads <code>Seccomp: 2</code> (done in 97252b11)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="admit-heavy-work-by-measured-cost.md">Admit heavy work by measured cost</a></td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">a 6 GiB build is queued with numbers when 5 GiB is free</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="one-command-stdio-setup.md">One command to set SageFs up in your agent</a></td>
+<td style="text-align: left;">S for snippets, M with the command</td>
+<td style="text-align: left;">every client's snippet is valid JSON and names <code>sagefs mcp</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="call-help-lists-parameters.md">Help for one tool in sagefs call</a></td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;"><code>--help</code> after a tool name parses to a request to describe that tool (done)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><a href="hygiene-that-runs-itself.md">The daemon tidies the workspace by itself</a></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;">a merged worktree used an hour ago is kept, one quiet for a day is not</td>
+</tr>
+</tbody>
+</table>
+<h2 id="where-to-start-for-hot-reload-and-live-testing">Where to start for hot reload and live testing</h2>
+<p>Items whose first step is a measurement or a guard that decides the rest come first, because they cost days and can change the order.</p>
+<ol>
+<li><code>hot-reload-without-tiering-off</code>, step M1 (re-measure the cost; it may close the item).</li>
+<li><code>faster-time-to-ready</code>, the corrected stage timing (the cumulative scan clock mislabels the phases).</li>
+<li><code>live-testing-numbers-on-bigger-projects</code>, the count and load run (it feeds the confirm-build, reuse and ordering plans).</li>
+<li><code>browser-refresh-beyond-pages</code> (S to M, depends on nothing).</li>
+<li><code>delta-adds-fields-and-types</code>, phase A (unlocks type changes keeping state, and some REPL grafts).</li>
+<li><code>repl-eval-reaches-the-running-app</code> and <code>level-the-repl-without-losing-it</code> (the pair that makes the REPL and the running app agree).</li>
+<li><code>debug-failing-tests-in-vscode</code> (the VS Code session id fix and the debug verdict record are file-disjoint).</li>
+<li><code>markers-on-expecto-cases</code> (the tree-sitter dump and the <code>categorize</code> token fix are file-disjoint).</li>
+<li><code>breakpoints-in-patched-code</code>, piece A (tell the user whether a breakpoint will bind).</li>
+</ol>
+<p><code>redefine-a-value-a-handler-renders</code> and <code>hot-reload-without-tiering-off</code> share files (<code>ValueReads.fs</code> and the reflection-read simulations), so do not land them in the same week.</p>
+<h2 id="defects-found-while-planning">Defects found while planning</h2>
+<p>Small and real, each with a step in the plan that fixes it. None is fixed yet.</p>
+<ul>
+<li><code>mint_member</code>'s reply tells the caller to run <code>revoke_member member=...</code>, but the parameter is <code>member_id</code>.</li>
+<li>Nothing clears the &ldquo;REPL is behind&rdquo; state after an in-worker FSI reset; only a worker swap does.</li>
+<li>Saved live timeouts from the Settings panel are not applied when the daemon starts, and two rows ignore their environment variables.</li>
+<li>The eval timeline stamps every cell <code>Succeeded</code>, so stored history cannot tell a failed cell from a good one.</li>
+<li>No command restores a vacant conductor seat in a cohort.</li>
+<li><code>categorize</code> matches <code>ui</code> and <code>arch</code> as substrings, so &ldquo;building&rdquo; reads as Browser and &ldquo;search&rdquo; as Architecture.</li>
+<li><code>list_references</code> spends its whole 60 second budget to say &ldquo;none found&rdquo; for a name that does not exist.</li>
+<li>The Readme and the roadmap say nothing opens a ZMQ socket against the Jupyter kernel; <code>JupyterKernelSocketTests.fs</code> does.</li>
+<li>The &ldquo;opens are 60 to 90 percent of warmup&rdquo; figure rests on a cumulative clock, not a phase duration.</li>
+<li><code>samples/from-jupyter/notebook.fsx</code> still describes a pre-warmed standby session that no longer exists.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

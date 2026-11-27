@@ -1,0 +1,170 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/RestartPolicyTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/RestartPolicyTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.RestartPolicyTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open Expecto
+<a id="L5"></a>   5  open Expecto.Flip
+<a id="L6"></a>   6  open FsCheck
+<a id="L7"></a>   7  open FsCheck.FSharp
+<a id="L8"></a>   8  open SageFs.RestartPolicy
+<a id="L9"></a>   9  open SageFs
+<a id="L10"></a>  10  open SageFs.Tests.SharedGenerators
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  let now = DateTime(2026, 2, 14, 12, 0, 0)
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  let nextBackoffTests = testList &quot;nextBackoff&quot; [
+<a id="L15"></a>  15    test &quot;count 0 returns base&quot; {
+<a id="L16"></a>  16      nextBackoff defaultPolicy 0
+<a id="L17"></a>  17      |&gt; Expect.equal &quot;base delay&quot; defaultPolicy.BackoffBase
+<a id="L18"></a>  18    }
+<a id="L19"></a>  19    test &quot;count 1 returns base (2^0 = 1)&quot; {
+<a id="L20"></a>  20      nextBackoff defaultPolicy 1
+<a id="L21"></a>  21      |&gt; Expect.equal &quot;1s&quot; defaultPolicy.BackoffBase
+<a id="L22"></a>  22    }
+<a id="L23"></a>  23    test &quot;count 2 returns 2s (2^1)&quot; {
+<a id="L24"></a>  24      nextBackoff defaultPolicy 2
+<a id="L25"></a>  25      |&gt; Expect.equal &quot;2s&quot; (defaultPolicy.BackoffBase * 2.0)
+<a id="L26"></a>  26    }
+<a id="L27"></a>  27    test &quot;count 3 returns 4s (2^2)&quot; {
+<a id="L28"></a>  28      nextBackoff defaultPolicy 3
+<a id="L29"></a>  29      |&gt; Expect.equal &quot;4s&quot; (defaultPolicy.BackoffBase * 4.0)
+<a id="L30"></a>  30    }
+<a id="L31"></a>  31    test &quot;count 4 returns 8s (2^3)&quot; {
+<a id="L32"></a>  32      nextBackoff defaultPolicy 4
+<a id="L33"></a>  33      |&gt; Expect.equal &quot;8s&quot; (defaultPolicy.BackoffBase * 8.0)
+<a id="L34"></a>  34    }
+<a id="L35"></a>  35    test &quot;count 5 returns 16s (2^4)&quot; {
+<a id="L36"></a>  36      nextBackoff defaultPolicy 5
+<a id="L37"></a>  37      |&gt; Expect.equal &quot;16s&quot; (defaultPolicy.BackoffBase * 16.0)
+<a id="L38"></a>  38    }
+<a id="L39"></a>  39    test &quot;count 6 returns 30s (capped)&quot; {
+<a id="L40"></a>  40      nextBackoff defaultPolicy 6
+<a id="L41"></a>  41      |&gt; Expect.equal &quot;capped at 30s&quot; defaultPolicy.BackoffMax
+<a id="L42"></a>  42    }
+<a id="L43"></a>  43    test &quot;very high count still capped&quot; {
+<a id="L44"></a>  44      nextBackoff defaultPolicy 100
+<a id="L45"></a>  45      |&gt; Expect.equal &quot;still 30s&quot; defaultPolicy.BackoffMax
+<a id="L46"></a>  46    }
+<a id="L47"></a>  47  ]
+<a id="L48"></a>  48  
+<a id="L49"></a>  49  let decideTests = testList &quot;decide&quot; [
+<a id="L50"></a>  50    test &quot;first restart allowed with 1s delay&quot; {
+<a id="L51"></a>  51      let decision, newState = decide defaultPolicy emptyState now
+<a id="L52"></a>  52      match decision with
+<a id="L53"></a>  53      | Decision.Restart delay -&gt;
+<a id="L54"></a>  54        Expect.equal &quot;1s delay&quot; defaultPolicy.BackoffBase delay
+<a id="L55"></a>  55      | Decision.GiveUp _ -&gt;
+<a id="L56"></a>  56        failtest &quot;should restart, not give up&quot;
+<a id="L57"></a>  57      Expect.equal &quot;count is 1&quot; 1 newState.RestartCount
+<a id="L58"></a>  58      Expect.equal &quot;window started&quot; (Some now) newState.WindowStart
+<a id="L59"></a>  59    }
+<a id="L60"></a>  60  
+<a id="L61"></a>  61    test &quot;successive restarts increase backoff&quot; {
+<a id="L62"></a>  62      // Restarts spaced beyond the startup-crash window (10s) are steady-state
+<a id="L63"></a>  63      // crashes: backoff grows 2x (1s -&gt; 2s). (Rapid restarts within the window
+<a id="L64"></a>  64      // hit the circuit breaker and back off 4x — covered by
+<a id="L65"></a>  65      // RestartPolicyCircuitBreakerTests.)
+<a id="L66"></a>  66      let _, s1 = decide defaultPolicy emptyState now
+<a id="L67"></a>  67      let d2, s2 = decide defaultPolicy s1 (now + TestTimeouts.crashGapSpaced)
+<a id="L68"></a>  68      match d2 with
+<a id="L69"></a>  69      | Decision.Restart delay -&gt;
+<a id="L70"></a>  70        Expect.equal &quot;2s delay&quot; (defaultPolicy.BackoffBase * 2.0) delay
+<a id="L71"></a>  71      | Decision.GiveUp _ -&gt;
+<a id="L72"></a>  72        failtest &quot;should restart&quot;
+<a id="L73"></a>  73      Expect.equal &quot;count is 2&quot; 2 s2.RestartCount
+<a id="L74"></a>  74    }
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    test &quot;gives up after max restarts&quot; {
+<a id="L77"></a>  77      // Steady-state restarts (spaced beyond the startup window) hit the full
+<a id="L78"></a>  78      // MaxRestarts ceiling of 5.
+<a id="L79"></a>  79      let mutable state = emptyState
+<a id="L80"></a>  80      for i in 1..5 do
+<a id="L81"></a>  81        let _, s = decide defaultPolicy state (now + TestTimeouts.crashGapSpaced * float i)
+<a id="L82"></a>  82        state &lt;- s
+<a id="L83"></a>  83      let decision, _ = decide defaultPolicy state (now + TestTimeouts.crashGapSpaced * 6.0)
+<a id="L84"></a>  84      match decision with
+<a id="L85"></a>  85      | Decision.GiveUp error -&gt;
+<a id="L86"></a>  86        let desc = SageFsError.describe error
+<a id="L87"></a>  87        Expect.stringContains &quot;mentions count&quot; &quot;5&quot; desc
+<a id="L88"></a>  88      | Decision.Restart _ -&gt;
+<a id="L89"></a>  89        failtest &quot;should give up after max restarts&quot;
+<a id="L90"></a>  90    }
+<a id="L91"></a>  91  
+<a id="L92"></a>  92    test &quot;window reset allows restart after cooldown&quot; {
+<a id="L93"></a>  93      let mutable state = emptyState
+<a id="L94"></a>  94      for i in 1..5 do
+<a id="L95"></a>  95        let _, s = decide defaultPolicy state (now + TestTimeouts.crashGapSpaced * float i)
+<a id="L96"></a>  96        state &lt;- s
+<a id="L97"></a>  97      // 6 minutes later — beyond the 5 minute reset window
+<a id="L98"></a>  98      let decision, newState =
+<a id="L99"></a>  99        decide defaultPolicy state (now + TestTimeouts.quietPastResetWindow)
+<a id="L100"></a> 100      match decision with
+<a id="L101"></a> 101      | Decision.Restart _ -&gt;
+<a id="L102"></a> 102        Expect.equal &quot;count reset to 1&quot; 1 newState.RestartCount
+<a id="L103"></a> 103      | Decision.GiveUp _ -&gt;
+<a id="L104"></a> 104        failtest &quot;window should have reset&quot;
+<a id="L105"></a> 105    }
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    test &quot;window start is preserved across restarts&quot; {
+<a id="L108"></a> 108      let _, s1 = decide defaultPolicy emptyState now
+<a id="L109"></a> 109      let _, s2 = decide defaultPolicy s1 (now + TestTimeouts.crashGapRapid)
+<a id="L110"></a> 110      Expect.equal &quot;window start unchanged&quot; (Some now) s2.WindowStart
+<a id="L111"></a> 111    }
+<a id="L112"></a> 112  ]
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  let propertyTests = testList &quot;properties&quot; [
+<a id="L115"></a> 115    testPropertyWithConfig propConfig &quot;nextBackoff is monotonically non-decreasing&quot; &lt;|
+<a id="L116"></a> 116      fun (PositiveInt a) (PositiveInt b) -&gt;
+<a id="L117"></a> 117        let lo = min a b
+<a id="L118"></a> 118        let hi = max a b
+<a id="L119"></a> 119        let loDelay = nextBackoff defaultPolicy lo
+<a id="L120"></a> 120        let hiDelay = nextBackoff defaultPolicy hi
+<a id="L121"></a> 121        (hiDelay, loDelay) |&gt; Expect.isGreaterThanOrEqual &quot;higher count =&gt; higher or equal delay&quot;
+<a id="L122"></a> 122  
+<a id="L123"></a> 123    testPropertyWithConfig propConfig &quot;nextBackoff never exceeds BackoffMax&quot; &lt;|
+<a id="L124"></a> 124      fun (NonNegativeInt count) -&gt;
+<a id="L125"></a> 125        let delay = nextBackoff defaultPolicy count
+<a id="L126"></a> 126        (defaultPolicy.BackoffMax, delay) |&gt; Expect.isGreaterThanOrEqual &quot;capped at max&quot;
+<a id="L127"></a> 127  
+<a id="L128"></a> 128    testPropertyWithConfig propConfig &quot;nextBackoff is always positive&quot; &lt;|
+<a id="L129"></a> 129      fun (NonNegativeInt count) -&gt;
+<a id="L130"></a> 130        let delay = nextBackoff defaultPolicy count
+<a id="L131"></a> 131        (delay.TotalMilliseconds, 0.0) |&gt; Expect.isGreaterThan &quot;positive delay&quot;
+<a id="L132"></a> 132  
+<a id="L133"></a> 133    testPropertyWithConfig propConfig &quot;decide: restart count increases monotonically&quot; &lt;|
+<a id="L134"></a> 134      fun (PositiveInt n) -&gt;
+<a id="L135"></a> 135        // Cap at the startup-crash ceiling (3) — beyond that the circuit
+<a id="L136"></a> 136        // breaker gives up (count stops increasing), which is correct.
+<a id="L137"></a> 137        let steps = min n 3
+<a id="L138"></a> 138        let mutable state = emptyState
+<a id="L139"></a> 139        for i in 1..steps do
+<a id="L140"></a> 140          let _, s = decide defaultPolicy state (now.AddSeconds(float i))
+<a id="L141"></a> 141          (s.RestartCount, state.RestartCount) |&gt; Expect.isGreaterThan &quot;count increases&quot;
+<a id="L142"></a> 142          state &lt;- s
+<a id="L143"></a> 143  
+<a id="L144"></a> 144    testPropertyWithConfig propConfig &quot;decide: window reset allows fresh restarts&quot; &lt;|
+<a id="L145"></a> 145      fun (PositiveInt extraMinutes) -&gt;
+<a id="L146"></a> 146        let mutable state = emptyState
+<a id="L147"></a> 147        for i in 1..defaultPolicy.MaxRestarts do
+<a id="L148"></a> 148          let _, s = decide defaultPolicy state (now.AddSeconds(float i))
+<a id="L149"></a> 149          state &lt;- s
+<a id="L150"></a> 150        let afterWindow = now.AddMinutes(float (defaultPolicy.ResetWindow.TotalMinutes + float extraMinutes))
+<a id="L151"></a> 151        let decision, newState = decide defaultPolicy state afterWindow
+<a id="L152"></a> 152        match decision with
+<a id="L153"></a> 153        | Decision.Restart _ -&gt;
+<a id="L154"></a> 154          newState.RestartCount |&gt; Expect.equal &quot;reset to 1&quot; 1
+<a id="L155"></a> 155        | Decision.GiveUp _ -&gt;
+<a id="L156"></a> 156          failtest &quot;should have reset window&quot;
+<a id="L157"></a> 157  ]
+<a id="L158"></a> 158  
+<a id="L159"></a> 159  [&lt;Tests&gt;]
+<a id="L160"></a> 160  let tests = testList &quot;RestartPolicy&quot; [
+<a id="L161"></a> 161    nextBackoffTests
+<a id="L162"></a> 162    decideTests
+<a id="L163"></a> 163    propertyTests
+<a id="L164"></a> 164  ]
+<a id="L165"></a> 165  
+</pre></body></html>

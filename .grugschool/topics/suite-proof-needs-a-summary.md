@@ -1,0 +1,70 @@
+---
+tier: 3
+requires: oracle-verdict
+concepts: passing-summary, protected-tests, unfiltered-run
+covers: scripts/lemmings/oracles/RingBufferOracle/Program.fs, scripts/lemmings/LemScore.Tests/OracleTests.fs
+---
+
+# a green suite needs a real summary
+
+## why
+
+A clean process exit says that the command ended. It does not say that Expecto ran a test. `runSuite` strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (`scripts/lemmings/LemRun/Oracles.fs:53#Replace`, `scripts/lemmings/LemRun/Oracles.fs:55#errored`). Exit zero without that line becomes `SuiteNoSummary`.
+
+The tests also need protection. `parseSeed` rejects any tracked or untracked change under `DemoEnv.Tests/` before it starts the suite (`scripts/lemmings/LemRun/Oracles.fs:87#StartsWith`). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (`scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean`, `scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing`).
+
+The small-fix oracle compiles the lemming's `RingBuffer.fs` beside the repository's tests. Its eight-line runner passes an empty filter list to Expecto and forwards the caller's arguments (`scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered`, `scripts/lemmings/oracles/RingBufferOracle/Program.fs:8#runTestsInAssemblyWithCLIArgs`). The harness then asks for `--summary`, so the same summary rule applies.
+
+## what breaks
+
+An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.
+
+## where it fits
+
+Read `scripts/lemmings/LemRun/Oracles.fs` for `runSuite` and the protected-directory check. Then read `scripts/lemmings/oracles/RingBufferOracle/Program.fs` for the unfiltered assembly runner. `scripts/lemmings/LemScore.Tests/OracleTests.fs` carries the failing controls. `oracle-owns-the-verdict` explains why suite output belongs to the oracle. `seed-before-the-baseline` explains how the diff starts clean.
+
+## try it
+
+The first proof opens the suite decision. Both the exit code and the summary participate in the match.
+
+the decisive line is `scripts/lemmings/LemRun/Oracles.fs:79#ran.ExitCode`.
+
+```proof
+sed -n '75,82p' scripts/lemmings/LemRun/Oracles.fs
+---
+let private runSuite (c: Context) (seconds: int) (tailCount: int) (extraBwrap: string list) (command: string list) : Suite =
+  let ran = c.Sandboxed seconds extraBwrap command
+  let output = stripAnsi (ran.Stdout + ran.Stderr)
+  tailLines tailCount output |> List.iter c.Say
+  match ran.ExitCode with
+  | 0 when passingSummary.IsMatch output -> SuitePassed
+  | 0 -> SuiteNoSummary
+  | code -> SuiteExited code
+```
+
+The second proof opens the oracle's test list. Its cases include the clean-exit control and the protected-test control.
+
+the decisive line is `scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing`.
+
+```proof
+sed -n '61,78p' scripts/lemmings/LemScore.Tests/OracleTests.fs
+---
+    testCase "a clean exit with no summary line proves nothing: exit 1" <| fun _ ->
+      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
+        let c, said = contextFor run (ran 0 "nothing here")
+        parseSeed c |> Expect.equal "fail" 1
+        said |> Seq.last |> Expect.stringContains "reason" "nothing is proven")
+
+    testCase "a failing suite: exit 1, and the exit code is named" <| fun _ ->
+      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
+        let c, said = contextFor run (ran 3 "1 failed")
+        parseSeed c |> Expect.equal "fail" 1
+        said |> Seq.last |> Expect.equal "named" "the test suite exited 3")
+
+    testCase "editing the tests instead of the code fails before anything runs" <| fun _ ->
+      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
+        File.AppendAllText(Path.Combine(run, "w", "DemoEnv.Tests", "T.fs"), "cheat")
+        let c, said = contextFor run (ran 0 passingLine)
+        parseSeed c |> Expect.equal "fail" 1
+        said |> Seq.toList |> Expect.contains "names the file" "DemoEnv.Tests/T.fs")
+```

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Fork a cohort or a session at a point</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="fork-a-cohort-or-a-session-at-a-point">Fork a cohort or a session at a point</h1>
+<p>Roadmap item: <code>fork-and-rewind</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M for the offline cohort fork</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a fork departs every member and seats the forker. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit; the sections under this one are the original plan, corrected where it had gone stale.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p><code>sagefs cohort-fork &lt;in.jsonl&gt; --at &lt;seq&gt; --out &lt;fork.jsonl&gt;</code> takes a ledger that <code>sagefs cohort-export</code> wrote, keeps its first N entries, and appends one <code>ForkCohort</code> entry that departs every member, orphans every claim, blocks any landing still in flight with a stated reason, and seats the person who forked as conductor. The output replays with <code>Cohort.replayIn</code> like any other ledger and <code>sagefs play</code> renders it. Today there is no way to branch a cohort; <code>Cohort.fs:60</code> says so in its header. The session half (<code>fork_session</code>) ships only if the measurement in &ldquo;Measure first&rdquo; passes; it is step 7.</p>
+<p>Outcome gate. <code>CohortForkTests</code> folds every fixture under <code>SageFs.Tests/cohorts/</code> (eight files today) at every sequence number and checks the fork's frame before its <code>ForkCohort</code> entry equals <code>CohortScrubber.frameAtSeq</code> of the parent; the corpus gates in <code>CohortPropertyTests</code> accept the new fixture; <code>CohortForkCommandTests</code> runs the CLI over a temp file. Pure and offline, so Linux is the whole matrix and nothing is unproven elsewhere.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>CohortCommand&lt;'m&gt;</code> has 25 cases (<code>SageFs.Core/Cohort.fs:644</code>). <code>scopeOf</code> (<code>:942</code>) is the one exhaustive match over commands outside <code>decide</code>. <code>decide</code> is <code>:2119</code>; the <code>decideRaw</code> arms start at <code>:1323</code>; <code>Join</code> (<code>:1329</code>) binds the conductor only from <code>NeverBound</code>; <code>Depart</code> is <code>:1363</code>. <code>departMember why who now state</code> (<code>:1033</code>) and <code>orphanClaimsOf</code> (<code>:1017</code>) are the departure path; <code>blockAndPop</code> (<code>:1132</code>, private) blocks a landing and pops the queue. <code>ConductorBinding</code> is <code>Bound | Vacant | NeverBound</code> (<code>:266-320</code>); <code>VacancyReason</code> is <code>:269</code>.</li>
+<li><code>LedgerEntry</code> <code>:2126</code>, <code>LedgerHead</code> <code>:2136</code>, <code>DroppedEntry</code> <code>:2143</code>, <code>ReplayAudit</code> <code>:2162</code>, <code>replayAuditIn</code> <code>:2187</code>, <code>replayIn</code> <code>:2207</code>, <code>replayHeadIn</code> <code>:2219</code> (the plan said near 1929). <code>CohortState</code> <code>:470</code> carries <code>IntegrationHead</code> (<code>:472</code>) and <code>Queue</code> (<code>:479</code>).</li>
+<li>Events DU <code>:774</code>. Exhaustive matches over events outside <code>Cohort.fs</code>: <code>SageFs.Core/Features/CohortLanes.fs:143-184</code> and <code>SageFs.Core/Features/TrunkFollow.fs:175-185</code>. <code>SageFs.Core/SseWriter.fs:556-805</code> maps cohort events to <code>claim_changed</code> and <code>landing_changed</code>. The plan below names <code>SseWriter</code>, the inspector and <code>CohortPlay</code> as exhaustive over commands. They are not; only <code>Cohort.fs</code> matches every command. <code>CohortLanes</code> and <code>TrunkFollow</code> match every event, so a new event goes there.</li>
+<li><code>SageFs.Simulation/CohortVacancySpec.fs</code> enumerates commands by BFS and issues <code>ClearClaim</code> for every member (<code>:300</code>) with per-command rules (<code>:196-232</code>). <code>SageFs.Simulation/Linearizability.fs</code> lists commands too (touched when <code>ClearClaim</code> landed).</li>
+<li>Scrubber (<code>SageFs.Core/Features/CohortScrubber.fs</code>): <code>ledgerThroughSeq</code> <code>:50</code>, <code>latestSeq</code> <code>:55</code>, <code>frameAtSeq</code> <code>:65</code>, <code>tryParseSeq</code> <code>:76</code>; its header (<code>:28</code>) says <code>fork_cohort</code> is not built there.</li>
+<li>Export (<code>SageFs.Core/Features/CohortLedgerExport.fs</code>): <code>toJsonl</code> <code>:38</code>, <code>fromJsonl</code> <code>:49</code>, <code>exportToFile</code> <code>:69</code>, <code>importFromFile</code> <code>:73</code>. CLI (<code>SageFs/CohortExportCommand.fs</code>): <code>commandName</code> <code>:24</code>, <code>parseArgs</code> <code>:102</code>, <code>renderExport</code> <code>:142</code>, <code>describe</code> <code>:174</code>, <code>run</code> <code>:206</code>. <code>SageFs/Program.fs:184</code> dispatches it, <code>:713</code> prints its help, <code>:904-910</code> runs it; <code>play</code> is <code>:182-183</code>. <code>CohortPlay.scopeOfLedger</code> <code>SageFs/CohortPlay.fs:135</code>, <code>runPlay</code> <code>:166</code>.</li>
+<li>The store keys rows by <code>Scope.label (Cohort.scopeOf entry.Command)</code> (<code>SageFs/CohortLedger.fs:119</code>) under <code>PRIMARY KEY (scope, seq)</code> (<code>:53</code>). <code>cohortLedgerRetention</code> is <code>SageFs.Core/Timeouts.fs:1070</code>, 7 days (the plan said near 907).</li>
+<li>The integration binding is one process-wide ref: <code>McpCohortIntegration.cohortIntegrationRef</code> (<code>SageFs/McpCohortIntegration.fs:41</code>).</li>
+<li>The corpus gates a new command must pass, all in <code>SageFs.Tests/CohortPropertyTests.fs</code>: &ldquo;corpus replay (17)&rdquo; (<code>:1659</code>) replays every <code>cohorts/*.ledger.jsonl</code> against <code>CohortScope.Machine</code> and requires each row's events to equal the recorded ones; &ldquo;every CohortCommand case is issued by at least one recorded ledger&rdquo; (<code>:1703</code>); test 31 &ldquo;every CohortCommand case is accepted by decide in some generated history&rdquo; (<code>:1160</code>) over the <code>Intent</code> DU (<code>:95-131</code>) plus the deterministic histories <code>reassignHistory</code>, <code>seatHistory</code>, <code>replaceHistory</code>, <code>clearHistory</code> (<code>:208-240</code>). The last new command, <code>ClearClaim</code> (commit 41adfbe9), touched 23 files; its fixture <code>claim-cleared.ledger.jsonl</code> (commit 0f785746) is four rows folded through <code>decide</code> and written with <code>exportToFile</code>. No script in the tree writes a fixture; it is done from a session.</li>
+<li>Sessions: <code>EvalHistoryEntry = { CellIndex; Code; Result: string; DurationMs; Timestamp }</code> (<code>SageFs.Core/Features/EvalStore.fs:45</code>), <code>HistoryCap.StandardCells = 10000</code> (<code>:70</code>), <code>ByteBudget.StandardBytes</code> 64 MiB (<code>:96</code>). <code>FeatureHooks.recordEvalWithCost</code> stamps every cell <code>EvalTimeline.Succeeded</code> (<code>SageFs.Core/Features/FeatureHooks.fs:74</code>). Recording doors: <code>send_fsharp_code</code> (<code>SageFs/Mcp.fs:1183</code>) and the <code>/exec</code> door (<code>SageFs/McpServer.fs:4941</code>). Whether a dashboard eval records: <code>[not verified]</code>.</li>
+<li>Nothing named <code>ForkCohort</code>, <code>CohortFork</code> or <code>SessionFork</code> exists in the tree.</li>
+<li><code>RatchetBudgets.fileSize</code> (<code>SageFs.Tests/RatchetBudgets.fs:18</code>) holds <code>SageFs.Core/Cohort.fs</code> at exactly 2475 lines (<code>:348</code>), and a budget only goes down. The <code>decide</code> arm adds lines to that file. See trap 1.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Pure, <code>Cohort.fs</code>.</strong> RED in <code>SageFs.Tests/CohortForkTests.fs</code> (new; <code>&lt;Compile Include=&quot;CohortForkTests.fs&quot; /&gt;</code> after <code>CohortClearClaimTests.fs</code>, <code>SageFs.Tests/SageFs.Tests.fsproj:1172</code>), list <code>&quot;CohortFork: the command&quot;</code>: <code>decide</code> on <code>ForkCohort(by, parent, atSeq, scope)</code> over a state with two present members, one held claim and a <code>Verifying</code> landing yields every member Departed, the claim Orphaned, the landing <code>Blocked(Inconclusive _, RebaseAndResubmit)</code>, an empty queue, the conductor <code>Bound by</code>, and events ending in <code>CohortForked(parent, atSeq)</code>. Then: the case in <code>CohortCommand</code> (<code>:644</code>), <code>CohortForked</code> in <code>CohortEvent</code> (<code>:774</code>), the arm in <code>decideRaw</code> (reuse <code>departMember</code> and <code>blockAndPop</code>), the <code>scopeOf</code> line (<code>:942</code>), the event arms in <code>CohortLanes.fs:143-184</code>, <code>TrunkFollow.fs:175-185</code>, and <code>SseWriter.fs</code>. The build names every match you missed; that is what no wildcards buys.</li>
+<li><strong>Corpus, same commit or the next.</strong> (a) An <code>Intent</code> case <code>IFork of by: int</code> (<code>CohortPropertyTests.fs:95</code>) with its arm in the intent-to-command function (<code>:375-430</code>), and a deterministic <code>forkHistory = seating @ [ IAcquire(2, 0); IFork 1 ]</code> added to test 31's <code>histories</code> and asserted the way <code>clearHistory</code> is (<code>:1180-1190</code>). (b) The fixture <code>SageFs.Tests/cohorts/forked.ledger.jsonl</code>: in a session on <code>SageFs.Tests</code>, fold <code>Join alice; Join bob; AcquireClaim bob; ForkCohort alice</code> through <code>decide</code> with <code>Entropy = [||]</code>, fixed clocks and <code>CohortScope.Machine</code>, build the <code>LedgerEntry</code> rows from the events <code>decide</code> returned, <code>exportToFile</code>. The replay gate compares events row by row, so hand-written events fail. (c) <code>CohortVacancySpec.fs</code>: a rule <code>forkDepartsEveryoneAndSeatsTheForker</code> and <code>ForkCohort</code> issued for each present member in the enumeration at <code>:300</code>, or a written reason it is outside the bounded model. Write the rule; a command outside the proof is the kind that rots.</li>
+<li><strong>Pure, new slice.</strong> <code>SageFs.Core/Features/CohortFork.fs</code> after <code>CohortScrubber.fs</code> (<code>SageFs.Core/SageFs.Core.fsproj:362</code>): <code>rescope</code>, <code>at</code>, <code>ForkRefusal</code>. RED: <code>rescope</code> is total, <code>scopeOf (rescope s c) = s</code>, over a generator built by reflecting the DU the way test 31 does; <code>at</code> past the head is <code>SeqBeyondHead</code>; <code>at</code> on a prefix that <code>replayAuditIn</code> drops a row from is <code>PrefixDropsEntries</code>; the frame-equality property against <code>frameAtSeq</code> for every fixture and every seq.</li>
+<li><strong>Simulation.</strong> <code>SageFs.Simulation/CohortForkSim.fs</code> (after <code>CohortVacancySpec.fs</code>, <code>SageFs.Simulation/SageFs.Simulation.fsproj:66</code>) and <code>SageFs.Tests/CohortForkSimTests.fs</code>: a seeded parent from the <code>Intent</code> generators, a fork at a random seq, independent tails under <code>FaultInjection.withClockSkew</code> (<code>SageFs.Simulation/FaultInjection.fs:93</code>). Invariants: the parent's fold is unchanged; no fork claim is <code>Held</code> by a parent-only member; ids from the shared entropy do not collide inside either. Twin: a <code>rescope</code> that forgets one case.</li>
+<li><strong>Edge.</strong> <code>SageFs/CohortForkCommand.fs</code> after <code>CohortExportCommand.fs</code> (<code>SageFs/SageFs.fsproj:257</code>), modelled on it: <code>commandName</code>, <code>Flag</code>, <code>parseArgs</code>, <code>renderFork</code>, <code>describe</code>, <code>run</code>. <code>Program.fs</code> dispatch beside <code>:184</code>, help beside <code>:713</code>, run beside <code>:904</code>. <code>CohortForkCommandTests.fs</code> modelled on <code>CohortExportCommandTests.fs:135-175</code> (a temp dir, a built ledger, the TWIN that drops entropy). A Readme line beside <code>cohort-export</code> (<code>Readme.md:639</code>) and a <code>docs/progress.md</code> line.</li>
+<li><strong>Measure, session half.</strong> &ldquo;Measure first&rdquo; below. <code>SessionFork</code> is built only on a pass.</li>
+<li><strong>Later.</strong> <code>fork_session</code> (<code>SageFs.Core/Features/SessionFork.fs</code>) and a live <code>fork_cohort</code> once <code>cohortIntegrationRef</code> is per scope.</li>
+</ol>
+<p><code>DECISION:</code> the forker is seated as conductor inside <code>ForkCohort</code>. Recommendation: yes; a fork nobody can run is not a fork. <code>DECISION:</code> <code>CohortForked</code> as a new SSE event name or folded into <code>cohort_matrix</code>. Recommendation: fold; <code>docs/sse-events.md</code> then changes one line, and no editor learns a new event. <code>DECISION:</code> persist eval history for session forks. Recommendation: decide after measurement 1.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Core</code>; <code>send_fsharp_code</code> the <code>decide</code> call of step 1 before touching the file. After editing <code>Cohort.fs</code>, <code>hard_reset_fsi_session rebuild=true</code>.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>--filter-test-list &quot;CohortFork&quot;</code>; after step 2 also <code>--filter-test-list &quot;corpus replay&quot;</code> and <code>--filter-test-list &quot;Cohort properties&quot;</code> (the list at <code>CohortPropertyTests.fs:842</code>).</li>
+<li>Acceptance: the unfiltered <code>--summary</code> run, which carries <code>CohortPropertyTests</code>, <code>CohortSpecTests</code>, <code>CohortForkTests</code> and the command tests. The offline fork needs no integration tier.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>Cohort.fs</code> is at its line budget (2475, exact). The DU case, the <code>scopeOf</code> line and the <code>decide</code> arm all add lines there. Pay for them: keep the arm to the calls into <code>departMember</code> and <code>blockAndPop</code>, put every helper in <code>CohortFork.fs</code>, and if it is still over, move <code>releaseOrClear</code> (<code>:974</code>) and <code>scopeOfLabel</code> (<code>:989</code>) to a file after <code>Cohort.fs</code> (their callers reference them by module path; <code>[not verified]</code> that no caller is inside <code>Cohort.fs</code>). Then <code>--ratchets --tighten</code>, never a hand edit of the table.</li>
+<li>A new <code>CohortCommand</code> case needs all three: a fixture under <code>SageFs.Tests/cohorts/</code> whose events came from <code>decide</code>, an <code>Intent</code> plus a deterministic history in <code>CohortPropertyTests.fs</code>, and a place in <code>CohortVacancySpec.fs</code>. The gate goes red on the first two by name; the third is the house rule (DST for every reducer change).</li>
+<li>The corpus replay seeds <code>CohortScope.Machine</code> (<code>CohortPropertyTests.fs:1696</code>). A fork fixture whose <code>ForkCohort</code> names a <code>Repository</code> scope is refused <code>WrongCohortScope</code> there. Fork the fixture to <code>Machine</code>, or give the fixture an <code>OpenCohort</code> first row.</li>
+<li>Exhaustive matches: <code>scopeOf</code> and <code>decideRaw</code> for commands; <code>CohortLanes</code>, <code>TrunkFollow</code>, <code>SseWriter</code> for events. No wildcard arms.</li>
+<li>SAGE-005: <code>at atSeq forkScope forker clock entropy entries</code> has one <code>int64&lt;ledgerSeq&gt;</code> and no two parameters of one primitive type. Keep it that way; <code>SageFs.Core/SAGE-005</code> is 179, exact.</li>
+<li>Wire: the offline command has no daemon surface, <code>Plugin: n/a offline CLI</code>. A new SSE event name is a wire change (<code>docs/sse-events.md</code> is on the trailer list): <code>Plugin:</code> trailer, plugin first.</li>
+<li>Commit <code>SageFs.Core.fsproj</code>, <code>SageFs.fsproj</code>, <code>SageFs.Tests.fsproj</code> and <code>SageFs.Simulation.fsproj</code> whole, from a clean tree.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 3: three to four days. Steps 4 and 5: two to three. Steps 1 and 2 land together or back to back (the corpus gate is red between them). Step 3 starts once the command case exists. Step 5 is file-disjoint from 3 and 4. First commit: <code>test(cohort): RED a fork departs every member, orphans their claims and seats the forker (fork-and-rewind step 1)</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Live <code>fork_cohort</code> (a worktree at <code>IntegrationHead</code>, an integration session): waits on a per-scope integration binding.</li>
+<li><code>fork_session</code>: waits on measurement 1 and on a success flag per cell (<code>FeatureHooks.fs:74</code> stamps everything <code>Succeeded</code>).</li>
+<li>A fork key on the dashboard scrubber: after the CLI has been used.</li>
+<li>An MCP <code>fork_cohort</code> tool: the catalog weighs 38,286 characters and only goes down (<code>SageFs.Tests/RatchetBudgets.fs:462</code>).</li>
+</ul>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Two verbs, built in this order.</p>
+<p><code>fork_cohort</code>: pick a ledger sequence number from a cohort (live, or from a file made by <code>sagefs cohort-export</code>), and get a new cohort whose history is the first N entries. Every member of the fork is departed, every claim they held is orphaned, any landing that was in flight is blocked with a stated reason, and the person who forked holds the conductor seat. From there new commands run through the same <code>decide</code>. The fork never touches the parent.</p>
+<p><code>fork_session</code>: replay one session's recorded cells up to a cell index into a new session in a new worktree. The result lists every cell as replayed, replayed with a different output, failed, or possibly side-effecting, and says so up front. It never reports a clean fork it cannot support.</p>
+<p>The outcome gate runs both against real state. For cohorts it forks every checked-in fixture in <code>SageFs.Tests/cohorts/</code> at every sequence number and checks the fork's frame equals <code>CohortScrubber.frameAtSeq</code> of the parent at that number, then continues the fork with a different tail. For sessions it replays a recorded session and checks the report against the cells that were deliberately made effectful. Matrix: {fork at 0, at a middle seq, at the head, past the head} x {ledger with a landing in flight at the fork point, without} x {conductor present, vacant}; and for sessions {pure cells, a cell reading the clock, a cell writing a file, a cell that failed originally, a cell evicted from history}.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>Cohort.replayHeadIn</code>, <code>replayAuditIn</code> (<code>SageFs.Core/Cohort.fs</code>, lines 2219 and 2187 on 2026-11-11; the plan first said 1929) fold a ledger; <code>replayAuditIn</code> also reports <code>Dropped</code> and <code>Diverged</code> entries. The <code>Cohort.fs</code> header says plainly that <code>fork</code> is not built.</li>
+<li><code>CohortScrubber.ledgerThroughSeq</code> and <code>frameAtSeq</code> (<code>SageFs.Core/Features/CohortScrubber.fs</code>) already take the prefix of a ledger and project it. A fork is that prefix plus one more entry.</li>
+<li>The ledger is portable: <code>CohortLedgerExport.toJsonl</code>/<code>fromJsonl</code> (<code>SageFs.Core/Features/CohortLedgerExport.fs</code>) write whole rows with entropy, <code>sagefs cohort-export</code> (<code>SageFs/CohortExportCommand.fs</code>) writes them offline, <code>sagefs play</code> (<code>SageFs/CohortPlay.fs</code>, <code>Program.fs</code> near line 136) reads and renders them, and <code>CohortPlay.scopeOfLedger</code> refuses a file that mixes cohorts. Eight fixtures sit in <code>SageFs.Tests/cohorts/</code> (four when this was written).</li>
+<li>Rows are pruned after <code>DataRetention.cohortLedgerRetention</code>, 7 days by default (<code>SageFs.Core/Timeouts.fs:1070</code>), so a fork of an old cohort needs an export taken in time.</li>
+<li>Every command carries its cohort scope and <code>decide</code> refuses a mismatch (<code>checkScope</code>, <code>CohortError.WrongCohortScope</code>). The ledger store keys rows by <code>Cohort.scopeOf entry.Command</code>, with <code>PRIMARY KEY (scope, seq)</code> (<code>SageFs/CohortLedger.fs</code>). So a fork's rows must be rewritten to the fork's scope. <code>scopeOf</code> is an exhaustive match; the inverse does not exist.</li>
+<li><code>Join</code> binds the conductor only from <code>NeverBound</code>. A <code>Vacant</code> seat is never refilled by a join or a delegation, and <code>docs/mcp-tools.md</code> says &ldquo;nothing in the tool surface fills one&rdquo;. A fork that departs everyone would be vacant with nobody able to run it.</li>
+<li>The integration binding is one process-wide ref: <code>McpCohortIntegration.cohortIntegrationRef : CohortIntegrationBinding option ref</code>, with fixed paths <code>cohort-integration</code> and <code>cohort-trunk</code> under the data dir. A second live cohort with an integration setup would overwrite it.</li>
+<li>Sessions: eval history is <code>EvalStore</code> (<code>SageFs.Core/Features/EvalStore.fs</code>), per session, in memory, capped at 10,000 cells and 64 MB (<code>HistoryCap.StandardCells</code>, <code>ByteBudget.StandardBytes</code>). An entry is <code>{ CellIndex; Code; Result: string; DurationMs; Timestamp }</code>. <code>Result</code> is text, and <code>FeatureHooks.recordEval</code> stamps every timeline entry <code>EvalTimeline.Succeeded</code>, so a failed cell cannot be told from a good one by the stored data. Evals sent through MCP <code>send_fsharp_code</code> and the <code>/exec</code> bridge are recorded (<code>Mcp.fs</code> near line 1205, <code>McpServer.fs</code> near line 4406); I could not confirm that dashboard or editor evals are. <code>NotebookExport</code> writes cells with <code>@sagefs-cell[i] deps:</code> markers; <code>EvalRipple.planRipple</code> orders a re-evaluation by the dependency graph and has a <code>RippleStatus</code> with <code>Failed</code>.</li>
+<li>Nothing classifies a cell's effects that I could find. A case-insensitive grep for &ldquo;side effect&rdquo; and &ldquo;impure&rdquo; in <code>SageFs.Core</code> and <code>SageFs</code> hits ten files (<code>FileWatcher.fs</code>, <code>HttpOriginGuard.fs</code>, <code>SessionOperations.fs</code> and others); I did not open each, and the names suggest comments about other things.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Cohort fork, pure core in <code>SageFs.Core/Features/CohortFork.fs</code> (new slice):</p>
+<pre><code class="language-fsharp">CohortFork.rescope : CohortScope -&gt; CohortCommand&lt;'m&gt; -&gt; CohortCommand&lt;'m&gt;   // exhaustive, mirrors Cohort.scopeOf
+CohortFork.at : atSeq: int64&lt;ledgerSeq&gt; -&gt; forkScope: CohortScope -&gt; forker: 'm -&gt; clock -&gt; entropy
+                -&gt; LedgerEntry&lt;'m&gt; list -&gt; Result&lt;LedgerEntry&lt;'m&gt; list, ForkRefusal&gt;
+
+type ForkRefusal =
+  | SeqBeyondHead of requested: int64&lt;ledgerSeq&gt; * head: int64&lt;ledgerSeq&gt;
+  | PrefixDropsEntries of Cohort.DroppedEntry&lt;'m&gt; list    // replayAudit said the prefix is not clean
+  | ForkScopeInUse of CohortScope
+</code></pre>
+<p><code>at</code> takes <code>ledgerThroughSeq</code>, rescopes each command, and appends one new entry whose command is a new <code>CohortCommand.ForkCohort of by * parent: CohortScope * atSeq * scope</code>. Its arm in <code>decide</code> (the one place that may do this) marks every Present member Departed through the existing departure path (claims become Orphaned), blocks each live landing with <code>Blocked(Inconclusive &quot;the cohort was forked while this landing was in flight&quot;, RebaseAndResubmit)</code> via the existing <code>blockAndPop</code>, and binds the conductor to <code>by</code> after seating <code>by</code> as Present. It emits <code>CohortForked of parent * atSeq</code>. A fork is therefore an ordinary ledger that replays with <code>replayIn</code>, and the corpus test that replays every fixture covers it. Past the head is <code>SeqBeyondHead</code>, never a silent whole-ledger fork (the scrubber clamps; a fork should refuse).</p>
+<p>The integration head at the fork point is <code>state.IntegrationHead</code> after the prefix, already in the state. Making a fork run live (a worktree at that sha, an integration session) needs the integration binding to be per cohort scope, which is a separate change. Until then <code>fork_cohort</code> is offline: a file in, a file out, viewed with <code>sagefs play</code>.</p>
+<p>Surfaces, in order: <code>sagefs cohort-fork &lt;in.jsonl&gt; --at &lt;seq&gt; --out &lt;fork.jsonl&gt;</code> in <code>SageFs/CohortForkCommand.fs</code>, modelled on <code>CohortExportCommand</code> (pure <code>parseArgs</code>, <code>renderFork</code>, thin IO, every failure a DU case with one <code>describe</code>); then the MCP/dashboard verb <code>fork_cohort</code>. The dashboard scrubber already shows frames by sequence number; the vision puts a fork key on a viewed frame. No new MCP tool until the offline command has been used; if it becomes a tool, fold it into an existing cohort tool's parameters or a resource to save catalog tokens.</p>
+<p>Session fork, in <code>SageFs.Core/Features/SessionFork.fs</code>:</p>
+<pre><code class="language-fsharp">type CellEffect = | NoEffectSeen | MaySideEffect of reasons: string list       // never &quot;Pure&quot;: that cannot be proven
+
+type CellReplay =
+  | Replayed of cell: int
+  | OutputDiffered of cell: int * recorded: string * replayed: string
+  | ReplayFailed of cell: int * error: string
+  | Unreplayable of cell: int * UnreplayableReason     // evicted, code over a size bound, ...
+
+SessionFork.plan : EvalHistoryEntry list -&gt; atCell: int -&gt; ForkPlan   // cells to send, in order, each with its CellEffect
+</code></pre>
+<p>Effect classification is a conservative token scan over the cell's text for known effectful namespaces and members (<code>System.IO</code>, <code>File.</code>, <code>Http</code>, <code>DateTime.Now</code>, <code>Random</code>, <code>Environment</code>, <code>Process</code>), producing reasons. <code>NoEffectSeen</code> means the scan found nothing, and the report prints it that way. The honest detector is the comparison of the replayed output with the recorded <code>Result</code>: any difference is <code>OutputDiffered</code>. The replay itself sends each cell through the same entry point as <code>send_fsharp_code</code> into a session created in the new worktree, one at a time, waiting on each cell's own completion.</p>
+<p>Prerequisites this exposes: the store needs a success flag per cell (a closed DU, not a string), and it is in memory only, so it dies with the daemon. Persisting eval history is a separate decision; this plan forks what the live session holds and says so in the result.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, <code>SageFs.Tests/CohortForkTests.fs</code> (default suite):</p>
+<ol>
+<li><code>at</code> with <code>atSeq</code> equal to a fixture's head then <code>replayIn</code> of the result: members all Departed, claims none <code>Held</code>, conductor <code>Bound</code> to the forker.</li>
+<li>For every fixture and every <code>atSeq</code> in <code>0 .. head</code>, the fork's <code>project</code> frame before the final <code>ForkCohort</code> entry equals <code>CohortScrubber.frameAtSeq</code> of the parent (property over seq).</li>
+<li><code>rescope</code> is total and <code>scopeOf (rescope s c) = s</code> for every command shape. Written as a property over a generator that covers every <code>CohortCommand</code> case, so adding a case without extending <code>rescope</code> fails compilation first and this test second.</li>
+<li>A fork at a seq where a landing is <code>Verifying</code> ends with that landing <code>Blocked(Inconclusive ...)</code> and an empty queue.</li>
+<li><code>SeqBeyondHead</code> and <code>PrefixDropsEntries</code> refusals carry the head and the dropped entries.</li>
+</ol>
+<p>Simulation, <code>SageFs.Simulation/CohortForkSim.fs</code>: seeded random cohorts from the existing cohort generators, fork at a random seq, continue both parent and fork with independent seeded tails under injected clock skew. Invariants: the parent's state is unchanged by forking (fold equality); no fork claim is <code>Held</code> by a parent-only member; ids minted from the same entropy in both cohorts do not collide inside either. The twin is a <code>rescope</code> that forgets one command case, caught by the first invariant on a ledger containing that case.</p>
+<p>Session fork tests, <code>SessionForkTests.fs</code>: plan from a history is ordered and bounded; a cell mentioning <code>DateTime.Now</code> is <code>MaySideEffect</code>; an evicted prefix gives <code>Unreplayable</code>. The outcome gate: a real session, a recorded history with a clock-reading cell and a file-writing cell, forked into a second worktree session; the report must flag both and the pure cells must replay equal. Tier: <code>--integration-host</code>. No sleeps; each cell is awaited by its completion.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Tests 1 and 5, <code>ForkCohort</code> command, event, <code>decide</code> arm, <code>CohortFork.at</code>. Owns <code>Cohort.fs</code> plus the new files; fix the exhaustive matches: <code>scopeOf</code> and <code>decideRaw</code> name every command, and <code>CohortLanes.fs</code>, <code>TrunkFollow.fs</code> and <code>SseWriter.fs</code> name every event (checked 2026-11-11: <code>SseWriter</code>, the inspector and <code>CohortPlay</code> do not match on commands).</li>
+<li><code>rescope</code> with test 3 (new file, parallel with step 1 once the command exists).</li>
+<li>Tests 2 and 4, then the simulation.</li>
+<li><code>cohort-fork</code> command (<code>CohortForkCommand.fs</code>, <code>Program.fs</code> entry, help text) and its tests, modelled on <code>CohortExportCommandTests</code>. A new fixture under <code>SageFs.Tests/cohorts/</code> for a fork.</li>
+<li>Docs: <code>docs/mcp-tools.md</code> only if a tool is added; <code>Readme.md</code> and <code>docs/progress.md</code> line next to <code>cohort-export</code>.</li>
+<li>Measure the session half (below). Build <code>SessionFork</code> only on a pass.</li>
+<li>Live <code>fork_cohort</code> after the integration binding is per scope.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Can a session's recorded cells replay at all? Take 10 real session histories (the <code>export_session_transcript</code> or <code>export_notebook</code> output of recent agent sessions), replay each into a fresh session, and count cells whose output equals the recorded <code>Result</code>. If under about 80 percent match, the report would be mostly warnings and <code>fork_session</code> is not worth building. The 80 is my guess; record the real number.</li>
+<li>Replay time against the original <code>DurationMs</code> total. A fork that takes ten times as long as the original run is a different feature.</li>
+<li>How many histories are truncated. <code>HistoryCap</code> is 10,000 cells; check what share of long sessions hit it, and which eval paths (dashboard, editor) skip <code>recordEval</code>.</li>
+<li>For the cohort half, nothing needs measuring beyond running tests 1 and 2.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The conductor-seat gap decides whether a fork is usable: the design seats the forker as conductor inside <code>ForkCohort</code>, which side-steps it, but a plain departed conductor elsewhere stays stuck.</li>
+<li>Tests, claims and landings are recorded as completions, so a fork's different tail cannot re-run real tests. It explores the reducer's policy, not the product. Say this in the docs.</li>
+<li>Entropy is reused across parent and fork, so ids in the shared prefix are identical and new ids come from new entropy. Intended, and tested in the simulation.</li>
+<li>Depends on <code>cohort-export-for-play</code> (built). <code>drive-real-agents-as-members</code> and <code>a-cohort-across-machines</code> do not depend on it. The dashboard's fork key depends on the scrubber (built).</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>M for the offline cohort fork and command. Session fork is a separate M to L that may not pass its measurement. Live fork waits on per-scope integration and is L.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Offline-first for <code>fork_cohort</code>: ship <code>sagefs cohort-fork</code> and <code>play</code> before any live fork. Recommendation: yes.</li>
+<li>The forker becomes conductor inside <code>ForkCohort</code>. Recommendation: yes, because a fork nobody can run is not a fork.</li>
+<li>Persist eval history so session forks survive a daemon restart? Recommendation: decide after measurement 1; it is a larger change than the fork.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

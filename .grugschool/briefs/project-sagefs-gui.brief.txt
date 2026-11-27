@@ -1,0 +1,542 @@
+GRUG SCHOOL BRIEF: SageFs.Gui
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (SageFs.Gui) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Aim for two to five topic files, each at .grugschool/topics/<name>.md. Each topic teaches one idea a reader needs before
+changing this code, says why the code is that way, and says what goes wrong if the reader ignores it. Do not restate the
+file list. <name> is lowercase letters, digits and dashes, and does not start with project- (the chapter pages use that
+prefix). Do not write .grugschool/start.md: the entrance page is the owner's voice.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys are tier, concepts
+and requires, and any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  concepts: slug-a, slug-b     optional. The ideas this topic teaches, as comma separated slugs. Every concept listed needs a
+                               quiz question and a cold row behind it, and the gate names each one that is missing, so leave
+                               this key out unless you also write those
+  requires: slug-c             optional. Concepts a reader must know first, taught by a topic of a lower tier
+
+After the frontmatter, a heading line, then the body.
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Every path:line in the text, such as src/Core/Run.fs:42, must land on a file of this repository and on a non-empty
+   line of it. Copy citations from the numbered source below.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script. Example:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedges such as probably, likely, maybe, not sure or did not run. Settle the claim by running it, or drop it
+- no marketing words, no stock openers, no stock closers
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path> ===
+
+<name> is the topic's file name without .md. <path> is the one source file of this project that the topic explains, copied
+from the file list below. One topic explains one file, and no file is explained twice. After the header, write the whole file,
+frontmatter first. Do not wrap a file in a code fence and write nothing between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 5
+lines of code: 634
+project file: SageFs.Gui.fsproj
+entry files (a program starts here):
+  SageFs.Gui/Program.fs
+references these projects of the repository:
+  SageFs.Core
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  .: 5 files, 634 lines
+files past a demon-watch limit:
+  SageFs.Gui/RaylibEmitter.fs: function drawBoxChar (line 14) run 57 lines, and grug get wary past 50. long function hard to read
+  SageFs.Gui/RaylibMode.fs: function run (line 195) run 378 lines, and grug get wary past 50. long function hard to read; 106 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+
+files in compile order (a file uses only what came before it):
+  SageFs.Gui/RaylibPalette.fs (8 lines of code)
+  SageFs.Gui/Rl.fs (23 lines of code)
+  SageFs.Gui/RaylibEmitter.fs (94 lines of code)
+  SageFs.Gui/RaylibMode.fs (504 lines of code)
+  SageFs.Gui/Program.fs (5 lines of code)
+
+SOURCE: 5 of 5 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== SageFs.Gui/RaylibPalette.fs (15 lines)
+   1| namespace SageFs.Gui
+   2| 
+   3| open Raylib_cs
+   4| open SageFs
+   5| 
+   6| /// Maps packed RGB uint32 values to Raylib Color.
+   7| module RaylibPalette =
+   8|   /// Convert packed RGB (0x00RRGGBB) to Raylib Color.
+   9|   let toColor (rgb: uint32) : Color =
+  10|     Color(Theme.rgbR rgb, Theme.rgbG rgb, Theme.rgbB rgb, 255uy)
+  11| 
+  12|   /// Convert hex string "#RRGGBB" to Raylib Color.
+  13|   let hexToColor (hex: string) : Color =
+  14|     toColor (Theme.hexToRgb hex)
+  15| 
+
+=== SageFs.Gui/Rl.fs (38 lines)
+   1| namespace SageFs.Gui
+   2| 
+   3| open Raylib_cs
+   4| 
+   5| #nowarn "3391" // implicit CBool -> bool conversion from Raylib-cs
+   6| 
+   7| /// Thin F#-idiomatic wrappers over Raylib-cs.
+   8| /// Only inline functions — zero overhead, just readability.
+   9| [<AutoOpen>]
+  10| module Rl =
+  11|   /// Get next key from the queue as KeyboardKey (0-cost enum cast).
+  12|   let inline keyPressed () : KeyboardKey =
+  13|     Raylib.GetKeyPressed() |> enum<KeyboardKey>
+  14| 
+  15|   /// Get next char from the input queue (0 = empty).
+  16|   let inline charPressed () : int = Raylib.GetCharPressed()
+  17| 
+  18|   /// Is a specific key currently held down?
+  19|   let inline isDown (key: KeyboardKey) : bool = Raylib.IsKeyDown(key)
+  20| 
+  21|   let inline ctrl () = isDown KeyboardKey.LeftControl || isDown KeyboardKey.RightControl
+  22|   let inline alt () = isDown KeyboardKey.LeftAlt || isDown KeyboardKey.RightAlt
+  23|   let inline shift () = isDown KeyboardKey.LeftShift || isDown KeyboardKey.RightShift
+  24| 
+  25|   let inline screenW () = Raylib.GetScreenWidth()
+  26|   let inline screenH () = Raylib.GetScreenHeight()
+  27|   let inline fps () = Raylib.GetFPS()
+  28| 
+  29|   let inline windowShouldClose () : bool = Raylib.WindowShouldClose()
+  30|   let inline windowReady () : bool = Raylib.IsWindowReady()
+  31|   let inline mousePressed (btn: MouseButton) : bool =
+  32|     CBool.op_Implicit(Raylib.IsMouseButtonPressed(btn))
+  33|   let inline mouseDown (btn: MouseButton) : bool =
+  34|     CBool.op_Implicit(Raylib.IsMouseButtonDown(btn))
+  35|   let inline mouseReleased (btn: MouseButton) : bool =
+  36|     CBool.op_Implicit(Raylib.IsMouseButtonReleased(btn))
+  37|   let inline mousePos () = Raylib.GetMousePosition()
+  38| 
+
+=== SageFs.Gui/RaylibEmitter.fs (121 lines)
+   1| namespace SageFs.Gui
+   2| 
+   3| open Raylib_cs
+   4| open SageFs
+   5| 
+   6| /// Raylib emitter — converts CellGrid to Raylib draw calls.
+   7| /// Each cell is drawn as a colored rectangle + character.
+   8| /// Box-drawing characters are rendered as native Raylib lines/rectangles.
+   9| module RaylibEmitter =
+  10|   let lineThickness = 1.0f
+  11| 
+  12|   /// Draw box-drawing character as native Raylib lines.
+  13|   /// Returns true if the char was handled, false if it should be drawn as text.
+  14|   let inline drawBoxChar (ch: char) (x: int) (y: int) (cw: int) (ch2: int) (fg: Color) =
+  15|     let xf = float32 x
+  16|     let yf = float32 y
+  17|     let cwf = float32 cw
+  18|     let chf = float32 ch2
+  19|     let mx = xf + cwf / 2.0f
+  20|     let my = yf + chf / 2.0f
+  21|     match ch with
+  22|     // Horizontal line ─
+  23|     | '\u2500' ->
+  24|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  25|       true
+  26|     // Vertical line │
+  27|     | '\u2502' ->
+  28|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  29|       true
+  30|     // Top-left corner ┌
+  31|     | '\u250C' ->
+  32|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  33|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  34|       true
+  35|     // Top-right corner ┐
+  36|     | '\u2510' ->
+  37|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  38|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  39|       true
+  40|     // Bottom-left corner └
+  41|     | '\u2514' ->
+  42|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  43|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  44|       true
+  45|     // Bottom-right corner ┘
+  46|     | '\u2518' ->
+  47|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  48|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  49|       true
+  50|     // T-junctions ├ ┤ ┬ ┴ ┼
+  51|     | '\u251C' -> // ├
+  52|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  53|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  54|       true
+  55|     | '\u2524' -> // ┤
+  56|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  57|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  58|       true
+  59|     | '\u252C' -> // ┬
+  60|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  61|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, my), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  62|       true
+  63|     | '\u2534' -> // ┴
+  64|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  65|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, my), lineThickness, fg)
+  66|       true
+  67|     | '\u253C' -> // ┼
+  68|       Raylib.DrawLineEx(System.Numerics.Vector2(xf, my), System.Numerics.Vector2(xf + cwf, my), lineThickness, fg)
+  69|       Raylib.DrawLineEx(System.Numerics.Vector2(mx, yf), System.Numerics.Vector2(mx, yf + chf), lineThickness, fg)
+  70|       true
+  71|     | _ -> false
+  72| 
+  73|   /// Emit with optional selection highlight. Selection is (startRow, startCol, endRow, endCol).
+  74|   let emitWithSelection (grid: CellGrid) (font: Font) (cellW: int) (cellH: int) (fontSize: int) (selection: (int * int * int * int) option) =
+  75|     let rows = CellGrid.rows grid
+  76|     let cols = CellGrid.cols grid
+  77|     let selHighlight = Color(100uy, 150uy, 255uy, 80uy)
+  78|     let sr, sc, er, ec =
+  79|       match selection with
+  80|       | Some (r1, c1, r2, c2) ->
+  81|         let sr = min r1 r2
+  82|         let sc = if sr = min r1 r2 then (if r1 <= r2 then c1 else c2) else 0
+  83|         let er = max r1 r2
+  84|         let ec = if er = max r1 r2 then (if r1 > r2 then c1 else c2) else cols - 1
+  85|         sr, sc, er, ec
+  86|       | None -> -1, -1, -1, -1
+  87| 
+  88|     for row in 0 .. rows - 1 do
+  89|       let rowBase = row * cols
+  90|       for col in 0 .. cols - 1 do
+  91|         let cell = grid.Cells.[rowBase + col]
+  92|         let x = col * cellW
+  93|         let y = row * cellH
+  94| 
+  95|         // Background rectangle
+  96|         let bgColor = RaylibPalette.toColor cell.Bg
+  97|         Raylib.DrawRectangle(x, y, cellW, cellH, bgColor)
+  98| 
+  99|         // Selection highlight overlay
+ 100|         if selection.IsSome then
+ 101|           let inSel =
+ 102|             if sr = er then
+ 103|               row = sr && col >= min sc ec && col <= max sc ec
+ 104|             else
+ 105|               (row = sr && col >= sc) ||
+ 106|               (row = er && col <= ec) ||
+ 107|               (row > sr && row < er)
+ 108|           if inSel then
+ 109|             Raylib.DrawRectangle(x, y, cellW, cellH, selHighlight)
+ 110| 
+ 111|         // Character (skip spaces for performance)
+ 112|         if cell.Char <> ' ' then
+ 113|           let fgColor = RaylibPalette.toColor cell.Fg
+ 114|           if not (drawBoxChar cell.Char x y cellW cellH fgColor) then
+ 115|             let text = string cell.Char
+ 116|             Raylib.DrawTextEx(font, text, System.Numerics.Vector2(float32 x, float32 y), float32 fontSize, 0.0f, fgColor)
+ 117| 
+ 118|   /// Emit the grid as Raylib draw calls. Must be called between BeginDrawing/EndDrawing.
+ 119|   let emit (grid: CellGrid) (font: Font) (cellW: int) (cellH: int) (fontSize: int) =
+ 120|     emitWithSelection grid font cellW cellH fontSize None
+ 121| 
+
+=== SageFs.Gui/RaylibMode.fs (574 lines, cut after 250 lines)
+   1| namespace SageFs.Gui
+   2| 
+   3| #nowarn "3391"
+   4| 
+   5| open Raylib_cs
+   6| open SageFs
+   7| open System
+   8| open System.Net.Http
+   9| open System.Threading
+  10| 
+  11| /// Raylib window loop — immediate-mode GUI rendering of CellGrid.
+  12| /// Connects to running SageFs daemon via same protocol as TUI client.
+  13| module RaylibMode =
+  14|   let defaultFontSize = 16
+  15|   let minFontSize = 8
+  16|   let maxFontSize = 48
+  17| 
+  18|   /// Try loading a font from well-known paths, fallback to default
+  19|   let loadFont (size: int) =
+  20|     let candidates = [
+  21|       @"C:\Windows\Fonts\JetBrainsMonoNerdFontMono-Regular.ttf"
+  22|       @"C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf"
+  23|       @"C:\Windows\Fonts\JetBrainsMono-Regular.ttf"
+  24|       @"C:\Windows\Fonts\CascadiaCode.ttf"
+  25|       @"C:\Windows\Fonts\consola.ttf"
+  26|     ]
+  27|     let path =
+  28|       candidates |> List.tryFind System.IO.File.Exists
+  29|     match path with
+  30|     | Some p ->
+  31|       // Load ASCII + Latin-1 Supplement + Box Drawing + Block Elements + Arrows + Misc Symbols
+  32|       let codepoints = ResizeArray<int>()
+  33|       for cp in 0x0020 .. 0x00FF do codepoints.Add(cp) // Basic Latin + Latin-1 Supplement
+  34|       for cp in 0x2500 .. 0x257F do codepoints.Add(cp) // Box Drawing
+  35|       for cp in 0x2580 .. 0x259F do codepoints.Add(cp) // Block Elements (▀▄█░▒▓)
+  36|       for cp in 0x25A0 .. 0x25FF do codepoints.Add(cp) // Geometric Shapes (▲▼◆●)
+  37|       for cp in 0x2190 .. 0x21FF do codepoints.Add(cp) // Arrows (←→↑↓)
+  38|       for cp in 0x2700 .. 0x27BF do codepoints.Add(cp) // Dingbats
+  39|       let arr = codepoints.ToArray()
+  40|       let f = Raylib.LoadFontEx(p, size, arr, arr.Length)
+  41|       if CBool.op_Implicit(Raylib.IsFontValid(f)) then f
+  42|       else Raylib.GetFontDefault()
+  43|     | None -> Raylib.GetFontDefault()
+  44| 
+  45|   /// Map Raylib key input to EditorAction (mirrors TerminalInput.mapKey)
+  46|   type GuiCommand =
+  47|     | Quit
+  48|     | CycleFocus
+  49|     | FocusDir of Direction
+  50|     | ScrollUp
+  51|     | ScrollDown
+  52|     | Redraw
+  53|     | FontSizeUp
+  54|     | FontSizeDown
+  55|     | Action of EditorAction
+  56|     | TogglePane of PaneId
+  57|     | LayoutPreset of string
+  58|     | ResizeH of int
+  59|     | ResizeV of int
+  60|     | ResizeR of int
+  61|     | CycleTheme
+  62|     | CopySelection
+  63|     | HotReloadWatchAll
+  64|     | HotReloadUnwatchAll
+  65|     | EnableLiveTesting
+  66|     | DisableLiveTesting
+  67|     | CycleRunPolicy
+  68|     | ToggleCoverage
+  69|     | TimeTravelBack
+  70|     | TimeTravelForward
+  71|     | TimeTravelGoLive
+  72|     | CycleDensity
+  73|     | NextFailingTest
+  74|     | PrevFailingTest
+  75|     | JumpToTest
+  76|     | MarkAllStale
+  77| 
+  78|   /// Convert Raylib KeyboardKey to System.ConsoleKey for KeyMap lookup
+  79|   let raylibToConsoleKey (key: KeyboardKey) : System.ConsoleKey option =
+  80|     match key with
+  81|     | KeyboardKey.Enter -> Some System.ConsoleKey.Enter
+  82|     | KeyboardKey.Tab -> Some System.ConsoleKey.Tab
+  83|     | KeyboardKey.Escape -> Some System.ConsoleKey.Escape
+  84|     | KeyboardKey.Space -> Some System.ConsoleKey.Spacebar
+  85|     | KeyboardKey.Backspace -> Some System.ConsoleKey.Backspace
+  86|     | KeyboardKey.Delete -> Some System.ConsoleKey.Delete
+  87|     | KeyboardKey.Up -> Some System.ConsoleKey.UpArrow
+  88|     | KeyboardKey.Down -> Some System.ConsoleKey.DownArrow
+  89|     | KeyboardKey.Left -> Some System.ConsoleKey.LeftArrow
+  90|     | KeyboardKey.Right -> Some System.ConsoleKey.RightArrow
+  91|     | KeyboardKey.Home -> Some System.ConsoleKey.Home
+  92|     | KeyboardKey.End -> Some System.ConsoleKey.End
+  93|     | KeyboardKey.PageUp -> Some System.ConsoleKey.PageUp
+  94|     | KeyboardKey.PageDown -> Some System.ConsoleKey.PageDown
+  95|     | KeyboardKey.F12 -> Some System.ConsoleKey.F12
+  96|     | KeyboardKey.Equal -> Some System.ConsoleKey.OemPlus
+  97|     | KeyboardKey.Minus -> Some System.ConsoleKey.OemMinus
+  98|     | k when k >= KeyboardKey.A && k <= KeyboardKey.Z ->
+  99|       Some (enum<System.ConsoleKey> (int System.ConsoleKey.A + int k - int KeyboardKey.A))
+ 100|     | k when k >= KeyboardKey.Zero && k <= KeyboardKey.Nine ->
+ 101|       Some (enum<System.ConsoleKey> (int System.ConsoleKey.D0 + int k - int KeyboardKey.Zero))
+ 102|     | _ -> None
+ 103| 
+ 104|   let mapKeyWith (keyMap: KeyMap) () : GuiCommand option =
+ 105|     let c = ctrl ()
+ 106|     let a = alt ()
+ 107|     let s = shift ()
+ 108| 
+ 109|     let key = keyPressed ()
+ 110|     if key = KeyboardKey.Null then None
+ 111|     else
+ 112|       match raylibToConsoleKey key with
+ 113|       | None -> None
+ 114|       | Some ck ->
+ 115|         let mods =
+ 116|           (if c then System.ConsoleModifiers.Control else enum 0) |||
+ 117|           (if a then System.ConsoleModifiers.Alt else enum 0) |||
+ 118|           (if s then System.ConsoleModifiers.Shift else enum 0)
+ 119|         let combo : KeyCombo = { Key = ck; Modifiers = mods; Char = None }
+ 120|         match keyMap |> Map.tryFind combo with
+ 121|         | Some (UiAction.Quit) -> Some Quit
+ 122|         | Some (UiAction.CycleFocus) -> Some CycleFocus
+ 123|         | Some (UiAction.FocusDir d) -> Some (FocusDir d)
+ 124|         | Some (UiAction.ScrollUp) -> Some ScrollUp
+ 125|         | Some (UiAction.ScrollDown) -> Some ScrollDown
+ 126|         | Some (UiAction.Redraw) -> Some Redraw
+ 127|         | Some (UiAction.FontSizeUp) -> Some FontSizeUp
+ 128|         | Some (UiAction.FontSizeDown) -> Some FontSizeDown
+ 129|         | Some (UiAction.TogglePane p) -> Some (TogglePane p)
+ 130|         | Some (UiAction.LayoutPreset p) -> Some (LayoutPreset p)
+ 131|         | Some (UiAction.ResizeH d) -> Some (ResizeH d)
+ 132|         | Some (UiAction.ResizeV d) -> Some (ResizeV d)
+ 133|         | Some (UiAction.ResizeR d) -> Some (ResizeR d)
+ 134|         | Some (UiAction.CycleTheme) -> Some CycleTheme
+ 135|         | Some (UiAction.HotReloadWatchAll) -> Some HotReloadWatchAll
+ 136|         | Some (UiAction.HotReloadUnwatchAll) -> Some HotReloadUnwatchAll
+ 137|         | Some (UiAction.EnableLiveTesting) -> Some EnableLiveTesting
+ 138|         | Some (UiAction.DisableLiveTesting) -> Some DisableLiveTesting
+ 139|         | Some (UiAction.CycleRunPolicy) -> Some CycleRunPolicy
+ 140|         | Some (UiAction.ToggleCoverage) -> Some ToggleCoverage
+ 141|         | Some (UiAction.TimeTravelBack) -> Some TimeTravelBack
+ 142|         | Some (UiAction.TimeTravelForward) -> Some TimeTravelForward
+ 143|         | Some (UiAction.TimeTravelGoLive) -> Some TimeTravelGoLive
+ 144|         | Some (UiAction.CycleDensity) -> Some CycleDensity
+ 145|         | Some (UiAction.NextFailingTest) -> Some NextFailingTest
+ 146|         | Some (UiAction.PrevFailingTest) -> Some PrevFailingTest
+ 147|         | Some (UiAction.JumpToTest) -> Some JumpToTest
+ 148|         | Some (UiAction.MarkAllStale) -> Some MarkAllStale
+ 149|         | Some (UiAction.Editor action) -> Some (Action action)
+ 150|         | None ->
+ 151|           // Ctrl+C not in keymap → copy selection
+ 152|           if ck = System.ConsoleKey.C && c && not a && not s then Some CopySelection
+ 153|           else None
+ 154| 
+ 155|   /// Get typed characters (for InsertChar) — separate from key presses
+ 156|   let getCharInput () : EditorAction option =
+ 157|     let ch = charPressed ()
+ 158|     if ch > 0 then Some (EditorAction.InsertChar (char ch))
+ 159|     else None
+ 160| 
+ 161|   /// Compute pane layout rects for the given grid dimensions.
+ 162|   /// Render regions into the CellGrid using shared Screen module
+ 163|   let renderRegions
+ 164|     (grid: CellGrid)
+ 165|     (regions: RenderRegion list)
+ 166|     (sessionId: string)
+ 167|     (sessionState: string)
+ 168|     (evalCount: int)
+ 169|     (standbyLabel: string)
+ 170|     (liveTestingStatus: string)
+ 171|     (workflowLabel: string)
+ 172|     (watchedCount: int)
+ 173|     (timeTravelStatus: string option)
+ 174|     (focusedPane: PaneId)
+ 175|     (scrollOffsets: Map<PaneId, int>)
+ 176|     (fontSize: int)
+ 177|     (currentFps: int)
+ 178|     (keyMap: KeyMap)
+ 179|     (layoutConfig: LayoutConfig)
+ 180|     (theme: ThemeConfig)
+ 181|     (themeName: string)
+ 182|     (density: UiDensity) =
+ 183| 
+ 184|     let statusLeft =
+ 185|       let sid = match sessionId.Length > 8 with | true -> sessionId.[..7] | false -> sessionId
+ 186|       let workflow = sprintf "[%s]" workflowLabel
+ 187|       let standby = match standbyLabel.Length > 0 with | true -> sprintf " | %s" standbyLabel | false -> ""
+ 188|       let liveTesting = match liveTestingStatus.Length > 0 with | true -> sprintf " | %s" liveTestingStatus | false -> ""
+ 189|       let ttPart = match timeTravelStatus with | Some s -> sprintf " | %s" s | None -> ""
+ 190|       sprintf " %s %s %s | evals: %d%s%s%s | %s" sid sessionState workflow evalCount standby liveTesting ttPart (PaneId.displayName focusedPane)
+ 191|     let statusRight = sprintf " %s | %dpt | %d fps |%s" themeName fontSize currentFps (StatusHints.build keyMap focusedPane layoutConfig.VisiblePanes watchedCount density)
+ 192|     Screen.drawWith layoutConfig theme grid regions focusedPane scrollOffsets statusLeft statusRight |> ignore
+ 193| 
+ 194|   /// Run the Raylib GUI window connected to daemon.
+ 195|   let run () =
+ 196|     // Keybindings are no longer configurable through config.fsx (they belonged to the deprecated TUI): defaults only.
+ 197|     let keyMap = KeyMap.defaults
+ 198|     let mapKey = mapKeyWith keyMap
+ 199| 
+ 200|     // Discover daemon
+ 201|     let daemonInfo =
+ 202|       match DaemonState.read () with
+ 203|       | None ->
+ 204|         eprintfn "No SageFs daemon running. Start one with: sagefs"
+ 205|         None
+ 206|       | Some info -> Some info
+ 207| 
+ 208|     match daemonInfo with
+ 209|     | None -> ()
+ 210|     | Some daemonInfo ->
+ 211| 
+ 212|     let dashboardPort = daemonInfo.DashboardPort
+ 213|     let baseUrl = sprintf "http://localhost:%d" dashboardPort
+ 214| 
+ 215|     // Verify connection before opening window
+ 216|     use handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+ 217|     use client = new HttpClient(handler)
+ 218|     client.Timeout <- TimeSpan.FromHours(24.0)
+ 219|     let connected =
+ 220|       try
+ 221|         let resp = client.GetAsync(sprintf "%s/dashboard" baseUrl).Result
+ 222|         resp.EnsureSuccessStatusCode() |> ignore
+ 223|         true
+ 224|       with ex ->
+ 225|         eprintfn "Cannot connect to SageFs daemon at %s: %s" baseUrl ex.Message
+ 226|         false
+ 227| 
+ 228|     if not connected then () else
+ 229| 
+ 230|     // Mutable state (updated from SSE thread)
+ 231|     let mutable lastRegions : RenderRegion list = []
+ 232|     let mutable lastSessionState = "Connecting..."
+ 233|     let mutable lastSessionId = ""
+ 234|     let mutable lastWorkingDir = ""
+ 235|     let mutable lastEvalCount = 0
+ 236|     let mutable lastStandbyLabel = ""
+ 237|     let mutable lastLiveTestingStatus = ""
+ 238|     let mutable lastWorkflowLabel = "REPL"
+ 239|     let mutable lastWatchedCount = 0
+ 240|     let mutable lastDensity = UiDensity.Normal
+ 241|     let mutable lastFps = 0
+ 242|     // Eval watchdog: tracks whether the daemon was evaluating when SSE disconnected.
+ 243|     let mutable evalInterruptedOnDisconnect = false
+ 244|     // Time-travel: buffer last N region snapshots for keyboard navigation
+ 245|     let mutable timeTravelState =
+ 246|       TimeTravel.create { ModelSnapshot.Capacity = 200; ModelSnapshot.Enabled = true }
+ 247|     let mutable focusedPane = PaneId.Output
+ 248|     let mutable scrollOffsets = Map.empty<PaneId, int>
+ 249|     let mutable layoutConfig = LayoutConfig.defaults
+ 250|     let mutable currentTheme =
+
+=== SageFs.Gui/Program.fs (7 lines)
+   1| module SageFs.Gui.Program
+   2| 
+   3| [<EntryPoint>]
+   4| let main _argv =
+   5|   RaylibMode.run ()
+   6|   0
+   7| 

@@ -1,0 +1,411 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/ManifestPersistence.fs</title></head><body>
+<p><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/ManifestPersistence.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs.Features
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open SageFs
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  /// Domain types for .sagefm v1 binary format (daemon session manifest).
+<a id="L8"></a>   8  module ManifestTypes =
+<a id="L9"></a>   9  
+<a id="L10"></a>  10    type ManifestSessionEntry = {
+<a id="L11"></a>  11      SessionId: string
+<a id="L12"></a>  12      Projects: string list
+<a id="L13"></a>  13      WorkingDir: string
+<a id="L14"></a>  14      CreatedAt: DateTimeOffset
+<a id="L15"></a>  15      StoppedAt: DateTimeOffset option
+<a id="L16"></a>  16    }
+<a id="L17"></a>  17  
+<a id="L18"></a>  18    type DaemonManifestData = {
+<a id="L19"></a>  19      Entries: ManifestSessionEntry list
+<a id="L20"></a>  20      ActiveSessionId: string option
+<a id="L21"></a>  21      CreatedAtMs: int64
+<a id="L22"></a>  22    }
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    module DaemonManifestData =
+<a id="L25"></a>  25      let empty = {
+<a id="L26"></a>  26        Entries = []
+<a id="L27"></a>  27        ActiveSessionId = None
+<a id="L28"></a>  28        CreatedAtMs = DateTimeOffset.UnixEpoch.ToUnixTimeMilliseconds()
+<a id="L29"></a>  29      }
+<a id="L30"></a>  30  
+<a id="L31"></a>  31    /// Structured error returned by ManifestFile.load and DaemonPersistence.loadManifest.
+<a id="L32"></a>  32    /// W26(R12): Replaces the stringly-typed &quot;No manifest file found&quot; sentinel.
+<a id="L33"></a>  33    type ManifestLoadError =
+<a id="L34"></a>  34      | NotFound
+<a id="L35"></a>  35      | IoError of string
+<a id="L36"></a>  36      | CorruptData of string
+<a id="L37"></a>  37  
+<a id="L38"></a>  38    /// Indicates whether manifest data was loaded from the primary file or backup.
+<a id="L39"></a>  39    [&lt;RequireQualifiedAccess&gt;]
+<a id="L40"></a>  40    type ManifestSource = Primary | Backup
+<a id="L41"></a>  41  
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  /// Writer for .sagefm v1 binary format (daemon session manifest).
+<a id="L44"></a>  44  module ManifestWriter =
+<a id="L45"></a>  45    open ManifestTypes
+<a id="L46"></a>  46  
+<a id="L47"></a>  47    let private writeSess (entries: ManifestSessionEntry list) : byte[] =
+<a id="L48"></a>  48      use ms = new MemoryStream()
+<a id="L49"></a>  49      use bw = new BinaryWriter(ms)
+<a id="L50"></a>  50      bw.Write(uint32 (List.length entries))
+<a id="L51"></a>  51      for e in entries do
+<a id="L52"></a>  52        BinaryPrimitives.writeLpString bw e.SessionId
+<a id="L53"></a>  53        bw.Write(uint32 (List.length e.Projects))
+<a id="L54"></a>  54        for p in e.Projects do
+<a id="L55"></a>  55          BinaryPrimitives.writeLpString bw p
+<a id="L56"></a>  56        BinaryPrimitives.writeLpString bw e.WorkingDir
+<a id="L57"></a>  57        bw.Write(e.CreatedAt.ToUnixTimeMilliseconds())
+<a id="L58"></a>  58        match e.StoppedAt with
+<a id="L59"></a>  59        | None -&gt; bw.Write(-1L)
+<a id="L60"></a>  60        | Some dto -&gt; bw.Write(dto.ToUnixTimeMilliseconds())
+<a id="L61"></a>  61      bw.Flush()
+<a id="L62"></a>  62      ms.ToArray()
+<a id="L63"></a>  63  
+<a id="L64"></a>  64    let currentFormatVersion = 1us
+<a id="L65"></a>  65  
+<a id="L66"></a>  66    let write (data: DaemonManifestData) : byte[] =
+<a id="L67"></a>  67      let sessPayload = writeSess data.Entries
+<a id="L68"></a>  68      let sectionCount = 1u
+<a id="L69"></a>  69      let headerSize = 64
+<a id="L70"></a>  70      let dirEntrySize = 16
+<a id="L71"></a>  71      let dirSize = int sectionCount * dirEntrySize
+<a id="L72"></a>  72  
+<a id="L73"></a>  73      let sessOffset = uint64 (headerSize + dirSize)
+<a id="L74"></a>  74      let totalSize = sessOffset + uint64 sessPayload.Length
+<a id="L75"></a>  75  
+<a id="L76"></a>  76      let sessCrc = Crc32.computeAll sessPayload
+<a id="L77"></a>  77  
+<a id="L78"></a>  78      use ms = new MemoryStream()
+<a id="L79"></a>  79      use bw = new BinaryWriter(ms)
+<a id="L80"></a>  80  
+<a id="L81"></a>  81      // Header (64 bytes)
+<a id="L82"></a>  82      bw.Write([| 0x53uy; 0x46uy; 0x4Duy; 0x31uy |]) // &quot;SFM1&quot;
+<a id="L83"></a>  83      bw.Write(currentFormatVersion)                    // format_version
+<a id="L84"></a>  84      bw.Write(1us)                                     // min_reader_version
+<a id="L85"></a>  85      bw.Write(sectionCount)                            // section_count
+<a id="L86"></a>  86      bw.Write(0u)                                      // flags
+<a id="L87"></a>  87      bw.Write(data.CreatedAtMs)                        // created_at_ms
+<a id="L88"></a>  88      bw.Write(totalSize)                               // total_file_size
+<a id="L89"></a>  89      bw.Write(uint32 (List.length data.Entries))       // session_count
+<a id="L90"></a>  90      bw.Write(0u)                                      // header_crc placeholder @36
+<a id="L91"></a>  91      BinaryPrimitives.writeLpStringOption bw data.ActiveSessionId
+<a id="L92"></a>  92      let pos = int ms.Position
+<a id="L93"></a>  93      let padLen = headerSize - pos
+<a id="L94"></a>  94      match padLen &gt; 0 with
+<a id="L95"></a>  95      | true -&gt; bw.Write(Array.zeroCreate&lt;byte&gt; padLen)
+<a id="L96"></a>  96      | false when padLen = 0 -&gt; ()
+<a id="L97"></a>  97      | false -&gt;
+<a id="L98"></a>  98        invalidOp (sprintf &quot;Manifest header overflow: ActiveSessionId is too long. padLen=%d. Use shorter session IDs (max ~20 chars).&quot; padLen)
+<a id="L99"></a>  99  
+<a id="L100"></a> 100      // Directory (1 &#215; 16 bytes: tag:u32 + offset:u64 + crc:u32)
+<a id="L101"></a> 101      bw.Write(0x53455353u); bw.Write(sessOffset); bw.Write(sessCrc) // SESS
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      // Payload
+<a id="L104"></a> 104      bw.Write(sessPayload)
+<a id="L105"></a> 105      bw.Flush()
+<a id="L106"></a> 106  
+<a id="L107"></a> 107      // Patch header CRC
+<a id="L108"></a> 108      let result = ms.ToArray()
+<a id="L109"></a> 109      let forCrc = Array.copy result
+<a id="L110"></a> 110      forCrc.[36] &lt;- 0uy; forCrc.[37] &lt;- 0uy; forCrc.[38] &lt;- 0uy; forCrc.[39] &lt;- 0uy
+<a id="L111"></a> 111      let hcrc = Crc32.computeAll forCrc
+<a id="L112"></a> 112      let cb = BitConverter.GetBytes(hcrc)
+<a id="L113"></a> 113      Array.Copy(cb, 0, result, 36, 4)
+<a id="L114"></a> 114      result
+<a id="L115"></a> 115  
+<a id="L116"></a> 116  
+<a id="L117"></a> 117  /// Reader for .sagefm v1 binary format.
+<a id="L118"></a> 118  module ManifestReader =
+<a id="L119"></a> 119    open ManifestTypes
+<a id="L120"></a> 120  
+<a id="L121"></a> 121    let readerVersion = 1us
+<a id="L122"></a> 122  
+<a id="L123"></a> 123    let private err msg : Result&lt;&#39;a, string&gt; = Error msg
+<a id="L124"></a> 124  
+<a id="L125"></a> 125    let read (data: byte[]) : Result&lt;DaemonManifestData, string&gt; =
+<a id="L126"></a> 126      try
+<a id="L127"></a> 127        match data.Length &lt; 64 with
+<a id="L128"></a> 128        | true -&gt; err &quot;File too small for header&quot;
+<a id="L129"></a> 129        | false -&gt;
+<a id="L130"></a> 130  
+<a id="L131"></a> 131        match data.[0] = 0x53uy &amp;&amp; data.[1] = 0x46uy &amp;&amp; data.[2] = 0x4Duy &amp;&amp; data.[3] = 0x31uy with
+<a id="L132"></a> 132        | false -&gt; err &quot;Invalid magic bytes (expected SFM1)&quot;
+<a id="L133"></a> 133        | true -&gt;
+<a id="L134"></a> 134  
+<a id="L135"></a> 135        use ms = new MemoryStream(data)
+<a id="L136"></a> 136        use br = new BinaryReader(ms)
+<a id="L137"></a> 137  
+<a id="L138"></a> 138        br.ReadBytes(4) |&gt; ignore
+<a id="L139"></a> 139        let formatVersion = br.ReadUInt16()
+<a id="L140"></a> 140  
+<a id="L141"></a> 141        match formatVersion with
+<a id="L142"></a> 142        | 0us -&gt; err (sprintf &quot;Unsupported format version %d&quot; formatVersion)
+<a id="L143"></a> 143        | v when v &gt; ManifestWriter.currentFormatVersion -&gt;
+<a id="L144"></a> 144          err (sprintf &quot;Unsupported format version %d (expected %d)&quot; v ManifestWriter.currentFormatVersion)
+<a id="L145"></a> 145        | _ -&gt;
+<a id="L146"></a> 146  
+<a id="L147"></a> 147        let minReaderVersion = br.ReadUInt16()
+<a id="L148"></a> 148        let rawSectionCount = br.ReadUInt32()
+<a id="L149"></a> 149        let _flags = br.ReadUInt32()
+<a id="L150"></a> 150        let createdAtMs = br.ReadInt64()
+<a id="L151"></a> 151        let declaredTotalSize = br.ReadUInt64()
+<a id="L152"></a> 152        let declaredSessionCount = br.ReadUInt32()
+<a id="L153"></a> 153        let storedCrc = br.ReadUInt32()
+<a id="L154"></a> 154  
+<a id="L155"></a> 155        // W15(R10): The stored CRC covers the ENTIRE file (header + payload) with bytes [36..39]
+<a id="L156"></a> 156        // zeroed, so payload corruption also trips it. The error message below says
+<a id="L157"></a> 157        // &quot;File integrity CRC&quot; for that reason and never calls it a header CRC.
+<a id="L158"></a> 158        let forCrc = Array.copy data
+<a id="L159"></a> 159        forCrc.[36] &lt;- 0uy; forCrc.[37] &lt;- 0uy; forCrc.[38] &lt;- 0uy; forCrc.[39] &lt;- 0uy
+<a id="L160"></a> 160        let computedCrc = Crc32.computeAll forCrc
+<a id="L161"></a> 161        match storedCrc = computedCrc with
+<a id="L162"></a> 162        | false -&gt;
+<a id="L163"></a> 163          Instrumentation.persistenceCrcErrors.Add(
+<a id="L164"></a> 164            1L, System.Collections.Generic.KeyValuePair(&quot;format&quot;, box &quot;sfm1&quot;))
+<a id="L165"></a> 165          err (sprintf &quot;File integrity CRC mismatch (whole-file check): stored=%08x computed=%08x&quot; storedCrc computedCrc)
+<a id="L166"></a> 166        | true -&gt;
+<a id="L167"></a> 167  
+<a id="L168"></a> 168        // Header-declared sizes are cross-checked against the actual bytes: the
+<a id="L169"></a> 169        // CRC gate protects against corruption, not against a CONSISTENT hostile
+<a id="L170"></a> 170        // rewrite that recomputes the CRC over inflated header fields. A declared
+<a id="L171"></a> 171        // total size or session count that does not match the real payload is a
+<a id="L172"></a> 172        // clean parse error, never silently trusted.
+<a id="L173"></a> 173        let headerAndPayloadLen = uint64 data.Length
+<a id="L174"></a> 174        match declaredTotalSize &lt;&gt; 0UL &amp;&amp; declaredTotalSize &lt;&gt; headerAndPayloadLen with
+<a id="L175"></a> 175        | true -&gt; err (sprintf &quot;Declared total size %d does not match actual file size %d&quot; declaredTotalSize headerAndPayloadLen)
+<a id="L176"></a> 176        | false -&gt;
+<a id="L177"></a> 177        // Directory capacity: after the 64-byte header, each entry is 16 bytes
+<a id="L178"></a> 178        // (u32 tag + u64 offset + u32 crc). Cap sectionCount by what physically
+<a id="L179"></a> 179        // fits so a hostile count fails cleanly instead of looping out of bounds.
+<a id="L180"></a> 180        let maxSections = uint32 ((data.Length - 64) / 16)
+<a id="L181"></a> 181        match rawSectionCount &gt; maxSections with
+<a id="L182"></a> 182        | true -&gt; err (sprintf &quot;Header section count %d exceeds directory capacity %d&quot; rawSectionCount maxSections)
+<a id="L183"></a> 183        | false -&gt;
+<a id="L184"></a> 184        let sectionCount = int rawSectionCount
+<a id="L185"></a> 185  
+<a id="L186"></a> 186        let activeSessionId = BinaryPrimitives.readLpStringOption br
+<a id="L187"></a> 187        ms.Position &lt;- 64L
+<a id="L188"></a> 188  
+<a id="L189"></a> 189        match minReaderVersion &gt; readerVersion with
+<a id="L190"></a> 190        | true -&gt; err (sprintf &quot;Format requires reader v%d but we are v%d&quot; minReaderVersion readerVersion)
+<a id="L191"></a> 191        | false -&gt;
+<a id="L192"></a> 192  
+<a id="L193"></a> 193        let dirEntries =
+<a id="L194"></a> 194          [ for _ in 0 .. sectionCount - 1 do
+<a id="L195"></a> 195              let tag = br.ReadUInt32()
+<a id="L196"></a> 196              let offset = br.ReadUInt64()
+<a id="L197"></a> 197              let crc = br.ReadUInt32()
+<a id="L198"></a> 198              (tag, offset, crc) ]
+<a id="L199"></a> 199  
+<a id="L200"></a> 200        let sessEntry = dirEntries |&gt; List.tryFind (fun (t, _, _) -&gt; t = 0x53455353u)
+<a id="L201"></a> 201        match sessEntry with
+<a id="L202"></a> 202        | None -&gt; err &quot;Missing SESS section&quot;
+<a id="L203"></a> 203        | Some (_, sessOffset, sessCrcStored) -&gt;
+<a id="L204"></a> 204  
+<a id="L205"></a> 205        // Validate every directory offset stays inside the file (hostile rewrite
+<a id="L206"></a> 206        // protection — CRC alone cannot catch a consistent rewrite).
+<a id="L207"></a> 207        let dirOob =
+<a id="L208"></a> 208          dirEntries
+<a id="L209"></a> 209          |&gt; List.tryFind (fun (_, o, _) -&gt; o &gt;= uint64 data.Length)
+<a id="L210"></a> 210        match dirOob with
+<a id="L211"></a> 211        | Some (t, o, _) -&gt; err (sprintf &quot;Section 0x%08X offset %d exceeds file length %d&quot; t o data.Length)
+<a id="L212"></a> 212        | None -&gt;
+<a id="L213"></a> 213  
+<a id="L214"></a> 214        let payloadStart = int sessOffset
+<a id="L215"></a> 215        let payloadEnd =
+<a id="L216"></a> 216          dirEntries
+<a id="L217"></a> 217          |&gt; List.map (fun (_, o, _) -&gt; int o)
+<a id="L218"></a> 218          |&gt; List.filter (fun o -&gt; o &gt; payloadStart)
+<a id="L219"></a> 219          |&gt; (fun offsets -&gt; match offsets with | [] -&gt; data.Length | xs -&gt; List.min xs)
+<a id="L220"></a> 220        let payload = data.[payloadStart .. payloadEnd - 1]
+<a id="L221"></a> 221  
+<a id="L222"></a> 222        let payloadCrc = Crc32.computeAll payload
+<a id="L223"></a> 223        match payloadCrc = sessCrcStored with
+<a id="L224"></a> 224        | false -&gt;
+<a id="L225"></a> 225          Instrumentation.persistenceCrcErrors.Add(
+<a id="L226"></a> 226            1L, System.Collections.Generic.KeyValuePair(&quot;format&quot;, box &quot;sfm1&quot;))
+<a id="L227"></a> 227          err (sprintf &quot;SESS CRC mismatch: stored=%08x computed=%08x&quot; sessCrcStored payloadCrc)
+<a id="L228"></a> 228        | true -&gt;
+<a id="L229"></a> 229  
+<a id="L230"></a> 230        use pms = new MemoryStream(payload)
+<a id="L231"></a> 231        use pbr = new BinaryReader(pms)
+<a id="L232"></a> 232        let payloadLen = pms.Length
+<a id="L233"></a> 233        // Each session entry needs at least: lp-string sid (4 prefix + &gt;=0),
+<a id="L234"></a> 234        // u32 projCount, lp-string workDir, two int64 timestamps — floor of 4
+<a id="L235"></a> 235        // bytes per plausible entry is impossible; use a generous physical cap:
+<a id="L236"></a> 236        // every entry must contain &gt;= 24 bytes of fixed fields (sid prefix 4 +
+<a id="L237"></a> 237        // projCount 4 + workDir prefix 4 + 16 timestamp bytes) so no more than
+<a id="L238"></a> 238        // payload/24 entries can exist. Anything more is a hostile header.
+<a id="L239"></a> 239        let rawCount = pbr.ReadUInt32() |&gt; int64
+<a id="L240"></a> 240        let maxEntries = max 0L (payloadLen - 4L) / 24L
+<a id="L241"></a> 241        match rawCount &gt; maxEntries with
+<a id="L242"></a> 242        | true -&gt; err (sprintf &quot;SESS count %d exceeds section payload capacity %d&quot; rawCount maxEntries)
+<a id="L243"></a> 243        | false -&gt;
+<a id="L244"></a> 244        let count = int rawCount
+<a id="L245"></a> 245        let budget () = max 0L (pms.Length - pms.Position)
+<a id="L246"></a> 246        let entries =
+<a id="L247"></a> 247          [ for _ in 0 .. count - 1 do
+<a id="L248"></a> 248              let sid = BinaryPrimitives.readLpStringBounded pbr (budget ())
+<a id="L249"></a> 249              let projCount = pbr.ReadUInt32() |&gt; int64
+<a id="L250"></a> 250              // Same physical-cap discipline per entry: each project needs an
+<a id="L251"></a> 251              // lp-string &gt;= 4 bytes (prefix), and the fixed fields already
+<a id="L252"></a> 252              // consumed budget; bound by what remains. Throwing flows to the
+<a id="L253"></a> 253              // enclosing try/with which converts to a clean parse error.
+<a id="L254"></a> 254              let remaining = budget ()
+<a id="L255"></a> 255              if projCount &gt; max 0L (remaining / 4L) then
+<a id="L256"></a> 256                invalidOp (sprintf &quot;SESS project count %d exceeds remaining payload %d&quot; projCount remaining)
+<a id="L257"></a> 257              let projects = [ for _ in 0 .. int projCount - 1 do BinaryPrimitives.readLpStringBounded pbr (budget ()) ]
+<a id="L258"></a> 258              let workDir = BinaryPrimitives.readLpStringBounded pbr (budget ())
+<a id="L259"></a> 259              let createdMs = pbr.ReadInt64()
+<a id="L260"></a> 260              let stoppedMs = pbr.ReadInt64()
+<a id="L261"></a> 261              {
+<a id="L262"></a> 262                SessionId = sid
+<a id="L263"></a> 263                Projects = projects
+<a id="L264"></a> 264                WorkingDir = workDir
+<a id="L265"></a> 265                CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(createdMs)
+<a id="L266"></a> 266                StoppedAt =
+<a id="L267"></a> 267                  match stoppedMs with
+<a id="L268"></a> 268                  | -1L -&gt; None
+<a id="L269"></a> 269                  | v -&gt; Some (DateTimeOffset.FromUnixTimeMilliseconds(v))
+<a id="L270"></a> 270              } ]
+<a id="L271"></a> 271  
+<a id="L272"></a> 272        // declaredSessionCount is advisory in the header; when nonzero it must
+<a id="L273"></a> 273        // match what was actually parsed (a consistent rewrite that inflates it
+<a id="L274"></a> 274        // gets caught here, not silently trusted).
+<a id="L275"></a> 275        let parsedCount = entries |&gt; List.length
+<a id="L276"></a> 276        match declaredSessionCount &lt;&gt; 0u &amp;&amp; declaredSessionCount &lt;&gt; uint32 parsedCount with
+<a id="L277"></a> 277        | true -&gt; err (sprintf &quot;Declared session count %d does not match parsed count %d&quot; declaredSessionCount parsedCount)
+<a id="L278"></a> 278        | false -&gt;
+<a id="L279"></a> 279  
+<a id="L280"></a> 280        Ok {
+<a id="L281"></a> 281          Entries = entries
+<a id="L282"></a> 282          ActiveSessionId = activeSessionId
+<a id="L283"></a> 283          CreatedAtMs = createdAtMs
+<a id="L284"></a> 284        }
+<a id="L285"></a> 285  
+<a id="L286"></a> 286      with ex -&gt;
+<a id="L287"></a> 287        err (sprintf &quot;Failed to parse manifest: %s&quot; ex.Message)
+<a id="L288"></a> 288  
+<a id="L289"></a> 289  
+<a id="L290"></a> 290  /// File I/O for .sagefm daemon manifest.
+<a id="L291"></a> 291  module ManifestFile =
+<a id="L292"></a> 292    open ManifestTypes
+<a id="L293"></a> 293  
+<a id="L294"></a> 294    let private manifestPath (sageFsDir: string) =
+<a id="L295"></a> 295      Path.Combine(sageFsDir, &quot;daemon.sagefm&quot;)
+<a id="L296"></a> 296  
+<a id="L297"></a> 297    /// Save manifest to .sagefm with atomic write.
+<a id="L298"></a> 298    /// Creates a .bak backup of the current manifest before overwriting.
+<a id="L299"></a> 299    /// The temp file is unique per write, so no two writes can share (and
+<a id="L300"></a> 300    /// clobber) one staging file; it is removed if the write does not complete.
+<a id="L301"></a> 301    let save (sageFsDir: string) (data: DaemonManifestData) : Result&lt;string, string&gt; =
+<a id="L302"></a> 302      let path = manifestPath sageFsDir
+<a id="L303"></a> 303      let tmpPath = sprintf &quot;%s.%s.tmp&quot; path (Guid.NewGuid().ToString(&quot;N&quot;))
+<a id="L304"></a> 304      try
+<a id="L305"></a> 305        try
+<a id="L306"></a> 306          Directory.CreateDirectory(sageFsDir) |&gt; ignore
+<a id="L307"></a> 307          let bakPath = path + &quot;.bak&quot;
+<a id="L308"></a> 308          let bytes = ManifestWriter.write data
+<a id="L309"></a> 309          File.WriteAllBytes(tmpPath, bytes)
+<a id="L310"></a> 310          // Best-effort backup — don&#39;t fail the save if .bak creation fails
+<a id="L311"></a> 311          match File.Exists(path) with
+<a id="L312"></a> 312          | true -&gt;
+<a id="L313"></a> 313            try File.Copy(path, bakPath, overwrite = true)
+<a id="L314"></a> 314            with _ -&gt; ()
+<a id="L315"></a> 315          | false -&gt; ()
+<a id="L316"></a> 316          File.Move(tmpPath, path, overwrite = true)
+<a id="L317"></a> 317          Ok path
+<a id="L318"></a> 318        with ex -&gt;
+<a id="L319"></a> 319          Error (sprintf &quot;Failed to save manifest: %s&quot; ex.Message)
+<a id="L320"></a> 320      finally
+<a id="L321"></a> 321        match File.Exists(tmpPath) with
+<a id="L322"></a> 322        | true -&gt; try File.Delete(tmpPath) with _ -&gt; ()
+<a id="L323"></a> 323        | false -&gt; ()
+<a id="L324"></a> 324  
+<a id="L325"></a> 325    /// Load manifest from .sagefm, falling back to .sagefm.bak if primary is corrupt/missing.
+<a id="L326"></a> 326    /// Returns the loaded data paired with the source (Primary or Backup).
+<a id="L327"></a> 327    let load (sageFsDir: string) : Result&lt;DaemonManifestData * ManifestSource, ManifestLoadError&gt; =
+<a id="L328"></a> 328      let path = manifestPath sageFsDir
+<a id="L329"></a> 329      let bakPath = path + &quot;.bak&quot;
+<a id="L330"></a> 330      let tryReadFile (filePath: string) =
+<a id="L331"></a> 331        match File.Exists(filePath) with
+<a id="L332"></a> 332        | false -&gt; None
+<a id="L333"></a> 333        | true -&gt;
+<a id="L334"></a> 334          try
+<a id="L335"></a> 335            let bytes = File.ReadAllBytes(filePath)
+<a id="L336"></a> 336            match ManifestReader.read bytes with
+<a id="L337"></a> 337            | Ok data -&gt; Some (Ok data)
+<a id="L338"></a> 338            | Error msg -&gt; Some (Error (CorruptData msg))
+<a id="L339"></a> 339          with ex -&gt;
+<a id="L340"></a> 340            Some (Error (IoError (sprintf &quot;Failed to read manifest: %s&quot; ex.Message)))
+<a id="L341"></a> 341      match tryReadFile path with
+<a id="L342"></a> 342      | Some (Ok data) -&gt; Ok (data, ManifestSource.Primary)
+<a id="L343"></a> 343      | primaryResult -&gt;
+<a id="L344"></a> 344        // Primary failed or missing — try backup
+<a id="L345"></a> 345        match tryReadFile bakPath with
+<a id="L346"></a> 346        | Some (Ok data) -&gt;
+<a id="L347"></a> 347          Utils.Log.warn &quot;[ManifestPersistence] Primary manifest corrupt or missing, recovered from backup&quot;
+<a id="L348"></a> 348          Ok (data, ManifestSource.Backup)
+<a id="L349"></a> 349        | Some (Error backupErr) -&gt;
+<a id="L350"></a> 350          // Backup also failed — return the primary error if it exists, else the backup error
+<a id="L351"></a> 351          match primaryResult with
+<a id="L352"></a> 352          | Some (Error primaryErr) -&gt; Error primaryErr
+<a id="L353"></a> 353          | _ -&gt; Error backupErr
+<a id="L354"></a> 354        | None -&gt;
+<a id="L355"></a> 355          // No backup — return primary error or NotFound
+<a id="L356"></a> 356          match primaryResult with
+<a id="L357"></a> 357          | Some (Error primaryErr) -&gt; Error primaryErr
+<a id="L358"></a> 358          | _ -&gt; Error NotFound
+<a id="L359"></a> 359  
+<a id="L360"></a> 360  
+<a id="L361"></a> 361  /// Mapping between DaemonManifestState and DaemonManifestData.
+<a id="L362"></a> 362  module ManifestMapping =
+<a id="L363"></a> 363    open ManifestTypes
+<a id="L364"></a> 364    open DaemonManifest
+<a id="L365"></a> 365  
+<a id="L366"></a> 366    let fromManifestState (state: DaemonManifestState) : DaemonManifestData =
+<a id="L367"></a> 367      let entries =
+<a id="L368"></a> 368        state.Sessions
+<a id="L369"></a> 369        |&gt; Map.toList
+<a id="L370"></a> 370        |&gt; List.map (fun (_, r: DaemonSessionRecord) -&gt;
+<a id="L371"></a> 371          {
+<a id="L372"></a> 372            ManifestSessionEntry.SessionId = r.SessionId
+<a id="L373"></a> 373            Projects = r.Projects
+<a id="L374"></a> 374            WorkingDir = r.WorkingDir
+<a id="L375"></a> 375            CreatedAt = r.CreatedAt
+<a id="L376"></a> 376            StoppedAt = r.StoppedAt
+<a id="L377"></a> 377          })
+<a id="L378"></a> 378      {
+<a id="L379"></a> 379        Entries = entries
+<a id="L380"></a> 380        ActiveSessionId = state.ActiveSessionId
+<a id="L381"></a> 381        CreatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+<a id="L382"></a> 382      }
+<a id="L383"></a> 383  
+<a id="L384"></a> 384    let toManifestState (manifest: DaemonManifestData) : DaemonManifestState =
+<a id="L385"></a> 385      let cutoff = DateTimeOffset.UtcNow.AddDays(-7.0)
+<a id="L386"></a> 386      let sessions =
+<a id="L387"></a> 387        manifest.Entries
+<a id="L388"></a> 388        |&gt; List.filter (fun (e: ManifestSessionEntry) -&gt;
+<a id="L389"></a> 389          // W4(R8): Compare against StoppedAt (when stopped), not CreatedAt.
+<a id="L390"></a> 390          // A session stopped recently but created &gt;7 days ago should NOT be pruned yet.
+<a id="L391"></a> 391          not (e.StoppedAt |&gt; Option.exists (fun stoppedAt -&gt; stoppedAt &lt; cutoff)))
+<a id="L392"></a> 392        |&gt; List.map (fun (e: ManifestSessionEntry) -&gt;
+<a id="L393"></a> 393          e.SessionId,
+<a id="L394"></a> 394          {
+<a id="L395"></a> 395            DaemonSessionRecord.SessionId = e.SessionId
+<a id="L396"></a> 396            Projects = e.Projects
+<a id="L397"></a> 397            WorkingDir = e.WorkingDir
+<a id="L398"></a> 398            CreatedAt = e.CreatedAt
+<a id="L399"></a> 399            StoppedAt = e.StoppedAt
+<a id="L400"></a> 400          })
+<a id="L401"></a> 401        |&gt; Map.ofList
+<a id="L402"></a> 402      {
+<a id="L403"></a> 403        Sessions = sessions
+<a id="L404"></a> 404        ActiveSessionId = manifest.ActiveSessionId
+<a id="L405"></a> 405      }
+<a id="L406"></a> 406  
+</pre></body></html>

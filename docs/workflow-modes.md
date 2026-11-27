@@ -49,7 +49,7 @@ type SessionWorkflow =
 
 ### REPL Mode (Interactive): The Default
 
-**What it feels like:** A supercharged F# Interactive session. You type code, it runs instantly. You change a type definition, re-evaluate, and it just works. You're sketching, exploring, prototyping.
+**What it feels like:** An F# Interactive session. You type code, it runs instantly. You change a type definition, re-evaluate, and it just works. You're sketching, exploring, prototyping.
 
 **What you can do:**
 - Redefine types (`type Order = ...`) as many times as you want

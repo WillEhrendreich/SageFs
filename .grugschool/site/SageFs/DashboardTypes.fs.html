@@ -1,0 +1,2165 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/DashboardTypes.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/DashboardTypes.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Dashboard view models, parse functions, and action dispatch types.
+<a id="L2"></a>   2  /// Pure domain — no Falco, no HTML, no HTTP.
+<a id="L3"></a>   3  module SageFs.Server.DashboardTypes
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  open System
+<a id="L6"></a>   6  open System.IO
+<a id="L7"></a>   7  open System.Text.RegularExpressions
+<a id="L8"></a>   8  open SageFs
+<a id="L9"></a>   9  open SageFs.Measures
+<a id="L10"></a>  10  open SageFs.Utils
+<a id="L11"></a>  11  open SageFs.Affordances
+<a id="L12"></a>  12  open SageFs.ProjectLoading
+<a id="L13"></a>  13  open SageFs.Features.LiveTesting
+<a id="L14"></a>  14  open SageFs.Server.TeardownRegistry
+<a id="L15"></a>  15  open SageFs.Server.DashboardPanelContext
+<a id="L16"></a>  16  open Falco.Markup
+<a id="L17"></a>  17  open Falco.Datastar
+<a id="L18"></a>  18  open StarFederation.Datastar.FSharp
+<a id="L19"></a>  19  open SageFs.Server.DashboardSinks
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  // ---------------------------------------------------------------------------
+<a id="L22"></a>  22  // Session-scoped HTTP routing
+<a id="L23"></a>  23  //
+<a id="L24"></a>  24  // Several daemon routes mutate a session. They used to act on &quot;whatever session
+<a id="L25"></a>  25  // happens to be the daemon&#39;s currently-active one&quot;, which is only correct while
+<a id="L26"></a>  26  // exactly one client is talking to the daemon. A second client (Neovim, a
+<a id="L27"></a>  27  // dashboard tab, another agent) moving the active pointer in between makes the
+<a id="L28"></a>  28  // action land on the wrong session.
+<a id="L29"></a>  29  //
+<a id="L30"></a>  30  // The rule this module exists to enforce: a MUTATING, session-scoped route takes
+<a id="L31"></a>  31  // an EXPLICIT session id. Resolution is delegated to the pure
+<a id="L32"></a>  32  // `SessionOperations.resolveSession` (explicit id &gt; single-session default &gt;
+<a id="L33"></a>  33  // most-recently-active) rather than reimplemented here, so HTTP, MCP and the
+<a id="L34"></a>  34  // Neovim/CLI surfaces all resolve identically.
+<a id="L35"></a>  35  //
+<a id="L36"></a>  36  // The one place this deliberately DIVERGES from `resolveSession` is the
+<a id="L37"></a>  37  // ambiguous case: `resolveSession` would fall back to most-recently-active,
+<a id="L38"></a>  38  // which is exactly the ambient guess that caused the bug. A MUTATING route with
+<a id="L39"></a>  39  // several sessions and no id refuses instead. One session and no id still
+<a id="L40"></a>  40  // succeeds — that is the single-client case, and it must not regress.
+<a id="L41"></a>  41  // ---------------------------------------------------------------------------
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  /// Which session a session-scoped route should act on, or why it cannot
+<a id="L44"></a>  44  /// decide. A named DU, never a `Result&lt;_, string&gt;`.
+<a id="L45"></a>  45  ///
+<a id="L46"></a>  46  /// Each refusal case maps onto exactly one `SageFsError` (`toRefusal`), so an
+<a id="L47"></a>  47  /// HTTP refusal and an MCP refusal of the same condition are indistinguishable
+<a id="L48"></a>  48  /// to a caller — same HTTP status, same recovery hint — and neither is a string
+<a id="L49"></a>  49  /// a caller has to pattern-match on prose.
+<a id="L50"></a>  50  [&lt;RequireQualifiedAccess&gt;]
+<a id="L51"></a>  51  type SessionRouteTarget =
+<a id="L52"></a>  52    /// Act on this session. `explicit` is false when it was inferred as the only
+<a id="L53"></a>  53    /// session rather than named by the caller.
+<a id="L54"></a>  54    | Target of sessionId: string * explicit: bool
+<a id="L55"></a>  55    /// The caller named no session and the daemon has more than one, so choosing
+<a id="L56"></a>  56    /// would mean guessing at ambient state. Carries the candidates.
+<a id="L57"></a>  57    | Ambiguous of candidates: string list
+<a id="L58"></a>  58    /// No session exists to act on.
+<a id="L59"></a>  59    | NoSessions
+<a id="L60"></a>  60    /// The caller named a session id that is not a well-formed session id.
+<a id="L61"></a>  61    | MalformedId of requested: string
+<a id="L62"></a>  62    /// The caller named a well-formed id that no live session carries.
+<a id="L63"></a>  63    | NotFound of requested: string
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  module SessionRouting =
+<a id="L66"></a>  66  
+<a id="L67"></a>  67    /// Describe a session for the refusal message, so the caller can choose.
+<a id="L68"></a>  68    let private describe (sessions: SageFs.WorkerProtocol.SessionInfo list) =
+<a id="L69"></a>  69      sessions
+<a id="L70"></a>  70      |&gt; List.map (fun s -&gt;
+<a id="L71"></a>  71        let id = SageFs.WorkerProtocol.SessionId.value s.Id
+<a id="L72"></a>  72        let wd =
+<a id="L73"></a>  73          match System.String.IsNullOrWhiteSpace s.WorkingDirectory with
+<a id="L74"></a>  74          | true -&gt; &quot;&quot;
+<a id="L75"></a>  75          | false -&gt; sprintf &quot; (%s)&quot; s.WorkingDirectory
+<a id="L76"></a>  76        sprintf &quot;%s%s&quot; id wd)
+<a id="L77"></a>  77  
+<a id="L78"></a>  78    /// Decide the target session for a session-scoped route.
+<a id="L79"></a>  79    ///
+<a id="L80"></a>  80    /// Pure: `requestedSessionId` is what the caller sent (or None), `sessions`
+<a id="L81"></a>  81    /// is the registry snapshot. Returns the same `SageFsError` the MCP surface
+<a id="L82"></a>  82    /// raises for the same condition, so the HTTP status and recovery hint match
+<a id="L83"></a>  83    /// what an agent already knows.
+<a id="L84"></a>  84    let resolveForMutatingRoute
+<a id="L85"></a>  85      (requestedSessionId: string option)
+<a id="L86"></a>  86      (sessions: SageFs.WorkerProtocol.SessionInfo list)
+<a id="L87"></a>  87      : Result&lt;string, SageFsError&gt; =
+<a id="L88"></a>  88      match requestedSessionId with
+<a id="L89"></a>  89      | Some raw -&gt;
+<a id="L90"></a>  90        match System.String.IsNullOrWhiteSpace raw with
+<a id="L91"></a>  91        | true -&gt; Error (SageFsError.NoActiveSessions)
+<a id="L92"></a>  92        | false -&gt;
+<a id="L93"></a>  93          match SageFs.WorkerProtocol.SessionId.validate raw with
+<a id="L94"></a>  94          | Ok id -&gt;
+<a id="L95"></a>  95            match sessions |&gt; List.exists (fun s -&gt; s.Id = id) with
+<a id="L96"></a>  96            | true -&gt; Ok raw
+<a id="L97"></a>  97            | false -&gt; Error (SageFsError.SessionNotFound raw)
+<a id="L98"></a>  98          | Error _ -&gt; Error (SageFsError.SessionNotFound raw)
+<a id="L99"></a>  99      | None -&gt;
+<a id="L100"></a> 100        match sessions with
+<a id="L101"></a> 101        // Single client, single session: unambiguous, so this must keep working.
+<a id="L102"></a> 102        | [ single ] -&gt; Ok(SageFs.WorkerProtocol.SessionId.value single.Id)
+<a id="L103"></a> 103        // Several sessions: refuse rather than read the ambient pointer.
+<a id="L104"></a> 104        | _ when List.isEmpty sessions -&gt; Error SageFsError.NoActiveSessions
+<a id="L105"></a> 105        | many -&gt; Error (SageFsError.AmbiguousSessions (describe many))
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    /// The same decision as `resolveForMutatingRoute`, carried as the DU a route
+<a id="L108"></a> 108    /// handler matches on. It PROJECTS the one rule rather than restating it: the
+<a id="L109"></a> 109    /// resolution itself is delegated, so HTTP cannot drift from MCP.
+<a id="L110"></a> 110    ///
+<a id="L111"></a> 111    /// `Target.explicit` records whether the id was named or inferred as the only
+<a id="L112"></a> 112    /// session — the distinction a caller needs to know its request was answered
+<a id="L113"></a> 113    /// by inference rather than by what it asked for.
+<a id="L114"></a> 114    let targetForRoute
+<a id="L115"></a> 115      (requestedSessionId: string option)
+<a id="L116"></a> 116      (sessions: SageFs.WorkerProtocol.SessionInfo list)
+<a id="L117"></a> 117      : SessionRouteTarget =
+<a id="L118"></a> 118      // A blank id and a malformed id are told apart here, because they are
+<a id="L119"></a> 119      // different caller mistakes and the DU says so; the error both raise
+<a id="L120"></a> 120      // downstream is the same, so nothing downstream can tell them apart wrongly.
+<a id="L121"></a> 121      let malformed =
+<a id="L122"></a> 122        match requestedSessionId with
+<a id="L123"></a> 123        | Some raw when System.String.IsNullOrWhiteSpace raw || SageFs.WorkerProtocol.SessionId.validate raw |&gt; Result.isError -&gt; true
+<a id="L124"></a> 124        | _ -&gt; false
+<a id="L125"></a> 125      match malformed, resolveForMutatingRoute requestedSessionId sessions with
+<a id="L126"></a> 126      | true, _ -&gt; SessionRouteTarget.MalformedId (Option.defaultValue &quot;&quot; requestedSessionId)
+<a id="L127"></a> 127      | false, Ok sid -&gt;
+<a id="L128"></a> 128        // Named, or inferred as the only session.
+<a id="L129"></a> 129        SessionRouteTarget.Target (sid, requestedSessionId.IsSome)
+<a id="L130"></a> 130      | false, Error (SageFsError.AmbiguousSessions candidates) -&gt; SessionRouteTarget.Ambiguous candidates
+<a id="L131"></a> 131      | false, Error (SageFsError.SessionNotFound requested) -&gt; SessionRouteTarget.NotFound requested
+<a id="L132"></a> 132      | false, Error SageFsError.NoActiveSessions -&gt; SessionRouteTarget.NoSessions
+<a id="L133"></a> 133      | false, Error err -&gt;
+<a id="L134"></a> 134        // Every remaining `SageFsError` is a condition the resolver does not raise
+<a id="L135"></a> 135        // for targeting. Fail loudly rather than answering &quot;act on a session&quot;:
+<a id="L136"></a> 136        // a silent default here IS the bug this module exists to remove.
+<a id="L137"></a> 137        invalidArg &quot;requestedSessionId&quot; (sprintf &quot;not a session-targeting outcome: %A&quot; err)
+<a id="L138"></a> 138  
+<a id="L139"></a> 139    /// The `SageFsError` a refusal case stands for — the one mapping from the DU
+<a id="L140"></a> 140    /// back onto the shared error algebra, so a route handler never has to word a
+<a id="L141"></a> 141    /// refusal itself.
+<a id="L142"></a> 142    let toRefusal (target: SessionRouteTarget) : Result&lt;string, SageFsError&gt; =
+<a id="L143"></a> 143      match target with
+<a id="L144"></a> 144      | SessionRouteTarget.Target (sessionId, _) -&gt; Ok sessionId
+<a id="L145"></a> 145      | SessionRouteTarget.Ambiguous candidates -&gt; Error (SageFsError.AmbiguousSessions candidates)
+<a id="L146"></a> 146      | SessionRouteTarget.NoSessions -&gt; Error SageFsError.NoActiveSessions
+<a id="L147"></a> 147      | SessionRouteTarget.MalformedId requested -&gt; Error (SageFsError.SessionNotFound requested)
+<a id="L148"></a> 148      | SessionRouteTarget.NotFound requested -&gt; Error (SageFsError.SessionNotFound requested)
+<a id="L149"></a> 149  
+<a id="L150"></a> 150    /// The `sessionId` property names accepted on the wire, in priority order.
+<a id="L151"></a> 151    let sessionIdAliases = [ &quot;sessionId&quot;; &quot;session_id&quot;; &quot;session&quot; ]
+<a id="L152"></a> 152  
+<a id="L153"></a> 153    /// A string property of a body&#39;s root, when the root is an object. A root that is an array, a number, a string, true or null
+<a id="L154"></a> 154    /// has no properties, and `TryGetProperty` THROWS on it (InvalidOperationException), which both body readers below let
+<a id="L155"></a> 155    /// through as a server error for a stray `[1,2,3]`. A property that is missing, not a string or null is nothing too.
+<a id="L156"></a> 156    let tryRootStringProperty (root: System.Text.Json.JsonElement) (name: string) : string option =
+<a id="L157"></a> 157      match root.ValueKind with
+<a id="L158"></a> 158      | System.Text.Json.JsonValueKind.Object -&gt;
+<a id="L159"></a> 159        match root.TryGetProperty(name) with
+<a id="L160"></a> 160        | true, prop when prop.ValueKind = System.Text.Json.JsonValueKind.String -&gt; Option.ofObj (prop.GetString())
+<a id="L161"></a> 161        | _ -&gt; None
+<a id="L162"></a> 162      | _ -&gt; None
+<a id="L163"></a> 163  
+<a id="L164"></a> 164    /// Read the optional `sessionId` from an already-read request body.
+<a id="L165"></a> 165    ///
+<a id="L166"></a> 166    /// `declaredLength` says whether the request carried a Content-Length. It is
+<a id="L167"></a> 167    /// deliberately NOT used to skip the read: a body sent chunked has no
+<a id="L168"></a> 168    /// declared length, and gating on one made every such request look as if the
+<a id="L169"></a> 169    /// caller had sent no session id at all — which pushed the route into
+<a id="L170"></a> 170    /// guessing at ambient state. Reading is harmless for an empty body (it just
+<a id="L171"></a> 171    /// fails to parse) and identical for both transports.
+<a id="L172"></a> 172    let tryReadSessionIdFromBody (declaredLength: bool) (body: string) : string option =
+<a id="L173"></a> 173      if System.String.IsNullOrWhiteSpace body then
+<a id="L174"></a> 174        None
+<a id="L175"></a> 175      else
+<a id="L176"></a> 176        try
+<a id="L177"></a> 177          use doc = System.Text.Json.JsonDocument.Parse(body)
+<a id="L178"></a> 178          sessionIdAliases
+<a id="L179"></a> 179          |&gt; List.tryPick (fun alias -&gt;
+<a id="L180"></a> 180            match tryRootStringProperty doc.RootElement alias with
+<a id="L181"></a> 181            | Some s when not (System.String.IsNullOrWhiteSpace s) -&gt; Some s
+<a id="L182"></a> 182            | Some _
+<a id="L183"></a> 183            | None -&gt; None)
+<a id="L184"></a> 184        with
+<a id="L185"></a> 185        | :? System.Text.Json.JsonException -&gt; None
+<a id="L186"></a> 186        | :? ArgumentException -&gt; None
+<a id="L187"></a> 187  
+<a id="L188"></a> 188    /// Read the optional `project` from an already-read request body.
+<a id="L189"></a> 189    /// Same chunked-body reasoning as `tryReadSessionIdFromBody`.
+<a id="L190"></a> 190    let tryReadProjectFromBody (declaredLength: bool) (body: string) : string option =
+<a id="L191"></a> 191      if System.String.IsNullOrWhiteSpace body then
+<a id="L192"></a> 192        None
+<a id="L193"></a> 193      else
+<a id="L194"></a> 194        try
+<a id="L195"></a> 195          use doc = System.Text.Json.JsonDocument.Parse(body)
+<a id="L196"></a> 196          match tryRootStringProperty doc.RootElement &quot;project&quot; with
+<a id="L197"></a> 197          | Some &quot;&quot; -&gt; None
+<a id="L198"></a> 198          | Some s -&gt; Some s
+<a id="L199"></a> 199          | None -&gt; None
+<a id="L200"></a> 200        with
+<a id="L201"></a> 201        | :? System.Text.Json.JsonException -&gt; None
+<a id="L202"></a> 202        | :? ArgumentException -&gt; None
+<a id="L203"></a> 203  
+<a id="L204"></a> 204  /// Shared DOM element IDs — single source of truth for strings that cross
+<a id="L205"></a> 205  /// the F#/JS boundary (used in both Attr.id and getElementById calls).
+<a id="L206"></a> 206  [&lt;RequireQualifiedAccess&gt;]
+<a id="L207"></a> 207  module DomIds =
+<a id="L208"></a> 208    let [&lt;Literal&gt;] Main = &quot;main&quot;
+<a id="L209"></a> 209    let [&lt;Literal&gt;] OutputPanel = &quot;output-panel&quot;
+<a id="L210"></a> 210    /// The &quot;N new evals ↓&quot; pill over the bottom of the output panel.
+<a id="L211"></a> 211    let [&lt;Literal&gt;] OutputNewEvals = &quot;output-new-evals&quot;
+<a id="L212"></a> 212    let [&lt;Literal&gt;] SessionsPanel = &quot;sessions-panel&quot;
+<a id="L213"></a> 213    let [&lt;Literal&gt;] EvalResult = &quot;eval-result&quot;
+<a id="L214"></a> 214    let [&lt;Literal&gt;] EvalTextarea = &quot;eval-textarea&quot;
+<a id="L215"></a> 215    let [&lt;Literal&gt;] EvalStats = &quot;eval-stats&quot;
+<a id="L216"></a> 216    let [&lt;Literal&gt;] EvaluateSection = &quot;evaluate-section&quot;
+<a id="L217"></a> 217    let [&lt;Literal&gt;] SessionStatus = &quot;session-status&quot;
+<a id="L218"></a> 218    let [&lt;Literal&gt;] SessionPicker = &quot;session-picker&quot;
+<a id="L219"></a> 219    let [&lt;Literal&gt;] SessionContext = &quot;session-context&quot;
+<a id="L220"></a> 220    let [&lt;Literal&gt;] DiagnosticsPanel = &quot;diagnostics-panel&quot;
+<a id="L221"></a> 221    let [&lt;Literal&gt;] FilmstripPanel = &quot;filmstrip-panel&quot;
+<a id="L222"></a> 222    let [&lt;Literal&gt;] DiscoveredProjects = &quot;discovered-projects&quot;
+<a id="L223"></a> 223    let [&lt;Literal&gt;] DirSuggestions = &quot;dir-suggestions&quot;
+<a id="L224"></a> 224    let [&lt;Literal&gt;] HotReloadPanel = &quot;hot-reload-panel&quot;
+<a id="L225"></a> 225    let [&lt;Literal&gt;] LiveTestingPanel = &quot;live-testing-panel&quot;
+<a id="L226"></a> 226    /// The line a panel that is not relevant right now leaves in its place, saying why. One per
+<a id="L227"></a> 227    /// panel, because the morph matches an element by its id and four of them sharing one id would
+<a id="L228"></a> 228    /// be matched by position.
+<a id="L229"></a> 229    let [&lt;Literal&gt;] HiddenReasonHotReload = &quot;hidden-reason-hot-reload&quot;
+<a id="L230"></a> 230    let [&lt;Literal&gt;] HiddenReasonLiveTesting = &quot;hidden-reason-live-testing&quot;
+<a id="L231"></a> 231    let [&lt;Literal&gt;] HiddenReasonCohort = &quot;hidden-reason-cohort&quot;
+<a id="L232"></a> 232    let [&lt;Literal&gt;] HiddenReasonFriction = &quot;hidden-reason-friction&quot;
+<a id="L233"></a> 233    let [&lt;Literal&gt;] HiddenReasonDiagnostics = &quot;hidden-reason-diagnostics&quot;
+<a id="L234"></a> 234    let [&lt;Literal&gt;] HiddenReasonFailureNarratives = &quot;hidden-reason-failure-narratives&quot;
+<a id="L235"></a> 235    let [&lt;Literal&gt;] HiddenReasonAlarms = &quot;hidden-reason-alarms&quot;
+<a id="L236"></a> 236    let [&lt;Literal&gt;] TestTrace = &quot;test-trace&quot;
+<a id="L237"></a> 237    let [&lt;Literal&gt;] ThemeVars = &quot;theme-vars&quot;
+<a id="L238"></a> 238    let [&lt;Literal&gt;] ThemePicker = &quot;theme-picker&quot;
+<a id="L239"></a> 239    let [&lt;Literal&gt;] ServerStatus = &quot;server-status&quot;
+<a id="L240"></a> 240    /// The soft banner: the daemon answers and the live stream is catching up.
+<a id="L241"></a> 241    let [&lt;Literal&gt;] ServerStale = &quot;server-stale&quot;
+<a id="L242"></a> 242    let [&lt;Literal&gt;] CompletionDropdown = &quot;completion-dropdown&quot;
+<a id="L243"></a> 243    let [&lt;Literal&gt;] KeyboardHelp = &quot;keyboard-help&quot;
+<a id="L244"></a> 244    let [&lt;Literal&gt;] KeyboardHelpWrapper = &quot;keyboard-help-wrapper&quot;
+<a id="L245"></a> 245    let [&lt;Literal&gt;] ConnectionCounts = &quot;connection-counts&quot;
+<a id="L246"></a> 246    let [&lt;Literal&gt;] EditorArea = &quot;editor-area&quot;
+<a id="L247"></a> 247    let [&lt;Literal&gt;] FrictionSendStatus = &quot;friction-send-status&quot;
+<a id="L248"></a> 248    let [&lt;Literal&gt;] FrictionPanel = &quot;friction-panel&quot;
+<a id="L249"></a> 249    let [&lt;Literal&gt;] FrictionDrawer = &quot;friction-drawer&quot;
+<a id="L250"></a> 250    let [&lt;Literal&gt;] FrictionDrawerOverlay = &quot;friction-drawer-overlay&quot;
+<a id="L251"></a> 251    let [&lt;Literal&gt;] OutputSection = &quot;output-section&quot;
+<a id="L252"></a> 252    let [&lt;Literal&gt;] Sidebar = &quot;sidebar&quot;
+<a id="L253"></a> 253    let [&lt;Literal&gt;] SidebarResize = &quot;sidebar-resize&quot;
+<a id="L254"></a> 254    let [&lt;Literal&gt;] DockResize = &quot;dock-resize&quot;
+<a id="L255"></a> 255    let [&lt;Literal&gt;] BindingsPanel = &quot;bindings-panel&quot;
+<a id="L256"></a> 256    let [&lt;Literal&gt;] DaemonHealth = &quot;daemon-health&quot;
+<a id="L257"></a> 257    let [&lt;Literal&gt;] FailureNarratives = &quot;failure-narratives&quot;
+<a id="L258"></a> 258    let [&lt;Literal&gt;] AlarmBanner = &quot;alarm-banner&quot;
+<a id="L259"></a> 259    let [&lt;Literal&gt;] CohortPanel = &quot;cohort-panel&quot;
+<a id="L260"></a> 260    let [&lt;Literal&gt;] HygienePanel = &quot;hygiene-panel&quot;
+<a id="L261"></a> 261    let [&lt;Literal&gt;] HygieneScan = &quot;hygiene-scan&quot;
+<a id="L262"></a> 262    let [&lt;Literal&gt;] HygieneTidy = &quot;hygiene-tidy&quot;
+<a id="L263"></a> 263    let [&lt;Literal&gt;] CohortMatrix = &quot;cohort-matrix&quot;
+<a id="L264"></a> 264    let [&lt;Literal&gt;] CohortTerritory = &quot;cohort-territory&quot;
+<a id="L265"></a> 265    let [&lt;Literal&gt;] CohortLanes = &quot;cohort-lanes&quot;
+<a id="L266"></a> 266    /// What the trunk did with each landing: the mechanism and outcome the trunk session&#39;s save pipeline reported.
+<a id="L267"></a> 267    let [&lt;Literal&gt;] CohortTrunk = &quot;cohort-trunk&quot;
+<a id="L268"></a> 268    let [&lt;Literal&gt;] CohortScrubber = &quot;cohort-scrubber&quot;
+<a id="L269"></a> 269    /// The workflow picker in the tabline — replaces the old read-only badge
+<a id="L270"></a> 270    /// (roast &#167;4.1/&#167;4.2/&#167;11 Island B item 4). One id, morphed in place both
+<a id="L271"></a> 271    /// for the optimistic &quot;switching…&quot; state and the final result.
+<a id="L272"></a> 272    let [&lt;Literal&gt;] WorkflowSwitcher = &quot;workflow-switcher&quot;
+<a id="L273"></a> 273    /// The viewed session&#39;s true `SessionHealth` verdict, rendered under the
+<a id="L274"></a> 274    /// process-liveness daemon health bar — quiet for Starting/Healthy, the
+<a id="L275"></a> 275    /// full reason inline for Degraded/Failed. Never hidden behind a disclosure.
+<a id="L276"></a> 276    let [&lt;Literal&gt;] SessionHealthLine = &quot;session-health-line&quot;
+<a id="L277"></a> 277  
+<a id="L278"></a> 278  /// Datastar signal names — shared between Ds.signal init and Ds.bind/Ds.show refs.
+<a id="L279"></a> 279  [&lt;RequireQualifiedAccess&gt;]
+<a id="L280"></a> 280  module Signals =
+<a id="L281"></a> 281    let [&lt;Literal&gt;] ViewingSessionId = &quot;viewingSessionId&quot;
+<a id="L282"></a> 282    /// Per-page connection id — generated at initial render and echoed by every
+<a id="L283"></a> 283    /// @post so the server can retarget THIS tab&#39;s SSE stream when the viewing
+<a id="L284"></a> 284    /// session signal changes (the dashboard is signal-driven; there is no
+<a id="L285"></a> 285    /// session query parameter anymore).
+<a id="L286"></a> 286    let [&lt;Literal&gt;] ClientId = &quot;clientId&quot;
+<a id="L287"></a> 287    let [&lt;Literal&gt;] Code = &quot;code&quot;
+<a id="L288"></a> 288    let [&lt;Literal&gt;] HelpVisible = &quot;helpVisible&quot;
+<a id="L289"></a> 289    let [&lt;Literal&gt;] SidebarOpen = &quot;sidebarOpen&quot;
+<a id="L290"></a> 290    /// The bottom dock&#39;s ceiling, as a CSS length (its initial value is `DockHeightDefault`, the length
+<a id="L291"></a> 291    /// the stylesheet starts with). Datastar writes it into a `style` attribute rather than JS poking
+<a id="L292"></a> 292    /// a custom property, so the drag is a signal and the inline script stays under its budget.
+<a id="L293"></a> 293    let [&lt;Literal&gt;] DockHeight = &quot;dockHeight&quot;
+<a id="L294"></a> 294    /// The dock&#39;s default ceiling: a quarter to a third of the screen, not two-thirds.
+<a id="L295"></a> 295    /// The signal starts here, double-click on the resize handle returns here, and a test holds the CSS to it.
+<a id="L296"></a> 296    let [&lt;Literal&gt;] DockHeightDefault = &quot;min(30vh, 18rem)&quot;
+<a id="L297"></a> 297    /// True while the dock&#39;s resize handle is being dragged, so pointermove knows a drag is live.
+<a id="L298"></a> 298    let [&lt;Literal&gt;] DockResizing = &quot;dockResizing&quot;
+<a id="L299"></a> 299    let [&lt;Literal&gt;] NewSessionDir = &quot;newSessionDir&quot;
+<a id="L300"></a> 300    let [&lt;Literal&gt;] ManualProjects = &quot;manualProjects&quot;
+<a id="L301"></a> 301    let [&lt;Literal&gt;] EvalLoading = &quot;evalLoading&quot;
+<a id="L302"></a> 302    let [&lt;Literal&gt;] DiscoverLoading = &quot;discoverLoading&quot;
+<a id="L303"></a> 303    let [&lt;Literal&gt;] CreateLoading = &quot;createLoading&quot;
+<a id="L304"></a> 304    /// Single in-flight signal shared by the eval-actions row (EVAL / RESET /
+<a id="L305"></a> 305    /// HARD_RESET) so every control is disabled while ANY action is running.
+<a id="L306"></a> 306    let [&lt;Literal&gt;] ActionLoading = &quot;actionLoading&quot;
+<a id="L307"></a> 307    /// The Cancel button&#39;s OWN in-flight indicator — deliberately separate from
+<a id="L308"></a> 308    /// ActionLoading. Cancel must stay clickable (and visible) for exactly the
+<a id="L309"></a> 309    /// duration ActionLoading is true; binding its own `disabled` to
+<a id="L310"></a> 310    /// ActionLoading would make it dead on arrival. This signal only guards
+<a id="L311"></a> 311    /// against double-submitting the cancel request itself.
+<a id="L312"></a> 312    let [&lt;Literal&gt;] CancelLoading = &quot;cancelLoading&quot;
+<a id="L313"></a> 313    let [&lt;Literal&gt;] ConfigLoading = &quot;configLoading&quot;
+<a id="L314"></a> 314    /// In-flight indicator for a Settings panel save/reset (Phase B2).
+<a id="L315"></a> 315    let [&lt;Literal&gt;] SettingsSaving = &quot;settingsSaving&quot;
+<a id="L316"></a> 316    /// Which layer a Settings edit targets: &quot;global&quot; or &quot;repo&quot; (Phase C1).
+<a id="L317"></a> 317    let [&lt;Literal&gt;] SettingsScope = &quot;settingsScope&quot;
+<a id="L318"></a> 318    /// The directory a &quot;this repo&quot; Settings edit writes to, set by the page from the session it was opened for.
+<a id="L319"></a> 319    let [&lt;Literal&gt;] SettingsRepoDir = &quot;settingsRepoDir&quot;
+<a id="L320"></a> 320    let [&lt;Literal&gt;] LiveTestingLoading = &quot;liveTestingLoading&quot;
+<a id="L321"></a> 321    /// In flight while the button in a hidden panel&#39;s reason line is waiting for its post to answer.
+<a id="L322"></a> 322    let [&lt;Literal&gt;] PanelActionLoading = &quot;panelActionLoading&quot;
+<a id="L323"></a> 323    let [&lt;Literal&gt;] TempLoading = &quot;tempLoading&quot;
+<a id="L324"></a> 324    let [&lt;Literal&gt;] Theme = &quot;theme&quot;
+<a id="L325"></a> 325    /// The &quot;Resume Previous&quot; list&#39;s chosen sort order (`PreviousSessionSort`,
+<a id="L326"></a> 326    /// `DashboardFragments.fs`) — re-seeded on every picker render so
+<a id="L327"></a> 327    /// Datastar&#39;s data-bind can never leave the `&lt;select&gt;` showing an order
+<a id="L328"></a> 328    /// the server didn&#39;t choose, mirroring `Signals.Theme`.
+<a id="L329"></a> 329    let [&lt;Literal&gt;] PreviousSort = &quot;previousSort&quot;
+<a id="L330"></a> 330    /// The workflow picker&#39;s picked value, set directly by its onchange handler
+<a id="L331"></a> 331    /// (`$workflowTarget = event.target.value`) BEFORE `@post` fires — a real
+<a id="L332"></a> 332    /// Datastar signal, not a JS-local `var` inside the second argument to
+<a id="L333"></a> 333    /// `@post`. Datastar&#39;s action plugins destructure only known option keys
+<a id="L334"></a> 334    /// (`payload`/`headers`/`contentType`/...) out of that second argument, so
+<a id="L335"></a> 335    /// an arbitrary `{workflowTarget: w}` there is silently dropped and never
+<a id="L336"></a> 336    /// reaches the server. Setting the signal puts the value into `@post`&#39;s
+<a id="L337"></a> 337    /// default payload (the current filtered signal set) instead — the same
+<a id="L338"></a> 338    /// `$sig = value` idiom the cursor-position tracker already uses
+<a id="L339"></a> 339    /// (`Signals.CursorPos`, the completions onEvent script).
+<a id="L340"></a> 340    let [&lt;Literal&gt;] WorkflowTarget = &quot;workflowTarget&quot;
+<a id="L341"></a> 341    let [&lt;Literal&gt;] CursorPos = &quot;cursorPos&quot;
+<a id="L342"></a> 342    let [&lt;Literal&gt;] TestFilter = &quot;testFilter&quot;
+<a id="L343"></a> 343    let [&lt;Literal&gt;] BindingsPanelOpen = &quot;bindingsPanelOpen&quot;
+<a id="L344"></a> 344    let [&lt;Literal&gt;] FrictionDrawerOpen = &quot;frictionDrawerOpen&quot;
+<a id="L345"></a> 345    // Accordion open/closed state — one signal per static &lt;details&gt; panel, so
+<a id="L346"></a> 346    // the panel survives the ~1s SSE-fallback morph (see signalDetails).
+<a id="L347"></a> 347    let [&lt;Literal&gt;] AlarmBannerOpen = &quot;alarmBannerOpen&quot;
+<a id="L348"></a> 348    let [&lt;Literal&gt;] FailureNarrativesOpen = &quot;failureNarrativesOpen&quot;
+<a id="L349"></a> 349    let [&lt;Literal&gt;] FilmstripOpen = &quot;filmstripOpen&quot;
+<a id="L350"></a> 350    let [&lt;Literal&gt;] DiagnosticsOpen = &quot;diagnosticsOpen&quot;
+<a id="L351"></a> 351    let [&lt;Literal&gt;] EvaluateSectionOpen = &quot;evaluateSectionOpen&quot;
+<a id="L352"></a> 352    /// Reveals the eval performance detail (avg/min/max, percentiles, eval-to-pixel
+<a id="L353"></a> 353    /// latency) — hidden by default; perf is noise unless you&#39;re chasing a slowdown.
+<a id="L354"></a> 354    let [&lt;Literal&gt;] PerfStatsOpen = &quot;perfStatsOpen&quot;
+<a id="L355"></a> 355    let [&lt;Literal&gt;] NewSessionOpen = &quot;newSessionOpen&quot;
+<a id="L356"></a> 356    let [&lt;Literal&gt;] HotReloadFilesOpen = &quot;hotReloadFilesOpen&quot;
+<a id="L357"></a> 357    let [&lt;Literal&gt;] FrictionPanelOpen = &quot;frictionPanelOpen&quot;
+<a id="L358"></a> 358    let [&lt;Literal&gt;] FrictionHistoryOpen = &quot;frictionHistoryOpen&quot;
+<a id="L359"></a> 359    let [&lt;Literal&gt;] SessionContextOpen = &quot;sessionContextOpen&quot;
+<a id="L360"></a> 360    let [&lt;Literal&gt;] SessionContextAssembliesOpen = &quot;sessionContextAssembliesOpen&quot;
+<a id="L361"></a> 361    let [&lt;Literal&gt;] SessionContextNamespacesOpen = &quot;sessionContextNamespacesOpen&quot;
+<a id="L362"></a> 362    /// Failed-opens is expanded by default — a warning the user should see, not
+<a id="L363"></a> 363    /// hide behind a click.
+<a id="L364"></a> 364    let [&lt;Literal&gt;] SessionContextFailedOpensOpen = &quot;sessionContextFailedOpensOpen&quot;
+<a id="L365"></a> 365    let [&lt;Literal&gt;] SessionContextTimingOpen = &quot;sessionContextTimingOpen&quot;
+<a id="L366"></a> 366    let [&lt;Literal&gt;] SessionContextFilesOpen = &quot;sessionContextFilesOpen&quot;
+<a id="L367"></a> 367    let [&lt;Literal&gt;] ShadowedBindingsOpen = &quot;shadowedBindingsOpen&quot;
+<a id="L368"></a> 368    let [&lt;Literal&gt;] CohortPanelOpen = &quot;cohortPanelOpen&quot;
+<a id="L369"></a> 369    let [&lt;Literal&gt;] HygienePanelOpen = &quot;hygienePanelOpen&quot;
+<a id="L370"></a> 370    /// The cohort matrix&#39;s character-grid fallback (&#167;6.5 &quot;an image is not a
+<a id="L371"></a> 371    /// document&quot;) — collapsed by default; the PNG picture is the primary view.
+<a id="L372"></a> 372    let [&lt;Literal&gt;] CohortMatrixTextOpen = &quot;cohortMatrixTextOpen&quot;
+<a id="L373"></a> 373    /// The territory map&#39;s text-legend fallback (&#167;6.5 &quot;a picture is not a
+<a id="L374"></a> 374    /// document&quot;, applied to the territory SVG the same way the matrix&#39;s
+<a id="L375"></a> 375    /// character grid applies to its PNG) — collapsed by default.
+<a id="L376"></a> 376    let [&lt;Literal&gt;] CohortTerritoryTextOpen = &quot;cohortTerritoryTextOpen&quot;
+<a id="L377"></a> 377    let [&lt;Literal&gt;] CohortLanesPanelOpen = &quot;cohortLanesPanelOpen&quot;
+<a id="L378"></a> 378    let [&lt;Literal&gt;] CohortTrunkOpen = &quot;cohortTrunkOpen&quot;
+<a id="L379"></a> 379    /// The lane view&#39;s text-legend fallback (&#167;6.5 &quot;a picture is not a
+<a id="L380"></a> 380    /// document&quot;), same convention as `CohortTerritoryTextOpen` — collapsed by
+<a id="L381"></a> 381    /// default.
+<a id="L382"></a> 382    let [&lt;Literal&gt;] CohortLanesTextOpen = &quot;cohortLanesTextOpen&quot;
+<a id="L383"></a> 383    /// The time-scrubber&#39;s viewed ledger seq (&#167;6.5, Phase 2 item 16) — &quot;&quot; (the
+<a id="L384"></a> 384    /// default) means this tab is live; a numeric string means this tab has
+<a id="L385"></a> 385    /// scrubbed to that past seq. Per-tab, like `ViewingSessionId`: two tabs
+<a id="L386"></a> 386    /// scrubbing to different seqs (or one live, one scrubbed) never interfere
+<a id="L387"></a> 387    /// with each other — see `DashboardStreamCommand.SetCohortViewingSeq`.
+<a id="L388"></a> 388    let [&lt;Literal&gt;] CohortViewingSeq = &quot;cohortViewingSeq&quot;
+<a id="L389"></a> 389    let [&lt;Literal&gt;] FrictionEndpoint = &quot;frictionEndpoint&quot;
+<a id="L390"></a> 390    let [&lt;Literal&gt;] FrictionToken = &quot;frictionToken&quot;
+<a id="L391"></a> 391    let [&lt;Literal&gt;] FrictionEdits = &quot;frictionEdits&quot;
+<a id="L392"></a> 392    let [&lt;Literal&gt;] FrictionSending = &quot;frictionSending&quot;
+<a id="L393"></a> 393    /// Dashboard connection state — true when SSE stream is alive, false when
+<a id="L394"></a> 394    /// disconnected. Set by connectionMonitorScript on fetch failure. The
+<a id="L395"></a> 395    /// browser-side type system: when connected=false, NO UI element may show
+<a id="L396"></a> 396    /// &quot;Ready&quot; or &quot;No session&quot; — only the disconnected overlay is legal.
+<a id="L397"></a> 397    let [&lt;Literal&gt;] Connected = &quot;connected&quot;
+<a id="L398"></a> 398    /// In-flight indicator for the workflow switcher (`WorkflowSwitch`) — its
+<a id="L399"></a> 399    /// own signal, not shared with `ActionLoading`, because a workflow switch
+<a id="L400"></a> 400    /// restarts the session (seconds, sometimes a rebuild) and must not grey
+<a id="L401"></a> 401    /// out EVAL/RESET while it runs, nor be greyed out BY them.
+<a id="L402"></a> 402    let [&lt;Literal&gt;] WorkflowSwitchLoading = &quot;workflowSwitchLoading&quot;
+<a id="L403"></a> 403    // Chat-style scrolling of the output panel (see `OutputFollow`). The three
+<a id="L404"></a> 404    // `OutputFeed*` signals are the server&#39;s: `renderOutputForSession` renders
+<a id="L405"></a> 405    // them onto #output-panel, so every morph carries the current values. The
+<a id="L406"></a> 406    // others are the browser&#39;s own and live in the shell outside #main, so no
+<a id="L407"></a> 407    // morph can touch them. All of them start with `_`, which tells Datastar to
+<a id="L408"></a> 408    // keep them out of the signals it sends with every @post: they&#39;re display
+<a id="L409"></a> 409    // state, and the backend has no use for them.
+<a id="L410"></a> 410    /// Server: the session the output panel is showing.
+<a id="L411"></a> 411    let [&lt;Literal&gt;] OutputFeedSession = &quot;_outputFeedSession&quot;
+<a id="L412"></a> 412    /// Server: how many evals have finished in that session.
+<a id="L413"></a> 413    let [&lt;Literal&gt;] OutputFeedEvals = &quot;_outputFeedEvals&quot;
+<a id="L414"></a> 414    /// Server: changes whenever the rendered output changes, so following
+<a id="L415"></a> 415    /// works for output that isn&#39;t an eval result (app logs, printfn).
+<a id="L416"></a> 416    let [&lt;Literal&gt;] OutputFeedRev = &quot;_outputFeedRev&quot;
+<a id="L417"></a> 417    /// Browser: true while the panel sits at the bottom and follows new output.
+<a id="L418"></a> 418    let [&lt;Literal&gt;] OutputPinned = &quot;_outputPinned&quot;
+<a id="L419"></a> 419    /// Browser: `OutputFeedEvals` as it was when you scrolled away.
+<a id="L420"></a> 420    let [&lt;Literal&gt;] OutputSeenEvals = &quot;_outputSeenEvals&quot;
+<a id="L421"></a> 421    /// Browser: the session the pinned state belongs to. When the panel
+<a id="L422"></a> 422    /// switches to another session, following starts over.
+<a id="L423"></a> 423    let [&lt;Literal&gt;] OutputFollowSession = &quot;_outputFollowSession&quot;
+<a id="L424"></a> 424    /// Browser: the panel&#39;s scrollTop at the last scroll event, so the scroll
+<a id="L425"></a> 425    /// handler can tell you moving up from the layout moving under you.
+<a id="L426"></a> 426    let [&lt;Literal&gt;] OutputScrollTop = &quot;_outputScrollTop&quot;
+<a id="L427"></a> 427    /// Browser: the panel&#39;s scrollHeight at the last scroll event. A morph that
+<a id="L428"></a> 428    /// replaces the panel&#39;s content makes it briefly shorter, the browser clamps
+<a id="L429"></a> 429    /// scrollTop down to fit, and that scroll event looks exactly like you
+<a id="L430"></a> 430    /// scrolling up. The one thing that tells them apart is the height shrinking.
+<a id="L431"></a> 431    let [&lt;Literal&gt;] OutputScrollHeight = &quot;_outputScrollHeight&quot;
+<a id="L432"></a> 432  
+<a id="L433"></a> 433  /// Pure logic for the dashboard&#39;s workflow switcher (sagefs-ux-roast.md
+<a id="L434"></a> 434  /// Island A item 3 / this session&#39;s Island B item 2 — &quot;the dashboard cannot
+<a id="L435"></a> 435  /// see the workflow at all&quot; badge upgraded to a real control). Deliberately
+<a id="L436"></a> 436  /// has no dependency on `DashboardSnapshot`&#39;s `WorkflowLabel: string` field:
+<a id="L437"></a> 437  /// the picker only needs to compare each option&#39;s OWN label against the
+<a id="L438"></a> 438  /// current session&#39;s label to decide which `&lt;option&gt;` is selected, so no
+<a id="L439"></a> 439  /// new required field had to be threaded through every existing
+<a id="L440"></a> 440  /// `DashboardSnapshot` literal across the test suite.
+<a id="L441"></a> 441  [&lt;RequireQualifiedAccess&gt;]
+<a id="L442"></a> 442  module WorkflowSwitch =
+<a id="L443"></a> 443    /// The three workflows the dashboard picker offers, in display order.
+<a id="L444"></a> 444    let options : WorkflowTypes.SessionWorkflow list =
+<a id="L445"></a> 445      [ WorkflowTypes.SessionWorkflow.Interactive
+<a id="L446"></a> 446        WorkflowTypes.SessionWorkflow.LiveTesting
+<a id="L447"></a> 447        WorkflowTypes.SessionWorkflow.HotReload WorkflowTypes.BrowserRefreshConfig.defaults ]
+<a id="L448"></a> 448  
+<a id="L449"></a> 449    /// The exact string `POST /api/sessions/{sid}/workflow` accepts (one of
+<a id="L450"></a> 450    /// `WorkflowTypes.SessionWorkflow.tryOfString`&#39;s canonical aliases) — NOT
+<a id="L451"></a> 451    /// the display label, which contains spaces `tryOfString` does not accept.
+<a id="L452"></a> 452    let requestValue = function
+<a id="L453"></a> 453      | WorkflowTypes.SessionWorkflow.Interactive -&gt; &quot;interactive&quot;
+<a id="L454"></a> 454      | WorkflowTypes.SessionWorkflow.LiveTesting -&gt; &quot;livetesting&quot;
+<a id="L455"></a> 455      | WorkflowTypes.SessionWorkflow.HotReload _ -&gt; &quot;hotreload&quot;
+<a id="L456"></a> 456  
+<a id="L457"></a> 457    /// Parse the response body `POST /api/sessions/{sid}/workflow` returns
+<a id="L458"></a> 458    /// (`McpServer.fs`&#39;s `mapSessionRoutes`) into the plain `Result&lt;string,
+<a id="L459"></a> 459    /// string&gt;` shape every other `DashboardActions` member already uses. Two
+<a id="L460"></a> 460    /// distinct failure shapes exist on that route and both must parse: a
+<a id="L461"></a> 461    /// direct `{success:false; error}` (unrecognized workflow / malformed
+<a id="L462"></a> 462    /// session id) and a bare `SageFsError.toJson` object `{case; fields;
+<a id="L463"></a> 463    /// message; suggestedAction}` with no `success` key at all (e.g.
+<a id="L464"></a> 464    /// session-not-found). Never throws: an unreadable body degrades to a
+<a id="L465"></a> 465    /// generic message naming the HTTP status rather than crashing the
+<a id="L466"></a> 466    /// handler — the switch may already have happened or not, but the
+<a id="L467"></a> 467    /// dashboard must always be able to show SOMETHING.
+<a id="L468"></a> 468    let parseResponse (statusCode: int) (body: string) : Result&lt;string, string&gt; =
+<a id="L469"></a> 469      try
+<a id="L470"></a> 470        use doc = System.Text.Json.JsonDocument.Parse(body)
+<a id="L471"></a> 471        let root = doc.RootElement
+<a id="L472"></a> 472        let tryStr (name: string) =
+<a id="L473"></a> 473          match root.TryGetProperty(name) with
+<a id="L474"></a> 474          | true, p when p.ValueKind = System.Text.Json.JsonValueKind.String -&gt; Some (p.GetString())
+<a id="L475"></a> 475          | _ -&gt; None
+<a id="L476"></a> 476        let succeeded =
+<a id="L477"></a> 477          match root.TryGetProperty(&quot;success&quot;) with
+<a id="L478"></a> 478          | true, p -&gt; p.ValueKind = System.Text.Json.JsonValueKind.True
+<a id="L479"></a> 479          | false, _ -&gt; false
+<a id="L480"></a> 480        match succeeded with
+<a id="L481"></a> 481        | true -&gt;
+<a id="L482"></a> 482          let workflow = tryStr &quot;workflow&quot; |&gt; Option.defaultValue &quot;&quot;
+<a id="L483"></a> 483          tryStr &quot;message&quot;
+<a id="L484"></a> 484          |&gt; Option.defaultValue (sprintf &quot;Switched to %s&quot; workflow)
+<a id="L485"></a> 485          |&gt; Ok
+<a id="L486"></a> 486        | false -&gt;
+<a id="L487"></a> 487          tryStr &quot;error&quot;
+<a id="L488"></a> 488          |&gt; Option.orElse (tryStr &quot;message&quot;)
+<a id="L489"></a> 489          |&gt; Option.defaultValue (sprintf &quot;Workflow switch failed (HTTP %d)&quot; statusCode)
+<a id="L490"></a> 490          |&gt; Error
+<a id="L491"></a> 491      with _ -&gt;
+<a id="L492"></a> 492        Error (sprintf &quot;Workflow switch returned an unreadable response (HTTP %d)&quot; statusCode)
+<a id="L493"></a> 493  
+<a id="L494"></a> 494  /// Directory autocomplete for the New Session working-directory input. `split`
+<a id="L495"></a> 495  /// is pure and unit-tested; `suggest` adds the one filesystem read.
+<a id="L496"></a> 496  [&lt;RequireQualifiedAccess&gt;]
+<a id="L497"></a> 497  module DirSuggest =
+<a id="L498"></a> 498    /// Split a partial path into (directory-to-list, name-prefix). A path ending
+<a id="L499"></a> 499    /// in a separator lists that directory&#39;s children; otherwise the last segment
+<a id="L500"></a> 500    /// is a case-insensitive prefix filter within its parent. Pure.
+<a id="L501"></a> 501    let split (partial: string) : string * string =
+<a id="L502"></a> 502      let p = (partial |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;).Trim()
+<a id="L503"></a> 503      if p = &quot;&quot; then &quot;&quot;, &quot;&quot;
+<a id="L504"></a> 504      elif p.EndsWith &quot;/&quot; || p.EndsWith(string System.IO.Path.DirectorySeparatorChar) then p, &quot;&quot;
+<a id="L505"></a> 505      else
+<a id="L506"></a> 506        let dir = System.IO.Path.GetDirectoryName p
+<a id="L507"></a> 507        let name = System.IO.Path.GetFileName p
+<a id="L508"></a> 508        (if isNull dir then &quot;&quot; else dir), name
+<a id="L509"></a> 509  
+<a id="L510"></a> 510    /// Matching subdirectories for a partial path. Fail-safe (any error → []),
+<a id="L511"></a> 511    /// directories only, capped at 20, sorted by name. Empty input → no
+<a id="L512"></a> 512    /// suggestions (don&#39;t spam the picker before the user has typed anything).
+<a id="L513"></a> 513    let suggest (partial: string) : string list =
+<a id="L514"></a> 514      let p = (partial |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;).Trim()
+<a id="L515"></a> 515      if p = &quot;&quot; then [] else
+<a id="L516"></a> 516      let dir, prefix = split p
+<a id="L517"></a> 517      let dirToList =
+<a id="L518"></a> 518        if dir = &quot;&quot; then (if p.StartsWith &quot;/&quot; then &quot;/&quot; else System.Environment.CurrentDirectory)
+<a id="L519"></a> 519        else dir
+<a id="L520"></a> 520      try
+<a id="L521"></a> 521        System.IO.Directory.GetDirectories dirToList
+<a id="L522"></a> 522        |&gt; Array.filter (fun d -&gt; (System.IO.Path.GetFileName d).StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase))
+<a id="L523"></a> 523        |&gt; Array.sortBy System.IO.Path.GetFileName
+<a id="L524"></a> 524        |&gt; Array.truncate 20
+<a id="L525"></a> 525        |&gt; Array.toList
+<a id="L526"></a> 526      with _ -&gt; []
+<a id="L527"></a> 527  
+<a id="L528"></a> 528  /// Precomputed syntax-color RGB → CSS class lookup (eliminates 12-branch if/elif chain)
+<a id="L529"></a> 529  let syntaxColorLookup =
+<a id="L530"></a> 530    let t = Theme.defaults
+<a id="L531"></a> 531    dict [
+<a id="L532"></a> 532      Theme.hexToRgb t.SynKeyword, &quot;syn-keyword&quot;
+<a id="L533"></a> 533      Theme.hexToRgb t.SynString, &quot;syn-string&quot;
+<a id="L534"></a> 534      Theme.hexToRgb t.SynComment, &quot;syn-comment&quot;
+<a id="L535"></a> 535      Theme.hexToRgb t.SynNumber, &quot;syn-number&quot;
+<a id="L536"></a> 536      Theme.hexToRgb t.SynOperator, &quot;syn-operator&quot;
+<a id="L537"></a> 537      Theme.hexToRgb t.SynType, &quot;syn-type&quot;
+<a id="L538"></a> 538      Theme.hexToRgb t.SynFunction, &quot;syn-function&quot;
+<a id="L539"></a> 539      Theme.hexToRgb t.SynModule, &quot;syn-module&quot;
+<a id="L540"></a> 540      Theme.hexToRgb t.SynAttribute, &quot;syn-attribute&quot;
+<a id="L541"></a> 541      Theme.hexToRgb t.SynPunctuation, &quot;syn-punctuation&quot;
+<a id="L542"></a> 542      Theme.hexToRgb t.SynConstant, &quot;syn-constant&quot;
+<a id="L543"></a> 543      Theme.hexToRgb t.SynProperty, &quot;syn-property&quot;
+<a id="L544"></a> 544    ]
+<a id="L545"></a> 545  
+<a id="L546"></a> 546  let defaultThemeName = &quot;Kanagawa&quot;
+<a id="L547"></a> 547  
+<a id="L548"></a> 548  /// Discriminated union for output line kinds — replaces stringly-typed matching.
+<a id="L549"></a> 549  type OutputLineKind =
+<a id="L550"></a> 550    | ResultLine
+<a id="L551"></a> 551    | ErrorLine
+<a id="L552"></a> 552    | InfoLine
+<a id="L553"></a> 553    | SystemLine
+<a id="L554"></a> 554  
+<a id="L555"></a> 555  module OutputLineKind =
+<a id="L556"></a> 556    let fromString (s: string) =
+<a id="L557"></a> 557      match s.ToLowerInvariant() with
+<a id="L558"></a> 558      | &quot;result&quot; -&gt; ResultLine
+<a id="L559"></a> 559      | &quot;error&quot; -&gt; ErrorLine
+<a id="L560"></a> 560      | &quot;info&quot; -&gt; InfoLine
+<a id="L561"></a> 561      | _ -&gt; SystemLine
+<a id="L562"></a> 562  
+<a id="L563"></a> 563    let toCssClass = function
+<a id="L564"></a> 564      | ResultLine -&gt; &quot;output-result&quot;
+<a id="L565"></a> 565      | ErrorLine -&gt; &quot;output-error&quot;
+<a id="L566"></a> 566      | InfoLine -&gt; &quot;output-info&quot;
+<a id="L567"></a> 567      | SystemLine -&gt; &quot;output-system&quot;
+<a id="L568"></a> 568  
+<a id="L569"></a> 569  /// Parsed output line with typed kind.
+<a id="L570"></a> 570  type OutputLine = {
+<a id="L571"></a> 571    Timestamp: string option
+<a id="L572"></a> 572    Kind: OutputLineKind
+<a id="L573"></a> 573    Text: string
+<a id="L574"></a> 574  }
+<a id="L575"></a> 575  
+<a id="L576"></a> 576  /// Chat-style scrolling for the output panel, the way a chat app does it.
+<a id="L577"></a> 577  /// Sitting at the bottom, the panel follows new output. Scrolled up, it holds
+<a id="L578"></a> 578  /// still, and a pill over the bottom counts the evals that landed since you
+<a id="L579"></a> 579  /// scrolled away (&quot;3 new evals ↓&quot;). Click it, or scroll back down yourself,
+<a id="L580"></a> 580  /// and it follows again.
+<a id="L581"></a> 581  ///
+<a id="L582"></a> 582  /// The split of who owns what is the whole trick. The server owns the facts:
+<a id="L583"></a> 583  /// which session the panel shows, how many evals have finished there, and a
+<a id="L584"></a> 584  /// revision of the rendered output. They ride on #output-panel as Datastar
+<a id="L585"></a> 585  /// signals, so every fat morph of #main re-renders them. The browser owns only
+<a id="L586"></a> 586  /// what the server can&#39;t know: whether you&#39;re pinned to the bottom, and the
+<a id="L587"></a> 587  /// eval count at the moment you scrolled away. Those are signals declared in
+<a id="L588"></a> 588  /// the shell, outside #main, so a morph never resets them. The pill is the
+<a id="L589"></a> 589  /// difference between the two counts.
+<a id="L590"></a> 590  ///
+<a id="L591"></a> 591  /// Everything here is either pure F# or a Datastar expression built from the
+<a id="L592"></a> 592  /// same constants, so the browser&#39;s pill text and `pillLabel` can&#39;t drift.
+<a id="L593"></a> 593  [&lt;RequireQualifiedAccess&gt;]
+<a id="L594"></a> 594  module OutputFollow =
+<a id="L595"></a> 595    /// How close to the bottom still counts as &quot;at the bottom&quot;. A few px of
+<a id="L596"></a> 596    /// slack, so sub-pixel rounding at odd zoom levels never unpins you.
+<a id="L597"></a> 597    let atBottomTolerancePx = 24
+<a id="L598"></a> 598  
+<a id="L599"></a> 599    let [&lt;Literal&gt;] private OneEval = &quot;new eval&quot;
+<a id="L600"></a> 600    let [&lt;Literal&gt;] private ManyEvals = &quot;new evals&quot;
+<a id="L601"></a> 601    let [&lt;Literal&gt;] private DownArrow = &quot;↓&quot;
+<a id="L602"></a> 602  
+<a id="L603"></a> 603    /// The pill&#39;s accessible name. It says what clicking does; the count is in
+<a id="L604"></a> 604    /// the visible text and in the polite live region.
+<a id="L605"></a> 605    let [&lt;Literal&gt;] JumpLabel = &quot;Jump to the newest output&quot;
+<a id="L606"></a> 606  
+<a id="L607"></a> 607    /// Evals that finished since you scrolled away. Never negative: a smaller
+<a id="L608"></a> 608    /// count than the one you left (a restarted daemon) just means none.
+<a id="L609"></a> 609    let unseenEvals (finished: int) (seenWhenScrolledAway: int) =
+<a id="L610"></a> 610      max 0 (finished - seenWhenScrolledAway)
+<a id="L611"></a> 611  
+<a id="L612"></a> 612    /// &quot;1 new eval ↓&quot;, &quot;3 new evals ↓&quot;.
+<a id="L613"></a> 613    let pillLabel (unseen: int) =
+<a id="L614"></a> 614      match unseen with
+<a id="L615"></a> 615      | 1 -&gt; sprintf &quot;%d %s %s&quot; unseen OneEval DownArrow
+<a id="L616"></a> 616      | n -&gt; sprintf &quot;%d %s %s&quot; n ManyEvals DownArrow
+<a id="L617"></a> 617  
+<a id="L618"></a> 618    /// `unseenEvals`, in the browser.
+<a id="L619"></a> 619    let unseenExpr =
+<a id="L620"></a> 620      sprintf &quot;Math.max(0, $%s - $%s)&quot; Signals.OutputFeedEvals Signals.OutputSeenEvals
+<a id="L621"></a> 621  
+<a id="L622"></a> 622    /// `pillLabel`, in the browser.
+<a id="L623"></a> 623    let pillLabelExpr =
+<a id="L624"></a> 624      sprintf &quot;(n =&gt; n + (n === 1 ? &#39; %s&#39; : &#39; %s&#39;) + &#39; %s&#39;)(%s)&quot; OneEval ManyEvals DownArrow unseenExpr
+<a id="L625"></a> 625  
+<a id="L626"></a> 626    /// The pill shows only while you&#39;re scrolled up and something new landed.
+<a id="L627"></a> 627    let pillShowExpr =
+<a id="L628"></a> 628      sprintf &quot;!$%s &amp;&amp; %s &gt; 0&quot; Signals.OutputPinned unseenExpr
+<a id="L629"></a> 629  
+<a id="L630"></a> 630    /// Text for the polite live region: the pill label while it shows, empty
+<a id="L631"></a> 631    /// otherwise. It only changes when the count does, so a screen reader hears
+<a id="L632"></a> 632    /// one short update per new eval and nothing while you&#39;re following.
+<a id="L633"></a> 633    let announceExpr =
+<a id="L634"></a> 634      sprintf &quot;(%s) ? %s : &#39;&#39;&quot; pillShowExpr pillLabelExpr
+<a id="L635"></a> 635  
+<a id="L636"></a> 636    /// Clicking the pill re-pins. The follow effect does the actual jump.
+<a id="L637"></a> 637    let jumpExpr = sprintf &quot;$%s = true&quot; Signals.OutputPinned
+<a id="L638"></a> 638  
+<a id="L639"></a> 639    /// On every scroll of the panel. Reaching the bottom pins. Only moving UP
+<a id="L640"></a> 640    /// unpins, never just &quot;not at the bottom&quot;: opening the Evaluate section
+<a id="L641"></a> 641    /// shrinks the panel, and Chrome&#39;s scroll anchoring fires a scroll event for
+<a id="L642"></a> 642    /// that with you suddenly 180px off the bottom. Found dogfooding at phone
+<a id="L643"></a> 643    /// width, where the first eval after opening Evaluate didn&#39;t follow. Wheel,
+<a id="L644"></a> 644    /// keys, touch and scrollbar drags all move scrollTop up; a layout change
+<a id="L645"></a> 645    /// under you doesn&#39;t. Our own jump to the bottom lands here and confirms the
+<a id="L646"></a> 646    /// pin.
+<a id="L647"></a> 647    ///
+<a id="L648"></a> 648    /// Moving up only unpins when the panel did not get SHORTER. A morph that
+<a id="L649"></a> 649    /// replaces the panel&#39;s content shrinks it for a moment, the browser clamps
+<a id="L650"></a> 650    /// scrollTop down to fit, and that scroll event reads as &quot;moved up&quot;. It is
+<a id="L651"></a> 651    /// not: nobody touched the panel. Measured in the gate: after a fill the panel
+<a id="L652"></a> 652    /// sat 370px, then 109px, from the bottom and stayed there, because the
+<a id="L653"></a> 653    /// follow was already off. A real scroll up leaves scrollHeight the same or
+<a id="L654"></a> 654    /// bigger, so it still unpins.
+<a id="L655"></a> 655    let scrollExpr =
+<a id="L656"></a> 656      sprintf
+<a id="L657"></a> 657        &quot;var t = el.scrollTop, h = el.scrollHeight; h - t - el.clientHeight &lt;= %d ? ($%s = true) : (t &lt; $%s - 1 &amp;&amp; h &gt;= $%s &amp;&amp; ($%s = false)); $%s = t; $%s = h&quot;
+<a id="L658"></a> 658        atBottomTolerancePx Signals.OutputPinned Signals.OutputScrollTop Signals.OutputScrollHeight Signals.OutputPinned Signals.OutputScrollTop Signals.OutputScrollHeight
+<a id="L659"></a> 659  
+<a id="L660"></a> 660    /// Runs on #output-panel whenever the server&#39;s feed signals or the pin
+<a id="L661"></a> 661    /// change. A different session starts over pinned. Pinned, it records the
+<a id="L662"></a> 662    /// current count as seen and jumps to the bottom. `behavior: &#39;instant&#39;`
+<a id="L663"></a> 663    /// matters: a smooth scroll fires scroll events on the way down, and those
+<a id="L664"></a> 664    /// would read &quot;not at the bottom yet&quot; and unpin you mid-jump.
+<a id="L665"></a> 665    let followEffectExpr =
+<a id="L666"></a> 666      sprintf
+<a id="L667"></a> 667        &quot;$%s !== $%s &amp;&amp; ($%s = $%s, $%s = true); $%s; $%s &amp;&amp; ($%s = $%s, el.scrollTo({ top: el.scrollHeight, behavior: &#39;instant&#39; }))&quot;
+<a id="L668"></a> 668        Signals.OutputFeedSession Signals.OutputFollowSession
+<a id="L669"></a> 669        Signals.OutputFollowSession Signals.OutputFeedSession Signals.OutputPinned
+<a id="L670"></a> 670        Signals.OutputFeedRev
+<a id="L671"></a> 671        Signals.OutputPinned Signals.OutputSeenEvals Signals.OutputFeedEvals
+<a id="L672"></a> 672  
+<a id="L673"></a> 673    /// Runs once on #output-panel, when the page first makes it. A panel that follows the output stays at the bottom when
+<a id="L674"></a> 674    /// its OWN box changes size too: the Evaluate box opening under it, an eval&#39;s answer appearing there, the window
+<a id="L675"></a> 675    /// being resized. The browser does not do this for you (the scroll position stays and the bottom moves away), and the
+<a id="L676"></a> 676    /// follow effect above only runs when the output or the pin changes, so without this the newest line stayed hidden
+<a id="L677"></a> 677    /// below the fold until the next output. Pinned only, so a reader who scrolled up is never moved. One observer per
+<a id="L678"></a> 678    /// element, however many times the page applies the attribute.
+<a id="L679"></a> 679    let resizeFollowExpr =
+<a id="L680"></a> 680      sprintf
+<a id="L681"></a> 681        &quot;el.followResize || (el.followResize = new ResizeObserver(() =&gt; { $%s &amp;&amp; el.scrollTo({ top: el.scrollHeight, behavior: &#39;instant&#39; }) }), el.followResize.observe(el))&quot;
+<a id="L682"></a> 682        Signals.OutputPinned
+<a id="L683"></a> 683  
+<a id="L684"></a> 684    /// A revision of the rendered output: changes when any line does. Following
+<a id="L685"></a> 685    /// keys off it, so output that isn&#39;t an eval result still follows.
+<a id="L686"></a> 686    /// Deterministic (FNV-1a) rather than `String.GetHashCode`, which is
+<a id="L687"></a> 687    /// randomized per process and would make render snapshots unstable.
+<a id="L688"></a> 688    let contentRev (lines: OutputLine list) : int =
+<a id="L689"></a> 689      let mutable h = 2166136261u
+<a id="L690"></a> 690      let mix (s: string) =
+<a id="L691"></a> 691        for c in s do
+<a id="L692"></a> 692          h &lt;- (h ^^^ uint32 c) * 16777619u
+<a id="L693"></a> 693        h &lt;- (h ^^^ 10u) * 16777619u
+<a id="L694"></a> 694      for line in lines do
+<a id="L695"></a> 695        line.Timestamp |&gt; Option.iter mix
+<a id="L696"></a> 696        mix line.Text
+<a id="L697"></a> 697      int (h &gt;&gt;&gt; 1)
+<a id="L698"></a> 698  
+<a id="L699"></a> 699  /// Discriminated union for diagnostic severity.
+<a id="L700"></a> 700  type DiagSeverity =
+<a id="L701"></a> 701    | DiagError
+<a id="L702"></a> 702    | DiagWarning
+<a id="L703"></a> 703  
+<a id="L704"></a> 704  module DiagSeverity =
+<a id="L705"></a> 705    let fromString (s: string) =
+<a id="L706"></a> 706      match s.ToLowerInvariant() with
+<a id="L707"></a> 707      | &quot;error&quot; -&gt; DiagError
+<a id="L708"></a> 708      | _ -&gt; DiagWarning
+<a id="L709"></a> 709  
+<a id="L710"></a> 710    let toCssClass = function
+<a id="L711"></a> 711      | DiagError -&gt; &quot;diag-error&quot;
+<a id="L712"></a> 712      | DiagWarning -&gt; &quot;diag-warning&quot;
+<a id="L713"></a> 713  
+<a id="L714"></a> 714    let toIcon = function
+<a id="L715"></a> 715      | DiagError -&gt; Glyphs.text Glyph.Fail
+<a id="L716"></a> 716      | DiagWarning -&gt; Glyphs.text Glyph.Warn
+<a id="L717"></a> 717  
+<a id="L718"></a> 718  /// Parsed diagnostic with typed severity.
+<a id="L719"></a> 719  type Diagnostic = {
+<a id="L720"></a> 720    Severity: DiagSeverity
+<a id="L721"></a> 721    Message: string
+<a id="L722"></a> 722    Line: int
+<a id="L723"></a> 723    Col: int
+<a id="L724"></a> 724  }
+<a id="L725"></a> 725  
+<a id="L726"></a> 726  module Diagnostic =
+<a id="L727"></a> 727    /// Convert a core Features.Diagnostics.Diagnostic to a dashboard Diagnostic.
+<a id="L728"></a> 728    let fromFeatureDiag (d: Features.Diagnostics.Diagnostic) : Diagnostic =
+<a id="L729"></a> 729      { Severity =
+<a id="L730"></a> 730          match d.Severity with
+<a id="L731"></a> 731          | Features.Diagnostics.DiagnosticSeverity.Blocking -&gt; DiagError
+<a id="L732"></a> 732          | _ -&gt; DiagWarning
+<a id="L733"></a> 733        Message = d.Message
+<a id="L734"></a> 734        Line = d.Range.StartLine
+<a id="L735"></a> 735        Col = d.Range.StartColumn }
+<a id="L736"></a> 736  
+<a id="L737"></a> 737  /// Outcome of a single FSI evaluation.
+<a id="L738"></a> 738  type EvalOutcome = EvalSuccess | EvalError | EvalCancelled
+<a id="L739"></a> 739  
+<a id="L740"></a> 740  /// View model for a single filmstrip frame — one eval in the session history.
+<a id="L741"></a> 741  type FilmstripEntry = {
+<a id="L742"></a> 742    Index: int
+<a id="L743"></a> 743    Label: string
+<a id="L744"></a> 744    DurationMs: int64
+<a id="L745"></a> 745    Outcome: EvalOutcome
+<a id="L746"></a> 746    Timestamp: System.DateTimeOffset
+<a id="L747"></a> 747  }
+<a id="L748"></a> 748  
+<a id="L749"></a> 749  /// Eval statistics view model — pre-computed for rendering.
+<a id="L750"></a> 750  type EvalStatsView = {
+<a id="L751"></a> 751    Count: int
+<a id="L752"></a> 752    AvgMs: float
+<a id="L753"></a> 753    MinMs: float
+<a id="L754"></a> 754    MaxMs: float
+<a id="L755"></a> 755    /// Unicode sparkline of recent eval durations (e.g. &quot;▁▂▃▄█&quot;). Empty when no evals.
+<a id="L756"></a> 756    Sparkline: string
+<a id="L757"></a> 757    /// P50 latency in ms (median). None when no evals.
+<a id="L758"></a> 758    P50Ms: float option
+<a id="L759"></a> 759    /// P95 latency in ms. None when fewer than 2 evals.
+<a id="L760"></a> 760    P95Ms: float option
+<a id="L761"></a> 761  }
+<a id="L762"></a> 762  
+<a id="L763"></a> 763  module EvalStatsView =
+<a id="L764"></a> 764    /// Combine raw EvalStats with EvalTimeline stats into a unified view model.
+<a id="L765"></a> 765    let fromStats (evalStats: SageFs.Affordances.EvalStats) (timelineStats: SageFs.Features.EvalTimeline.TimelineStats) : EvalStatsView =
+<a id="L766"></a> 766      let avg =
+<a id="L767"></a> 767        match evalStats.EvalCount &gt; 0 with
+<a id="L768"></a> 768        | true -&gt; evalStats.TotalDuration.TotalMilliseconds / float evalStats.EvalCount
+<a id="L769"></a> 769        | false -&gt; 0.0
+<a id="L770"></a> 770      { Count = evalStats.EvalCount
+<a id="L771"></a> 771        AvgMs = avg
+<a id="L772"></a> 772        MinMs = evalStats.MinDuration.TotalMilliseconds
+<a id="L773"></a> 773        MaxMs = evalStats.MaxDuration.TotalMilliseconds
+<a id="L774"></a> 774        Sparkline = timelineStats.Sparkline
+<a id="L775"></a> 775        P50Ms = timelineStats.P50Ms
+<a id="L776"></a> 776        P95Ms = timelineStats.P95Ms }
+<a id="L777"></a> 777  
+<a id="L778"></a> 778  /// A moment the page counts from. The server sends WHEN, and the browser works out how long ago, on its own
+<a id="L779"></a> 779  /// clock; a server that rendered &quot;5m&quot; would render a different string a minute later for the same state.
+<a id="L780"></a> 780  [&lt;RequireQualifiedAccess&gt;]
+<a id="L781"></a> 781  type Since =
+<a id="L782"></a> 782    /// There is nothing to count from, so no elapsed time is shown at all.
+<a id="L783"></a> 783    | Unknown
+<a id="L784"></a> 784    /// Milliseconds since the Unix epoch, UTC.
+<a id="L785"></a> 785    | At of epochMs: int64
+<a id="L786"></a> 786  
+<a id="L787"></a> 787  module Since =
+<a id="L788"></a> 788    let ofUtc (moment: DateTime) : Since =
+<a id="L789"></a> 789      Since.At (DateTimeOffset(DateTime.SpecifyKind(moment, DateTimeKind.Utc)).ToUnixTimeMilliseconds())
+<a id="L790"></a> 790  
+<a id="L791"></a> 791    let ofOffset (moment: DateTimeOffset) : Since = Since.At (moment.ToUnixTimeMilliseconds())
+<a id="L792"></a> 792  
+<a id="L793"></a> 793  /// Numbers that move with no change of state, so they never go inside the HTML.
+<a id="L794"></a> 794  ///
+<a id="L795"></a> 795  /// The daemon&#39;s resident set moves on nearly every render (measured on an idle daemon: &quot;181MB&quot;, &quot;184MB&quot;,
+<a id="L796"></a> 796  /// &quot;186MB&quot; on consecutive pushes, every one of them a full morph for a number nobody asked to be
+<a id="L797"></a> 797  /// interrupted by). The HTML carries an empty element and a `Ds.text` expression over a signal named
+<a id="L798"></a> 798  /// here; the server patches the signal on the heartbeat, and only when the value moved.
+<a id="L799"></a> 799  module TelemetrySignals =
+<a id="L800"></a> 800    /// The daemon&#39;s own resident set, in MB.
+<a id="L801"></a> 801    let DaemonMemoryMb = &quot;daemonMemoryMb&quot;
+<a id="L802"></a> 802  
+<a id="L803"></a> 803    /// A session&#39;s worker resident set, in MB. A session id is hex, so the name is a valid identifier
+<a id="L804"></a> 804    /// and `$workerRssMb_0a2b3c4d` reads in an expression.
+<a id="L805"></a> 805    let workerRssMb (id: WorkerProtocol.SessionId) : string = &quot;workerRssMb_&quot; + WorkerProtocol.SessionId.value id
+<a id="L806"></a> 806  
+<a id="L807"></a> 807    /// &quot;181MB&quot; (with `prefix` before it), or nothing until the first sample has arrived.
+<a id="L808"></a> 808    let textExpr (signal: string) (prefix: string) : string =
+<a id="L809"></a> 809      sprintf &quot;$%s ? &#39;%s&#39; + $%s + &#39;MB&#39; : &#39;&#39;&quot; signal prefix signal
+<a id="L810"></a> 810  
+<a id="L811"></a> 811  /// One telemetry value on its way to the browser: the signal to patch and its value in MB.
+<a id="L812"></a> 812  type TelemetrySample = { Signal: string; Megabytes: int }
+<a id="L813"></a> 813  
+<a id="L814"></a> 814  /// Daemon health view model — pre-computed for rendering.
+<a id="L815"></a> 815  type DaemonHealthView = {
+<a id="L816"></a> 816    Version: string
+<a id="L817"></a> 817    MemoryMB: int
+<a id="L818"></a> 818    /// When the daemon started: a constant for the life of the process, so the bar renders the same bytes
+<a id="L819"></a> 819    /// however long it has been up. The ticking &quot;up 5m&quot; is worked out in the browser.
+<a id="L820"></a> 820    StartedAt: Since
+<a id="L821"></a> 821    OverallHealth: Features.OverallHealth
+<a id="L822"></a> 822    SessionCount: int
+<a id="L823"></a> 823    /// Per-session summaries for the health panel rows.
+<a id="L824"></a> 824    SessionSummaries: Features.SessionHealthSummary list
+<a id="L825"></a> 825    /// Total tests passing, if live testing is active.
+<a id="L826"></a> 826    TestsPassed: int option
+<a id="L827"></a> 827    /// Total tests failing, if live testing is active.
+<a id="L828"></a> 828    TestsFailed: int option
+<a id="L829"></a> 829    /// What the daemon&#39;s own telemetry says about the daemon, worst first.
+<a id="L830"></a> 830    /// One line each, already phrased (&quot;worker_rss broken went up: baseline
+<a id="L831"></a> 831    /// 412 (&#177;38), now 51700 ...&quot;), so the panel says which signal and by how
+<a id="L832"></a> 832    /// much rather than just turning a dot yellow.
+<a id="L833"></a> 833    Anomalies: string list
+<a id="L834"></a> 834    /// Components the daemon depends on that have reported a failure, shown in the header in words. `OverallHealth` already
+<a id="L835"></a> 835    /// counts them, so the label and these lines cannot disagree.
+<a id="L836"></a> 836    ComponentFailures: Features.ComponentWatch.Failure list
+<a id="L837"></a> 837    /// What happened, if anything, when `worker_rss` went Broken this run —
+<a id="L838"></a> 838    /// &quot;captured at &lt;path&gt;&quot;, &quot;skipped: &lt;reason&gt;&quot;, &quot;failed: &lt;reason&gt;&quot;, or
+<a id="L839"></a> 839    /// `None` if RSS has never gone Broken this run. See `GcDumpWatch`.
+<a id="L840"></a> 840    GcDumpNote: string option
+<a id="L841"></a> 841  }
+<a id="L842"></a> 842  
+<a id="L843"></a> 843  module DaemonHealthView =
+<a id="L844"></a> 844    /// Build a DaemonHealthView from a raw HealthSnapshot and the moment the daemon started. The start
+<a id="L845"></a> 845    /// comes from the caller, not from `snap.Uptime`: an uptime sampled now and subtracted from a clock
+<a id="L846"></a> 846    /// read a moment later gives a start that differs by a few milliseconds on every call.
+<a id="L847"></a> 847    let fromSnapshot (startedAt: DateTimeOffset) (snap: Features.HealthSnapshot) : DaemonHealthView =
+<a id="L848"></a> 848      let overallHealth = Features.DaemonHealth.overallStatus snap
+<a id="L849"></a> 849      let (testsPassed, testsFailed) =
+<a id="L850"></a> 850        match snap.LiveTestingSummary with
+<a id="L851"></a> 851        | Some lt -&gt; (Some lt.Passed, Some lt.Failed)
+<a id="L852"></a> 852        | None -&gt; (None, None)
+<a id="L853"></a> 853      { Version = snap.Version
+<a id="L854"></a> 854        MemoryMB = snap.MemoryMB
+<a id="L855"></a> 855        StartedAt = Since.ofOffset startedAt
+<a id="L856"></a> 856        OverallHealth = overallHealth
+<a id="L857"></a> 857        SessionCount = snap.SessionSummaries.Length
+<a id="L858"></a> 858        SessionSummaries = snap.SessionSummaries
+<a id="L859"></a> 859        TestsPassed = testsPassed
+<a id="L860"></a> 860        TestsFailed = testsFailed
+<a id="L861"></a> 861        Anomalies = snap.Anomalies |&gt; List.choose Features.HealthAnomaly.describe
+<a id="L862"></a> 862        ComponentFailures = snap.ComponentFailures
+<a id="L863"></a> 863        GcDumpNote =
+<a id="L864"></a> 864          snap.GcDumpOutcome
+<a id="L865"></a> 865          |&gt; Option.map (function
+<a id="L866"></a> 866            | Features.GcDumpCapture.CaptureOutcome.Captured path -&gt; sprintf &quot;captured at %s&quot; path
+<a id="L867"></a> 867            | Features.GcDumpCapture.CaptureOutcome.Skipped reason -&gt; sprintf &quot;skipped: %s&quot; reason
+<a id="L868"></a> 868            | Features.GcDumpCapture.CaptureOutcome.Failed reason -&gt; sprintf &quot;failed: %s&quot; reason) }
+<a id="L869"></a> 869  
+<a id="L870"></a> 870  /// A single failure narrative entry for the dashboard panel.
+<a id="L871"></a> 871  type FailureNarrativeEntry = {
+<a id="L872"></a> 872    TestName: string
+<a id="L873"></a> 873    Summary: string
+<a id="L874"></a> 874    /// Formatted time since the test last passed (e.g. &quot;5 minutes ago&quot;), if known.
+<a id="L875"></a> 875    TimeSinceLabel: string option
+<a id="L876"></a> 876    /// Human-readable causal change labels (e.g. &quot;symbol: Foo.bar&quot;, &quot;file: Baz.fs&quot;).
+<a id="L877"></a> 877    CausalLabels: string list
+<a id="L878"></a> 878    HasPropertyViolation: bool
+<a id="L879"></a> 879  }
+<a id="L880"></a> 880  
+<a id="L881"></a> 881  module FailureNarrativeEntry =
+<a id="L882"></a> 882    /// Format a TimeSpan into a human-readable &quot;ago&quot; label.
+<a id="L883"></a> 883    let formatTimeSince (ts: TimeSpan option) : string option =
+<a id="L884"></a> 884      match ts with
+<a id="L885"></a> 885      | None -&gt; None
+<a id="L886"></a> 886      | Some ts when ts.TotalSeconds &lt; 60.0 -&gt; Some &quot;just now&quot;
+<a id="L887"></a> 887      | Some ts when ts.TotalMinutes &lt; 60.0 -&gt; Some (sprintf &quot;%d minutes ago&quot; (int ts.TotalMinutes))
+<a id="L888"></a> 888      | Some ts -&gt; Some (sprintf &quot;%d hours ago&quot; (int ts.TotalHours))
+<a id="L889"></a> 889  
+<a id="L890"></a> 890    // Unknown produces no label — keeps CausalLabels structurally empty for no-data entries
+<a id="L891"></a> 891    let private formatCausalChange (cc: Features.LiveTesting.CausalChange) : string option =
+<a id="L892"></a> 892      match cc with
+<a id="L893"></a> 893      | Features.LiveTesting.CausalChange.SymbolChanged sym -&gt; Some (sprintf &quot;symbol: %s&quot; sym)
+<a id="L894"></a> 894      | Features.LiveTesting.CausalChange.FileChanged (file: string) -&gt; Some (sprintf &quot;file: %s&quot; (System.IO.Path.GetFileName file))
+<a id="L895"></a> 895      | Features.LiveTesting.CausalChange.Unknown -&gt; None
+<a id="L896"></a> 896  
+<a id="L897"></a> 897    /// Build a FailureNarrativeEntry from a test name and its FailureNarrative.
+<a id="L898"></a> 898    let fromNarrative (testName: string) (narrative: Features.LiveTesting.FailureNarrative) : FailureNarrativeEntry =
+<a id="L899"></a> 899      { TestName = testName
+<a id="L900"></a> 900        Summary = narrative.Summary
+<a id="L901"></a> 901        TimeSinceLabel = formatTimeSince narrative.TimeSinceLastPass
+<a id="L902"></a> 902        CausalLabels = narrative.CausalChanges |&gt; List.choose formatCausalChange
+<a id="L903"></a> 903        HasPropertyViolation = narrative.PropertyViolation.IsSome }
+<a id="L904"></a> 904  
+<a id="L905"></a> 905    /// True when this entry has actual diagnostic context worth showing.
+<a id="L906"></a> 906    /// Entries with no time-since, no causal context, and no property violation are noise.
+<a id="L907"></a> 907    let isMeaningful (entry: FailureNarrativeEntry) =
+<a id="L908"></a> 908      entry.TimeSinceLabel.IsSome || not entry.CausalLabels.IsEmpty || entry.HasPropertyViolation
+<a id="L909"></a> 909  
+<a id="L910"></a> 910  /// View model for the failure narratives dashboard panel.
+<a id="L911"></a> 911  type FailureNarrativesPanelView = {
+<a id="L912"></a> 912    /// Entries with actual diagnostic context — capped at 10 for display.
+<a id="L913"></a> 913    Entries: FailureNarrativeEntry list
+<a id="L914"></a> 914    /// Total failures across all tests (including suppressed no-baseline entries).
+<a id="L915"></a> 915    TotalFailureCount: int
+<a id="L916"></a> 916    /// Number of failures suppressed due to having no diagnostic context.
+<a id="L917"></a> 917    SuppressedCount: int
+<a id="L918"></a> 918  }
+<a id="L919"></a> 919  
+<a id="L920"></a> 920  module FailureNarrativesPanelView =
+<a id="L921"></a> 921    /// Build from a list of (testName, FailureNarrative) pairs.
+<a id="L922"></a> 922    /// Caps display at 10; all failures are shown (diagnostic context is optional).
+<a id="L923"></a> 923    let fromNarratives (pairs: (string * Features.LiveTesting.FailureNarrative) list) : FailureNarrativesPanelView =
+<a id="L924"></a> 924      let all = pairs |&gt; List.map (fun (name, narr) -&gt; FailureNarrativeEntry.fromNarrative name narr)
+<a id="L925"></a> 925      { Entries = all |&gt; List.truncate 10
+<a id="L926"></a> 926        TotalFailureCount = all.Length
+<a id="L927"></a> 927        SuppressedCount = 0 }
+<a id="L928"></a> 928  
+<a id="L929"></a> 929  /// Pipeline stage outcome — success or failure with an error message.
+<a id="L930"></a> 930  [&lt;Struct&gt;]
+<a id="L931"></a> 931  type StageOutcome =
+<a id="L932"></a> 932    | StageSuccess
+<a id="L933"></a> 933    | StageFailure of error: string
+<a id="L934"></a> 934  
+<a id="L935"></a> 935  /// A single eval pipeline stage for railway visualization.
+<a id="L936"></a> 936  [&lt;Struct&gt;]
+<a id="L937"></a> 937  type PipelineStageView = {
+<a id="L938"></a> 938    Name: string
+<a id="L939"></a> 939    DurationMs: float
+<a id="L940"></a> 940    Outcome: StageOutcome
+<a id="L941"></a> 941  }
+<a id="L942"></a> 942  
+<a id="L943"></a> 943  /// Railway visualization view model — the complete eval pipeline trace.
+<a id="L944"></a> 944  type PipelineRailwayView = {
+<a id="L945"></a> 945    Stages: PipelineStageView list
+<a id="L946"></a> 946    TotalMs: float
+<a id="L947"></a> 947  }
+<a id="L948"></a> 948  
+<a id="L949"></a> 949  module PipelineRailwayView =
+<a id="L950"></a> 950    /// Build from the raw (name * durationMs) list emitted by EvalTraced events.
+<a id="L951"></a> 951    let fromStages (stages: (string * float) list) (totalMs: float) : PipelineRailwayView =
+<a id="L952"></a> 952      { Stages =
+<a id="L953"></a> 953          stages
+<a id="L954"></a> 954          |&gt; List.map (fun (name, ms) -&gt;
+<a id="L955"></a> 955            { Name = name; DurationMs = ms; Outcome = StageSuccess })
+<a id="L956"></a> 956        TotalMs = totalMs }
+<a id="L957"></a> 957  
+<a id="L958"></a> 958    /// Build from stages where the last stage failed.
+<a id="L959"></a> 959    let fromStagesWithFailure (stages: (string * float) list) (totalMs: float) (failedStage: string) (error: string) : PipelineRailwayView =
+<a id="L960"></a> 960      { Stages =
+<a id="L961"></a> 961          stages
+<a id="L962"></a> 962          |&gt; List.map (fun (name, ms) -&gt;
+<a id="L963"></a> 963            match name = failedStage with
+<a id="L964"></a> 964            | true -&gt; { Name = name; DurationMs = ms; Outcome = StageFailure error }
+<a id="L965"></a> 965            | false -&gt; { Name = name; DurationMs = ms; Outcome = StageSuccess })
+<a id="L966"></a> 966        TotalMs = totalMs }
+<a id="L967"></a> 967  
+<a id="L968"></a> 968    let empty : PipelineRailwayView = { Stages = []; TotalMs = SageFs.Timeouts.notRun.TotalMilliseconds }
+<a id="L969"></a> 969  
+<a id="L970"></a> 970  /// Discover .fsproj and .sln/.slnx files in a directory.
+<a id="L971"></a> 971  type DiscoveredProjects = {
+<a id="L972"></a> 972    WorkingDir: string
+<a id="L973"></a> 973    Solutions: string list
+<a id="L974"></a> 974    Projects: string list
+<a id="L975"></a> 975  }
+<a id="L976"></a> 976  
+<a id="L977"></a> 977  /// Path segments that are never a project a user wants to load: build output,
+<a id="L978"></a> 978  /// VCS/tooling state, package caches, and sibling git worktrees. THE canonical
+<a id="L979"></a> 979  /// list — `McpAdapter.projectNoiseSegments` delegates here so discovery cannot
+<a id="L980"></a> 980  /// mean two different things on two surfaces (it used to: the dashboard offered
+<a id="L981"></a> 981  /// `.worktrees/*` copies of the repo&#39;s own projects, the MCP walk did not).
+<a id="L982"></a> 982  let projectNoiseSegments : Set&lt;string&gt; =
+<a id="L983"></a> 983    Set.ofList [ &quot;bin&quot;; &quot;obj&quot;; &quot;.git&quot;; &quot;.claude&quot;; &quot;.vs&quot;; &quot;.idea&quot;; &quot;node_modules&quot;; &quot;packages&quot;; &quot;.fable&quot;; &quot;.fake&quot;; &quot;.worktrees&quot; ]
+<a id="L984"></a> 984  
+<a id="L985"></a> 985  /// True if any path segment is build/worktree/tooling noise.
+<a id="L986"></a> 986  let isNoiseProjectPath (path: string) : bool =
+<a id="L987"></a> 987    path.Split([| &#39;/&#39;; &#39;\\&#39; |]) |&gt; Array.exists projectNoiseSegments.Contains
+<a id="L988"></a> 988  
+<a id="L989"></a> 989  let discoverProjects (workingDir: string) : DiscoveredProjects =
+<a id="L990"></a> 990    let projects =
+<a id="L991"></a> 991      try
+<a id="L992"></a> 992        // Pruned BEFORE descending (SafeDirectoryWalk), not filtered after a
+<a id="L993"></a> 993        // full recursive `EnumerateFiles(_, _, AllDirectories)` — that walked
+<a id="L994"></a> 994        // (and, given a directory symlink cycle, never stopped walking)
+<a id="L995"></a> 995        // exactly the noise this was supposed to skip. A live process dump
+<a id="L996"></a> 996        // caught this walk following Wine&#39;s `dosdevices/z:` -&gt; `/` back into
+<a id="L997"></a> 997        // itself when the daemon was started from $HOME.
+<a id="L998"></a> 998        // Noise is judged on the path INSIDE the searched directory. The walk hands over absolute paths, and a
+<a id="L999"></a> 999        // directory that sits under a folder called `.claude`, `packages` or `bin` (every agent worktree does)
+<a id="L1000"></a>1000        // would otherwise be pruned whole, finding nothing, because of where it lives and not what is in it.
+<a id="L1001"></a>1001        let isNoiseInside (path: string) = isNoiseProjectPath (Path.GetRelativePath(workingDir, path))
+<a id="L1002"></a>1002        let result = SafeDirectoryWalk.walkFiles workingDir (fun p -&gt; p.EndsWith(&quot;.fsproj&quot;, StringComparison.OrdinalIgnoreCase)) isNoiseInside SafeDirectoryWalk.Bounds.standard
+<a id="L1003"></a>1003        if result.Truncated then
+<a id="L1004"></a>1004          Log.warn &quot;[Discovery] Project walk in %s hit its depth/entry bound — some projects may be missing. %s is not a project tree if this keeps happening.&quot; workingDir workingDir
+<a id="L1005"></a>1005        result.Files
+<a id="L1006"></a>1006        |&gt; List.map (fun p -&gt; Path.GetRelativePath(workingDir, p))
+<a id="L1007"></a>1007        |&gt; List.sortBy (fun p -&gt; (p.Split([| &#39;/&#39;; &#39;\\&#39; |]).Length, p.ToLowerInvariant()))
+<a id="L1008"></a>1008      with ex -&gt;
+<a id="L1009"></a>1009        Log.warn &quot;[Discovery] Project enumeration failed in %s: %s (%s)\n%s&quot; workingDir ex.Message (ex.GetType().Name) (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L1010"></a>1010        []
+<a id="L1011"></a>1011    let solutions =
+<a id="L1012"></a>1012      try
+<a id="L1013"></a>1013        Directory.EnumerateFiles(workingDir)
+<a id="L1014"></a>1014        |&gt; Seq.filter (fun f -&gt;
+<a id="L1015"></a>1015          let ext = Path.GetExtension(f).ToLowerInvariant()
+<a id="L1016"></a>1016          ext = &quot;.sln&quot; || ext = &quot;.slnx&quot;)
+<a id="L1017"></a>1017        |&gt; Seq.map Path.GetFileName
+<a id="L1018"></a>1018        |&gt; Seq.toList
+<a id="L1019"></a>1019      with ex -&gt;
+<a id="L1020"></a>1020        Log.warn &quot;[Discovery] Project enumeration failed in %s: %s (%s)\n%s&quot; workingDir ex.Message (ex.GetType().Name) (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L1021"></a>1021        []
+<a id="L1022"></a>1022    { WorkingDir = workingDir; Solutions = solutions; Projects = projects }
+<a id="L1023"></a>1023  
+<a id="L1024"></a>1024  /// Pre-formatted agent badge for dashboard rendering.
+<a id="L1025"></a>1025  /// Populated at snapshot time from AgentPresence + AgentFreshness.
+<a id="L1026"></a>1026  type AgentBadge = {
+<a id="L1027"></a>1027    Name: string
+<a id="L1028"></a>1028    IntentLabel: string
+<a id="L1029"></a>1029    CssClass: string
+<a id="L1030"></a>1030    DetailLabel: string
+<a id="L1031"></a>1031  }
+<a id="L1032"></a>1032  
+<a id="L1033"></a>1033  /// Display-level session status for the dashboard sidebar. This is the one
+<a id="L1034"></a>1034  /// SessionDisplayStatus type (SessionDisplay.fs, namespace SageFs), brought
+<a id="L1035"></a>1035  /// into scope by `open SageFs` above, along with its companion module
+<a id="L1036"></a>1036  /// (label/cssClass/ofSessionState) declared next to it. It used to be
+<a id="L1037"></a>1037  /// redeclared here with its own reason-less Faulted/Lost/Stopped cases, so
+<a id="L1038"></a>1038  /// the sidebar and the MCP/TUI event stream could disagree about the same
+<a id="L1039"></a>1039  /// session (roast-4 #6).
+<a id="L1040"></a>1040  /// Distinct from SessionState (daemon lifecycle) and WorkerProtocol.SessionStatus (wire protocol).
+<a id="L1041"></a>1041  
+<a id="L1042"></a>1042  /// The session the dashboard is showing, or the fact that no session is in play. The header badge and the main area
+<a id="L1043"></a>1043  /// match on this instead of on a state string and an empty session id.
+<a id="L1044"></a>1044  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1045"></a>1045  type SessionInView =
+<a id="L1046"></a>1046    /// Nothing is viewed: the dashboard shows the session picker inside the full shell.
+<a id="L1047"></a>1047    | NoSessionInPlay
+<a id="L1048"></a>1048    /// A session is viewed. `state` is the daemon&#39;s coarse state (the badge&#39;s words, which clients wait on, such as
+<a id="L1049"></a>1049    /// &quot;Ready&quot;); `display` is the same status the session&#39;s card shows, with the fault&#39;s reason when it has one (the
+<a id="L1050"></a>1050    /// badge&#39;s colour, and what the main area says when the session faulted).
+<a id="L1051"></a>1051    ///
+<a id="L1052"></a>1052    /// `readiness` joins that state with what is known about the build the session runs (`Readiness.decide`): a Ready session
+<a id="L1053"></a>1053    /// whose files changed after its build reads &quot;Ready, running older code&quot; in a caution tone, and every surface that names
+<a id="L1054"></a>1054    /// the session&#39;s readiness reads this one value.
+<a id="L1055"></a>1055    | InPlay of state: SessionState * display: SessionDisplayStatus * readiness: Readiness
+<a id="L1056"></a>1056  
+<a id="L1057"></a>1057  module ToneStyle =
+<a id="L1058"></a>1058    /// The badge class for a tone: green for healthy, the caution colour for a warning, red for failure only.
+<a id="L1059"></a>1059    let cssClass (tone: ReadinessTone) : string =
+<a id="L1060"></a>1060      match tone with
+<a id="L1061"></a>1061      | ReadinessTone.Healthy -&gt; &quot;status-ready&quot;
+<a id="L1062"></a>1062      | ReadinessTone.Caution -&gt; &quot;status-notice&quot;
+<a id="L1063"></a>1063      | ReadinessTone.Failing -&gt; &quot;status-faulted&quot;
+<a id="L1064"></a>1064      | ReadinessTone.Quiet -&gt; &quot;status-idle&quot;
+<a id="L1065"></a>1065  
+<a id="L1066"></a>1066    /// A glyph for a tone, for a line of text that cannot carry a colour (the daemon health bar). The word beside it says the
+<a id="L1067"></a>1067    /// same thing, so the glyph is never the only signal.
+<a id="L1068"></a>1068    let glyph (tone: ReadinessTone) : string =
+<a id="L1069"></a>1069      match tone with
+<a id="L1070"></a>1070      | ReadinessTone.Healthy -&gt; Glyphs.text Glyph.Pass
+<a id="L1071"></a>1071      | ReadinessTone.Caution -&gt; Glyphs.text Glyph.Warn
+<a id="L1072"></a>1072      | ReadinessTone.Failing -&gt; Glyphs.text Glyph.Fail
+<a id="L1073"></a>1073      | ReadinessTone.Quiet -&gt; Glyphs.text Glyph.Stopped
+<a id="L1074"></a>1074  
+<a id="L1075"></a>1075    /// The glyph for a readiness: warming up and evaluating keep their own, everything else follows its tone.
+<a id="L1076"></a>1076    let readinessGlyph (readiness: Readiness) : string =
+<a id="L1077"></a>1077      match readiness with
+<a id="L1078"></a>1078      | Readiness.InState SessionState.WarmingUp -&gt; Glyphs.text Glyph.Busy
+<a id="L1079"></a>1079      | Readiness.InState SessionState.Evaluating -&gt; Glyphs.text Glyph.Busy
+<a id="L1080"></a>1080      | Readiness.InState SessionState.Faulted
+<a id="L1081"></a>1081      | Readiness.InState SessionState.Uninitialized
+<a id="L1082"></a>1082      | Readiness.InState SessionState.Ready
+<a id="L1083"></a>1083      | Readiness.ReadyCurrent
+<a id="L1084"></a>1084      | Readiness.ReadyOlderCode
+<a id="L1085"></a>1085      | Readiness.ReadyRebuilding
+<a id="L1086"></a>1086      | Readiness.ReadyReplBehindApp
+<a id="L1087"></a>1087      | Readiness.ReadyUnchecked -&gt; glyph (Readiness.tone readiness)
+<a id="L1088"></a>1088  
+<a id="L1089"></a>1089  module SessionInView =
+<a id="L1090"></a>1090    /// The CSS class for the header status badge. A session that is simply ready, or in another state, takes the card&#39;s class
+<a id="L1091"></a>1091    /// for the same status, so the badge cannot say green over a session whose card says faulted. A Ready session that is
+<a id="L1092"></a>1092    /// not known to run current code takes its readiness&#39;s tone, so it is never green.
+<a id="L1093"></a>1093    let badgeCssClass (view: SessionInView) : string =
+<a id="L1094"></a>1094      match view with
+<a id="L1095"></a>1095      | SessionInView.NoSessionInPlay -&gt; &quot;status-idle&quot;
+<a id="L1096"></a>1096      | SessionInView.InPlay(_, display, readiness) -&gt;
+<a id="L1097"></a>1097        match readiness with
+<a id="L1098"></a>1098        | Readiness.InState _
+<a id="L1099"></a>1099        | Readiness.ReadyCurrent -&gt; SessionDisplayStatus.cssClass display
+<a id="L1100"></a>1100        | Readiness.ReadyOlderCode
+<a id="L1101"></a>1101        | Readiness.ReadyRebuilding
+<a id="L1102"></a>1102        | Readiness.ReadyReplBehindApp
+<a id="L1103"></a>1103        | Readiness.ReadyUnchecked -&gt; ToneStyle.cssClass (Readiness.tone readiness)
+<a id="L1104"></a>1104  
+<a id="L1105"></a>1105    /// The words in the header status badge: the daemon&#39;s own state words, which clients wait on (&quot;Ready&quot;), and for a Ready
+<a id="L1106"></a>1106    /// session that is not known to run current code, what is wrong in plain words.
+<a id="L1107"></a>1107    let badgeLabel (view: SessionInView) : string =
+<a id="L1108"></a>1108      match view with
+<a id="L1109"></a>1109      | SessionInView.NoSessionInPlay -&gt; &quot;No session&quot;
+<a id="L1110"></a>1110      | SessionInView.InPlay(_, _, readiness) -&gt;
+<a id="L1111"></a>1111        // A Ready session&#39;s qualification is the second fact (`liveNote`), so the badge says only the engine&#39;s word.
+<a id="L1112"></a>1112        match Readiness.qualification readiness with
+<a id="L1113"></a>1113        | Some _ -&gt; &quot;Ready&quot;
+<a id="L1114"></a>1114        | None -&gt; Readiness.label readiness
+<a id="L1115"></a>1115  
+<a id="L1116"></a>1116    /// The header&#39;s second fact, said beside the badge and apart from it. &quot;Ready&quot; is the engine&#39;s word: loaded, and able to take
+<a id="L1117"></a>1117    /// work. Whether the session runs what the files say is another fact, and it gets its own words, so the badge keeps the word
+<a id="L1118"></a>1118    /// clients wait on. Said only when it is true. Every other readiness already names what is wrong in its own words, and a
+<a id="L1119"></a>1119    /// session with no session in play has nothing to be live. A Ready session that is not known to run current code says what is
+<a id="L1120"></a>1120    /// wrong in the same place, with the caution glyph.
+<a id="L1121"></a>1121    let liveNote (view: SessionInView) : (Glyph * string) option =
+<a id="L1122"></a>1122      match view with
+<a id="L1123"></a>1123      | SessionInView.NoSessionInPlay -&gt; None
+<a id="L1124"></a>1124      | SessionInView.InPlay(_, _, readiness) -&gt;
+<a id="L1125"></a>1125        match readiness with
+<a id="L1126"></a>1126        // &quot;live&quot; here means the session runs what the files say, which is a different fact from the Hot reload and Live testing modes
+<a id="L1127"></a>1127        // the sidebar names, so the words say &quot;matches your files&quot;: &quot;all changes live&quot; beside &quot;Hot reload: off&quot; read as a contradiction.
+<a id="L1128"></a>1128        | Readiness.ReadyCurrent -&gt; Some (Glyph.Pass, &quot;session matches your files&quot;)
+<a id="L1129"></a>1129        | Readiness.ReadyOlderCode
+<a id="L1130"></a>1130        | Readiness.ReadyRebuilding
+<a id="L1131"></a>1131        | Readiness.ReadyReplBehindApp
+<a id="L1132"></a>1132        | Readiness.ReadyUnchecked -&gt;
+<a id="L1133"></a>1133          Readiness.qualification readiness |&gt; Option.map (fun phrase -&gt; Glyph.Warn, phrase)
+<a id="L1134"></a>1134        | Readiness.InState _ -&gt; None
+<a id="L1135"></a>1135  
+<a id="L1136"></a>1136  /// What a sidebar card knows about whether the files on disk are ahead of the build its session runs (`SourceState`).
+<a id="L1137"></a>1137  /// Reading it takes the worker&#39;s own warmup report (a worker round trip), which the push loop pays only for the session
+<a id="L1138"></a>1138  /// being viewed. A card for any other session says so rather than guessing: it is not a card whose build is current.
+<a id="L1139"></a>1139  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1140"></a>1140  type CardSource =
+<a id="L1141"></a>1141    | Read of SourceState
+<a id="L1142"></a>1142    | NotReadOnThisCard
+<a id="L1143"></a>1143  
+<a id="L1144"></a>1144  module CardSource =
+<a id="L1145"></a>1145    /// What can be done about the card&#39;s build, from the one decision (`Remedy.ofSource`) the card&#39;s button and the live
+<a id="L1146"></a>1146    /// bindings pane&#39;s note both read. A card whose source was not read offers nothing.
+<a id="L1147"></a>1147    let remedy (source: CardSource) : Remedy =
+<a id="L1148"></a>1148      match source with
+<a id="L1149"></a>1149      | CardSource.Read state -&gt; Remedy.ofSource state
+<a id="L1150"></a>1150      | CardSource.NotReadOnThisCard -&gt; Remedy.NothingToDo
+<a id="L1151"></a>1151  
+<a id="L1152"></a>1152  /// The &quot;Rebuild and reload&quot; control and the note that carries it. It is the dashboard&#39;s own hard reset with a rebuild (the same
+<a id="L1153"></a>1153  /// route the evaluate popover&#39;s button posts to), drawn in two places that read one decision: on the viewed session&#39;s card, and in
+<a id="L1154"></a>1154  /// the live bindings pane&#39;s bar, where the warning is felt.
+<a id="L1155"></a>1155  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1156"></a>1156  type RemedyPlace =
+<a id="L1157"></a>1157    | OnCard
+<a id="L1158"></a>1158    | InPaneBar
+<a id="L1159"></a>1159  
+<a id="L1160"></a>1160  module RebuildRemedy =
+<a id="L1161"></a>1161    let route = &quot;/dashboard/hard-reset&quot;
+<a id="L1162"></a>1162    let words = &quot;Rebuild and reload&quot;
+<a id="L1163"></a>1163  
+<a id="L1164"></a>1164    /// The button. Each place has its own test id and its own class, so a journey finds each one and the stylesheet sizes each.
+<a id="L1165"></a>1165    let button (place: RemedyPlace) : XmlNode =
+<a id="L1166"></a>1166      let testId, cssClass =
+<a id="L1167"></a>1167        match place with
+<a id="L1168"></a>1168        | RemedyPlace.OnCard -&gt; &quot;session-card-rebuild&quot;, &quot;session-btn session-card-source-action&quot;
+<a id="L1169"></a>1169        | RemedyPlace.InPaneBar -&gt; &quot;live-pane-rebuild&quot;, &quot;session-btn live-pane-rebuild&quot;
+<a id="L1170"></a>1170      Elem.button
+<a id="L1171"></a>1171        [ Attr.class&#39; cssClass
+<a id="L1172"></a>1172          Attr.type&#39; &quot;button&quot;
+<a id="L1173"></a>1173          Sink.attr &quot;data-testid&quot; (UserText.ofString testId)
+<a id="L1174"></a>1174          Attr.create &quot;aria-label&quot; &quot;Rebuild and reload: rebuild the project and restart this session, so everything the files hold is live. Values you set in the session go back to the file&#39;s.&quot;
+<a id="L1175"></a>1175          Ds.indicator Signals.ActionLoading
+<a id="L1176"></a>1176          Ds.attr&#39; (&quot;disabled&quot;, &quot;$actionLoading&quot;)
+<a id="L1177"></a>1177          Sink.onClick (Sink.post route) ]
+<a id="L1178"></a>1178        [ Elem.span [ Ds.show &quot;$actionLoading&quot; ] [ Text.enc (Glyphs.lead Glyph.Busy) ]
+<a id="L1179"></a>1179          Elem.span [ Ds.show &quot;!$actionLoading&quot; ] [ Text.raw &quot;↻ &quot; ]
+<a id="L1180"></a>1180          Text.raw words ]
+<a id="L1181"></a>1181  
+<a id="L1182"></a>1182    /// The note for the live bindings pane&#39;s bar: what is wrong in a few words, and the button. Nothing when there is nothing to do.
+<a id="L1183"></a>1183    let paneNote (remedy: Remedy) : XmlNode =
+<a id="L1184"></a>1184      match remedy with
+<a id="L1185"></a>1185      | Remedy.NothingToDo -&gt; Text.raw &quot;&quot;
+<a id="L1186"></a>1186      | Remedy.RebuildAndReload -&gt;
+<a id="L1187"></a>1187        Elem.span
+<a id="L1188"></a>1188          [ Attr.class&#39; &quot;live-pane-stale&quot;
+<a id="L1189"></a>1189            Attr.create &quot;data-testid&quot; &quot;live-pane-stale&quot;
+<a id="L1190"></a>1190            Attr.create &quot;role&quot; &quot;status&quot; ]
+<a id="L1191"></a>1191          [ Elem.span [ Attr.class&#39; &quot;live-pane-stale-words&quot; ] [ Text.raw (System.Net.WebUtility.HtmlEncode (Remedy.paneWords remedy)) ]
+<a id="L1192"></a>1192            button RemedyPlace.InPaneBar ]
+<a id="L1193"></a>1193  
+<a id="L1194"></a>1194  /// One sidebar card. Which card is being viewed is NOT a property of the card:
+<a id="L1195"></a>1195  /// renderers are always told the viewing session explicitly (the page&#39;s
+<a id="L1196"></a>1196  /// viewingSessionId signal), so no card can claim to be viewed on its own.
+<a id="L1197"></a>1197  type ParsedSession = {
+<a id="L1198"></a>1198    Id: WorkerProtocol.SessionId
+<a id="L1199"></a>1199    Status: SessionDisplayStatus
+<a id="L1200"></a>1200    StatusMessage: string option
+<a id="L1201"></a>1201    ProjectsText: string
+<a id="L1202"></a>1202    EvalCount: int
+<a id="L1203"></a>1203    /// When the session was created. A moment, never a &quot;5m&quot; label: the label is the browser&#39;s to
+<a id="L1204"></a>1204    /// work out (`ElapsedClock`), so the card renders the same bytes however long it has been idle.
+<a id="L1205"></a>1205    Uptime: Since
+<a id="L1206"></a>1206    WorkingDir: string
+<a id="L1207"></a>1207    /// When the session last did anything. A real change of this value is a real change worth a push.
+<a id="L1208"></a>1208    LastActivity: Since
+<a id="L1209"></a>1209    TestSummary: Features.LiveTesting.TestSummary option
+<a id="L1210"></a>1210    CoverageSummary: Features.LiveTesting.CoverageSummary option
+<a id="L1211"></a>1211    TestTreemapEntries: Features.LiveTesting.TestTreemapEntry array
+<a id="L1212"></a>1212    /// Solution -&gt; project -&gt; file -&gt; symbol coverage hierarchy for the
+<a id="L1213"></a>1213    /// drill-down treemap panel. None until coverage data exists.
+<a id="L1214"></a>1214    CoverageTreemap: Features.Treemap.CoverageTreemapNode option
+<a id="L1215"></a>1215    BindingEntries: Features.BindingExplorer.BindingInfo array
+<a id="L1216"></a>1216    AgentBadges: AgentBadge list
+<a id="L1217"></a>1217    GuidanceCssClass: string
+<a id="L1218"></a>1218    ActiveProject: string option
+<a id="L1219"></a>1219    ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
+<a id="L1220"></a>1220    App: AppRun.AppRunState
+<a id="L1221"></a>1221    /// The worker process&#39;s resident set size (`Process.WorkingSet64`), read
+<a id="L1222"></a>1222    /// live from its pid (vision &#167;3.4 &quot;worker RSS&quot; — the first of the four
+<a id="L1223"></a>1223    /// numbers that decide cohort member count). None when the session has no
+<a id="L1224"></a>1224    /// live worker pid (starting, faulted, stopped) or the pid&#39;s process has
+<a id="L1225"></a>1225    /// already exited. The card renders only WHETHER there is a number; the MB itself reaches the
+<a id="L1226"></a>1226    /// browser as a signal patch (`TelemetrySignals`), so it never changes the HTML.
+<a id="L1227"></a>1227    WorkerRssBytes: int64 option
+<a id="L1228"></a>1228    /// The self-host staleness affordance line (F5b) for a session that adopted
+<a id="L1229"></a>1229    /// its own SageFs.Core build, when a newer build has since landed on disk;
+<a id="L1230"></a>1230    /// None for a non-self-hosting or up-to-date session.
+<a id="L1231"></a>1231    SelfHostStaleness: string option
+<a id="L1232"></a>1232    /// The one true, user-meaningful usability verdict for this session
+<a id="L1233"></a>1233    /// (`SessionHealth.classify`) — distinct from `Status` above, which only
+<a id="L1234"></a>1234    /// reflects worker-process liveness (&quot;Ready&quot; means &quot;the worker is alive,&quot;
+<a id="L1235"></a>1235    /// not &quot;my project loaded and I can evaluate&quot;). Computed from the same
+<a id="L1236"></a>1236    /// facts get_fsi_status and /api/sessions use, so the card can never
+<a id="L1237"></a>1237    /// disagree with the MCP/HTTP surfaces about the same session (roast:
+<a id="L1238"></a>1238    /// sagefs-ux-roast.md &#167;1 — &quot;the fix that reached no human&quot;). Best-effort
+<a id="L1239"></a>1239    /// for cards other than the one being viewed: computing it accurately
+<a id="L1240"></a>1240    /// requires the session&#39;s warmup context, which costs a worker HTTP round
+<a id="L1241"></a>1241    /// trip, so only the viewed session&#39;s real context is threaded through —
+<a id="L1242"></a>1242    /// other cards classify with `warmup = None`, which `SessionHealth.classify`
+<a id="L1243"></a>1243    /// itself defines as &quot;nothing to be suspicious about&quot; (quiet, not a lie).
+<a id="L1244"></a>1244    Health: SessionHealth
+<a id="L1245"></a>1245    /// Whether the REPL and live tests run the build the app runs. A card for a session whose app was patched in place says so.
+<a id="L1246"></a>1246    Freshness: ReplFreshness
+<a id="L1247"></a>1247    /// Whether the files on disk are ahead of the build the session runs. A different fact from `Freshness` (that one is the
+<a id="L1248"></a>1248    /// REPL being behind the APP), with a line and a word of its own.
+<a id="L1249"></a>1249    Source: CardSource
+<a id="L1250"></a>1250    /// Whether the daemon is taking this session down right now. The daemon&#39;s fact (`TeardownRegistry`), folded in
+<a id="L1251"></a>1251    /// by `buildSessionCardsFrom`, so the POST that asked for the stop and every stream push draw the same card.
+<a id="L1252"></a>1252    Teardown: TeardownState
+<a id="L1253"></a>1253  }
+<a id="L1254"></a>1254  
+<a id="L1255"></a>1255  /// Best-effort live RSS of a worker process, by pid. Never throws: a pid
+<a id="L1256"></a>1256  /// that has already exited, or that this user cannot query cross-user, is
+<a id="L1257"></a>1257  /// `None` rather than a fault — the card must never break on a process that
+<a id="L1258"></a>1258  /// died between &quot;the daemon recorded this pid&quot; and &quot;the sidebar rendered.&quot;
+<a id="L1259"></a>1259  let tryGetWorkerRssBytes (pid: int) : int64 option =
+<a id="L1260"></a>1260    match pid with
+<a id="L1261"></a>1261    | 0 -&gt; None
+<a id="L1262"></a>1262    | pid -&gt;
+<a id="L1263"></a>1263      try Some (Diagnostics.Process.GetProcessById(pid).WorkingSet64)
+<a id="L1264"></a>1264      with _ -&gt; None
+<a id="L1265"></a>1265  
+<a id="L1266"></a>1266  /// The telemetry the dashboard patches into the browser: the daemon&#39;s own resident set, and each live
+<a id="L1267"></a>1267  /// session&#39;s worker resident set. `rssOf` reads a pid&#39;s resident set (`tryGetWorkerRssBytes` in
+<a id="L1268"></a>1268  /// production); a session with no worker pid, or whose process is gone, has no sample.
+<a id="L1269"></a>1269  let telemetryOf
+<a id="L1270"></a>1270    (daemonRssBytes: int64)
+<a id="L1271"></a>1271    (rssOf: int -&gt; int64 option)
+<a id="L1272"></a>1272    (sessions: WorkerProtocol.SessionInfo list)
+<a id="L1273"></a>1273    : TelemetrySample list =
+<a id="L1274"></a>1274    let megabytes (bytes: int64) = int (bytes / 1024L / 1024L)
+<a id="L1275"></a>1275    [ yield { Signal = TelemetrySignals.DaemonMemoryMb; Megabytes = megabytes daemonRssBytes }
+<a id="L1276"></a>1276      for s in sessions do
+<a id="L1277"></a>1277        match WorkerProtocol.SessionLifecycleStatus.workerPid s.Status |&gt; Option.bind rssOf with
+<a id="L1278"></a>1278        | Some bytes -&gt; yield { Signal = TelemetrySignals.workerRssMb s.Id; Megabytes = megabytes bytes }
+<a id="L1279"></a>1279        | None -&gt; () ]
+<a id="L1280"></a>1280  
+<a id="L1281"></a>1281  /// One session&#39;s sidebar card, built from typed state only: the registry&#39;s
+<a id="L1282"></a>1282  /// SessionInfo (status, projects, directory, fault reason, app), the session&#39;s
+<a id="L1283"></a>1283  /// warmup progress, and its eval count. The sidebar used to regex-parse these
+<a id="L1284"></a>1284  /// back out of the TUI&#39;s text rendering, which silently dropped any session
+<a id="L1285"></a>1285  /// whose project list contained &quot;)&quot; and showed errored or stale sessions as
+<a id="L1286"></a>1286  /// running. The status message follows the status: warmup progress while
+<a id="L1287"></a>1287  /// starting, the fault reason only while faulted or lost — never a stale
+<a id="L1288"></a>1288  /// reason on a running card.
+<a id="L1289"></a>1289  let sessionCardOf
+<a id="L1290"></a>1290    (now: DateTime)
+<a id="L1291"></a>1291    (warmupProgress: string option)
+<a id="L1292"></a>1292    (evalCount: int)
+<a id="L1293"></a>1293    (health: SessionHealth)
+<a id="L1294"></a>1294    (info: WorkerProtocol.SessionInfo)
+<a id="L1295"></a>1295    : ParsedSession =
+<a id="L1296"></a>1296    // info carries the real SessionLifecycleStatus, so the fault reason (if
+<a id="L1297"></a>1297    // any) is derived from it directly rather than through the reason-less
+<a id="L1298"></a>1298    // SessionState — the same source SessionDisplay.displayStatus uses.
+<a id="L1299"></a>1299    let status = SessionDisplay.displayStatus now info
+<a id="L1300"></a>1300    { Id = info.Id
+<a id="L1301"></a>1301      Status = status
+<a id="L1302"></a>1302      StatusMessage =
+<a id="L1303"></a>1303        match status with
+<a id="L1304"></a>1304        | SessionDisplayStatus.Starting -&gt; warmupProgress
+<a id="L1305"></a>1305        | SessionDisplayStatus.Faulted reason -&gt; Some reason
+<a id="L1306"></a>1306        | SessionDisplayStatus.Lost -&gt;
+<a id="L1307"></a>1307          WorkerProtocol.SessionLifecycleStatus.faultReason info.Status
+<a id="L1308"></a>1308          |&gt; Option.map WorkerProtocol.FaultReason.describe
+<a id="L1309"></a>1309        | SessionDisplayStatus.Running
+<a id="L1310"></a>1310        | SessionDisplayStatus.Restarting
+<a id="L1311"></a>1311        | SessionDisplayStatus.Idle
+<a id="L1312"></a>1312        | SessionDisplayStatus.Stopped -&gt; None
+<a id="L1313"></a>1313      ProjectsText =
+<a id="L1314"></a>1314        match info.Projects with
+<a id="L1315"></a>1315        | [] -&gt; &quot;&quot;
+<a id="L1316"></a>1316        | projects -&gt;
+<a id="L1317"></a>1317          sprintf &quot;(%s)&quot; (projects |&gt; List.map System.IO.Path.GetFileNameWithoutExtension |&gt; String.concat &quot;, &quot;)
+<a id="L1318"></a>1318      EvalCount = evalCount
+<a id="L1319"></a>1319      Uptime = Since.ofUtc info.CreatedAt
+<a id="L1320"></a>1320      WorkingDir = info.WorkingDirectory
+<a id="L1321"></a>1321      LastActivity = Since.ofUtc info.LastActivity
+<a id="L1322"></a>1322      TestSummary = None
+<a id="L1323"></a>1323      CoverageSummary = None
+<a id="L1324"></a>1324      TestTreemapEntries = [||]
+<a id="L1325"></a>1325      CoverageTreemap = None
+<a id="L1326"></a>1326      BindingEntries = [||]
+<a id="L1327"></a>1327      AgentBadges = []
+<a id="L1328"></a>1328      GuidanceCssClass = &quot;&quot;
+<a id="L1329"></a>1329      ActiveProject = info.ActiveProject
+<a id="L1330"></a>1330      ProjectRoles = info.ProjectRoles
+<a id="L1331"></a>1331      App = info.App
+<a id="L1332"></a>1332      WorkerRssBytes =
+<a id="L1333"></a>1333        WorkerProtocol.SessionLifecycleStatus.workerPid info.Status
+<a id="L1334"></a>1334        |&gt; Option.bind tryGetWorkerRssBytes
+<a id="L1335"></a>1335      // Enriched (like TestSummary etc.) by buildSessionCardsFrom via a
+<a id="L1336"></a>1336      // DashboardQueries lookup; the base card carries no staleness.
+<a id="L1337"></a>1337      SelfHostStaleness = None
+<a id="L1338"></a>1338      Health = health
+<a id="L1339"></a>1339      // Read by buildSessionCardsFrom for the viewed session, whose warmup report is already in hand.
+<a id="L1340"></a>1340      Source = CardSource.NotReadOnThisCard
+<a id="L1341"></a>1341      // Folded in by buildSessionCardsFrom from the daemon&#39;s registry; the base card is not being torn down.
+<a id="L1342"></a>1342      Teardown = TeardownState.NotTearingDown
+<a id="L1343"></a>1343      Freshness = info.Freshness }
+<a id="L1344"></a>1344  
+<a id="L1345"></a>1345  /// Every session the sidebar lists — all but Stopped — in registry order (the
+<a id="L1346"></a>1346  /// same order the initial page and viewing reconciliation use).
+<a id="L1347"></a>1347  ///
+<a id="L1348"></a>1348  /// `warmupContextFor` is best-effort: it need only answer for sessions whose
+<a id="L1349"></a>1349  /// warmup context is already in hand for free (the currently-viewed session
+<a id="L1350"></a>1350  /// reuses the context `buildDashboardSnapshotWithSessions` already fetched
+<a id="L1351"></a>1351  /// for its own panels) and should return `None` for every other session
+<a id="L1352"></a>1352  /// rather than trigger a worker HTTP round trip per card per push — the same
+<a id="L1353"></a>1353  /// &quot;cheap local reads only&quot; discipline every other per-card enrichment
+<a id="L1354"></a>1354  /// follows. `SessionHealth.classify` treats `None` as &quot;nothing to be
+<a id="L1355"></a>1355  /// suspicious about,&quot; so an unfetched card renders quietly rather than lying.
+<a id="L1356"></a>1356  let liveSessionCards
+<a id="L1357"></a>1357    (now: DateTime)
+<a id="L1358"></a>1358    (warmupProgress: WorkerProtocol.SessionId -&gt; string option)
+<a id="L1359"></a>1359    (evalCounts: Map&lt;WorkerProtocol.SessionId, int&gt;)
+<a id="L1360"></a>1360    (warmupContextFor: WorkerProtocol.SessionId -&gt; WarmupContext option)
+<a id="L1361"></a>1361    (sessions: WorkerProtocol.SessionInfo list)
+<a id="L1362"></a>1362    : ParsedSession list =
+<a id="L1363"></a>1363    sessions
+<a id="L1364"></a>1364    |&gt; List.filter (fun s -&gt; s.Status &lt;&gt; WorkerProtocol.SessionLifecycleStatus.Stopped)
+<a id="L1365"></a>1365    |&gt; List.map (fun s -&gt;
+<a id="L1366"></a>1366      let evals = evalCounts |&gt; Map.tryFind s.Id |&gt; Option.defaultValue 0
+<a id="L1367"></a>1367      let health =
+<a id="L1368"></a>1368        SessionHealth.ofSession s (warmupContextFor s.Id)
+<a id="L1369"></a>1369        |&gt; SilentHost.healthOf (WorkerProtocol.SessionId.value s.Id) s.Status
+<a id="L1370"></a>1370      sessionCardOf now (warmupProgress s.Id) evals health s)
+<a id="L1371"></a>1371  
+<a id="L1372"></a>1372  /// The words and the class of a card&#39;s status badge. A card that read its session&#39;s build says so in the badge when the build
+<a id="L1373"></a>1373  /// is not known to be current, in the header badge&#39;s own words and tone: the card said a green &quot;running&quot; beside a block that
+<a id="L1374"></a>1374  /// said the session ran older code.
+<a id="L1375"></a>1375  type CardBadge = { Words: string; CssClass: string }
+<a id="L1376"></a>1376  
+<a id="L1377"></a>1377  module CardBadge =
+<a id="L1378"></a>1378    let ofCard (card: ParsedSession) : CardBadge =
+<a id="L1379"></a>1379      let plain = { Words = SessionDisplayStatus.label card.Status; CssClass = SessionDisplayStatus.cssClass card.Status }
+<a id="L1380"></a>1380      match card.Source with
+<a id="L1381"></a>1381      | CardSource.NotReadOnThisCard -&gt; plain
+<a id="L1382"></a>1382      | CardSource.Read source -&gt;
+<a id="L1383"></a>1383        match card.Status with
+<a id="L1384"></a>1384        | SessionDisplayStatus.Running
+<a id="L1385"></a>1385        | SessionDisplayStatus.Idle -&gt;
+<a id="L1386"></a>1386          let readiness = Readiness.decide SessionState.Ready source card.Freshness
+<a id="L1387"></a>1387          // The words are the header badge&#39;s (&quot;Ready&quot;, or &quot;Ready, running older code&quot;). The colour is the tone&#39;s when the build
+<a id="L1388"></a>1388          // is not known to be current, and otherwise the card&#39;s own, so an idle session stays quiet.
+<a id="L1389"></a>1389          match Readiness.qualification readiness with
+<a id="L1390"></a>1390          | Some _ -&gt; { Words = Readiness.label readiness; CssClass = ToneStyle.cssClass (Readiness.tone readiness) }
+<a id="L1391"></a>1391          | None -&gt; { plain with Words = Readiness.label readiness }
+<a id="L1392"></a>1392        // The same moment on the header badge reads &quot;Warming up&quot;, so the viewed card does too. Its colour class stays the
+<a id="L1393"></a>1393        // card&#39;s own: the two are both the warming colour.
+<a id="L1394"></a>1394        | SessionDisplayStatus.Starting
+<a id="L1395"></a>1395        | SessionDisplayStatus.Restarting -&gt; { plain with Words = Readiness.label (Readiness.InState SessionState.WarmingUp) }
+<a id="L1396"></a>1396        | SessionDisplayStatus.Faulted _
+<a id="L1397"></a>1397        | SessionDisplayStatus.Lost
+<a id="L1398"></a>1398        | SessionDisplayStatus.Stopped -&gt; plain
+<a id="L1399"></a>1399  
+<a id="L1400"></a>1400  /// The header&#39;s eval count and the viewed card&#39;s are one number. The header&#39;s came from the worker&#39;s own tally and the
+<a id="L1401"></a>1401  /// card&#39;s from the daemon&#39;s finished-eval count, which differ by an eval in flight, so one session read &quot;13 evals&quot; at the top
+<a id="L1402"></a>1402  /// and &quot;evals: 12&quot; on its card. The header now takes the card&#39;s count (the card is built from one read of the daemon&#39;s tally
+<a id="L1403"></a>1403  /// for the whole push), and keeps the worker&#39;s timings, which only it has.
+<a id="L1404"></a>1404  module HeaderEvals =
+<a id="L1405"></a>1405    let agreeWithCard (viewed: WorkerProtocol.SessionId) (cards: ParsedSession list) (stats: EvalStatsView) : EvalStatsView =
+<a id="L1406"></a>1406      match cards |&gt; List.tryFind (fun card -&gt; card.Id = viewed) with
+<a id="L1407"></a>1407      | Some card -&gt; { stats with Count = card.EvalCount }
+<a id="L1408"></a>1408      | None -&gt; stats
+<a id="L1409"></a>1409  
+<a id="L1410"></a>1410  /// A previously-known session that can be resumed.
+<a id="L1411"></a>1411  type PreviousSession = {
+<a id="L1412"></a>1412    Id: string
+<a id="L1413"></a>1413    WorkingDir: string
+<a id="L1414"></a>1414    Projects: string list
+<a id="L1415"></a>1415    LastSeen: DateTime
+<a id="L1416"></a>1416  }
+<a id="L1417"></a>1417  
+<a id="L1418"></a>1418  let parseOutputLines (content: string) : OutputLine list =
+<a id="L1419"></a>1419    let tsKindRegex = Regex(@&quot;^\[(\d{2}:\d{2}:\d{2})\]\s*\[(\w+)\]\s*(.*)&quot;, RegexOptions.Singleline)
+<a id="L1420"></a>1420    let kindOnlyRegex = Regex(@&quot;^\[(\w+)\]\s*(.*)&quot;, RegexOptions.Singleline)
+<a id="L1421"></a>1421    content.Split(&#39;\n&#39;)
+<a id="L1422"></a>1422    |&gt; Array.filter (fun (l: string) -&gt; l.Length &gt; 0)
+<a id="L1423"></a>1423    |&gt; Array.map (fun (l: string) -&gt;
+<a id="L1424"></a>1424      let m = tsKindRegex.Match(l)
+<a id="L1425"></a>1425      match m.Success with
+<a id="L1426"></a>1426      | true -&gt;
+<a id="L1427"></a>1427        { Timestamp = Some m.Groups.[1].Value
+<a id="L1428"></a>1428          Kind = OutputLineKind.fromString m.Groups.[2].Value
+<a id="L1429"></a>1429          Text = m.Groups.[3].Value }
+<a id="L1430"></a>1430      | false -&gt;
+<a id="L1431"></a>1431        let m2 = kindOnlyRegex.Match(l)
+<a id="L1432"></a>1432        match m2.Success with
+<a id="L1433"></a>1433        | true -&gt;
+<a id="L1434"></a>1434          { Timestamp = None
+<a id="L1435"></a>1435            Kind = OutputLineKind.fromString m2.Groups.[1].Value
+<a id="L1436"></a>1436            Text = m2.Groups.[2].Value }
+<a id="L1437"></a>1437        | false -&gt;
+<a id="L1438"></a>1438          { Timestamp = None; Kind = ResultLine; Text = l })
+<a id="L1439"></a>1439    |&gt; Array.toList
+<a id="L1440"></a>1440  
+<a id="L1441"></a>1441  let parseDiagLines (content: string) : Diagnostic list =
+<a id="L1442"></a>1442    let diagRegex = Regex(@&quot;^\[(\w+)\]\s*\((\d+),(\d+)\)\s*(.*)&quot;)
+<a id="L1443"></a>1443    content.Split(&#39;\n&#39;)
+<a id="L1444"></a>1444    |&gt; Array.filter (fun (l: string) -&gt; l.Length &gt; 0)
+<a id="L1445"></a>1445    |&gt; Array.map (fun (l: string) -&gt;
+<a id="L1446"></a>1446      let m = diagRegex.Match(l)
+<a id="L1447"></a>1447      match m.Success with
+<a id="L1448"></a>1448      | true -&gt;
+<a id="L1449"></a>1449        { Severity = DiagSeverity.fromString m.Groups.[1].Value
+<a id="L1450"></a>1450          Message = m.Groups.[4].Value
+<a id="L1451"></a>1451          Line = int m.Groups.[2].Value
+<a id="L1452"></a>1452          Col = int m.Groups.[3].Value }
+<a id="L1453"></a>1453      | false -&gt;
+<a id="L1454"></a>1454        { Severity = match l.Contains(&quot;[error]&quot;) with | true -&gt; DiagError | false -&gt; DiagWarning
+<a id="L1455"></a>1455          Message = l
+<a id="L1456"></a>1456          Line = 0
+<a id="L1457"></a>1457          Col = 0 })
+<a id="L1458"></a>1458    |&gt; Array.toList
+<a id="L1459"></a>1459  
+<a id="L1460"></a>1460  /// A single system alarm entry — phase name, exception message, and when it fired.
+<a id="L1461"></a>1461  type SystemAlarmEntry = {
+<a id="L1462"></a>1462    Phase: string
+<a id="L1463"></a>1463    Message: string
+<a id="L1464"></a>1464    Timestamp: DateTimeOffset
+<a id="L1465"></a>1465  }
+<a id="L1466"></a>1466  
+<a id="L1467"></a>1467  /// State queries — always-present read accessors for dashboard rendering.
+<a id="L1468"></a>1468  ///
+<a id="L1469"></a>1469  /// IMPORTANT: there is intentionally NO `GetActiveSessionId` and NO
+<a id="L1470"></a>1470  /// global `GetElmRegions` on this type. &quot;Active session&quot; is a per-client
+<a id="L1471"></a>1471  /// concept (which session is THIS browser tab or MCP connection
+<a id="L1472"></a>1472  /// currently viewing), and the output region is per-session in the
+<a id="L1473"></a>1473  /// underlying `SessionOutputStore`. Dashboard code MUST:
+<a id="L1474"></a>1474  ///   - read the viewing session from the per-connection `viewingSessionId`
+<a id="L1475"></a>1475  ///     Datastar signal — never from a daemon global. The HTML dashboard never
+<a id="L1476"></a>1476  ///     reads a session from its URL: the browser&#39;s viewing-session signal is the
+<a id="L1477"></a>1477  ///     source of truth, synced with the backend via per-connection stream
+<a id="L1478"></a>1478  ///     retargets. (The legacy TUI JSON stream still uses `?sessionId=`.)
+<a id="L1479"></a>1479  ///   - call `GetElmRegionsForSession sessionId` with THAT session id,
+<a id="L1480"></a>1480  ///     never a global accessor
+<a id="L1481"></a>1481  /// The Elm runtime&#39;s `ActiveSessionId` is not exposed to the dashboard
+<a id="L1482"></a>1482  /// layer. If you find yourself wanting to add &quot;just a quick global&quot; to
+<a id="L1483"></a>1483  /// this type, don&#39;t — route it through the per-client path.
+<a id="L1484"></a>1484  type DashboardQueries = {
+<a id="L1485"></a>1485    GetSessionState: WorkerProtocol.SessionId -&gt; SessionState
+<a id="L1486"></a>1486    GetStatusMsg: WorkerProtocol.SessionId -&gt; string option
+<a id="L1487"></a>1487    GetEvalStats: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;SageFs.Affordances.EvalStats&gt;
+<a id="L1488"></a>1488    GetFrictionStore: unit -&gt; Threading.Tasks.Task&lt;SageFs.Features.FrictionSqlite.FrictionStore option&gt;
+<a id="L1489"></a>1489    GetSessionWorkingDir: WorkerProtocol.SessionId -&gt; string
+<a id="L1490"></a>1490    /// Per-session render regions. The dashboard MUST call this with the
+<a id="L1491"></a>1491    /// per-client viewing session id. The output region&#39;s content is
+<a id="L1492"></a>1492    /// sourced from the requested session&#39;s `OutputRingBuffer`, not from
+<a id="L1493"></a>1493    /// the Elm runtime&#39;s global active session.
+<a id="L1494"></a>1494    GetElmRegionsForSession: WorkerProtocol.SessionId -&gt; RenderRegion list option
+<a id="L1495"></a>1495    GetPreviousSessions: unit -&gt; Threading.Tasks.Task&lt;PreviousSession list&gt;
+<a id="L1496"></a>1496    GetAllSessions: unit -&gt; Threading.Tasks.Task&lt;WorkerProtocol.SessionInfo list&gt;
+<a id="L1497"></a>1497    GetHotReloadState: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;{| files: {| path: string; watched: bool |} list; watchedCount: int; kept: SageFs.Features.ReloadOutcome.KeptValue list; reflection: SageFs.Features.KeptState.ReflectionReadsView |} option&gt;
+<a id="L1498"></a>1498    GetWarmupContext: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;WarmupContext option&gt;
+<a id="L1499"></a>1499    GetWarmupProgress: WorkerProtocol.SessionId -&gt; string
+<a id="L1500"></a>1500    GetSessionTestSummary: WorkerProtocol.SessionId -&gt; Features.LiveTesting.TestSummary option
+<a id="L1501"></a>1501    GetSessionCoverageSummary: WorkerProtocol.SessionId -&gt; Features.LiveTesting.CoverageSummary option
+<a id="L1502"></a>1502    GetSessionTestTreemap: WorkerProtocol.SessionId -&gt; Features.LiveTesting.TestTreemapEntry array
+<a id="L1503"></a>1503    /// The solution -&gt; project -&gt; file -&gt; symbol coverage hierarchy for a
+<a id="L1504"></a>1504    /// session&#39;s WizTree-style treemap panel. None until the session has both
+<a id="L1505"></a>1505    /// instrumentation maps and at least one collected coverage bitmap.
+<a id="L1506"></a>1506    GetSessionCoverageTreemap: WorkerProtocol.SessionId -&gt; Features.Treemap.CoverageTreemapNode option
+<a id="L1507"></a>1507    GetSessionBindings: WorkerProtocol.SessionId -&gt; Features.BindingExplorer.BindingInfo array
+<a id="L1508"></a>1508    /// Live reflection-walked binding tree for a session (debugger watch window),
+<a id="L1509"></a>1509    /// from the adaptive store. None until the first eval snapshot arrives.
+<a id="L1510"></a>1510    GetLiveBindings: WorkerProtocol.SessionId -&gt; Features.LiveBindingsPane.PaneView option
+<a id="L1511"></a>1511    /// What the session&#39;s running app has written, as the dock&#39;s second pane sees it: the same buffer
+<a id="L1512"></a>1512    /// the transcript above was fed from, so the two can&#39;t disagree. None when nothing has arrived yet.
+<a id="L1513"></a>1513    GetAppOutput: WorkerProtocol.SessionId -&gt; SageFs.Server.AppOutputPane.AppOutputPane option
+<a id="L1514"></a>1514    /// Change one pane setting (follow, pause, search, stream filter). The decision is server-side and the
+<a id="L1515"></a>1515    /// renderer draws it, so the controls cannot be client signals: they must reach the buffer that
+<a id="L1516"></a>1516    /// `visible` reads. The caller triggers a state change afterwards so the dock re-renders.
+<a id="L1517"></a>1517    SetAppOutput: WorkerProtocol.SessionId -&gt; (SageFs.Server.AppOutputPane.AppOutputPane -&gt; SageFs.Server.AppOutputPane.AppOutputPane) -&gt; unit
+<a id="L1518"></a>1518    /// What the session&#39;s own files say about each live binding&#39;s row (its persistence state and the knob it allows): the session, its
+<a id="L1519"></a>1519    /// working directory, the files its worker lists (path, and whether hot reload watches it; or why the list is not known), the walked
+<a id="L1520"></a>1520    /// values, and the session&#39;s last reload verdict. Reads the files only as far as the bindings&#39; names ask (`LiveBindingsTweakService`).
+<a id="L1521"></a>1521    GetTweakView:
+<a id="L1522"></a>1522      WorkerProtocol.SessionId
+<a id="L1523"></a>1523        -&gt; string
+<a id="L1524"></a>1524        -&gt; Result&lt;(string * bool) list, string&gt;
+<a id="L1525"></a>1525        -&gt; Features.LiveValueTree.LiveValueSnapshot
+<a id="L1526"></a>1526        -&gt; SessionReload
+<a id="L1527"></a>1527        -&gt; Threading.Tasks.Task&lt;Features.Tweak.BindingTweak.TweakView&gt;
+<a id="L1528"></a>1528    GetBindingScopeSnapshot: unit -&gt; Features.BindingExplorer.BindingScopeSnapshot option
+<a id="L1529"></a>1529    /// The status-bar text of the session being looked at: its own cycle&#39;s rebuild, timing, test
+<a id="L1530"></a>1530    /// summary and decision hint, never the primary session&#39;s.
+<a id="L1531"></a>1531    GetLiveTestingStatus: WorkerProtocol.SessionId -&gt; string
+<a id="L1532"></a>1532    /// The one live-testing state for a session (&quot;&quot; when no session is viewed).
+<a id="L1533"></a>1533    GetLiveTestActivity: string -&gt; Features.LiveTestActivity.LiveTestActivity
+<a id="L1534"></a>1534    /// The &quot;Since green&quot; comparison point of a session: the walk&#39;s values at the last settle of the test loop with a pass and no failure.
+<a id="L1535"></a>1535    /// It is taken where the loop settles (the daemon&#39;s model hook), never while this snapshot is drawn, so a read answers the same
+<a id="L1536"></a>1536    /// whether or not a browser was open when the tests went green and then red.
+<a id="L1537"></a>1537    GetSinceGreen: string -&gt; Features.Tweak.SinceGreen.Green
+<a id="L1538"></a>1538    /// Read current EvalTimeline stats from the shared feature push state.
+<a id="L1539"></a>1539    GetEvalTimeline: unit -&gt; Features.EvalTimeline.TimelineStats
+<a id="L1540"></a>1540    /// Read current daemon health snapshot from the shared feature push state.
+<a id="L1541"></a>1541    GetDaemonHealth: unit -&gt; Features.HealthSnapshot option
+<a id="L1542"></a>1542    /// The failure narratives of the session being looked at, as (testName, narrative) pairs. Empty
+<a id="L1543"></a>1543    /// while that session has live testing off. The dashboard MUST pass the per-client viewing
+<a id="L1544"></a>1544    /// session, as it does for every other per-session read here.
+<a id="L1545"></a>1545    GetFailureNarratives: WorkerProtocol.SessionId -&gt; (string * Features.LiveTesting.FailureNarrative) list
+<a id="L1546"></a>1546    /// Read current FSI diagnostics (errors/warnings) from the diagnostics store.
+<a id="L1547"></a>1547    GetCurrentDiagnostics: unit -&gt; Diagnostic list
+<a id="L1548"></a>1548    /// Read recent eval filmstrip entries from the eval history — newest-last, capped at 20.
+<a id="L1549"></a>1549    GetFilmstripEntries: unit -&gt; FilmstripEntry list
+<a id="L1550"></a>1550    /// Read resolved test source locations from the Elm model.
+<a id="L1551"></a>1551    GetTestSourceLocations: unit -&gt; Features.LiveTesting.TestSourceLocation list
+<a id="L1552"></a>1552    /// Get pre-formatted agent badges for a session from the activity tracker.
+<a id="L1553"></a>1553    GetSessionAgentBadges: WorkerProtocol.SessionId -&gt; AgentBadge list
+<a id="L1554"></a>1554    /// Get the CSS class for session guidance (ambient row styling).
+<a id="L1555"></a>1555    GetSessionGuidanceCss: WorkerProtocol.SessionId -&gt; string
+<a id="L1556"></a>1556    /// Self-host staleness affordance (F5b) for a session that adopted its own
+<a id="L1557"></a>1557    /// SageFs.Core build and a newer build has since landed on disk; None for a
+<a id="L1558"></a>1558    /// non-self-hosting or up-to-date session.
+<a id="L1559"></a>1559    GetSessionSelfHostStaleness: WorkerProtocol.SessionId -&gt; string option
+<a id="L1560"></a>1560    /// Get the workflow for a session — returns Interactive as default.
+<a id="L1561"></a>1561    GetSessionWorkflow: WorkerProtocol.SessionId -&gt; WorkflowTypes.SessionWorkflow
+<a id="L1562"></a>1562    /// Get the active project name for a session (for Run App feature).
+<a id="L1563"></a>1563    GetSessionActiveProject: WorkerProtocol.SessionId -&gt; string option
+<a id="L1564"></a>1564    /// Get the classified projects for a session (for Run App feature).
+<a id="L1565"></a>1565    GetSessionProjectRoles: WorkerProtocol.SessionId -&gt; ClassifiedProject list
+<a id="L1566"></a>1566    /// The app the session runs, as the user should see it.
+<a id="L1567"></a>1567    GetSessionApp: WorkerProtocol.SessionId -&gt; AppRun.AppRunState
+<a id="L1568"></a>1568    /// Each session&#39;s eval count, from the Elm model&#39;s typed session registry.
+<a id="L1569"></a>1569    GetSessionEvalCounts: unit -&gt; Map&lt;WorkerProtocol.SessionId, int&gt;
+<a id="L1570"></a>1570    /// Whether a session is being created right now (the sidebar&#39;s placeholder).
+<a id="L1571"></a>1571    IsCreatingSession: unit -&gt; bool
+<a id="L1572"></a>1572  }
+<a id="L1573"></a>1573  
+<a id="L1574"></a>1574  /// Recently-fetched worker-derived dashboard data, reused across SSE pushes so
+<a id="L1575"></a>1575  /// high-frequency ticks do not pay three worker HTTP round-trips each. The
+<a id="L1576"></a>1576  /// render-diff guard means reusing this can never SEND stale HTML — it only
+<a id="L1577"></a>1577  /// makes unchanged ticks cheaper; a real change still renders and sends.
+<a id="L1578"></a>1578  type DashboardWorkerCache = {
+<a id="L1579"></a>1579    SessionId: WorkerProtocol.SessionId
+<a id="L1580"></a>1580    EvalStats: SageFs.Affordances.EvalStats
+<a id="L1581"></a>1581    HotReloadState: {| files: {| path: string; watched: bool |} list; watchedCount: int; kept: SageFs.Features.ReloadOutcome.KeptValue list; reflection: SageFs.Features.KeptState.ReflectionReadsView |} option
+<a id="L1582"></a>1582    WarmupContext: WarmupContext option
+<a id="L1583"></a>1583    /// Server-built friction review panel — reusing it avoids the synchronous
+<a id="L1584"></a>1584    /// SQLite read (GetFrictionStore + reportDirect + ListSentReports) on every
+<a id="L1585"></a>1585    /// push. The view changes only when friction tools record events, which do
+<a id="L1586"></a>1586    /// not flow through the SSE state-change stream; the render-diff guard keeps
+<a id="L1587"></a>1587    /// a reused panel from ever being SENT stale — it only skips re-reading the
+<a id="L1588"></a>1588    /// DB when nothing else on the page changed either.
+<a id="L1589"></a>1589    FrictionPanel: Falco.Markup.XmlNode option
+<a id="L1590"></a>1590  }
+<a id="L1591"></a>1591  
+<a id="L1592"></a>1592  /// Commands that mutate session state.
+<a id="L1593"></a>1593  type DashboardActions = {
+<a id="L1594"></a>1594    EvalCode: WorkerProtocol.SessionId -&gt; string -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1595"></a>1595    /// Cooperative cancel of the session&#39;s in-flight eval (CTS cancel + thread
+<a id="L1596"></a>1596    /// interrupt on the worker). Genuinely stops an eval blocked on I/O or one
+<a id="L1597"></a>1597    /// that checks a cancellation token; it CANNOT preempt a tight synchronous
+<a id="L1598"></a>1598    /// CPU loop with no yield point (e.g. `while true do ()`) — .NET has no
+<a id="L1599"></a>1599    /// safe way to abort a running thread. `Ok` here means &quot;cancel requested&quot;,
+<a id="L1600"></a>1600    /// not &quot;the eval definitely stopped&quot; — hard-reset remains the escape hatch.
+<a id="L1601"></a>1601    CancelEval: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1602"></a>1602    ResetSession: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1603"></a>1603    HardResetSession: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1604"></a>1604    Dispatch: SageFsMsg -&gt; unit
+<a id="L1605"></a>1605    SwitchSession: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1606"></a>1606    StopSession: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1607"></a>1607    /// Purge — stop the session + remove its .sagefm manifest entry (gone from resume picker).
+<a id="L1608"></a>1608    PurgeSession: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1609"></a>1609    /// Create a session in a working directory with the workflow the caller chose. The refusal stays typed
+<a id="L1610"></a>1610    /// (`SageFsError`) so a caller can say what it was and what to do next; `DashboardActions.createInteractive`
+<a id="L1611"></a>1611    /// is the REPL-and-worded-refusal form every caller that does not choose a workflow wants.
+<a id="L1612"></a>1612    CreateSession: SessionProjectTarget list -&gt; string -&gt; WorkflowTypes.SessionWorkflow -&gt; Threading.Tasks.Task&lt;Result&lt;WorkerProtocol.SessionId, SageFsError&gt;&gt;
+<a id="L1613"></a>1613    ShutdownCallback: (unit -&gt; unit) option
+<a id="L1614"></a>1614    /// Run the session&#39;s executable project (see AppRunOrchestration).
+<a id="L1615"></a>1615    RunApp: WorkerProtocol.SessionId -&gt; AppRun.RunRequest -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1616"></a>1616    /// Stop the app the session runs.
+<a id="L1617"></a>1617    StopApp: WorkerProtocol.SessionId -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1618"></a>1618  }
+<a id="L1619"></a>1619  
+<a id="L1620"></a>1620  module DashboardActions =
+<a id="L1621"></a>1621    /// A REPL session, with the refusal put into words: what every create that does not choose a workflow wants.
+<a id="L1622"></a>1622    let createInteractive
+<a id="L1623"></a>1623      (actions: DashboardActions)
+<a id="L1624"></a>1624      (targets: SessionProjectTarget list)
+<a id="L1625"></a>1625      (workingDirectory: string)
+<a id="L1626"></a>1626      : Threading.Tasks.Task&lt;Result&lt;WorkerProtocol.SessionId, string&gt;&gt; =
+<a id="L1627"></a>1627      task {
+<a id="L1628"></a>1628        let! created = actions.CreateSession targets workingDirectory WorkflowTypes.SessionWorkflow.Interactive
+<a id="L1629"></a>1629        return created |&gt; Result.mapError SageFsError.describe
+<a id="L1630"></a>1630      }
+<a id="L1631"></a>1631  
+<a id="L1632"></a>1632  /// Per-connection SSE stream command — daemon state pushes plus viewing-session
+<a id="L1633"></a>1633  /// retargets issued by dashboard POST handlers. The stream channel is keyed by
+<a id="L1634"></a>1634  /// the page&#39;s client id so a signal-driven session selection re-targets the
+<a id="L1635"></a>1635  /// right tab&#39;s stream (and never a daemon-global session).
+<a id="L1636"></a>1636  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1637"></a>1637  type DashboardStreamCommand =
+<a id="L1638"></a>1638    | StateChange of SseEvent
+<a id="L1639"></a>1639    | RetargetView of WorkerProtocol.SessionId option
+<a id="L1640"></a>1640    /// The time-scrubber&#39;s per-tab retarget (&#167;6.5, Phase 2 item 16), the
+<a id="L1641"></a>1641    /// `RetargetView` pattern applied to the cohort panel: `None` means this
+<a id="L1642"></a>1642    /// tab is live again, `Some seq` means it has scrubbed to that past
+<a id="L1643"></a>1643    /// ledger seq. The connection that owns this channel is the ONLY one
+<a id="L1644"></a>1644    /// affected — this is what makes scrubbing one tab never touch another
+<a id="L1645"></a>1645    /// tab&#39;s live push (`Dashboard.fs`&#39;s stream loop stores it in a
+<a id="L1646"></a>1646    /// per-connection mutable, exactly like `currentSessionOpt`).
+<a id="L1647"></a>1647    | SetCohortViewingSeq of int64&lt;ledgerSeq&gt; option
+<a id="L1648"></a>1648  
+<a id="L1649"></a>1649  /// Infrastructure dependencies — event sources, tracking, themes.
+<a id="L1650"></a>1650  type DashboardInfra = {
+<a id="L1651"></a>1651    Version: string
+<a id="L1652"></a>1652    McpPort: int
+<a id="L1653"></a>1653    /// When this daemon process started. Fixed for the life of the process, so the page can count
+<a id="L1654"></a>1654    /// &quot;up 5m&quot; in the browser from a value that never changes between two renders.
+<a id="L1655"></a>1655    DaemonStartedAt: DateTimeOffset
+<a id="L1656"></a>1656    /// The daemon&#39;s single push-notification source. Non-optional: roast-6
+<a id="L1657"></a>1657    /// Phase 0 item 1 deletes the dashboard&#39;s 1s polling fallback (there was
+<a id="L1658"></a>1658    /// no scenario where a live daemon lacked this event; only a `None` value
+<a id="L1659"></a>1659    /// let dead poll-loop code exist at all) — one push system, not two.
+<a id="L1660"></a>1660    /// Tests that don&#39;t exercise the SSE stream pass a never-firing event.
+<a id="L1661"></a>1661    StateChanged: IEvent&lt;SseEvent&gt;
+<a id="L1662"></a>1662    ConnectionTracker: ConnectionTracker option
+<a id="L1663"></a>1663    SessionThemes: Collections.Concurrent.ConcurrentDictionary&lt;string, string&gt;
+<a id="L1664"></a>1664    GetCompletions: WorkerProtocol.SessionId -&gt; string -&gt; int -&gt; Threading.Tasks.Task&lt;Features.AutoCompletion.CompletionItem list&gt;
+<a id="L1665"></a>1665    GetSessionCount: unit -&gt; Threading.Tasks.Task&lt;int&gt;
+<a id="L1666"></a>1666    /// Shared alarm buffer — populated when ElmLoop fires OnSystemAlarm.
+<a id="L1667"></a>1667    /// Shared across all SSE connections; first-dismiss clears for all.
+<a id="L1668"></a>1668    SystemAlarmBuffer: SystemAlarmEntry list ref
+<a id="L1669"></a>1669    /// Triggers a state-change push on all connected SSE streams (used by dismiss route).
+<a id="L1670"></a>1670    TriggerStateChange: unit -&gt; unit
+<a id="L1671"></a>1671    /// Agent activity tracker for multi-agent coordination.
+<a id="L1672"></a>1672    ActivityTracker: AgentActivityTracker.Tracker option
+<a id="L1673"></a>1673    /// Adaptive live-bindings store — the dashboard stream subscribes to a
+<a id="L1674"></a>1674    /// session&#39;s cell and patches only the bindings panel on change.
+<a id="L1675"></a>1675    LiveBindingsAdaptive: Features.LiveBindingsAdaptive.State option
+<a id="L1676"></a>1676    /// Live SSE stream channels keyed by page client id — dashboard POST
+<a id="L1677"></a>1677    /// handlers retarget the owning stream when the viewing-session signal
+<a id="L1678"></a>1678    /// changes (signal-driven session selection; no URL query parameter).
+<a id="L1679"></a>1679    ConnectionChannels: Collections.Concurrent.ConcurrentDictionary&lt;string, MailboxProcessor&lt;DashboardStreamCommand&gt;&gt;
+<a id="L1680"></a>1680    /// The teardowns in flight (stop, dispose, purge). Written by the teardown handler around the action, read by
+<a id="L1681"></a>1681    /// every render of the sidebar, so &quot;Stopping...&quot; is the daemon&#39;s state and not a patch a push can overwrite.
+<a id="L1682"></a>1682    Teardowns: TeardownRegistry.Registry
+<a id="L1683"></a>1683    /// Wait-free read of the daemon&#39;s single implicit cohort frame
+<a id="L1684"></a>1684    /// (cohort-integration-plan.md Slice 4, D4) — dereferences
+<a id="L1685"></a>1685    /// `CohortOwner.Handle.ReadFrame`&#39;s published pointer directly, no
+<a id="L1686"></a>1686    /// mailbox round-trip, no IO. The cohort is daemon-scoped, not
+<a id="L1687"></a>1687    /// session-scoped, so this is called on every render regardless of
+<a id="L1688"></a>1688    /// which (or whether any) session is being viewed.
+<a id="L1689"></a>1689    ReadCohortFrame: unit -&gt; Cohort.CohortFrame&lt;MemberTable.MemberId&gt;
+<a id="L1690"></a>1690    /// Whether the conductor seat&#39;s holder has gone silent, read off the cohort&#39;s state at call time (a frame carries no
+<a id="L1691"></a>1691    /// lease). The panel names the replace command for a silent holder.
+<a id="L1692"></a>1692    ReadHolderSilence: unit -&gt; Features.CohortStatusText.HolderSilence
+<a id="L1693"></a>1693    /// Every recorded cohort ledger entry, in `Seq` order (&#167;6.5&#39;s lane view —
+<a id="L1694"></a>1694    /// `CohortLanes.project`&#39;s input). `CohortFrame` carries no timing data at
+<a id="L1695"></a>1695    /// all (see `CohortLanes.fs`&#39;s module doc), so the lane view reads the
+<a id="L1696"></a>1696    /// ledger directly rather than the frame. Not wait-free like
+<a id="L1697"></a>1697    /// `ReadCohortFrame` — it is a full ledger read (SQLite in production,
+<a id="L1698"></a>1698    /// `Features.CohortLedgerSqlite.Sqlite.create`&#39;s `ReadAll`) — but the
+<a id="L1699"></a>1699    /// ledger for one daemon-scoped cohort is small (&#167;5.1&#39;s v1 scope), so a
+<a id="L1700"></a>1700    /// full read per dashboard push is cheap the same way the friction
+<a id="L1701"></a>1701    /// panel&#39;s per-push SQLite read already is.
+<a id="L1702"></a>1702    ReadCohortLedger: unit -&gt; Cohort.LedgerEntry&lt;MemberTable.MemberId&gt; list
+<a id="L1703"></a>1703    /// What the trunk has done with each landing that landed (`TrunkFollowOwner.Handle.Read`): wait-free, like `ReadCohortFrame`.
+<a id="L1704"></a>1704    ReadTrunk: unit -&gt; Features.TrunkFollow.TrunkMachine
+<a id="L1705"></a>1705    /// Fill the empty conductor seat of the cohort the panel shows with the member named as `get_cohort_status` prints it. The
+<a id="L1706"></a>1706    /// route that calls it runs only for a request that came from this page in a browser; the answer is a sentence for the
+<a id="L1707"></a>1707    /// person, success or refusal alike.
+<a id="L1708"></a>1708    SeatConductor: string -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1709"></a>1709    /// Replace the holder of the bound conductor seat (the pair&#39;s holder, as `get_cohort_status` prints it) with the member the
+<a id="L1710"></a>1710    /// pair names. Called under the same conditions as `SeatConductor`, for a Replace button&#39;s click with the ticket issued for that
+<a id="L1711"></a>1711    /// pair. A holder that is no longer the holder is refused with the seat as it stands.
+<a id="L1712"></a>1712    ReplaceConductor: SeatNonces.ReplacePair -&gt; Threading.Tasks.Task&lt;Result&lt;string, string&gt;&gt;
+<a id="L1713"></a>1713  }
+<a id="L1714"></a>1714  
+<a id="L1715"></a>1715  /// Complete snapshot of all dashboard state needed for a single full-page render.
+<a id="L1716"></a>1716  /// Constructed once per push, then passed to renderMainContent for atomic morph.
+<a id="L1717"></a>1717  type DashboardSnapshot = {
+<a id="L1718"></a>1718    Version: string
+<a id="L1719"></a>1719    /// The session in view, or that none is in play. The header badge (class and words) and the main area&#39;s fault notice
+<a id="L1720"></a>1720    /// are derived from this case by `SessionInView`, so no renderer re-decides it from a state string. Whether the page
+<a id="L1721"></a>1721    /// is connected to the daemon is the browser&#39;s to know, in its own signals (`DashboardConnection`); the server never
+<a id="L1722"></a>1722    /// built anything but &quot;connected&quot;, which is why this used to be green whatever the session was doing.
+<a id="L1723"></a>1723    InView: SessionInView
+<a id="L1724"></a>1724    /// The id of the session in view, &quot;&quot; when `InView` is `NoSessionInPlay`.
+<a id="L1725"></a>1725    SessionId: string
+<a id="L1726"></a>1726    WorkingDir: string
+<a id="L1727"></a>1727    WarmupProgress: string
+<a id="L1728"></a>1728    WorkflowLabel: string
+<a id="L1729"></a>1729    EvalStats: EvalStatsView
+<a id="L1730"></a>1730    AlarmPanel: XmlNode
+<a id="L1731"></a>1731    DaemonHealth: XmlNode
+<a id="L1732"></a>1732    FailureNarrativesPanel: XmlNode
+<a id="L1733"></a>1733    DiagnosticsPanel: XmlNode
+<a id="L1734"></a>1734    FilmstripPanel: XmlNode
+<a id="L1735"></a>1735    ThemeName: string
+<a id="L1736"></a>1736    ConnectionLabel: string option
+<a id="L1737"></a>1737    HotReloadPanel: XmlNode
+<a id="L1738"></a>1738    LiveTestingPanel: XmlNode
+<a id="L1739"></a>1739    SessionContextPanel: XmlNode
+<a id="L1740"></a>1740    OutputPanel: XmlNode
+<a id="L1741"></a>1741    SessionsPanel: XmlNode
+<a id="L1742"></a>1742    SessionPicker: XmlNode
+<a id="L1743"></a>1743    ThemePicker: XmlNode
+<a id="L1744"></a>1744    ThemeVars: XmlNode
+<a id="L1745"></a>1745    BindingsPanel: XmlNode
+<a id="L1746"></a>1746    FrictionPanel: XmlNode
+<a id="L1747"></a>1747    /// The daemon&#39;s implicit cohort — members, claims, ledger version
+<a id="L1748"></a>1748    /// (cohort-integration-plan.md Slice 4). Daemon-scoped: rendered
+<a id="L1749"></a>1749    /// identically regardless of which session (if any) is being viewed.
+<a id="L1750"></a>1750    CohortPanel: XmlNode
+<a id="L1751"></a>1751    /// What agents left behind on the machine, and the plan to tidy it (workspace hygiene). Rendered from the
+<a id="L1752"></a>1752    /// daemon&#39;s cached scan, so it costs nothing per push.
+<a id="L1753"></a>1753    HygienePanel: XmlNode
+<a id="L1754"></a>1754    /// Active project selection for &quot;Run App&quot; feature.
+<a id="L1755"></a>1755    ActiveProject: string option
+<a id="L1756"></a>1756    /// Classification of all projects in the session.
+<a id="L1757"></a>1757    ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
+<a id="L1758"></a>1758    /// The app the session runs, as the user should see it.
+<a id="L1759"></a>1759    App: AppRun.AppRunState
+<a id="L1760"></a>1760    /// Eval-to-pixel latency chain (vision &#167;3.4, &#167;7.4) — p50/p99 in ms over
+<a id="L1761"></a>1761    /// the last 256 completed chains, rendered in the statusline. None until
+<a id="L1762"></a>1762    /// at least one eval has completed its full request-to-morph journey.
+<a id="L1763"></a>1763    EvalToPixelP50Ms: float option
+<a id="L1764"></a>1764    EvalToPixelP99Ms: float option
+<a id="L1765"></a>1765  }
+<a id="L1766"></a>1766  
+<a id="L1767"></a>1767  /// Draws what `DashboardPanelContext.PanelContext.decide` decided. The decision (and the sentence each
+<a id="L1768"></a>1768  /// reason says) is pure and lives there; this module only turns it into markup.
+<a id="L1769"></a>1769  module PanelVisibility =
+<a id="L1770"></a>1770    /// The id a hidden panel&#39;s reason line carries. One per panel, because the morph matches an element
+<a id="L1771"></a>1771    /// by its id and several of them sharing one id would be matched by position.
+<a id="L1772"></a>1772    let reasonId (panel: ContextPanel) : string =
+<a id="L1773"></a>1773      match panel with
+<a id="L1774"></a>1774      | ContextPanel.HotReload -&gt; DomIds.HiddenReasonHotReload
+<a id="L1775"></a>1775      | ContextPanel.LiveTesting -&gt; DomIds.HiddenReasonLiveTesting
+<a id="L1776"></a>1776      | ContextPanel.Cohort -&gt; DomIds.HiddenReasonCohort
+<a id="L1777"></a>1777      | ContextPanel.Friction -&gt; DomIds.HiddenReasonFriction
+<a id="L1778"></a>1778      | ContextPanel.Diagnostics -&gt; DomIds.HiddenReasonDiagnostics
+<a id="L1779"></a>1779      | ContextPanel.FailureNarratives -&gt; DomIds.HiddenReasonFailureNarratives
+<a id="L1780"></a>1780      | ContextPanel.Alarms -&gt; DomIds.HiddenReasonAlarms
+<a id="L1781"></a>1781  
+<a id="L1782"></a>1782    /// A next step that is a button posts with the signal that shows it is in flight, the way the live testing panel&#39;s own
+<a id="L1783"></a>1783    /// toggle does. It sits on the line that is always visible (the summary), so the step is there without opening anything.
+<a id="L1784"></a>1784    let nextStepButton (next: NextStep) : Falco.Markup.XmlNode =
+<a id="L1785"></a>1785      match next with
+<a id="L1786"></a>1786      | NextStep.NoNextStep
+<a id="L1787"></a>1787      | NextStep.UseControl _ -&gt; Text.raw &quot;&quot;
+<a id="L1788"></a>1788      | NextStep.PostAction(label, route) -&gt;
+<a id="L1789"></a>1789        Elem.button
+<a id="L1790"></a>1790          [ Attr.class&#39; &quot;eval-btn panel-hidden-action&quot;
+<a id="L1791"></a>1791            Attr.create &quot;data-testid&quot; &quot;panel-hidden-action&quot;
+<a id="L1792"></a>1792            Ds.indicator Signals.PanelActionLoading
+<a id="L1793"></a>1793            Ds.attr&#39; (&quot;disabled&quot;, &quot;$&quot; + Signals.PanelActionLoading)
+<a id="L1794"></a>1794            Sink.onClick (Sink.post route) ]
+<a id="L1795"></a>1795          [ Elem.span [ Sink.show (&quot;$&quot; + Signals.PanelActionLoading) ] [ Text.enc &quot;Working…&quot; ]
+<a id="L1796"></a>1796            Elem.span [ Sink.show (&quot;!$&quot; + Signals.PanelActionLoading) ] [ Text.enc label ] ]
+<a id="L1797"></a>1797  
+<a id="L1798"></a>1798    /// A next step that names a control that already exists on the page is text, inside the opened sentence.
+<a id="L1799"></a>1799    let nextStepNote (next: NextStep) : Falco.Markup.XmlNode =
+<a id="L1800"></a>1800      match next with
+<a id="L1801"></a>1801      | NextStep.NoNextStep
+<a id="L1802"></a>1802      | NextStep.PostAction _ -&gt; Text.raw &quot;&quot;
+<a id="L1803"></a>1803      | NextStep.UseControl controlName -&gt;
+<a id="L1804"></a>1804        Elem.div [ Attr.class&#39; &quot;panel-hidden-next&quot; ] [ Text.enc (sprintf &quot;Next step: use %s.&quot; controlName) ]
+<a id="L1805"></a>1805  
+<a id="L1806"></a>1806    /// A hidden panel says why, in one line, in the place the panel would have been.
+<a id="L1807"></a>1807    ///
+<a id="L1808"></a>1808    /// The reasons were computed all along and thrown away: a panel that is not relevant simply
+<a id="L1809"></a>1809    /// was not there, and a user could not tell whether the dashboard had nothing to say or was
+<a id="L1810"></a>1810    /// hiding something. The bar is the same one the bottom dock uses for a pane with nothing in
+<a id="L1811"></a>1811    /// it, so the vocabulary is the dashboard&#39;s own. The reason names the panel, so the line says
+<a id="L1812"></a>1812    /// which one is missing, and it offers the next step when there is one.
+<a id="L1813"></a>1813    let reasonBar (panel: ContextPanel) (because: HiddenBecause) (next: NextStep) : Falco.Markup.XmlNode =
+<a id="L1814"></a>1814      // One line that opens: the name and the state (&quot;Hot reload: off&quot;) are always there, and the sentence that says why and what to do
+<a id="L1815"></a>1815      // is a click away. Three of these in a row, each a sentence of its own, made the Sessions column a wall of small text.
+<a id="L1816"></a>1816      Elem.details
+<a id="L1817"></a>1817        [ Attr.id (reasonId panel)
+<a id="L1818"></a>1818          Attr.class&#39; &quot;panel panel-hidden-reason&quot;
+<a id="L1819"></a>1819          Ds.preserveAttr &quot;open&quot; ]
+<a id="L1820"></a>1820        [ Elem.summary [ Attr.class&#39; &quot;panel-hidden-name&quot; ] [ Text.raw (HiddenBecause.headline because); nextStepButton next ]
+<a id="L1821"></a>1821          Elem.div [ Attr.class&#39; &quot;panel-hidden-why&quot;; Attr.create &quot;role&quot; &quot;status&quot; ] [
+<a id="L1822"></a>1822            Text.raw (HiddenBecause.text because)
+<a id="L1823"></a>1823            nextStepNote next
+<a id="L1824"></a>1824          ] ]
+<a id="L1825"></a>1825  
+<a id="L1826"></a>1826    /// A panel with nothing to report keeps its place on the page as an empty element, so the morph and anything
+<a id="L1827"></a>1827    /// that looks the panel up by id still find it. The friction panel is the exception: a tab that did not ask for
+<a id="L1828"></a>1828    /// it has no such element.
+<a id="L1829"></a>1829    let quietNode (panel: ContextPanel) : Falco.Markup.XmlNode =
+<a id="L1830"></a>1830      match panel with
+<a id="L1831"></a>1831      | ContextPanel.Friction -&gt; Text.raw &quot;&quot;
+<a id="L1832"></a>1832      | ContextPanel.Alarms -&gt; Elem.div [ Attr.id DomIds.AlarmBanner; Attr.style &quot;display:none;&quot; ] []
+<a id="L1833"></a>1833      | ContextPanel.HotReload -&gt; Elem.div [ Attr.id DomIds.HotReloadPanel ] []
+<a id="L1834"></a>1834      | ContextPanel.LiveTesting -&gt; Elem.div [ Attr.id DomIds.LiveTestingPanel ] []
+<a id="L1835"></a>1835      | ContextPanel.Cohort -&gt; Elem.div [ Attr.id DomIds.CohortPanel ] []
+<a id="L1836"></a>1836      | ContextPanel.Diagnostics -&gt; Elem.div [ Attr.id DomIds.DiagnosticsPanel ] []
+<a id="L1837"></a>1837      | ContextPanel.FailureNarratives -&gt; Elem.div [ Attr.id DomIds.FailureNarratives ] []
+<a id="L1838"></a>1838  
+<a id="L1839"></a>1839    /// What a panel draws for the decision made about it: itself, the line that says why it is not there, or nothing.
+<a id="L1840"></a>1840    let keep (facts: PanelFacts) (panel: ContextPanel) (node: Falco.Markup.XmlNode) : Falco.Markup.XmlNode =
+<a id="L1841"></a>1841      match PanelContext.decide facts panel with
+<a id="L1842"></a>1842      | PanelPresence.Shown -&gt; node
+<a id="L1843"></a>1843      | PanelPresence.Hidden(because, next) -&gt; reasonBar panel because next
+<a id="L1844"></a>1844      | PanelPresence.Quiet _ -&gt; quietNode panel
+<a id="L1845"></a>1845  
+<a id="L1846"></a>1846    /// Swap each panel for what its decision says. Still one snapshot and one fat morph.
+<a id="L1847"></a>1847    let apply (facts: PanelFacts) (snap: DashboardSnapshot) : DashboardSnapshot =
+<a id="L1848"></a>1848      { snap with
+<a id="L1849"></a>1849          HotReloadPanel = keep facts ContextPanel.HotReload snap.HotReloadPanel
+<a id="L1850"></a>1850          LiveTestingPanel = keep facts ContextPanel.LiveTesting snap.LiveTestingPanel
+<a id="L1851"></a>1851          CohortPanel = keep facts ContextPanel.Cohort snap.CohortPanel
+<a id="L1852"></a>1852          FrictionPanel = keep facts ContextPanel.Friction snap.FrictionPanel
+<a id="L1853"></a>1853          DiagnosticsPanel = keep facts ContextPanel.Diagnostics snap.DiagnosticsPanel
+<a id="L1854"></a>1854          FailureNarrativesPanel = keep facts ContextPanel.FailureNarratives snap.FailureNarrativesPanel
+<a id="L1855"></a>1855          AlarmPanel = keep facts ContextPanel.Alarms snap.AlarmPanel }
+<a id="L1856"></a>1856  
+<a id="L1857"></a>1857  
+<a id="L1858"></a>1858  type DaemonInfoContract = {
+<a id="L1859"></a>1859    Pid: int
+<a id="L1860"></a>1860    Version: string
+<a id="L1861"></a>1861    StartedAt: string
+<a id="L1862"></a>1862    WorkingDirectory: string
+<a id="L1863"></a>1863    McpPort: int
+<a id="L1864"></a>1864    DashboardPort: int
+<a id="L1865"></a>1865    ApiVersion: int
+<a id="L1866"></a>1866    SessionCount: int
+<a id="L1867"></a>1867    // The file this daemon is writing its log to today (the sink date-suffixes
+<a id="L1868"></a>1868    // its base name, so this is the path that exists). Follows SAGEFS_DATA_DIR.
+<a id="L1869"></a>1869    LogPath: string
+<a id="L1870"></a>1870    // A failed component (the MCP server itself, a session&#39;s file watcher)
+<a id="L1871"></a>1871    // reported into SageFs.Features.ComponentWatch — one line per failure,
+<a id="L1872"></a>1872    // &quot;component: reason — hint&quot;. This endpoint is served by the DASHBOARD&#39;s
+<a id="L1873"></a>1873    // own WebApplication, a separate process-internal app from the MCP
+<a id="L1874"></a>1874    // server&#39;s, so it keeps answering (and can carry this) even when the MCP
+<a id="L1875"></a>1875    // server&#39;s own startup never got far enough to serve anything at all —
+<a id="L1876"></a>1876    // that split is exactly how a daemon with a fully dead MCP server used
+<a id="L1877"></a>1877    // to still read as &quot;SageFs daemon running&quot; from `sagefs status`, which
+<a id="L1878"></a>1878    // probes this endpoint, not the MCP server&#39;s own `/health`.
+<a id="L1879"></a>1879    ComponentFailures: string list
+<a id="L1880"></a>1880  }
+<a id="L1881"></a>1881  
+<a id="L1882"></a>1882  [&lt;RequireQualifiedAccess&gt;]
+<a id="L1883"></a>1883  module DaemonInfoContract =
+<a id="L1884"></a>1884    let create pid version startedAt workingDirectory mcpPort sessionCount logPath : DaemonInfoContract =
+<a id="L1885"></a>1885      { Pid = pid
+<a id="L1886"></a>1886        Version = version
+<a id="L1887"></a>1887        StartedAt = startedAt
+<a id="L1888"></a>1888        WorkingDirectory = workingDirectory
+<a id="L1889"></a>1889        McpPort = mcpPort
+<a id="L1890"></a>1890        DashboardPort = mcpPort + 1
+<a id="L1891"></a>1891        ApiVersion = EndpointContracts.apiVersion
+<a id="L1892"></a>1892        SessionCount = sessionCount
+<a id="L1893"></a>1893        LogPath = logPath
+<a id="L1894"></a>1894        ComponentFailures =
+<a id="L1895"></a>1895          SageFs.Features.ComponentWatch.current ()
+<a id="L1896"></a>1896          |&gt; List.map SageFs.Features.ComponentWatch.describe }
+<a id="L1897"></a>1897  
+<a id="L1898"></a>1898  /// Parse an editor action string + optional value into an EditorAction DU case.
+<a id="L1899"></a>1899  let parseEditorAction (actionName: string) (value: string option) : EditorAction option =
+<a id="L1900"></a>1900    match actionName with
+<a id="L1901"></a>1901    | &quot;insertChar&quot; -&gt;
+<a id="L1902"></a>1902      value |&gt; Option.bind (fun s -&gt; if s.Length &gt; 0 then Some (EditorAction.InsertChar s.[0]) else None)
+<a id="L1903"></a>1903    | &quot;newLine&quot; -&gt; Some EditorAction.NewLine
+<a id="L1904"></a>1904    | &quot;submit&quot; -&gt; Some EditorAction.Submit
+<a id="L1905"></a>1905    | &quot;cancel&quot; -&gt; Some EditorAction.Cancel
+<a id="L1906"></a>1906    | &quot;deleteBackward&quot; -&gt; Some EditorAction.DeleteBackward
+<a id="L1907"></a>1907    | &quot;deleteForward&quot; -&gt; Some EditorAction.DeleteForward
+<a id="L1908"></a>1908    | &quot;deleteWord&quot; -&gt; Some EditorAction.DeleteWord
+<a id="L1909"></a>1909    | &quot;moveUp&quot; -&gt; Some (EditorAction.MoveCursor Direction.Up)
+<a id="L1910"></a>1910    | &quot;moveDown&quot; -&gt; Some (EditorAction.MoveCursor Direction.Down)
+<a id="L1911"></a>1911    | &quot;moveLeft&quot; -&gt; Some (EditorAction.MoveCursor Direction.Left)
+<a id="L1912"></a>1912    | &quot;moveRight&quot; -&gt; Some (EditorAction.MoveCursor Direction.Right)
+<a id="L1913"></a>1913    | &quot;setCursorPosition&quot; -&gt;
+<a id="L1914"></a>1914      value |&gt; Option.bind (fun v -&gt;
+<a id="L1915"></a>1915        let parts = (v : string).Split(&#39;,&#39;)
+<a id="L1916"></a>1916        match parts.Length = 2 with
+<a id="L1917"></a>1917        | false -&gt; None
+<a id="L1918"></a>1918        | true -&gt;
+<a id="L1919"></a>1919          match Int32.TryParse(parts.[0] : string), Int32.TryParse(parts.[1] : string) with
+<a id="L1920"></a>1920          | (true, line), (true, col) -&gt; Some (EditorAction.SetCursorPosition (line, col))
+<a id="L1921"></a>1921          | _ -&gt; None)
+<a id="L1922"></a>1922    | &quot;moveWordForward&quot; -&gt; Some EditorAction.MoveWordForward
+<a id="L1923"></a>1923    | &quot;moveWordBackward&quot; -&gt; Some EditorAction.MoveWordBackward
+<a id="L1924"></a>1924    | &quot;moveToLineStart&quot; -&gt; Some EditorAction.MoveToLineStart
+<a id="L1925"></a>1925    | &quot;moveToLineEnd&quot; -&gt; Some EditorAction.MoveToLineEnd
+<a id="L1926"></a>1926    | &quot;undo&quot; -&gt; Some EditorAction.Undo
+<a id="L1927"></a>1927    | &quot;selectAll&quot; -&gt; Some EditorAction.SelectAll
+<a id="L1928"></a>1928    | &quot;triggerCompletion&quot; -&gt; Some EditorAction.TriggerCompletion
+<a id="L1929"></a>1929    | &quot;dismissCompletion&quot; -&gt; Some EditorAction.DismissCompletion
+<a id="L1930"></a>1930    | &quot;historyPrevious&quot; -&gt; Some EditorAction.HistoryPrevious
+<a id="L1931"></a>1931    | &quot;historyNext&quot; -&gt; Some EditorAction.HistoryNext
+<a id="L1932"></a>1932    | &quot;acceptCompletion&quot; -&gt; Some EditorAction.AcceptCompletion
+<a id="L1933"></a>1933    | &quot;nextCompletion&quot; -&gt; Some EditorAction.NextCompletion
+<a id="L1934"></a>1934    | &quot;previousCompletion&quot; -&gt; Some EditorAction.PreviousCompletion
+<a id="L1935"></a>1935    | &quot;selectWord&quot; -&gt; Some EditorAction.SelectWord
+<a id="L1936"></a>1936    | &quot;deleteToEndOfLine&quot; -&gt; Some EditorAction.DeleteToEndOfLine
+<a id="L1937"></a>1937    | &quot;redo&quot; -&gt; Some EditorAction.Redo
+<a id="L1938"></a>1938    | &quot;toggleSessionPanel&quot; -&gt; Some EditorAction.ToggleSessionPanel
+<a id="L1939"></a>1939    | &quot;listSessions&quot; -&gt; Some EditorAction.ListSessions
+<a id="L1940"></a>1940    | &quot;switchSession&quot; -&gt; value |&gt; Option.map EditorAction.SwitchSession
+<a id="L1941"></a>1941    | &quot;createSession&quot; -&gt; value |&gt; Option.map (fun v -&gt; EditorAction.CreateSession [v])
+<a id="L1942"></a>1942    | &quot;configureWarmupAutoOpen&quot; -&gt; Some EditorAction.ConfigureWarmupAutoOpen
+<a id="L1943"></a>1943    | &quot;stopSession&quot; -&gt; value |&gt; Option.map EditorAction.StopSession
+<a id="L1944"></a>1944    | &quot;historySearch&quot; -&gt; value |&gt; Option.map EditorAction.HistorySearch
+<a id="L1945"></a>1945    | &quot;resetSession&quot; -&gt; Some EditorAction.ResetSession
+<a id="L1946"></a>1946    | &quot;hardResetSession&quot; -&gt; Some EditorAction.HardResetSession
+<a id="L1947"></a>1947    | &quot;smartReset&quot; -&gt; Some EditorAction.SmartReset
+<a id="L1948"></a>1948    | &quot;sessionNavUp&quot; -&gt; Some EditorAction.SessionNavUp
+<a id="L1949"></a>1949    | &quot;sessionNavDown&quot; -&gt; Some EditorAction.SessionNavDown
+<a id="L1950"></a>1950    | &quot;sessionSelect&quot; -&gt; Some EditorAction.SessionSelect
+<a id="L1951"></a>1951    | &quot;sessionDelete&quot; -&gt; Some EditorAction.SessionDelete
+<a id="L1952"></a>1952    | &quot;sessionStopOthers&quot; -&gt; Some EditorAction.SessionStopOthers
+<a id="L1953"></a>1953    | &quot;clearOutput&quot; -&gt; Some EditorAction.ClearOutput
+<a id="L1954"></a>1954    | &quot;sessionSetIndex&quot; -&gt;
+<a id="L1955"></a>1955      value |&gt; Option.bind (fun s -&gt; match Int32.TryParse(s) with true, i -&gt; Some (EditorAction.SessionSetIndex i) | _ -&gt; None)
+<a id="L1956"></a>1956    | &quot;sessionCycleNext&quot; -&gt; Some EditorAction.SessionCycleNext
+<a id="L1957"></a>1957    | &quot;sessionCyclePrev&quot; -&gt; Some EditorAction.SessionCyclePrev
+<a id="L1958"></a>1958    | &quot;promptChar&quot; -&gt;
+<a id="L1959"></a>1959      value |&gt; Option.bind (fun s -&gt; if s.Length &gt; 0 then Some (EditorAction.PromptChar s.[0]) else None)
+<a id="L1960"></a>1960    | &quot;promptBackspace&quot; -&gt; Some EditorAction.PromptBackspace
+<a id="L1961"></a>1961    | &quot;promptConfirm&quot; -&gt; Some EditorAction.PromptConfirm
+<a id="L1962"></a>1962    | &quot;promptCancel&quot; -&gt; Some EditorAction.PromptCancel
+<a id="L1963"></a>1963    | _ -&gt; None
+<a id="L1964"></a>1964  
+<a id="L1965"></a>1965  // ---------------------------------------------------------------------------
+<a id="L1966"></a>1966  // Theme persistence helpers
+<a id="L1967"></a>1967  // ---------------------------------------------------------------------------
+<a id="L1968"></a>1968  
+<a id="L1969"></a>1969  /// Canonicalize a working-directory for use as a theme key.
+<a id="L1970"></a>1970  /// Resolves . and .., normalizes separators, lowercases on Windows,
+<a id="L1971"></a>1971  /// and strips trailing separators. Two different string forms of the
+<a id="L1972"></a>1972  /// same directory (e.g. &quot;C:\Foo&quot;, &quot;c:\foo\&quot;, &quot;C:/Foo&quot;) collapse to one key.
+<a id="L1973"></a>1973  let canonicalizeThemeKey (workingDir: string) : string =
+<a id="L1974"></a>1974    match String.IsNullOrWhiteSpace workingDir with
+<a id="L1975"></a>1975    | true -&gt; &quot;&quot;
+<a id="L1976"></a>1976    | false -&gt;
+<a id="L1977"></a>1977      try
+<a id="L1978"></a>1978        let full = Path.GetFullPath workingDir
+<a id="L1979"></a>1979        let trimmed = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+<a id="L1980"></a>1980        // On Windows, paths are case-insensitive — normalize to lower.
+<a id="L1981"></a>1981        if OperatingSystem.IsWindows() then trimmed.ToLowerInvariant()
+<a id="L1982"></a>1982        else trimmed
+<a id="L1983"></a>1983      with _ -&gt; workingDir
+<a id="L1984"></a>1984  
+<a id="L1985"></a>1985  /// Save theme preferences to ~/.SageFs/themes.json.
+<a id="L1986"></a>1986  /// Existing entries with non-canonicalized keys are preserved as-is for
+<a id="L1987"></a>1987  /// backward compatibility, but new writes go through canonicalizeThemeKey
+<a id="L1988"></a>1988  /// (handled at the call site).
+<a id="L1989"></a>1989  let saveThemes (sageFsDir: string) (themes: Collections.Concurrent.ConcurrentDictionary&lt;string, string&gt;) =
+<a id="L1990"></a>1990    try
+<a id="L1991"></a>1991      match Directory.Exists sageFsDir with
+<a id="L1992"></a>1992      | false -&gt; Directory.CreateDirectory sageFsDir |&gt; ignore
+<a id="L1993"></a>1993      | true -&gt; ()
+<a id="L1994"></a>1994      let path = Path.Combine(sageFsDir, &quot;themes.json&quot;)
+<a id="L1995"></a>1995      let dict = themes |&gt; Seq.map (fun kv -&gt; kv.Key, kv.Value) |&gt; dict
+<a id="L1996"></a>1996      let json = Json.serialize (Json.indented Json.standard) dict
+<a id="L1997"></a>1997      File.WriteAllText(path, json)
+<a id="L1998"></a>1998    with ex -&gt; Log.warn &quot;Failed to save themes to %s: %s\n%s&quot; sageFsDir ex.Message (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L1999"></a>1999  
+<a id="L2000"></a>2000  /// Load theme preferences from ~/.SageFs/themes.json. An entry whose theme is not a preset is dropped with a warning.
+<a id="L2001"></a>2001  let loadThemes (sageFsDir: string) : Collections.Concurrent.ConcurrentDictionary&lt;string, string&gt; =
+<a id="L2002"></a>2002    let result = Collections.Concurrent.ConcurrentDictionary&lt;string, string&gt;()
+<a id="L2003"></a>2003    try
+<a id="L2004"></a>2004      let path = Path.Combine(sageFsDir, &quot;themes.json&quot;)
+<a id="L2005"></a>2005      match File.Exists(path) with
+<a id="L2006"></a>2006      | true -&gt;
+<a id="L2007"></a>2007        let json = File.ReadAllText(path)
+<a id="L2008"></a>2008        match Json.deserialize&lt;Collections.Generic.Dictionary&lt;string, string&gt;&gt; Json.standard json with
+<a id="L2009"></a>2009        | Ok dict -&gt;
+<a id="L2010"></a>2010          for kv in dict do
+<a id="L2011"></a>2011            match ThemePresets.known kv.Value with
+<a id="L2012"></a>2012            | Ok preset -&gt; result.[kv.Key] &lt;- preset
+<a id="L2013"></a>2013            | Error unknown -&gt; Log.warn &quot;Themes file %s: dropped the entry for %s. %s&quot; path kv.Key (ThemePresets.describeUnknown unknown)
+<a id="L2014"></a>2014        | Error error -&gt; Log.warn &quot;Themes file %s is not a readable theme map, using none: %s&quot; path (JsonError.describe error)
+<a id="L2015"></a>2015      | false -&gt; ()
+<a id="L2016"></a>2016    with ex -&gt; Log.warn &quot;Failed to load themes from %s: %s\n%s&quot; sageFsDir ex.Message (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L2017"></a>2017    result
+<a id="L2018"></a>2018  
+<a id="L2019"></a>2019  // ---------------------------------------------------------------------------
+<a id="L2020"></a>2020  // Project resolution helpers
+<a id="L2021"></a>2021  // ---------------------------------------------------------------------------
+<a id="L2022"></a>2022  
+<a id="L2023"></a>2023  /// Resolve session projects from manual input or auto-detection.
+<a id="L2024"></a>2024  /// Manual project paths are CONTAINED to the chosen working directory: a
+<a id="L2025"></a>2025  /// dashboard peer must not be able to point the daemon at an arbitrary
+<a id="L2026"></a>2026  /// project elsewhere on disk (mirrors the eval-file containment discipline).
+<a id="L2027"></a>2027  ///
+<a id="L2028"></a>2028  /// A manually-named project that escapes the working directory is REJECTED
+<a id="L2029"></a>2029  /// loudly — `Error (SageFsError.UnsafeSessionPath …)` — rather than silently
+<a id="L2030"></a>2030  /// filtered out of the list, so a caller who names N projects can never get a
+<a id="L2031"></a>2031  /// session quietly created with fewer, missing one it asked for. This matches
+<a id="L2032"></a>2032  /// `McpServer.validateSessionCreateRequest`, which already rejects the whole
+<a id="L2033"></a>2033  /// request on the first unsafe path (roast-8 &#167;4: the two validators disagreed).
+<a id="L2034"></a>2034  /// Auto-detection (empty manual input) only ever produces paths under `dir`,
+<a id="L2035"></a>2035  /// so it is always `Ok`.
+<a id="L2036"></a>2036  let resolveSessionProjects (dir: string) (manualProjects: string) : Result&lt;string list, SageFsError&gt; =
+<a id="L2037"></a>2037    let autoDetectProjects dir =
+<a id="L2038"></a>2038      let discovered = discoverProjects dir
+<a id="L2039"></a>2039      match discovered.Solutions.IsEmpty with
+<a id="L2040"></a>2040      | false -&gt; [ Path.Combine(dir, discovered.Solutions.Head) ]
+<a id="L2041"></a>2041      | true -&gt;
+<a id="L2042"></a>2042        match discovered.Projects.IsEmpty with
+<a id="L2043"></a>2043        | false -&gt; discovered.Projects |&gt; List.map (fun p -&gt; Path.Combine(dir, p))
+<a id="L2044"></a>2044        | true -&gt; []
+<a id="L2045"></a>2045    let resolveRealPath (p: string) : string =
+<a id="L2046"></a>2046      let full = Path.GetFullPath p
+<a id="L2047"></a>2047      let fsi : System.IO.FileSystemInfo =
+<a id="L2048"></a>2048        match Directory.Exists(full) with
+<a id="L2049"></a>2049        | true -&gt; DirectoryInfo(full) :&gt; System.IO.FileSystemInfo
+<a id="L2050"></a>2050        | false -&gt; FileInfo(full) :&gt; System.IO.FileSystemInfo
+<a id="L2051"></a>2051      // A path that is not there cannot be a link, and asking a missing path for its link target throws.
+<a id="L2052"></a>2052      // A project that has gone since it was listed must be refused by the later, named step, not crash this one.
+<a id="L2053"></a>2053      match fsi.Exists with
+<a id="L2054"></a>2054      | false -&gt; full
+<a id="L2055"></a>2055      | true -&gt;
+<a id="L2056"></a>2056        match fsi.ResolveLinkTarget(returnFinalTarget = true) with
+<a id="L2057"></a>2057        | null -&gt; full
+<a id="L2058"></a>2058        | resolved -&gt; resolved.FullName
+<a id="L2059"></a>2059    let canonicalDir = resolveRealPath dir
+<a id="L2060"></a>2060    let isContainedInDir (p: string) =
+<a id="L2061"></a>2061      let canonical = resolveRealPath p
+<a id="L2062"></a>2062      canonical.StartsWith(canonicalDir + string Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+<a id="L2063"></a>2063      || canonical.Equals(canonicalDir, StringComparison.OrdinalIgnoreCase)
+<a id="L2064"></a>2064    match String.IsNullOrWhiteSpace manualProjects with
+<a id="L2065"></a>2065    | false -&gt;
+<a id="L2066"></a>2066      let resolved =
+<a id="L2067"></a>2067        manualProjects.Split(&#39;,&#39;)
+<a id="L2068"></a>2068        |&gt; Array.map (fun s -&gt; s.Trim())
+<a id="L2069"></a>2069        |&gt; Array.filter (fun s -&gt; s.Length &gt; 0)
+<a id="L2070"></a>2070        |&gt; Array.map (fun p -&gt;
+<a id="L2071"></a>2071          match Path.IsPathRooted p with
+<a id="L2072"></a>2072          | true -&gt; p
+<a id="L2073"></a>2073          | false -&gt; Path.Combine(dir, p))
+<a id="L2074"></a>2074        |&gt; Array.toList
+<a id="L2075"></a>2075      // Reject loudly on the first escaping project rather than dropping it.
+<a id="L2076"></a>2076      match resolved |&gt; List.tryFind (isContainedInDir &gt;&gt; not) with
+<a id="L2077"></a>2077      | Some escaping -&gt;
+<a id="L2078"></a>2078        Error (SageFsError.UnsafeSessionPath(escaping, &quot;project path escapes the session working directory&quot;))
+<a id="L2079"></a>2079      | None -&gt; Ok resolved
+<a id="L2080"></a>2080    | true -&gt;
+<a id="L2081"></a>2081      match DirectoryConfig.load dir with
+<a id="L2082"></a>2082      | Some config -&gt;
+<a id="L2083"></a>2083        match config.Load with
+<a id="L2084"></a>2084        | Solution path -&gt;
+<a id="L2085"></a>2085          let full = match Path.IsPathRooted path with | true -&gt; path | false -&gt; Path.Combine(dir, path)
+<a id="L2086"></a>2086          Ok [ full ]
+<a id="L2087"></a>2087        | Projects paths -&gt;
+<a id="L2088"></a>2088          paths |&gt; List.map (fun p -&gt;
+<a id="L2089"></a>2089            match Path.IsPathRooted p with
+<a id="L2090"></a>2090            | true -&gt; p
+<a id="L2091"></a>2091            | false -&gt; Path.Combine(dir, p))
+<a id="L2092"></a>2092          |&gt; Ok
+<a id="L2093"></a>2093        | NoLoad -&gt; Ok []
+<a id="L2094"></a>2094        | AutoDetect -&gt; Ok (autoDetectProjects dir)
+<a id="L2095"></a>2095      | _ -&gt; Ok (autoDetectProjects dir)
+<a id="L2096"></a>2096  
+<a id="L2097"></a>2097  /// Raised when a request body exceeds the configured size limit (results in 413 response).
+<a id="L2098"></a>2098  /// Handlers that use readSignalsJsonSized or checkBodySize should catch this exception
+<a id="L2099"></a>2099  /// and return without writing a second response — the 413 is already committed.
+<a id="L2100"></a>2100  exception RequestTooLargeException
+<a id="L2101"></a>2101  
+<a id="L2102"></a>2102  /// Write a 413 response body (internal helper).
+<a id="L2103"></a>2103  let private write413Body (ctx: Microsoft.AspNetCore.Http.HttpContext) = task {
+<a id="L2104"></a>2104    ctx.Response.StatusCode &lt;- 413
+<a id="L2105"></a>2105    do! ctx.Response.Body.WriteAsync(System.Text.Encoding.UTF8.GetBytes &quot;&quot;&quot;{&quot;error&quot;:&quot;Request body too large&quot;}&quot;&quot;&quot;)
+<a id="L2106"></a>2106  }
+<a id="L2107"></a>2107  
+<a id="L2108"></a>2108  /// Check body ContentLength and raise RequestTooLargeException (after writing 413) if &gt; 1 MB.
+<a id="L2109"></a>2109  /// Call before reading the body in any POST handler that doesn&#39;t already have a size cap.
+<a id="L2110"></a>2110  let checkBodySize (ctx: Microsoft.AspNetCore.Http.HttpContext) = task {
+<a id="L2111"></a>2111    let maxBytes = 1_048_576L
+<a id="L2112"></a>2112    match ctx.Request.ContentLength with
+<a id="L2113"></a>2113    | cl when cl.HasValue &amp;&amp; cl.Value &gt; maxBytes -&gt;
+<a id="L2114"></a>2114      do! write413Body ctx
+<a id="L2115"></a>2115      raise RequestTooLargeException
+<a id="L2116"></a>2116    | _ -&gt; ()
+<a id="L2117"></a>2117  }
+<a id="L2118"></a>2118  
+<a id="L2119"></a>2119  /// Size-guarded wrapper for Request.getSignalsJson (Falco.Datastar).
+<a id="L2120"></a>2120  /// Raises RequestTooLargeException (after writing 413) if ContentLength &gt; 1 MB.
+<a id="L2121"></a>2121  /// W2(R8): Sets IHttpMaxRequestBodySizeFeature.MaxRequestBodySize to cap chunked requests.
+<a id="L2122"></a>2122  /// W2(R9): Fail-closed: if the feature is null (reverse proxy) or IsReadOnly (body already
+<a id="L2123"></a>2123  ///         started reading), raise 413 rather than proceed unguarded with no cap enforced.
+<a id="L2124"></a>2124  let readSignalsJsonSized (ctx: Microsoft.AspNetCore.Http.HttpContext) : System.Threading.Tasks.Task&lt;System.Text.Json.JsonDocument&gt; = task {
+<a id="L2125"></a>2125    let maxBytes = 1_048_576L
+<a id="L2126"></a>2126    let maxBodyFeature = ctx.Features.Get&lt;Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature&gt;()
+<a id="L2127"></a>2127    match maxBodyFeature with
+<a id="L2128"></a>2128    | null -&gt;
+<a id="L2129"></a>2129      // Feature unavailable (reverse proxy stripped it). Fall through — checkBodySize provides
+<a id="L2130"></a>2130      // header-based gate. No Kestrel cap can be set; ContentLength header is our only defence.
+<a id="L2131"></a>2131      ()
+<a id="L2132"></a>2132    | f when f.IsReadOnly -&gt;
+<a id="L2133"></a>2133      // Body already started reading (e.g., buffering middleware called EnableBuffering()).
+<a id="L2134"></a>2134      // Kestrel cap cannot be set at this point. Header-based check is our only gate.
+<a id="L2135"></a>2135      ()
+<a id="L2136"></a>2136    | f -&gt;
+<a id="L2137"></a>2137      f.MaxRequestBodySize &lt;- maxBytes
+<a id="L2138"></a>2138    do! checkBodySize ctx
+<a id="L2139"></a>2139    let! doc = Request.getSignalsJson ctx
+<a id="L2140"></a>2140    return doc
+<a id="L2141"></a>2141  }
+<a id="L2142"></a>2142  
+<a id="L2143"></a>2143  /// Helper: extract a signal by camelCase or kebab-case name from JSON signals.
+<a id="L2144"></a>2144  let getSignalString (doc: System.Text.Json.JsonDocument) (camelCase: string) (kebab: string) =
+<a id="L2145"></a>2145    match doc.RootElement.TryGetProperty(camelCase) with
+<a id="L2146"></a>2146    | true, prop -&gt; prop.GetString()
+<a id="L2147"></a>2147    | _ -&gt;
+<a id="L2148"></a>2148      match doc.RootElement.TryGetProperty(kebab) with
+<a id="L2149"></a>2149      | true, prop -&gt; prop.GetString()
+<a id="L2150"></a>2150      | _ -&gt; &quot;&quot;
+<a id="L2151"></a>2151  
+<a id="L2152"></a>2152  /// Parse an app-level message, falling back to EditorAction wrapped in SageFsMsg.Editor.
+<a id="L2153"></a>2153  let parseAppMsg (actionName: string) (editorAction: EditorAction option) : SageFsMsg option =
+<a id="L2154"></a>2154    match actionName with
+<a id="L2155"></a>2155    | &quot;enableLiveTesting&quot; -&gt; Some SageFsMsg.EnableLiveTesting
+<a id="L2156"></a>2156    | &quot;disableLiveTesting&quot; -&gt; Some SageFsMsg.DisableLiveTesting
+<a id="L2157"></a>2157    | &quot;cycleRunPolicy&quot; -&gt; Some SageFsMsg.CycleRunPolicy
+<a id="L2158"></a>2158    | &quot;toggleCoverage&quot; -&gt; Some SageFsMsg.ToggleCoverage
+<a id="L2159"></a>2159    | _ -&gt; editorAction |&gt; Option.map SageFsMsg.Editor
+<a id="L2160"></a>2160  
+</pre></body></html>

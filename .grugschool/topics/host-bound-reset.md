@@ -1,0 +1,40 @@
+---
+tier: 5
+requires: native-binder-boundary
+concepts: host-bound-forgetting, volatile-host-slots
+covers: SageFs.Host/HostBoundState.fs
+---
+
+# a new FSI host needs empty host-bound state
+
+## why
+
+A reset disposes the FSI host and builds a new one. `HostBound.Forget` clears the run-test closure, discovered tests and both compilation states because those values describe the disposed host (SageFs.Host/HostBoundState.fs:36#nothing, SageFs.Host/HostBoundState.fs:37#_.Forget). A new host needs an empty starting point.
+
+The slots also cross threads. The eval path writes them while HTTP handlers and test discovery read them, so `HostBound` publishes each slot through `Volatile.Read` and `Volatile.Write` (SageFs.Host/HostBoundState.fs:20#_.RunTest, SageFs.Host/HostBoundState.fs:22#Some). Grug wants a reader to observe a published value, not a stale copy from another core.
+
+## what breaks
+
+A reset that keeps the old run-test closure hands work to a disposed host. Keeping the old discovery list reports tests that the new host never loaded.
+
+Keeping an old compilation cache can skip code the new host never evaluated. The next file transform then wraps or opens the wrong modules.
+
+Plain mutable slots give no cross-thread publication guarantee. A worker can write a fresh discovery result while a reader still sees the previous one.
+
+## where it fits
+
+Read `daemon-worker-process-model` first for the separate FSI host. Then read SageFs.Host/HostBoundState.fs beside `run-app-delta-serialization`, which owns the app's delta chain. `debug-hold-lifetime` explains why a held host must survive long enough for its ticket to finish.
+
+## try it
+
+Evaluate a test from an editor buffer, then reset the FSI host. `Forget` empties the run-test function, discovery, buffer compilation state and watcher compilation state. Ask for discovery before another eval. The worker starts from the compiled baseline instead of the disposed host's dynamic tests.
+
+The decisive line is SageFs.Host/HostBoundState.fs:37#_.Forget.
+
+```proof
+grep -n "member _.SetRunTest" SageFs.Host/HostBoundState.fs
+---
+21:  member _.SetRunTest (value: SageFs.Features.LiveTesting.TestCase -> Async<SageFs.Features.LiveTesting.TestResult>) : unit =
+```
+
+The build widens the reset method to all four `Volatile.Write` calls. Each slot returns to its empty value.

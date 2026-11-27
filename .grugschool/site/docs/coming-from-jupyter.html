@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>📓 Coming from Jupyter Notebooks?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-jupyter-notebooks">📓 Coming from Jupyter Notebooks?</h1>
+<p>I like what notebooks are for: evaluate an expression, see the result right there, one step at a time. I don't like what they cost you to get it. Kernel crashes, &ldquo;restart and run all,&rdquo; <code>.ipynb</code> files that show up as JSON blobs in a diff, no type checking, and no clear path from exploration to code you'd actually ship.</p>
+<p>SageFs keeps the good part and drops the rest. Your code lives in a plain <code>.fsx</code> file, so <code>git diff</code> reads like code instead of base64. Execution order is whatever you evaluated, and you can see it happen. And when you're done exploring, the code you wrote is the code that ships. There's no notebook-to-production translation step to get wrong.</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li>Alt+Enter works on any expression, not just at the end of a cell</li>
+<li>Your code is a real <code>.fsx</code> file, so <code>git diff</code> shows it clearly</li>
+<li>Write Expecto tests alongside your analysis, and live testing re-runs them as you save</li>
+<li>When you're ready to ship, your exploration code is the production code</li>
+</ul>
+<p><strong>→ <a href="../samples/from-jupyter/notebook.fsx">Start here: <code>samples/from-jupyter/notebook.fsx</code></a></strong></p>
+<pre><code class="language-fsharp">// Your &quot;cell&quot; is any expression. Run it anywhere.
+let data = [1.0; 2.0; 3.0; 4.0; 5.0]
+let mean = data |&gt; List.average     // Alt+Enter → 3.0, right next to the line
+let std  =
+  data
+  |&gt; List.map (fun x -&gt; (x - mean) ** 2.0)
+  |&gt; List.average
+  |&gt; sqrt                           // Alt+Enter → 1.414...
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

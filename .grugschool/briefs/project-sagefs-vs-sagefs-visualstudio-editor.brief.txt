@@ -1,0 +1,2585 @@
+GRUG SCHOOL BRIEF: sagefs-vs/SageFs.VisualStudio.Editor
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (sagefs-vs/SageFs.VisualStudio.Editor) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Aim for two to five topic files, each at .grugschool/topics/<name>.md. Each topic teaches one idea a reader needs before
+changing this code, says why the code is that way, and says what goes wrong if the reader ignores it. Do not restate the
+file list. <name> is lowercase letters, digits and dashes, and does not start with project- (the chapter pages use that
+prefix). Do not write .grugschool/start.md: the entrance page is the owner's voice.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys are tier, concepts
+and requires, and any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  concepts: slug-a, slug-b     optional. The ideas this topic teaches, as comma separated slugs. Every concept listed needs a
+                               quiz question and a cold row behind it, and the gate names each one that is missing, so leave
+                               this key out unless you also write those
+  requires: slug-c             optional. Concepts a reader must know first, taught by a topic of a lower tier
+
+After the frontmatter, a heading line, then the body.
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Every path:line in the text, such as src/Core/Run.fs:42, must land on a file of this repository and on a non-empty
+   line of it. Copy citations from the numbered source below.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script. Example:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedges such as probably, likely, maybe, not sure or did not run. Settle the claim by running it, or drop it
+- no marketing words, no stock openers, no stock closers
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path> ===
+
+<name> is the topic's file name without .md. <path> is the one source file of this project that the topic explains, copied
+from the file list below. One topic explains one file, and no file is explained twice. After the header, write the whole file,
+frontmatter first. Do not wrap a file in a code fence and write nothing between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: C#
+source files: 23
+lines of code: 2340
+project file: SageFs.VisualStudio.Editor.csproj
+entry files (a program starts here): none
+references these projects of the repository: none
+referenced by these projects of the repository:
+  sagefs-vs/SageFs.VisualStudio
+  sagefs-vs/SageFs.VisualStudio.Editor.Tests
+test projects that reference it:
+  sagefs-vs/SageFs.VisualStudio.Editor.Tests
+folders by lines of code:
+  .: 18 files, 2049 lines
+  Completions: 2 files, 240 lines
+  StatusBar: 3 files, 51 lines
+files past a demon-watch limit:
+  sagefs-vs/SageFs.VisualStudio.Editor/BlockHelpers.cs: 18 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Editor/FileAnnotationTracker.cs: file run 341 lines, and grug get wary past 300; 16 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Editor/InlineEvalAdornment.cs: 18 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Editor/InlineFailureAdornment.cs: 13 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Editor/SseClient.cs: 13 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Editor/TestStateTracker.cs: 15 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+
+files in path order:
+  sagefs-vs/SageFs.VisualStudio.Editor/BlockHelpers.cs (156 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/CellHighlightAdornment.cs (123 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/Completions/CompletionKindMapper.cs (33 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/Completions/SageFsCompletionSource.cs (207 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/CoverageGlyphTagger.cs (151 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/DensityModeHelper.cs (44 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/DiagnosticStateTracker.cs (99 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/FileAnnotationTracker.cs (261 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/InitialStatePoll.cs (37 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/InlineEvalAdornment.cs (176 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/InlineEvalResultTracker.cs (120 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/InlineFailureAdornment.cs (181 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/PortConfig.cs (66 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/SageFsFeatureFlags.cs (14 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/SquiggleTagger.cs (96 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/SseClient.cs (89 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/SseConnectionHub.cs (118 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/StatusBar/IStatusBarService.cs (6 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/StatusBar/StatusBarBridge.cs (5 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/StatusBar/StatusBarService.cs (40 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/StatusBarText.cs (10 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/TestGlyphTagger.cs (133 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Editor/TestStateTracker.cs (175 lines of code)
+
+SOURCE: 12 of 23 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/BlockHelpers.cs (200 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| 
+   4| namespace SageFs.VisualStudio.Editor;
+   5| 
+   6| /// <summary>
+   7| /// Pure block-parsing helpers for the Editor (MEF net472) layer.
+   8| /// These contain no VS API dependencies and are fully testable without a VS host.
+   9| /// The net8.0 layer has a parallel <c>BlockHelpers</c> with the same algorithms.
+  10| /// </summary>
+  11| internal static class BlockHelpers
+  12| {
+  13|   /// <summary>
+  14|   /// Returns the 0-based (startLine, endLine) line range of the block containing
+  15|   /// <paramref name="cursorOffset"/>. Returns (0, 0) for empty input.
+  16|   /// </summary>
+  17|   public static (int startLine, int endLine) FindBlockLineRange(string text, int cursorOffset)
+  18|   {
+  19|     if (string.IsNullOrEmpty(text)) return (0, 0);
+  20| 
+  21|     FindBlockBounds(text, cursorOffset, out var blockStart, out var blockEnd);
+  22|     if (blockStart >= blockEnd) return (0, 0);
+  23| 
+  24|     var startLine = CountNewlines(text, 0, blockStart);
+  25|     var endLine   = CountNewlines(text, 0, blockEnd);
+  26|     return (startLine, endLine);
+  27|   }
+  28| 
+  29|   /// <summary>
+  30|   /// Returns all non-empty blocks in document order, for both semicolon mode and blank-line mode.
+  31|   /// Empty and whitespace-only blocks are filtered out.
+  32|   /// </summary>
+  33|   public static List<string> FindAllBlocks(string text)
+  34|   {
+  35|     var result = new List<string>();
+  36|     if (string.IsNullOrEmpty(text)) return result;
+  37| 
+  38|     if (DetectSemicolonMode(text))
+  39|       CollectSemicolonBlocks(text, result);
+  40|     else
+  41|       CollectBlankLineBlocks(text, result);
+  42| 
+  43|     return result;
+  44|   }
+  45| 
+  46|   /// <summary>
+  47|   /// Pure testable version: returns true if a code element with the given kind, text
+  48|   /// and attribute names should be labelled "▶ Run Test" instead of "▶ Eval".
+  49|   /// </summary>
+  50|   public static bool IsTestElement(string elementKind, string elementText, string[] attributeNames)
+  51|   {
+  52|     if (elementKind is not ("Function" or "Method"))
+  53|       return false;
+  54| 
+  55|     foreach (var attr in attributeNames)
+  56|     {
+  57|       if (attr is "Test" or "Fact" or "Theory" or "Property" or "EntryPoint")
+  58|         return true;
+  59|     }
+  60| 
+  61|     return elementText.Contains("testCase ")
+  62|         || elementText.Contains("testProperty ")
+  63|         || elementText.Contains("testList ");
+  64|   }
+  65| 
+  66|   // ── Private helpers ───────────────────────────────────────────────────────
+  67| 
+  68|   private static bool DetectSemicolonMode(string text)
+  69|   {
+  70|     for (var i = 0; i < text.Length - 1; i++)
+  71|     {
+  72|       if (text[i] == ';' && text[i + 1] == ';')
+  73|         return true;
+  74|     }
+  75|     return false;
+  76|   }
+  77| 
+  78|   private static void FindBlockBounds(string text, int cursorOffset, out int start, out int end)
+  79|   {
+  80|     if (DetectSemicolonMode(text))
+  81|       FindSemicolonBounds(text, cursorOffset, out start, out end);
+  82|     else
+  83|       FindBlankLineBounds(text, cursorOffset, out start, out end);
+  84|   }
+  85| 
+  86|   private static void FindSemicolonBounds(string text, int cursor, out int start, out int end)
+  87|   {
+  88|     start = 0;
+  89|     for (var i = Math.Min(cursor, text.Length - 1); i >= 1; i--)
+  90|     {
+  91|       if (text[i] == ';' && text[i - 1] == ';')
+  92|       {
+  93|         start = i + 1;
+  94|         while (start < text.Length && (text[start] == '\r' || text[start] == '\n'))
+  95|           start++;
+  96|         break;
+  97|       }
+  98|     }
+  99|     end = text.Length;
+ 100|     for (var i = cursor; i < text.Length - 1; i++)
+ 101|     {
+ 102|       if (text[i] == ';' && text[i + 1] == ';') { end = i + 2; break; }
+ 103|     }
+ 104|   }
+ 105| 
+ 106|   private static void FindBlankLineBounds(string text, int cursor, out int start, out int end)
+ 107|   {
+ 108|     start = 0;
+ 109|     for (var i = Math.Min(cursor, text.Length - 1); i >= 1; i--)
+ 110|     {
+ 111|       if (IsBlankLineBoundary(text, i))
+ 112|       {
+ 113|         start = i + 1;
+ 114|         while (start < text.Length && (text[start] == '\r' || text[start] == '\n'))
+ 115|           start++;
+ 116|         break;
+ 117|       }
+ 118|     }
+ 119|     end = text.Length;
+ 120|     for (var i = cursor; i < text.Length - 1; i++)
+ 121|     {
+ 122|       if (IsBlankLineBoundary(text, i)) { end = i; break; }
+ 123|     }
+ 124|   }
+ 125| 
+ 126|   private static bool IsBlankLineBoundary(string text, int pos)
+ 127|   {
+ 128|     if (pos >= text.Length || text[pos] != '\n') return false;
+ 129|     var next = pos + 1;
+ 130|     if (next < text.Length && text[next] == '\r') next++;
+ 131|     return next < text.Length && text[next] == '\n';
+ 132|   }
+ 133| 
+ 134|   private static void CollectSemicolonBlocks(string text, List<string> result)
+ 135|   {
+ 136|     var pos = 0;
+ 137|     while (pos < text.Length)
+ 138|     {
+ 139|       var endSemi = -1;
+ 140|       for (var i = pos; i < text.Length - 1; i++)
+ 141|       {
+ 142|         if (text[i] == ';' && text[i + 1] == ';') { endSemi = i; break; }
+ 143|       }
+ 144| 
+ 145|       int nextPos;
+ 146|       string block;
+ 147|       if (endSemi >= 0)
+ 148|       {
+ 149|         block   = text.Substring(pos, endSemi + 2 - pos).Trim();
+ 150|         nextPos = endSemi + 2;
+ 151|       }
+ 152|       else
+ 153|       {
+ 154|         block   = text.Substring(pos).Trim();
+ 155|         nextPos = text.Length;
+ 156|       }
+ 157| 
+ 158|       // Filter blocks that are empty or consist only of ;; terminators
+ 159|       var stripped = block.TrimEnd(';').Trim();
+ 160|       if (!string.IsNullOrWhiteSpace(stripped))
+ 161|         result.Add(block);
+ 162| 
+ 163|       pos = nextPos;
+ 164|       while (pos < text.Length && (text[pos] == '\r' || text[pos] == '\n'))
+ 165|         pos++;
+ 166|     }
+ 167|   }
+ 168| 
+ 169|   private static void CollectBlankLineBlocks(string text, List<string> result)
+ 170|   {
+ 171|     var pos = 0;
+ 172|     while (pos < text.Length)
+ 173|     {
+ 174|       var end = text.Length;
+ 175|       for (var i = pos; i < text.Length - 1; i++)
+ 176|       {
+ 177|         if (IsBlankLineBoundary(text, i)) { end = i; break; }
+ 178|       }
+ 179| 
+ 180|       var block = text.Substring(pos, end - pos).Trim();
+ 181|       if (!string.IsNullOrWhiteSpace(block))
+ 182|         result.Add(block);
+ 183| 
+ 184|       pos = end + 1;
+ 185|       while (pos < text.Length && (text[pos] == '\r' || text[pos] == '\n'))
+ 186|         pos++;
+ 187|     }
+ 188|   }
+ 189| 
+ 190|   private static int CountNewlines(string text, int from, int to)
+ 191|   {
+ 192|     var count = 0;
+ 193|     for (var i = from; i < Math.Min(to, text.Length); i++)
+ 194|     {
+ 195|       if (text[i] == '\n') count++;
+ 196|     }
+ 197|     return count;
+ 198|   }
+ 199| }
+ 200| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/CellHighlightAdornment.cs (160 lines)
+   1| using System;
+   2| using System.ComponentModel.Composition;
+   3| using System.Windows;
+   4| using System.Windows.Controls;
+   5| using System.Windows.Media;
+   6| using System.Windows.Shapes;
+   7| using System.Windows.Threading;
+   8| using Microsoft.VisualStudio.Text;
+   9| using Microsoft.VisualStudio.Text.Editor;
+  10| using Microsoft.VisualStudio.Utilities;
+  11| 
+  12| namespace SageFs.VisualStudio.Editor;
+  13| 
+  14| // ── Adornment layer definition ────────────────────────────────────────────────
+  15| 
+  16| internal static class SageFsCellHighlightLayer
+  17| {
+  18|   [Export(typeof(AdornmentLayerDefinition))]
+  19|   [Name("SageFsCellHighlight")]
+  20|   [Order(Before = PredefinedAdornmentLayers.Text)]
+  21|   [TextViewRole(PredefinedTextViewRoles.Document)]
+  22| #pragma warning disable CS0649
+  23|   public static AdornmentLayerDefinition? Definition;
+  24| #pragma warning restore CS0649
+  25| }
+  26| 
+  27| // ── View creation listener ────────────────────────────────────────────────────
+  28| 
+  29| [Export(typeof(IWpfTextViewCreationListener))]
+  30| [ContentType("F#")]
+  31| [ContentType("F# Script")]
+  32| [TextViewRole(PredefinedTextViewRoles.Document)]
+  33| [PartCreationPolicy(CreationPolicy.Shared)]
+  34| internal sealed class CellHighlightAdornmentListener : IWpfTextViewCreationListener
+  35| {
+  36|   [ImportingConstructor]
+  37|   public CellHighlightAdornmentListener() { }
+  38| 
+  39|   public void TextViewCreated(IWpfTextView textView)
+  40|   {
+  41|     _ = new CellHighlightAdornmentManager(textView);
+  42|   }
+  43| }
+  44| 
+  45| // ── Per-view adornment manager ────────────────────────────────────────────────
+  46| 
+  47| internal sealed class CellHighlightAdornmentManager : IDisposable
+  48| {
+  49|   private readonly IWpfTextView _view;
+  50|   private readonly IAdornmentLayer _layer;
+  51| 
+  52|   private bool _pending;
+  53| 
+  54|   public CellHighlightAdornmentManager(IWpfTextView view)
+  55|   {
+  56|     _view  = view;
+  57|     _layer = view.GetAdornmentLayer("SageFsCellHighlight");
+  58| 
+  59|     _view.Caret.PositionChanged += OnCaretPositionChanged;
+  60|     _view.LayoutChanged         += OnLayoutChanged;
+  61|     _view.Closed                += OnViewClosed;
+  62|   }
+  63| 
+  64|   private void OnCaretPositionChanged(object? sender, CaretPositionChangedEventArgs e)
+  65|   {
+  66|     if (_pending) return;
+  67|     _pending = true;
+  68|     _ = Application.Current?.Dispatcher.BeginInvoke(
+  69|       DispatcherPriority.Normal,
+  70|       (Action)(() =>
+  71|       {
+  72|         _pending = false;
+  73|         RenderHighlight();
+  74|       }));
+  75|   }
+  76| 
+  77|   private void OnLayoutChanged(object? sender, TextViewLayoutChangedEventArgs e)
+  78|   {
+  79|     if (e.NewOrReformattedLines.Count == 0 && e.TranslatedLines.Count == 0) return;
+  80|     RenderHighlight();
+  81|   }
+  82| 
+  83|   private void RenderHighlight()
+  84|   {
+  85|     _layer.RemoveAllAdornments();
+  86| 
+  87|     var snapshot     = _view.TextSnapshot;
+  88|     var cursorOffset = _view.Caret.Position.BufferPosition.Position;
+  89|     var text         = snapshot.GetText();
+  90| 
+  91|     var (startLine, endLine) = BlockHelpers.FindBlockLineRange(text, cursorOffset);
+  92|     if (startLine == 0 && endLine == 0 && string.IsNullOrEmpty(text)) return;
+  93| 
+  94|     var brush = GetCellHighlightBrush(IsDarkTheme());
+  95| 
+  96|     for (var lineNum = startLine; lineNum <= endLine; lineNum++)
+  97|     {
+  98|       if (lineNum >= snapshot.LineCount) break;
+  99| 
+ 100|       var snapshotLine = snapshot.GetLineFromLineNumber(lineNum);
+ 101|       var viewLine = _view.TextViewLines.GetTextViewLineContainingBufferPosition(
+ 102|         snapshotLine.Start);
+ 103|       if (viewLine == null) continue;
+ 104| 
+ 105|       var rect = new Rectangle
+ 106|       {
+ 107|         Width  = Math.Max(viewLine.Right - viewLine.Left, _view.ViewportWidth),
+ 108|         Height = viewLine.Height,
+ 109|         Fill   = brush,
+ 110|       };
+ 111| 
+ 112|       Canvas.SetLeft(rect, viewLine.Left);
+ 113|       Canvas.SetTop(rect, viewLine.Top);
+ 114| 
+ 115|       _layer.AddAdornment(
+ 116|         AdornmentPositioningBehavior.TextRelative,
+ 117|         new SnapshotSpan(snapshotLine.Start, 0),
+ 118|         tag:             null,
+ 119|         adornment:       rect,
+ 120|         removedCallback: null);
+ 121|     }
+ 122|   }
+ 123| 
+ 124|   /// <summary>
+ 125|   /// Returns the semi-transparent highlight color based on theme.
+ 126|   /// Public and static so it can be tested without a VS host.
+ 127|   /// </summary>
+ 128|   public static Color GetCellHighlightColor(bool isDarkTheme) =>
+ 129|     isDarkTheme
+ 130|       ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF) // semi-transparent white (dark theme)
+ 131|       : Color.FromArgb(0x18, 0x00, 0x00, 0x00); // semi-transparent black (light theme)
+ 132| 
+ 133|   private static Brush GetCellHighlightBrush(bool isDarkTheme)
+ 134|   {
+ 135|     var c = GetCellHighlightColor(isDarkTheme);
+ 136|     var b = new SolidColorBrush(c);
+ 137|     b.Freeze();
+ 138|     return b;
+ 139|   }
+ 140| 
+ 141|   private static bool IsDarkTheme()
+ 142|   {
+ 143|     try
+ 144|     {
+ 145|       var c = SystemColors.WindowTextColor;
+ 146|       return (c.R * 0.299 + c.G * 0.587 + c.B * 0.114) > 128;
+ 147|     }
+ 148|     catch { return true; }
+ 149|   }
+ 150| 
+ 151|   private void OnViewClosed(object? sender, EventArgs e) => Dispose();
+ 152| 
+ 153|   public void Dispose()
+ 154|   {
+ 155|     _view.Caret.PositionChanged -= OnCaretPositionChanged;
+ 156|     _view.LayoutChanged         -= OnLayoutChanged;
+ 157|     _view.Closed                -= OnViewClosed;
+ 158|   }
+ 159| }
+ 160| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/Completions/SageFsCompletionSource.cs (280 lines, cut after 250 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| using System.Collections.Immutable;
+   4| using System.ComponentModel.Composition;
+   5| using System.IO;
+   6| using System.Net.Http;
+   7| using System.Text;
+   8| using System.Text.Json;
+   9| using System.Threading;
+  10| using System.Threading.Tasks;
+  11| using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion;
+  12| using Microsoft.VisualStudio.Language.Intellisense.AsyncCompletion.Data;
+  13| using Microsoft.VisualStudio.Text;
+  14| using Microsoft.VisualStudio.Text.Editor;
+  15| using Microsoft.VisualStudio.Utilities;
+  16| 
+  17| namespace SageFs.VisualStudio.Editor.Completions;
+  18| 
+  19| // ── Provider: MEF export ──────────────────────────────────────────────────────
+  20| 
+  21| [Export(typeof(IAsyncCompletionSourceProvider))]
+  22| [Name("SageFs FSI Completions")]
+  23| [ContentType("text")]
+  24| [Order(Before = "default")]
+  25| internal sealed class SageFsCompletionSourceProvider : IAsyncCompletionSourceProvider
+  26| {
+  27|     private readonly string? _baseUrl;
+  28|     private readonly HttpClient _http;
+  29| 
+  30|     [Import]
+  31|     internal ITextDocumentFactoryService? TextDocumentFactoryService { get; set; }
+  32| 
+  33|     [ImportingConstructor]
+  34|     public SageFsCompletionSourceProvider()
+  35|     {
+  36|         _baseUrl = PortConfig.TryGetDaemonUrl();
+  37|         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+  38|     }
+  39| 
+  40|     public IAsyncCompletionSource? GetOrCreate(ITextView textView)
+  41|     {
+  42|         if (_baseUrl == null) return null;
+  43|         string? workingDir = null;
+  44|         if (TextDocumentFactoryService is { } factory &&
+  45|             factory.TryGetTextDocument(textView.TextBuffer, out var doc) &&
+  46|             doc?.FilePath is { } filePath)
+  47|         {
+  48|             workingDir = Path.GetDirectoryName(filePath);
+  49|         }
+  50|         return new SageFsCompletionSource(_http, _baseUrl, workingDir);
+  51|     }
+  52| }
+  53| 
+  54| // ── Source: produces completion items for the current trigger ─────────────────
+  55| 
+  56| internal sealed class SageFsCompletionSource : IAsyncCompletionSource
+  57| {
+  58|     internal const int WindowHalfSize = 1024;   // 2048 char window total
+  59|     internal const int MinTriggerLength = 2;    // don't trigger on 0-1 char word
+  60| 
+  61|     private readonly HttpClient _http;
+  62|     private readonly string _baseUrl;
+  63|     private readonly string? _workingDirectory;
+  64| 
+  65|     public SageFsCompletionSource(HttpClient http, string baseUrl, string? workingDirectory = null)
+  66|     {
+  67|         _http = http;
+  68|         _baseUrl = baseUrl;
+  69|         _workingDirectory = workingDirectory;
+  70|     }
+  71| 
+  72|     // ── InitializeCompletion ─────────────────────────────────────────────────
+  73| 
+  74|     public CompletionStartData InitializeCompletion(
+  75|         CompletionTrigger trigger,
+  76|         SnapshotPoint triggerLocation,
+  77|         CancellationToken token)
+  78|     {
+  79|         // Always participate on explicit invoke
+  80|         if (trigger.Reason == CompletionTriggerReason.Invoke ||
+  81|             trigger.Reason == CompletionTriggerReason.InvokeAndCommitIfUnique)
+  82|             return CompletionStartData.ParticipatesInCompletionIfAny;
+  83| 
+  84|         // Always trigger on dot
+  85|         if (trigger.Character == '.')
+  86|             return CompletionStartData.ParticipatesInCompletionIfAny;
+  87| 
+  88|         // Trigger when the current word is long enough
+  89|         var wordText = GetWordBeforeCursor(triggerLocation);
+  90|         return ShouldTriggerForText(wordText)
+  91|             ? CompletionStartData.ParticipatesInCompletionIfAny
+  92|             : CompletionStartData.DoesNotParticipateInCompletion;
+  93|     }
+  94| 
+  95|     // ── GetCompletionContextAsync ─────────────────────────────────────────────
+  96| 
+  97|     public async Task<CompletionContext> GetCompletionContextAsync(
+  98|         IAsyncCompletionSession session,
+  99|         CompletionTrigger trigger,
+ 100|         SnapshotPoint triggerLocation,
+ 101|         SnapshotSpan applicableToSpan,
+ 102|         CancellationToken cancellationToken)
+ 103|     {
+ 104|         if (cancellationToken.IsCancellationRequested)
+ 105|             return CompletionContext.Empty;
+ 106| 
+ 107|         CancellationTokenSource? timeoutCts = null;
+ 108|         CancellationTokenSource? linkedCts = null;
+ 109|         try
+ 110|         {
+ 111|             var snapshot = triggerLocation.Snapshot;
+ 112|             var fullText = snapshot.GetText();
+ 113|             var cursor = triggerLocation.Position;
+ 114| 
+ 115|             var (start, cursorInWindow) = ComputeWindow(cursor, fullText.Length);
+ 116|             var end = Math.Min(fullText.Length, start + 2 * WindowHalfSize);
+ 117|             var window = fullText.Substring(start, end - start);
+ 118| 
+ 119|             var requestBody = BuildRequestBody(window, cursorInWindow, _workingDirectory);
+ 120|             var content = new StringContent(requestBody, Encoding.UTF8, "application/json");
+ 121| 
+ 122|             (linkedCts, timeoutCts) = ComposeLinkedTimeout(cancellationToken, TimeSpan.FromSeconds(3));
+ 123| 
+ 124|             var response = await _http.PostAsync(
+ 125|                 _baseUrl.TrimEnd('/') + "/dashboard/completions",
+ 126|                 content,
+ 127|                 linkedCts.Token).ConfigureAwait(false);
+ 128| 
+ 129|             var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+ 130|             var items = ParseCompletionItems(body, this);
+ 131| 
+ 132|             return items.Length > 0
+ 133|                 ? new CompletionContext(items)
+ 134|                 : CompletionContext.Empty;
+ 135|         }
+ 136|         catch (OperationCanceledException) when (timeoutCts?.IsCancellationRequested == true)
+ 137|         {
+ 138|             // 3-second timeout fired — return empty silently
+ 139|             return CompletionContext.Empty;
+ 140|         }
+ 141|         catch (HttpRequestException) { return CompletionContext.Empty; }
+ 142|         catch (TaskCanceledException) { return CompletionContext.Empty; }
+ 143|         catch (OperationCanceledException) { return CompletionContext.Empty; }
+ 144|         catch (Exception ex)
+ 145|         {
+ 146|             System.Diagnostics.Debug.WriteLine(
+ 147|                 $"[SageFsCompletionSource] Error fetching completions: {ex.GetType().Name}: {ex.Message}");
+ 148|             return CompletionContext.Empty;
+ 149|         }
+ 150|         finally
+ 151|         {
+ 152|             linkedCts?.Dispose();
+ 153|             timeoutCts?.Dispose();
+ 154|         }
+ 155|     }
+ 156| 
+ 157|     // ── GetDescriptionAsync ──────────────────────────────────────────────────
+ 158| 
+ 159|     public Task<object> GetDescriptionAsync(
+ 160|         IAsyncCompletionSession session,
+ 161|         CompletionItem item,
+ 162|         CancellationToken token)
+ 163|     {
+ 164|         // Return the stored description string as the description object;
+ 165|         // VS renders string objects as plain text in the completion description popup.
+ 166|         if (item.Properties.TryGetProperty("description", out string detail) &&
+ 167|             !string.IsNullOrEmpty(detail))
+ 168|             return Task.FromResult<object>(detail);
+ 169| 
+ 170|         return Task.FromResult<object>(item.DisplayText);
+ 171|     }
+ 172| 
+ 173|     // ── Pure helpers (internal for testability) ──────────────────────────────
+ 174| 
+ 175|     /// <summary>
+ 176|     /// Computes the sliding 2048-char window around the cursor.
+ 177|     /// Returns (windowStart, cursorInWindow).
+ 178|     /// </summary>
+ 179|     internal static (int start, int cursorInWindow) ComputeWindow(int cursor, int bufferLen)
+ 180|     {
+ 181|         var start = Math.Max(0, cursor - WindowHalfSize);
+ 182|         var cursorInWindow = cursor - start;
+ 183|         return (start, cursorInWindow);
+ 184|     }
+ 185| 
+ 186|     /// <summary>
+ 187|     /// Builds the JSON request body for the completions endpoint.
+ 188|     /// Omits <c>working_directory</c> when it is null or empty.
+ 189|     /// </summary>
+ 190|     internal static string BuildRequestBody(string code, int cursorPosition, string? workingDirectory)
+ 191|     {
+ 192|         if (string.IsNullOrEmpty(workingDirectory))
+ 193|             return JsonSerializer.Serialize(new { code, cursor_position = cursorPosition });
+ 194|         return JsonSerializer.Serialize(new
+ 195|         {
+ 196|             code,
+ 197|             cursor_position = cursorPosition,
+ 198|             working_directory = workingDirectory,
+ 199|         });
+ 200|     }
+ 201| 
+ 202|     /// <summary>
+ 203|     /// Creates a linked <see cref="CancellationTokenSource"/> that fires when either
+ 204|     /// <paramref name="outer"/> is cancelled or <paramref name="timeoutDuration"/> elapses.
+ 205|     /// Both returned sources must be disposed by the caller.
+ 206|     /// </summary>
+ 207|     internal static (CancellationTokenSource linked, CancellationTokenSource timeout)
+ 208|         ComposeLinkedTimeout(CancellationToken outer, TimeSpan timeoutDuration)
+ 209|     {
+ 210|         var timeoutCts = new CancellationTokenSource(timeoutDuration);
+ 211|         var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(outer, timeoutCts.Token);
+ 212|         return (linkedCts, timeoutCts);
+ 213|     }
+ 214| 
+ 215|     /// <summary>
+ 216|     /// Returns true when the trigger text should initiate completion.
+ 217|     /// Triggers on "." (dot) or text of length ≥ <see cref="MinTriggerLength"/>.
+ 218|     /// </summary>
+ 219|     internal static bool ShouldTriggerForText(string? triggerText) =>
+ 220|         triggerText == "." || triggerText?.Length >= MinTriggerLength;
+ 221| 
+ 222|     // ── Private helpers ──────────────────────────────────────────────────────
+ 223| 
+ 224|     private static string GetWordBeforeCursor(SnapshotPoint point)
+ 225|     {
+ 226|         var position = point.Position;
+ 227|         var snapshot = point.Snapshot;
+ 228|         var start = position;
+ 229|         while (start > 0 && (char.IsLetterOrDigit(snapshot[start - 1]) || snapshot[start - 1] == '_'))
+ 230|             start--;
+ 231|         return position > start ? snapshot.GetText(start, position - start) : string.Empty;
+ 232|     }
+ 233| 
+ 234|     private static ImmutableArray<CompletionItem> ParseCompletionItems(
+ 235|         string body, SageFsCompletionSource source)
+ 236|     {
+ 237|         try
+ 238|         {
+ 239|             using var doc = JsonDocument.Parse(body);
+ 240|             var root = doc.RootElement;
+ 241| 
+ 242|             // Response shape: { "completions": [...] }
+ 243|             if (!root.TryGetProperty("completions", out var arr) ||
+ 244|                 arr.ValueKind != JsonValueKind.Array)
+ 245|                 return ImmutableArray<CompletionItem>.Empty;
+ 246| 
+ 247|             var builder = ImmutableArray.CreateBuilder<CompletionItem>();
+ 248|             foreach (var el in arr.EnumerateArray())
+ 249|             {
+ 250|                 var label       = GetString(el, "label");
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/CoverageGlyphTagger.cs (190 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| using System.ComponentModel.Composition;
+   4| using System.Windows;
+   5| using System.Windows.Controls;
+   6| using System.Windows.Media;
+   7| using System.Windows.Shapes;
+   8| using System.Windows.Threading;
+   9| using Microsoft.VisualStudio.Text;
+  10| using Microsoft.VisualStudio.Text.Editor;
+  11| using Microsoft.VisualStudio.Text.Formatting;
+  12| using Microsoft.VisualStudio.Text.Tagging;
+  13| using Microsoft.VisualStudio.Utilities;
+  14| 
+  15| namespace SageFs.VisualStudio.Editor;
+  16| 
+  17| // ── Coverage health enum ─────────────────────────────────────────────────────
+  18| 
+  19| public enum CoverageGlyphKind
+  20| {
+  21|     None,
+  22|     LinePassing,
+  23|     LineFailing,
+  24|     LineUncovered,
+  25|     BranchFullyCovered,
+  26|     BranchPartiallyCovered,
+  27|     BranchNotCovered
+  28| }
+  29| 
+  30| // ── Glyph tag type ───────────────────────────────────────────────────────────
+  31| 
+  32| public sealed class CoverageGlyphTag : IGlyphTag
+  33| {
+  34|     public CoverageGlyphKind Kind { get; }
+  35|     public CoverageGlyphTag(CoverageGlyphKind kind) { Kind = kind; }
+  36| }
+  37| 
+  38| // ── Tagger: maps buffer lines → CoverageGlyphTag ────────────────────────────
+  39| 
+  40| internal sealed class CoverageGlyphTagger : ITagger<CoverageGlyphTag>, IDisposable
+  41| {
+  42|     private readonly ITextBuffer _buffer;
+  43|     private readonly FileAnnotationTracker _tracker;
+  44| 
+  45|     public event EventHandler<SnapshotSpanEventArgs>? TagsChanged;
+  46| 
+  47|     public CoverageGlyphTagger(ITextBuffer buffer, FileAnnotationTracker tracker)
+  48|     {
+  49|         _buffer = buffer;
+  50|         _tracker = tracker;
+  51|         _tracker.CoverageUpdated += OnCoverageUpdated;
+  52|     }
+  53| 
+  54|     private void OnCoverageUpdated(object? sender, string updatedFilePath)
+  55|     {
+  56|         var myPath = TryGetFilePath();
+  57|         if (myPath == null) return;
+  58|         if (!string.Equals(
+  59|                 myPath.Replace('/', '\\'),
+  60|                 updatedFilePath,
+  61|                 StringComparison.OrdinalIgnoreCase))
+  62|             return;
+  63| 
+  64|         // CRITICAL: TagsChanged MUST be raised on the UI thread.
+  65|         var snapshot = _buffer.CurrentSnapshot;
+  66|         var span = new SnapshotSpan(snapshot, 0, snapshot.Length);
+  67|         _ = Application.Current?.Dispatcher.BeginInvoke(
+  68|             DispatcherPriority.Normal,
+  69|             (Action)(() => TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(span))));
+  70|     }
+  71| 
+  72|     public IEnumerable<ITagSpan<CoverageGlyphTag>> GetTags(NormalizedSnapshotSpanCollection spans)
+  73|     {
+  74|         if (spans.Count == 0) yield break;
+  75|         var snapshot = spans[0].Snapshot;
+  76|         var filePath = TryGetFilePath();
+  77|         if (filePath == null) yield break;
+  78|         if (!_tracker.HasAnyCoverageForFile(filePath)) yield break;
+  79| 
+  80|         foreach (var span in spans)
+  81|         {
+  82|             var startLine = snapshot.GetLineNumberFromPosition(span.Start);
+  83|             var endLine   = snapshot.GetLineNumberFromPosition(span.End);
+  84| 
+  85|             for (var lineNum = startLine; lineNum <= endLine; lineNum++)
+  86|             {
+  87|                 // GetCoverageForLine expects 1-based line numbers
+  88|                 var kind = _tracker.GetCoverageForLine(filePath, lineNum + 1);
+  89|                 if (kind == CoverageGlyphKind.None) continue;
+  90| 
+  91|                 var line = snapshot.GetLineFromLineNumber(lineNum);
+  92|                 yield return new TagSpan<CoverageGlyphTag>(
+  93|                     new SnapshotSpan(line.Start, 0),
+  94|                     new CoverageGlyphTag(kind));
+  95|             }
+  96|         }
+  97|     }
+  98| 
+  99|     private string? TryGetFilePath()
+ 100|     {
+ 101|         if (_buffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc))
+ 102|             return doc.FilePath;
+ 103|         return null;
+ 104|     }
+ 105| 
+ 106|     public void Dispose() => _tracker.CoverageUpdated -= OnCoverageUpdated;
+ 107| }
+ 108| 
+ 109| // ── Tagger provider: MEF export ──────────────────────────────────────────────
+ 110| 
+ 111| [Export(typeof(ITaggerProvider))]
+ 112| [ContentType("F#")]
+ 113| [ContentType("F# Script")]
+ 114| [TagType(typeof(CoverageGlyphTag))]
+ 115| [PartCreationPolicy(CreationPolicy.Shared)]
+ 116| internal sealed class CoverageGlyphTaggerProvider : ITaggerProvider
+ 117| {
+ 118|     public ITagger<T>? CreateTagger<T>(ITextBuffer buffer) where T : ITag
+ 119|     {
+ 120|         if (!SageFsFeatureFlags.CoverageGlyphsEnabled) return null;
+ 121| 
+ 122|         // Reuse the shared annotation tracker — it already subscribes to /events SSE
+ 123|         var tracker = SharedAnnotationTracker.Instance;
+ 124|         return new CoverageGlyphTagger(buffer, tracker) as ITagger<T>;
+ 125|     }
+ 126| }
+ 127| 
+ 128| // ── Glyph factory provider: MEF export ───────────────────────────────────────
+ 129| 
+ 130| [Export(typeof(IGlyphFactoryProvider))]
+ 131| [Name("SageFsCoverageGlyphs")]
+ 132| [ContentType("F#")]
+ 133| [ContentType("F# Script")]
+ 134| [TagType(typeof(CoverageGlyphTag))]
+ 135| [Order(Before = "SageFsTestGlyphs")]
+ 136| [PartCreationPolicy(CreationPolicy.Shared)]
+ 137| internal sealed class CoverageGlyphFactoryProvider : IGlyphFactoryProvider
+ 138| {
+ 139|     public IGlyphFactory GetGlyphFactory(IWpfTextView view, IWpfTextViewMargin margin) =>
+ 140|         new CoverageGlyphFactory();
+ 141| }
+ 142| 
+ 143| // ── Glyph factory: draws thin colored bars ───────────────────────────────────
+ 144| 
+ 145| internal sealed class CoverageGlyphFactory : IGlyphFactory
+ 146| {
+ 147|     private static readonly Brush LinePassingBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50))); // green
+ 148|     private static readonly Brush LineFailingBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xF4, 0x43, 0x36))); // red
+ 149|     private static readonly Brush LineUncoveredBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E))); // gray
+ 150|     private static readonly Brush BranchPartialBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xE6, 0xC3, 0x84))); // amber
+ 151| 
+ 152|     private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+ 153| 
+ 154|     private static UIElement LineBar(Brush brush) =>
+ 155|         new Rectangle
+ 156|         {
+ 157|             Width = 3,
+ 158|             Height = 16,
+ 159|             Fill = brush,
+ 160|             Margin = new Thickness(1, 0, 0, 0),
+ 161|         };
+ 162| 
+ 163|     private static UIElement BranchGlyph(string text, Brush brush) =>
+ 164|         new TextBlock
+ 165|         {
+ 166|             Text = text,
+ 167|             Foreground = brush,
+ 168|             FontFamily = new FontFamily("Consolas"),
+ 169|             FontSize = 13,
+ 170|             Margin = new Thickness(0, -1, 0, 0),
+ 171|             VerticalAlignment = VerticalAlignment.Center,
+ 172|         };
+ 173| 
+ 174|     public UIElement? GenerateGlyph(IWpfTextViewLine line, IGlyphTag tag)
+ 175|     {
+ 176|         if (tag is not CoverageGlyphTag coverageTag) return null;
+ 177| 
+ 178|         return coverageTag.Kind switch
+ 179|         {
+ 180|             CoverageGlyphKind.LinePassing => LineBar(LinePassingBrush),
+ 181|             CoverageGlyphKind.LineFailing => LineBar(LineFailingBrush),
+ 182|             CoverageGlyphKind.LineUncovered => LineBar(LineUncoveredBrush),
+ 183|             CoverageGlyphKind.BranchFullyCovered => BranchGlyph("▐", LinePassingBrush),
+ 184|             CoverageGlyphKind.BranchPartiallyCovered => BranchGlyph("◐", BranchPartialBrush),
+ 185|             CoverageGlyphKind.BranchNotCovered => BranchGlyph("▌", LineFailingBrush),
+ 186|             _ => null
+ 187|         };
+ 188|     }
+ 189| }
+ 190| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/DiagnosticStateTracker.cs (138 lines)
+   1| using System;
+   2| using System.Collections.Concurrent;
+   3| using System.Collections.Generic;
+   4| using System.Text.Json;
+   5| 
+   6| namespace SageFs.VisualStudio.Editor;
+   7| 
+   8| /// <summary>
+   9| /// Tracks FSI compilation diagnostics from the /diagnostics SSE endpoint.
+  10| /// Thread-safe. Feeds into <see cref="SquiggleTagger"/>.
+  11| ///
+  12| /// JSON shape from daemon (/diagnostics SSE stream):
+  13| /// <code>
+  14| /// event: diagnostics
+  15| /// data: [
+  16| ///   {
+  17| ///     "codeHash": "abc123",
+  18| ///     "diagnostics": [
+  19| ///       {
+  20| ///         "message": "The value or constructor 'x' is not defined",
+  21| ///         "severity": "error",
+  22| ///         "range": { "startLine": 3, "startColumn": 5, "endLine": 3, "endColumn": 6 }
+  23| ///       }
+  24| ///     ]
+  25| ///   }
+  26| /// ]
+  27| /// </code>
+  28| /// </summary>
+  29| internal sealed class DiagnosticStateTracker
+  30| {
+  31|     // Maps startLine (1-based) → list of diagnostics at that line
+  32|     private volatile List<DiagnosticEntry> _current = new List<DiagnosticEntry>();
+  33| 
+  34|     public event EventHandler? StateChanged;
+  35| 
+  36|     public void ProcessEvent(SseEvent ev)
+  37|     {
+  38|         if (ev.Type != "diagnostics") return;
+  39|         ProcessDiagnosticsEvent(ev.Data);
+  40|     }
+  41| 
+  42|     private void ProcessDiagnosticsEvent(string json)
+  43|     {
+  44|         if (string.IsNullOrWhiteSpace(json)) return;
+  45| 
+  46|         try
+  47|         {
+  48|             using var doc = JsonDocument.Parse(json);
+  49|             var root = doc.RootElement;
+  50|             if (root.ValueKind != JsonValueKind.Array) return;
+  51| 
+  52|             var entries = new List<DiagnosticEntry>();
+  53|             foreach (var codeHashEl in root.EnumerateArray())
+  54|             {
+  55|                 if (!codeHashEl.TryGetProperty("diagnostics", out var diags)) continue;
+  56|                 foreach (var diag in diags.EnumerateArray())
+  57|                 {
+  58|                     var message = diag.TryGetProperty("message", out var msgEl)
+  59|                         ? msgEl.GetString() ?? "" : "";
+  60|                     var severity = DiagnosticSeverity.Error;
+  61|                     if (diag.TryGetProperty("severity", out var sevEl))
+  62|                         severity = ParseSeverity(sevEl.GetString());
+  63| 
+  64|                     int startLine = 0, startCol = 0, endLine = 0, endCol = 0;
+  65|                     if (diag.TryGetProperty("range", out var range))
+  66|                     {
+  67|                         if (range.TryGetProperty("startLine", out var sl)) startLine = sl.GetInt32();
+  68|                         if (range.TryGetProperty("startColumn", out var sc)) startCol = sc.GetInt32();
+  69|                         if (range.TryGetProperty("endLine", out var el)) endLine = el.GetInt32();
+  70|                         if (range.TryGetProperty("endColumn", out var ec)) endCol = ec.GetInt32();
+  71|                     }
+  72| 
+  73|                     if (startLine > 0)
+  74|                         entries.Add(new DiagnosticEntry(message, severity, startLine, startCol, endLine, endCol));
+  75|                 }
+  76|             }
+  77| 
+  78|             _current = entries;
+  79|             StateChanged?.Invoke(this, EventArgs.Empty);
+  80|         }
+  81|         catch (JsonException ex)
+  82|         {
+  83|             System.Diagnostics.Debug.WriteLine(
+  84|                 $"[DiagnosticStateTracker] JSON parse error: {ex.Message}");
+  85|         }
+  86|         catch (Exception ex)
+  87|         {
+  88|             System.Diagnostics.Debug.WriteLine(
+  89|                 $"[DiagnosticStateTracker] Unexpected error: {ex.GetType().Name}: {ex.Message}");
+  90|         }
+  91|     }
+  92| 
+  93|     public IReadOnlyList<DiagnosticEntry> GetDiagnosticsForLine(int line)
+  94|     {
+  95|         var all = _current;
+  96|         var result = new List<DiagnosticEntry>();
+  97|         foreach (var d in all)
+  98|             if (d.StartLine == line)
+  99|                 result.Add(d);
+ 100|         return result;
+ 101|     }
+ 102| 
+ 103|     public IReadOnlyList<DiagnosticEntry> GetAll() => _current;
+ 104| 
+ 105|     private static DiagnosticSeverity ParseSeverity(string? s) =>
+ 106|         s switch
+ 107|         {
+ 108|             "error"   => DiagnosticSeverity.Error,
+ 109|             "warning" => DiagnosticSeverity.Warning,
+ 110|             "info"    => DiagnosticSeverity.Info,
+ 111|             "hidden"  => DiagnosticSeverity.Hidden,
+ 112|             _         => DiagnosticSeverity.Error
+ 113|         };
+ 114| }
+ 115| 
+ 116| internal enum DiagnosticSeverity { Error, Warning, Info, Hidden }
+ 117| 
+ 118| internal readonly struct DiagnosticEntry
+ 119| {
+ 120|     public readonly string Message;
+ 121|     public readonly DiagnosticSeverity Severity;
+ 122|     public readonly int StartLine;
+ 123|     public readonly int StartColumn;
+ 124|     public readonly int EndLine;
+ 125|     public readonly int EndColumn;
+ 126| 
+ 127|     public DiagnosticEntry(string message, DiagnosticSeverity severity,
+ 128|         int startLine, int startColumn, int endLine, int endColumn)
+ 129|     {
+ 130|         Message = message;
+ 131|         Severity = severity;
+ 132|         StartLine = startLine;
+ 133|         StartColumn = startColumn;
+ 134|         EndLine = endLine;
+ 135|         EndColumn = endColumn;
+ 136|     }
+ 137| }
+ 138| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/FileAnnotationTracker.cs (342 lines, cut after 250 lines)
+   1| using System;
+   2| using System.Collections.Concurrent;
+   3| using System.Collections.Generic;
+   4| using System.Text.Json;
+   5| 
+   6| namespace SageFs.VisualStudio.Editor;
+   7| 
+   8| /// <summary>
+   9| /// Tracks per-file inline failure annotations from the <c>file_annotations</c> SSE event.
+  10| ///
+  11| /// JSON shape (matches <c>FileAnnotations</c> in SageFs.Core):
+  12| /// <code>
+  13| /// event: file_annotations
+  14| /// data: {
+  15| ///   "FilePath": "C:/code/Tests.fs",
+  16| ///   "TestAnnotations": [
+  17| ///     { "Line": 10, "TestId": "...", "DisplayName": "myTest", "Status": "Failed", "Freshness": "Current" }
+  18| ///   ],
+  19| ///   "InlineFailures": [
+  20| ///     {
+  21| ///       "Line": 10,
+  22| ///       "TestId": "...",
+  23| ///       "TestName": "myTest",
+  24| ///       "Duration": "00:00:00.034",
+  25| ///       "Failure": {
+  26| ///         "Case": "AssertionDiff",
+  27| ///         "Fields": ["expected-value", "actual-value"]
+  28| ///       }
+  29| ///     }
+  30| ///   ],
+  31| ///   "CodeLenses": [...],
+  32| ///   "CoverageAnnotations": [...]
+  33| /// }
+  34| /// </code>
+  35| /// </summary>
+  36| internal sealed class FileAnnotationTracker
+  37| {
+  38|     // Per-file: line → list of inline failure messages
+  39|     private readonly ConcurrentDictionary<string, Dictionary<int, List<InlineFailureDisplay>>>
+  40|         _byFile = new ConcurrentDictionary<string, Dictionary<int, List<InlineFailureDisplay>>>(StringComparer.OrdinalIgnoreCase);
+  41| 
+  42|     // Per-file: line → coverage glyph kind
+  43|     private readonly ConcurrentDictionary<string, Dictionary<int, CoverageGlyphKind>>
+  44|         _coverageByFile = new ConcurrentDictionary<string, Dictionary<int, CoverageGlyphKind>>(StringComparer.OrdinalIgnoreCase);
+  45| 
+  46|     // Failure narratives keyed by TestId
+  47|     private readonly ConcurrentDictionary<string, FailureNarrativeEntry>
+  48|         _narratives = new ConcurrentDictionary<string, FailureNarrativeEntry>(StringComparer.Ordinal);
+  49| 
+  50|     public event EventHandler<string>? FileAnnotationsUpdated; // arg = normalized filePath
+  51|     public event EventHandler<string>? CoverageUpdated;        // arg = normalized filePath
+  52| 
+  53|     public void ProcessEvent(SseEvent ev)
+  54|     {
+  55|         if (ev.Type == "file_annotations")
+  56|             ProcessFileAnnotations(ev.Data);
+  57|         else if (ev.Type == "failure_narratives")
+  58|             ProcessFailureNarratives(ev.Data);
+  59|     }
+  60| 
+  61|     private void ProcessFileAnnotations(string json)
+  62|     {
+  63|         if (string.IsNullOrWhiteSpace(json)) return;
+  64| 
+  65|         try
+  66|         {
+  67|             using var doc = JsonDocument.Parse(json);
+  68|             var root = doc.RootElement;
+  69| 
+  70|             if (!root.TryGetProperty("FilePath", out var fpEl)) return;
+  71|             var filePath = NormalizePath(fpEl.GetString() ?? "");
+  72|             if (string.IsNullOrEmpty(filePath)) return;
+  73| 
+  74|             var lineMap = new Dictionary<int, List<InlineFailureDisplay>>();
+  75| 
+  76|             if (root.TryGetProperty("InlineFailures", out var failures))
+  77|             {
+  78|                 foreach (var f in failures.EnumerateArray())
+  79|                 {
+  80|                     if (!f.TryGetProperty("Line", out var lineEl)) continue;
+  81|                     var line = lineEl.GetInt32();
+  82|                     var testName = f.TryGetProperty("TestName", out var tn)
+  83|                         ? tn.GetString() ?? "" : "";
+  84|                     var testId = "";
+  85|                     if (f.TryGetProperty("TestId", out var tidEl))
+  86|                     {
+  87|                         testId = tidEl.ValueKind == JsonValueKind.String
+  88|                             ? (tidEl.GetString() ?? "")
+  89|                             : tidEl.ValueKind == JsonValueKind.Object
+  90|                               && tidEl.TryGetProperty("Fields", out var tidFields)
+  91|                               && tidFields.ValueKind == JsonValueKind.Array
+  92|                               && tidFields.GetArrayLength() > 0
+  93|                                 ? (tidFields[0].GetString() ?? "")
+  94|                                 : "";
+  95|                     }
+  96|                     var presentation = ParseFailurePresentation(f);
+  97| 
+  98|                     if (!lineMap.TryGetValue(line, out var list))
+  99|                     {
+ 100|                         list = new List<InlineFailureDisplay>();
+ 101|                         lineMap[line] = list;
+ 102|                     }
+ 103|                     list.Add(new InlineFailureDisplay(testName, presentation, testId));
+ 104|                 }
+ 105|             }
+ 106| 
+ 107|             _byFile[filePath] = lineMap;
+ 108|             FileAnnotationsUpdated?.Invoke(this, filePath);
+ 109| 
+ 110|             // ── Coverage annotations ─────────────────────────────────────
+ 111|             if (root.TryGetProperty("CoverageAnnotations", out var coverageAnns))
+ 112|             {
+ 113|                 var coverageMap = new Dictionary<int, CoverageGlyphKind>();
+ 114|                 foreach (var ann in coverageAnns.EnumerateArray())
+ 115|                 {
+ 116|                     int covLine = ann.TryGetProperty("Line", out var covLineEl) ? covLineEl.GetInt32() : -1;
+ 117|                     if (covLine > 0)
+ 118|                     {
+ 119|                         var kind = ParseCoverageGlyphKind(ann);
+ 120|                         if (kind != CoverageGlyphKind.None)
+ 121|                         {
+ 122|                             coverageMap[covLine] = kind;
+ 123|                         }
+ 124|                     }
+ 125|                 }
+ 126|                 _coverageByFile[filePath] = coverageMap;
+ 127|                 CoverageUpdated?.Invoke(this, filePath);
+ 128|             }
+ 129|         }
+ 130|         catch (JsonException ex)
+ 131|         {
+ 132|             System.Diagnostics.Debug.WriteLine(
+ 133|                 $"[FileAnnotationTracker] JSON parse error: {ex.Message}");
+ 134|         }
+ 135|         catch (Exception ex)
+ 136|         {
+ 137|             System.Diagnostics.Debug.WriteLine(
+ 138|                 $"[FileAnnotationTracker] Unexpected error: {ex.GetType().Name}: {ex.Message}");
+ 139|         }
+ 140|     }
+ 141| 
+ 142|     private static string ParseFailurePresentation(JsonElement f)
+ 143|     {
+ 144|         if (!f.TryGetProperty("Failure", out var failure)) return "";
+ 145| 
+ 146|         var caseStr = failure.TryGetProperty("Case", out var c) ? c.GetString() : null;
+ 147|         failure.TryGetProperty("Fields", out var fields);
+ 148| 
+ 149|         return caseStr switch
+ 150|         {
+ 151|             "AssertionDiff" when fields.ValueKind == JsonValueKind.Array && fields.GetArrayLength() >= 2 =>
+ 152|                 $"Expected: {fields[0].GetString()}  Actual: {fields[1].GetString()}",
+ 153| 
+ 154|             "ExceptionMessage" when fields.ValueKind == JsonValueKind.Array && fields.GetArrayLength() >= 1 =>
+ 155|                 fields[0].GetString() ?? "",
+ 156| 
+ 157|             "Timeout" when fields.ValueKind == JsonValueKind.Array && fields.GetArrayLength() >= 1 =>
+ 158|                 $"Timed out after {fields[0].GetString()}",
+ 159| 
+ 160|             "RawMessage" when fields.ValueKind == JsonValueKind.Array && fields.GetArrayLength() >= 1 =>
+ 161|                 fields[0].GetString() ?? "",
+ 162| 
+ 163|             _ => ""
+ 164|         };
+ 165|     }
+ 166| 
+ 167|     public IReadOnlyList<InlineFailureDisplay> GetFailuresForLine(string filePath, int line)
+ 168|     {
+ 169|         var key = NormalizePath(filePath);
+ 170|         return _byFile.TryGetValue(key, out var map) && map.TryGetValue(line, out var list)
+ 171|             ? list
+ 172|             : Array.Empty<InlineFailureDisplay>();
+ 173|     }
+ 174| 
+ 175|     public bool HasAnyForFile(string filePath) =>
+ 176|         _byFile.TryGetValue(NormalizePath(filePath), out var m) && m.Count > 0;
+ 177| 
+ 178|     public CoverageGlyphKind GetCoverageForLine(string filePath, int line)
+ 179|     {
+ 180|         var key = NormalizePath(filePath);
+ 181|         return _coverageByFile.TryGetValue(key, out var map) && map.TryGetValue(line, out var kind)
+ 182|             ? kind
+ 183|             : CoverageGlyphKind.None;
+ 184|     }
+ 185| 
+ 186|     public bool HasAnyCoverageForFile(string filePath) =>
+ 187|         _coverageByFile.TryGetValue(NormalizePath(filePath), out var m) && m.Count > 0;
+ 188| 
+ 189|     /// <summary>Look up a failure narrative by test display name.</summary>
+ 190|     public FailureNarrativeEntry? GetNarrativeForTest(string testName)
+ 191|     {
+ 192|         return _narratives.TryGetValue(testName, out var n) ? n : null;
+ 193|     }
+ 194| 
+ 195|     private void ProcessFailureNarratives(string json)
+ 196|     {
+ 197|         if (string.IsNullOrWhiteSpace(json)) return;
+ 198|         try
+ 199|         {
+ 200|             using var doc = JsonDocument.Parse(json);
+ 201|             if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
+ 202| 
+ 203|             foreach (var item in doc.RootElement.EnumerateArray())
+ 204|             {
+ 205|                 var testId = item.TryGetProperty("TestId", out var tid) ? tid.GetString() ?? "" : "";
+ 206|                 var summary = item.TryGetProperty("Summary", out var s) ? s.GetString() ?? "" : "";
+ 207|                 var timeSince = item.TryGetProperty("TimeSinceLastPass", out var ts) ? ts.GetString() ?? "" : "";
+ 208| 
+ 209|                 if (!string.IsNullOrEmpty(testId))
+ 210|                     _narratives[testId] = new FailureNarrativeEntry(testId, summary, timeSince);
+ 211|             }
+ 212|         }
+ 213|         catch (Exception ex)
+ 214|         {
+ 215|             System.Diagnostics.Debug.WriteLine(
+ 216|                 $"[FileAnnotationTracker] failure_narratives parse error: {ex.Message}");
+ 217|         }
+ 218|     }
+ 219| 
+ 220|     private static string NormalizePath(string path) =>
+ 221|         path.Replace('/', '\\').ToLowerInvariant();
+ 222| 
+ 223|     private static CoverageGlyphKind ParseCoverageGlyphKind(JsonElement annotation)
+ 224|     {
+ 225|         var branchKind = ParseBranchCoverage(annotation);
+ 226|         if (branchKind != CoverageGlyphKind.None)
+ 227|             return branchKind;
+ 228| 
+ 229|         if (annotation.TryGetProperty("Detail", out var detail))
+ 230|         {
+ 231|             var detailCase = TryGetDuCase(detail);
+ 232|             return detailCase switch
+ 233|             {
+ 234|                 "Covered" => ParseCoveredDetail(detail),
+ 235|                 "NotCovered" => CoverageGlyphKind.LineUncovered,
+ 236|                 "Pending" => CoverageGlyphKind.LineUncovered,
+ 237|                 _ => CoverageGlyphKind.None
+ 238|             };
+ 239|         }
+ 240| 
+ 241|         if (annotation.TryGetProperty("Health", out var health))
+ 242|         {
+ 243|             return (health.GetString() ?? "") switch
+ 244|             {
+ 245|                 "AllPassing" => CoverageGlyphKind.LinePassing,
+ 246|                 "SomeFailing" => CoverageGlyphKind.LineFailing,
+ 247|                 "NoCoverage" => CoverageGlyphKind.LineUncovered,
+ 248|                 _ => CoverageGlyphKind.None
+ 249|             };
+ 250|         }
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/InlineEvalAdornment.cs (219 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| using System.ComponentModel.Composition;
+   4| using System.Windows;
+   5| using System.Windows.Controls;
+   6| using System.Windows.Media;
+   7| using System.Windows.Threading;
+   8| using Microsoft.VisualStudio.Text;
+   9| using Microsoft.VisualStudio.Text.Editor;
+  10| using Microsoft.VisualStudio.Text.Formatting;
+  11| using Microsoft.VisualStudio.Utilities;
+  12| 
+  13| namespace SageFs.VisualStudio.Editor;
+  14| 
+  15| // ── Adornment layer definition ────────────────────────────────────────────────
+  16| 
+  17| internal static class SageFsEvalResultLayer
+  18| {
+  19|     [Export(typeof(AdornmentLayerDefinition))]
+  20|     [Name("SageFsEvalResults")]
+  21|     [Order(After = "SageFsInlineFailures")]
+  22|     [TextViewRole(PredefinedTextViewRoles.Document)]
+  23| #pragma warning disable CS0649
+  24|     public static AdornmentLayerDefinition? Definition;
+  25| #pragma warning restore CS0649
+  26| }
+  27| 
+  28| // ── View creation listener ────────────────────────────────────────────────────
+  29| 
+  30| [Export(typeof(IWpfTextViewCreationListener))]
+  31| [ContentType("F#")]
+  32| [ContentType("F# Script")]
+  33| [TextViewRole(PredefinedTextViewRoles.Document)]
+  34| [PartCreationPolicy(CreationPolicy.Shared)]
+  35| internal sealed class InlineEvalAdornmentListener : IWpfTextViewCreationListener
+  36| {
+  37|     [Import]
+  38|     internal ITextDocumentFactoryService? TextDocumentFactory { get; set; }
+  39| 
+  40|     private readonly InlineEvalResultTracker _tracker;
+  41| 
+  42|     [ImportingConstructor]
+  43|     public InlineEvalAdornmentListener()
+  44|     {
+  45|         _tracker = SharedEvalResultTracker.Instance;
+  46|     }
+  47| 
+  48|     public void TextViewCreated(IWpfTextView textView)
+  49|     {
+  50|         _ = new InlineEvalAdornmentManager(textView, _tracker, TextDocumentFactory);
+  51|     }
+  52| }
+  53| 
+  54| // ── Per-view adornment manager ────────────────────────────────────────────────
+  55| 
+  56| internal sealed class InlineEvalAdornmentManager : IDisposable
+  57| {
+  58|     private readonly IWpfTextView _view;
+  59|     private readonly IAdornmentLayer _layer;
+  60|     private readonly InlineEvalResultTracker _tracker;
+  61|     private readonly ITextDocumentFactoryService? _docFactory;
+  62| 
+  63|     // Active: 75% opacity gray. Stale: 35% opacity gray.
+  64|     private static readonly Brush ActiveBrush = CreateBrush(Colors.Gray, 0.75);
+  65|     private static readonly Brush StaleBrush  = CreateBrush(Colors.Gray, 0.35);
+  66| 
+  67|     private static Brush CreateBrush(Color c, double opacity)
+  68|     {
+  69|         var b = new SolidColorBrush(c) { Opacity = opacity };
+  70|         b.Freeze();
+  71|         return b;
+  72|     }
+  73| 
+  74|     public InlineEvalAdornmentManager(
+  75|         IWpfTextView view,
+  76|         InlineEvalResultTracker tracker,
+  77|         ITextDocumentFactoryService? docFactory)
+  78|     {
+  79|         _view       = view;
+  80|         _tracker    = tracker;
+  81|         _docFactory = docFactory;
+  82| 
+  83|         _layer = view.GetAdornmentLayer("SageFsEvalResults");
+  84| 
+  85|         _tracker.StateChanged          += OnTrackerStateChanged;
+  86|         _view.LayoutChanged            += OnLayoutChanged;
+  87|         _view.TextBuffer.Changed       += OnBufferChanged;
+  88|         _view.Closed                   += OnViewClosed;
+  89|     }
+  90| 
+  91|     private void OnTrackerStateChanged(string filePath, int line)
+  92|     {
+  93|         var myPath = TryGetFilePath();
+  94|         if (myPath == null) return;
+  95|         if (!string.Equals(myPath, filePath, StringComparison.OrdinalIgnoreCase)) return;
+  96| 
+  97|         _ = Application.Current?.Dispatcher.BeginInvoke(
+  98|             DispatcherPriority.Normal,
+  99|             (Action)RenderAdornments);
+ 100|     }
+ 101| 
+ 102|     private void OnLayoutChanged(object? sender, TextViewLayoutChangedEventArgs e)
+ 103|     {
+ 104|         if (e.NewOrReformattedLines.Count == 0 && e.TranslatedLines.Count == 0) return;
+ 105|         RenderAdornments();
+ 106|     }
+ 107| 
+ 108|     private void OnBufferChanged(object? sender, TextContentChangedEventArgs e)
+ 109|     {
+ 110|         // Any edit marks all results for this file as Stale (Sprint 7).
+ 111|         // Line-aware staleness (mark only the edited block) is Sprint 8.
+ 112|         var filePath = TryGetFilePath();
+ 113|         if (filePath == null) return;
+ 114| 
+ 115|         foreach (var (line, state) in _tracker.GetAllForFile(filePath))
+ 116|         {
+ 117|             if (state is AdornmentState.ActiveState)
+ 118|                 _tracker.MarkStale(filePath, line);
+ 119|         }
+ 120|     }
+ 121| 
+ 122|     private void RenderAdornments()
+ 123|     {
+ 124|         _layer.RemoveAllAdornments();
+ 125| 
+ 126|         var filePath = TryGetFilePath();
+ 127|         if (filePath == null) return;
+ 128|         if (!_tracker.HasAnyForFile(filePath)) return;
+ 129| 
+ 130|         var snapshot   = _view.TextSnapshot;
+ 131|         var fontFamily = TryGetEditorFontFamily() ?? new FontFamily("Consolas, Courier New");
+ 132|         var fontSize   = TryGetEditorFontSize() * 0.9;
+ 133| 
+ 134|         foreach (var line in _view.TextViewLines)
+ 135|         {
+ 136|             var lineNum = snapshot.GetLineNumberFromPosition(line.Start) + 1; // 1-based
+ 137|             var state   = _tracker.Get(filePath, lineNum);
+ 138| 
+ 139|             string? displayText;
+ 140|             Brush? brush;
+ 141|             switch (state)
+ 142|             {
+ 143|                 case AdornmentState.ActiveState a:
+ 144|                     displayText = $"// => {a.Result}";
+ 145|                     brush = ActiveBrush;
+ 146|                     break;
+ 147|                 case AdornmentState.StaleState s:
+ 148|                     displayText = $"// => {s.Result}";
+ 149|                     brush = StaleBrush;
+ 150|                     break;
+ 151|                 default:
+ 152|                     continue;
+ 153|             }
+ 154| 
+ 155|             var block = new TextBlock
+ 156|             {
+ 157|                 Text              = displayText,
+ 158|                 Foreground        = brush,
+ 159|                 FontFamily        = fontFamily,
+ 160|                 FontSize          = fontSize,
+ 161|                 FontStyle         = FontStyles.Italic,
+ 162|                 Padding           = new Thickness(12, 0, 4, 0),
+ 163|                 VerticalAlignment = VerticalAlignment.Center,
+ 164|                 ToolTip           = displayText,
+ 165|             };
+ 166| 
+ 167|             block.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+ 168|             var top = line.Top + (line.Height - block.DesiredSize.Height) / 2.0;
+ 169| 
+ 170|             Canvas.SetLeft(block, line.Right);
+ 171|             Canvas.SetTop(block, top);
+ 172| 
+ 173|             _layer.AddAdornment(
+ 174|                 AdornmentPositioningBehavior.TextRelative,
+ 175|                 new SnapshotSpan(line.Start, 0),
+ 176|                 tag:             null,
+ 177|                 adornment:       block,
+ 178|                 removedCallback: null);
+ 179|         }
+ 180|     }
+ 181| 
+ 182|     private FontFamily? TryGetEditorFontFamily()
+ 183|     {
+ 184|         try { return _view.FormattedLineSource?.DefaultTextProperties.Typeface.FontFamily; }
+ 185|         catch { return null; }
+ 186|     }
+ 187| 
+ 188|     private double TryGetEditorFontSize()
+ 189|     {
+ 190|         try
+ 191|         {
+ 192|             var size = _view.FormattedLineSource?.DefaultTextProperties.FontRenderingEmSize;
+ 193|             if (size > 4) return size.Value;
+ 194|         }
+ 195|         catch { }
+ 196|         return 12.0;
+ 197|     }
+ 198| 
+ 199|     private string? TryGetFilePath()
+ 200|     {
+ 201|         if (_docFactory != null &&
+ 202|             _docFactory.TryGetTextDocument(_view.TextBuffer, out var doc))
+ 203|             return doc.FilePath;
+ 204|         if (_view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument d))
+ 205|             return d.FilePath;
+ 206|         return null;
+ 207|     }
+ 208| 
+ 209|     private void OnViewClosed(object? sender, EventArgs e) => Dispose();
+ 210| 
+ 211|     public void Dispose()
+ 212|     {
+ 213|         _tracker.StateChanged    -= OnTrackerStateChanged;
+ 214|         _view.LayoutChanged      -= OnLayoutChanged;
+ 215|         _view.TextBuffer.Changed -= OnBufferChanged;
+ 216|         _view.Closed             -= OnViewClosed;
+ 217|     }
+ 218| }
+ 219| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/InlineEvalResultTracker.cs (196 lines)
+   1| using System;
+   2| using System.Collections.Concurrent;
+   3| using System.Collections.Generic;
+   4| 
+   5| namespace SageFs.VisualStudio.Editor;
+   6| 
+   7| // ── Adornment state: Active / Stale / Gone ────────────────────────────────────
+   8| 
+   9| /// <summary>
+  10| /// Three-state lifecycle for an inline eval result adornment.
+  11| ///
+  12| /// <list type="bullet">
+  13| /// <item><description><see cref="Active"/>: result is fresh, shown at full opacity (75%)</description></item>
+  14| /// <item><description><see cref="Stale"/>: the line was edited after eval — result is dimmed to 35% opacity</description></item>
+  15| /// <item><description><see cref="Gone"/>: no result; adornment is not rendered</description></item>
+  16| /// </list>
+  17| ///
+  18| /// The <c>Active → Stale</c> transition happens when the buffer line changes.
+  19| /// The <c>* → Gone</c> transition happens on explicit clear or re-eval with a new result
+  20| /// (which goes directly to <c>Active</c>).
+  21| ///
+  22| /// Transitions are a pure function: <see cref="InlineEvalResultTracker"/> applies them;
+  23| /// the adornment manager only reads state and renders.
+  24| /// </summary>
+  25| internal abstract class AdornmentState
+  26| {
+  27|     public static AdornmentState Active(string result) => new ActiveState(result);
+  28|     public static AdornmentState Stale(string result)  => new StaleState(result);
+  29|     public static readonly AdornmentState Gone = new GoneState();
+  30| 
+  31|     internal sealed class ActiveState : AdornmentState
+  32|     {
+  33|         public string Result { get; }
+  34|         internal ActiveState(string r) => Result = r;
+  35|     }
+  36| 
+  37|     internal sealed class StaleState : AdornmentState
+  38|     {
+  39|         public string Result { get; }
+  40|         internal StaleState(string r) => Result = r;
+  41|     }
+  42| 
+  43|     internal sealed class GoneState : AdornmentState { }
+  44| }
+  45| 
+  46| // ── Tracker: holds eval results per (file, line) ─────────────────────────────
+  47| 
+  48| /// <summary>
+  49| /// Thread-safe store of inline eval results, keyed by (normalised file path, 1-based line).
+  50| ///
+  51| /// Lifecycle:
+  52| /// <list type="bullet">
+  53| /// <item>Call <see cref="SetResult"/> from the command that receives an /exec response.</item>
+  54| /// <item>The buffer-change handler calls <see cref="MarkStale"/> for any edited line.</item>
+  55| /// <item>The adornment manager calls <see cref="GetAllForFile"/> during render.</item>
+  56| /// </list>
+  57| ///
+  58| /// Thread safety: <see cref="ConcurrentDictionary{TKey,TValue}"/> for all state.
+  59| /// Event <see cref="StateChanged"/> is raised on the calling thread; callers must
+  60| /// marshal to the UI thread before touching WPF elements.
+  61| /// </summary>
+  62| internal sealed class InlineEvalResultTracker
+  63| {
+  64|     private readonly ConcurrentDictionary<(string normPath, int line), AdornmentState> _states =
+  65|         new ConcurrentDictionary<(string, int), AdornmentState>();
+  66| 
+  67|     /// <summary>Raised when a result is set, staled, or cleared. Args: (normalisedFilePath, 1-based line).</summary>
+  68|     public event Action<string, int>? StateChanged;
+  69| 
+  70|     /// <summary>
+  71|     /// Set or replace the eval result for a line. Transitions any state to <see cref="AdornmentState.Active"/>.
+  72|     /// Call this from the command/CodeLens that receives the /exec response.
+  73|     /// </summary>
+  74|     public void SetResult(string filePath, int oneBasedLine, string result)
+  75|     {
+  76|         var key = (Normalize(filePath), oneBasedLine);
+  77|         _states[key] = AdornmentState.Active(result);
+  78|         StateChanged?.Invoke(key.Item1, oneBasedLine);
+  79|     }
+  80| 
+  81|     /// <summary>
+  82|     /// Dim the result for a line that was just edited.
+  83|     /// Only transitions Active → Stale; already-Stale and Gone are left unchanged.
+  84|     /// </summary>
+  85|     public void MarkStale(string filePath, int oneBasedLine)
+  86|     {
+  87|         var key = (Normalize(filePath), oneBasedLine);
+  88|         if (_states.TryGetValue(key, out var s) && s is AdornmentState.ActiveState a)
+  89|         {
+  90|             _states[key] = AdornmentState.Stale(a.Result);
+  91|             StateChanged?.Invoke(key.Item1, oneBasedLine);
+  92|         }
+  93|     }
+  94| 
+  95|     /// <summary>Remove the result entirely. The adornment disappears.</summary>
+  96|     public void Clear(string filePath, int oneBasedLine)
+  97|     {
+  98|         var key = (Normalize(filePath), oneBasedLine);
+  99|         if (_states.TryRemove(key, out _))
+ 100|             StateChanged?.Invoke(key.Item1, oneBasedLine);
+ 101|     }
+ 102| 
+ 103|     /// <summary>Clear all results for every line in a file (e.g., on hard reset).</summary>
+ 104|     public void ClearFile(string filePath)
+ 105|     {
+ 106|         var norm = Normalize(filePath);
+ 107|         foreach (var key in _states.Keys)
+ 108|         {
+ 109|             if (key.normPath == norm && _states.TryRemove(key, out _))
+ 110|                 StateChanged?.Invoke(norm, key.line);
+ 111|         }
+ 112|     }
+ 113| 
+ 114|     /// <summary>Get the state for a specific line. Returns <see cref="AdornmentState.Gone"/> if absent.</summary>
+ 115|     public AdornmentState Get(string filePath, int oneBasedLine)
+ 116|     {
+ 117|         var key = (Normalize(filePath), oneBasedLine);
+ 118|         return _states.TryGetValue(key, out var s) ? s : AdornmentState.Gone;
+ 119|     }
+ 120| 
+ 121|     /// <summary>Enumerate all (line, state) pairs for a file. Skips Gone entries.</summary>
+ 122|     public IEnumerable<(int line, AdornmentState state)> GetAllForFile(string filePath)
+ 123|     {
+ 124|         var norm = Normalize(filePath);
+ 125|         foreach (var kv in _states)
+ 126|         {
+ 127|             if (kv.Key.normPath == norm && !(kv.Value is AdornmentState.GoneState))
+ 128|                 yield return (kv.Key.line, kv.Value);
+ 129|         }
+ 130|     }
+ 131| 
+ 132|     /// <summary>True if this file has any active or stale results.</summary>
+ 133|     public bool HasAnyForFile(string filePath)
+ 134|     {
+ 135|         var norm = Normalize(filePath);
+ 136|         foreach (var kv in _states)
+ 137|             if (kv.Key.normPath == norm && !(kv.Value is AdornmentState.GoneState))
+ 138|                 return true;
+ 139|         return false;
+ 140|     }
+ 141| 
+ 142|     private static string Normalize(string p) =>
+ 143|         string.IsNullOrEmpty(p) ? string.Empty : p.Replace('/', '\\').ToLowerInvariant();
+ 144| }
+ 145| 
+ 146| // ── Shared tracker singleton (connects SSE eval_result events to all views) ──
+ 147| 
+ 148| /// <summary>
+ 149| /// Holds the single <see cref="InlineEvalResultTracker"/> instance shared across all views.
+ 150| /// Subscribes to daemon eval_result SSE events and updates the tracker.
+ 151| /// </summary>
+ 152| internal static class SharedEvalResultTracker
+ 153| {
+ 154|     private static readonly Lazy<InlineEvalResultTracker> _instance =
+ 155|         new Lazy<InlineEvalResultTracker>(CreateTracker);
+ 156| 
+ 157|     public static InlineEvalResultTracker Instance => _instance.Value;
+ 158| 
+ 159|     private static InlineEvalResultTracker CreateTracker()
+ 160|     {
+ 161|         var tracker = new InlineEvalResultTracker();
+ 162| 
+ 163|         var url = PortConfig.TryGetDaemonUrl();
+ 164|         if (url != null)
+ 165|         {
+ 166|             SseConnectionHub.Initialize(url);
+ 167|             SseConnectionHub.Subscribe("/events", ev => ProcessEvalResultEvent(tracker, ev));
+ 168|         }
+ 169| 
+ 170|         return tracker;
+ 171|     }
+ 172| 
+ 173|     private static void ProcessEvalResultEvent(InlineEvalResultTracker tracker, SseEvent ev)
+ 174|     {
+ 175|         if (ev.Type != "eval_result") return;
+ 176|         try
+ 177|         {
+ 178|             using var doc = System.Text.Json.JsonDocument.Parse(ev.Data);
+ 179|             var root = doc.RootElement;
+ 180|             if (!root.TryGetProperty("filePath", out var fp)) return;
+ 181|             if (!root.TryGetProperty("blockStartLine", out var bsl)) return;
+ 182|             if (!root.TryGetProperty("output", out var output)) return;
+ 183|             var filePath = fp.GetString();
+ 184|             var line = bsl.GetInt32();
+ 185|             var result = output.GetString() ?? "";
+ 186|             if (string.IsNullOrEmpty(filePath)) return;
+ 187|             const int MaxDisplayLength = 80;
+ 188|             var display = result.Length > MaxDisplayLength
+ 189|                 ? result.Substring(0, MaxDisplayLength - 3) + "..."
+ 190|                 : result;
+ 191|             tracker.SetResult(filePath!, line, display);
+ 192|         }
+ 193|         catch { /* parse errors are non-fatal */ }
+ 194|     }
+ 195| }
+ 196| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/InlineFailureAdornment.cs (257 lines, cut after 250 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| using System.ComponentModel.Composition;
+   4| using System.Windows;
+   5| using System.Windows.Controls;
+   6| using System.Windows.Media;
+   7| using System.Windows.Threading;
+   8| using Microsoft.VisualStudio.Text;
+   9| using Microsoft.VisualStudio.Text.Editor;
+  10| using Microsoft.VisualStudio.Utilities;
+  11| 
+  12| namespace SageFs.VisualStudio.Editor;
+  13| 
+  14| // ── Adornment layer registration ─────────────────────────────────────────────
+  15| 
+  16| internal static class SageFsAdornmentLayer
+  17| {
+  18|     [Export(typeof(AdornmentLayerDefinition))]
+  19|     [Name("SageFsInlineFailures")]
+  20|     [Order(After = PredefinedAdornmentLayers.Caret)]
+  21|     [TextViewRole(PredefinedTextViewRoles.Document)]
+  22| #pragma warning disable CS0649
+  23|     public static AdornmentLayerDefinition? Definition;
+  24| #pragma warning restore CS0649
+  25| }
+  26| 
+  27| // ── Adornment view creation listener (MEF entry point) ───────────────────────
+  28| 
+  29| /// <summary>
+  30| /// Creates one <see cref="InlineFailureAdornmentManager"/> per F# document view.
+  31| /// The manager subscribes to <see cref="FileAnnotationTracker"/> and renders
+  32| /// inline failure messages at the right edge of failing lines.
+  33| /// </summary>
+  34| [Export(typeof(IWpfTextViewCreationListener))]
+  35| [ContentType("F#")]
+  36| [ContentType("F# Script")] // .fsx files — VS does NOT walk the base-type chain for MEF exports
+  37| [TextViewRole(PredefinedTextViewRoles.Document)]
+  38| internal sealed class InlineFailureAdornmentListener : IWpfTextViewCreationListener
+  39| {
+  40|     [Import]
+  41|     internal ITextDocumentFactoryService? TextDocumentFactory { get; set; }
+  42| 
+  43|     private readonly FileAnnotationTracker _tracker;
+  44| 
+  45|     [ImportingConstructor]
+  46|     public InlineFailureAdornmentListener()
+  47|     {
+  48|         _tracker = SharedAnnotationTracker.Instance;
+  49|     }
+  50| 
+  51|     public void TextViewCreated(IWpfTextView textView)
+  52|     {
+  53|         if (!SageFsFeatureFlags.InlineHintsEnabled) return;
+  54| 
+  55|         // Attach manager: it manages its own lifetime via Closed event
+  56|         _ = new InlineFailureAdornmentManager(textView, _tracker, TextDocumentFactory);
+  57|     }
+  58| }
+  59| 
+  60| // ── Per-view adornment manager ────────────────────────────────────────────────
+  61| 
+  62| /// <summary>
+  63| /// Manages inline failure adornments for a single <see cref="IWpfTextView"/>.
+  64| ///
+  65| /// Each failing test line gets a right-aligned <see cref="TextBlock"/> showing:
+  66| ///   ⊘ myTest — Expected: 1  Actual: 2
+  67| ///
+  68| /// Adornments are cleared when the view is closed or annotations are updated.
+  69| /// </summary>
+  70| internal sealed class InlineFailureAdornmentManager : IDisposable
+  71| {
+  72|     private readonly IWpfTextView _view;
+  73|     private readonly IAdornmentLayer _layer;
+  74|     private readonly FileAnnotationTracker _tracker;
+  75|     private readonly ITextDocumentFactoryService? _docFactory;
+  76| 
+  77|     // Brush for the inline failure text
+  78|     private static readonly Brush FailureBrush = CreateBrush(Color.FromArgb(0xCC, 0xF4, 0x43, 0x36)); // translucent red
+  79| 
+  80|     private static Brush CreateBrush(Color c)
+  81|     {
+  82|         var b = new SolidColorBrush(c);
+  83|         b.Freeze();
+  84|         return b;
+  85|     }
+  86| 
+  87|     public InlineFailureAdornmentManager(
+  88|         IWpfTextView view,
+  89|         FileAnnotationTracker tracker,
+  90|         ITextDocumentFactoryService? docFactory)
+  91|     {
+  92|         _view      = view;
+  93|         _tracker   = tracker;
+  94|         _docFactory = docFactory;
+  95| 
+  96|         _layer = view.GetAdornmentLayer("SageFsInlineFailures");
+  97| 
+  98|         _tracker.FileAnnotationsUpdated += OnAnnotationsUpdated;
+  99|         _view.LayoutChanged             += OnLayoutChanged;
+ 100|         _view.Closed                    += OnViewClosed;
+ 101|     }
+ 102| 
+ 103|     private void OnAnnotationsUpdated(object? sender, string updatedFilePath)
+ 104|     {
+ 105|         var myPath = TryGetFilePath();
+ 106|         if (myPath == null) return;
+ 107|         if (!string.Equals(myPath, updatedFilePath, StringComparison.OrdinalIgnoreCase)) return;
+ 108| 
+ 109|         _ = Application.Current?.Dispatcher.BeginInvoke(
+ 110|             DispatcherPriority.Normal,
+ 111|             (Action)RenderAdornments);
+ 112|     }
+ 113| 
+ 114|     private void OnLayoutChanged(object? sender, TextViewLayoutChangedEventArgs e)
+ 115|     {
+ 116|         // Guard: skip if no lines actually changed position or content.
+ 117|         // LayoutChanged fires on every scroll, resize, and virtual-space change —
+ 118|         // without this guard we rebuild all adornments on every scroll tick.
+ 119|         if (e.NewOrReformattedLines.Count == 0 && e.TranslatedLines.Count == 0)
+ 120|             return;
+ 121| 
+ 122|         RenderAdornments();
+ 123|     }
+ 124| 
+ 125|     private void RenderAdornments()
+ 126|     {
+ 127|         _layer.RemoveAllAdornments();
+ 128| 
+ 129|         var filePath = TryGetFilePath();
+ 130|         if (filePath == null) return;
+ 131|         if (!_tracker.HasAnyForFile(filePath)) return;
+ 132| 
+ 133|         var snapshot = _view.TextSnapshot;
+ 134| 
+ 135|         // Resolve editor font metrics once per render pass (cheaper than per-line)
+ 136|         var fontFamily = TryGetEditorFontFamily() ?? new FontFamily("Consolas, Courier New");
+ 137|         var fontSize   = TryGetEditorFontSize() * 0.9; // slightly smaller than code
+ 138| 
+ 139|         foreach (var line in _view.TextViewLines)
+ 140|         {
+ 141|             var lineNum  = snapshot.GetLineNumberFromPosition(line.Start) + 1; // 1-based
+ 142|             var failures = _tracker.GetFailuresForLine(filePath, lineNum);
+ 143|             if (failures.Count == 0) continue;
+ 144| 
+ 145|             var parts = new List<string>(failures.Count);
+ 146|             foreach (var f in failures)
+ 147|             {
+ 148|                 var narrative = !string.IsNullOrEmpty(f.TestId)
+ 149|                     ? _tracker.GetNarrativeForTest(f.TestId)
+ 150|                     : null;
+ 151|                 parts.Add(f.ToInlineText(narrative));
+ 152|             }
+ 153|             var displayText = string.Join("  |  ", parts);
+ 154| 
+ 155|             var block = new TextBlock
+ 156|             {
+ 157|                 Text              = displayText,
+ 158|                 Foreground        = FailureBrush,
+ 159|                 FontFamily        = fontFamily,
+ 160|                 FontSize          = fontSize,
+ 161|                 FontStyle         = FontStyles.Italic,
+ 162|                 Padding           = new Thickness(8, 0, 4, 0),
+ 163|                 VerticalAlignment = VerticalAlignment.Center,
+ 164|                 Opacity           = 0.85,
+ 165|             };
+ 166| 
+ 167|             // Measure so we can center vertically using actual height
+ 168|             block.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+ 169|             var top = line.Top + (line.Height - block.DesiredSize.Height) / 2.0;
+ 170| 
+ 171|             Canvas.SetLeft(block, line.Right);
+ 172|             Canvas.SetTop(block,  top);
+ 173| 
+ 174|             _layer.AddAdornment(
+ 175|                 AdornmentPositioningBehavior.TextRelative,
+ 176|                 new SnapshotSpan(line.Start, 0),
+ 177|                 tag:             null,
+ 178|                 adornment:       block,
+ 179|                 removedCallback: null);
+ 180|         }
+ 181|     }
+ 182| 
+ 183|     private FontFamily? TryGetEditorFontFamily()
+ 184|     {
+ 185|         try
+ 186|         {
+ 187|             var props = _view.FormattedLineSource?.DefaultTextProperties;
+ 188|             return props?.Typeface.FontFamily;
+ 189|         }
+ 190|         catch { return null; }
+ 191|     }
+ 192| 
+ 193|     private double TryGetEditorFontSize()
+ 194|     {
+ 195|         try
+ 196|         {
+ 197|             var props = _view.FormattedLineSource?.DefaultTextProperties;
+ 198|             if (props != null && props.FontRenderingEmSize > 4)
+ 199|                 return props.FontRenderingEmSize;
+ 200|         }
+ 201|         catch { }
+ 202|         return 12.0; // safe fallback
+ 203|     }
+ 204| 
+ 205|     private string? TryGetFilePath()
+ 206|     {
+ 207|         if (_docFactory != null &&
+ 208|             _docFactory.TryGetTextDocument(_view.TextBuffer, out var doc))
+ 209|             return doc.FilePath;
+ 210| 
+ 211|         if (_view.TextBuffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument d))
+ 212|             return d.FilePath;
+ 213| 
+ 214|         return null;
+ 215|     }
+ 216| 
+ 217|     private void OnViewClosed(object? sender, EventArgs e) => Dispose();
+ 218| 
+ 219|     public void Dispose()
+ 220|     {
+ 221|         _tracker.FileAnnotationsUpdated -= OnAnnotationsUpdated;
+ 222|         _view.LayoutChanged             -= OnLayoutChanged;
+ 223|         _view.Closed                    -= OnViewClosed;
+ 224|     }
+ 225| }
+ 226| 
+ 227| // ── Shared tracker singleton (connects SSE subscription to all views) ────────
+ 228| 
+ 229| /// <summary>
+ 230| /// Holds the single <see cref="FileAnnotationTracker"/> instance shared across all views.
+ 231| /// The SSE subscription is wired here so one daemon connection feeds all open editors.
+ 232| /// </summary>
+ 233| internal static class SharedAnnotationTracker
+ 234| {
+ 235|     private static readonly Lazy<FileAnnotationTracker> _instance =
+ 236|         new Lazy<FileAnnotationTracker>(CreateTracker);
+ 237| 
+ 238|     public static FileAnnotationTracker Instance => _instance.Value;
+ 239| 
+ 240|     private static FileAnnotationTracker CreateTracker()
+ 241|     {
+ 242|         var tracker = new FileAnnotationTracker();
+ 243| 
+ 244|         if (!SageFsFeatureFlags.InlineHintsEnabled) return tracker;
+ 245| 
+ 246|         var url = PortConfig.TryGetDaemonUrl();
+ 247|         if (url != null)
+ 248|         {
+ 249|             SseConnectionHub.Initialize(url);
+ 250|             // file_annotations come through the main /events SSE stream
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/SseConnectionHub.cs (172 lines)
+   1| using System;
+   2| using System.Collections.Concurrent;
+   3| using System.Collections.Generic;
+   4| using System.Threading;
+   5| 
+   6| namespace SageFs.VisualStudio.Editor;
+   7| 
+   8| /// <summary>
+   9| /// Deduplicates SSE connections to the SageFs daemon.
+  10| ///
+  11| /// Multiple MEF components (TestGlyphTagger, SquiggleTagger, InlineFailureAdornment)
+  12| /// all subscribe to SSE events. Without this hub, each component would open its own
+  13| /// HTTP connection to the daemon — wasteful and a potential source of race conditions
+  14| /// on startup.
+  15| ///
+  16| /// Usage:
+  17| /// <code>
+  18| ///   var hub = SseConnectionHub.Instance;
+  19| ///   hub.Subscribe("/events", ev => MyTracker.ProcessEvent(ev));
+  20| /// </code>
+  21| ///
+  22| /// The hub opens at most one <see cref="SseClient"/> per endpoint. Late subscribers
+  23| /// added after connection are immediately registered (they'll receive future events).
+  24| /// </summary>
+  25| internal static class SseConnectionHub
+  26| {
+  27|     // Per-endpoint: the SseClient + list of subscribers
+  28|     private static readonly ConcurrentDictionary<string, EndpointConnection> _connections =
+  29|         new ConcurrentDictionary<string, EndpointConnection>(StringComparer.OrdinalIgnoreCase);
+  30| 
+  31|     private static string? _baseUrl;
+  32|     private static readonly object _initLock = new object();
+  33| 
+  34|     /// <summary>
+  35|     /// Must be called once (e.g., from the first provider that reads PortConfig).
+  36|     /// Subsequent calls with the same URL are no-ops; a different URL reconnects.
+  37|     /// </summary>
+  38|     public static void Initialize(string baseUrl)
+  39|     {
+  40|         lock (_initLock)
+  41|         {
+  42|             if (_baseUrl == baseUrl) return;
+  43|             _baseUrl = baseUrl;
+  44|             // Reconnect all existing endpoints with new URL
+  45|             foreach (var conn in _connections.Values)
+  46|                 conn.Reconnect(baseUrl);
+  47|         }
+  48|     }
+  49| 
+  50|     /// <summary>
+  51|     /// Subscribe to an SSE endpoint. If no connection exists for this endpoint,
+  52|     /// one is created. Multiple subscribers share the same underlying connection.
+  53|     /// Returns an IDisposable token — disposing it removes the subscriber.
+  54|     /// </summary>
+  55|     public static IDisposable Subscribe(string endpoint, Action<SseEvent> handler)
+  56|     {
+  57|         var conn = _connections.GetOrAdd(endpoint, ep => new EndpointConnection(ep));
+  58|         conn.AddSubscriber(handler);
+  59| 
+  60|         // Start connecting if we have a URL
+  61|         string? url;
+  62|         lock (_initLock) { url = _baseUrl; }
+  63|         if (url != null)
+  64|             conn.EnsureStarted(url);
+  65| 
+  66|         return new SubscriptionToken(() => conn.RemoveSubscriber(handler));
+  67|     }
+  68| 
+  69|     /// <summary>
+  70|     /// Subscribe to reconnection attempts for an SSE endpoint.
+  71|     /// The handler fires each time the connection drops and a reconnect is attempted.
+  72|     /// </summary>
+  73|     public static void SubscribeReconnecting(string endpoint, Action handler)
+  74|     {
+  75|         var conn = _connections.GetOrAdd(endpoint, ep => new EndpointConnection(ep));
+  76|         conn.AddReconnectSubscriber(handler);
+  77|     }
+  78| 
+  79|     private sealed class EndpointConnection
+  80|     {
+  81|         private readonly string _endpoint;
+  82|         private readonly List<Action<SseEvent>> _subscribers = new List<Action<SseEvent>>();
+  83|         private readonly List<Action> _reconnectSubscribers = new List<Action>();
+  84|         private readonly object _lock = new object();
+  85|         private SseClient? _client;
+  86| 
+  87|         public EndpointConnection(string endpoint) => _endpoint = endpoint;
+  88| 
+  89|         public void AddSubscriber(Action<SseEvent> handler)
+  90|         {
+  91|             lock (_lock) { _subscribers.Add(handler); }
+  92|         }
+  93| 
+  94|         public void RemoveSubscriber(Action<SseEvent> handler)
+  95|         {
+  96|             lock (_lock) { _subscribers.Remove(handler); }
+  97|         }
+  98| 
+  99|         public void AddReconnectSubscriber(Action handler)
+ 100|         {
+ 101|             lock (_lock) { _reconnectSubscribers.Add(handler); }
+ 102|         }
+ 103| 
+ 104|         public void EnsureStarted(string baseUrl)
+ 105|         {
+ 106|             lock (_lock)
+ 107|             {
+ 108|                 if (_client != null) return;
+ 109|                 _client = new SseClient();
+ 110|                 _client.EventReceived += Dispatch;
+ 111|                 _client.Reconnecting += DispatchReconnecting;
+ 112|                 _client.Start(baseUrl, _endpoint);
+ 113|             }
+ 114|         }
+ 115| 
+ 116|         public void Reconnect(string baseUrl)
+ 117|         {
+ 118|             lock (_lock)
+ 119|             {
+ 120|                 _client?.Dispose();
+ 121|                 _client = new SseClient();
+ 122|                 _client.EventReceived += Dispatch;
+ 123|                 _client.Reconnecting += DispatchReconnecting;
+ 124|                 _client.Start(baseUrl, _endpoint);
+ 125|             }
+ 126|         }
+ 127| 
+ 128|         private void Dispatch(object? sender, SseEvent ev)
+ 129|         {
+ 130|             List<Action<SseEvent>> snapshot;
+ 131|             lock (_lock) { snapshot = new List<Action<SseEvent>>(_subscribers); }
+ 132|             foreach (var h in snapshot)
+ 133|             {
+ 134|                 try { h(ev); }
+ 135|                 catch (Exception ex)
+ 136|                 {
+ 137|                     System.Diagnostics.Debug.WriteLine(
+ 138|                         $"[SseConnectionHub] Subscriber threw on {_endpoint}: {ex.Message}");
+ 139|                 }
+ 140|             }
+ 141|         }
+ 142| 
+ 143|         private void DispatchReconnecting(object? sender, EventArgs _)
+ 144|         {
+ 145|             List<Action> snapshot;
+ 146|             lock (_lock) { snapshot = new List<Action>(_reconnectSubscribers); }
+ 147|             foreach (var h in snapshot)
+ 148|             {
+ 149|                 try { h(); }
+ 150|                 catch (Exception ex)
+ 151|                 {
+ 152|                     System.Diagnostics.Debug.WriteLine(
+ 153|                         $"[SseConnectionHub] Reconnect subscriber threw on {_endpoint}: {ex.Message}");
+ 154|                 }
+ 155|             }
+ 156|         }
+ 157|     }
+ 158| 
+ 159|     private sealed class SubscriptionToken : IDisposable
+ 160|     {
+ 161|         private Action? _onDispose;
+ 162| 
+ 163|         public SubscriptionToken(Action onDispose) => _onDispose = onDispose;
+ 164| 
+ 165|         public void Dispose()
+ 166|         {
+ 167|             var action = Interlocked.Exchange(ref _onDispose, null);
+ 168|             action?.Invoke();
+ 169|         }
+ 170|     }
+ 171| }
+ 172| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/TestGlyphTagger.cs (173 lines)
+   1| using System;
+   2| using System.Collections.Generic;
+   3| using System.ComponentModel.Composition;
+   4| using System.Windows;
+   5| using System.Windows.Controls;
+   6| using System.Windows.Media;
+   7| using System.Windows.Shapes;
+   8| using System.Windows.Threading;
+   9| using Microsoft.VisualStudio.Text;
+  10| using Microsoft.VisualStudio.Text.Editor;
+  11| using Microsoft.VisualStudio.Text.Formatting;
+  12| using Microsoft.VisualStudio.Text.Tagging;
+  13| using Microsoft.VisualStudio.Utilities;
+  14| 
+  15| namespace SageFs.VisualStudio.Editor;
+  16| 
+  17| // ── Glyph tag type ────────────────────────────────────────────────────────────
+  18| 
+  19| public sealed class TestStatusGlyphTag : IGlyphTag
+  20| {
+  21|     public TestStatus Status { get; }
+  22|     public TestStatusGlyphTag(TestStatus status) { Status = status; }
+  23| }
+  24| 
+  25| // ── Tagger: maps buffer lines → TestStatusGlyphTag ───────────────────────────
+  26| 
+  27| internal sealed class TestGlyphTagger : ITagger<TestStatusGlyphTag>, IDisposable
+  28| {
+  29|     private readonly ITextBuffer _buffer;
+  30|     private readonly TestStateTracker _tracker;
+  31| 
+  32|     public event EventHandler<SnapshotSpanEventArgs>? TagsChanged;
+  33| 
+  34|     public TestGlyphTagger(ITextBuffer buffer, TestStateTracker tracker)
+  35|     {
+  36|         _buffer = buffer;
+  37|         _tracker = tracker;
+  38|         _tracker.StateChanged += OnStateChanged;
+  39|     }
+  40| 
+  41|     private void OnStateChanged(object? sender, EventArgs e)
+  42|     {
+  43|         // CRITICAL: TagsChanged MUST be raised on the UI thread.
+  44|         // Calling it from a background SSE thread causes mysterious editor crashes.
+  45|         var snapshot = _buffer.CurrentSnapshot;
+  46|         var span = new SnapshotSpan(snapshot, 0, snapshot.Length);
+  47|         _ = Application.Current?.Dispatcher.BeginInvoke(
+  48|             DispatcherPriority.Normal,
+  49|             (Action)(() => TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(span))));
+  50|     }
+  51| 
+  52|     public IEnumerable<ITagSpan<TestStatusGlyphTag>> GetTags(NormalizedSnapshotSpanCollection spans)
+  53|     {
+  54|         if (spans.Count == 0) yield break;
+  55|         var snapshot = spans[0].Snapshot;
+  56|         var filePath = TryGetFilePath();
+  57|         if (filePath == null) yield break;
+  58| 
+  59|         foreach (var span in spans)
+  60|         {
+  61|             var startLine = snapshot.GetLineNumberFromPosition(span.Start);
+  62|             var endLine   = snapshot.GetLineNumberFromPosition(span.End);
+  63| 
+  64|             for (var lineNum = startLine; lineNum <= endLine; lineNum++)
+  65|             {
+  66|                 // GetStatusForLine expects 1-based line numbers
+  67|                 var status = _tracker.GetStatusForLine(filePath, lineNum + 1);
+  68|                 if (status == TestStatus.Unknown) continue;
+  69| 
+  70|                 var line = snapshot.GetLineFromLineNumber(lineNum);
+  71|                 yield return new TagSpan<TestStatusGlyphTag>(
+  72|                     new SnapshotSpan(line.Start, 0),
+  73|                     new TestStatusGlyphTag(status));
+  74|             }
+  75|         }
+  76|     }
+  77| 
+  78|     private string? TryGetFilePath()
+  79|     {
+  80|         if (_buffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument doc))
+  81|             return doc.FilePath;
+  82|         return null;
+  83|     }
+  84| 
+  85|     public void Dispose() => _tracker.StateChanged -= OnStateChanged;
+  86| }
+  87| 
+  88| // ── Tagger provider: MEF export ───────────────────────────────────────────────
+  89| 
+  90| [Export(typeof(ITaggerProvider))]
+  91| [ContentType("F#")]
+  92| [ContentType("F# Script")] // .fsx files — VS does NOT walk the base-type chain for MEF tagger exports
+  93| [TagType(typeof(TestStatusGlyphTag))]
+  94| [PartCreationPolicy(CreationPolicy.Shared)] // one instance per VS process; avoids duplicate SSE subscriptions
+  95| internal sealed class TestGlyphTaggerProvider : ITaggerProvider
+  96| {
+  97|     private readonly TestStateTracker _tracker;
+  98| 
+  99|     [ImportingConstructor]
+ 100|     public TestGlyphTaggerProvider()
+ 101|     {
+ 102|         _tracker = new TestStateTracker();
+ 103| 
+ 104|         // Runtime kill switch: create %LOCALAPPDATA%\SageFs\disable-glyphs.flag to disable
+ 105|         if (!SageFsFeatureFlags.GlyphsEnabled) return;
+ 106| 
+ 107|         var url = PortConfig.TryGetDaemonUrl();
+ 108|         if (url != null)
+ 109|         {
+ 110|             SseConnectionHub.Initialize(url);
+ 111|             SseConnectionHub.Subscribe("/events", ev => _tracker.ProcessEvent(ev));
+ 112|             // Seed glyphs immediately so they appear on startup rather than only after
+ 113|             // the next SSE event (e.g. the next test run).
+ 114|             InitialStatePoll.FireAndForget(url, _tracker);
+ 115|         }
+ 116|     }
+ 117| 
+ 118|     public ITagger<T>? CreateTagger<T>(ITextBuffer buffer) where T : ITag
+ 119|     {
+ 120|         return new TestGlyphTagger(buffer, _tracker) as ITagger<T>;
+ 121|     }
+ 122| }
+ 123| 
+ 124| // ── Glyph factory provider: MEF export ───────────────────────────────────────
+ 125| 
+ 126| [Export(typeof(IGlyphFactoryProvider))]
+ 127| [Name("SageFsTestGlyphs")]
+ 128| [ContentType("F#")]
+ 129| [ContentType("F# Script")] // .fsx files
+ 130| [TagType(typeof(TestStatusGlyphTag))]
+ 131| [Order(After = "VsTextMarker")]
+ 132| [PartCreationPolicy(CreationPolicy.Shared)]
+ 133| internal sealed class TestGlyphFactoryProvider : IGlyphFactoryProvider
+ 134| {
+ 135|     public IGlyphFactory GetGlyphFactory(IWpfTextView view, IWpfTextViewMargin margin) =>
+ 136|         new TestGlyphFactory();
+ 137| }
+ 138| 
+ 139| // ── Glyph factory: draws the WPF circle ──────────────────────────────────────
+ 140| 
+ 141| internal sealed class TestGlyphFactory : IGlyphFactory
+ 142| {
+ 143|     private static readonly Brush PassedBrush  = Freeze(new SolidColorBrush(Color.FromRgb(0x4C, 0xAF, 0x50))); // green
+ 144|     private static readonly Brush FailedBrush  = Freeze(new SolidColorBrush(Color.FromRgb(0xF4, 0x43, 0x36))); // red
+ 145|     private static readonly Brush RunningBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0x98, 0x00))); // amber
+ 146|     private static readonly Brush NotRunBrush  = Freeze(new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E))); // gray
+ 147| 
+ 148|     private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+ 149| 
+ 150|     public UIElement? GenerateGlyph(IWpfTextViewLine line, IGlyphTag tag)
+ 151|     {
+ 152|         if (tag is not TestStatusGlyphTag testTag) return null;
+ 153| 
+ 154|         var brush = testTag.Status switch
+ 155|         {
+ 156|             TestStatus.Passed  => PassedBrush,
+ 157|             TestStatus.Failed  => FailedBrush,
+ 158|             TestStatus.Running => RunningBrush,
+ 159|             TestStatus.NotRun  => NotRunBrush,
+ 160|             _                  => null
+ 161|         };
+ 162|         if (brush == null) return null;
+ 163| 
+ 164|         return new Ellipse
+ 165|         {
+ 166|             Width  = 10,
+ 167|             Height = 10,
+ 168|             Fill   = brush,
+ 169|             Margin = new Thickness(1),
+ 170|         };
+ 171|     }
+ 172| }
+ 173| 
+
+=== sagefs-vs/SageFs.VisualStudio.Editor/TestStateTracker.cs (237 lines)
+   1| using System;
+   2| using System.Collections.Concurrent;
+   3| using System.Collections.Generic;
+   4| using System.Text.Json;
+   5| 
+   6| namespace SageFs.VisualStudio.Editor;
+   7| 
+   8| /// <summary>
+   9| /// Tracks test positions and results from SSE events.
+  10| /// Thread-safe. Used by the glyph tagger to determine glyph per line.
+  11| /// </summary>
+  12| internal sealed class TestStateTracker
+  13| {
+  14|     // Maps (normalizedFilePath, 1-based lineNumber) → TestStatus
+  15|     private readonly ConcurrentDictionary<(string, int), TestStatus> _lineStatus = new ConcurrentDictionary<(string, int), TestStatus>();
+  16|     // Maps testId → (filePath, line) for join with TestResultBatch
+  17|     private readonly ConcurrentDictionary<string, (string FilePath, int Line)> _testLocations = new ConcurrentDictionary<string, (string FilePath, int Line)>();
+  18|     // Maps testName → source location for test→source navigation
+  19|     private readonly ConcurrentDictionary<string, TestSourceLocation> _sourceLocations = new ConcurrentDictionary<string, TestSourceLocation>(StringComparer.OrdinalIgnoreCase);
+  20| 
+  21|     public event EventHandler? StateChanged;
+  22|     public event EventHandler? SourceLocationsChanged;
+  23| 
+  24|     public void ProcessEvent(SseEvent ev)
+  25|     {
+  26|         switch (ev.Type)
+  27|         {
+  28|             // test_results_batch contains both location (Origin) and outcome (Status) per entry.
+  29|             // A single event replaces both tests_discovered + test_result_batch in one shot.
+  30|             case "test_results_batch":
+  31|                 ProcessResultsBatch(ev.Data);
+  32|                 break;
+  33|             case "test_source_locations":
+  34|                 ProcessSourceLocations(ev.Data);
+  35|                 break;
+  36|             case "session_reset":
+  37|             case "session_hard_reset":
+  38|                 _lineStatus.Clear();
+  39|                 _testLocations.Clear();
+  40|                 _sourceLocations.Clear();
+  41|                 StateChanged?.Invoke(this, EventArgs.Empty);
+  42|                 break;
+  43|         }
+  44|     }
+  45| 
+  46|     /// <summary>
+  47|     /// Parses the daemon's test_results_batch event.
+  48|     /// JSON shape (mirrors SageFs.VisualStudio.Core.LiveTestingParser):
+  49|     /// {
+  50|     ///   "Entries": [{
+  51|     ///     "TestId":  { "Fields": ["test-id"] },
+  52|     ///     "Origin":  { "Case": "SourceMapped", "Fields": ["path/to/File.fs", 42] },
+  53|     ///     "Status":  { "Case": "Passed", "Fields": ["00:00:00.045"] }
+  54|     ///   }],
+  55|     ///   "Freshness": "Fresh"
+  56|     /// }
+  57|     /// </summary>
+  58|     private void ProcessResultsBatch(string json)
+  59|     {
+  60|         try
+  61|         {
+  62|             using var doc = JsonDocument.Parse(json);
+  63|             var root = doc.RootElement;
+  64|             if (!root.TryGetProperty("Entries", out var entries)) return;
+  65| 
+  66|             var changed = false;
+  67|             foreach (var entry in entries.EnumerateArray())
+  68|             {
+  69|                 // ── extract test ID ──────────────────────────────────────────
+  70|                 if (!entry.TryGetProperty("TestId", out var testIdEl)) continue;
+  71|                 var id = ExtractTestId(testIdEl);
+  72|                 if (id == null) continue;
+  73| 
+  74|                 // ── extract file path + line from Origin ─────────────────────
+  75|                 string? filePath = null;
+  76|                 int line = 0;
+  77|                 if (entry.TryGetProperty("Origin", out var origin) &&
+  78|                     origin.TryGetProperty("Case", out var originCase) &&
+  79|                     originCase.GetString() == "SourceMapped" &&
+  80|                     origin.TryGetProperty("Fields", out var originFields) &&
+  81|                     originFields.ValueKind == JsonValueKind.Array &&
+  82|                     originFields.GetArrayLength() >= 2)
+  83|                 {
+  84|                     if (originFields[0].ValueKind == JsonValueKind.String)
+  85|                         filePath = originFields[0].GetString();
+  86|                     if (originFields[1].ValueKind == JsonValueKind.Number)
+  87|                         line = originFields[1].GetInt32();
+  88|                 }
+  89| 
+  90|                 // Record location (even if Status is missing — test was at least discovered)
+  91|                 if (filePath != null && line > 0)
+  92|                 {
+  93|                     var normalized = NormalizePath(filePath);
+  94|                     _testLocations[id] = (normalized, line);
+  95|                     _lineStatus.TryAdd((normalized, line), TestStatus.NotRun);
+  96|                 }
+  97| 
+  98|                 // ── extract outcome from Status ──────────────────────────────
+  99|                 if (entry.TryGetProperty("Status", out var status) &&
+ 100|                     status.TryGetProperty("Case", out var statusCase))
+ 101|                 {
+ 102|                     var outcome = statusCase.GetString() switch
+ 103|                     {
+ 104|                         "Passed"        => TestStatus.Passed,
+ 105|                         "Failed"        => TestStatus.Failed,
+ 106|                         "Running"       => TestStatus.Running,
+ 107|                         "Stale"         => TestStatus.NotRun,
+ 108|                         "Skipped"       => TestStatus.NotRun,
+ 109|                         "PolicyDisabled"=> TestStatus.NotRun,
+ 110|                         _               => (TestStatus?)null
+ 111|                     };
+ 112| 
+ 113|                     if (outcome.HasValue && _testLocations.TryGetValue(id, out var loc))
+ 114|                     {
+ 115|                         _lineStatus[loc] = outcome.Value;
+ 116|                         changed = true;
+ 117|                     }
+ 118|                 }
+ 119|             }
+ 120| 
+ 121|             if (changed) StateChanged?.Invoke(this, EventArgs.Empty);
+ 122|         }
+ 123|         catch (JsonException ex)
+ 124|         {
+ 125|             System.Diagnostics.Debug.WriteLine(
+ 126|                 $"[TestStateTracker] JSON parse error in test_results_batch: {ex.Message}");
+ 127|         }
+ 128|         catch (Exception ex)
+ 129|         {
+ 130|             System.Diagnostics.Debug.WriteLine(
+ 131|                 $"[TestStateTracker] Unexpected error processing test_results_batch: {ex.GetType().Name}: {ex.Message}");
+ 132|         }
+ 133|     }
+ 134| 
+ 135|     private static string? ExtractTestId(JsonElement el)
+ 136|     {
+ 137|         // Shape: {"Fields": ["the-id"]}
+ 138|         if (el.TryGetProperty("Fields", out var fields) &&
+ 139|             fields.ValueKind == JsonValueKind.Array &&
+ 140|             fields.GetArrayLength() >= 1 &&
+ 141|             fields[0].ValueKind == JsonValueKind.String)
+ 142|             return fields[0].GetString();
+ 143|         // Fallback: bare string
+ 144|         if (el.ValueKind == JsonValueKind.String)
+ 145|             return el.GetString();
+ 146|         return null;
+ 147|     }
+ 148| 
+ 149|     /// <summary>
+ 150|     /// Parses the daemon's test_source_locations event.
+ 151|     /// JSON shape: { "Locations": [{ "TestName": "...", "FilePath": "...", "StartLine": 10, "EndLine": 15 }] }
+ 152|     /// </summary>
+ 153|     private void ProcessSourceLocations(string json)
+ 154|     {
+ 155|         try
+ 156|         {
+ 157|             using var doc = JsonDocument.Parse(json);
+ 158|             var root = doc.RootElement;
+ 159|             if (!root.TryGetProperty("Locations", out var locations)) return;
+ 160| 
+ 161|             var changed = false;
+ 162|             foreach (var loc in locations.EnumerateArray())
+ 163|             {
+ 164|                 var testName = loc.TryGetProperty("TestName", out var tn) ? tn.GetString() ?? "" : "";
+ 165|                 var filePath = loc.TryGetProperty("FilePath", out var fp) ? fp.GetString() ?? "" : "";
+ 166|                 var startLine = loc.TryGetProperty("StartLine", out var sl) ? sl.GetInt32() : 0;
+ 167|                 var endLine = loc.TryGetProperty("EndLine", out var el) ? el.GetInt32() : 0;
+ 168| 
+ 169|                 if (!string.IsNullOrEmpty(testName) && !string.IsNullOrEmpty(filePath) && startLine > 0)
+ 170|                 {
+ 171|                     _sourceLocations[testName] = new TestSourceLocation(
+ 172|                         testName, NormalizePath(filePath), startLine, endLine);
+ 173|                     changed = true;
+ 174|                 }
+ 175|             }
+ 176| 
+ 177|             if (changed) SourceLocationsChanged?.Invoke(this, EventArgs.Empty);
+ 178|         }
+ 179|         catch (JsonException ex)
+ 180|         {
+ 181|             System.Diagnostics.Debug.WriteLine(
+ 182|                 $"[TestStateTracker] JSON parse error in test_source_locations: {ex.Message}");
+ 183|         }
+ 184|         catch (Exception ex)
+ 185|         {
+ 186|             System.Diagnostics.Debug.WriteLine(
+ 187|                 $"[TestStateTracker] Unexpected error processing test_source_locations: {ex.GetType().Name}: {ex.Message}");
+ 188|         }
+ 189|     }
+ 190| 
+ 191|     public TestStatus GetStatusForLine(string filePath, int lineNumber)
+ 192|     {
+ 193|         var normalized = NormalizePath(filePath);
+ 194|         return _lineStatus.TryGetValue((normalized, lineNumber), out var status)
+ 195|             ? status
+ 196|             : TestStatus.Unknown;
+ 197|     }
+ 198| 
+ 199|     public IEnumerable<((string FilePath, int Line) Key, TestStatus Status)> GetAllStatuses()
+ 200|     {
+ 201|         foreach (var kvp in _lineStatus)
+ 202|             yield return (kvp.Key, kvp.Value);
+ 203|     }
+ 204| 
+ 205|     /// <summary>
+ 206|     /// Returns the source location for a test by name, or null if not found.
+ 207|     /// Used for test→source navigation (e.g. from CodeLens or tool window).
+ 208|     /// </summary>
+ 209|     public TestSourceLocation? GetSourceLocation(string testName) =>
+ 210|         _sourceLocations.TryGetValue(testName, out var loc) ? loc : null;
+ 211| 
+ 212|     /// <summary>Returns all known test source locations.</summary>
+ 213|     public IEnumerable<TestSourceLocation> GetAllSourceLocations() => _sourceLocations.Values;
+ 214| 
+ 215|     private static string NormalizePath(string path) =>
+ 216|         path.Replace('/', '\\').ToLowerInvariant();
+ 217| }
+ 218| 
+ 219| public enum TestStatus { Unknown, NotRun, Running, Passed, Failed }
+ 220| 
+ 221| /// <summary>Source location for a test, used for test→source navigation.</summary>
+ 222| internal sealed class TestSourceLocation
+ 223| {
+ 224|     public string TestName { get; }
+ 225|     public string FilePath { get; }
+ 226|     public int StartLine { get; }
+ 227|     public int EndLine { get; }
+ 228| 
+ 229|     public TestSourceLocation(string testName, string filePath, int startLine, int endLine)
+ 230|     {
+ 231|         TestName = testName;
+ 232|         FilePath = filePath;
+ 233|         StartLine = startLine;
+ 234|         EndLine = endLine;
+ 235|     }
+ 236| }
+ 237| 

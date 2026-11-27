@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ask the live codebase in F#</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="ask-the-live-codebase-in-f">Ask the live codebase in F#</h1>
+<p>Roadmap item: <code>ask-the-live-codebase-in-fsharp</code> (Exploring, Agents). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M to L, then S</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: every role's verdict equals <code>admitTool</code> for the matching tool. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit; the sections under this one are the original plan, corrected where it had gone stale.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>After A lands, an agent in a session evaluates <code>Sage.Cohort.members ()</code> or <code>Sage.Symbols.referencesOf &quot;SageFs.Features.CallerCheck.callersAsync&quot;</code> and gets typed F# values back, under the same role gate the matching tool has, and a daemon profile can leave those read tools out of <code>tools/list</code> while they stay callable by name. Today those answers come back only as tool text. B adds active patterns over the cohort view. C (a type provider) is research and ships nothing unless its spike passes.</p>
+<p>Outcome gate for A. <code>SageQueryTests</code>: role parity over every <code>RolePreset</code> and every query equals <code>Capability.admitTool</code> for the mapped tool, no cell skipped. <code>SageQueryOutcomeTests</code> (<code>--integration-host</code>): a real session, an Implementer eval calls each function and gets the tool's answer on the same state, a Verifier token (no <code>Eval</code>) is refused at the tool, and the in-flight-eval deadlock check awaits completion, never a timeout. The token saving is measured with <code>ListedDefinitions.characters</code> (<code>SageFs.Tests/ToolListBudgetTests.fs:50</code>). Linux only; a per-eval environment variable on the host is unproven on Windows.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The figures in the plan below are stale. <code>tools/list</code> is 74 tools (<code>SageFs.Tests/McpAffordanceHardeningTests.fs:221</code>, <code>ToolDescriptionTests.fs:245</code>, <code>Readme.md:59</code>), and the full catalog weighs 38,286 characters, the starter list 5,395 (<code>SageFs.Tests/RatchetBudgets.fs:462</code>; the comment above it has the history from 112,840 on 2026-11-08). At four characters a token that is about 9,600 tokens, not 28,000. The research note <code>mcp-tool-list-by-harness-2026-10-26.md</code> (untracked, repo root) measured the 0.6.929 daemon before the diet.</li>
+<li>A profile already exists: <code>ToolListProfile = Full | Starter</code>, env <code>SAGEFS_TOOL_LIST</code>, default <code>Full</code> (<code>SageFs.Core/ToolListProfile.fs:13,39</code>). <code>small-default-tool-list</code> is Done as an opt-in starter list. So A's &ldquo;profile flag&rdquo; is a third case of that DU, not a new mechanism.</li>
+<li>Typed results before formatting: <code>McpCompletions.membersOf ctx sid name : Task&lt;CompletionAnswer&lt;CompletionEntry&gt;&gt;</code> (<code>SageFs/McpCompletions.fs:107</code>), <code>McpMembersRoute.listMembers</code> (<code>SageFs/McpMembersRoute.fs:13</code>), <code>McpReferencesRoute.referencesOf : Task&lt;ReferenceReply&gt;</code> (<code>SageFs/McpReferencesRoute.fs:25</code>), <code>McpReferencesPage.build</code> (<code>SageFs/McpReferencesPage.fs:65</code>). The frame is <code>Handle.ReadFrame()</code> (<code>SageFs.Core/Features/CohortOwner.fs:440</code>).</li>
+<li>Roles: <code>ToolClass</code> (<code>SageFs.Core/Capability.fs:104</code>), <code>ToolClass.toolsOf</code> (<code>:174</code>: <code>list_members</code> and <code>list_references</code> are <code>SessionRead</code>, <code>get_cohort_status</code> is <code>CohortRead</code>, nineteen tools are <code>CodeAnalysis</code>), <code>RolePreset.toolClasses</code> (<code>:263</code>; <code>Eval</code> is Implementer only), <code>admitTool</code> (<code>:889</code>), <code>visibleTools</code> (<code>:907</code>), <code>CapabilityTransport</code> (<code>:1004</code>).</li>
+<li>Checking: <code>fsiSession.ParseAndCheckInteraction</code> (<code>SageFs.Core/Features/Diagnostics.fs:66,109</code>). <code>SageFs.Core/EvalActorDecision.fs</code> exists; that it serialises evals per session is <code>[not verified]</code> and is what experiment 2 reads.</li>
+<li>Wire: <code>EndpointContracts.apiVersion = 4</code> (<code>SageFs.Core/EndpointContracts.fs:38</code>). A new route is a contract addition.</li>
+<li>No <code>QueryGate</code>, <code>SagePrelude</code>, <code>SageQuery</code> or type provider exists (grep over the tree).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li><strong>Measure, no code.</strong> (1) Per-tool weight: in a session on <code>SageFs.Tests</code>, call <code>ListedDefinitions.registered ()</code> and <code>characters</code> per tool (<code>ToolListBudgetTests.fs:31,50</code>) and sum the read tools A would move. Write the number here. If it is under about 12,000 characters (3,000 tokens) of the 38,286, A's saving is small and the item shrinks to B, which needs no route. (2) The handle spike and the deadlock check (&ldquo;Measure first&rdquo; 2). (3) The provider spike, only with Will's yes to the SDK dependency in a scratch directory.</li>
+<li><strong>Pure.</strong> <code>SageFs.Core/Features/QueryGate.fs</code> after <code>Capability.fs</code> (<code>SageFs.Core/SageFs.Core.fsproj:73</code>): a closed <code>Query</code> DU, <code>toolOf : Query -&gt; string</code>, <code>admit preset query</code> implemented as <code>Capability.admitTool (grantOf preset) (toolOf query)</code>. RED in <code>SageFs.Tests/SageQueryTests.fs</code> (after <code>CapabilityTests.fs</code>, <code>SageFs.Tests/SageFs.Tests.fsproj:1105</code>): every <code>toolOf</code> is in <code>ToolClass.toolsOf</code>; parity over <code>RolePreset.all</code> and <code>Query.all</code>.</li>
+<li><strong>Pure plus simulation.</strong> <code>SageFs.Core/Features/QueryHandle.fs</code>, a pure state machine (mint, use, expire on eval end), and <code>SageFs.Simulation/QueryHandleSim.fs</code> with the invariants in &ldquo;Tests&rdquo; and the forgets-expiry twin. RED test 3: a handle for one eval is refused for the next; a handle minted for token X cannot be used as Y.</li>
+<li><strong>Edge.</strong> <code>POST /api/query/&lt;name&gt;</code> in a new <code>SageFs/McpQueryRoute.fs</code> before <code>McpServer.fs</code> (<code>SageFs/SageFs.fsproj:247</code>), serialising through <code>SageFs.Json</code> profiles only. Wire commit: an <code>EndpointContracts.fs</code> row, <code>Plugin: n/a internal route read by the generated prelude only</code>.</li>
+<li><strong>Pure.</strong> <code>SageFs.Core/Features/SagePrelude.fs</code> producing source text, BCL only. RED tests 4 and 5 (compiles in a bare session via <code>check_fsharp_code</code> in the outcome tier; round trip through <code>SageFs.Json</code>).</li>
+<li><strong>Edge.</strong> <code>SageQueryOutcomeTests.fs</code> with <code>Integration.hostList</code> (<code>SageFs.Tests/TestInfrastructure.fs:482</code>); then <code>ToolListProfile.Queries</code> as a third case with its filter and a <code>ToolListProfileTests</code> extension; docs in <code>docs/mcp-tools.md</code> and <code>skills/sagefs</code>.</li>
+<li><strong>B.</strong> One file of active patterns, after 5.</li>
+<li><strong>C.</strong> Only on experiment 3 passing, on a branch.</li>
+</ol>
+<p><code>DECISION:</code> a new loopback route that accepts only per-eval handles. Recommendation: yes. <code>DECISION:</code> <code>FSharp.TypeProviders.SDK</code> for a scratch spike. Recommendation: scratch only, and discuss before any tree change. <code>DECISION:</code> the profile stays opt-in until a week of dogfood. Recommendation: yes; it is the same guard <code>small-default-tool-list</code> keeps.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code> for step 0 (reflection over <code>SageFsTools</code>); a session on <code>SageFs.Core</code> for steps 1, 2 and 4.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (<code>ToolListBudgetTests</code> is in that lane; a new profile must not change the Full catalog).</li>
+<li>Inner loop: <code>--filter-test-list &quot;SageQuery&quot;</code>.</li>
+<li>Acceptance: the unfiltered <code>--summary</code> run; the unfiltered <code>--integration-host</code> tier for step 5.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>The tool-list weight only goes down (<code>RatchetBudgets.toolList</code>). A route is not a tool and weighs nothing there. Do not add a tool.</li>
+<li>SAGE-005: <code>admit preset query</code> is fine; a route handler <code>(name: string) (body: string)</code> is a finding. Parse into <code>Query</code> before any function takes two strings.</li>
+<li>JSON: <code>SageFs.Json</code> profiles only on the daemon side (<code>JsonCentralizationTests</code>). The prelude is generated source outside the ratchet's roots and uses BCL <code>System.Text.Json</code>; keep it there.</li>
+<li>Never <code>#load</code> a Core file into a session with Core loaded. The prelude shares no Core type, which is why it round-trips JSON.</li>
+<li>The handle is a bearer secret for one eval: never in a tool argument, a log line or the transcript. Follow <code>CapabilityTransport</code> (<code>Capability.fs:1004</code>).</li>
+<li>No wall-clock wait in the deadlock check.</li>
+<li>Project files whole; no new NuGet package without discussion (the provider SDK is exactly that).</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Step 0 one day. A (1 to 5) one to two weeks; B two days; C unsized. Steps 1 and 4 are file-disjoint once the JSON contract type exists; 3 owns the server. First commit: the step 0 numbers written into this plan, then <code>test(query): RED every role's verdict on a query equals admitTool for its tool (ask-the-live-codebase step 1)</code>.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Flipping the default profile.</li>
+<li>The <code>Coupled</code> active pattern: waits on the <code>plan-a-cohort-as-code</code> coverage measurement.</li>
+<li>C beyond its spike.</li>
+<li>Which caller a handle names when sub-agents share a connection: <code>a-token-per-subagent-in-claude-code</code> (the plan below says <code>each-agent-its-own-member</code>, which is not a roadmap item).</li>
+</ul>
+<p>This item holds three ideas that share one precondition (a place inside the session where typed things about the repo and the cohort can be reached) and differ a lot in risk:</p>
+<ul>
+<li>
+<ol type="A">
+<li>Typed query functions in the session, so the MCP read tools can leave the always-loaded list (the &ldquo;code execution with MCP&rdquo; pattern).</li>
+</ol>
+</li>
+<li>
+<ol type="A" start="2">
+<li>Active patterns over the cohort frame, so you filter the cohort in code.</li>
+</ol>
+</li>
+<li>
+<ol type="A" start="3">
+<li>A type provider over the repo and the cohort, so a misspelled symbol or test name is a compile error at the agent's prompt.</li>
+</ol>
+</li>
+</ul>
+<p>Build order is A, then B on top of A, then C only if its experiments pass. This plan leads with what to measure.</p>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>For A: in a session, an agent evaluates <code>Sage.Cohort.members () |&gt; Async.RunSynchronously |&gt; Result.map (List.filter ...)</code> or <code>Sage.References.of' &quot;SageFs.Features.CallerCheck.callersAsync&quot;</code> and gets typed values back. The seven read tools it replaces can be dropped from the default <code>tools/list</code> for a profile that opted in, with no drop in task pass rate and a measured token saving. The caller's role follows the call: an Observer-class token cannot reach anything through the session that it could not call as a tool, and the test proves that for every pair of role and function.</p>
+<p>For B: <code>match frame with | Orphaned claims -&gt; ... | BlockedOn landing -&gt; ...</code> filters the cohort without a new <code>list_*</code> tool.</p>
+<p>For C: <code>Repo.Tests.``SageFs.Tests.Foo.bar``.CoveredSymbols</code> typechecks, and a misspelling fails <code>check_fsharp_code</code> with the compiler's error before any eval.</p>
+<p>The outcome gate for A is the experiment harness the tool-list research asks for (task set, full list vs shortened list vs no SageFs, at least five runs per task, spread shown, tokens reported), plus a role-parity test over the whole matrix: every <code>RolePreset</code> x every function, same verdict as <code>Capability.admitTool</code> gives for the matching tool. No cell may be skipped.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The MCP list was 71 tools, about 28,000 tokens, when this was written (<code>mcp-tool-list-by-harness-2026-10-26.md</code>, untracked in <code>~/Work/SageFs</code>; section 7 &ldquo;One larger idea&rdquo; is the reasoning for A and names the enforcement problem). On 2026-11-11 it is 74 tools and 38,286 characters, about 9,600 tokens (<code>SageFs.Tests/RatchetBudgets.fs:462</code>), after the diet; the thresholds in &ldquo;Measure first&rdquo; must be redone against that figure. That document also sets the guard for any list change: additive first, every tool stays callable by name, the experiment is the gate.</li>
+<li>The read tools already have typed results before they are formatted. <code>McpCompletions.membersOf ctx sid name</code> returns <code>CompletionAnswer&lt;CompletionEntry&gt;</code> and <code>McpMembersRoute.listMembers</code> only formats it (<code>SageFs/McpMembersRoute.fs</code>, <code>McpListMembers.formatListMembers</code>). <code>McpReferencesRoute.referencesOf</code> returns <code>ReferenceReply</code> and <code>McpReferencesPage.build</code> renders it. The cohort frame is <code>CohortFrame&lt;MemberId&gt;</code> from <code>Handle.ReadFrame()</code>, projected by <code>Cohort.project</code>.</li>
+<li>Role gating is per tool: <code>Capability.ToolClass.toolsOf</code> lists each tool's class, <code>Capability.admitTool grant toolName</code> decides, and <code>visibleTools</code> filters <code>tools/list</code>. <code>list_members</code> and <code>list_references</code> are <code>SessionRead</code>; <code>get_cohort_status</code> is <code>CohortRead</code>; analysis tools are <code>CodeAnalysis</code>. <code>Eval</code> (<code>send_fsharp_code</code>, <code>cancel_eval</code>, <code>manage_scratch_pad</code>) is a separate class held by the Implementer preset only. <code>Capability.fs</code>'s header says any grant that includes <code>Eval</code> &ldquo;can run arbitrary code as the daemon's OS user&rdquo;, so the narrow presets are the ones that mean something against a hostile agent.</li>
+<li>The FSI host is deliberately small. <code>docs/how-isolation-works.md</code> and the host tests (<code>FsiHostBuildTests.fs</code>, <code>FsiSessionContractTests.fs</code>) say the host closure contains nothing SageFs-owned and loads no SageFs assembly. <code>AGENTS.md</code> says never <code>#load</code> a file from a project the session already loaded, and <code>#load</code> only a pure file. So a prelude is generated source or a separately named assembly a user session references, not something added to the host's closure.</li>
+<li>There is no type provider in the tree. A repo-wide grep for <code>TypeProvider</code> finds only <code>ISignatureTypeProvider</code> in <code>Features/MetadataDelta/PeImage.fs</code>, which is unrelated.</li>
+<li>Checking a cell: <code>check_fsharp_code</code> uses <code>ParseAndCheckInteraction</code> (<code>SageFs.Core/Features/Diagnostics.fs</code> near line 109). FSI supports referencing a provider with <code>#r</code>; I have not tried it in a SageFs session.</li>
+<li>Worker requests are routed by session with a reply id (<code>routeToSession ctx sid (fun replyId -&gt; WorkerMessage.GetReferences(name, SessionId.value replyId))</code> in <code>McpReferencesRoute.fs</code>). I did not read the eval path's request shape; experiment 2 does.</li>
+<li>Test count to design for: the default suite is about 6,900 tests (a lazy provider has to cope with that many names).</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Idea A: an in-session client over the daemon, not an assembly in the host.</p>
+<pre><code class="language-fsharp">// Generated source, #load'ed into a session; BCL only (System.Net.Http, System.Text.Json).
+module Sage =
+  type QueryRefusal =
+    | NotInRole of tool: string * RolePreset
+    | HandleExpired
+    | DaemonUnreachable of reason: string
+    | SessionUnavailable of CompletionUnavailable
+  module Cohort =
+    val members : unit -&gt; Async&lt;Result&lt;MemberView list, QueryRefusal&gt;&gt;
+    val status  : unit -&gt; Async&lt;Result&lt;CohortView, QueryRefusal&gt;&gt;
+  module Symbols =
+    val membersOf    : qualifiedName: string -&gt; Async&lt;Result&lt;MemberPage, QueryRefusal&gt;&gt;
+    val referencesOf : qualifiedName: string -&gt; Async&lt;Result&lt;ReferenceView, QueryRefusal&gt;&gt;
+</code></pre>
+<p>The daemon exposes one authenticated loopback route, <code>POST /api/query/&lt;name&gt;</code>, that calls the same typed functions the tools call (<code>membersOf</code>, <code>referencesOf</code>, <code>ReadFrame</code>) and returns JSON through <code>SageFs.Json</code>. It resolves the caller from a handle and runs <code>Capability.admitTool</code> for the tool the query corresponds to. One table maps query name to tool name, so the gate cannot drift: a test iterates <code>ToolClass.toolsOf</code> and fails if a read tool that has a query is missing from the table.</p>
+<p>The enforcement problem, answered: the function must carry the caller's role into the session without placing a long-lived token where a transcript can print it. Candidate handle designs, to be chosen by the second experiment:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Handle</th>
+<th style="text-align: left;">Reaches the code by</th>
+<th style="text-align: left;">Risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Per-eval handle minted by the daemon from the caller's resolved grant, valid until that eval completes</td>
+<td style="text-align: left;">An environment variable set by the host per eval (evals in a session are serial in the eval actor), read by the prelude</td>
+<td style="text-align: left;">Racy if two evals overlap; confirm the actor serialises them</td>
+</tr>
+<tr>
+<td style="text-align: left;">Constant in generated prelude</td>
+<td style="text-align: left;">Source text</td>
+<td style="text-align: left;">Printing it leaks it into the transcript; short lifetime limits harm</td>
+</tr>
+<tr>
+<td style="text-align: left;">The member token itself</td>
+<td style="text-align: left;">Prelude reads <code>SAGEFS_MEMBER_TOKEN</code></td>
+<td style="text-align: left;">Long-lived secret inside code the agent can print</td>
+</tr>
+</tbody>
+</table>
+<p>Recommendation: per-eval handle. What the gate cannot do: the agent holding <code>Eval</code> can run any code as the OS user, so the handle protects the role table against mistakes, and roles without <code>Eval</code> cannot reach a session at all. A hostile Implementer can get around it. Say so in the docs, matching the stance <code>Capability.fs</code> already takes.</p>
+<p>A profile flag on <code>sagefs mcp</code> (additive) drops the migrated read tools from <code>tools/list</code>; they stay callable by name, which the guard requires, and <code>discover_features</code> lists them. The migrated set is chosen by the first experiment, not by this plan.</p>
+<p>Idea B: after A, a small module of active patterns in the same prelude, <code>(|Orphaned|_|)</code>, <code>(|BlockedOn|_|)</code>, <code>(|Coupled|_|)</code>, over <code>CohortView</code>. They are plain F#. <code>Coupled</code> needs coverage coupling and waits on the <code>plan-a-cohort-as-code</code> measurement.</p>
+<p>Idea C: an erasing provider needs a design-time DLL (<code>FSharp.TypeProviders.SDK</code> is the usual route, a new dependency that <code>AGENTS.md</code> says needs discussion) referenced from the user session with <code>#r</code>, reading a file the daemon writes under the data dir (<code>DataDirChoice</code>, <code>SAGEFS_DATA_DIR</code>). It cannot call the daemon over HTTP at design time because the provider runs inside the worker the daemon owns; the file avoids the cycle. Members must be generated lazily or the checker stalls on thousands of names. I do not plan C beyond its experiments.</p>
+<p>Wire and client impact: A adds one internal route and one profile flag; the tools stay, so no client breaks. <code>EndpointContracts</code> gains the route's contract, which is a wire commit with a <code>Plugin:</code> trailer; neither editor needs to use it. <code>apiVersion</code> does not move for an added route. Token cost: the route is not a tool. The saving is the point: see the first experiment for the number.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, <code>SageFs.Tests/SageQueryTests.fs</code> (default suite):</p>
+<ol>
+<li>The query-name to tool-name table is total over the migrated set, and every mapped tool exists in <code>ToolClass.toolsOf</code>.</li>
+<li>Role parity: for every <code>RolePreset</code> and every query, <code>QueryGate.admit preset query</code> equals <code>Capability.admitTool (grant preset) (toolOf query)</code>. Property over the closed DU, no skipped cell.</li>
+<li>A handle for one eval is refused for the next eval (<code>HandleExpired</code>), and a handle minted for token X cannot be exercised as token Y.</li>
+<li>The generated prelude compiles in a bare session (check via <code>check_fsharp_code</code> in the outcome tier) and carries no secret literal that outlives the eval.</li>
+<li>The prelude's types equal the daemon's JSON contract (round trip through <code>SageFs.Json</code>), so a field added on one side fails a test on the other.</li>
+</ol>
+<p>Simulation: the handle table is a small state machine with expiry and concurrency (<code>SageFs.Simulation/QueryHandleSim.fs</code>): mint, use, eval ends, eval starts, two overlapping evals injected as a fault, clock skew. Invariants: a handle is never valid after its eval ended; never valid for a different member; at most one live handle per session unless evals overlap, in which case both are distinct. Twin: a table that forgets expiry, caught by the first.</p>
+<p>Outcome gate: <code>SageFs.Tests/SageQueryOutcomeTests.fs</code>, <code>--integration-host</code> tier: a real session, an Implementer-token eval calls each function, a Verifier token (no <code>Eval</code>) is refused at the tool before it can reach a session, and the answers equal the corresponding tools' answers on the same state. The deadlock check is part of it: an eval calling the daemon while the daemon awaits that eval must return, asserted by awaiting the call's completion, never by a timeout.</p>
+<p>The experiment harness for the tool list is built under <code>tools/</code> or <code>SageFs.Tests</code> as its own project item (it is named in the research and not built); this plan consumes it.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Experiments 1 and 2 below. No repo changes.</li>
+<li>Test 1 and 2, then <code>QueryGate</code> and the table (new slice file <code>SageFs.Core/Features/QueryGate.fs</code>).</li>
+<li><code>POST /api/query/&lt;name&gt;</code> for <code>members</code>, <code>references</code>, <code>status</code>, in <code>SageFs/McpServer.fs</code> or a new route file, and the handle table in <code>SageFs.Core</code>. Test 3 and the simulation.</li>
+<li>The generated prelude (<code>SageFs.Core/Features/SagePrelude.fs</code> producing source) and test 4 and 5.</li>
+<li>Outcome gate, then the profile flag and the list experiment. Docs in <code>docs/mcp-tools.md</code> and <code>skills/sagefs</code>.</li>
+<li>B, a small file of active patterns with tests, after step 5.</li>
+<li>C only if experiment 3 passes, in a separate project under a spike branch first.</li>
+</ol>
+<p>Steps 2 and 4 are file-disjoint and can run in parallel once the JSON contract type exists. Step 3 owns the server routes.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Tokens saved and tasks held. From a live <code>tools/list</code>, sum the characters of description and schema for the read tools that A would move (<code>list_members</code>, <code>list_references</code>, <code>get_cohort_status</code>, <code>list_sessions</code>, <code>get_session_status</code>, <code>get_daemon_status</code>, <code>list_tests</code>, <code>get_available_projects</code>, the <code>CodeAnalysis</code> family), divided by 4. Then run the task set on the full list and the reduced list with the queries available. If the saving is under about 3,000 tokens, A is not worth the new surface. If the reduced list loses tasks, A stays opt-in. The 3,000 is my threshold, to be replaced by what the numbers show.</li>
+<li>How the handle reaches code, and the deadlock. Spike in a scratch directory: a session, a generated prelude, an HTTP call back to a stub on the daemon port while the eval is in flight. Confirm evals in one session are serial (read the eval actor, <code>EvalActorDecision</code>), that an environment variable set per eval is visible to the prelude, and that the call returns while the eval holds the session. If any of these fails, the handle design changes.</li>
+<li>Is a provider viable in FSI at all? Build a throwaway erasing provider over a 7,000-name JSON file, <code>#r</code> it in a SageFs session, and measure: time to first check with eager members vs lazy members; whether the session's host loads it without breaking the closure tests; what happens to an already-evaluated cell when the file changes and the provider invalidates (my expectation is nothing, because FSI does not re-run earlier cells; unproven). If first check is over a few seconds, or invalidation cannot refresh, C is dropped.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The session becomes a second API surface. Every function needs a tool-parity test or it becomes a bypass of the per-tool gate, which is the failure the research note warns about.</li>
+<li>A generated prelude is loaded as source into the user's session. It must not shadow user names; put everything under one module and test that a user binding named <code>Sage</code> still works or is refused with a reason.</li>
+<li>Depends on the tool-list experiment harness (not built). <code>a-token-per-subagent-in-claude-code</code> decides which caller a handle names when sub-agents share a connection (an earlier draft also named <code>each-agent-its-own-member</code>, which is not a roadmap item). <code>plan-a-cohort-as-code</code> supplies the coverage coupling <code>Coupled</code> needs.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>A is M to L: a route, a handle table with a simulation, a generated prelude, and an experiment harness. B is S on top. C is a research spike of its own, with the size unknown until experiment 3.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Is a new loopback query route acceptable? Recommendation: yes, if it accepts only per-eval handles and refuses a bare request, so it adds no unauthenticated door.</li>
+<li>Take the <code>FSharp.TypeProviders.SDK</code> dependency for the spike? Recommendation: spike only in scratch, discuss the dependency if experiment 3 passes.</li>
+<li>Ship A as an opt-in profile only, with the default list unchanged until a week of dogfood agrees? Recommendation: yes, which is the guard the research note sets.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

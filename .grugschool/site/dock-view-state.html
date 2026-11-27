@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the dock keeps user state in signals and stable ids</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="dock-view-state">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the dock keeps user state in signals and stable ids</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide</code></li>
+            <li><code>SageFs/LiveBindingsDock.fs:5#renders</code></li>
+            <li><code>SageFs/LiveBindingsDock.fs:1106#Unpinned</code></li>
+            <li><code>SageFs/LiveBindingsDock.fs:78#lb_</code></li>
+            <li><code>SageFs/LiveBindingsDock.fs:323#pins</code></li>
+            <li><code>SageFs/LiveBindingsDock.fs:77#position</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-dock-keeps-user-state-in-signals-and-stable-ids">the dock keeps user state in signals and stable ids</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: signal-owned-pin, id-bound-preserved-classes, mutation-driven-flash, binding-source-filter</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>the server knows the session facts. the browser owns the filter, pins and folded state. the dock renders what PaneState.decide says, then lets Datastar signals choose the client-owned parts (SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide). a pin has two possible server answers, so the server renders both and the signal picks one (SageFs/LiveBindingsDock.fs:5#renders). the first GET paint and the later SSE stream then agree.</p>
+<p>the decisive line is SageFs/LiveBindingsDock.fs:1106#Unpinned.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1106,1117p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>      Pin = Unpinned }
+  let shell (children: XmlNode list) = Elem.div [ Attr.id DockIds.Dock; Attr.class&#39; &quot;live-dock&quot; ] children
+  let liveBindings =
+    match PaneState.decide facts DockPane.LiveBindings with
+    | PaneOpen because -&gt; [ renderPaneWithRemedy remedy look controls tweaks sessionId source because ShownAlways ]
+    | PaneCollapsed why -&gt;
+      match CollapsedBecause.pin why with
+      | PinNotOffered -&gt; [ renderCollapsedBar why ShownAlways ]
+      | PinOffered -&gt;
+        match PaneState.decide { facts with Pin = Pinned } DockPane.LiveBindings with</code></pre>
+<p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
+</div>
+<p>a preserved class belongs to the element that owns it. DockIds.binding gives each top-level binding an id derived from its name, and signalClasses tells the morph to preserve class (SageFs/LiveBindingsDock.fs:78#lb_, SageFs/LiveBindingsDock.fs:323#pins). position matching can carry a preserved class from whatever occupied the slot before, so the id is part of the state contract (SageFs/LiveBindingsDock.fs:77#position).</p>
+<p>the decisive line is SageFs/LiveBindingsDock.fs:78#lb_.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;78,82p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>  let binding (name: string) : string = sprintf &quot;lb_%s&quot; (Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes name))
+  let bindingPin (name: string) : string = sprintf &quot;lbp_%s&quot; (Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes name))
+/// What the dock has to show, before it is decided how.
+type BindingsSource =</code></pre>
+<p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
+</div>
+<p>followPin applies the same rule to the pane. it writes the initial class on the server, binds the hidden class to LivePanePinned, and preserves class through each morph (SageFs/LiveBindingsDock.fs:416#step). the pin button also preserves class and aria-pressed, so its visible state and its accessible name follow the signal (SageFs/LiveBindingsDock.fs:398#undoes).</p>
+<p>a changed value flashes from the browser's mutation record. flashScript watches replaced text under the dock and starts a Web Animations underline (SageFs/LiveBindingsDock.fs:1157#MutationObserver). a class-driven animation would collide with the morph's class ownership, and polling would spend work when nothing changed (SageFs/LiveBindingsDock.fs:1149#API).</p>
+<p>the watch window counts user bindings. names beginning _SageFs belong to the tooling, so ofWalked removes them before presence is counted (SageFs/LiveBindingsDock.fs:101#name.StartsWith, SageFs/LiveBindingsDock.fs:105#binding.Name).</p>
+<p>these windows prove the render branches, the identity rule and the change signal. they do not claim a full browser accessibility audit.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>rendering one pin answer on the server makes the first paint guess the browser's state. a later SSE push can then undo the user's pin. both answers exist so the signal has the same two facts in either render path (SageFs/LiveBindingsDock.fs:6#GET).</p>
+<p>preserving class without a stable id moves state by document position. a filter class can land on a different binding after rows change. the dock test checks an id on every element that preserves class (SageFs.Tests/LiveBindingsDockTests.fs:211#owns).</p>
+<p>letting the morph own the flash class cuts the animation short. polling for changes adds a timer and can miss the exact replaced node. the mutation observer sees the text change the browser actually received (SageFs/LiveBindingsDock.fs:1147#browser).</p>
+<p>counting _SageFsHotReload and _SageFsCompExpr as user values makes an empty watch window look occupied. ofWalked filters the infrastructure prefix before BindingsSource.presence reads the list (SageFs/LiveBindingsDock.fs:101#name.StartsWith).</p>
+<p>opening AppOutputView here makes renderCollapsedBar resolve to the other pane's function. the app-output call stays qualified (SageFs/LiveBindingsDock.fs:1123#make).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read <a href="session-seam.html">the worker asks a session port, not a compiler service</a> first for the snapshot that feeds this dock. then read LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin, renderDockWithRemedy and flashScript. <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> shows the same boundary in the backend: facts produce a decision, and the caller owns the effects.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>set a filter and pin one binding, then push a new snapshot.</li>
+<li>find the binding id and the preserved class on that row.</li>
+<li>replace one preview value and follow the mutation record into preview.animate. a new row does not replay an old change.</li>
+</ol>
+<p>the decisive line is SageFs/LiveBindingsDock.fs:1157#MutationObserver.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1157,1168p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>      new MutationObserver(function(records) {
+        records.forEach(function(record) {
+          var node = record.type === &#39;characterData&#39; ? record.target.parentElement : record.target;
+          var replaced = record.type === &#39;characterData&#39; || (record.removedNodes.length &gt; 0 &amp;&amp; record.addedNodes.length &gt; 0);
+          if (!replaced || !node || !node.closest || !node.closest(dock)) return;
+          var preview = node.closest(cell);
+          if (!preview || !preview.animate) return;
+          var accent = getComputedStyle(document.documentElement).getPropertyValue(&#39;--color-info&#39;) || &#39;#7fb4ca&#39;;
+          preview.getAnimations().forEach(function(running) { running.cancel(); });
+          preview.animate([{ boxShadow: &#39;inset 0 -0.2em 0 0 &#39; + accent }, { boxShadow: &#39;inset 0 -0.2em 0 0 transparent&#39; }], { duration: 1000, easing: &#39;ease-out&#39; });
+        });
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });</code></pre>
+<p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
+</div>
+<p>the decisive line is SageFs/LiveBindingsDock.fs:101#name.StartsWith.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;101,112p&#39; SageFs/LiveBindingsDock.fs</code></p>
+<p>It prints:</p><pre><code>  let isInfrastructure (name: string) : bool = name.StartsWith(InfrastructurePrefix, StringComparison.Ordinal)
+  /// The walked values of a session, without the tooling&#39;s own bindings.
+  let ofWalked (view: LiveBindingsPane.PaneView) : BindingsSource =
+    let own = view.Snapshot.Bindings |&gt; List.filter (fun binding -&gt; not (isInfrastructure binding.Name))
+    WalkedBindings { view with Snapshot = { view.Snapshot with Bindings = own } }
+  /// What FSI printed, if it printed any. For a session with no walk yet; the walked values win whenever there are any.
+  let ofPrinted (printed: BindingExplorer.BindingScopeSnapshot option) : BindingsSource =
+    match printed with
+    | Some scope when scope.ActiveBindings.Count &gt; 0 -&gt; PrintedBindings scope
+    | Some _</code></pre>
+<p>The cited file <code>SageFs/LiveBindingsDock.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsDock.fs">open SageFs/LiveBindingsDock.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: the dock keeps user state in signals and stable ids"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="dock-view-state" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-signal-owned-pin" data-q="dock-view-state/q-signal-owned-pin" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>why does the server render both pinned and unpinned answers?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so each SSE push can replace the user's pin with a fresh server value on every render</button></li><li><button type="button" class="opt" data-i="2">so the dock can render without a session id on the first request and every later push</button></li><li><button type="button" class="opt" data-i="3">so Datastar can match preserved classes by their document position instead of stable ids</button></li><li><button type="button" class="opt" data-i="4">so the browser can choose with a signal and the GET render matches the SSE stream</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. so the browser can choose with a signal and the GET render matches the SSE stream</p><div class="why-answer"><b>why</b><p>the server cannot know the browser's current signal during a GET. rendering both facts lets the same markup make the right choice before and after streaming starts.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-id-bound-preserved-classes" data-q="dock-view-state/q-id-bound-preserved-classes" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>why does every client-owned class element need its own id?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so a morph matches that element by id instead of inheriting a class by position</button></li><li><button type="button" class="opt" data-i="2">so the browser can reuse one animation across every changed value in the dock</button></li><li><button type="button" class="opt" data-i="3">so infrastructure bindings can be removed before the snapshot arrives from the host</button></li><li><button type="button" class="opt" data-i="4">so the server can count filter matches without reading the signal or the binding name</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. so a morph matches that element by id instead of inheriting a class by position</p><div class="why-answer"><b>why</b><p>a preserved attribute follows the matched element. stable identity stops a filter or pin class from moving to a neighbor when rows change order.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-mutation-driven-flash" data-q="dock-view-state/q-mutation-driven-flash" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>why does the value flash use MutationObserver and Web Animations?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so a timer can poll every preview and reset its class each second</button></li><li><button type="button" class="opt" data-i="2">so the server can push a class change whenever an eval finishes</button></li><li><button type="button" class="opt" data-i="3">so a newly added row replays the previous value's change after a reload</button></li><li><button type="button" class="opt" data-i="4">so only replaced text flashes and the morph cannot cut off a class animation</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. so only replaced text flashes and the morph cannot cut off a class animation</p><div class="why-answer"><b>why</b><p>mutation records name the text that actually changed. the animation API draws the highlight without taking class ownership away from the morph.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-binding-source-filter" data-q="dock-view-state/q-binding-source-filter" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>why are _SageFs bindings filtered before pane presence is counted?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so the value flash ignores changes made by the host agent</button></li><li><button type="button" class="opt" data-i="2">so tooling state does not make an empty user watch window look populated</button></li><li><button type="button" class="opt" data-i="3">so every user binding receives a stable id before the first morph</button></li><li><button type="button" class="opt" data-i="4">so the pin signal can survive a session with no bindings</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. so tooling state does not make an empty user watch window look populated</p><div class="why-answer"><b>why</b><p>the tooling creates hidden bindings in every session. counting them would show a watch window with values before the user has defined anything.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/aspnet/core/test/hot-reload?view=aspnetcore-11.0">.NET Hot Reload support for ASP.NET Core | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The doc names which edits .NET Hot Reload applies in place and which force a restart, a boundary the school&#39;s live loop leaves unstated.</p></li>
+<li><a href="https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-watch">dotnet watch command - .NET CLI | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The command reference lists the watch and reload flags a reader can use on projects the school never opens.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="dock-view-state"><span class="path-position">step 25 of 36</span> <span class="foot-before">before this: <a href="sagefs-dashboard.html">each tab owns its view, and the server renders the truth</a></span> <span class="foot-next">next in the cave: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

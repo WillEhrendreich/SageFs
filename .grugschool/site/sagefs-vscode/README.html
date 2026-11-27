@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs: VS Code Extension</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-vs-code-extension">SageFs: VS Code Extension</h1>
+<blockquote>
+<p><strong>Live eval, live testing, coverage and hot reload all run today, each with limits that are written down.</strong> <a href="../Readme.md">The main README</a> and <a href="../docs/README.md">docs/</a> say what is solid and what isn't.</p>
+</blockquote>
+<p>SageFs brings live evaluation, instant test feedback, and coverage visualization to VS Code. No configuration needed. Just press <code>Alt+Enter</code>.</p>
+<h2 id="what-you-get">✨ What You Get</h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Inline Results</strong></td>
+<td>Expression values appear next to your code as you evaluate</td>
+</tr>
+<tr>
+<td><strong>Live Testing</strong></td>
+<td>When live testing is enabled, the affected tests re-run as you edit (saved or not) and feed green ✓ / red ✗ marks at the end of each test's line</td>
+</tr>
+<tr>
+<td><strong>Debug a failing test</strong></td>
+<td>A failing test gets a Debug lens, a Debug link in its hover and Debug Test in the Test Explorer. It attaches a .NET debugger to the process that runs your tests. Breakpoints bind in your compiled project code, and not in code you evaluated in the session, which has no debug symbols</td>
+</tr>
+<tr>
+<td><strong>Coverage Marks</strong></td>
+<td>Colored marks in front of each line show whether tests cover it</td>
+</tr>
+<tr>
+<td><strong>Failure Details</strong></td>
+<td>Inline <code>⊘</code> markers show Expected vs Actual diffs</td>
+</tr>
+<tr>
+<td><strong>Failure Narratives</strong></td>
+<td>Rich context: what changed, when it last passed, causal analysis</td>
+</tr>
+<tr>
+<td><strong>Test Source Jump</strong></td>
+<td>Test Explorer items link to their source location automatically</td>
+</tr>
+<tr>
+<td><strong>Hot Reload</strong></td>
+<td>Save a <code>.fs</code> file and SageFs re-points the changed methods in the running app (Harmony), route tables built once at startup included, and your app's state stays. Browser refresh over SSE works. What patches and what restarts the app is in <a href="../docs/hot-reload.md">docs/hot-reload.md</a>.</td>
+</tr>
+<tr>
+<td><strong>Eval Performance</strong></td>
+<td>Status bar sparkline with P50/P95/P99 eval latencies</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Available on the <a href="https://marketplace.visualstudio.com/items?itemName=willehrendreich.sagefs">VS Code Marketplace</a> and <a href="https://open-vsx.org/extension/willehrendreich/sagefs">Open VSX</a>.</strong></p>
+</blockquote>
+<hr />
+<h2 id="quick-start">🚀 Quick Start</h2>
+<ol>
+<li><strong>Install SageFs CLI</strong>: <code>dotnet tool install --global SageFs</code></li>
+<li><strong>Install this extension</strong>: Search <strong>SageFs</strong> in the Extensions sidebar, or <code>code --install-extension willehrendreich.sagefs</code></li>
+<li><strong>Open an F# project</strong> in VS Code</li>
+<li><strong>Press <code>Alt+Enter</code></strong> on any expression, the daemon starts automatically and results appear inline</li>
+</ol>
+<p>Live testing is a per-session toggle. If you pick the Live Testing workflow (<code>SageFs: Switch Workflow</code>) it is turned on for you once the session is ready. In the other workflows, run <code>SageFs: Enable Live Testing</code> once your test session is loaded.</p>
+<hr />
+<h2 id="keybindings">⌨️ Keybindings</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Keybinding</th>
+<th>Command Palette</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Evaluate selection / <code>;;</code> block</td>
+<td><code>Alt+Enter</code></td>
+<td>SageFs: Evaluate Selection / Line</td>
+</tr>
+<tr>
+<td>Evaluate entire file</td>
+<td><code>Alt+Shift+Enter</code></td>
+<td>SageFs: Evaluate Entire File</td>
+</tr>
+<tr>
+<td>Evaluate &amp; advance to next block</td>
+<td><code>Shift+Enter</code></td>
+<td>SageFs: Evaluate &amp; Advance</td>
+</tr>
+<tr>
+<td>Evaluate all <code>;;</code> blocks</td>
+<td><code>Ctrl+Alt+Enter</code></td>
+<td>SageFs: Evaluate All Blocks</td>
+</tr>
+<tr>
+<td>Cancel running evaluation</td>
+<td><code>Ctrl+Shift+C</code></td>
+<td>SageFs: Cancel Evaluation</td>
+</tr>
+<tr>
+<td>Next <code>;;</code> code block</td>
+<td><code>Ctrl+Down</code></td>
+<td>SageFs: Next Code Block</td>
+</tr>
+<tr>
+<td>Previous <code>;;</code> code block</td>
+<td><code>Ctrl+Up</code></td>
+<td>SageFs: Previous Code Block</td>
+</tr>
+<tr>
+<td>Next failing test</td>
+<td><code>Alt+Shift+]</code></td>
+<td>SageFs: Next Failing Test</td>
+</tr>
+<tr>
+<td>Previous failing test</td>
+<td><code>Alt+Shift+[</code></td>
+<td>SageFs: Previous Failing Test</td>
+</tr>
+<tr>
+<td>Clear inline results</td>
+<td>:</td>
+<td>SageFs: Clear Inline Results</td>
+</tr>
+<tr>
+<td>Run all tests</td>
+<td>:</td>
+<td>SageFs: Run All Tests</td>
+</tr>
+<tr>
+<td>Toggle live testing</td>
+<td>:</td>
+<td>SageFs: Enable / Disable Live Testing</td>
+</tr>
+<tr>
+<td>Session picker</td>
+<td>:</td>
+<td>SageFs: Switch Session</td>
+</tr>
+<tr>
+<td>Reset session</td>
+<td>:</td>
+<td>SageFs: Hard Reset (Rebuild)</td>
+</tr>
+<tr>
+<td>Load current script</td>
+<td>:</td>
+<td>SageFs: Load Current Script</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>💡 All keybindings are scoped to F# files only. <code>Shift+Enter</code> is deactivated when a notebook is focused to avoid conflicts with Jupyter.</p>
+</blockquote>
+<hr />
+<h2 id="understanding-what-you-see">🎨 Understanding What You See</h2>
+<h3 id="test-marks">Test marks</h3>
+<p>The extension draws these as text after the end of the test's line, and as a tick in the scrollbar's overview ruler. It puts no icon in the gutter. The only gutter icon you see is VS Code's own run and debug glyph from the Test Explorer.</p>
+<table>
+<thead>
+<tr>
+<th>Mark</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>✓ (green)</td>
+<td>The test passed. A test that was skipped, or disabled by policy, gets this mark too, and its hover starts with ⊘ and says why</td>
+</tr>
+<tr>
+<td>✗ (red)</td>
+<td>The test failed or threw. The line also gets a faint red background</td>
+</tr>
+<tr>
+<td>●</td>
+<td>The test is running, its result is stale because the code changed, or it has not run yet. The hover says which</td>
+</tr>
+</tbody>
+</table>
+<h3 id="coverage-marks-in-front-of-the-code">Coverage marks (in front of the code)</h3>
+<p>These are text drawn before the first character of the line, not gutter icons.</p>
+<table>
+<thead>
+<tr>
+<th>Marker</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>▸ (green)</td>
+<td>Line is covered: all covering tests pass</td>
+</tr>
+<tr>
+<td>▸ (red)</td>
+<td>Line is covered: some covering tests are failing</td>
+</tr>
+<tr>
+<td>○ (gray)</td>
+<td>Line has no test coverage</td>
+</tr>
+</tbody>
+</table>
+<p>The per-line health view draws a <code>│</code> in the same three colors instead of <code>▸</code> and <code>○</code>.</p>
+<h3 id="inline-decorations">Inline Decorations</h3>
+<table>
+<thead>
+<tr>
+<th>Decoration</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>= 42</code> (gray text)</td>
+<td>Evaluation result from <code>Alt+Enter</code></td>
+</tr>
+<tr>
+<td><code>⊘ testName — Expected: 5  Actual: 3</code></td>
+<td>Test failure with Expected/Actual diff</td>
+</tr>
+<tr>
+<td><code>⊘ testName — exception message</code></td>
+<td>Test failure from unhandled exception</td>
+</tr>
+<tr>
+<td><code>⊘ testName — Timed out</code></td>
+<td>Test exceeded its timeout</td>
+</tr>
+<tr>
+<td><code>ℹ️ narrative summary</code></td>
+<td>Failure narrative: what changed, when it last passed</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>💡 <strong>Hover</strong> over any decoration for more details, including failure narratives with causal analysis.</p>
+</blockquote>
+<h3 id="status-bar">Status Bar</h3>
+<p>The status bar (bottom of VS Code) shows three items:</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Example</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Daemon status</strong></td>
+<td><code>⚡ SageFs: MyProject [3]</code></td>
+<td>Connected, project name, eval count</td>
+</tr>
+<tr>
+<td><strong>Test summary</strong></td>
+<td><code>🧪 42/42 ✓</code></td>
+<td>All tests passing</td>
+</tr>
+<tr>
+<td></td>
+<td><code>🧪 40/42 ✗ 2</code></td>
+<td>40 passing, 2 failing (red background)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>🧪 ⟳ Running 5/42</code></td>
+<td>Tests currently executing (spinner)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>🧪 ⚠ 10/42 stale</code></td>
+<td>Tests need re-run: code changed (yellow background)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>🧪 No tests</code></td>
+<td>No tests discovered yet</td>
+</tr>
+<tr>
+<td><strong>Eval performance</strong></td>
+<td><code>P50: 12ms P95: 45ms</code></td>
+<td>Eval latency percentiles with sparkline</td>
+</tr>
+<tr>
+<td><strong>Hot reload</strong></td>
+<td><code>Hot reload: patched 3/3</code></td>
+<td>What the last save did to the running app, see below. Hidden until the first save.</td>
+</tr>
+</tbody>
+</table>
+<p>Click the daemon status item to open the session menu.</p>
+<p>The daemon item's tooltip is also its accessible name. It reads <code>SageFs: MyProject [Hot Reload] - session 7c8bec06 - 4 session(s)</code>, so it names the workflow and which session this window is talking to. The test summary item's accessible name is its headline only, and the tooltip adds what the last run was and why, each on its own line.</p>
+<h4 id="the-hot-reload-item">The hot reload item</h4>
+<p>After a save in a Hot Reload session, the item shows the daemon's verdict for that save, and I show one message when the save is settled:</p>
+<table>
+<thead>
+<tr>
+<th>Item says</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>compiling Program.fs</code></td>
+<td>The save is being built. No message yet.</td>
+</tr>
+<tr>
+<td><code>applied 2/2, not run yet</code></td>
+<td>The patch landed and nothing has been seen running the new body. No message yet, <code>patched</code> or <code>never ran</code> follows.</td>
+</tr>
+<tr>
+<td><code>patched 2/2</code></td>
+<td>The new body ran. The message says how many definitions and whether it was a metadata delta or a detour.</td>
+</tr>
+<tr>
+<td><code>patched 1/2, never ran</code> (yellow)</td>
+<td>The patch is in place and nothing called it within the daemon's bound. Exercise that code path, or restart the app.</td>
+</tr>
+<tr>
+<td><code>restarted</code>, <code>no effect</code>, <code>kept live state</code></td>
+<td>What it says. The message carries the daemon's cause and next step.</td>
+</tr>
+<tr>
+<td><code>restart required</code>, <code>compile failed</code> (red)</td>
+<td>The change cannot be applied, or did not build. A failed build leaves the app serving the last code that compiled.</td>
+</tr>
+</tbody>
+</table>
+<p>The tooltip has the daemon's message, the mechanism, and, when a patch left the REPL behind the running app, that it is behind by N saves. Hard Reset (Rebuild) brings the REPL level, and it stops the running app, so the message offers it as a button and does not do it for you. Clicking the item opens the Output channel, where the same text is written.</p>
+<hr />
+<h2 id="features">Features</h2>
+<h3 id="code-evaluation">Code Evaluation</h3>
+<ul>
+<li><strong>Alt+Enter</strong>: Evaluate the current selection or <code>;;</code>-delimited code block. Results appear as inline decorations.</li>
+<li><strong>Alt+Shift+Enter</strong>: Evaluate the entire file</li>
+<li><strong>Shift+Enter</strong>: Evaluate current block and advance cursor to the next</li>
+<li><strong>Ctrl+Alt+Enter</strong>: Evaluate all <code>;;</code> blocks in the file</li>
+<li><strong>CodeLens</strong>: Clickable &ldquo;▶ Eval&rdquo; buttons above every <code>;;</code> block</li>
+<li><strong>Density cycling</strong>: Toggle between Full / Normal / Minimal inline result display</li>
+</ul>
+<h3 id="live-unit-testing">Live Unit Testing</h3>
+<ul>
+<li><strong>Inline test decorations</strong>: ✓/✗/● markers on test lines, updated in real-time via SSE</li>
+<li><strong>Native Test Explorer</strong>: Tests appear in VS Code's built-in Test Explorer via a <code>TestController</code> adapter</li>
+<li><strong>Test result CodeLens</strong>: &ldquo;✓ Passed&rdquo; / &ldquo;✗ Failed&rdquo; above every test function</li>
+<li><strong>Failure diagnostics</strong>: Failed tests appear as native VS Code squiggles</li>
+<li><strong>Coverage marks</strong>: Per-line coverage health (AllPassing / SomeFailing / NoCoverage) drawn as text in front of the line</li>
+<li><strong>Inline failure details</strong>, <code>⊘</code> markers with Expected/Actual diffs, exception messages, and timeouts</li>
+<li><strong>Failure narratives</strong>: Enriched failure context: summary, time since last pass, causal changes</li>
+<li><strong>Test source locations</strong>: Test Explorer items automatically link to their source file and line</li>
+<li><strong>Test policy controls</strong>: Enable/disable live testing, run all tests, or configure run policies from the command palette</li>
+<li><strong>Tests covering a symbol</strong>: pick a symbol and list the tests that cover it, for the session this window shows</li>
+<li><strong>Test trace</strong>: Browse test cycle events</li>
+</ul>
+<h3 id="live-diagnostics">Live Diagnostics</h3>
+<ul>
+<li>F# type errors and warnings stream in via SSE as you edit, appearing as native VS Code squiggles</li>
+</ul>
+<h3 id="hot-reload">Hot Reload</h3>
+<ul>
+<li><strong>Hot Reload sidebar</strong>: Tree view in the activity bar showing all project files with per-file and per-directory watch toggles</li>
+<li>Toggle individual files, directories, or watch/unwatch everything at once</li>
+</ul>
+<h4 id="scrub-a-running-value">Scrub a running value</h4>
+<ul>
+<li><strong>Value knob</strong>: Hold the modifier your <code>editor.multiCursorModifier</code> names (Alt by default) and drag across a number to scrub it: one column of drag is one step, and whole numbers step by one while decimals step in their last place. The literal keeps the file's style, so hex stays hex.</li>
+<li>The write goes through the daemon's <code>nudge_value</code> tool rather than the file, which is what gives it the dashboard knob's rules for free: the write is journaled, checked against the <code>seen</code> hash the inspect returned, refused with what moved if the source changed underneath, and rolled back if the new text does not type-check.</li>
+<li><strong>The honest limit, because the gesture is a workaround.</strong> VS Code's extension API never reports that a modifier is held, <code>TextEditorSelectionChangeEvent</code> carries no <code>modifiers</code>, and there are no editor mouse events at all. What the API does report is what an Alt+click <em>creates</em>: with <code>multiCursorModifier = &quot;alt&quot;</code> (the default) it adds a cursor, so a mouse-driven selection change carrying more than one selection is the only way that state arrives. Set <code>editor.multiCursorModifier</code> to something else and the knob does not engage, by design rather than by bug.</li>
+</ul>
+<h3 id="session-management">Session Management</h3>
+<ul>
+<li><strong>Session Context sidebar</strong>: Loaded assemblies, opened namespaces, failed opens, warmup details</li>
+<li><strong>Sessions sidebar</strong>: View all sessions with inline switch/stop/reset actions</li>
+<li><strong>Multi-session</strong>: Create, switch, and manage multiple sessions from the command palette</li>
+</ul>
+<h4 id="which-session-a-window-uses">Which session a window uses</h4>
+<p>One daemon serves every window and every agent on the machine, so a window has to know which session is its own. I decide it like this:</p>
+<ol>
+<li>The session you picked with Switch Session, or that Create Session just made, for as long as it exists.</li>
+<li>Otherwise the first session whose working directory is inside one of the folders you have open.</li>
+<li>Otherwise none. The status bar says none of the daemon's sessions is for this workspace, and the views offer Create Session. I do not borrow a session because it happens to be first in the daemon's list.</li>
+</ol>
+<p>Create Session finds the session it made, selects it, and tells you. If it cannot tell which one is new, it says so and asks you to pick it, and does not guess. Every command that acts on the session carries its id: live testing on, off and run, run one test, load script, and the Test Explorer run button. Reset, hard reset, cancel and run policy have no session id on the daemon's routes, so for those I make the window's session the daemon's active one first, and the command does not run if that switch fails.</p>
+<p>Each row in the Sessions sidebar reads <code>&lt;project names&gt; &lt;id&gt; · active · this workspace · Ready · 3 evals · Work/molina</code>. The short id comes first because the sidebar cuts the text from the right. <code>active</code> is the session this window uses, <code>this workspace</code> is any session started in a folder you have open, and the last two folders of the working directory follow. More than two projects show as the first two and <code>+N more</code>. The tooltip has everything.</p>
+<h4 id="other-agents-events">Other agents' events</h4>
+<p>The daemon sends every session's events to every window. By default I show only the ones about this window's session, a session started in this workspace, or a file under this workspace: a session fault, and the <code>File reloaded</code> lines in the Output channel. Another agent's fault does not pop up in your window. The Output channel notes the ones I left out at the <code>debug</code> log level. Turn on <code>sagefs.showEventsFromAllSessions</code> to see everything.</p>
+<p>A session fault message is one sentence and a remedy. The daemon's full diagnosis goes to the Output channel, and the message's Show Output button opens it.</p>
+<ul>
+<li><strong>Export session</strong>: Save current session state as a <code>.fsx</code> script</li>
+<li><strong>Session menu</strong>: Quick-access menu for all session operations</li>
+</ul>
+<h3 id="more">More</h3>
+<ul>
+<li><strong>Type Explorer sidebar</strong>: Browse .NET types and namespaces interactively from the activity bar</li>
+<li><strong>Event history</strong>: Browse recent pipeline events via QuickPick</li>
+<li><strong>FSI bindings browser</strong>: View all current FSI bindings</li>
+<li><strong>Dashboard webview</strong>: Open the SageFs dashboard directly inside VS Code</li>
+<li><strong>Status bar</strong>: Active project, eval count, test summary, eval performance sparkline. Click to open dashboard.</li>
+<li><strong>Auto-start</strong>: Detects <code>.fsproj</code>/<code>.sln</code>/<code>.slnx</code> files and offers to start SageFs automatically</li>
+<li><strong>Ionide integration</strong>: Registers Ionide's <code>fsi.SendSelection</code>, <code>fsi.SendLine</code> and <code>fsi.SendFile</code> command ids so Ionide's send keys route through SageFs. Alt+Enter has its own binding and works either way. Set <code>sagefs.takeOverIonideSendCommands</code> to <code>false</code> to leave the ids to Ionide (reload the window after changing it); when another extension already owns one, the SageFs output channel says so</li>
+<li><strong>11 custom theme colors</strong>: Inline result and test mark colors respect your VS Code theme (the list is under <code>contributes.colors</code> in <code>package.json</code>)</li>
+</ul>
+<hr />
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li><a href="../Readme.md">SageFs</a> installed as a .NET global tool (<code>dotnet tool install --global SageFs</code>)</li>
+<li>An F# project (<code>.fsproj</code> or <code>.sln</code>) in your workspace</li>
+</ul>
+<h2 id="installing">Installing</h2>
+<p><strong>Option A: VS Code Marketplace (recommended)</strong></p>
+<p>Search for <strong>SageFs</strong> in the Extensions sidebar, or install from the command line:</p>
+<pre><code class="language-bash">code --install-extension willehrendreich.sagefs
+</code></pre>
+<p>Also available on <a href="https://open-vsx.org/extension/willehrendreich/sagefs">Open VSX</a> for VSCodium and other compatible editors.</p>
+<p><strong>Option B: Download from GitHub Releases</strong></p>
+<p>Each <a href="https://github.com/WillEhrendreich/SageFs/releases">GitHub Release</a> includes a <code>.vsix</code> file:</p>
+<pre><code class="language-bash">code --install-extension sagefs-&lt;version&gt;.vsix
+</code></pre>
+<p>Or: open the Extensions sidebar → click <code>...</code> (top-right) → &ldquo;Install from VSIX&hellip;&rdquo; → select the downloaded file.</p>
+<p><strong>Option C: Build from source</strong></p>
+<pre><code class="language-bash">cd sagefs-vscode
+npm install
+npm run compile
+npx @vscode/vsce package
+code --install-extension sagefs-*.vsix
+</code></pre>
+<hr />
+<h2 id="settings">Settings</h2>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sagefs.mcpPort</code></td>
+<td><code>37749</code></td>
+<td>SageFs MCP server port</td>
+</tr>
+<tr>
+<td><code>sagefs.dashboardPort</code></td>
+<td><code>37750</code></td>
+<td>Legacy fallback dashboard port. SageFs normally discovers the daemon and derives the dashboard port from the MCP port.</td>
+</tr>
+<tr>
+<td><code>sagefs.autoStart</code></td>
+<td><code>true</code></td>
+<td>Automatically start SageFs when opening F# projects</td>
+</tr>
+<tr>
+<td><code>sagefs.projectPath</code></td>
+<td><code>&quot;&quot;</code></td>
+<td>Explicit <code>.fsproj</code> path (auto-detect if empty)</td>
+</tr>
+<tr>
+<td><code>sagefs.logLevel</code></td>
+<td><code>&quot;info&quot;</code></td>
+<td>Output channel verbosity (<code>debug</code>, <code>info</code>, <code>error</code>, no <code>warn</code> level)</td>
+</tr>
+<tr>
+<td><code>sagefs.showEventsFromAllSessions</code></td>
+<td><code>false</code></td>
+<td>Show session faults and file reloads from every session on the daemon. Off by default, so a window shows its own session's and its workspace's.</td>
+</tr>
+<tr>
+<td><code>sagefs.inlineResultTimeout</code></td>
+<td><code>30000</code></td>
+<td>How long (ms) inline eval results stay visible before auto-clearing. <code>0</code> keeps them forever.</td>
+</tr>
+<tr>
+<td><code>sagefs.cellHighlight</code></td>
+<td><code>true</code></td>
+<td>Highlight the current code cell (block) the cursor is in</td>
+</tr>
+<tr>
+<td><code>sagefs.density</code></td>
+<td><code>&quot;full&quot;</code></td>
+<td>Visual annotation level: <code>full</code> (all decorations), <code>normal</code> (inline results and test signs), <code>minimal</code> (inline results only)</td>
+</tr>
+<tr>
+<td><code>sagefs.typeExplorerRoot</code></td>
+<td><code>&quot;&quot;</code></td>
+<td>Root namespace for the Type Explorer tree (empty shows all top-level namespaces)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="commands">Commands</h2>
+<h3 id="evaluation">Evaluation</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Keybinding</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SageFs: Evaluate Selection / Line</td>
+<td><code>Alt+Enter</code></td>
+<td>Evaluate selection or <code>;;</code> block</td>
+</tr>
+<tr>
+<td>SageFs: Evaluate Entire File</td>
+<td><code>Alt+Shift+Enter</code></td>
+<td>Evaluate full file</td>
+</tr>
+<tr>
+<td>SageFs: Evaluate &amp; Advance</td>
+<td><code>Shift+Enter</code></td>
+<td>Evaluate current block, move cursor to next</td>
+</tr>
+<tr>
+<td>SageFs: Evaluate All Blocks</td>
+<td><code>Ctrl+Alt+Enter</code></td>
+<td>Evaluate every <code>;;</code> block in the file</td>
+</tr>
+<tr>
+<td>SageFs: Evaluate Code Block</td>
+<td>:</td>
+<td>Evaluate the <code>;;</code>-delimited block at cursor</td>
+</tr>
+<tr>
+<td>SageFs: Cancel Evaluation</td>
+<td><code>Ctrl+Shift+C</code></td>
+<td>Cancel a running evaluation</td>
+</tr>
+<tr>
+<td>SageFs: Next Code Block</td>
+<td><code>Ctrl+Down</code></td>
+<td>Jump cursor to next <code>;;</code> block</td>
+</tr>
+<tr>
+<td>SageFs: Previous Code Block</td>
+<td><code>Ctrl+Up</code></td>
+<td>Jump cursor to previous <code>;;</code> block</td>
+</tr>
+<tr>
+<td>SageFs: Clear Inline Results</td>
+<td>:</td>
+<td>Remove all inline result decorations</td>
+</tr>
+<tr>
+<td>SageFs: Cycle Density (Full → Normal → Minimal)</td>
+<td>:</td>
+<td>Toggle Full → Normal → Minimal inline display</td>
+</tr>
+<tr>
+<td>SageFs: Load Current Script</td>
+<td>:</td>
+<td>Load the active <code>.fsx</code> file into the session</td>
+</tr>
+</tbody>
+</table>
+<h3 id="daemon-session">Daemon &amp; Session</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Keybinding</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SageFs: Start Daemon</td>
+<td>:</td>
+<td>Start the SageFs daemon</td>
+</tr>
+<tr>
+<td>SageFs: Stop Daemon</td>
+<td>:</td>
+<td>Stop the SageFs daemon</td>
+</tr>
+<tr>
+<td>SageFs: Restart Daemon</td>
+<td>:</td>
+<td>Restart the SageFs daemon</td>
+</tr>
+<tr>
+<td>SageFs: Open Dashboard</td>
+<td>:</td>
+<td>Open web dashboard in VS Code</td>
+</tr>
+<tr>
+<td>SageFs: Show Output</td>
+<td>none</td>
+<td>Open the SageFs Output channel</td>
+</tr>
+<tr>
+<td>SageFs: Check Health</td>
+<td>:</td>
+<td>Run the extension's health check</td>
+</tr>
+<tr>
+<td>SageFs: Create Session</td>
+<td>:</td>
+<td>Create a new FSI session</td>
+</tr>
+<tr>
+<td>SageFs: Switch Session</td>
+<td>:</td>
+<td>Switch to a different session</td>
+</tr>
+<tr>
+<td>SageFs: Switch Project</td>
+<td>:</td>
+<td>Change which <code>.fsproj</code>/<code>.sln</code> the session loads</td>
+</tr>
+<tr>
+<td>SageFs: Browse for Project</td>
+<td>:</td>
+<td>Pick a project file from a file dialog</td>
+</tr>
+<tr>
+<td>SageFs: Reconnect to Daemon</td>
+<td>:</td>
+<td>Re-open the connection to the daemon</td>
+</tr>
+<tr>
+<td>SageFs: Switch Workflow</td>
+<td>:</td>
+<td>Switch the session between REPL, Live Testing and Hot Reload</td>
+</tr>
+<tr>
+<td>SageFs: Stop Session</td>
+<td>:</td>
+<td>Stop the active session</td>
+</tr>
+<tr>
+<td>SageFs: Reset Session</td>
+<td>:</td>
+<td>Soft reset (clear definitions, keep session)</td>
+</tr>
+<tr>
+<td>SageFs: Hard Reset (Rebuild)</td>
+<td>:</td>
+<td>Full rebuild and reload</td>
+</tr>
+<tr>
+<td>SageFs: Session Menu</td>
+<td>:</td>
+<td>Quick-access menu for all session operations</td>
+</tr>
+<tr>
+<td>SageFs: Export Session as .fsx</td>
+<td>:</td>
+<td>Save session state to a script file</td>
+</tr>
+<tr>
+<td>SageFs: Show FSI Bindings</td>
+<td>:</td>
+<td>Browse current FSI bindings</td>
+</tr>
+<tr>
+<td>SageFs: Configure Warmup Auto-Open</td>
+<td>:</td>
+<td>Create or open <code>.SageFs/config.fsx</code></td>
+</tr>
+<tr>
+<td>SageFs: Refresh Sessions</td>
+<td>:</td>
+<td>Refresh the Sessions sidebar</td>
+</tr>
+<tr>
+<td>SageFs: Refresh Session Context</td>
+<td>:</td>
+<td>Refresh the Session Context sidebar</td>
+</tr>
+<tr>
+<td>SageFs: Run App</td>
+<td>:</td>
+<td>Run the session's executable project, with hot reload</td>
+</tr>
+<tr>
+<td>SageFs: Stop App</td>
+<td>:</td>
+<td>Stop the app started by Run App</td>
+</tr>
+<tr>
+<td>SageFs: Open Getting Started Sample</td>
+<td>:</td>
+<td>Open the bundled getting-started <code>.fsx</code></td>
+</tr>
+</tbody>
+</table>
+<p>The Sessions sidebar also has inline per-row actions (Switch To, Stop, Reset), click the icons on a session row instead of going through the command palette.</p>
+<h3 id="hot-reload-1">Hot Reload</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Keybinding</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SageFs: Toggle Hot Reload for File</td>
+<td>:</td>
+<td>Toggle file watching for current file</td>
+</tr>
+<tr>
+<td>SageFs: Toggle Directory Hot Reload</td>
+<td>:</td>
+<td>Toggle watching for a directory</td>
+</tr>
+<tr>
+<td>SageFs: Watch All Files</td>
+<td>:</td>
+<td>Enable watching for all project files</td>
+</tr>
+<tr>
+<td>SageFs: Unwatch All Files</td>
+<td>:</td>
+<td>Disable all file watching</td>
+</tr>
+<tr>
+<td>SageFs: Refresh Hot Reload</td>
+<td>:</td>
+<td>Refresh the hot reload file list</td>
+</tr>
+</tbody>
+</table>
+<h3 id="live-testing">Live Testing</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Keybinding</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SageFs: Enable Live Testing</td>
+<td>:</td>
+<td>Turn on live test execution</td>
+</tr>
+<tr>
+<td>SageFs: Disable Live Testing</td>
+<td>:</td>
+<td>Turn off live test execution</td>
+</tr>
+<tr>
+<td>SageFs: Run All Tests</td>
+<td>:</td>
+<td>Execute all tests now</td>
+</tr>
+<tr>
+<td>SageFs: Run This Test</td>
+<td>:</td>
+<td>Run one test (from the CodeLens above it)</td>
+</tr>
+<tr>
+<td>SageFs: Debug This Test</td>
+<td>:</td>
+<td>Hold one test, attach a .NET debugger to the process that runs it, release it</td>
+</tr>
+<tr>
+<td>SageFs: Show Covering Tests</td>
+<td>:</td>
+<td>The tests that cover a symbol (from a coverage CodeLens)</td>
+</tr>
+<tr>
+<td>SageFs: Set Test Run Policy</td>
+<td>:</td>
+<td>Configure per-category run policies</td>
+</tr>
+<tr>
+<td>SageFs: Show Tests Covering a Symbol</td>
+<td>:</td>
+<td>List the tests that cover a symbol, for this window's session</td>
+</tr>
+<tr>
+<td>SageFs: Show Test Trace</td>
+<td>:</td>
+<td>Browse test cycle events</td>
+</tr>
+<tr>
+<td>SageFs: Show Recent Events</td>
+<td>:</td>
+<td>Browse pipeline event history</td>
+</tr>
+<tr>
+<td>SageFs: Explain Test Failure</td>
+<td>:</td>
+<td>Enriched failure context for the test at cursor</td>
+</tr>
+<tr>
+<td>SageFs: Suggest Repair for Failed Test</td>
+<td>:</td>
+<td>Trace causal changes and suggest a fix</td>
+</tr>
+<tr>
+<td>SageFs: Next Failing Test</td>
+<td><code>Alt+Shift+]</code></td>
+<td>Jump to the next failing test</td>
+</tr>
+<tr>
+<td>SageFs: Previous Failing Test</td>
+<td><code>Alt+Shift+[</code></td>
+<td>Jump to the previous failing test</td>
+</tr>
+</tbody>
+</table>
+<h3 id="sidebar-views">Sidebar Views</h3>
+<table>
+<thead>
+<tr>
+<th>View</th>
+<th>Location</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hot Reload Files</td>
+<td>Activity Bar</td>
+<td>File tree with watch toggles</td>
+</tr>
+<tr>
+<td>Session Context</td>
+<td>Activity Bar</td>
+<td>Assemblies, namespaces, warmup details</td>
+</tr>
+<tr>
+<td>Sessions</td>
+<td>Activity Bar</td>
+<td>All sessions with inline switch/stop/reset</td>
+</tr>
+<tr>
+<td>API Browser</td>
+<td>Activity Bar</td>
+<td>Browse .NET types and namespaces (the Type Explorer)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="troubleshooting">🔧 Troubleshooting</h2>
+<h3 id="sagefs-offline-in-status-bar">&ldquo;SageFs: offline&rdquo; in status bar</h3>
+<p>The daemon isn't running. Fix:</p>
+<ol>
+<li>Run <code>dotnet tool install --global SageFs</code> if you haven't installed the CLI</li>
+<li>Click the status bar item, or run Command Palette → &ldquo;SageFs: Start Daemon&rdquo;</li>
+<li>The extension auto-starts the daemon when it detects F# projects: if this isn't happening, check <code>sagefs.autoStart</code> is <code>true</code></li>
+</ol>
+<h3 id="no-inline-results-after-altenter">No inline results after Alt+Enter</h3>
+<ol>
+<li>Check the Output panel (View → Output → select &ldquo;SageFs&rdquo; from the dropdown) for errors</li>
+<li>Verify the daemon is running: the status bar should show <code>⚡ SageFs: YourProject</code></li>
+<li>Try restarting: Command Palette → &ldquo;SageFs: Hard Reset (Rebuild)&rdquo;</li>
+<li>Make sure your cursor is in an F# file (keybindings only activate for <code>fsharp</code> language)</li>
+</ol>
+<h3 id="tests-not-getting-marks">Tests not getting marks</h3>
+<ol>
+<li>SageFs discovers <a href="https://github.com/haf/expecto">Expecto</a>, xUnit (including v3), NUnit, MSTest, and TUnit tests. Expecto is the best-covered path today, so start there if you can.</li>
+<li>Enable live testing: Command Palette → &ldquo;SageFs: Enable Live Testing&rdquo;</li>
+<li>Check that the daemon discovered tests: status bar should show a test count (e.g., <code>🧪 42/42 ✓</code>)</li>
+<li>Check the Output panel for errors</li>
+</ol>
+<h3 id="status-bar-shows-no-connection">Status bar shows no connection</h3>
+<p>The SSE connection to the daemon dropped. It will reconnect automatically. If it persists:</p>
+<ol>
+<li>Check if the daemon process is still running (look for <code>SageFs</code> in your task manager)</li>
+<li>Restart the daemon: Command Palette → &ldquo;SageFs: Restart Daemon&rdquo;</li>
+<li>Check Output panel (select &ldquo;SageFs&rdquo;) for connection errors</li>
+</ol>
+<h3 id="no.fsproj-or.sln-found">&ldquo;No .fsproj or .sln found&rdquo;</h3>
+<p>Open a folder containing an F# project. The extension auto-detects projects. For non-standard layouts, set <code>sagefs.projectPath</code> in VS Code settings to the explicit path.</p>
+<h3 id="daemon-crashes-or-restarts-unexpectedly">Daemon crashes or restarts unexpectedly</h3>
+<p>The extension detects daemon crashes and shows a restart prompt. If it keeps crashing:</p>
+<ol>
+<li>Check the SageFs output in your terminal for stack traces</li>
+<li>Try starting SageFs manually from a terminal: <code>SageFs</code></li>
+<li>File an issue at <a href="https://github.com/WillEhrendreich/SageFs/issues">github.com/WillEhrendreich/SageFs/issues</a></li>
+</ol>
+<hr />
+<h2 id="architecture">Architecture</h2>
+<p>This extension is written entirely in F# using <a href="https://fable.io/">Fable</a>, no TypeScript. The F# source compiles to JavaScript, giving you type-safe extension code with the same language as your project.</p>
+<p>Key architectural decisions:</p>
+<ul>
+<li><strong>SSE (Server-Sent Events)</strong> for all real-time data: test results, diagnostics, coverage, eval results</li>
+<li><strong>POST commands</strong> for all actions: eval, reset, start/stop: responses are acknowledgments only</li>
+<li><strong>Native VS Code APIs</strong> via Fable bindings: TestController, CodeLens, TreeView, Diagnostics, Decorations</li>
+</ul>
+<h2 id="development">Development</h2>
+<pre><code class="language-bash">cd sagefs-vscode
+npm install
+npm run compile
+</code></pre>
+<p>Press <strong>F5</strong> in VS Code to launch the Extension Development Host.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

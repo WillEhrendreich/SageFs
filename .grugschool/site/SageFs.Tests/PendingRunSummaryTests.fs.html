@@ -1,0 +1,108 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/PendingRunSummaryTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/PendingRunSummaryTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// ## PendingRunSummary Tests
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// PendingRunSummary is the O(1) running aggregate that replaced the unbounded
+<a id="L4"></a>   4  /// `TestRunResult array list` live-test accumulator (the one that grew until the
+<a id="L5"></a>   5  /// daemon reached ~16 GB when a run&#39;s completion event never fired). These tests
+<a id="L6"></a>   6  /// prove it produces the exact same run-complete summary the old array-based
+<a id="L7"></a>   7  /// `summaryLine` did — computed from constant-size counts, retaining zero result
+<a id="L8"></a>   8  /// payloads — and that its only variable-length field (distinct never-reported
+<a id="L9"></a>   9  /// reasons) is capped so memory stays bounded no matter what streams in.
+<a id="L10"></a>  10  module PendingRunSummaryTests
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open Expecto
+<a id="L13"></a>  13  open Expecto.Flip
+<a id="L14"></a>  14  open System
+<a id="L15"></a>  15  open SageFs
+<a id="L16"></a>  16  open SageFs.Features.LiveTesting
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  let private ts (ms: float) = TimeSpan.FromMilliseconds ms
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  let private mkResult (name: string) (result: TestResult) : TestRunResult =
+<a id="L21"></a>  21    { TestId = TestId.create name TestFramework.Expecto
+<a id="L22"></a>  22      TestName = name
+<a id="L23"></a>  23      Result = result
+<a id="L24"></a>  24      Timestamp = DateTimeOffset.UtcNow
+<a id="L25"></a>  25      Output = None }
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  let private passed name ms = mkResult name (TestResult.Passed(ts ms))
+<a id="L28"></a>  28  let private failed name ms = mkResult name (TestResult.Failed(TestFailure.AssertionFailed &quot;boom&quot;, ts ms))
+<a id="L29"></a>  29  let private skipped name = mkResult name (TestResult.Skipped &quot;quarantined&quot;)
+<a id="L30"></a>  30  let private noResult name reason = mkResult name (TestResult.NoResult reason)
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  [&lt;Tests&gt;]
+<a id="L33"></a>  33  let tests =
+<a id="L34"></a>  34    testList &quot;PendingRunSummary&quot; [
+<a id="L35"></a>  35      testCase &quot;empty has zero counts and a clean summary line&quot; &lt;| fun _ -&gt;
+<a id="L36"></a>  36        let agg = PendingRunSummary.empty
+<a id="L37"></a>  37        agg |&gt; PendingRunSummary.count |&gt; Expect.equal &quot;empty count is zero&quot; 0
+<a id="L38"></a>  38        (PendingRunSummary.toOutputLine agg).Text.Contains &quot;0 passed, 0 failed, 0 skipped&quot;
+<a id="L39"></a>  39        |&gt; Expect.isTrue &quot;empty summary shows all-zero counts&quot;
+<a id="L40"></a>  40  
+<a id="L41"></a>  41      testCase &quot;addBatch accumulates passed/failed/skipped counts and duration&quot; &lt;| fun _ -&gt;
+<a id="L42"></a>  42        let agg =
+<a id="L43"></a>  43          PendingRunSummary.empty
+<a id="L44"></a>  44          |&gt; PendingRunSummary.addBatch [| passed &quot;a&quot; 10.0; failed &quot;b&quot; 5.0; skipped &quot;c&quot; |]
+<a id="L45"></a>  45        agg.Passed |&gt; Expect.equal &quot;one passed&quot; 1
+<a id="L46"></a>  46        agg.Failed |&gt; Expect.equal &quot;one failed&quot; 1
+<a id="L47"></a>  47        agg.Skipped |&gt; Expect.equal &quot;one skipped&quot; 1
+<a id="L48"></a>  48        agg.Total |&gt; Expect.equal &quot;three total&quot; 3
+<a id="L49"></a>  49        agg.TotalDurationMs |&gt; Expect.equal &quot;duration sums passed + failed&quot; 15.0
+<a id="L50"></a>  50  
+<a id="L51"></a>  51      testCase &quot;a failed run renders an Error line with exact counts across batches&quot; &lt;| fun _ -&gt;
+<a id="L52"></a>  52        let line =
+<a id="L53"></a>  53          PendingRunSummary.empty
+<a id="L54"></a>  54          |&gt; PendingRunSummary.addBatches [ [| passed &quot;a&quot; 10.0; failed &quot;b&quot; 5.0 |]; [| skipped &quot;c&quot; |] ]
+<a id="L55"></a>  55          |&gt; PendingRunSummary.toOutputLine
+<a id="L56"></a>  56        line.Kind |&gt; Expect.equal &quot;a failed run is surfaced as an error&quot; OutputKind.Failure
+<a id="L57"></a>  57        line.Text
+<a id="L58"></a>  58        |&gt; Expect.equal &quot;summary reflects every batch&quot;
+<a id="L59"></a>  59             (SageFs.Glyphs.lead SageFs.Glyphs.Glyph.Test + &quot;Test run complete: 1 passed, 1 failed, 1 skipped (15ms)&quot;)
+<a id="L60"></a>  60  
+<a id="L61"></a>  61      testCase &quot;an all-pass run renders an Info line&quot; &lt;| fun _ -&gt;
+<a id="L62"></a>  62        let line =
+<a id="L63"></a>  63          PendingRunSummary.empty
+<a id="L64"></a>  64          |&gt; PendingRunSummary.addBatch [| passed &quot;a&quot; 1.0; passed &quot;b&quot; 2.0 |]
+<a id="L65"></a>  65          |&gt; PendingRunSummary.toOutputLine
+<a id="L66"></a>  66        line.Kind |&gt; Expect.equal &quot;an all-pass run is informational&quot; OutputKind.Info
+<a id="L67"></a>  67  
+<a id="L68"></a>  68      testCase &quot;never-reported results add the incomplete suffix and flip to Error&quot; &lt;| fun _ -&gt;
+<a id="L69"></a>  69        let line =
+<a id="L70"></a>  70          PendingRunSummary.empty
+<a id="L71"></a>  71          |&gt; PendingRunSummary.addBatch [| passed &quot;a&quot; 1.0; noResult &quot;b&quot; NoResultReason.StreamEnded |]
+<a id="L72"></a>  72          |&gt; PendingRunSummary.toOutputLine
+<a id="L73"></a>  73        line.Kind |&gt; Expect.equal &quot;a never-reported result flips the run to error&quot; OutputKind.Failure
+<a id="L74"></a>  74        line.Text.Contains &quot;1 of 2 never reported&quot;
+<a id="L75"></a>  75        |&gt; Expect.isTrue &quot;summary names how many of how many never reported&quot;
+<a id="L76"></a>  76  
+<a id="L77"></a>  77      testCase &quot;empty batches are skipped, matching the old buffer&#39;s filter&quot; &lt;| fun _ -&gt;
+<a id="L78"></a>  78        let agg =
+<a id="L79"></a>  79          PendingRunSummary.empty
+<a id="L80"></a>  80          |&gt; PendingRunSummary.addBatches [ [||]; [| passed &quot;a&quot; 1.0 |]; [||] ]
+<a id="L81"></a>  81        agg.Total |&gt; Expect.equal &quot;empty batches contribute nothing&quot; 1
+<a id="L82"></a>  82  
+<a id="L83"></a>  83      testProperty &quot;count equals the number of results folded, independent of how they were batched&quot;
+<a id="L84"></a>  84      &lt;| fun (raw: int) -&gt;
+<a id="L85"></a>  85        let n = (abs raw) % 5000
+<a id="L86"></a>  86        let all = Array.init n (fun i -&gt; passed (sprintf &quot;t%d&quot; i) 1.0)
+<a id="L87"></a>  87        // Splitting the same results into many small batches must not change the aggregate.
+<a id="L88"></a>  88        let batches = all |&gt; Array.chunkBySize 7 |&gt; Array.toList
+<a id="L89"></a>  89        let agg = PendingRunSummary.empty |&gt; PendingRunSummary.addBatches batches
+<a id="L90"></a>  90        agg.Passed = n &amp;&amp; agg.Total = n &amp;&amp; PendingRunSummary.count agg = n
+<a id="L91"></a>  91  
+<a id="L92"></a>  92      testCase &quot;distinct never-reported reasons are capped so they cannot grow unbounded&quot; &lt;| fun _ -&gt;
+<a id="L93"></a>  93        // 1000 DISTINCT TransportFailed messages: the COUNT must be exact, but the
+<a id="L94"></a>  94        // retained distinct-reason list must stay bounded (this is the memory guard).
+<a id="L95"></a>  95        let batch =
+<a id="L96"></a>  96          Array.init 1000 (fun i -&gt;
+<a id="L97"></a>  97            noResult (sprintf &quot;t%d&quot; i) (NoResultReason.TransportFailed(sprintf &quot;err-%d&quot; i)))
+<a id="L98"></a>  98        let agg = PendingRunSummary.empty |&gt; PendingRunSummary.addBatch batch
+<a id="L99"></a>  99        agg.NeverReportedCount |&gt; Expect.equal &quot;every never-reported result is counted&quot; 1000
+<a id="L100"></a> 100        (List.length agg.NeverReportedReasons &lt;= 16)
+<a id="L101"></a> 101        |&gt; Expect.isTrue &quot;retained distinct reasons are capped (bounded memory)&quot;
+<a id="L102"></a> 102    ]
+<a id="L103"></a> 103  
+</pre></body></html>

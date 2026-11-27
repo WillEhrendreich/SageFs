@@ -1,0 +1,207 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/ActorCreation.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/ActorCreation.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.ActorCreation
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  
+<a id="L4"></a>   4  open SageFs.Middleware
+<a id="L5"></a>   5  open SageFs.Middleware.Tracing
+<a id="L6"></a>   6  open SageFs.ProjectLoading
+<a id="L7"></a>   7  open SageFs.AppState
+<a id="L8"></a>   8  
+<a id="L9"></a>   9  /// The functions of `Tracing.namedCommonMiddleware`, in its order: the stage list and the names the
+<a id="L10"></a>  10  /// eval trace gives them come from the same entries, so the two cannot drift apart.
+<a id="L11"></a>  11  let commonMiddleware: AppState.Middleware list =
+<a id="L12"></a>  12    Tracing.namedCommonMiddleware |&gt; List.map (fun stage -&gt; stage.Middleware)
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// Hot reload used to seed its registry here, loading every project&#39;s assemblies into the WORKER. The session&#39;s agent owns
+<a id="L15"></a>  15  /// that now, in whichever process the user&#39;s code runs, so nothing is loaded on the worker&#39;s behalf.
+<a id="L16"></a>  16  let commonInitFunctions : (Solution -&gt; string * obj) list = []
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  open System
+<a id="L19"></a>  19  open System.IO
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// Project directories for the file watcher. Derives from BOTH the Ionide
+<a id="L22"></a>  22  /// ProjectOptions list AND the manual-parse FSharpProjectOptions fallback
+<a id="L23"></a>  23  /// (FsProjects): when Ionide&#39;s WorkspaceLoader returns 0 projects (e.g. an
+<a id="L24"></a>  24  /// MSBuild eval failure in-process), loadSolution falls back to a manual
+<a id="L25"></a>  25  /// fsproj parse that fills only FsProjects. Without this, ProjectDirectories
+<a id="L26"></a>  26  /// is empty, the file watcher is skipped, and hot reload silently never fires
+<a id="L27"></a>  27  /// on file saves — the exact P0 hot-reload gap.
+<a id="L28"></a>  28  let projectDirectories (sln: Solution) : string list =
+<a id="L29"></a>  29    let dirOf (projectFile: string) =
+<a id="L30"></a>  30      let dir = Path.GetDirectoryName(projectFile)
+<a id="L31"></a>  31      match String.IsNullOrEmpty(dir) with
+<a id="L32"></a>  32      | true -&gt; None
+<a id="L33"></a>  33      | false -&gt; Some (Path.GetFullPath(dir))
+<a id="L34"></a>  34    sln.Projects
+<a id="L35"></a>  35    |&gt; List.choose (fun p -&gt; dirOf p.ProjectFileName)
+<a id="L36"></a>  36    |&gt; List.append (sln.FsProjects |&gt; List.choose (fun p -&gt; dirOf p.ProjectFileName))
+<a id="L37"></a>  37    |&gt; List.distinct
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  type ActorArgs = {
+<a id="L40"></a>  40    Middleware: AppState.Middleware list
+<a id="L41"></a>  41    InitFunctions: (Solution -&gt; string * obj) list
+<a id="L42"></a>  42    Logger: Utils.ILogger
+<a id="L43"></a>  43    OutStream: TextWriter
+<a id="L44"></a>  44    UseAsp: bool
+<a id="L45"></a>  45    LoadConfig: Args.ProjectLoadConfig
+<a id="L46"></a>  46    AutoOpenNamespaces: bool
+<a id="L47"></a>  47    OnEvent: Features.Events.SageFsEvent -&gt; unit
+<a id="L48"></a>  48    Workflow: WorkflowTypes.SessionWorkflow
+<a id="L49"></a>  49    /// Where the sessions&#39; FSI lives. Production reads it from the environment (isolated by default); the test constructor
+<a id="L50"></a>  50    /// pins the in-process reference implementation.
+<a id="L51"></a>  51    FsiKind: SessionKinds.FsiSessionKind
+<a id="L52"></a>  52    /// The worker&#39;s HTTP port, which serves the browser reload stream. A web app&#39;s pages get a script that connects
+<a id="L53"></a>  53    /// to it, so without one (outside a worker) no page is given the script.
+<a id="L54"></a>  54    ReloadPort: int option
+<a id="L55"></a>  55  }
+<a id="L56"></a>  56    with
+<a id="L57"></a>  57      /// Backward-compatible accessor.
+<a id="L58"></a>  58      member this.HotReloadEnabled = WorkflowTypes.SessionWorkflow.isHotReloadActive this.Workflow
+<a id="L59"></a>  59  
+<a id="L60"></a>  60  type ActorResult = {
+<a id="L61"></a>  61    Actor: AppActor
+<a id="L62"></a>  62    DiagnosticsChanged: IEvent&lt;Features.DiagnosticsStore.T&gt;
+<a id="L63"></a>  63    CancelEval: unit -&gt; System.Threading.Tasks.Task&lt;bool&gt;
+<a id="L64"></a>  64    GetSessionState: unit -&gt; SessionState
+<a id="L65"></a>  65    /// What the worker reports as its status. Richer than the state: a crashed host keeps its crash.
+<a id="L66"></a>  66    GetSessionStatus: unit -&gt; WorkerProtocol.SessionStatus
+<a id="L67"></a>  67    GetEvalStats: unit -&gt; Affordances.EvalStats
+<a id="L68"></a>  68    GetWarmupFailures: unit -&gt; WarmupFailure list
+<a id="L69"></a>  69    GetWarmupContext: unit -&gt; WarmupContext
+<a id="L70"></a>  70    GetStartupConfig: unit -&gt; StartupConfig option
+<a id="L71"></a>  71    GetStatusMessage: unit -&gt; string option
+<a id="L72"></a>  72    /// Scan the session&#39;s process for the project&#39;s tests (the agent runs where the user&#39;s code runs).
+<a id="L73"></a>  73    Agent: SessionAgent.SessionAgent
+<a id="L74"></a>  74    ProjectDirectories: string list
+<a id="L75"></a>  75    /// Shared hot-reload state — file watcher reads, API writes.
+<a id="L76"></a>  76    HotReloadStateRef: HotReloadState.T ref
+<a id="L77"></a>  77    /// IL coverage instrumentation maps from shadow-copy instrumentation — a live holder, because an
+<a id="L78"></a>  78    /// in-worker hard reset re-instruments a FRESH shadow copy: `EvalHardReset` writes the holder with
+<a id="L79"></a>  79    /// the fresh maps, and the worker&#39;s `GetInstrumentationMaps` answer reads the holder, so the
+<a id="L80"></a>  80    /// answer always names the copy the FSI host NOW runs rather than the array frozen at actor
+<a id="L81"></a>  81    /// creation (whose probe numbering belonged to the disposed copy).
+<a id="L82"></a>  82    InstrumentationMapsRef: Features.LiveTesting.InstrumentationMap array ref
+<a id="L83"></a>  83    /// Each project file with the assembly path the session actually loads
+<a id="L84"></a>  84    /// (the shadow copy when shadowing), for running its entry point.
+<a id="L85"></a>  85    ProjectTargets: (string * string) list
+<a id="L86"></a>  86    /// Each loaded project classified as executable, library or test.
+<a id="L87"></a>  87    ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
+<a id="L88"></a>  88    /// Each loaded project as the compiler checks it: its source files in compile order and its references. What a
+<a id="L89"></a>  89    /// save that re-signs a function is checked with, to find the callers in the project&#39;s other files
+<a id="L90"></a>  90    /// (`CallerCheck.callersAsync`). Empty for a bare session, which has no project to check.
+<a id="L91"></a>  91    CheckOptions: FSharp.Compiler.CodeAnalysis.FSharpProjectOptions list
+<a id="L92"></a>  92  }
+<a id="L93"></a>  93  
+<a id="L94"></a>  94  /// Phase 1: Create the actor and return callbacks immediately.
+<a id="L95"></a>  95  /// The FSI session init runs in the background — callers can start
+<a id="L96"></a>  96  /// serving MCP (get_fsi_status etc.) right away while warm-up proceeds.
+<a id="L97"></a>  97  let createActorImmediate a =
+<a id="L98"></a>  98    // Every phase below reports through the SAME `SessionWarmUpProgress` event
+<a id="L99"></a>  99    // `createFsiSession`&#39;s own onProgress already uses — one wire
+<a id="L100"></a> 100    // (`WARMUP_PROGRESS=`), fed by discovery, shadow-copy, instrumentation AND
+<a id="L101"></a> 101    // FSI warm-up in turn, so a newcomer watching a big repo warm up sees
+<a id="L102"></a> 102    // motion the whole way through, not just once FSI itself starts.
+<a id="L103"></a> 103    let emitWarmupProgress step total message =
+<a id="L104"></a> 104      a.OnEvent(Features.Events.SageFsEvent.SessionWarmUpProgress {| Step = step; Total = total; Message = message |})
+<a id="L105"></a> 105    let originalSln =
+<a id="L106"></a> 106      match a.LoadConfig.Targets with
+<a id="L107"></a> 107      | [ SessionProjectTarget.Bare ] -&gt;
+<a id="L108"></a> 108        a.Logger.LogInfo &quot;Bare session — skipping project loading&quot;
+<a id="L109"></a> 109        ProjectLoading.emptySolution
+<a id="L110"></a> 110      | targets -&gt;
+<a id="L111"></a> 111        a.Logger.LogInfo (sprintf &quot;Loading explicit session target: %s&quot; (SessionProjectTarget.describe targets))
+<a id="L112"></a> 112        let sln = loadSolution a.Logger a.LoadConfig emitWarmupProgress
+<a id="L113"></a> 113        a.Logger.LogInfo &quot;Project loading complete.&quot;
+<a id="L114"></a> 114        sln
+<a id="L115"></a> 115  
+<a id="L116"></a> 116    let shadowDir, sln, instrumentationMaps =
+<a id="L117"></a> 117      match List.isEmpty originalSln.Projects &amp;&amp; List.isEmpty originalSln.References with
+<a id="L118"></a> 118      | true -&gt;
+<a id="L119"></a> 119        None, originalSln, ([||] : Features.LiveTesting.InstrumentationMap array)
+<a id="L120"></a> 120      | false -&gt;
+<a id="L121"></a> 121        a.Logger.LogInfo &quot;Creating shadow copies of assemblies...&quot;
+<a id="L122"></a> 122        emitWarmupProgress 1 2 &quot;Creating shadow copies of assemblies&quot;
+<a id="L123"></a> 123        let dir = ShadowCopy.createShadowDir ()
+<a id="L124"></a> 124        let shadowSln = ShadowCopy.shadowCopySolution dir originalSln
+<a id="L125"></a> 125        a.Logger.LogInfo (sprintf &quot;  Shadow copies in %s&quot; dir)
+<a id="L126"></a> 126        a.Logger.LogInfo &quot;  Instrumenting assemblies for IL coverage...&quot;
+<a id="L127"></a> 127        emitWarmupProgress 2 2 &quot;Instrumenting assemblies for IL coverage&quot;
+<a id="L128"></a> 128        let sw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L129"></a> 129        let targetPaths = shadowSln.Projects |&gt; List.map (fun po -&gt; po.TargetPath)
+<a id="L130"></a> 130        let maps = Features.LiveTesting.CoverageInstrumenter.instrumentShadowSolution targetPaths
+<a id="L131"></a> 131        sw.Stop()
+<a id="L132"></a> 132        let totalProbes = maps |&gt; Array.sumBy (fun m -&gt; m.TotalProbes)
+<a id="L133"></a> 133        a.Logger.LogInfo (sprintf &quot;  IL coverage: %d probes across %d assemblies in %.0fms&quot; totalProbes maps.Length sw.Elapsed.TotalMilliseconds)
+<a id="L134"></a> 134        Some dir, shadowSln, maps
+<a id="L135"></a> 135  
+<a id="L136"></a> 136    // #141: for an Isolated session, the host already has ITS OWN FSharp.Core loaded to run FSI/FCS itself —
+<a id="L137"></a> 137    // a project&#39;s own assembly whose FSharp.Core differs from the host&#39;s (same version, commonly, different
+<a id="L138"></a> 138    // build) silently resolves against the HOST&#39;s copy at runtime and fails on any member the host&#39;s build
+<a id="L139"></a> 139    // lacks. Fixed HERE, on the shadow copy `shadowCopySolution` just produced — the ONE file every
+<a id="L140"></a> 140    // downstream step (namespace scanning below, coverage instrumentation above, FSI&#39;s own `-r:` loading)
+<a id="L141"></a> 141    // reads from — because a later fix on the flattened `fsiArgs` string list inside
+<a id="L142"></a> 142    // `IsolatedFsiSession.start` is provably too late: something upstream always wins the race and re-derives
+<a id="L143"></a> 143    // the loaded bytes from the project&#39;s original build output before that code ever runs (see
+<a id="L144"></a> 144    // `IsolatedFsiSession.fixShadowCopiedFSharpCoreReferences`&#39;s own doc comment for the live evidence).
+<a id="L145"></a> 145    let sln, hostPrep =
+<a id="L146"></a> 146      match a.FsiKind, shadowDir with
+<a id="L147"></a> 147      | SageFs.SessionKinds.Isolated, Some _ -&gt;
+<a id="L148"></a> 148        let prep = IsolatedFsiSession.prepareHost a.Logger a.LoadConfig.WorkingDir sln
+<a id="L149"></a> 149        match prep.ShadowLibDir with
+<a id="L150"></a> 150        | Some fixedShadowDir -&gt; { sln with LibPaths = fixedShadowDir :: sln.LibPaths }, prep
+<a id="L151"></a> 151        | None -&gt; sln, prep
+<a id="L152"></a> 152      | _ -&gt; sln, IsolatedFsiSession.noPreparation
+<a id="L153"></a> 153  
+<a id="L154"></a> 154    AspireSetup.configureAspireIfNeeded a.Logger sln
+<a id="L155"></a> 155  
+<a id="L156"></a> 156    let customData = a.InitFunctions |&gt; Seq.map (fun fn -&gt; fn sln) |&gt; Map.ofSeq
+<a id="L157"></a> 157    let tracedBuild: AppState.PipelineBuildFn =
+<a id="L158"></a> 158      fun middleware evalFn -&gt;
+<a id="L159"></a> 159        Tracing.buildTracedPipeline (Tracing.nameStages Tracing.namedCommonMiddleware middleware) &quot;CoreEval&quot; evalFn
+<a id="L160"></a> 160    // Classifying reads every .fsproj, so it is done once for the reload decision and the session&#39;s ProjectRoles.
+<a id="L161"></a> 161    let classified = SageFs.ProjectLoading.classifiedProjectsOf sln
+<a id="L162"></a> 162    let webDevReload =
+<a id="L163"></a> 163      let kind =
+<a id="L164"></a> 164        classified
+<a id="L165"></a> 165        |&gt; List.collect (fun p -&gt; p.PackageRefs)
+<a id="L166"></a> 166        |&gt; WorkflowTypes.ProjectKind.classify
+<a id="L167"></a> 167      SessionAgent.webDevReloadFor a.Workflow kind a.ReloadPort
+<a id="L168"></a> 168    // The ONE holder of what GetInstrumentationMaps serves: initialised with the maps just computed
+<a id="L169"></a> 169    // for the copy actor creation instrumented, written again by EvalHardReset&#39;s fresh copy.
+<a id="L170"></a> 170    let appActor, diagnosticsChanged, cancelEval, getSessionState, getSessionStatus, getEvalStats, getWarmupFailures, getWarmupContext, getStartupConfig, getStatusMessage, sessionAgent, liveInstrumentationMaps =
+<a id="L171"></a> 171      mkAppStateActor a.FsiKind a.Logger customData a.OutStream a.UseAsp originalSln shadowDir a.AutoOpenNamespaces a.HotReloadEnabled webDevReload a.OnEvent tracedBuild sln (ref instrumentationMaps)
+<a id="L172"></a> 172    let projDirs = projectDirectories originalSln
+<a id="L173"></a> 173    let hotReloadStateRef = ref HotReloadState.empty
+<a id="L174"></a> 174    { Actor = appActor; DiagnosticsChanged = diagnosticsChanged; CancelEval = cancelEval; GetSessionState = getSessionState; GetSessionStatus = getSessionStatus; GetEvalStats = getEvalStats; GetWarmupFailures = getWarmupFailures; GetWarmupContext = getWarmupContext; GetStartupConfig = getStartupConfig; GetStatusMessage = getStatusMessage; Agent = sessionAgent; ProjectDirectories = projDirs; HotReloadStateRef = hotReloadStateRef; InstrumentationMapsRef = liveInstrumentationMaps; ProjectTargets = SageFs.ProjectLoading.projectTargetsOf sln; ProjectRoles = classified |&gt; SageFs.ProjectLoading.withConcerns hostPrep.Concerns; CheckOptions = originalSln.FsProjects }
+<a id="L175"></a> 175  
+<a id="L176"></a> 176  /// Phase 2: Add middleware — blocks until init() completes and the
+<a id="L177"></a> 177  /// eval actor is ready to process messages in its main loop.
+<a id="L178"></a> 178  let addMiddleware (result: ActorResult) (middleware: AppState.Middleware list) =
+<a id="L179"></a> 179    result.Actor.PostAndAsyncReply(fun r -&gt; AddMiddleware(middleware, r))
+<a id="L180"></a> 180  
+<a id="L181"></a> 181  /// Combined for callers that don&#39;t need MCP before warm-up.
+<a id="L182"></a> 182  let createActor a =
+<a id="L183"></a> 183    task {
+<a id="L184"></a> 184      let result = createActorImmediate a
+<a id="L185"></a> 185      do! addMiddleware result a.Middleware
+<a id="L186"></a> 186      return result
+<a id="L187"></a> 187    }
+<a id="L188"></a> 188  
+<a id="L189"></a> 189  let mkCommonActorArgs logger useAsp (onEvent: Features.Events.SageFsEvent -&gt; unit) (loadConfig: Args.ProjectLoadConfig) = {
+<a id="L190"></a> 190    Middleware = commonMiddleware
+<a id="L191"></a> 191    InitFunctions = commonInitFunctions
+<a id="L192"></a> 192    UseAsp = useAsp
+<a id="L193"></a> 193    LoadConfig = loadConfig
+<a id="L194"></a> 194    AutoOpenNamespaces = true
+<a id="L195"></a> 195    OutStream = stdout
+<a id="L196"></a> 196    Logger = logger
+<a id="L197"></a> 197    OnEvent = onEvent
+<a id="L198"></a> 198    Workflow = WorkflowTypes.SessionWorkflow.Interactive
+<a id="L199"></a> 199    FsiKind = SessionKinds.InProcess
+<a id="L200"></a> 200    ReloadPort = None
+<a id="L201"></a> 201  }
+<a id="L202"></a> 202  
+</pre></body></html>

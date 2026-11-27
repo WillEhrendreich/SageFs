@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Property testing, mutation testing and simulation testing in your own program</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="property-testing-mutation-testing-and-simulation-testing-in-your-own-program">Property testing, mutation testing and simulation testing in your own program</h1>
+<p>SageFs runs your tests as you type and drives your REPL. That makes it fast to
+<em>notice</em> a failure. It does not make it <strong>likely you would have caught one</strong>.</p>
+<p>The tools below are how you make your test suite strong enough that a green run
+means something, and SageFs is the place to build and iterate them fast. This
+page is about YOUR program's tests. Nothing here requires Expecto or F#, the
+ideas are yours to apply in whatever framework you already use.</p>
+<h2 id="why-one-green-test-is-not-evidence">Why one green test is not evidence</h2>
+<p>A single example proves one point. Your function is not defined at one point,
+and the example you happened to pick is the one you already believed in.</p>
+<p>This failure mode is quiet and total. A suite of 40 example tests can pass
+against code where a boundary is off by one, a default returns success where it
+should refuse, and a whole branch is dead, because none of them happened to sit
+on the edge you got wrong.</p>
+<p>The three techniques below each attack a different hole:</p>
+<table>
+<thead>
+<tr>
+<th>Technique</th>
+<th>The question it answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Property testing</strong></td>
+<td>does it hold for inputs I didn't think of?</td>
+</tr>
+<tr>
+<td><strong>Simulation testing (DST)</strong></td>
+<td>does it hold across whole SEQUENCES of events, including failures and chaos?</td>
+</tr>
+<tr>
+<td><strong>Mutation testing</strong></td>
+<td>if it were wrong, would anything notice?</td>
+</tr>
+</tbody>
+</table>
+<h2 id="property-testing-stop-choosing-the-inputs-by-hand">Property testing: stop choosing the inputs by hand</h2>
+<p>Instead of asserting <code>parse &quot;42&quot; = Ok 42</code>, assert a property over thousands of
+generated values:</p>
+<blockquote>
+<p>For any non-empty run of digits, <code>parse</code> returns <code>Ok</code> of exactly those digits.</p>
+</blockquote>
+<p>Now the generator decides the inputs, and it hunts for your mistake. Property
+testing finds counterexamples you would never have chosen and shrinks each
+failing case to the smallest input that breaks it. &ldquo;It failed on a
+1,000-character string&rdquo; is a nuisance; &ldquo;it failed on the single character <code>+</code>&rdquo;
+is a bug report.</p>
+<p><strong>The rule that makes it work: generate only VALID inputs.</strong> A generator that
+emits a malformed case will fail your property on its own fixture instead of on
+your code. If your validator accepts a shape, the generator must only emit that
+shape.</p>
+<h2 id="simulation-testing-one-input-is-not-a-sequence">Simulation testing: one input is not a sequence</h2>
+<p>Most real bugs are not in a function, they are in a SEQUENCE: a session restarts
+while a request is in flight; a build is confirmed twice; two agents claim the
+same file. An example test cannot express that, because each example starts
+clean.</p>
+<p>DST says: build the whole timeline, then check the rules hold at every step.</p>
+<p>The shape, which SageFs itself uses:</p>
+<ol>
+<li><strong>Chaos is DATA.</strong> A scenario is an explicit, ordered, SEEDED list of events
+and faults, not random ambient behaviour. Same seed, same run, every time.</li>
+<li><strong>Inject time.</strong> A simulated clock you advance explicitly. Never <code>now()</code> in
+the code under test, if the test can read the wall clock, it is not
+deterministic and will not replay.</li>
+<li><strong>Test the REAL code.</strong> The scenario folds through your actual function. A
+simulation of a reimplementation proves nothing.</li>
+<li><strong>Check named invariants</strong> at every reachable state: &ldquo;no two sessions
+report the same id&rdquo;, &ldquo;a claimed file is never released by anyone else&rdquo;.</li>
+<li><strong>Shrink the failure.</strong> A 40-event failing run is unreadable. Delta-debug it
+down to the minimal sequence that still fails, or you will never debug it.</li>
+<li><strong>Make time and faults composable.</strong> Clock skew, duplicate delivery, dropped
+messages, reordering. Because they are pure transformations of a schedule,
+you can also use them as MUTANTS.</li>
+</ol>
+<p><strong>The part everyone gets wrong: the twin.</strong> A simulation that finds no
+violations is only evidence if you have proved it CAN find one. So you build a
+<strong>twin</strong>: the same simulation with one rule deliberately broken. If your twin
+produces no violation, your harness is decorative and your green run means
+nothing.</p>
+<pre><code class="language-fsharp">// The production rule: a departed conductor's seat stays filled for its TTL.
+let decideReal = decide
+
+// The twin: the same decision, but the seat is released immediately.
+let decideTwinDepartedConductorKeepsSeat ...   // deliberately violates the invariant
+
+// The harness must be able to see the difference, or it cannot see anything.
+expect (violationsFor decideTwinDepartedConductorKeepsSeat) |&gt; isNotEmpty
+</code></pre>
+<p>If you cannot make the twin fail, say so, do not report a green run as proof.</p>
+<h2 id="mutation-testing-does-your-suite-have-any-teeth">Mutation testing: does your suite have any teeth?</h2>
+<p>This is the one most teams skip, and it is the cheapest to get value from.</p>
+<p>Take a real decision, deliberately break it, and require your existing tests to
+<strong>fail</strong>:</p>
+<ul>
+<li>flip a <code>&lt;</code> to <code>&lt;=</code> at a threshold, the boundary case</li>
+<li>return success where it should refuse</li>
+<li>invert a guard</li>
+<li>swap two branches of a case analysis</li>
+</ul>
+<p>If your tests still pass on the broken code, <strong>that is a hole in your suite</strong>,
+found automatically, and it is a real finding rather than a feeling.</p>
+<p>Work outward from the decisions you changed. The mutants that pay most are the
+ones at the EDGE of a range, because the middle of a range is the one place
+almost everyone gets both sides right.</p>
+<p><strong>Prove your mutation test works.</strong> Before trusting one, break the mutation
+itself and confirm the test goes red, a mutation test that cannot fail is not a
+test. This takes two minutes and it is the difference between a gate and a
+decoration.</p>
+<h2 id="doing-all-this-in-your-own-framework">Doing all this in your own framework</h2>
+<p><strong>You do not need Expecto, and you do not need F#.</strong> The techniques are
+framework-independent; every mainstream ecosystem has them.</p>
+<p><strong>Property testing</strong>. FsCheck (F#), fast-check (JS/TS), Hypothesis (Python),
+proptest (Rust), jqwik or QuickTheories (Java). All generate, all shrink.</p>
+<p><strong>Mutation testing</strong>. Stryker (JS/TS), mutmut (Python), PITest (Java),
+cargo-llvm-cov (Rust), Stryker.NET (C#). Or write it by hand in about 30 lines,
+which is often easier than adopting a tool (see the Expecto recipe below).</p>
+<p><strong>Deterministic simulation</strong>, usually yours to build, because it is specific to
+your state machine. What you need is exactly what SageFs uses: seeded scenarios,
+an injected clock, the real function under test, named invariants, a shrinking
+step, and a twin that proves the harness works. If your ecosystem has a
+property-testing library with a state-machine runner, it can usually drive this
+too, the shape is the same.</p>
+<h3 id="if-you-are-in-f-this-is-expecto-and-fscheck">If you are in F#, this is Expecto and FsCheck</h3>
+<p>SageFs is F#, so this is the shortest route, and Expecto is a natural home for
+all three techniques because it runs in the same process as your REPL.</p>
+<p><strong>Property tests</strong> come from the <code>Expecto.FsCheck</code> package, which wires
+FsCheck's generators and shrinking to Expecto's assertions:</p>
+<pre><code class="language-fsharp">open Expecto
+open Expecto.Flip          // Expect.isTrue is curried here: message first, then the value
+open ExpectoFsCheck       // the module that carries testProperty
+
+// A property, not a list of examples: the generator picks the inputs.
+testProperty &quot;a path always matches itself&quot; &lt;| fun (p: string) -&gt;
+  (p = p) |&gt; Expect.isTrue &quot;a path matches itself&quot;
+</code></pre>
+<p>Those three opens are not decoration. Two of them are load-bearing in a way
+that will otherwise cost you a confusing error: <code>Expecto.Flip</code> is what makes
+<code>Expect.isTrue</code> take the message first and the value second (without it, Expecto
+expects a <code>bool -&gt; 'a</code> and rejects your <code>string -&gt; unit</code>), and the module is
+<code>ExpectoFsCheck</code>, not <code>Expecto.FsCheck</code>.</p>
+<p>A property that generates its own inputs generalizes a hand-picked example,
+which is the whole point, the example above proves one path is fine, the
+property says it is fine for every path including the one you never tried.</p>
+<p><strong>Write your own generator when the built-in one does not fit.</strong> This is the
+part people skip and it is where the value is, a generator that emits only
+valid inputs, and that knows your domain:</p>
+<pre><code class="language-fsharp">open FsCheck
+open FsCheck.FSharp
+
+type Config = { Name: string; Retries: int; Url: string }
+
+type ArbConfig =
+  static member Arbitrary() =
+    Arb.fromGen (
+      Gen.sized (fun _ -&gt;
+        let retries = Gen.oneof [ Gen.choose (0, 5); Gen.elements [ 0; 1; 100 ] ]
+        let names   = Gen.elements [ &quot;web&quot;; &quot;worker&quot;; &quot;db&quot; ]
+        let urls    = Gen.elements [ &quot;http://a&quot;; &quot;http://b&quot; ]
+        Gen.map3 (fun retries name url -&gt; { Retries = retries; Name = name; Url = url })
+                  retries names urls))
+</code></pre>
+<p>Note what that does: <code>Retries</code> is drawn from a set that deliberately includes
+the boundaries (0, 1 and 100) rather than a uniform range. That is where the
+counterexamples come from.</p>
+<p>Bind the generators to <code>map3</code> <strong>in order</strong>, the n-th generator feeds the n-th
+argument, and getting the order wrong is a type error rather than a silent
+mistake, which is one of the nicer properties of FsCheck's API.</p>
+<p><strong>Mutation tests in Expecto</strong> need no framework at all, the whole mechanism is
+&ldquo;apply a broken version, assert the old assertion now fails&rdquo;:</p>
+<pre><code class="language-fsharp">let mutantOfBoundary (decideAt: int -&gt; Decision) = decideAt (decideAt 100)
+</code></pre>
+<p>Then assert the mutant produces a DIFFERENT result from the real one. If it does
+not, your decision had no boundary there worth testing, which is itself the
+finding.</p>
+<p><strong>DST in Expecto</strong> is a plain <code>[&lt;Tests&gt;]</code> value that loops a seeded scenario and
+checks your invariants at each step. There is no magic; the value is that it
+replays, and that you can develop the scenario interactively in the SageFs REPL
+before you ever commit it.</p>
+<p>Because SageFs runs Expecto as you type, a property you have just written fails
+in about a second, so the loop &ldquo;tighten the property, see it fail, adjust&rdquo; is
+genuinely cheap. That is the whole argument for doing this in the REPL.</p>
+<p><strong>How SageFs changes the economics.</strong> These suites are slow to write and slow to
+run. SageFs is why they are affordable for you:</p>
+<ul>
+<li><strong>Iterate in the REPL.</strong> A property test is just code: write it, evaluate it,
+read the counterexample immediately. No build, no runner restart, no waiting.</li>
+<li><strong>See it re-run as you type.</strong> Change an invariant and watch the property fail
+in seconds, so tightening a property is a loop rather than a chore.</li>
+<li><strong>The counterexample is already a value.</strong> Grab the shrunk case from the REPL,
+paste it into a fixed example test, and you have a regression test for free.</li>
+</ul>
+<p>That is the point of the tool in this context: not to run your tests, but to make
+writing strong ones fast enough that you actually do it.</p>
+<h2 id="what-done-means-concretely">What &ldquo;done&rdquo; means, concretely</h2>
+<p>Before you call a change tested:</p>
+<ol>
+<li>An example test exists and was seen failing for the right reason.</li>
+<li>A property covers the shape of the input space, with a valid-only generator.</li>
+<li>If it is a state machine or sequence: a DST scenario with named invariants,
+a shrinking step, and a twin that genuinely violates an invariant.</li>
+<li>The mutants for each decision you changed are all killed.</li>
+<li>The suite replays from its seed: the same seed gives the same run.</li>
+</ol>
+<p>Say which of these you did. &ldquo;Tests pass&rdquo; on its own tells a reader nothing about
+whether your suite could have caught the bug, and that is the only question worth
+asking.</p>
+<h2 id="see-it-in-practice">See it in practice</h2>
+<p>SageFs tests itself this way. 42 simulations, 39 invariant modules, 21 generator
+modules and 18 mutation suites, each simulation folding the real production
+function with seeded scenarios and an injected clock. Reading
+<code>SageFs.Simulation/</code> is the most direct way to see each technique applied to
+real code.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Friction reports you can read first</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="friction-reports-you-can-read-first">Friction reports you can read first</h1>
+<p>Roadmap item: <code>friction-reports-you-can-read-first</code> (Later, Dashboard). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898 (0.6.945). Every <code>path:line</code> below was read that day; where the older plan under this section disagrees, this wins. Both items this plan depended on are Done: <code>dashboard-follows-context</code> (<code>PanelContext.decide</code>, <code>PanelPresence</code>) and <code>more-settings-editable</code> (0.6.940), so nothing blocks it.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Before a friction report leaves the machine, the dashboard shows the exact JSON that will be sent, its byte count and its SHA-256, and where it goes. Three destinations: an endpoint you name (https, or http on loopback), a prefilled GitHub issue (the browser opens the form, the daemon sends nothing), or a JSON file download. Send sends the previewed bytes; if the store changed since the preview, the send is refused and a new preview is shown. The receipt keeps the hash. Outcome gate: an <code>--integration-browser</code> journey with a loopback <code>HttpListener</code> receiver that compares the body it received to the <code>&lt;pre&gt;</code> text the page showed, byte for byte, over {empty store, events only, feedback full of paths, emails, IPs and hex ids, a store at the 5000-row cap} x {endpoint, GitHub link, file} x {375, 1400 px}. Linux only; nothing here is platform-specific.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Store: <code>SageFs/FrictionSqlite.fs</code> API at <code>:44-49</code> (<code>AppendEvent</code>, <code>AppendFeedback</code>, <code>RecordSentReport</code>, <code>ListSentReports</code>); the <code>PRAGMA user_version</code> migration pattern at <code>:309-330</code>, currently two steps; <code>SentReport.DestinationKind</code> is a <code>string</code> (<code>:14</code>), written at <code>:494</code>, read at <code>:519</code>. Tests: <code>FrictionSqlitePersistenceTests.fs</code>, <code>FrictionSqliteEndToEndTests.fs</code>.</li>
+<li>Sanitiser: <code>SageFs.Core/Features/FrictionSanitize.fs</code>: <code>MaxTextLen = 200</code> (<code>:15</code>), <code>sanitizeText</code> (<code>:48</code>), <code>CurrentSchemaVersion = 1</code> (<code>:113</code>), <code>toOutgoing</code> (<code>:120</code>) stamping <code>DateTimeOffset.UtcNow</code> inside at <code>:134</code>, so two builds of one report differ. Tests: <code>FrictionSendSafetyTests.fs</code>.</li>
+<li>View model: <code>SageFs/FrictionReviewView.fs</code> (module <code>SageFs.Features.FrictionReviewView</code>): <code>build</code> (<code>:45</code>), <code>withEdits</code> (<code>:59</code>), <code>parseEditsJson</code> (<code>:78</code>), <code>buildOutgoingForSend</code> (<code>:103</code>). Tests: <code>FrictionReviewViewTests.fs</code>.</li>
+<li>Panel: <code>renderFrictionPanel</code> (<code>SageFs/DashboardFragments.fs:3150</code>); the Send button's hand-written script at <code>:3227</code> gathers <code>.friction-edit</code> textareas into a hidden input and posts <code>/dashboard/friction/send</code>; <code>Ds.bind Signals.FrictionEdits</code> at <code>:3234</code>. Signals <code>FrictionEndpoint</code>, <code>FrictionToken</code> at <code>SageFs/DashboardTypes.fs:388-389</code>. It never shows the JSON.</li>
+<li>Send: <code>isAllowedFrictionEndpoint</code> (<code>SageFs/Dashboard.fs:2980</code>), <code>frictionPayloadJson</code> (<code>:2992</code>), <code>createFrictionSendHandler</code> (<code>:3008</code>), route at <code>:3952</code>. It rebuilds the report at send time and writes <code>DestinationKind = &quot;cloudflare-worker&quot;</code> for every endpoint (<code>:3079</code>). Post timeout <code>Timeouts.frictionReportPost</code> (<code>SageFs.Core/Timeouts.fs:259</code>, 15 s).</li>
+<li>Visibility: <code>QuietBecause.FrictionNotRequested</code> (<code>SageFs/DashboardPanelContext.fs:140</code>, text <code>:197</code>), <code>PanelFacts.frictionOptInOfQuery</code> (<code>:222</code>), the decision at <code>:260</code>, <code>decisions</code> (<code>:312</code>); the opt-in is recorded per page at <code>Dashboard.fs:3790</code>. Per-page state: <code>PageChoices&lt;'v&gt;(capacity)</code> with <code>Set</code>, <code>Update</code>, <code>Find</code> (<code>SageFs/PageChoices.fs:18-67</code>).</li>
+<li>Report shape: every list truncated to 5 (<code>SageFs.Core/Features/FrictionTelemetry.fs:247-257</code>).</li>
+<li>Receiver: <code>friction-receiver/src/index.ts</code> mints a random id per post (<code>:231</code>, <code>makeReportId</code> at <code>:431</code>). It does not deduplicate a retry: that &ldquo;Measure first&rdquo; question is answered, and a lost reply after acceptance makes two reports unless the receiver changes.</li>
+<li>MCP: <code>manage_local_data</code> (<code>SageFs/McpTools.fs:1784</code>), <code>get_friction_summary</code> (<code>:1866</code>); <code>docs/mcp-tools.md:519</code> says &ldquo;They don't phone home&rdquo;.</li>
+<li>Settings: <code>SettingValue</code> (<code>SageFs.Core/Settings.fs:287</code>) has no URL case; a persisted endpoint needs a new <code>VEndpoint</code> whose parser is <code>isAllowedFrictionEndpoint</code> moved into Core.</li>
+<li><code>.github/ISSUE_TEMPLATE</code> does not exist. <code>[not verified]</code>: GitHub's limit on an issue-form URL length.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Pure.</strong> RED <code>SageFs.Tests/FrictionSendTests.fs</code>, default tier: &ldquo;WHY - the bytes the transport receives are the bytes the preview showed&rdquo; and &ldquo;WHY - a send for a superseded preview is refused and the transport sees nothing&rdquo;. Register in <code>SageFs.Tests.fsproj</code> beside <code>FrictionSendSafetyTests.fs</code> (<code>:1020</code>). Then <code>toOutgoing</code> takes <code>now: DateTimeOffset</code> (callers: <code>buildOutgoingForSend</code>, the handler) and new <code>SageFs/FrictionSend.fs</code> (<code>Destination</code>, <code>PreviewId</code>, <code>Preview</code>, <code>SendRefusal</code>, <code>SendOutcome</code>, <code>prepare</code>, <code>send</code> over a transport function), compiled before <code>Dashboard.fs</code>. Property: <code>prepare</code> output has no sensitive pattern and parses back.</li>
+<li><strong>Pure, parallel with 1.</strong> <code>IssueLink.fs</code>: <code>build</code> returns <code>FullBody of Uri | SummaryOnly of Uri * copyInstruction</code>; host <code>github.com</code>, path the SageFs issues form, always. First do the measurement: build a report with every list at 5 and every text at 200 percent-encoding characters, print the URL-encoded length from the REPL, and compare it with what GitHub accepts (open the link once in a browser; nobody has written the limit down). The result decides which case is common.</li>
+<li><strong>Edge.</strong> Migration <code>user_version = 3</code> in <code>FrictionSqlite.fs</code>: <code>sent_reports</code> gains <code>payload_sha256</code> and <code>destination</code>; <code>DestinationKind</code> becomes a DU (<code>Endpoint | GitHubIssue | File</code>) with one <code>toString</code>, and <code>&quot;cloudflare-worker&quot;</code> reads as <code>Endpoint</code>. RED: <code>FrictionSqliteMigrationTests.fs</code>, a database at version 2 opens, migrates, keeps rows.</li>
+<li><strong>Edge.</strong> <code>SageFs/FrictionSendRoute.fs</code>: <code>POST /dashboard/friction/preview</code>, <code>/edit</code>, <code>/send</code>, the pending <code>Preview</code> per page in a <code>PageChoices&lt;Preview&gt;</code>; <code>createFrictionSendHandler</code> moves out of <code>Dashboard.fs</code> (which frees lines against its 4,259 budget). Transport is <code>HttpClient</code> with <code>Timeouts.frictionReportPost</code>.</li>
+<li><strong>Edge.</strong> The panel: <code>&lt;pre&gt;</code> with the JSON, byte count, hash, destination chooser, three actions, <code>Ds.indicator Signals.FrictionSending</code>; the textareas post edits through Datastar bindings and the <code>:3227</code> script goes. Fragments has two lines of budget (4,457 of 4,459): write the new panel in a new <code>FrictionPanelView.fs</code> and leave one call in Fragments.</li>
+<li><strong>Edge.</strong> <code>VEndpoint</code> setting <code>friction.reportEndpoint</code> in the catalog; the token stays a per-send signal.</li>
+<li><strong>DECISION, then text.</strong> Visibility: show the panel collapsed whenever <code>Events + Feedback &gt; 0</code> (recommendation), or keep it behind <code>?panels=friction</code>. Then <code>docs/mcp-tools.md:519</code> gains &ldquo;a report leaves only when you press Send, after you have read it&rdquo;. Trailer <code>Plugin: n/a dashboard only, no wire change</code> on commits touching <code>DashboardTypes.fs</code> or <code>docs/mcp-tools.md</code>.</li>
+<li><strong>Pure, then edge.</strong> <code>SageFs.Simulation/FrictionSendSim.fs</code> with the rebuild-at-send twin; then the browser journey from section 1.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code>; <code>send_fsharp_code</code> <code>FrictionSanitize.toOutgoing</code> twice on one report and show the bytes differ, before step 1's test.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>... SageFs.Tests.dll --summary --filter-test-list &quot;Friction&quot;</code>; read <code>ran=</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code>; <code>--integration-browser</code> unfiltered for the journey.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>Dashboard.fs</code> 4,256 of 4,259 and <code>DashboardFragments.fs</code> 4,457 of 4,459 (<code>RatchetBudgets.fs:343-344</code>): new code goes in new files.</li>
+<li><code>SageFs.Json</code> only (<code>JsonCentralizationTests</code>): <code>frictionPayloadJson</code> already uses <code>Json.camelCase</code>; <code>Preview.Json</code> must come from the same call, never a second serializer.</li>
+<li>No magic strings: <code>DestinationKind</code> as a DU, <code>Destination</code> as a DU; the GitHub URL built from parts, not a literal with holes.</li>
+<li>No timing-sensitive tests: the receiver signals a <code>TaskCompletionSource</code>; the journey waits on it with <code>Started.asTask</code>, never a stopwatch.</li>
+<li><code>TimeoutLiteralsTests</code>: the preview's staleness window, if any, is a <code>Timeouts</code> constant.</li>
+<li>Commit <code>SageFs.fsproj</code> and <code>SageFs.Tests.fsproj</code> whole, with a pathspec.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>A week and a half for one person. 1 and 2 in parallel; 3 beside them; 4 after 1 and 3; 5 after 4; 6 and 7 after 5; 8 last. First commit: <code>test(friction): the bytes the transport receives are the bytes the preview showed</code>, RED.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>A hosted SageFs receiver: the Worker in <code>friction-receiver/</code> exists; nobody runs one by default, and the GitHub path makes that fine.</li>
+<li>Receiver-side deduplication (an idempotency key): a change to <code>friction-receiver/src/index.ts</code>, after someone runs a receiver.</li>
+<li>An <code>ISSUE_TEMPLATE</code> with labels: nice for triage, not needed for the prefilled link.</li>
+<li>Building the hidden panel only when shown: measure <code>reportDirect</code> on a 5000-row store first (the plan's second &ldquo;Measure first&rdquo;); if it is under a millisecond, leave it.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the bytes the transport gets are the bytes the preview showed. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>When you choose to send a friction report, the dashboard first shows the exact bytes that will leave the machine, their size,
+and where they will go. You pick one of three destinations: your own receiver endpoint, a prefilled GitHub issue (nothing is
+sent by the daemon; your browser opens the issue form with the text already in it), or a saved JSON file. Send then sends
+those previewed bytes and nothing rebuilt. If anything changed between preview and send, the send is refused and a fresh
+preview is shown. A receipt stores the SHA-256 of the sent bytes. The outcome gate is a browser journey with a loopback receiver
+that compares the body it received with the text the page showed, byte for byte, over a store matrix: {empty, events only,
+feedback full of paths, emails, IP addresses and session ids, a store at its row cap} x {endpoint, GitHub issue, file} x {375
+and 1400 px wide}.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified by reading the code.</p>
+<ul>
+<li>Capture and storage: <code>SageFs/FrictionSqlite.fs</code> (<code>FrictionStore</code>: <code>AppendEvent</code>, <code>AppendFeedback</code>, <code>ReadEvents</code>,
+<code>ReadFeedback</code>, <code>RecordSentReport</code>, <code>ListSentReports</code>, <code>Prune</code>, <code>Usage</code>, <code>Clear</code>) over <code>friction.db</code> in the data dir.
+Schema versioning is <code>PRAGMA user_version</code>, currently 2, with additive <code>ALTER TABLE</code> steps in <code>Store.create</code>.
+<code>SageFs.Core/Features/LocalDataRetention.fs</code> and <code>Timeouts.fs</code> set the bounds: 30 days, 5000 rows per table, 20 version
+aggregates (<code>SAGEFS_FRICTION_MAX_AGE_DAYS</code>, <code>_MAX_ROWS</code>, <code>_MAX_AGGREGATE_VERSIONS</code>), pruned on start and every
+<code>SAGEFS_DATA_PRUNE_INTERVAL_MINUTES</code> (60). So &ldquo;local and bounded&rdquo; is true today.</li>
+<li>Reading: the MCP tools <code>get_friction_summary</code>, <code>get_friction_report</code>, <code>report_friction</code>, <code>manage_local_data</code>
+(<code>SageFs/McpTools.fs</code>, <code>manage_local_data</code> at line 1784 and <code>get_friction_summary</code> at 1866 on 2026-11-11; <code>docs/mcp-tools.md</code> line 519 says &ldquo;They don't phone home&rdquo;).
+<code>McpFrictionRecorder.Recorder.reportDirect</code> builds <code>FrictionReportWithSignals</code> (the report plus observed signals).
+<code>FrictionTelemetry</code> truncates each list in the report to 5 (<code>FrictionTelemetry.fs</code> lines 244 to 254), so the report is bounded.</li>
+<li>Sanitising: <code>SageFs.Core/Features/FrictionSanitize.fs</code>. <code>sanitizeText</code> redacts Windows, UNC and Unix paths, IPv4, emails and
+8+ character hex ids and caps text at 200 characters. <code>toOutgoing</code> builds the <code>OutgoingReport</code> (schema version 1). It stamps
+<code>SubmittedAtUtc = DateTimeOffset.UtcNow</code> inside the function, so two builds from the same data differ.</li>
+<li>View model: <code>SageFs/FrictionReviewView.fs</code> (<code>FrictionReviewSnapshot</code>, <code>build</code>, <code>withEdits</code>, <code>parseEditsJson</code>,
+<code>buildOutgoingForSend</code>).</li>
+<li>Panel: <code>renderFrictionPanel</code> (<code>DashboardFragments.fs</code> line 3150 on 2026-11-11). It shows a compact preview (top tools, editable reason
+textareas), an endpoint input and optional token input bound to <code>Signals.FrictionEndpoint</code> and <code>FrictionToken</code>, and a Send
+button whose click gathers edits with a hand-written JavaScript string in <code>Ds.onEvent</code> and posts <code>/dashboard/friction/send</code>.
+It never shows the JSON.</li>
+<li>Send: <code>createFrictionSendHandler</code> (<code>Dashboard.fs</code> line 3008 on 2026-11-11). It validates the endpoint (<code>isAllowedFrictionEndpoint</code>: https,
+or http to loopback), rebuilds the report from the store at send time, serialises with <code>frictionPayloadJson</code>
+(<code>Json.camelCase</code>), posts with <code>X-SageFs-Token</code>, and records a <code>SentReport</code> only after remote acceptance and a successful local
+write. The receipt's <code>DestinationKind</code> is the literal <code>&quot;cloudflare-worker&quot;</code> for every endpoint, and <code>DestinationUrlHash</code> is the
+endpoint's SHA-256, so the URL is never stored.</li>
+<li>Receiver: <code>friction-receiver/</code> is a Cloudflare Worker (R2 plus optional Discord) in this repository. It checks
+<code>schemaVersion</code>, returns <code>{ reportId, key }</code>. There is no SageFs-hosted instance configured by default.</li>
+<li>Visibility: the panel is <code>OptionalPanel.Friction</code>, hidden unless the tab opened <code>/dashboard?panels=friction</code>
+(<code>PanelFacts.frictionOptInOfQuery</code>), with the reason line &ldquo;hidden until reporting has a real endpoint&rdquo;. The snapshot builder
+still runs the SQLite read and the observed-signal pass on every uncached build, then <code>PanelVisibility.apply</code> discards it.</li>
+<li>Tests: <code>FrictionReviewViewTests.fs</code>, <code>FrictionSendSafetyTests.fs</code> (endpoint allow-list, sanitiser), <code>Friction*Sqlite*Tests.fs</code>.
+I found no browser test of the panel.</li>
+<li><code>.github/</code> has <code>PULL_REQUEST_TEMPLATE.md</code> and <code>workflows/</code>, no <code>ISSUE_TEMPLATE</code>.</li>
+</ul>
+<p>So the roadmap's &ldquo;show the exact payload first&rdquo; is not there: the panel shows a summary, and the bytes are built again at send.</p>
+<h2 id="design">Design</h2>
+<p>Types, in a new vertical slice <code>SageFs/FrictionSend.fs</code> (pure core plus a transport port):</p>
+<pre><code class="language-fsharp">type Destination =
+  | ToEndpoint of endpoint: Uri          // only after isAllowedFrictionEndpoint
+  | ToGitHubIssue                        // the daemon makes no network call
+  | ToFile                               // a download link; nothing leaves the daemon
+
+type PreviewId = PreviewId of string      // minted per preview
+
+type Preview =
+  { Id: PreviewId
+    Json: string                          // the exact text shown
+    Bytes: byte[]                         // UTF-8 of Json; what is sent
+    Sha256: string
+    BuiltAt: DateTimeOffset
+    Events: int
+    Feedback: int }
+
+type SendRefusal =
+  | NoPreviewForThisPage
+  | PreviewSuperseded                     // a newer preview exists for this page
+  | NothingToSend
+  | DestinationNotAllowed of why: string
+
+type SendOutcome =
+  | Sent of receipt: SentReport
+  | Refused of SendRefusal
+  | Failed of reason: string * retry: RetryAdvice   // RetrySame | EditThenRetry | DoNotRetry
+</code></pre>
+<p><code>FrictionSanitize.toOutgoing</code> takes <code>now: DateTimeOffset</code> as a parameter (clock injection), so the timestamp is part of the
+preview and the bytes are reproducible in a test. <code>FrictionSend.prepare now report edits : Preview</code> builds once.
+<code>FrictionSend.send (transport: Destination -&gt; byte[] -&gt; Task&lt;TransportResult&gt;) preview destination</code> hands the transport
+<code>preview.Bytes</code> and nothing else. The daemon holds the pending preview per page in a <code>PageChoices&lt;Preview&gt;</code> keyed by client
+id (<code>PageChoices.fs</code>, bounded). The Send POST carries the <code>PreviewId</code> and the destination; the server finds the page's preview,
+refuses on mismatch, and sends its bytes. Editing a reason posts the edit, rebuilds the preview, and morphs the <code>&lt;pre&gt;</code>.</p>
+<p>GitHub issue: a pure <code>IssueLink.build report</code> returns <code>FullBody of Uri | SummaryOnly of Uri * copyInstruction</code>, targeting
+<code>https://github.com/WillEhrendreich/SageFs/issues/new</code> with <code>title</code> and <code>body</code> query parameters, rendered as
+<code>&lt;a target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;&gt;</code>. A report too long for one URL puts a summary in the link and offers a &ldquo;copy the
+full JSON&rdquo; button for the clipboard, with the instruction to paste it. The preview says plainly that an issue is public. A
+markdown <code>ISSUE_TEMPLATE</code> is optional and not required for the prefilled link.</p>
+<p>Endpoint: today the URL is typed every time. Add a setting <code>friction.reportEndpoint</code> to the Settings panel
+(<code>more-settings-editable</code>; a value type that parses through <code>isAllowedFrictionEndpoint</code>, so an illegal URL is unrepresentable).
+The token stays a per-send signal and is never persisted.</p>
+<p>Persistence: <code>sent_reports</code> gains <code>payload_sha256 TEXT NOT NULL DEFAULT ''</code> and <code>destination TEXT NOT NULL DEFAULT ''</code>
+through a <code>user_version = 3</code> step in <code>Store.create</code>, the same additive pattern as steps 1 and 2. Old rows keep empty values; the
+panel shows &ldquo;sent before payload hashes were kept&rdquo;. <code>DestinationKind</code> becomes a DU with one exhaustive to-string
+(<code>Endpoint | GitHubIssue | File</code>), and the old literal <code>&quot;cloudflare-worker&quot;</code> is read as <code>Endpoint</code>.</p>
+<p>Visibility: once a report can go somewhere without any hosted endpoint, the &ldquo;no real endpoint&rdquo; reason no longer holds. Keep the
+panel closed by default and show it, collapsed, when <code>Events + Feedback &gt; 0</code>, with the one-line state from
+<code>dashboard-follows-context</code> (<code>FrictionNotRequested</code> becomes <code>NothingRecordedYet</code>). <code>?panels=friction</code> keeps working.</p>
+<p>Bounded and honest: the panel header shows <code>FrictionStore.Usage</code> (rows, bytes, oldest row) and the retention rule in one line, so
+&ldquo;local and bounded&rdquo; is something you can see, plus the existing <code>manage_local_data</code> clear.</p>
+<p>Cost: the snapshot builder should read the store only when the panel is shown (see Measure first).</p>
+<p>Wire and clients: dashboard-internal. <code>/dashboard/friction/send</code> is not in <code>EndpointContracts.fs</code>; <code>apiVersion</code> stays 4;
+<code>sagefs.nvim</code> and <code>sagefs-vscode</code> have no friction panel. No new MCP tool: <code>get_friction_report</code> already returns the report, and
+a tool needs a case this plan does not have. A commit that edits <code>docs/mcp-tools.md</code> or <code>DashboardTypes.fs</code> carries the trailer
+<code>Plugin: n/a dashboard only, no wire change</code>. The line in <code>docs/mcp-tools.md</code> &ldquo;They don't phone home&rdquo; stays true and gains a
+sentence: a report leaves only when you press Send, after you have read it.</p>
+<p>Files: new <code>FrictionSend.fs</code>, <code>FrictionSendRoute.fs</code> (moves the handler out of the 3816-line <code>Dashboard.fs</code>), <code>IssueLink.fs</code>;
+changed <code>FrictionSanitize.fs</code>, <code>FrictionReviewView.fs</code>, <code>FrictionSqlite.fs</code>, <code>DashboardFragments.fs</code> (friction region),
+<code>DashboardTypes.fs</code> (signals), <code>Dashboard.fs</code>, <code>SageFs.fsproj</code>, <code>docs/mcp-tools.md</code>.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>FrictionSendTests</code>: &ldquo;the bytes the transport receives are the bytes the preview showed&rdquo;. A fake transport records the bytes;
+<code>prepare</code> then <code>send</code>; assert byte equality and equality of <code>Sha256</code>. Compile-red.</li>
+<li>&ldquo;a send for a superseded preview is refused and sends nothing&rdquo;. Two previews on one page; the first id is refused; the
+transport was not called.</li>
+<li>Property over generated feedback strings built from path, email, IPv4, UNC and hex-id fragments mixed with ordinary words:
+<code>prepare</code> output contains none of the sensitive patterns, never exceeds <code>MaxTextLen</code>, and <code>Json</code> parses back to the same
+report (extends the existing sanitiser properties in <code>FrictionSendSafetyTests.fs</code>).</li>
+<li><code>IssueLink.build</code>: decoded <code>body</code> equals the preview text when it fits; when it does not, the link carries a summary and a
+copy instruction; the host is <code>github.com</code> and the path is the SageFs issues form, always.</li>
+<li><code>FrictionSqliteMigrationTests</code>: a database at <code>user_version = 2</code> opens, migrates to 3, keeps its rows, and records a receipt
+with a hash. A fresh database has the same columns.</li>
+<li>Mutation: a <code>Mutant</code> that rebuilds at send (the current behaviour) and one that skips the destination check; tests 1 and the
+existing endpoint tests must fail.</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/FrictionSendSim.fs</code>, <code>FrictionSendSimInvariants.fs</code>; tests <code>FrictionSendSimDstTests.fs</code>, after
+<code>RetentionSim.fs</code>). Pool: two pages, one store, one transport. Ops: <code>RecordEvent</code>, <code>RecordFeedback</code>, <code>Prune</code>, <code>Preview(page)</code>,
+<code>EditReason(page)</code>, <code>Send(page, destination)</code>, <code>RetryAfterFailure</code>, <code>DaemonRestart</code>. Faults from <code>FaultInjection.fs</code> on the transport:
+drop the request, drop the reply after the receiver accepted, return 5xx, duplicate. Invariants: (I1) the receiver's bytes
+equal the sending page's preview bytes at the time of Send; (I2) a receipt exists exactly when the transport reported acceptance
+and the local write succeeded, and it carries the hash of those bytes; (I3) a Send without a current preview for that page is
+refused and the transport sees nothing; (I4) after any <code>Prune</code> row counts are within the caps; (I5) no received payload matches a
+sensitive pattern. Twin: rebuild at send, which violates I1 as soon as a <code>RecordEvent</code> falls between <code>Preview</code> and <code>Send</code>. The
+clock is injected; no real waits.</p>
+<p>Outcome gate: <code>DashboardFrictionBrowserTests.fs</code>, own daemon and <code>SAGEFS_DATA_DIR</code> (<code>--integration-browser</code>), a loopback
+<code>HttpListener</code> as the receiver (<code>http://127.0.0.1:&lt;port&gt;</code> is allowed by <code>isAllowedFrictionEndpoint</code>). The store is seeded through
+<code>FrictionStore.AppendEvent</code> / <code>AppendFeedback</code> before the daemon starts. Waits: <code>waitForSSE</code> and selector-text waits; the receiver
+signals a <code>TaskCompletionSource</code> when a body arrives, and the test awaits it with <code>Task.WhenAny</code> against a progress-based
+budget. Zero console and <code>PatchElementsNoTargetsFound</code> errors.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED tests 1 and 2. Add <code>now</code> to <code>toOutgoing</code> and its callers; add <code>FrictionSend.prepare</code>/<code>send</code> with a fake transport.
+Owns <code>FrictionSanitize.fs</code>, <code>FrictionReviewView.fs</code>, <code>FrictionSend.fs</code>, their tests.</li>
+<li>Migration 3 and <code>Destination</code> in the receipt. Owns <code>FrictionSqlite.fs</code> and its tests. Parallel with 3.</li>
+<li><code>IssueLink.fs</code>, with the length experiment below. Owns <code>IssueLink.fs</code> and tests. Parallel with 2.</li>
+<li><code>FrictionSendRoute.fs</code>: preview, edit and send routes using <code>PageChoices&lt;Preview&gt;</code>, real transport with the existing
+<code>Timeouts.frictionReportPost</code>. Owns <code>FrictionSendRoute.fs</code>, <code>Dashboard.fs</code> (route list only).</li>
+<li>Panel: <code>&lt;pre&gt;</code> preview, byte count, destination chooser, three actions, in-flight <code>Ds.indicator</code>, the edit textareas posting
+through Datastar bindings instead of the hand-written script. Owns the friction region of <code>DashboardFragments.fs</code>.</li>
+<li>Settings entry for the endpoint (after <code>more-settings-editable</code> step 1).</li>
+<li>Visibility change and the docs sentence, after Will's decision.</li>
+<li>Simulation and twin; browser journey.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>How large is the worst-case <code>OutgoingReport</code>? Experiment: build a report with every list at its cap of 5, every text at 200
+characters of characters that percent-encode, serialise with <code>Json.camelCase</code>, measure the JSON and its URL-encoded length.
+Compare with the length GitHub accepts in an issue-form URL. I have not checked that limit and will not assume one. The result
+decides between <code>FullBody</code> and <code>SummaryOnly</code> as the common case.</li>
+<li>What does the hidden friction build cost per snapshot? Time <code>reportDirect</code> plus <code>ListSentReports</code> on a store at the 5000-row cap.
+If it is over a millisecond per uncached push, build the panel only when shown.</li>
+<li>Does the receiver <code>friction-receiver</code> deduplicate a retried send? Answered 2026-11-11: no. <code>src/index.ts:231</code> draws a random
+id per post and <code>makeReportId</code> (<code>:431</code>) uses it, so an &ldquo;accepted but reply lost&rdquo; retry creates two reports; an Idempotency
+header on a retry would need the receiver changed too.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>A public GitHub issue publishes the sanitised report. The sanitiser is regex-based and a free-text reason can still carry a
+secret it does not recognise. The preview is the guard; the issue path should say &ldquo;public&rdquo; next to the button.</li>
+<li>Dropping the hand-written edit-gathering script changes how reasons reach the server; the new binding needs a per-field signal
+or a per-field post. Test with several feedback entries.</li>
+<li>Depended on <code>dashboard-follows-context</code> (the friction reason) and <code>more-settings-editable</code> (the endpoint setting); both are
+Done as of 0.6.940. Nothing depends on it.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>M, about a week and a half: the pure core and the migration are small, the panel rewrite and the loopback journey are the work.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Show the panel collapsed whenever something is recorded, or keep it behind <code>?panels=friction</code> until the GitHub path has been
+used once by someone other than you? Recommend collapsed whenever recorded; it says nothing leaves until you press Send.</li>
+<li>Which GitHub repository receives the issue, and should there be an issue template with labels? Recommend the SageFs repository
+and a short template, so reports are easy to triage.</li>
+<li>Should the endpoint be a persisted setting at all, or typed per send? Recommend a persisted URL, token per send.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

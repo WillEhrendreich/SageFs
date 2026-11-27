@@ -1,0 +1,360 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/LiveTestingDiscoveryStateTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/LiveTestingDiscoveryStateTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.LiveTestingDiscoveryStateTests
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.Collections.Concurrent
+<a id="L5"></a>   5  open System.Text.Json
+<a id="L6"></a>   6  open Expecto
+<a id="L7"></a>   7  open Expecto.Flip
+<a id="L8"></a>   8  open SageFs
+<a id="L9"></a>   9  open SageFs.McpTools
+<a id="L10"></a>  10  open SageFs.Features.LiveTesting
+<a id="L11"></a>  11  open SageFs.Tests.LiveTestingTestHelpers
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  let private mkCtxWithState (state: LiveTestState) : McpContext =
+<a id="L14"></a>  14    let diagEvent = Event&lt;Features.DiagnosticsStore.T&gt;()
+<a id="L15"></a>  15    let model =
+<a id="L16"></a>  16      let initial = SageFsModel.initial()
+<a id="L17"></a>  17      { initial with
+<a id="L18"></a>  18          LiveTesting = { initial.LiveTesting with TestState = state } }
+<a id="L19"></a>  19    { FrictionStore = None
+<a id="L20"></a>  20      DiagnosticsChanged = diagEvent.Publish
+<a id="L21"></a>  21      StateChanged = None
+<a id="L22"></a>  22      SessionOps = SessionManagementOps.stub
+<a id="L23"></a>  23      SessionMap = ConcurrentDictionary&lt;string, string&gt;()
+<a id="L24"></a>  24      McpPort = 0
+<a id="L25"></a>  25      Dispatch = Some ignore
+<a id="L26"></a>  26      GetElmModel = Some (fun () -&gt; model)
+<a id="L27"></a>  27      GetElmRegions = None
+<a id="L28"></a>  28      GetWarmupContext = None
+<a id="L29"></a>  29      GetFeatureState = None; RecordEval = None
+<a id="L30"></a>  30      ActivityTracker = SageFs.AgentActivityTracker.create()
+<a id="L31"></a>  31      LiveBindings = None
+<a id="L32"></a>  32      CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
+<a id="L33"></a>  33      GetDaemonHealth = fun () -&gt; None
+<a id="L34"></a>  34      GetProcessTelemetry = fun () -&gt; None }
+<a id="L35"></a>  35  
+<a id="L36"></a>  36  let private jsonBoolField (fieldName: string) (root: JsonElement) =
+<a id="L37"></a>  37    root.GetProperty(fieldName).GetBoolean()
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  let private jsonStringField (fieldName: string) (root: JsonElement) =
+<a id="L40"></a>  40    root.GetProperty(fieldName).GetString()
+<a id="L41"></a>  41  
+<a id="L42"></a>  42  let private jsonStringArrayField (fieldName: string) (root: JsonElement) =
+<a id="L43"></a>  43    root.GetProperty(fieldName).EnumerateArray() |&gt; Seq.map (fun v -&gt; v.GetString()) |&gt; Seq.toArray
+<a id="L44"></a>  44  
+<a id="L45"></a>  45  [&lt;Tests&gt;]
+<a id="L46"></a>  46  let tests =
+<a id="L47"></a>  47    testList &quot;Live testing discovery state&quot; [
+<a id="L48"></a>  48      test &quot;inactive state is disabled&quot; {
+<a id="L49"></a>  49        LiveTestState.empty
+<a id="L50"></a>  50        |&gt; LiveTestState.discoveryState
+<a id="L51"></a>  51        |&gt; Expect.equal &quot;inactive state should be disabled&quot; LiveTestDiscoveryState.Disabled
+<a id="L52"></a>  52      }
+<a id="L53"></a>  53  
+<a id="L54"></a>  54      test &quot;active state with no discovery timestamp is discovering&quot; {
+<a id="L55"></a>  55        let state = { LiveTestState.empty with Activation = LiveTestingActivation.Active }
+<a id="L56"></a>  56        state
+<a id="L57"></a>  57        |&gt; LiveTestState.discoveryState
+<a id="L58"></a>  58        |&gt; Expect.equal &quot;active state should report discovery in progress before first discovery event&quot; LiveTestDiscoveryState.Discovering
+<a id="L59"></a>  59      }
+<a id="L60"></a>  60  
+<a id="L61"></a>  61      test &quot;active state with zero tests after discovery is ready_zero_tests&quot; {
+<a id="L62"></a>  62        let state =
+<a id="L63"></a>  63          { LiveTestState.empty with
+<a id="L64"></a>  64              Activation = LiveTestingActivation.Active
+<a id="L65"></a>  65              LastDiscoveryTime = DateTimeOffset.UtcNow }
+<a id="L66"></a>  66  
+<a id="L67"></a>  67        state
+<a id="L68"></a>  68        |&gt; LiveTestState.discoveryState
+<a id="L69"></a>  69        |&gt; Expect.equal &quot;active state should distinguish zero discovered tests after discovery ran&quot; LiveTestDiscoveryState.ReadyZeroTests
+<a id="L70"></a>  70      }
+<a id="L71"></a>  71  
+<a id="L72"></a>  72      test &quot;active state with discovered tests is ready_with_tests&quot; {
+<a id="L73"></a>  73        let testCase = mkTestCase &quot;sample test&quot; TestFramework.Expecto TestCategory.Unit
+<a id="L74"></a>  74        let state =
+<a id="L75"></a>  75          { LiveTestState.empty with
+<a id="L76"></a>  76              Activation = LiveTestingActivation.Active
+<a id="L77"></a>  77              DiscoveredTests = [| testCase |] }
+<a id="L78"></a>  78  
+<a id="L79"></a>  79        state
+<a id="L80"></a>  80        |&gt; LiveTestState.discoveryState
+<a id="L81"></a>  81        |&gt; Expect.equal &quot;discovered tests should surface a ready_with_tests state&quot; (LiveTestDiscoveryState.ReadyWithTests 1)
+<a id="L82"></a>  82      }
+<a id="L83"></a>  83  
+<a id="L84"></a>  84      test &quot;wire values are stable&quot; {
+<a id="L85"></a>  85        let cases =
+<a id="L86"></a>  86          [ LiveTestDiscoveryState.Disabled, &quot;disabled&quot;
+<a id="L87"></a>  87            LiveTestDiscoveryState.Discovering, &quot;discovering&quot;
+<a id="L88"></a>  88            LiveTestDiscoveryState.ReadyZeroTests, &quot;ready_zero_tests&quot;
+<a id="L89"></a>  89            LiveTestDiscoveryState.ReadyWithTests 2, &quot;ready_with_tests&quot; ]
+<a id="L90"></a>  90  
+<a id="L91"></a>  91        for discoveryState, expected in cases do
+<a id="L92"></a>  92          discoveryState
+<a id="L93"></a>  93          |&gt; LiveTestDiscoveryState.toWireValue
+<a id="L94"></a>  94          |&gt; Expect.equal (sprintf &quot;wire value should be pinned for %A&quot; discoveryState) expected
+<a id="L95"></a>  95      }
+<a id="L96"></a>  96  
+<a id="L97"></a>  97      test &quot;discovering hint stays generic without state context&quot; {
+<a id="L98"></a>  98        LiveTestDiscoveryState.Discovering
+<a id="L99"></a>  99        |&gt; LiveTestDiscoveryState.hint
+<a id="L100"></a> 100        |&gt; Expect.equal &quot;generic discovery hint should not assume priming is required&quot; &quot;Live testing is active and discovery is still in progress.&quot;
+<a id="L101"></a> 101      }
+<a id="L102"></a> 102  
+<a id="L103"></a> 103      test &quot;zero-test discovery hint is actionable, not a dead-end (roast UX-2)&quot; {
+<a id="L104"></a> 104        // &#39;Live testing completed discovery but found zero tests.&#39; with no cause
+<a id="L105"></a> 105        // and no next step is a dead-end. The hint must name likely causes and a
+<a id="L106"></a> 106        // concrete recovery action so a stuck user can get unstuck.
+<a id="L107"></a> 107        let hint = LiveTestDiscoveryState.hint LiveTestDiscoveryState.ReadyZeroTests
+<a id="L108"></a> 108        hint
+<a id="L109"></a> 109        |&gt; Expect.stringContains &quot;zero-test hint must name the rebuild/reload recovery action&quot; &quot;hard_reset_fsi_session&quot;
+<a id="L110"></a> 110        hint
+<a id="L111"></a> 111        |&gt; Expect.stringContains &quot;zero-test hint must name the supported frameworks so the user can check their project&quot; &quot;Expecto&quot;
+<a id="L112"></a> 112      }
+<a id="L113"></a> 113  
+<a id="L114"></a> 114      test &quot;WHY — the zero-test hint gives a person a route to the rebuild, because hard_reset_fsi_session is a tool only an agent can call&quot; {
+<a id="L115"></a> 115        let hint = LiveTestDiscoveryState.hint LiveTestDiscoveryState.ReadyZeroTests
+<a id="L116"></a> 116        [ &quot;the dashboard control&quot;, &quot;Hard Reset button in the dashboard&quot;
+<a id="L117"></a> 117          &quot;the VS Code command&quot;, &quot;SageFs: Hard Reset (Rebuild)&quot;
+<a id="L118"></a> 118          &quot;the Neovim command&quot;, &quot;:SageFsHardReset&quot;
+<a id="L119"></a> 119          &quot;the agent&#39;s tool&quot;, &quot;hard_reset_fsi_session&quot; ]
+<a id="L120"></a> 120        |&gt; List.iter (fun (route, name) -&gt; hint |&gt; Expect.stringContains (sprintf &quot;names %s&quot; route) name)
+<a id="L121"></a> 121      }
+<a id="L122"></a> 122  
+<a id="L123"></a> 123      test &quot;WHY — no live-testing discovery hint carries an em dash&quot; {
+<a id="L124"></a> 124        [ LiveTestDiscoveryState.Disabled
+<a id="L125"></a> 125          LiveTestDiscoveryState.Discovering
+<a id="L126"></a> 126          LiveTestDiscoveryState.ReadyZeroTests
+<a id="L127"></a> 127          LiveTestDiscoveryState.ReadyWithTests 3 ]
+<a id="L128"></a> 128        |&gt; List.filter (fun state -&gt; (LiveTestDiscoveryState.hint state).Contains &quot;—&quot;)
+<a id="L129"></a> 129        |&gt; Expect.isEmpty &quot;a hint with an em dash reads as machine-made&quot;
+<a id="L130"></a> 130      }
+<a id="L131"></a> 131  
+<a id="L132"></a> 132      test &quot;active state with queued discovery does not require priming eval&quot; {
+<a id="L133"></a> 133        let state =
+<a id="L134"></a> 134          { LiveTestState.empty with
+<a id="L135"></a> 135              Activation = LiveTestingActivation.Active
+<a id="L136"></a> 136              SessionDiscovery = Map.ofList [ &quot;session-1&quot;, DiscoveryProgress.InProgress ] }
+<a id="L137"></a> 137  
+<a id="L138"></a> 138        state
+<a id="L139"></a> 139        |&gt; LiveTestState.requiresPrimingEval
+<a id="L140"></a> 140        |&gt; Expect.isFalse &quot;queued discovery should clear the priming requirement&quot;
+<a id="L141"></a> 141      }
+<a id="L142"></a> 142  
+<a id="L143"></a> 143      test &quot;zero-test discovery completion bumps the discovery generation&quot; {
+<a id="L144"></a> 144        // Phase 3 RED: a completed zero-test discovery must be observable —
+<a id="L145"></a> 145        // the model must reach ReadyZeroTests AND carry a monotonic
+<a id="L146"></a> 146        // DiscoveryGeneration so clients can reject stale snapshots.
+<a id="L147"></a> 147        let initial = { LiveTestState.empty with Activation = LiveTestingActivation.Active }
+<a id="L148"></a> 148        let model =
+<a id="L149"></a> 149          { (SageFsModel.initial()) with
+<a id="L150"></a> 150              LiveTesting = { (SageFsModel.initial()).LiveTesting with TestState = initial } }
+<a id="L151"></a> 151        let model&#39;, _ =
+<a id="L152"></a> 152          SageFsUpdate.update
+<a id="L153"></a> 153            (SageFsMsg.Event (TuiEvent.TestsDiscovered (&quot;session-zero&quot;, [||])))
+<a id="L154"></a> 154            model
+<a id="L155"></a> 155  
+<a id="L156"></a> 156        let state = model&#39;.LiveTesting.TestState
+<a id="L157"></a> 157        state
+<a id="L158"></a> 158        |&gt; LiveTestState.discoveryState
+<a id="L159"></a> 159        |&gt; Expect.equal &quot;zero-test discovery should surface ready_zero_tests&quot; LiveTestDiscoveryState.ReadyZeroTests
+<a id="L160"></a> 160        state.DiscoveryGeneration
+<a id="L161"></a> 161        |&gt; Expect.equal &quot;zero-test discovery should bump the generation to 1&quot; 1L
+<a id="L162"></a> 162      }
+<a id="L163"></a> 163  
+<a id="L164"></a> 164      test &quot;re-discovery replaces the session&#39;s prior tests and bumps generation again&quot; {
+<a id="L165"></a> 165        // Phase 3 RED: discovery is REPLACEMENT state — a re-discovery that
+<a id="L166"></a> 166        // removed renamed/deleted tests must be observable via a new generation.
+<a id="L167"></a> 167        let tc1 = mkTestCase &quot;Old.Tests.one&quot; TestFramework.Expecto TestCategory.Unit
+<a id="L168"></a> 168        let tc2 = mkTestCase &quot;New.Tests.two&quot; TestFramework.Expecto TestCategory.Unit
+<a id="L169"></a> 169        let initial = { LiveTestState.empty with Activation = LiveTestingActivation.Active }
+<a id="L170"></a> 170        let baseModel =
+<a id="L171"></a> 171          { (SageFsModel.initial()) with
+<a id="L172"></a> 172              LiveTesting = { (SageFsModel.initial()).LiveTesting with TestState = initial } }
+<a id="L173"></a> 173  
+<a id="L174"></a> 174        let afterFirst, _ =
+<a id="L175"></a> 175          SageFsUpdate.update
+<a id="L176"></a> 176            (SageFsMsg.Event (TuiEvent.TestsDiscovered (&quot;session-r&quot;, [| tc1 |])))
+<a id="L177"></a> 177            baseModel
+<a id="L178"></a> 178        afterFirst.LiveTesting.TestState.DiscoveryGeneration
+<a id="L179"></a> 179        |&gt; Expect.equal &quot;first discovery should bump generation to 1&quot; 1L
+<a id="L180"></a> 180  
+<a id="L181"></a> 181        // Re-discover with a renamed test — the old test must be swept.
+<a id="L182"></a> 182        let afterSecond, _ =
+<a id="L183"></a> 183          SageFsUpdate.update
+<a id="L184"></a> 184            (SageFsMsg.Event (TuiEvent.TestsDiscovered (&quot;session-r&quot;, [| tc2 |])))
+<a id="L185"></a> 185            afterFirst
+<a id="L186"></a> 186        let state = afterSecond.LiveTesting.TestState
+<a id="L187"></a> 187        state.DiscoveryGeneration
+<a id="L188"></a> 188        |&gt; Expect.equal &quot;re-discovery should bump generation to 2&quot; 2L
+<a id="L189"></a> 189        state.DiscoveredTests
+<a id="L190"></a> 190        |&gt; Array.map (fun t -&gt; t.FullName)
+<a id="L191"></a> 191        |&gt; Expect.equal &quot;re-discovery must replace (sweep absent) rather than merge&quot; [| &quot;New.Tests.two&quot; |]
+<a id="L192"></a> 192      }
+<a id="L193"></a> 193    ]
+<a id="L194"></a> 194  
+<a id="L195"></a> 195  [&lt;Tests&gt;]
+<a id="L196"></a> 196  let mcpDiscoverySemanticsTests =
+<a id="L197"></a> 197    testList &quot;Live testing MCP discovery semantics&quot; [
+<a id="L198"></a> 198      testTask &quot;enable_live_testing explains automatic async cold-start discovery&quot; {
+<a id="L199"></a> 199        let ctx = mkCtxWithState LiveTestState.empty
+<a id="L200"></a> 200  
+<a id="L201"></a> 201        let! response = setLiveTesting ctx true
+<a id="L202"></a> 202  
+<a id="L203"></a> 203        response |&gt; Expect.stringContains &quot;enable should point callers at the status route, which is the one that exists&quot; &quot;/api/live-testing/status&quot;
+<a id="L204"></a> 204        response.Contains(&quot;get_live_test_status&quot;)
+<a id="L205"></a> 205        |&gt; Expect.isFalse &quot;enable must not name a tool the daemon does not register (there is no get_live_test_status)&quot;
+<a id="L206"></a> 206        response |&gt; Expect.stringContains &quot;enable should mention automatic initial discovery&quot; &quot;Initial discovery&quot;
+<a id="L207"></a> 207        response.Contains(&quot;no-op eval&quot;)
+<a id="L208"></a> 208        |&gt; Expect.isFalse &quot;enable should no longer claim that callers must prime discovery with a no-op eval&quot;
+<a id="L209"></a> 209      }
+<a id="L210"></a> 210  
+<a id="L211"></a> 211      testTask &quot;get_live_test_status reports pending discovery without eval priming&quot; {
+<a id="L212"></a> 212        let state = { LiveTestState.empty with Activation = LiveTestingActivation.Active }
+<a id="L213"></a> 213        let ctx = mkCtxWithState state
+<a id="L214"></a> 214  
+<a id="L215"></a> 215        let! (json: string) = getLiveTestStatus ctx &quot;copilot&quot; None
+<a id="L216"></a> 216  
+<a id="L217"></a> 217        let doc = JsonDocument.Parse(json)
+<a id="L218"></a> 218        let root = doc.RootElement
+<a id="L219"></a> 219        root |&gt; jsonStringField &quot;DiscoveryState&quot;
+<a id="L220"></a> 220        |&gt; Expect.equal &quot;cold active session should still be discovering&quot; &quot;discovering&quot;
+<a id="L221"></a> 221        root |&gt; jsonBoolField &quot;DiscoveryRequiresEval&quot;
+<a id="L222"></a> 222        |&gt; Expect.isFalse &quot;cold active session should no longer require eval priming&quot;
+<a id="L223"></a> 223        root |&gt; jsonStringField &quot;DiscoveryHint&quot;
+<a id="L224"></a> 224        |&gt; Expect.equal &quot;status hint should stay generic while discovery is pending&quot; &quot;Live testing is active and discovery is still in progress.&quot;
+<a id="L225"></a> 225      }
+<a id="L226"></a> 226  
+<a id="L227"></a> 227      testTask &quot;get_live_test_status clears the priming requirement once discovery is queued&quot; {
+<a id="L228"></a> 228        let state =
+<a id="L229"></a> 229          { LiveTestState.empty with
+<a id="L230"></a> 230              Activation = LiveTestingActivation.Active
+<a id="L231"></a> 231              SessionDiscovery = Map.ofList [ &quot;session-1&quot;, DiscoveryProgress.InProgress ] }
+<a id="L232"></a> 232        let ctx = mkCtxWithState state
+<a id="L233"></a> 233  
+<a id="L234"></a> 234        let! (json: string) = getLiveTestStatus ctx &quot;copilot&quot; None
+<a id="L235"></a> 235  
+<a id="L236"></a> 236        let doc = JsonDocument.Parse(json)
+<a id="L237"></a> 237        let root = doc.RootElement
+<a id="L238"></a> 238        root |&gt; jsonStringField &quot;DiscoveryState&quot;
+<a id="L239"></a> 239        |&gt; Expect.equal &quot;queued discovery should still report discovering&quot; &quot;discovering&quot;
+<a id="L240"></a> 240        root |&gt; jsonBoolField &quot;DiscoveryRequiresEval&quot;
+<a id="L241"></a> 241        |&gt; Expect.isFalse &quot;queued discovery should not require a priming eval&quot;
+<a id="L242"></a> 242        root |&gt; jsonStringField &quot;DiscoveryHint&quot;
+<a id="L243"></a> 243        |&gt; fun hint -&gt; hint.Contains(&quot;no-op eval&quot;)
+<a id="L244"></a> 244        |&gt; Expect.isFalse &quot;queued discovery hint should no longer mention no-op eval priming&quot;
+<a id="L245"></a> 245      }
+<a id="L246"></a> 246  
+<a id="L247"></a> 247      testTask &quot;get_test_trace reports pending discovery without eval priming&quot; {
+<a id="L248"></a> 248        let state = { LiveTestState.empty with Activation = LiveTestingActivation.Active }
+<a id="L249"></a> 249        let ctx = mkCtxWithState state
+<a id="L250"></a> 250  
+<a id="L251"></a> 251        let! (json: string) = getTestTrace ctx
+<a id="L252"></a> 252  
+<a id="L253"></a> 253        let doc = JsonDocument.Parse(json)
+<a id="L254"></a> 254        let root = doc.RootElement
+<a id="L255"></a> 255        root |&gt; jsonStringField &quot;DiscoveryState&quot;
+<a id="L256"></a> 256        |&gt; Expect.equal &quot;trace should report discovery in progress&quot; &quot;discovering&quot;
+<a id="L257"></a> 257        root |&gt; jsonBoolField &quot;DiscoveryRequiresEval&quot;
+<a id="L258"></a> 258        |&gt; Expect.isFalse &quot;trace should no longer surface priming requirement&quot;
+<a id="L259"></a> 259        root |&gt; jsonStringField &quot;DiscoveryHint&quot;
+<a id="L260"></a> 260        |&gt; Expect.equal &quot;trace hint should stay generic while discovery is pending&quot; &quot;Live testing is active and discovery is still in progress.&quot;
+<a id="L261"></a> 261      }
+<a id="L262"></a> 262  
+<a id="L263"></a> 263      testTask &quot;get_test_trace clears the priming requirement once discovery is queued&quot; {
+<a id="L264"></a> 264        let state =
+<a id="L265"></a> 265          { LiveTestState.empty with
+<a id="L266"></a> 266              Activation = LiveTestingActivation.Active
+<a id="L267"></a> 267              SessionDiscovery = Map.ofList [ &quot;session-1&quot;, DiscoveryProgress.InProgress ] }
+<a id="L268"></a> 268        let ctx = mkCtxWithState state
+<a id="L269"></a> 269  
+<a id="L270"></a> 270        let! (json: string) = getTestTrace ctx
+<a id="L271"></a> 271  
+<a id="L272"></a> 272        let doc = JsonDocument.Parse(json)
+<a id="L273"></a> 273        let root = doc.RootElement
+<a id="L274"></a> 274        root |&gt; jsonStringField &quot;DiscoveryState&quot;
+<a id="L275"></a> 275        |&gt; Expect.equal &quot;trace should still report discovery in progress&quot; &quot;discovering&quot;
+<a id="L276"></a> 276        root |&gt; jsonBoolField &quot;DiscoveryRequiresEval&quot;
+<a id="L277"></a> 277        |&gt; Expect.isFalse &quot;trace should clear priming once discovery is queued&quot;
+<a id="L278"></a> 278        root |&gt; jsonStringField &quot;DiscoveryHint&quot;
+<a id="L279"></a> 279        |&gt; fun hint -&gt; hint.Contains(&quot;no-op eval&quot;)
+<a id="L280"></a> 280        |&gt; Expect.isFalse &quot;trace hint should no longer mention no-op eval when discovery is already queued&quot;
+<a id="L281"></a> 281      }
+<a id="L282"></a> 282  
+<a id="L283"></a> 283      testTask &quot;get_live_test_status surfaces the last decision so callers can see when a rerun was exact versus conservative&quot; {
+<a id="L284"></a> 284        let decision =
+<a id="L285"></a> 285          LiveTestingDecision.fromSelection
+<a id="L286"></a> 286            (RerunCause.FileSaved &quot;src/Module.fs&quot;)
+<a id="L287"></a> 287            SelectionPrecision.ConservativeFallback
+<a id="L288"></a> 288            [ &quot;Module.add&quot; ]
+<a id="L289"></a> 289            [| &quot;Module.Tests.should_add&quot; |]
+<a id="L290"></a> 290            [| &quot;Architecture.Tests.should_hold&quot; |]
+<a id="L291"></a> 291            &quot;The dependency graph could not narrow this compiled-file change, so SageFs conservatively queued all discovered tests behind a rebuild.&quot;
+<a id="L292"></a> 292        let state =
+<a id="L293"></a> 293          { LiveTestState.empty with
+<a id="L294"></a> 294              Activation = LiveTestingActivation.Active
+<a id="L295"></a> 295              LastDecision = Some decision }
+<a id="L296"></a> 296        let ctx = mkCtxWithState state
+<a id="L297"></a> 297  
+<a id="L298"></a> 298        let! (json: string) = getLiveTestStatus ctx &quot;copilot&quot; None
+<a id="L299"></a> 299  
+<a id="L300"></a> 300        let doc = JsonDocument.Parse(json)
+<a id="L301"></a> 301        try
+<a id="L302"></a> 302          let root = doc.RootElement
+<a id="L303"></a> 303          let lastDecision = root.GetProperty(&quot;LastDecision&quot;)
+<a id="L304"></a> 304          lastDecision |&gt; jsonStringField &quot;Precision&quot;
+<a id="L305"></a> 305          |&gt; Expect.equal &quot;status should expose fallback precision explicitly&quot; &quot;conservative_fallback&quot;
+<a id="L306"></a> 306          lastDecision |&gt; jsonStringField &quot;Trust&quot;
+<a id="L307"></a> 307          |&gt; Expect.equal &quot;status should expose approximate trust explicitly&quot; &quot;fresh_approximate&quot;
+<a id="L308"></a> 308          lastDecision |&gt; jsonStringField &quot;Cause&quot;
+<a id="L309"></a> 309          |&gt; Expect.equal &quot;status should expose the rerun cause&quot; &quot;file_saved&quot;
+<a id="L310"></a> 310          lastDecision |&gt; jsonStringField &quot;FilePath&quot;
+<a id="L311"></a> 311          |&gt; Expect.equal &quot;status should preserve the changed file path&quot; &quot;src/Module.fs&quot;
+<a id="L312"></a> 312          lastDecision |&gt; jsonStringArrayField &quot;ChangedSymbols&quot;
+<a id="L313"></a> 313          |&gt; Expect.equal &quot;status should preserve changed symbols&quot; [| &quot;Module.add&quot; |]
+<a id="L314"></a> 314          lastDecision |&gt; jsonStringArrayField &quot;SelectedTests&quot;
+<a id="L315"></a> 315          |&gt; Expect.equal &quot;status should preserve selected tests&quot; [| &quot;Module.Tests.should_add&quot; |]
+<a id="L316"></a> 316          lastDecision |&gt; jsonStringArrayField &quot;DeferredTests&quot;
+<a id="L317"></a> 317          |&gt; Expect.equal &quot;status should preserve deferred tests&quot; [| &quot;Architecture.Tests.should_hold&quot; |]
+<a id="L318"></a> 318        finally
+<a id="L319"></a> 319          doc.Dispose()
+<a id="L320"></a> 320      }
+<a id="L321"></a> 321  
+<a id="L322"></a> 322      testTask &quot;get_test_trace surfaces the last decision so ambient status can explain why live testing stayed quiet&quot; {
+<a id="L323"></a> 323        let decision =
+<a id="L324"></a> 324          LiveTestingDecision.fromSelection
+<a id="L325"></a> 325            (RerunCause.KeystrokeBuffered &quot;src/Architecture.fs&quot;)
+<a id="L326"></a> 326            SelectionPrecision.SuppressedByPolicy
+<a id="L327"></a> 327            [ &quot;Architecture.Rule&quot; ]
+<a id="L328"></a> 328            [||]
+<a id="L329"></a> 329            [| &quot;Architecture.Tests.should_hold&quot; |]
+<a id="L330"></a> 330            &quot;Affected tests were intentionally deferred by the current run policy, so ambient live testing stayed quiet on purpose.&quot;
+<a id="L331"></a> 331        let state =
+<a id="L332"></a> 332          { LiveTestState.empty with
+<a id="L333"></a> 333              Activation = LiveTestingActivation.Active
+<a id="L334"></a> 334              LastDecision = Some decision }
+<a id="L335"></a> 335        let ctx = mkCtxWithState state
+<a id="L336"></a> 336  
+<a id="L337"></a> 337        let! (json: string) = getTestTrace ctx
+<a id="L338"></a> 338  
+<a id="L339"></a> 339        let doc = JsonDocument.Parse(json)
+<a id="L340"></a> 340        try
+<a id="L341"></a> 341          let root = doc.RootElement
+<a id="L342"></a> 342          let lastDecision = root.GetProperty(&quot;LastDecision&quot;)
+<a id="L343"></a> 343          lastDecision |&gt; jsonStringField &quot;Precision&quot;
+<a id="L344"></a> 344          |&gt; Expect.equal &quot;trace should expose suppression precision&quot; &quot;suppressed_by_policy&quot;
+<a id="L345"></a> 345          lastDecision |&gt; jsonStringField &quot;Trust&quot;
+<a id="L346"></a> 346          |&gt; Expect.equal &quot;trace should expose suppressed trust&quot; &quot;suppressed&quot;
+<a id="L347"></a> 347          lastDecision |&gt; jsonStringField &quot;Cause&quot;
+<a id="L348"></a> 348          |&gt; Expect.equal &quot;trace should expose buffered keystroke cause&quot; &quot;keystroke_buffered&quot;
+<a id="L349"></a> 349          lastDecision |&gt; jsonStringField &quot;Reason&quot;
+<a id="L350"></a> 350          |&gt; Expect.stringContains &quot;trace should preserve the human explanation&quot; &quot;stayed quiet on purpose&quot;
+<a id="L351"></a> 351        finally
+<a id="L352"></a> 352          doc.Dispose()
+<a id="L353"></a> 353      }
+<a id="L354"></a> 354    ]
+<a id="L355"></a> 355  
+</pre></body></html>

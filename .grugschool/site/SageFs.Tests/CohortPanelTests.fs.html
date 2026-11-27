@@ -1,0 +1,363 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/CohortPanelTests.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/CohortPanelTests.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Cohort dashboard panel (cohort-integration-plan.md Slice 4): pure render
+<a id="L2"></a>   2  /// tests for `renderCohortPanel`. These drive `Cohort.decide`/`project`
+<a id="L3"></a>   3  /// directly to build sample frames — no owner, no daemon — the same &quot;pure
+<a id="L4"></a>   4  /// core, no IO&quot; discipline `CohortOwnerTests.fs` uses, applied to the render
+<a id="L5"></a>   5  /// side instead of the actor side.
+<a id="L6"></a>   6  module SageFs.Tests.CohortPanelTests
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  open System
+<a id="L9"></a>   9  open Expecto
+<a id="L10"></a>  10  open Expecto.Flip
+<a id="L11"></a>  11  open Falco.Markup
+<a id="L12"></a>  12  open SageFs
+<a id="L13"></a>  13  open SageFs.Cohort
+<a id="L14"></a>  14  open SageFs.Measures
+<a id="L15"></a>  15  open SageFs.MemberTable
+<a id="L16"></a>  16  open SageFs.Server
+<a id="L17"></a>  17  open SageFs.Server.DashboardFragments
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  let private render (node: XmlNode) = renderNode node
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  let private epoch = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+<a id="L22"></a>  22  let private alice = MemberId.Minted &quot;alice&quot;
+<a id="L23"></a>  23  let private bob = MemberId.Minted &quot;bob&quot;
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  /// These panel fixtures drive the pure core with no session and no working
+<a id="L26"></a>  26  /// directory, so the cohort is the v1 machine-wide one — the scope
+<a id="L27"></a>  27  /// `frameAfterWith` opens below. A `Repository` or `Named` scope would make every
+<a id="L28"></a>  28  /// panel test a test of scoping rather than of rendering.
+<a id="L29"></a>  29  let private machine = CohortScope.Machine
+<a id="L30"></a>  30  
+<a id="L31"></a>  31  /// Folds `decide` over a fixed command list starting from an empty state —
+<a id="L32"></a>  32  /// no owner, no ledger, no IO — then projects the resulting `LedgerHead`
+<a id="L33"></a>  33  /// into a `CohortFrame` exactly as `CohortOwner.frameOf` does. `snapshots`
+<a id="L34"></a>  34  /// is `project`&#39;s other input — the per-session Pass/Fail/Stale test
+<a id="L35"></a>  35  /// outcomes that become the frame&#39;s matrix bitplanes (&#167;5.7); `frameAfter`
+<a id="L36"></a>  36  /// passes none, for tests that don&#39;t care about the matrix.
+<a id="L37"></a>  37  let private frameAfterWith (commands: CohortCommand&lt;MemberId&gt; list) (snapshots: SessionSnapshot&lt;MemberId&gt;[]) : CohortFrame&lt;MemberId&gt; =
+<a id="L38"></a>  38    let finalState, seq =
+<a id="L39"></a>  39      commands
+<a id="L40"></a>  40      |&gt; List.fold
+<a id="L41"></a>  41        (fun (state, seq) cmd -&gt;
+<a id="L42"></a>  42          match decide epoch [| byte seq |] state cmd with
+<a id="L43"></a>  43          | Ok(newState, _, _) -&gt; newState, seq + 1L&lt;ledgerSeq&gt;
+<a id="L44"></a>  44          | Error err -&gt; failwithf &quot;unexpected refusal building test frame: %A&quot; err)
+<a id="L45"></a>  45        (CohortState.forScope machine, 0L&lt;ledgerSeq&gt;)
+<a id="L46"></a>  46    project { Seq = (if seq = 0L&lt;ledgerSeq&gt; then 0L&lt;ledgerSeq&gt; else seq - 1L&lt;ledgerSeq&gt;); State = finalState } snapshots
+<a id="L47"></a>  47  
+<a id="L48"></a>  48  let private frameAfter (commands: CohortCommand&lt;MemberId&gt; list) : CohortFrame&lt;MemberId&gt; =
+<a id="L49"></a>  49    frameAfterWith commands [||]
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  /// The same fold as `frameAfterWith`, opened at `scope` rather than at
+<a id="L52"></a>  52  /// `machine`. This exists for the scope cases at the foot of the list and
+<a id="L53"></a>  53  /// nothing else: every panel test above is about RENDERING a frame, and one
+<a id="L54"></a>  54  /// machine-wide cohort renders them all, so threading a `scope` argument
+<a id="L55"></a>  55  /// through `frameAfter` would put a choice on every call site with no
+<a id="L56"></a>  56  /// assertion behind it. The reducer refuses a command naming a different scope
+<a id="L57"></a>  57  /// than the one the cohort was opened at, so this helper cannot build a frame
+<a id="L58"></a>  58  /// whose commands and state disagree — the fold&#39;s `failwithf` says so loudly
+<a id="L59"></a>  59  /// rather than quietly projecting a frame that never existed.
+<a id="L60"></a>  60  let private frameIn (scope: CohortScope) (commands: CohortCommand&lt;MemberId&gt; list) : CohortFrame&lt;MemberId&gt; =
+<a id="L61"></a>  61    let finalState, seq =
+<a id="L62"></a>  62      commands
+<a id="L63"></a>  63      |&gt; List.fold
+<a id="L64"></a>  64        (fun (state, seq) cmd -&gt;
+<a id="L65"></a>  65          match decide epoch [| byte seq |] state cmd with
+<a id="L66"></a>  66          | Ok(newState, _, _) -&gt; newState, seq + 1L&lt;ledgerSeq&gt;
+<a id="L67"></a>  67          | Error err -&gt; failwithf &quot;unexpected refusal building test frame: %A&quot; err)
+<a id="L68"></a>  68        (CohortState.forScope scope, 0L&lt;ledgerSeq&gt;)
+<a id="L69"></a>  69    project { Seq = (if seq = 0L&lt;ledgerSeq&gt; then 0L&lt;ledgerSeq&gt; else seq - 1L&lt;ledgerSeq&gt;); State = finalState } [||]
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  let private emptyFrame : CohortFrame&lt;MemberId&gt; =
+<a id="L72"></a>  72    project (replayHead []) [||]
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  [&lt;Tests&gt;]
+<a id="L75"></a>  75  let cohortPanelTests =
+<a id="L76"></a>  76    testList &quot;Cohort dashboard panel&quot; [
+<a id="L77"></a>  77  
+<a id="L78"></a>  78      testCase &quot;WHY — a conductor whose connection is gone is named in the seat line with the command that replaces it&quot; &lt;| fun _ -&gt;
+<a id="L79"></a>  79        let frame =
+<a id="L80"></a>  80          frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
+<a id="L81"></a>  81                       CohortCommand.Join(bob, JoinableRole.Implementer, None, machine) ]
+<a id="L82"></a>  82        let silent = Features.CohortStatusText.HolderSilence.SilentSince(epoch, epoch.Add Timeouts.cohortLeaseWindow)
+<a id="L83"></a>  83        let html = renderCohortPanelFor silent (epoch.AddMinutes 12.0) frame |&gt; render
+<a id="L84"></a>  84        html |&gt; Expect.stringContains &quot;the holder is named as silent&quot; &quot;silent for 12 min&quot;
+<a id="L85"></a>  85        html |&gt; Expect.stringContains &quot;and the command to replace it is on the panel&quot; (sprintf &quot;--replace %s&quot; (MemberId.display alice))
+<a id="L86"></a>  86        (renderCohortPanel frame |&gt; render).Contains &quot;--replace&quot; |&gt; Expect.isFalse &quot;a holder nobody calls silent gets no replace advice&quot;
+<a id="L87"></a>  87  
+<a id="L88"></a>  88      testCase &quot;WHY — an empty cohort renders a tasteful empty state, never a blank or broken panel&quot; &lt;| fun _ -&gt;
+<a id="L89"></a>  89        let html = renderCohortPanel emptyFrame |&gt; render
+<a id="L90"></a>  90        html |&gt; Expect.stringContains &quot;shows the panel heading with zero members&quot; &quot;Agent team — 0 members&quot;
+<a id="L91"></a>  91        html |&gt; Expect.stringContains &quot;explains how to join, instead of rendering nothing&quot; &quot;join_cohort&quot;
+<a id="L92"></a>  92  
+<a id="L93"></a>  93      testCase &quot;WHY — a member who LEFT is not counted as a member, so the panel can go away&quot; &lt;| fun _ -&gt;
+<a id="L94"></a>  94        // `frame.MemberIds` deliberately keeps a departed member (a claim they held must stay
+<a id="L95"></a>  95        // resolvable). The heading counted THAT array, so it said &quot;Agent team — 1 member&quot; after the
+<a id="L96"></a>  96        // only member had left, contradicted the VACANT conductor line beside it, and the panel
+<a id="L97"></a>  97        // could never disappear — which read as &quot;the dashboard is not updating&quot;.
+<a id="L98"></a>  98        let m = MemberId.Minted &quot;agent-1&quot;
+<a id="L99"></a>  99        let frame =
+<a id="L100"></a> 100          frameAfter
+<a id="L101"></a> 101            [ CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
+<a id="L102"></a> 102              CohortCommand.Depart(m, machine) ]
+<a id="L103"></a> 103        let html = renderCohortPanel frame |&gt; render
+<a id="L104"></a> 104        html |&gt; Expect.stringContains &quot;the heading counts only PRESENT members&quot; &quot;Agent team — 0 members&quot;
+<a id="L105"></a> 105        html |&gt; Expect.stringContains &quot;so the panel falls back to its empty state&quot; &quot;join_cohort&quot;
+<a id="L106"></a> 106  
+<a id="L107"></a> 107      testCase &quot;WHY — a claim whose holder DEPARTED renders as an orphan, and says so&quot; &lt;| fun _ -&gt;
+<a id="L108"></a> 108        // The counterexample to the fix above, and the reason the holder index must not be
+<a id="L109"></a> 109        // bounded by the PRESENT count: `MemberIds` keeps departed members, but DEPARTING
+<a id="L110"></a> 110        // ORPHANS the claim (`ClaimState.Orphaned`), which is what sets `ClaimHolderIndex` to
+<a id="L111"></a> 111        // -1. So the row must fall through to the orphan label, not name a holder — and it must
+<a id="L112"></a> 112        // still be RENDERED, which is what the `hasAnythingToShow` gate protects: a cohort with
+<a id="L113"></a> 113        // no present members and one orphaned claim still has something to say.
+<a id="L114"></a> 114        let m = MemberId.Minted &quot;agent-1&quot;
+<a id="L115"></a> 115        let frame =
+<a id="L116"></a> 116          frameAfter
+<a id="L117"></a> 117            // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
+<a id="L118"></a> 118            [ CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
+<a id="L119"></a> 119              CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
+<a id="L120"></a> 120              CohortCommand.AcquireClaim(m, ClaimScope.File &quot;src/F1.fs&quot;, &quot;editing&quot;, machine)
+<a id="L121"></a> 121              CohortCommand.Depart(m, machine)
+<a id="L122"></a> 122              CohortCommand.Depart(bob, machine) ]
+<a id="L123"></a> 123        let html = renderCohortPanel frame |&gt; render
+<a id="L124"></a> 124        html |&gt; Expect.stringContains &quot;the claim is still counted&quot; &quot;Claims (1)&quot;
+<a id="L125"></a> 125        html |&gt; Expect.stringContains &quot;and is labelled orphaned, not dropped&quot; &quot;orphaned&quot;
+<a id="L126"></a> 126        (html.Contains &quot;held by agent-1&quot;)
+<a id="L127"></a> 127        |&gt; Expect.isFalse &quot;an orphaned claim names no holder — the holder has gone&quot;
+<a id="L128"></a> 128  
+<a id="L129"></a> 129      testCase &quot;WHY — a burst of orphaned claims renders a BOUNDED list with an honest overflow line, never 43 rows&quot; &lt;| fun _ -&gt;
+<a id="L130"></a> 130        // The live symptom: 43 orphaned claims, hours old, all listed. Each of
+<a id="L131"></a> 131        // 43 members holds one claim, then departs (orphaning it).
+<a id="L132"></a> 132        let members = [ for i in 1 .. 43 -&gt; MemberId.Minted (sprintf &quot;agent-%d&quot; i) ]
+<a id="L133"></a> 133        let frame =
+<a id="L134"></a> 134          frameAfter
+<a id="L135"></a> 135            // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
+<a id="L136"></a> 136            [ yield CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
+<a id="L137"></a> 137              for m in members -&gt; CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
+<a id="L138"></a> 138              for i, m in List.indexed members -&gt; CohortCommand.AcquireClaim(m, ClaimScope.File (sprintf &quot;src/F%d.fs&quot; i), &quot;editing&quot;, machine)
+<a id="L139"></a> 139              for m in members -&gt; CohortCommand.Depart(m, machine)
+<a id="L140"></a> 140              yield CohortCommand.Depart(bob, machine) ]
+<a id="L141"></a> 141        let html = renderCohortPanel frame |&gt; render
+<a id="L142"></a> 142        html |&gt; Expect.stringContains &quot;the heading still reports the TRUE total&quot; &quot;Claims (43)&quot;
+<a id="L143"></a> 143        let cap = Features.CohortBoundedView.rowCap
+<a id="L144"></a> 144        (html.Split(&quot;fence &quot;).Length - 1)
+<a id="L145"></a> 145        |&gt; Expect.equal &quot;only `rowCap` claim rows are drawn&quot; cap
+<a id="L146"></a> 146        html |&gt; Expect.stringContains &quot;the overflow line says how many were hidden and why&quot; (sprintf &quot;+%d more claims (%d orphaned)&quot; (43 - cap) (43 - cap))
+<a id="L147"></a> 147        html |&gt; Expect.stringContains &quot;members are bounded the same way&quot; (sprintf &quot;+%d more members (%d departed)&quot; (44 - cap) (44 - cap))
+<a id="L148"></a> 148  
+<a id="L149"></a> 149      testCase &quot;WHY — get_cohort_status text is bounded the same way, with the true totals and a &#39;+N more&#39; line&quot; &lt;| fun _ -&gt;
+<a id="L150"></a> 150        let members = [ for i in 1 .. 43 -&gt; MemberId.Minted (sprintf &quot;agent-%d&quot; i) ]
+<a id="L151"></a> 151        let frame =
+<a id="L152"></a> 152          frameAfter
+<a id="L153"></a> 153            // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
+<a id="L154"></a> 154            [ yield CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
+<a id="L155"></a> 155              for m in members -&gt; CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
+<a id="L156"></a> 156              for i, m in List.indexed members -&gt; CohortCommand.AcquireClaim(m, ClaimScope.File (sprintf &quot;src/F%d.fs&quot; i), &quot;editing&quot;, machine)
+<a id="L157"></a> 157              for m in members -&gt; CohortCommand.Depart(m, machine)
+<a id="L158"></a> 158              yield CohortCommand.Depart(bob, machine) ]
+<a id="L159"></a> 159        let text = Features.CohortStatusText.render frame
+<a id="L160"></a> 160        let cap = Features.CohortBoundedView.rowCap
+<a id="L161"></a> 161        text |&gt; Expect.stringContains &quot;the header keeps the true claim total&quot; &quot;Claims (43):&quot;
+<a id="L162"></a> 162        (text.Split(&quot;held-by=&quot;).Length - 1) |&gt; Expect.equal &quot;only `rowCap` claim rows are listed&quot; cap
+<a id="L163"></a> 163        text |&gt; Expect.stringContains &quot;the hidden claims are counted, not dropped&quot; (sprintf &quot;+%d more claims (%d orphaned)&quot; (43 - cap) (43 - cap))
+<a id="L164"></a> 164  
+<a id="L165"></a> 165      testCase &quot;WHY — a joined member renders their id and role&quot; &lt;| fun _ -&gt;
+<a id="L166"></a> 166        let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ]
+<a id="L167"></a> 167        let html = renderCohortPanel frame |&gt; render
+<a id="L168"></a> 168        html |&gt; Expect.stringContains &quot;shows the singular member count in the heading&quot; &quot;Agent team — 1 member&quot;
+<a id="L169"></a> 169        html |&gt; Expect.stringContains &quot;shows the member&#39;s display id&quot; (MemberId.display alice)
+<a id="L170"></a> 170        html |&gt; Expect.stringContains &quot;shows the member&#39;s role&quot; &quot;Implementer&quot;
+<a id="L171"></a> 171  
+<a id="L172"></a> 172      testCase &quot;WHY — two members pluralize the heading count&quot; &lt;| fun _ -&gt;
+<a id="L173"></a> 173        let frame =
+<a id="L174"></a> 174          frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine); CohortCommand.Join(bob, JoinableRole.Verifier, None, machine) ]
+<a id="L175"></a> 175        let html = renderCohortPanel frame |&gt; render
+<a id="L176"></a> 176        html |&gt; Expect.stringContains &quot;pluralizes members in the heading&quot; &quot;Agent team — 2 members&quot;
+<a id="L177"></a> 177        html |&gt; Expect.stringContains &quot;shows the second member&#39;s role&quot; &quot;Verifier&quot;
+<a id="L178"></a> 178  
+<a id="L179"></a> 179      testCase &quot;WHY — a held claim renders its scope and the holder&#39;s display id, not the raw MemberId case&quot; &lt;| fun _ -&gt;
+<a id="L180"></a> 180        let frame =
+<a id="L181"></a> 181          frameAfter
+<a id="L182"></a> 182            [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
+<a id="L183"></a> 183              CohortCommand.AcquireClaim(alice, ClaimScope.File &quot;src/Foo.fs&quot;, &quot;editing&quot;, machine) ]
+<a id="L184"></a> 184        let html = renderCohortPanel frame |&gt; render
+<a id="L185"></a> 185        html |&gt; Expect.stringContains &quot;shows the claimed file path&quot; &quot;src/Foo.fs&quot;
+<a id="L186"></a> 186        html |&gt; Expect.stringContains &quot;shows who holds the claim&quot; (sprintf &quot;held by %s&quot; (MemberId.display alice))
+<a id="L187"></a> 187  
+<a id="L188"></a> 188      testCase &quot;WHY — the ledger version in the panel is the frame&#39;s Version (the ledger Seq), not a fabricated counter&quot; &lt;| fun _ -&gt;
+<a id="L189"></a> 189        let frame =
+<a id="L190"></a> 190          frameAfter
+<a id="L191"></a> 191            [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
+<a id="L192"></a> 192              CohortCommand.AcquireClaim(alice, ClaimScope.Project &quot;src/Foo.fsproj&quot;, &quot;working&quot;, machine) ]
+<a id="L193"></a> 193        frame.Version |&gt; Expect.equal &quot;two applied commands land ledger seq 1 (0-indexed)&quot; 1L&lt;ledgerSeq&gt;
+<a id="L194"></a> 194        let html = renderCohortPanel frame |&gt; render
+<a id="L195"></a> 195        html |&gt; Expect.stringContains &quot;renders the ledger version&quot; (sprintf &quot;Ledger v%d&quot; (int64 frame.Version))
+<a id="L196"></a> 196  
+<a id="L197"></a> 197      testCase &quot;WHY — renderMainContent always includes the cohort panel, so it can never be a blank/missing sidebar section&quot; &lt;| fun _ -&gt;
+<a id="L198"></a> 198        let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Observer, None, machine) ]
+<a id="L199"></a> 199        let cohortPanel = renderCohortPanel frame
+<a id="L200"></a> 200        let snap : DashboardTypes.DashboardSnapshot =
+<a id="L201"></a> 201          { DashboardTypes.DashboardSnapshot.Version = &quot;0.0.0&quot;
+<a id="L202"></a> 202            InView = FixtureViews.none
+<a id="L203"></a> 203            SessionId = &quot;&quot;; WorkingDir = &quot;&quot;
+<a id="L204"></a> 204            WarmupProgress = &quot;&quot;; WorkflowLabel = &quot;Interactive&quot;
+<a id="L205"></a> 205            EvalStats = FixtureStats.noEvals
+<a id="L206"></a> 206            AlarmPanel = Elem.div [] []; DaemonHealth = Elem.div [] []
+<a id="L207"></a> 207            FailureNarrativesPanel = Elem.div [] []; DiagnosticsPanel = Elem.div [] []
+<a id="L208"></a> 208            FilmstripPanel = Elem.div [] []; ThemeName = &quot;default&quot;; ConnectionLabel = None
+<a id="L209"></a> 209            HotReloadPanel = Elem.div [] []; LiveTestingPanel = Elem.div [] []
+<a id="L210"></a> 210            SessionContextPanel = Elem.div [] []; OutputPanel = Elem.div [] []
+<a id="L211"></a> 211            SessionsPanel = Elem.div [] []; SessionPicker = Elem.div [] []
+<a id="L212"></a> 212            ThemePicker = Elem.div [] []; ThemeVars = Elem.div [] []
+<a id="L213"></a> 213            BindingsPanel = Elem.div [] []; FrictionPanel = Elem.div [] []
+<a id="L214"></a> 214            CohortPanel = cohortPanel
+<a id="L215"></a> 215            HygienePanel = Elem.div [] []
+<a id="L216"></a> 216            ActiveProject = None; ProjectRoles = []; App = AppRun.AppRunState.NotRunning
+<a id="L217"></a> 217            EvalToPixelP50Ms = None; EvalToPixelP99Ms = None }
+<a id="L218"></a> 218        let html = renderMainContent snap |&gt; render
+<a id="L219"></a> 219        html |&gt; Expect.stringContains &quot;renderMainContent carries the cohort-panel dom id&quot; &quot;cohort-panel&quot;
+<a id="L220"></a> 220        html |&gt; Expect.stringContains &quot;renderMainContent carries the joined member&#39;s id&quot; (MemberId.display alice)
+<a id="L221"></a> 221  
+<a id="L222"></a> 222      // &#167;6.5 &quot;Matrix view — a picture, with a text fallback&quot; (Phase 2 item 16).
+<a id="L223"></a> 223      testCase &quot;WHY — a frame with projected test outcomes renders the matrix picture and its text fallback&quot; &lt;| fun _ -&gt;
+<a id="L224"></a> 224        let snapshots =
+<a id="L225"></a> 225          [| { Member = None; SessionId = &quot;integration&quot;; Generation = 1L
+<a id="L226"></a> 226               PassingTests = [ Cohort.TestId &quot;t1&quot; ]; FailingTests = [ Cohort.TestId &quot;t2&quot; ]; StaleTests = [] }
+<a id="L227"></a> 227             { Member = Some alice; SessionId = &quot;sess-alice&quot;; Generation = 1L
+<a id="L228"></a> 228               PassingTests = [ Cohort.TestId &quot;t1&quot; ]; FailingTests = []; StaleTests = [ Cohort.TestId &quot;t2&quot; ] } |]
+<a id="L229"></a> 229        let frame = frameAfterWith [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ] snapshots
+<a id="L230"></a> 230        frame.TestIds.Length |&gt; Expect.equal &quot;two distinct tests were projected&quot; 2
+<a id="L231"></a> 231        let html = renderCohortPanel frame |&gt; render
+<a id="L232"></a> 232        html |&gt; Expect.stringContains &quot;carries the cohort-matrix dom id&quot; &quot;cohort-matrix&quot;
+<a id="L233"></a> 233        html |&gt; Expect.stringContains &quot;embeds the matrix as an inline PNG data URI, no served route&quot; &quot;data:image/png;base64,&quot;
+<a id="L234"></a> 234        html |&gt; Expect.stringContains &quot;labels the text fallback&quot; &quot;Text fallback&quot;
+<a id="L235"></a> 235        html
+<a id="L236"></a> 236        |&gt; Expect.stringContains
+<a id="L237"></a> 237          &quot;the visible text fallback is exactly CohortMatrixRender.toCharGrid&#39;s own output&quot;
+<a id="L238"></a> 238          (Features.CohortMatrixRender.toCharGrid frame.Pass frame.Fail frame.Stale)
+<a id="L239"></a> 239  
+<a id="L240"></a> 240      testCase &quot;WHY — a frame with zero projected test outcomes renders no matrix section at all&quot; &lt;| fun _ -&gt;
+<a id="L241"></a> 241        let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ]
+<a id="L242"></a> 242        frame.TestIds.Length |&gt; Expect.equal &quot;no snapshots were projected&quot; 0
+<a id="L243"></a> 243        let html = renderCohortPanel frame |&gt; render
+<a id="L244"></a> 244        (html.Contains &quot;cohort-matrix&quot;) |&gt; Expect.isFalse &quot;no matrix dom id when there are no test outcomes to show&quot;
+<a id="L245"></a> 245        (html.Contains &quot;data:image/png&quot;) |&gt; Expect.isFalse &quot;no PNG data URI when there are no test outcomes to show&quot;
+<a id="L246"></a> 246  
+<a id="L247"></a> 247      // ── Scope ──────────────────────────────────────────────────────────────
+<a id="L248"></a> 248      //
+<a id="L249"></a> 249      // Everything above builds ONE machine-wide cohort, which is what a v1
+<a id="L250"></a> 250      // panel fixture was. These cases are the only ones that talk about two,
+<a id="L251"></a> 251      // and they assert the thing the scope gate exists for: two cohorts that
+<a id="L252"></a> 252      // cannot see each other. `machine` stays the right choice above — a
+<a id="L253"></a> 253      // `Repository` scope there would make each of them a test of scoping
+<a id="L254"></a> 254      // rather than a test of the rendering it was written for.
+<a id="L255"></a> 255  
+<a id="L256"></a> 256      testCase &quot;WHY — the same member in two different scopes is two independent cohorts, not one shared table&quot; &lt;| fun _ -&gt;
+<a id="L257"></a> 257        let repoX = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/x&quot;
+<a id="L258"></a> 258        let repoY = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/y&quot;
+<a id="L259"></a> 259        let frameX = frameIn repoX [ CohortCommand.Join(alice, JoinableRole.Implementer, None, repoX) ]
+<a id="L260"></a> 260        let frameY = frameIn repoY [ CohortCommand.Join(bob, JoinableRole.Verifier, None, repoY) ]
+<a id="L261"></a> 261        // The panel is rendered from ONE frame, so if the scopes had collapsed
+<a id="L262"></a> 262        // into one cohort the member list would carry both names.
+<a id="L263"></a> 263        let htmlX = renderCohortPanel frameX |&gt; render
+<a id="L264"></a> 264        htmlX |&gt; Expect.stringContains &quot;the first scope&#39;s member is present in its own frame&quot; (MemberId.display alice)
+<a id="L265"></a> 265        (htmlX.Contains(MemberId.display bob)) |&gt; Expect.isFalse &quot;the other scope&#39;s member is NOT in this frame&quot;
+<a id="L266"></a> 266        htmlX |&gt; Expect.stringContains &quot;and it is genuinely that scope&#39;s cohort, not an empty one&quot; &quot;Agent team — 1 member&quot;
+<a id="L267"></a> 267        // Symmetrically: bob&#39;s cohort holds bob and has never heard of alice.
+<a id="L268"></a> 268        let htmlY = renderCohortPanel frameY |&gt; render
+<a id="L269"></a> 269        htmlY |&gt; Expect.stringContains &quot;the second scope&#39;s member is present in its own frame&quot; (MemberId.display bob)
+<a id="L270"></a> 270        (htmlY.Contains(MemberId.display alice)) |&gt; Expect.isFalse &quot;the first scope&#39;s member is NOT in this frame&quot;
+<a id="L271"></a> 271        // Each cohort&#39;s conductor seat is its OWN: alice binds one in repoX and
+<a id="L272"></a> 272        // bob binds one in repoY. Shared, bob would be refused as joining a
+<a id="L273"></a> 273        // cohort whose seat is already filled.
+<a id="L274"></a> 274        frameX.Conductor |&gt; Expect.equal &quot;repoX&#39;s conductor seat is bound by its own first joiner&quot; (ConductorBinding.Bound alice)
+<a id="L275"></a> 275        frameY.Conductor |&gt; Expect.equal &quot;repoY&#39;s conductor seat is bound by its own first joiner&quot; (ConductorBinding.Bound bob)
+<a id="L276"></a> 276  
+<a id="L277"></a> 277      testCase &quot;WHY — a command addressed to a different scope is refused WrongCohortScope, so two cohorts cannot cross-contaminate&quot; &lt;| fun _ -&gt;
+<a id="L278"></a> 278        let repoX = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/x&quot;
+<a id="L279"></a> 279        let repoY = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/y&quot;
+<a id="L280"></a> 280        // repoX&#39;s cohort: alice has joined and holds a claim.
+<a id="L281"></a> 281        let state =
+<a id="L282"></a> 282          [ CohortCommand.Join(alice, JoinableRole.Implementer, None, repoX)
+<a id="L283"></a> 283            CohortCommand.AcquireClaim(alice, ClaimScope.File &quot;src/Foo.fs&quot;, &quot;editing&quot;, repoX) ]
+<a id="L284"></a> 284          |&gt; List.fold
+<a id="L285"></a> 285            (fun state cmd -&gt;
+<a id="L286"></a> 286              match decide epoch [| byte 0 |] state cmd with
+<a id="L287"></a> 287              | Ok(newState, _, _) -&gt; newState
+<a id="L288"></a> 288              | Error err -&gt; failwithf &quot;unexpected refusal building the fixture cohort: %A&quot; err)
+<a id="L289"></a> 289            (CohortState.forScope repoX)
+<a id="L290"></a> 290        // A claim over a file in /tmp/y, sent INTO repoX&#39;s cohort. It is refused
+<a id="L291"></a> 291        // for the scope, not for the path — a crossing command must not get far
+<a id="L292"></a> 292        // enough to become a row in this cohort&#39;s claim table.
+<a id="L293"></a> 293        match decide epoch [| byte 3 |] state (CohortCommand.AcquireClaim(bob, ClaimScope.File &quot;src/Other.fs&quot;, &quot;editing&quot;, repoY)) with
+<a id="L294"></a> 294        | Error(CohortError.WrongCohortScope(requested, cohort)) -&gt;
+<a id="L295"></a> 295          requested |&gt; Expect.equal &quot;the refusal names the scope the command was addressed to&quot; repoY
+<a id="L296"></a> 296          cohort |&gt; Expect.equal &quot;and the scope of the cohort that refused it&quot; repoX
+<a id="L297"></a> 297        | other -&gt; failtestf &quot;expected WrongCohortScope, got %A&quot; other
+<a id="L298"></a> 298        let html = renderCohortPanel (frameIn repoX []) |&gt; render
+<a id="L299"></a> 299        (html.Contains(MemberId.display bob)) |&gt; Expect.isFalse &quot;the refused command left no member in the cohort&quot;
+<a id="L300"></a> 300        (html.Contains(&quot;src/Other.fs&quot;)) |&gt; Expect.isFalse &quot;the refused command left no claim in the cohort&quot;
+<a id="L301"></a> 301  
+<a id="L302"></a> 302      testCase &quot;WHY — the same path spelled two ways is ONE cohort, so canonicalization is what stops an agent escaping its own claim table&quot; &lt;| fun _ -&gt;
+<a id="L303"></a> 303        // Under PerRepository, a directory with no .git anywhere above it has no
+<a id="L304"></a> 304        // repository, so the fallback is the path itself as a `Named` scope —
+<a id="L305"></a> 305        // which is exactly the case that has to be canonicalized: without it,
+<a id="L306"></a> 306        // &quot;/tmp/x&quot; and &quot;/tmp/x/&quot; would be two cohorts holding one repository&#39;s
+<a id="L307"></a> 307        // claims, and the collision `CohortScope` exists to remove would come
+<a id="L308"></a> 308        // back wearing a trailing separator.
+<a id="L309"></a> 309        let plain = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/x&quot;
+<a id="L310"></a> 310        let trailing = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/x/&quot;
+<a id="L311"></a> 311        let roundabout = Scope.ofWorkingDirectory Scope.PerRepository &quot;/tmp/x/../x&quot;
+<a id="L312"></a> 312        Scope.equal plain trailing |&gt; Expect.isTrue &quot;a trailing separator is the same scope, not a second cohort&quot;
+<a id="L313"></a> 313        Scope.equal plain roundabout |&gt; Expect.isTrue &quot;a path that walks through .. and back is the same scope&quot;
+<a id="L314"></a> 314        // And the consequences in the reducer, not just in the label: the same
+<a id="L315"></a> 315        // member joining under two spellings is a DUPLICATE join, because it is
+<a id="L316"></a> 316        // one cohort — not two clean memberships.
+<a id="L317"></a> 317        let state =
+<a id="L318"></a> 318          match decide epoch [| byte 0 |] (CohortState.forScope plain) (CohortCommand.Join(alice, JoinableRole.Implementer, None, trailing)) with
+<a id="L319"></a> 319          | Ok(newState, _, _) -&gt; newState
+<a id="L320"></a> 320          | Error err -&gt; failwithf &quot;unexpected refusal joining under the second spelling: %A&quot; err
+<a id="L321"></a> 321        match decide epoch [| byte 1 |] state (CohortCommand.Join(alice, JoinableRole.Verifier, None, roundabout)) with
+<a id="L322"></a> 322        | Error(CohortError.DuplicateJoin who) -&gt; who |&gt; Expect.equal &quot;the second join names the member that was already there&quot; alice
+<a id="L323"></a> 323        | other -&gt; failtestf &quot;expected DuplicateJoin for the same member under a second spelling, got %A&quot; other
+<a id="L324"></a> 324  
+<a id="L325"></a> 325      testCase &quot;WHY — a Machine scope is one cohort whatever path an agent says it is in, so a working directory cannot fork the machine-wide cohort&quot; &lt;| fun _ -&gt;
+<a id="L326"></a> 326        // The whole-machine scope is not a function of any path, which is the
+<a id="L327"></a> 327        // contrast with the case above: renaming a checkout must not renumber the
+<a id="L328"></a> 328        // machine cohort&#39;s ledger or empty its claim table.
+<a id="L329"></a> 329        let wholeMachine = Scope.ofWorkingDirectory Scope.WholeMachine &quot;/tmp/x&quot;
+<a id="L330"></a> 330        wholeMachine |&gt; Expect.equal &quot;any working directory maps to the one machine scope&quot; CohortScope.Machine
+<a id="L331"></a> 331        Scope.equal wholeMachine CohortScope.Machine |&gt; Expect.isTrue &quot;and it is the machine scope, not a path-derived one&quot;
+<a id="L332"></a> 332        // The proof that matters is in the reducer, not the label: there is one
+<a id="L333"></a> 333        // machine cohort however it is spelled, so a claim on a path another
+<a id="L334"></a> 334        // member already holds collides in ONE claim table.
+<a id="L335"></a> 335        let state =
+<a id="L336"></a> 336          [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
+<a id="L337"></a> 337            CohortCommand.AcquireClaim(alice, ClaimScope.File &quot;src/Foo.fs&quot;, &quot;editing&quot;, machine)
+<a id="L338"></a> 338            // bob joins BEFORE he claims: the reducer refuses a claim from a
+<a id="L339"></a> 339            // non-member before it ever looks at the claim table, so the
+<a id="L340"></a> 340            // fixture has to be a well-formed cohort or this would assert
+<a id="L341"></a> 341            // MemberNotPresent and prove nothing about sharing.
+<a id="L342"></a> 342            CohortCommand.Join(bob, JoinableRole.Verifier, None, machine) ]
+<a id="L343"></a> 343          |&gt; List.fold
+<a id="L344"></a> 344            (fun state cmd -&gt;
+<a id="L345"></a> 345              match decide epoch [| byte 0 |] state cmd with
+<a id="L346"></a> 346              | Ok(newState, _, _) -&gt; newState
+<a id="L347"></a> 347              | Error err -&gt; failwithf &quot;unexpected refusal building the machine cohort: %A&quot; err)
+<a id="L348"></a> 348            (CohortState.forScope machine)
+<a id="L349"></a> 349        // bob claims the file alice already holds. He is refused, and the refusal
+<a id="L350"></a> 350        // names HER — one shared table, whichever directory either of them says
+<a id="L351"></a> 351        // they are working in.
+<a id="L352"></a> 352        match decide epoch [| byte 1 |] state (CohortCommand.AcquireClaim(bob, ClaimScope.File &quot;src/Foo.fs&quot;, &quot;editing&quot;, machine)) with
+<a id="L353"></a> 353        | Error(CohortError.ClaimConflict(claimed, holder)) -&gt;
+<a id="L354"></a> 354          claimed |&gt; Expect.equal &quot;the conflict names the path both members claimed&quot; (ClaimScope.File &quot;src/Foo.fs&quot;)
+<a id="L355"></a> 355          holder |&gt; Expect.equal &quot;and the member already holding it&quot; alice
+<a id="L356"></a> 356        | other -&gt; failtestf &quot;expected ClaimConflict on the machine cohort, got %A&quot; other
+<a id="L357"></a> 357    ]
+<a id="L358"></a> 358  
+</pre></body></html>

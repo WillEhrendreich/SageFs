@@ -1,0 +1,52 @@
+---
+tier: 4
+requires: daemon-worker-model
+concepts: watcher-single-owner, directory-claim-attribution, watcher-edge-bounds
+covers: SageFs.Core/LiveTestWatcherCore.fs, SageFs/DaemonMode.fs, SageFs.Core/Timeouts.fs
+---
+
+# one mailbox owns every live-test file watch
+
+## why
+
+Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads. `LiveTestWatcherCore.apply` makes the state decision without IO (SageFs.Core/LiveTestWatcherCore.fs:89#happens). The daemon's `MailboxProcessor` owns the watcher handles, pending paths and debounce timer, while callbacks only post messages (SageFs/DaemonMode.fs:1410#Impure). FIFO ordering puts a queued save behind the message that removed its directory claim.
+
+A watched directory can have several session claimants. `sessionsForPath` resolves the deepest claimed directory, and the daemon attributes a reload to every session that claims it (SageFs.Core/LiveTestWatcherCore.fs:118#owning, SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath). The fallback directory claims no session. It can dispatch `FileContentChanged`, but it cannot invent a `FileReloaded` owner (SageFs.Core/LiveTestWatcherCore.fs:119#wins).
+
+The watcher boundary decides whether a save can be seen. A burst settles after the 75 ms debounce (SageFs.Core/Timeouts.fs:360#liveTestWatcherDebounce). The watcher includes `FileName` events because editors such as `sed -i` save by renaming a temporary file over the source (SageFs/DaemonMode.fs:1449#safely). It passes an overflow callback and the configured buffer size, so a full buffer produces a warning that events may have been lost (SageFs/DaemonMode.fs:1459#DevReload.DevReloadConfig.defaults.FileWatcherBufferSizeBytes). A source at or above 1 MiB is dropped before the daemon reads it (SageFs/DaemonMode.fs:1503#SageFs.FileWatcher.WatchDrop.FileTooLarge).
+
+## what breaks
+
+A callback that mutates watcher state races the debounce drain. A save from a removed session can reach a new claimant or keep a dead watch alive.
+
+Attributing a path to one guessed session breaks isolation when two sessions share a directory. Attributing a fallback save to a fabricated session gives an unrelated worker credit for the edit.
+
+Watching writes alone misses rename saves. Ignoring overflow turns lost events into a silent stale result. Reading an oversized source without a guard makes one editor action allocate a large daemon buffer.
+
+## where it fits
+
+Read SageFs.Core/LiveTestWatcherCore.fs first, then the actor shell in SageFs/DaemonMode.fs. Grug reads `worktree-session-roots` for the checkout rule that prunes foreign file events. `buffer-vs-disk-freshness` explains what the worker does with text after the watcher accepts a path.
+
+## try it
+
+Save a small source file with `sed -i`. The operating system reports a rename, so the watcher needs its `FileName` subscription. Fill the watcher buffer and the overflow callback warns that some saves may be lost. Save a 2 MiB source file and the drain drops it as `FileTooLarge` before `ReadAllText`.
+
+The decisive line is SageFs/DaemonMode.fs:1449#safely.
+
+```proof
+grep -n "let startWatcher" SageFs/DaemonMode.fs
+---
+1445:      let startWatcher (dir: string) =
+```
+
+The build widens the watcher setup to the rename comment, overflow callback and buffer configuration.
+
+The decisive line is SageFs/DaemonMode.fs:1498#LiveTestBuildInput.WatchedFile.Source.
+
+```proof
+grep -n "fi.Length >= 1_048_576L" SageFs/DaemonMode.fs
+---
+1503:            | true when fi.Length >= 1_048_576L -> dropped SageFs.FileWatcher.WatchDrop.FileTooLarge
+```
+
+The build widens the source branch to the size guard. The daemon reads content only after the file passes that guard.

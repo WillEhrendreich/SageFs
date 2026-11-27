@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Check a whole project with some files replaced, without building</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="check-a-whole-project-with-some-files-replaced-without-building">Check a whole project with some files replaced, without building</h1>
+<p>Roadmap item: <code>project-check-with-overlays</code> (Next, Repl). Plan written 2026-11-07 against master 27163dfa.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898.</p>
+<p>What changed since the plan was written. <code>small-default-tool-list</code> is Built (<code>docs/roadmap.md:181</code>), so nothing blocks the tool registration any more. The registered count is 74, not 72 (<code>seat_conductor</code> and <code>profile</code> landed), and the budgets are <code>RatchetBudgets.toolList</code>: full catalog 38,286 characters, starter list 5,395 (<code>SageFs.Tests/RatchetBudgets.fs:462</code>). The patch file still says 72 to 73; apply it as 74 to 75. <code>SageFs/McpTools.fs</code> had uncommitted edits in the working tree today (<code>withEcho</code> to <code>withEchoResult</code> on the session tools); <code>list_references</code> at <code>:2544</code> still uses <code>withEcho</code>, so the patch applies as written, but coordinate the commit with that work.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An agent calls <code>check_project</code> with a project path and zero or more overlays and gets the project's diagnostics without a build and without a session, in seconds, where today it runs <code>dotnet build</code> for minutes. Gate: <code>ToolSurfaceHonestyTests</code>, <code>McpWireProtocolTests</code>, <code>McpToolGateTests</code>, <code>ToolDescriptionTests</code> and <code>McpAffordanceHardeningTests</code> green with the new name in the default suite; <code>SageFs.Tests/CheckProjectMsBuildTests.fs:24</code> (<code>Integration.hostCaseTask</code>, <code>--integration-host</code>) extended to call the tool over MCP; and one <code>sagefs call check_project</code> from a shell returning <code>Clean</code> for <code>SageFs.Core/SageFs.Core.fsproj</code>. Measured, written here: the cold and warm cost on <code>SageFs.Tests.fsproj</code> on a quiet machine. Linux only; the design-time MSBuild run should be the same on Windows and is unmeasured there.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Pure: <code>SageFs.Core/Features/ProjectCheckCore.fs</code> (fsproj <code>:253</code>). Tests <code>SageFs.Tests/ProjectCheckTests.fs</code> (fsproj <code>:158</code>): lists &ldquo;overlays&rdquo;, &ldquo;compiler arguments&rdquo;, &ldquo;what the MSBuild run said&rdquo;, &ldquo;arguments kept between calls&rdquo;, &ldquo;referenced projects&rdquo;.</li>
+<li>Effect: <code>SageFs.Core/Features/CheckProject.fs:42</code> <code>runDotnet</code> (drains stderr, kills the tree on cancel), <code>:119</code> the arguments run under <code>Timeouts.projectArgumentsRun</code>, <code>:247</code> the reference build under <code>projectReferenceBuild</code>, <code>:325</code> the <code>CacheHolder&lt;FSharpChecker&gt;</code>, <code>:365</code> <code>GetProjectOptionsFromCommandLineArgs</code>. The entry the patch calls is <code>CheckProject.answer</code> <code>[not re-read today; grep &quot;let answer&quot;]</code>. Waits: <code>SageFs.Core/Timeouts.fs:674</code> 2 min, <code>:678</code> 10 min, <code>:682</code> 3 min.</li>
+<li>Compiler cases: <code>SageFs.Tests/CheckProjectCompilerTests.fs:56</code> (six, default suite). Sim: <code>SageFs.Simulation/ProjectCheckSim.fs</code>, <code>SageFs.Tests/ProjectCheckSimTests.fs:28</code> (eight named scenarios and the property).</li>
+<li>No tool: <code>grep check_project SageFs/McpTools.fs</code> is empty, and <code>docs/mcp-tools.md</code> has no row.</li>
+<li>The seven places: <code>SageFs/McpTools.fs:2544</code> (<code>list_references</code>, the neighbour). <code>SageFs.Core/Affordances.fs:192</code> (gate), <code>:651</code> <code>ToolName.ListReferences</code>, <code>:743</code> <code>toToolName</code>, <code>:820</code> <code>all</code>. <code>SageFs.Core/Capability.fs:186</code> is the <code>SessionRead</code> list and <code>:441</code> the list of every session tool: add to neither; the <code>ReadsDirectory</code> tag and <code>ToolClass.CodeAnalysis</code> list are the targets <code>[grep them; not re-read]</code>. Docs: <code>docs/mcp-tools.md:128</code> (&ldquo;74 tools&rdquo;), <code>:351</code> (the <code>check_fsharp_code</code> row to sit beside), <code>:1257</code> (&ldquo;Adding a tool&rdquo;, the seven places); <code>Readme.md:59,553</code>. Tables: <code>SageFs.Tests/ToolDescriptionTests.fs:59</code> <code>requiredParamsByTool</code>, <code>:245</code> the count case; <code>McpAffordanceHardeningTests.fs:238</code> expects 74.</li>
+<li><code>SageFs.Core/ToolList.fs:11</code> <code>starterTools</code> (nine). <code>check_project</code> is not in it and should stay out: the starter list is for a first session.</li>
+<li>No tool in <code>McpTools.fs</code> takes a <code>CancellationToken</code> today (grep is empty), so the patch's claim that the SDK binds it is unproven.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>(measure, no code) Twice, cold then warm, with <code>uptime</code> load under 2: <code>time dotnet msbuild SageFs.Tests/SageFs.Tests.fsproj -nodeReuse:false -t:ResolveReferences,FindReferenceAssembliesForReferences,BeforeBuild,BeforeCompile,CoreCompile -p:DesignTimeBuild=true -p:SkipCompilerExecution=true -p:ProvideCommandLineArgs=true -p:BuildProjectReferences=false -getTargetResult:CoreCompile</code>. Write both numbers under &ldquo;Measure first&rdquo;. A cold run near <code>projectArgumentsRun</code> (2 min) is a question for Will before step 2.</li>
+<li>(edge, RED) <code>ToolDescriptionTests.fs</code> count 74 to 75 with a <code>// + check_project: ...</code> comment line, <code>McpAffordanceHardeningTests.fs:238</code> 74 to 75, <code>requiredParamsByTool</code> row <code>&quot;check_project&quot;, set [&quot;project&quot;]</code>. Red: no such tool.</li>
+<li>(edge) Apply the patch's sections 1 to 5 (tool, gate, name, routing kind, class). Run <code>--ratchets</code>: if <code>toolList</code> goes red, the description pushed the catalog over 38,286; trim it (the patch says which sentences go first). Never raise the budget by hand.</li>
+<li>(edge, measure) Cancellation: start a daemon from the Release build on a free port, call the tool through <code>sagefs call</code>, send <code>notifications/cancelled</code>, watch the <code>dotnet msbuild</code> child exit. If the SDK does not bind the token, drop the parameter and say so in the description and in this plan.</li>
+<li>(docs) The patch's section 6, with 75 on every page <code>ToolSurfaceHonestyTests</code> reads.</li>
+<li>(test) Extend <code>CheckProjectMsBuildTests.fs</code> to call the tool through <code>McpClient.CallToolAsync</code> (as <code>EvalReachesRunningAppTests.fs:67</code> does) with one breaking overlay and assert the diagnostic names the project's own path and line.</li>
+<li>(finish) Landmark <code>(landmark &quot;SageFs.Core/Features/CheckProject.fs&quot; &quot;answer&quot;)</code> in <code>scripts/roadmap/RoadmapItems.fs</code>, <code>dotnet fsi scripts/gen-roadmap.fsx</code>, this plan's Status to Done, delete the patch file. One commit with the trailer the patch gives.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: a session on <code>SageFs.Tests</code>; <code>CheckProject.answer</code> can be evaluated against a fixture project with <code>send_fsharp_code</code> before the tool exists.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (tool list, file size, tool surface honesty).</li>
+<li>Inner loop: <code>--summary --filter-test-list &quot;check_project&quot;</code> and <code>--filter-test-list &quot;project check&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (the count tables and wire tests live there), then <code>--integration-host --summary</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>RatchetBudgets.toolList</code> only goes down. A 770-character description is about 2% of the catalog; measure, do not guess.</li>
+<li><code>McpTools.fs</code> and <code>docs/mcp-tools.md</code> are wire files: <code>Plugin:</code> trailer, plugin first (nothing to add to the plugin unless it gains a command).</li>
+<li><code>RetiredToolNameTests</code> refuses a retired name; <code>check_project</code> should be new <code>[not verified; the suite will say]</code>.</li>
+<li>Commit the two test tables and <code>SageFs.Tests.fsproj</code> whole.</li>
+<li>The three <code>Timeouts</code> entries have no environment override; adding one needs <code>docs/configuration.md</code> regenerated by <code>scripts/gen-configuration-doc.fsx</code>.</li>
+<li>The design-time run writes <code>obj/&lt;config&gt;/&lt;tfm&gt;/*.AssemblyInfo.fs</code> and the <code>AssemblyAttributes.fs</code> when missing. A test that asserts &ldquo;nothing written&rdquo; allows those two.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>S to M: a day for steps 1 to 5, a day for step 6. Step 1 first. The first commit is step 2's RED.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>The transparent compiler's <code>FSharpProjectSnapshot</code> (in-memory overlays, no temp files): another backend; the overlay directory is documented.</li>
+<li>A worker-side check: it needs a session, which the item is for avoiding.</li>
+<li>FsiMcp's own figures for the comparison page: Will's go and a sandbox first.</li>
+</ul>
+<p>DECISIONS: the two under &ldquo;Decisions for Will&rdquo; below stand. Recommendation unchanged: the check runs in the daemon with one held checker, and a stale referenced project is built once with the reply saying so.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">In progress (the core, its simulation and the effect module are in; the tool registration is unblocked since <code>small-default-tool-list</code> went Built, see the Work order)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;"><code>cohort/p4-projectcheck</code> in <code>$SCRATCH/cohort/p4-projectcheck</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">8f82c052 (the effect module, the compiler cases and the MSBuild integration case). Before it: ee598f22 (the decisions), a0189416 (the simulation).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run the Work order's step 1 measurement, then apply <code>docs/plans/project-check-with-overlays-tool-patch.txt</code> with the counts read as 74 to 75 (<code>small-default-tool-list</code> has landed; it holds the seven declarations in the order <code>docs/mcp-tools.md</code> gives, the description, and the commit trailer). Then run the real <code>dotnet msbuild</code> path once against <code>SageFs.Tests.fsproj</code> on a quiet machine for the &ldquo;Measure first&rdquo; numbers, and add an <code>--integration-host</code> journey that starts from a restored fixture project, since the in-process cases build their arguments by hand. Then the roadmap landmark and Status <code>Done</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, the packet agent: overlays are written as stable files under a per-project directory in the temp folder and the compiler is given those paths, instead of the transparent compiler's in-memory snapshot (see &ldquo;Overlays&rdquo;). Arguments come from a child <code>dotnet msbuild</code> process, never from MSBuild loaded into the daemon. The held checker lives in the daemon and reuses the resident-bytes ceiling and idle retention that <code>list_references</code> uses. The three new waits in <code>Timeouts</code> (<code>projectArgumentsRun</code>, <code>projectReferenceBuild</code>, <code>projectCheck</code>) take no environment override yet: a variable needs a line in <code>docs/configuration.md</code>, which <code>scripts/gen-configuration-doc.fsx</code> writes with a link to a landed commit.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The design-time MSBuild run writes <code>obj/&lt;config&gt;/&lt;tfm&gt;/&lt;Project&gt;.AssemblyInfo.fs</code> and the <code>AssemblyAttributes.fs</code> file when they are missing. It builds nothing else, and the plan keeps those two files as the cost of the run. A module named <code>ProjectCheck</code> cannot exist beside <code>SymbolReferences.ProjectCheck</code>, the union the <code>list_references</code> path already has (FS0250), so the effect module is <code>CheckProject</code>. <code>ReferencePathWithRefAssemblies</code> carries <code>MSBuildSourceProjectFile</code> on every project reference, direct or not, so one run gives the project-to-output pairs and <code>-getItem:ProjectReference</code> is not needed. A project built from outside after the one above it leaves the one above behind its reference, so a project's inputs include the outputs of what it references (<code>Staleness.inputsOf</code>).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="why-this-item-exists">Why this item exists</h2>
+<p>FsiMcp 0.3.0 has a <code>check_project</code> tool (read from its source and <code>docs/fsimcp-comparison.md</code> on 2026-11-07). It type-checks a whole F# project with some files replaced by text the caller sends, without building, and without touching the REPL session. The question it answers is &ldquo;does the project still compile with this file changed&rdquo;. An agent about to land an edit asks it instead of running <code>dotnet build</code>, which is minutes on a loaded machine and writes to <code>bin</code> and <code>obj</code>.</p>
+<p>SageFs cannot answer that question today. <code>check_fsharp_code</code> checks a snippet against the session's context and says nothing about the files of the project. A build answers it and costs a build. The compiler call that would answer it exists twice in the tree, and both callers are bound to a loaded session (below).</p>
+<h2 id="what-exists-today-checked-in-the-tree">What exists today (checked in the tree)</h2>
+<ul>
+<li><code>SageFs.Core/Features/CallerCheck.fs</code>, <code>compilerAnswerAsync</code> (line 197) calls <code>projectChecker.Value.ParseAndCheckProject options</code> (line 200) under <code>Timeouts.callerCheck</code>, with a checker of its own made with <code>FSharpChecker.Create(projectCacheSize = 3)</code>. It reads <code>GetAllUsesOfAllSymbols</code> and the error lines of <code>results.Diagnostics</code>. It takes <code>FSharpProjectOptions</code> from the caller.</li>
+<li><code>SageFs.Core/Features/SymbolReferenceCheck.fs</code>, <code>checkProject</code> (line 112) calls <code>checker.ParseAndCheckProject options</code> through a held checker, <code>SymbolReferenceCheck.cache</code>, which is a <code>CacheHolder&lt;FSharpChecker&gt;</code> with a resident-bytes ceiling, an idle retention (<code>Timeouts.referencesCacheRetention</code>) and a sweep timer. It also takes <code>FSharpProjectOptions</code> from the caller.</li>
+<li>Both get their options from the worker's loaded session (<code>ActorCreation.CheckOptions</code>, produced by Ionide.ProjInfo, with <code>ManualProjectParse</code> as the fallback in <code>SageFs.Core/ProjectLoading.fs</code>). A project with no session has no options, and a session's options are the ones the session was started with, so they do not follow an edit to the <code>.fsproj</code>.</li>
+<li>Nothing in the tree runs MSBuild's design-time path to get compiler arguments. I searched <code>SageFs</code>, <code>SageFs.Core</code>, <code>SageFs.Host</code> and <code>scripts</code> for <code>ProvideCommandLineArgs</code>, <code>SkipCompilerExecution</code> and <code>GetProjectOptionsFromCommandLineArgs</code> and found no use in code.</li>
+<li><code>Timeouts</code> has <code>callerCheck</code> (three single-file checks) and <code>referencesCheck</code> (60 s, all projects). Neither names this wait.</li>
+</ul>
+<h2 id="what-was-probed-2026-11-07-throwaway-two-project-lab-under-the-scratchpad-sdk-11.0.100-rc">What was probed (2026-11-07, throwaway two-project lab under the scratchpad, SDK 11.0.100-rc)</h2>
+<p><code>dotnet msbuild App.fsproj -t:ResolveReferences,FindReferenceAssembliesForReferences,BeforeBuild,BeforeCompile,CoreCompile -p:DesignTimeBuild=true -p:SkipCompilerExecution=true -p:ProvideCommandLineArgs=true -p:BuildProjectReferences=false -getTargetResult:CoreCompile -getItem:ReferencePathWithRefAssemblies -getProperty:MSBuildAllProjects,Configuration</code> run from the project directory:</p>
+<ul>
+<li><code>CoreCompile</code> succeeds without compiling and returns the Fsc command line as items. Each item's <code>Identity</code> is one argument: <code>--define:...</code>, <code>--langversion:11</code>, <code>-r:&lt;path&gt;</code> (169 of them, framework reference assemblies, FSharp.Core and the referenced project's reference assembly under its <code>obj/&lt;config&gt;/&lt;tfm&gt;/ref/</code>), and the source files last, relative to the project directory (<code>A.fs</code>, <code>Program.fs</code>) plus the generated <code>obj/.../App.AssemblyInfo.fs</code> and <code>.NETCoreApp,Version=v10.0.AssemblyAttributes.fs</code>.</li>
+<li><code>FullPath</code> on the items resolves against the process's current directory, so it is wrong for options and cannot be used for sources. The run starts in the project directory and the reader resolves each source from <code>Identity</code> itself.</li>
+<li>Without <code>FindReferenceAssembliesForReferences</code> the run returned no <code>-r:</code> at all (it answered Success with an empty reference list). That failure is silent, so the reader refuses an argument list with no <code>-r:</code> for FSharp.Core.</li>
+<li><code>MSBuildAllProjects</code> lists every project, props and targets file the evaluation read (the <code>.fsproj</code>, <code>Directory.Build.props</code>, <code>Directory.Build.targets</code>, <code>Directory.Packages.props</code>, <code>obj/*.nuget.g.targets</code> and the SDK's own). That list is the cache's fingerprint input, so a change to any file that shaped the arguments refreshes them with no hand-kept list of file names.</li>
+<li>With <code>BuildProjectReferences=false</code> the run does not build the referenced project. Its <code>-r:</code> path was a reference assembly that did not exist yet: that is how a stale or never-built reference shows.</li>
+</ul>
+<p>A timing figure taken on this machine while its load average was above 40 is not written down. The command to measure is under &ldquo;Measure first&rdquo;.</p>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>An agent calls <code>check_project</code> with a project path and zero or more overlays (path and text). The reply is the diagnostics of the project's compile as the compiler sees it with those files replaced: for each one the path, line, column, end line, end column, severity, code and message, plus a verdict (<code>Clean</code>, <code>HasErrors</code>, or a typed refusal). Nothing is built into <code>bin</code>, no session is used, and the REPL session of the caller is untouched.</p>
+<ul>
+<li>A second call on the same project with a different overlay does not run MSBuild again and does not recheck the files before the overlay.</li>
+<li>A change to the project file, <code>Directory.Build.props</code>, <code>Directory.Build.targets</code>, <code>Directory.Packages.props</code> or a restore's <code>nuget.g.targets</code> makes the next call run MSBuild again. Any other change does not.</li>
+<li>A referenced project whose reference assembly is missing or older than its sources is built once before the check, and the reply says so. A referenced project that is current is not built.</li>
+<li><code>notifications/cancelled</code> for the call stops the MSBuild process (the whole process tree) or the compiler check, and the reply says which it stopped.</li>
+<li>An overlay for a file the project does not compile is refused with the project's file list, and so is the same path twice. A wrong overlay never reaches the compiler.</li>
+<li>The diagnostics are typed. The check carries a bound from <code>Timeouts</code>, and a check that ran out of time returns <code>TimedOut</code> with the files it had finished, not a hang and not an empty <code>Clean</code>.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Pure, <code>SageFs.Core/Features/ProjectCheckCore.fs</code>, no dependency past FSharp.Core and <code>SageFs.Json</code>:</p>
+<ul>
+<li><code>Severity</code> (closed DU, one <code>Severity.toWord</code>), <code>CheckDiagnostic</code> (path, line, column, end line, end column, severity, code, message), <code>Overlay</code>, <code>OverlayRefusal</code>.</li>
+<li><code>CompilerArguments.ofIdentities</code>: splits the identities of <code>CoreCompile</code> into options and sources, resolves sources against the project directory, and refuses an empty source list or a list with no FSharp.Core reference, each with its own reason.</li>
+<li><code>MsBuildFacts.read</code>: reads the JSON of the design-time run (through <code>SageFs.Json</code>) into the arguments, the project references, the fingerprint inputs and the configuration, or a typed refusal when the target failed.</li>
+<li><code>Fingerprint</code>: the (path, last write, length) of every file in <code>MSBuildAllProjects</code>, the project file, the restore's <code>project.assets.json</code>, and the places a file would be read from if it existed (<code>Directory.Build.props</code>, <code>Directory.Build.targets</code>, <code>Directory.Packages.props</code> and <code>global.json</code> in the project's directory and every one above it), so creating one refreshes the arguments. <code>ArgumentCache.decide</code> takes the stored entry and a function that reads a file's current state and answers <code>Reuse</code> or <code>Refresh of reason</code> (<code>NotCached</code>, <code>FileChanged</code>, <code>FileAppeared</code>, <code>FileGone</code>, each with the path). The key is project path plus configuration. <code>ArgumentStore.record</code> keeps nothing from a run that was cancelled, and <code>Inflight</code> makes calls for one key share one run.</li>
+<li><code>Staleness.decide</code>: a referenced project's output time against its inputs (<code>Staleness.inputsOf</code>: its files and the outputs of the projects it references; <code>isGeneratedIn</code> leaves out what the evaluation writes under <code>obj</code>), answering <code>Current</code>, <code>Missing</code> or <code>OlderThan of path</code>. <code>Staleness.buildOrder</code> gives the projects to build, deepest first, including what stands on a rebuilt project.</li>
+<li><code>Overlays.resolve</code>: validates overlays against the project's sources and answers the source list the compiler gets, with the stable overlay path for each replaced file, or an <code>OverlayRefusal</code>. <code>Overlays.mapBack</code> turns a diagnostic's overlay path into the project path the caller sent.</li>
+<li><code>Request.parseOverlays</code> and <code>Request.configurationOf</code>: what the tool receives, an overlay JSON array (through <code>SageFs.Json</code>) and a configuration that defaults to Debug.</li>
+<li><code>Report.render</code>: diagnostics sorted errors first, then by path, line, column; a cap with a count of the rest; the one function that writes the text.</li>
+</ul>
+<p>Edge, <code>SageFs.Core/Features/CheckProject.fs</code>, built on the <code>ParseAndCheckProject</code> call <code>CallerCheck</code> and <code>SymbolReferenceCheck</code> already make:</p>
+<ul>
+<li><code>runDotnet</code>: starts <code>dotnet</code> as a child process in the project directory, reads stdout and drains stderr on its own handler (an unread stderr pipe fills and blocks the child), and on cancellation or the bound kills the whole process tree. Named waits in <code>Timeouts</code>: <code>projectArgumentsRun</code>, <code>projectReferenceBuild</code>, <code>projectCheck</code>.</li>
+<li><code>CheckProject.run</code>: reads the cached or fresh arguments, builds a stale referenced project once (<code>dotnet build &lt;ref&gt; --no-dependencies</code>, same cancellation), writes the overlays, builds <code>FSharpProjectOptions</code> with <code>GetProjectOptionsFromCommandLineArgs</code>, and calls <code>ParseAndCheckProject</code> on a <code>CacheHolder&lt;FSharpChecker&gt;</code> with the same resident-bytes ceiling and idle retention <code>SymbolReferenceCheck</code> uses. Two concurrent calls for the same key share one MSBuild run.</li>
+</ul>
+<h3 id="overlays">Overlays</h3>
+<p>The compiler reads source files from disk. The classic checker has no in-memory source for a project file. The transparent compiler has <code>FSharpProjectSnapshot</code>, which does, but it is a different backend with a different cache, and <code>SageFs</code> does not run it anywhere today. The first version writes each overlay to <code>&lt;temp&gt;/sagefs-project-check/&lt;project hash&gt;/&lt;index&gt;/&lt;file name&gt;</code> and gives the compiler that path. The path is stable for a project, so the compiler's per-file cache sees only the overlay's own timestamp change and keeps the checks of every file before it. The write is skipped when the bytes are the same, so an unchanged overlay keeps its timestamp. Two consequences, both stated in the tool's description: <code>__SOURCE_DIRECTORY__</code> and <code>__SOURCE_FILE__</code> inside an overlaid file name the overlay directory, and a relative <code>#load</code> inside an overlaid file resolves from there. If the transparent compiler becomes the default backend, this becomes a snapshot and the files go away.</p>
+<h2 id="the-failing-test-to-write-first">The failing test to write first</h2>
+<p><code>SageFs.Tests/ProjectCheckTests.fs</code>, in this order, each RED before its code:</p>
+<ol>
+<li><code>WHY - an overlay for a file the project does not compile is refused with the project's files</code>, a property over random project file sets and a path outside them.</li>
+<li><code>WHY - the same overlay path twice is refused</code>.</li>
+<li><code>WHY - the identities of CoreCompile split into options and sources, and sources resolve against the project directory, not the process directory</code>.</li>
+<li><code>WHY - an argument list with no reference to FSharp.Core is refused, not checked</code> (the silent failure in the probe).</li>
+<li><code>WHY - the cache reuses when every file of the fingerprint is the same, and refreshes naming the file that changed or went</code> (property over random fingerprints and one random mutation).</li>
+<li><code>WHY - a change to Directory.Packages.props refreshes the arguments</code>, <code>WHY - a change to a file outside the fingerprint does not</code>.</li>
+<li><code>WHY - a referenced project with no output, or an output older than an input, is stale; a newer output is current</code>.</li>
+<li><code>WHY - diagnostics from an overlay file report the path the caller sent</code>.</li>
+<li><code>WHY - the report lists errors before warnings, in path, line, column order, and counts what it cut</code>.</li>
+<li>Real compiler (<code>CheckProjectCompilerTests</code>, in process like <code>CallerCheckTests</code>, with arguments built by hand): a fixture project of two files on disk checks clean; the overlay that breaks the second file's use of the first reports the error at the right line in the project's path; the overlay that fixes it checks clean; the disk files are unchanged afterwards; an overlay for a file outside the project is refused; a cancelled call says so.</li>
+</ol>
+<p><code>SageFs.Simulation/ProjectCheckSim.fs</code> and <code>SageFs.Tests/ProjectCheckSimTests.fs</code>: a seeded history of project-file edits, props edits, source edits, calls with overlays, calls that are cancelled mid-run and a concurrent pair of calls, over the real <code>ArgumentCache.decide</code> and <code>Staleness.decide</code>. Invariants: the arguments a call used are never older than a file in its fingerprint; a cancelled run leaves no entry; two concurrent calls for one key run MSBuild once; a referenced project is built at most once between two edits of its inputs. The twins: a cache that ignores <code>Directory.Packages.props</code>, a cache that stores an entry from a cancelled run, a coalescer that starts one run per call, and a staleness rule that always says Current. Each must violate its invariant, so the test has teeth.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Plan and roadmap item (this commit).</li>
+<li>Tests 1 to 9 and <code>ProjectCheckCore.fs</code>, one RED commit then one GREEN.</li>
+<li><code>ProjectCheckSim</code> and its tests with the twins.</li>
+<li><code>Timeouts</code> entries, the effect module, and test 10 against a fixture project.</li>
+<li>The tool patch file for the conductor (<code>docs/plans/project-check-with-overlays-tool-patch.txt</code>; a <code>.txt</code> because <code>docs/plans/*.md</code> must each be an item's plan).</li>
+<li>After the tool lands: the roadmap landmark, <code>docs/mcp-tools.md</code>, and Status <code>Done</code>.</li>
+</ol>
+<p>Wire impact: none in phase A. The tool patch touches <code>SageFs/McpTools.fs</code>, <code>SageFs.Core/Affordances.fs</code>, <code>SageFs.Core/Capability.fs</code>, <code>docs/mcp-tools.md</code> and two test tables, so its commit carries a <code>Plugin:</code> trailer.</p>
+<h2 id="measure-first">Measure first</h2>
+<ul>
+<li>Cold and warm time of the design-time MSBuild run on <code>SageFs.Tests.fsproj</code>, and of the check with one overlay, on a quiet machine. Command, until the <code>repl-benchmark-against-other-tools</code> harness exists: <code>time dotnet msbuild SageFs.Tests/SageFs.Tests.fsproj -nodeReuse:false -t:ResolveReferences,FindReferenceAssembliesForReferences,BeforeBuild,BeforeCompile,CoreCompile -p:DesignTimeBuild=true -p:SkipCompilerExecution=true -p:ProvideCommandLineArgs=true -p:BuildProjectReferences=false -getTargetResult:CoreCompile</code>. No figure is written here from a loaded machine.</li>
+<li>Resident bytes of the held checker after a check of <code>SageFs.Tests</code>, to confirm the ceiling <code>SymbolReferenceCheck</code> uses is right for a daemon-side holder.</li>
+<li>FsiMcp's own figures for the same project, for the comparison page. Running their package needs Will's go and a sandbox.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The overlay directory approach changes <code>__SOURCE_DIRECTORY__</code> inside an overlaid file. Documented, and the snapshot route removes it.</li>
+<li>A design-time run writes the two generated <code>obj</code> files when they are missing. It is the same write a build makes first.</li>
+<li>The tool registration waits for the small-default-tool-list work (<code>docs/plans/small-default-tool-list.md</code>), because the tool's description has to fit the budget that work sets.</li>
+<li>Depends on nothing else. <code>list_references</code> and the caller check keep their own checkers.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li></li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Whether the check runs in the daemon (this plan, one held checker for every caller) or in a worker. A worker means a session, which the item is meant to avoid.</li>
+<li>Whether a referenced project that is stale is built by the tool (this plan, once, and the reply says so) or refused with the command to run.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

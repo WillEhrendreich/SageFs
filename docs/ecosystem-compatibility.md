@@ -250,7 +250,7 @@ The ask behind this page was "what's worth supporting and why". Here's the reaso
 each verdict.
 
 **1. Oxpecker: worth it, and done.** It's a real, growing ASP.NET Core framework in the
-Giraffe lineage with roughly 87k downloads on the core package. Crucially, the cost was near
+Giraffe lineage with roughly 87k downloads on the core package. The cost was near
 zero: it's an ordinary ASP.NET app, so everything already worked except *recognising* it. The
 fix was one entry in a marker list. When supporting a framework costs one list entry and the
 framework has thousands of users, the question answers itself.

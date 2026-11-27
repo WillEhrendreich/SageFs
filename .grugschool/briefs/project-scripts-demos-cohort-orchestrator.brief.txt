@@ -1,0 +1,347 @@
+GRUG SCHOOL BRIEF: scripts/demos/cohort-orchestrator
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (scripts/demos/cohort-orchestrator) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Aim for two to five topic files, each at .grugschool/topics/<name>.md. Each topic teaches one idea a reader needs before
+changing this code, says why the code is that way, and says what goes wrong if the reader ignores it. Do not restate the
+file list. <name> is lowercase letters, digits and dashes, and does not start with project- (the chapter pages use that
+prefix). Do not write .grugschool/start.md: the entrance page is the owner's voice.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys are tier, concepts
+and requires, and any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  concepts: slug-a, slug-b     optional. The ideas this topic teaches, as comma separated slugs. Every concept listed needs a
+                               quiz question and a cold row behind it, and the gate names each one that is missing, so leave
+                               this key out unless you also write those
+  requires: slug-c             optional. Concepts a reader must know first, taught by a topic of a lower tier
+
+After the frontmatter, a heading line, then the body.
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Every path:line in the text, such as src/Core/Run.fs:42, must land on a file of this repository and on a non-empty
+   line of it. Copy citations from the numbered source below.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script. Example:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedges such as probably, likely, maybe, not sure or did not run. Settle the claim by running it, or drop it
+- no marketing words, no stock openers, no stock closers
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path> ===
+
+<name> is the topic's file name without .md. <path> is the one source file of this project that the topic explains, copied
+from the file list below. One topic explains one file, and no file is explained twice. After the header, write the whole file,
+frontmatter first. Do not wrap a file in a code fence and write nothing between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 1
+lines of code: 473
+project file: CohortOrchestrator.fsproj
+entry files (a program starts here):
+  scripts/demos/cohort-orchestrator/Program.fs
+references these projects of the repository: none
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  .: 1 files, 473 lines
+files past a demon-watch limit:
+  scripts/demos/cohort-orchestrator/Program.fs: function runBeats (line 361) run 198 lines, and grug get wary past 50. long function hard to read; 13 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+
+files in compile order (a file uses only what came before it):
+  scripts/demos/cohort-orchestrator/Program.fs (473 lines of code)
+
+SOURCE: 1 of 1 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== scripts/demos/cohort-orchestrator/Program.fs (604 lines, cut after 250 lines)
+   1| /// Orchestrator for the COHORT landing-gate demo recording.
+   2| ///
+   3| /// Two subcommands, run by `drive-cohort.fsx`:
+   4| ///
+   5| ///   setup-fixture --dir DIR
+   6| ///     Creates the throwaway temp git repo + real, tiny, PREBUILT Expecto
+   7| ///     fixture project the beats below drive, exactly the discipline
+   8| ///     `CohortLandingGateIntegrationTests.fs` documents in its own header
+   9| ///     ("WHY THE FIXTURE COMMITS bin/obj", "WHY THE FIXTURE PINS AN SDK")
+  10| ///     — a fresh git WORKTREE never inherits the previous checkout's
+  11| ///     untracked bin/obj, and SageFs never runs `dotnet build` itself at
+  12| ///     session-create time, so an unbuilt fixture would race warmup.
+  13| ///
+  14| ///   run-beats --mcp-port N --main-repo DIR
+  15| ///     Connects TWO real MCP client connections ("alice", "bob") to the
+  16| ///     already-running isolated daemon rooted at DIR, and drives the five
+  17| ///     demo beats end to end:
+  18| ///       1. join_cohort x2 — alice first, becomes Conductor.
+  19| ///       2. Disjoint acquire_claim x2, then bob's claim on alice's file is
+  20| ///          rejected as a CONFLICT.
+  21| ///       3. alice (conductor) set_integration_ref HEAD; enable live testing
+  22| ///          on the real integration session; wait for a real green
+  23| ///          baseline.
+  24| ///       4. alice lands a GOOD change (a second passing test) through the
+  25| ///          real `cohortLandingPerformer` pipeline — Queued -> Rebasing ->
+  26| ///          Verifying -> Landed.
+  27| ///       5. bob re-acquires the now-released claim and lands a BREAKING
+  28| ///          change (`add` -> `-`) that fails both discovered tests — the
+  29| ///          money shot: the git ref never advances, the landing shows
+  30| ///          Blocked/FailingTests, and the claim stays Held. No human in
+  31| ///          the loop rejected it; the real, discovered, failing test did.
+  32| ///
+  33| /// Every helper here mirrors (not imports — this is standalone demo
+  34| /// tooling, not test code) `SageFs.Tests/CohortLandingGateIntegrationTests.fs`
+  35| /// and `SageFs.Tests/CohortDogfoodIntegrationTests.fs`, which are the
+  36| /// proven, CI-passing shape of this exact flow. Camera pauses
+  37| /// (`--pause-seconds`) are inserted between beats purely for the
+  38| /// recording — they play no role in correctness.
+  39| module CohortOrchestrator.Program
+  40| 
+  41| open System
+  42| open System.Diagnostics
+  43| open System.IO
+  44| open System.Net.Http
+  45| open System.Text
+  46| open System.Text.Json
+  47| open System.Threading
+  48| open System.Threading.Tasks
+  49| open ModelContextProtocol.Client
+  50| open ModelContextProtocol.Protocol
+  51| 
+  52| // ───────────────────────── git + fixture plumbing ─────────────────────────
+  53| 
+  54| let private git (dir: string) (args: string list) : Task<string> =
+  55|   task {
+  56|     let psi =
+  57|       ProcessStartInfo(
+  58|         "git",
+  59|         RedirectStandardOutput = true,
+  60|         RedirectStandardError = true,
+  61|         UseShellExecute = false,
+  62|         WorkingDirectory = dir)
+  63|     for a in args do psi.ArgumentList.Add a
+  64|     use proc = new Process(StartInfo = psi)
+  65|     proc.Start() |> ignore
+  66|     let! stdout = proc.StandardOutput.ReadToEndAsync()
+  67|     let! stderr = proc.StandardError.ReadToEndAsync()
+  68|     do! proc.WaitForExitAsync()
+  69|     match proc.ExitCode with
+  70|     | 0 -> return stdout.Trim()
+  71|     | code -> return failwithf "git %s failed (%d) in %s: %s" (String.concat " " args) code dir stderr
+  72|   }
+  73| 
+  74| let private writeAndCommit (dir: string) (relPath: string) (content: string) (message: string) : Task<string> =
+  75|   task {
+  76|     let full = Path.Combine(dir, relPath)
+  77|     let parent = Path.GetDirectoryName full
+  78|     if not (String.IsNullOrEmpty parent) then Directory.CreateDirectory parent |> ignore
+  79|     File.WriteAllText(full, content)
+  80|     let! _ = git dir [ "add"; relPath ]
+  81|     let! _ = git dir [ "commit"; "--quiet"; "-m"; message ]
+  82|     return! git dir [ "rev-parse"; "HEAD" ]
+  83|   }
+  84| 
+  85| let private commitStaged (dir: string) (message: string) : Task<string> =
+  86|   task {
+  87|     let! _ = git dir [ "commit"; "--quiet"; "-m"; message ]
+  88|     return! git dir [ "rev-parse"; "HEAD" ]
+  89|   }
+  90| 
+  91| let private dotnetBuildQuiet (dir: string) : Task<unit> =
+  92|   task {
+  93|     let psi =
+  94|       ProcessStartInfo(
+  95|         "dotnet",
+  96|         RedirectStandardOutput = true,
+  97|         RedirectStandardError = true,
+  98|         UseShellExecute = false,
+  99|         WorkingDirectory = dir)
+ 100|     for a in [ "build"; "-v:q"; "--nologo" ] do psi.ArgumentList.Add a
+ 101|     use proc = new Process(StartInfo = psi)
+ 102|     proc.Start() |> ignore
+ 103|     let! stdout = proc.StandardOutput.ReadToEndAsync()
+ 104|     let! stderr = proc.StandardError.ReadToEndAsync()
+ 105|     do! proc.WaitForExitAsync()
+ 106|     match proc.ExitCode with
+ 107|     | 0 -> return ()
+ 108|     | code -> return failwithf "dotnet build failed (%d) in %s:\n%s\n%s" code dir stdout stderr
+ 109|   }
+ 110| 
+ 111| /// Same fixture shape as CohortLandingGateIntegrationTests.fs's
+ 112| /// writeFixtureSources: `add a b = a + b` + one seeded passing test. See
+ 113| /// that file's header for why bin/obj get committed and why an SDK is
+ 114| /// pinned via global.json.
+ 115| let private writeFixtureSources (dir: string) : unit =
+ 116|   let fsproj =
+ 117|     "<Project Sdk=\"Microsoft.NET.Sdk\">\n\n" +
+ 118|     "  <PropertyGroup>\n" +
+ 119|     "    <OutputType>Exe</OutputType>\n" +
+ 120|     "    <TargetFramework>net10.0</TargetFramework>\n" +
+ 121|     "    <GenerateProgramFile>false</GenerateProgramFile>\n" +
+ 122|     "  </PropertyGroup>\n\n" +
+ 123|     "  <ItemGroup>\n" +
+ 124|     "    <Compile Include=\"UtilTests.fs\" />\n" +
+ 125|     "    <Compile Include=\"Program.fs\" />\n" +
+ 126|     "  </ItemGroup>\n\n" +
+ 127|     "  <ItemGroup>\n" +
+ 128|     "    <PackageReference Include=\"Expecto\" Version=\"11.0.0-alpha8\" />\n" +
+ 129|     "  </ItemGroup>\n\n" +
+ 130|     "</Project>\n"
+ 131|   let utilTests =
+ 132|     "module Fixture.UtilTests\n\n" +
+ 133|     "open Expecto\n" +
+ 134|     "open Expecto.Flip\n\n" +
+ 135|     "let add a b = a + b\n\n" +
+ 136|     "[<Tests>]\n" +
+ 137|     "let tests =\n" +
+ 138|     "  testList \"Fixture.Util\" [\n" +
+ 139|     "    test \"add 2 2 = 4\" {\n" +
+ 140|     "      add 2 2 |> Expect.equal \"2+2=4\" 4\n" +
+ 141|     "    }\n" +
+ 142|     "  ]\n"
+ 143|   let program =
+ 144|     "module Fixture.Program\n\n" +
+ 145|     "open Expecto\n\n" +
+ 146|     "[<EntryPoint>]\n" +
+ 147|     "let main argv =\n" +
+ 148|     "  Tests.runTestsWithCLIArgs [] argv UtilTests.tests\n"
+ 149|   let globalJson =
+ 150|     "{\n" +
+ 151|     "  \"sdk\": {\n" +
+ 152|     "    \"version\": \"10.0.100\",\n" +
+ 153|     "    \"rollForward\": \"latestFeature\",\n" +
+ 154|     "    \"allowPrerelease\": false\n" +
+ 155|     "  }\n" +
+ 156|     "}\n"
+ 157|   File.WriteAllText(Path.Combine(dir, "global.json"), globalJson)
+ 158|   File.WriteAllText(Path.Combine(dir, "Fixture.fsproj"), fsproj)
+ 159|   File.WriteAllText(Path.Combine(dir, "UtilTests.fs"), utilTests)
+ 160|   File.WriteAllText(Path.Combine(dir, "Program.fs"), program)
+ 161| 
+ 162| let private setupFixture (dir: string) : Task<unit> =
+ 163|   task {
+ 164|     Directory.CreateDirectory dir |> ignore
+ 165|     let! _ = git dir [ "init"; "--quiet"; "-b"; "main" ]
+ 166|     let! _ = git dir [ "config"; "user.email"; "sagefs-cohort-demo@example.com" ]
+ 167|     let! _ = git dir [ "config"; "user.name"; "SageFs Cohort Demo" ]
+ 168|     writeFixtureSources dir
+ 169|     do! dotnetBuildQuiet dir
+ 170|     let! _ = git dir [ "add"; "-A" ]
+ 171|     let! _ = commitStaged dir "base: real Expecto test project, prebuilt (see CohortLandingGateIntegrationTests.fs header)"
+ 172|     ()
+ 173|   }
+ 174| 
+ 175| // ───────────────────────────── MCP plumbing ────────────────────────────────
+ 176| 
+ 177| /// The tool's own answer: the first text block. The daemon's event echo is a later block of its own.
+ 178| let private textOf (result: CallToolResult) : string =
+ 179|   result.Content
+ 180|   |> Seq.choose (function :? TextContentBlock as t -> Some t.Text | _ -> None)
+ 181|   |> Seq.tryHead
+ 182|   |> Option.defaultValue ""
+ 183| 
+ 184| let private connect (port: int) : Task<McpClient> =
+ 185|   let opts = HttpClientTransportOptions(Endpoint = Uri(sprintf "http://localhost:%d/" port))
+ 186|   let transport = HttpClientTransport(opts, (null: Microsoft.Extensions.Logging.ILoggerFactory))
+ 187|   McpClient.CreateAsync(transport, null, null, CancellationToken.None)
+ 188| 
+ 189| let private callTool (client: McpClient) (name: string) (args: (string * obj) list) : Task<string> =
+ 190|   task {
+ 191|     let! result = client.CallToolAsync(name, readOnlyDict args, null, null, CancellationToken.None)
+ 192|     return textOf result
+ 193|   }
+ 194| 
+ 195| let private joinCohort (client: McpClient) (agentName: string) (role: string) =
+ 196|   callTool client "join_cohort" [ "agentName", box agentName; "role", box role ]
+ 197| 
+ 198| let private getCohortStatus (client: McpClient) = callTool client "get_cohort_status" []
+ 199| 
+ 200| let private acquireClaim (client: McpClient) (agentName: string) (scope: string) (purpose: string) =
+ 201|   callTool client "acquire_claim" [ "agentName", box agentName; "scope", box scope; "purpose", box purpose ]
+ 202| 
+ 203| let private setIntegrationRef (client: McpClient) (agentName: string) (integrationRef: string) =
+ 204|   callTool client "set_integration_ref" [ "agentName", box agentName; "integrationRef", box integrationRef ]
+ 205| 
+ 206| let private requestLanding (client: McpClient) (agentName: string) (claims: string) (commits: string) (statement: string) =
+ 207|   callTool client "request_landing" [ "agentName", box agentName; "claims", box claims; "commits", box commits; "statement", box statement ]
+ 208| 
+ 209| let private listSessions (client: McpClient) = callTool client "list_sessions" []
+ 210| 
+ 211| let private claimIdAndFenceFromAcquireResult (text: string) : string * int64 =
+ 212|   let idMarker = "Acquired claim "
+ 213|   let idStart = text.IndexOf idMarker
+ 214|   if idStart < 0 then failwithf "acquire_claim did not report success: %s" text
+ 215|   let afterId = idStart + idMarker.Length
+ 216|   let idStop = text.IndexOf(' ', afterId)
+ 217|   let claimId = text.Substring(afterId, idStop - afterId)
+ 218|   let fenceMarker = "fence="
+ 219|   let fenceStart = text.IndexOf(fenceMarker, idStop)
+ 220|   if fenceStart < 0 then failwithf "acquire_claim result carried no fence: %s" text
+ 221|   let afterFence = fenceStart + fenceMarker.Length
+ 222|   let fenceStop = text.IndexOf(')', afterFence)
+ 223|   let fence = Int64.Parse(text.Substring(afterFence, fenceStop - afterFence))
+ 224|   claimId, fence
+ 225| 
+ 226| let private worktreeBranchAndSessionFromSetIntegrationRefResult (text: string) : string * string * string =
+ 227|   let extract (marker: string) (stopAtSpace: bool) =
+ 228|     let start = text.IndexOf marker
+ 229|     if start < 0 then failwithf "set_integration_ref result missing '%s': %s" marker text
+ 230|     let afterMarker = start + marker.Length
+ 231|     let stop =
+ 232|       match stopAtSpace with
+ 233|       | false -> text.Length
+ 234|       | true ->
+ 235|         let space = text.IndexOf(' ', afterMarker)
+ 236|         if space < 0 then text.Length else space
+ 237|     text.Substring(afterMarker, stop - afterMarker)
+ 238|   extract "worktree=" true, extract "branch=" true, extract "session=" false
+ 239| 
+ 240| let private isSessionReady (sessionId: string) (listSessionsText: string) =
+ 241|   listSessionsText.Contains sessionId && listSessionsText.Contains " Ready "
+ 242| 
+ 243| // Iterative — not `let rec ... return! self` — a stack-safety lesson this
+ 244| // repo already paid for (the Gap 3 flake: a recursive task-CE poll unwinds
+ 245| // completion through every frame, and F# task does not trampoline return!,
+ 246| // so a slow run needing many iterations can overflow the stack).
+ 247| let private waitUntil (deadline: DateTime) (describe: unit -> string) (check: unit -> Task<bool>) : Task<unit> =
+ 248|   task {
+ 249|     let mutable satisfied = false
+ 250|     while not satisfied do

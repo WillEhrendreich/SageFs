@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a late SSE client needs a snapshot and a named gap list</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sse-snapshot-contract">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a late SSE client needs a snapshot and a named gap list</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> senior grug (level 3 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>docs/architecture-decisions.md:32#periodically</code></li>
+            <li><code>docs/architecture-decisions.md:33#request</code></li>
+            <li><code>SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged</code></li>
+            <li><code>SageFs/Dashboard.fs:3417#Coalesces</code></li>
+            <li><code>SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState</code></li>
+            <li><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-late-sse-client-needs-a-snapshot-and-a-named-gap-list">a late SSE client needs a snapshot and a named gap list</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps</span><span class="tag">needs: daemon-worker-model</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/SseParityTests.fs</code>:</p><ul><li>reflection in 3 place(s) (line 68, 90, 104): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>ADR-1 sends client reads through SSE and gives late joiners a way to catch up. The <code>state</code> event carries a full snapshot periodically, and a client requests <code>/api/state</code> on its first connection (docs/architecture-decisions.md:32#periodically, docs/architecture-decisions.md:33#request). A client that missed an earlier event starts from current state instead of an empty guess.</p>
+<p>The current dashboard stream writes its first snapshot before it waits, then posts another snapshot after state changes (SageFs/Dashboard.fs:3413#DashboardInfra.StateChanged, SageFs/Dashboard.fs:3417#Coalesces). The push agent coalesces a burst so one logical change does not produce a flood of identical snapshots.</p>
+<p>Parity comes from the real client source. <code>SseParityTests</code> derives the VS Code handled set by parsing <code>processEvent</code>, then walks the daemon's own event list (SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState, SageFs.Tests/SseParityTests.fs:106#ACTUALLY). A hand-copied list cannot catch its own drift.</p>
+<p>A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A late client without an initial snapshot misses every event that happened before it connected. Its first render shows a partial world.</p>
+<p>A hand-kept parity list can claim handlers that no client source contains. It can also keep retired event names that no daemon emitter produces.</p>
+<p>Adding every missing event to the gap list turns a deliberate exception into permanent drift. The pin tests fail when the gap set grows without a decision.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first for the daemon and worker boundary. Then read ADR-1, the <code>/api/state</code> stream in SageFs/Dashboard.fs and the derived sets in SageFs.Tests/SseParityTests.fs. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> explains the separate stdio-to-MCP connection.</p>
+<h2 id="try-it">try it</h2>
+<p>Connect a client after several session events have already fired. The initial <code>/api/state</code> snapshot gives it the current session list and state. Later state changes arrive through the stream. Add a new daemon event without a client handler, and the derived parity test fails unless the client handles it or a named gap records the reason.</p>
+<p>The decisive line is SageFs.Tests/SseParityTests.fs:106#ACTUALLY.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;106,110p&#39; SageFs.Tests/SseParityTests.fs</code></p>
+<p>It prints:</p><pre><code>/// What `processEvent` ACTUALLY handles today, read straight from source.
+let vscodeHandledEventsDerived : Set&lt;string&gt; =
+  vscodeListenerSourcePath
+  |&gt; File.ReadAllText
+  |&gt; extractVscodeProcessEventHandledTypes</code></pre>
+<p>The cited file <code>SageFs.Tests/SseParityTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/SseParityTests.fs">open SageFs.Tests/SseParityTests.fs</a>.</p>
+</div>
+<p>The build widens the derived set to the source read and extractor call. Read it beside <code>vscodeKnownGaps</code>. One set reports real handlers, and the other reports accepted exceptions.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><pre class="mermaid">
+flowchart LR
+  A0["the daemon owns sessions and workers do the work"]
+  H["you are here: a late SSE client needs a snapshot and a named gap list"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sse-snapshot-contract" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-initial-snapshot" data-q="sse-snapshot-contract/q-initial-snapshot" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>What gives a late SSE client its starting state?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The first event that arrives after the socket opens.</button></li><li><button type="button" class="opt" data-i="2">The initial /api/state snapshot it requests on connect.</button></li><li><button type="button" class="opt" data-i="3">A replay of every event since the daemon was installed.</button></li><li><button type="button" class="opt" data-i="4">The worker's private compilation cache.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The initial /api/state snapshot it requests on connect.</p><div class="why-answer"><b>why</b><p>Events are broadcast in memory, so a client that connects later needs current state before it can interpret later deltas.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-snapshot-cadence" data-q="sse-snapshot-contract/q-snapshot-cadence" data-level="3" data-kind="choice" data-answer="1" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>What does the dashboard push agent do with a burst of state changes?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It coalesces the burst and pushes a current snapshot.</button></li><li><button type="button" class="opt" data-i="2">It sends every intermediate snapshot to preserve each transition.</button></li><li><button type="button" class="opt" data-i="3">It drops all changes until the client reconnects.</button></li><li><button type="button" class="opt" data-i="4">It converts each change into a separate SSE connection.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It coalesces the burst and pushes a current snapshot.</p><div class="why-answer"><b>why</b><p>Several model changes can describe one visible update, and coalescing avoids sending intermediate snapshots that no client needs to render.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-derived-parity" data-q="sse-snapshot-contract/q-derived-parity" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>What can a derived parity set catch that a hand list misses?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">A handler removed from the client's real source.</button></li><li><button type="button" class="opt" data-i="2">A daemon event renamed only in documentation.</button></li><li><button type="button" class="opt" data-i="3">A known gap whose reason became outdated.</button></li><li><button type="button" class="opt" data-i="4">A snapshot sent before the stream subscribes.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. A handler removed from the client's real source.</p><div class="why-answer"><b>why</b><p>Reading the client's real match arms exposes removed handlers and renamed branches that a hand-maintained mirror can hide.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-known-gaps" data-q="sse-snapshot-contract/q-known-gaps" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>Why does the parity test keep an explicit known-gap set?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It replaces the derived handler set with a shorter list.</button></li><li><button type="button" class="opt" data-i="2">It proves the daemon will never emit another event type.</button></li><li><button type="button" class="opt" data-i="3">It lets a client silently ignore every new daemon event.</button></li><li><button type="button" class="opt" data-i="4">It records accepted exceptions until a real handler lands.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It replaces the derived handler set with a shorter list.</p><div class="why-answer"><b>why</b><p>A named exception records a decision, and the pin test fails when that list grows without someone choosing the new gap.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sse-snapshot-contract"><span class="path-position">step 6 of 36</span> <span class="foot-before">before this: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span> <span class="foot-next">next in the cave: <a href="seed-before-the-baseline.html">seed the task before the baseline</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

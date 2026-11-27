@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>mcp must answer once and mean what it says</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="mcp-bridge-and-test-contracts">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> mcp must answer once and mean what it says</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/McpStdioBridge.fs:77#halves</code></li>
+            <li><code>SageFs/McpStdioBridge.fs:89#reuse</code></li>
+            <li><code>SageFs/McpRunTests.fs:11#run_tests</code></li>
+            <li><code>SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested</code></li>
+            <li><code>SageFs/McpRunTests.fs:187#Whether</code></li>
+            <li><code>SageFs.Core/Features/TestRunReceipt.fs:96#Stable</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="mcp-must-answer-once-and-mean-what-it-says">mcp must answer once and mean what it says</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/Features/TestRunReceipt.fs</code>:</p><ul><li>reflection in 8 place(s) (line 700, 702, 703 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+
+<h2 id="why">why</h2>
+<p>Grug heals one narrow bridge failure. A daemon restart destroys the in-memory MCP session id, and the bridge recognizes only a 404 that carries both <code>-32001</code> and <code>Session not found</code> (SageFs/McpStdioBridge.fs:77#halves). Every other rejection belongs to the request and reaches the client. <code>HealGate</code> lets one request mint the replacement while the others reuse it (SageFs/McpStdioBridge.fs:89#reuse).</p>
+<p><code>run_tests</code> opens the existing live-testing engine. It dispatches <code>RunTestsRequested</code> with a request id, then reads the engine's own record (SageFs/McpRunTests.fs:11#run_tests, SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested). Grug gets a receipt from the same runner that serves the dashboard and editors. The daemon adds disk source readings at dispatch and when the run first settles (SageFs/McpRunTests.fs:187#Whether).</p>
+<p>The receipt uses closed verdict tokens. <code>RunVerdict.token</code> spells each case, and <code>verdictOf</code> reserves <code>AllPassed</code> for a complete pass over an in-sync source (SageFs.Core/Features/TestRunReceipt.fs:96#Stable, SageFs.Core/Features/TestRunReceipt.fs:157#needs). <code>McpTools</code> puts that receipt in <code>StructuredContent</code> beside the human summary (SageFs/McpTools.fs:596#node.ToJsonString).</p>
+<p>Some absences are contracts too. The description tests refuse a redirect to <code>get_live_test_status</code>, and the discovery tests refuse text that advertises it as a registered MCP tool (SageFs.Tests/ToolDescriptionTests.fs:237#get_live_test_status, SageFs.Tests/LiveTestingDiscoveryStateTests.fs:205#daemon). Live-testing status stays on HTTP and SSE.</p>
+<p>A green process exit can still hide an empty test run. <code>TrustSignal</code> reads Expecto's summary, prints registered and ran counts, and gives <code>NothingRan</code> a failing exit (SageFs.Tests/TestInfrastructure.fs:972#outranks, SageFs.Tests/TestInfrastructure.fs:1007#Print).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Healing every 404 retries a real request error under a new session. The client sees a delayed answer to a question the daemon already refused.</p>
+<p>Letting each concurrent request heal creates several MCP sessions, push streams and idle records. One daemon restart turns into a new leak.</p>
+<p>Parsing the text summary makes an agent depend on prose. <code>Incomplete</code>, <code>PassedOnStaleSource</code>, <code>PassedWhileRebuilding</code> and <code>PassedOnUnknownSource</code> all forbid a green reading.</p>
+<p>Adding a phantom live-testing tool splits the contract. Editors keep using HTTP while agents follow a description into a call that does not exist.</p>
+<p>A filtered Expecto run with zero tests exits zero. Without the trust row, the stage colour says pass and no behavior ran.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read SageFs/McpStdioBridge.fs first, then SageFs/McpRunTests.fs and SageFs.Core/Features/TestRunReceipt.fs. Grug reads <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a> for the connection lifetime behind the bridge. <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> explains the source verdict that qualifies a receipt.</p>
+<h2 id="try-it">try it</h2>
+<p>Send a request under a session id minted before a daemon restart. The bridge sees the narrow 404, mints one replacement through <code>HealGate</code>, resends the same request and returns one answer. Send a different 404 and the bridge rejects that request without healing.</p>
+<p>The decisive line is SageFs/McpStdioBridge.fs:87#body.Contains.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;87,96p&#39; SageFs/McpStdioBridge.fs</code></p>
+<p>It prints:</p><pre><code>  statusCode = 404 &amp;&amp; body.Contains(&quot;-32001&quot;) &amp;&amp; body.Contains(&quot;Session not found&quot;)
+/// Lets one request at a time mint a replacement for a session id the daemon refused, and lets the others reuse
+/// what it minted.
+///
+/// A daemon that restarted refuses EVERY request under the id the bridge holds. Two requests in flight at that
+/// moment would each mint a session, and the bridge would end up with two: two captures, two push streams, and
+/// an idle session on the daemon nobody ends. The gate remembers the id the bridge most recently got (from any
+/// capture: the client&#39;s own handshake, a heal, a re-handshake). A request that was refused under an id older
+/// than that one takes it instead of minting.</code></pre>
+<p>The cited file <code>SageFs/McpStdioBridge.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/McpStdioBridge.fs">open SageFs/McpStdioBridge.fs</a>.</p>
+</div>
+<p>The saved window includes the status predicate. Both halves must hold. Then read <code>run_tests</code> through <code>StructuredContent</code> and branch on the verdict token.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: mcp must answer once and mean what it says"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="mcp-bridge-and-test-contracts" data-total="6"><p class="grill-score"></p>
+          <div class="q" id="q-session-heal" data-q="mcp-bridge-and-test-contracts/q-session-heal" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>Which daemon answer permits the stdio bridge to heal its session?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">Any 404 response from the MCP endpoint.</button></li><li><button type="button" class="opt" data-i="2">A 404 carrying JSON-RPC -32001 and Session not found.</button></li><li><button type="button" class="opt" data-i="3">A tool error whose prose mentions a missing session.</button></li><li><button type="button" class="opt" data-i="4">A timeout followed by a successful health probe.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. A 404 carrying JSON-RPC -32001 and Session not found.</p><div class="why-answer"><b>why</b><p>A restart mints no replacement id, and the transport reports that fact through one specific JSON-RPC error.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-heal-owner" data-q="mcp-bridge-and-test-contracts/q-heal-owner" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What does HealGate prevent after a daemon restart?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It prevents the daemon from binding a second MCP port.</button></li><li><button type="button" class="opt" data-i="2">It prevents a rejected request from reaching the client.</button></li><li><button type="button" class="opt" data-i="3">It prevents concurrent requests from each minting a replacement session.</button></li><li><button type="button" class="opt" data-i="4">It prevents a client from sending two requests at once.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It prevents concurrent requests from each minting a replacement session.</p><div class="why-answer"><b>why</b><p>Without one gate, simultaneous requests would each create a capture and push stream that no client owns.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-run-tests-receipt" data-q="mcp-bridge-and-test-contracts/q-run-tests-receipt" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>What does run_tests add to the live-testing engine?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">A disk build that runs before the dashboard receives the event.</button></li><li><button type="button" class="opt" data-i="2">A separate Expecto process with its own discovery cache.</button></li><li><button type="button" class="opt" data-i="3">A request id and a receipt read from the engine record.</button></li><li><button type="button" class="opt" data-i="4">A direct test invocation for each MCP connection.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. A request id and a receipt read from the engine record.</p><div class="why-answer"><b>why</b><p>The engine already owns discovery, scheduling and results, so another runner could disagree with the dashboard about the same tests.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-verdict-token" data-q="mcp-bridge-and-test-contracts/q-verdict-token" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>Why should an agent branch on the structured verdict instead of the text summary?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The text summary omits every failed test by design.</button></li><li><button type="button" class="opt" data-i="2">Structured content makes a stale source look current.</button></li><li><button type="button" class="opt" data-i="3">The closed tokens stay stable while prose can change.</button></li><li><button type="button" class="opt" data-i="4">The receipt id changes whenever the verdict changes.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The closed tokens stay stable while prose can change.</p><div class="why-answer"><b>why</b><p>Automation needs a closed decision set, and prose can change without changing the machine-readable meaning.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-absent-tool" data-q="mcp-bridge-and-test-contracts/q-absent-tool" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>What do the description tests establish about get_live_test_status?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">Every editor status endpoint needs an MCP wrapper.</button></li><li><button type="button" class="opt" data-i="2">The tool exists only after live testing is enabled.</button></li><li><button type="button" class="opt" data-i="3">The tool name may appear when discovery is pending.</button></li><li><button type="button" class="opt" data-i="4">MCP descriptions must not advertise an unregistered tool.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. MCP descriptions must not advertise an unregistered tool.</p><div class="why-answer"><b>why</b><p>A description is an affordance contract, so naming a missing tool sends agents down a route the server cannot answer.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-trust-row" data-q="mcp-bridge-and-test-contracts/q-trust-row" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q6 · </b>What does a TRUST row add when a filtered Expecto run exits zero?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It counts how many tests ran and refuses NothingRan.</button></li><li><button type="button" class="opt" data-i="2">It proves every excluded test passed in another tier.</button></li><li><button type="button" class="opt" data-i="3">It converts a filtered run into an acceptance run.</button></li><li><button type="button" class="opt" data-i="4">It lists the test names that the filter skipped.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It counts how many tests ran and refuses NothingRan.</p><div class="why-answer"><b>why</b><p>Expecto's process exit reports failures among executed tests, while the trust row also measures whether anything executed.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://modelcontextprotocol.io/specification/2025-11-25/server/tools">Tools - Model Context Protocol</a> <span class="resource-kind">docs</span><p>The spec fixes the tool schema and result contract that every MCP client expects beyond SageFs&#39;s own tools.</p></li>
+<li><a href="https://modelcontextprotocol.io/docs/learn/architecture">Architecture overview - Model Context Protocol</a> <span class="resource-kind">docs</span><p>The overview sets out hosts clients servers and the transport split, giving the reader the protocol vocabulary behind the school&#39;s tool calls.</p></li>
+<li><a href="https://learn.microsoft.com/en-us/visualstudio/test/live-unit-testing-intro?view=visualstudio">Introduction Live Unit Testing - Visual Studio (Windows) | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The doc explains how Visual Studio selects affected tests and reports coverage while code changes, a contrast with the way SageFs runs its cycle.</p></li>
+</ul>
+</section>
+        <div class="next" id="next-mount" data-page="mcp-bridge-and-test-contracts"><span class="path-position">step 13 of 36</span> <span class="foot-before">before this: <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a></span> <span class="foot-next">next in the cave: <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

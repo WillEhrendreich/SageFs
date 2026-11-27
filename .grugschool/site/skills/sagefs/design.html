@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>How to write the code</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="how-to-write-the-code">How to write the code</h1>
+<p>Read this before you design a type, a function signature, or a module. Every
+other skill is mechanics, how to drive the tool. This one is the OTHER half:
+what the code is supposed to LOOK like, which is where a mechanically correct
+change can still be the wrong code.</p>
+<p>These are the owner's standards. They are not suggestions, and a reviewer who
+finds a violation is right to say so.</p>
+<h2 id="tdd-red-green-refactor-in-that-order">TDD: Red, Green, Refactor, in that order</h2>
+<ol>
+<li><strong>Red.</strong> Write the test that fails for the RIGHT reason, and watch it fail. A
+test that has never been seen red has never been shown to be capable of
+failing, so it might not be. Commit the red test on its own when the change
+is more than a few lines, so the failure is reviewable.</li>
+<li><strong>Green.</strong> Make it pass with the simplest thing that works. Not the design
+you have in mind, the one that passes.</li>
+<li><strong>Refactor.</strong> Only now, with a green suite, improve the shape.</li>
+</ol>
+<p>Never write the implementation first and add the test to match it: that test is
+written by the code it blesses, so it asserts whatever the code happens to do.</p>
+<h2 id="model-with-exhaustive-dus-not-option-or-bool">Model with exhaustive DUs, not <code>option</code> or <code>bool</code></h2>
+<p>If something can be one of N things, it is a DU with N cases. <code>option</code> and
+<code>bool</code> are for &ldquo;maybe&rdquo; and &ldquo;yes/no&rdquo; and nothing else.</p>
+<ul>
+<li><code>bool isStale</code> tells a reader nothing. <code>Stale of string * DateTime | Fresh</code> says
+what is stale, since when, and forces every match to handle it.</li>
+<li><code>option</code> as a return means &ldquo;the absence is legitimate&rdquo;. If it is NOT, the
+absence is a BUG and belongs in a <code>Result</code> with a named reason, not silently
+as <code>None</code>.</li>
+</ul>
+<p>An exhaustive match is the point: adding a case then breaks the build in every
+place that forgot, which is exactly what you want and exactly what a <code>bool</code>
+cannot do.</p>
+<h2 id="railway-oriented-error-checking">Railway-oriented error checking</h2>
+<p>Two kinds of failure, and they must not be confused:</p>
+<ul>
+<li><strong>Not yet an error</strong>: the operation did not fail, it did not produce a value.
+Return the real sum type.</li>
+<li><strong>An error</strong>: something went wrong that a caller could act on. Return
+<code>Result&lt;'T, 'Reason&gt;</code>, where <code>'Reason</code> is a DU, not a string.</li>
+</ul>
+<p>A refusal carries <strong>the rule AND the next action</strong>. <code>RoleForbids(tool, required)</code>
+beats <code>&quot;not allowed&quot;</code>: the first tells the caller which role would work, and
+the second leaves them guessing.</p>
+<p>Refusals in this codebase are NAMED DU cases. <code>Result&lt;_, string&gt;</code> is
+ratcheted DOWN by a guard test, because an untyped refusal cannot be matched
+on, logged by category, or turned into a status code.</p>
+<h2 id="parse-dont-validate">Parse, don't validate</h2>
+<p>Validate once, at the edge, and produce a type that cannot be wrong after that.
+Everything downstream of a parse takes the parsed type, so an invalid state is
+unrepresentable, so the compiler refuses it.</p>
+<pre><code class="language-fsharp">// Does not scale: every caller must remember to check.
+let readPort (s: string) : int = s |&gt; Int32.Parse
+
+// Scales: the type says what is true.
+let readPort (s: string) : Result&lt;int, PortRefusal&gt; = ...
+</code></pre>
+<p>If you find yourself writing <code>if valid x then</code> inside the consumer, the
+validation belongs at the boundary instead.</p>
+<h2 id="immutability">Immutability</h2>
+<p>No mutation of shared state, and no <code>let mutable</code> unless it is a local
+accumulator whose every step is visible on one line. Prefer returning a new
+value over editing one in place: a reducer that returns its next state is
+testable, replayable and debuggable, and one that mutates is none of those.</p>
+<h2 id="pure-functional-core-effects-at-the-edge">Pure functional core, effects at the edge</h2>
+<p>The decision is a pure function you can call from a REPL eval and from a test
+with no setup. The IO, the socket, the file, the database, the clock, the
+ledger, happens around it, once, at the edge. This is why the cohort reducer
+can be replayed offline by <code>sagefs play</code>.</p>
+<h2 id="hexagonal-architecture-and-vertical-slices">Hexagonal architecture, and vertical slices</h2>
+<p><strong>Hexagonal</strong>: the domain knows nothing about the outside. It does not reference
+<code>HttpClient</code>, <code>SqliteConnection</code>, a file path, or the MCP layer. Ports are
+declared in terms of what the domain needs (&ldquo;a ledger of commands&rdquo;) and adapters
+supply them.</p>
+<p><strong>Vertical slices</strong>: a feature is one file (or one folder) holding EVERYTHING it
+needs, its types, its decision, its projection, its tests. Not
+<code>Models/ | Services/ | Dto/</code> spread across the tree. A new tool, or a new SSE
+event, should live in one place you can read end to end.</p>
+<p>These two are why this codebase splits along feature (<code>Features/Cohort.fs</code>,
+<code>Features/LiveTestingTypes.fs</code>) rather than by layer.</p>
+<h2 id="small-composable-functions">Small composable functions</h2>
+<p>One job, a name that says what it does, and no need to read the body to call
+it. If a function needs a paragraph to explain, it is two functions. If composing
+it means reading it, it takes too much.</p>
+<p>Prefer a pipeline of named steps over one clever expression: <code>git show</code> that a
+reader can follow line by line beats a nested <code>Seq.collect</code> that saves a
+variable.</p>
+<h2 id="no-private-except-one-place">No <code>private</code>, except one place</h2>
+<p><strong>Do not write <code>private</code>.</strong> Not on a function, not on a module, not on a
+anything. Almost every use of it in this codebase is a default that started as
+a decision and became furniture: a helper nobody outside the file calls is
+still just a function, and the modifier only adds noise.</p>
+<p>F#, unlike most languages, has no way to hide a binding across modules
+anyway, <code>private</code> is a within-module hint, not encapsulation. So it buys
+nothing and reads as a claim about a boundary that does not exist.</p>
+<p>The ONE place it earns its keep: an <strong>opaque type with a smart constructor</strong>,
+where <code>private</code> stops a caller building an invalid value by hand.</p>
+<pre><code class="language-fsharp">/// Opaque: only `create` makes one, and `create` checks it.
+type private Port = { Value: int }
+let create (raw: string) : Result&lt;Port, PortRefusal&gt; = ...
+</code></pre>
+<p>That is the only place: somewhere the TYPE ITSELF guarantees correctness, so
+&ldquo;all or nothing&rdquo; is a real property and the constructor is the only door. 66
+types here are shaped that way and those are load-bearing. The other ~1,500
+<code>let private</code> are not.</p>
+<p>If a binding genuinely should not be used elsewhere, the reviewer enforces
+that by reading, and the repo's own ratchets do it in code. A <code>private</code> on
+everything makes the ones that matter invisible.</p>
+<h2 id="source_directory_banned-in-compiled-code-correct-in-a-script"><code>__SOURCE_DIRECTORY__</code>, banned in COMPILED code, correct in a script</h2>
+<p><strong>Never write <code>__SOURCE_DIRECTORY__</code> in a <code>.fs</code> file (compiled into an assembly).</strong>
+There it is a build-time constant: the compiler bakes the source directory in when it
+compiles, so a test that locates a CHECKED-OUT repository through it measures
+wherever the assembly was COMPILED, not wherever it RUNS. The fixture looks right,
+the paths look plausible, and it silently resolves against a stale or absent tree,
+the failure a review cannot see.</p>
+<p><strong>In a <code>.fsx</code> script it is a different thing entirely, and it is CORRECT.</strong> The FSI
+host expands it on every run, so it names the script's real, current directory and is
+unaffected by the working directory. Measured, running a script from an unrelated CWD:</p>
+<pre><code>CWD                  = /tmp/sd-elsewhere
+__SOURCE_DIRECTORY__ = /tmp/sd-test
+</code></pre>
+<p>And moving the script and re-running reports the new location. So a script that uses
+it as the START of an upward walk is right, and &ldquo;removing&rdquo; it would make that script
+worse. Every script locator in <code>scripts/</code> keeps it for exactly this reason, it is
+the anchor the walk starts from, never a path component in a result. <strong>Do not
+&ldquo;fix&rdquo; those.</strong></p>
+<p>The rule, then: <strong>compiled → <code>RepoPaths</code>; script → <code>__SOURCE_DIRECTORY__</code> as the walk's
+start, composed with <code>System.IO.Path</code>.</strong> Getting this backwards in either direction is
+the bug: a compiled constant that measures the wrong thing, or a script whose root
+depends on the CWD it happened to be launched from.</p>
+<p><strong>Never write an absolute path of one machine's checkout</strong> (<code>~/...</code>).
+A checkout anywhere on the machine has to work. Use <code>System.IO.Path</code>
+(<code>Path.Combine</code>, <code>Path.GetFullPath</code>), which is what makes the composed result
+platform-independent.</p>
+<p><strong>The one home for the compiled side is the <code>RepoPaths</code> module</strong>
+(<code>SageFs.Core/RepoPaths.fs</code>), which resolves the root at RUNTIME. It declares NO
+namespace, it is a global-namespace <code>[&lt;RequireQualifiedAccess&gt;] module</code>, so
+<code>open SageFs.RepoPaths</code> fails with <code>FS0039</code> and you must call it fully qualified:</p>
+<pre><code class="language-fsharp">RepoPaths.repoPath [| &quot;samples&quot;; &quot;getting-started.fsx&quot; |]
+RepoPaths.repoPathFull [| &quot;samples&quot;; &quot;..&quot; ; &quot;docs&quot; |]   // canonicalised
+RepoPaths.findRepoRootUpward someDir                      // string option; None when there is no repo
+RepoPaths.requireRepoRoot ()                              // or throws, naming where it looked
+</code></pre>
+<p>Resolution order is <code>SAGEFS_REPO_ROOT</code> (explicit override) → the assembly's own
+<code>Location</code> → the working directory. Never caches, because a test may change the
+working directory between cases.</p>
+<p><strong>A fixture sitting BESIDE a test file is not at the repo root.</strong> <code>Path.Combine (__SOURCE_DIRECTORY__, &quot;SomeFixture.fs&quot;)</code> was pointing at the source directory, so
+its replacement is the assembly's own directory, not <code>repoPath</code>:</p>
+<pre><code class="language-fsharp">// A fixture that lives next to the test SOURCE (and is not copied to build output).
+Path.GetDirectoryName(typeof&lt;MyTests&gt;.Assembly.Location) |&gt; Path.Combine &quot;MyFixture.fs&quot;
+
+// A fixture under the repo (samples, docs, a whole project directory).
+RepoPaths.repoPath [| &quot;samples&quot;; &quot;getting-started&quot; |]
+</code></pre>
+<p>Getting this backwards is silent: the file is simply not found, or worse, a
+same-named file elsewhere is found instead.</p>
+<p><strong>One trap worth knowing, because the obvious replacement is wrong too.</strong>
+<code>AppContext.BaseDirectory</code> is the base directory of the running HOST, not of the
+assembly that called it. Measured under <code>dotnet fsi</code>:</p>
+<pre><code>AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
+SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+</code></pre>
+<p>Walking up from <code>BaseDirectory</code> in a script walks up from the F# COMPILER's
+install directory and finds no repository. That is the same bug as the build-time
+constant wearing a runtime hat, so <code>RepoPaths</code> uses
+<code>Reflection.Assembly.GetExecutingAssembly().Location</code>.</p>
+<p><strong>A locator that only works from the repo root is not a fix.</strong> Prove the
+replacement from a foreign working directory, or you have only swapped one
+fragile path for another.</p>
+<h2 id="and-the-rules-that-already-exist">And the rules that already exist</h2>
+<p><code>AGENTS.md</code> carries the operational ones that are not about style: durations
+live in <code>Timeouts</code>, refusals are DUs, the daemon is never waited on, MCP
+reconnects with a script. Read it; those are not negotiable either.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

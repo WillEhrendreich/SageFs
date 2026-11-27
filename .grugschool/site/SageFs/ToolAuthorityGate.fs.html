@@ -1,0 +1,121 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/ToolAuthorityGate.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/ToolAuthorityGate.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// The tool-admission gate over the WHOLE tool surface, and the reasoning behind it.
+<a id="L6"></a>   6  ///
+<a id="L7"></a>   7  /// WHY THIS IS ITS OWN FILE. It is the decision, and it was accreted into `Mcp.fs`, which is
+<a id="L8"></a>   8  /// already over its line budget: the prose explaining WHY a role is not a sandbox is worth keeping,
+<a id="L9"></a>   9  /// and it does not belong in the middle of an adapter file where a reader looking for a route
+<a id="L10"></a>  10  /// finds it instead. `Mcp.fs` calls in; the decision lives here.
+<a id="L11"></a>  11  ///
+<a id="L12"></a>  12  /// WHAT CHANGED. Authority gating used to speak only about the ten cohort verbs:
+<a id="L13"></a>  13  /// `checkCohortAuthorityGate` returned `None` for every other tool name, the caller fell through to
+<a id="L14"></a>  14  /// the session-state gate, and a caller whose role was `Observer` — a name that reads like a
+<a id="L15"></a>  15  /// boundary — could call `send_fsharp_code`, `hard_reset_fsi_session` and `run_app` in perfect
+<a id="L16"></a>  16  /// health. A role name that does not mean anything is worse than no role at all, because it is
+<a id="L17"></a>  17  /// read as a guarantee.
+<a id="L18"></a>  18  ///
+<a id="L19"></a>  19  /// The gate is now `Authority -&gt; ToolName -&gt; Result&lt;unit, AuthorityRefusal&gt;` over the closed
+<a id="L20"></a>  20  /// `Affordances.ToolName` DU, so it is TYPED end to end and an undeclared tool name cannot even be
+<a id="L21"></a>  21  /// expressed. It intersects the cohort verbs with the old `checkCohortToolAllowed` verdict, so it
+<a id="L22"></a>  22  /// is strictly STRICTER than the cohort gate was: it can never admit anything that gate refused.
+<a id="L23"></a>  23  ///
+<a id="L24"></a>  24  /// WHAT THIS IS NOT. A role here is a well-mannered-agent convention plus a refusal a careless
+<a id="L25"></a>  25  /// agent will hit. IT IS NOT A SANDBOX. `send_fsharp_code` runs arbitrary F# as the same OS user as
+<a id="L26"></a>  26  /// the daemon — it can read the daemon&#39;s data dir, call the daemon&#39;s loopback with any session id,
+<a id="L27"></a>  27  /// and read `/proc` — and `run_tests` runs the project&#39;s own test binary, which is user code by
+<a id="L28"></a>  28  /// another door. Any allow-list containing either of those is ADVISORY AGAINST A HOSTILE AGENT,
+<a id="L29"></a>  29  /// NOT A BOUNDARY. Containment is a process or credential boundary, never a row in a table. Read
+<a id="L30"></a>  30  /// `Affordances.fs`&#39;s section header for the long form.
+<a id="L31"></a>  31  ///
+<a id="L32"></a>  32  /// WHICH SESSION. This gate decides which TOOLS a caller may call. WHERE a member token may call them
+<a id="L33"></a>  33  /// (the session or checkout its grant is bound to) is `RouteGate.fs`, a separate step with the same
+<a id="L34"></a>  34  /// &quot;policy, not a sandbox&quot; limit: a role that can eval can run code that routes around both.
+<a id="L35"></a>  35  [&lt;RequireQualifiedAccess&gt;]
+<a id="L36"></a>  36  module ToolAuthorityGate =
+<a id="L37"></a>  37  
+<a id="L38"></a>  38    /// What the gate decided, with everything a caller needs to act on it.
+<a id="L39"></a>  39    type Decision =
+<a id="L40"></a>  40      /// The call goes ahead.
+<a id="L41"></a>  41      | Admitted
+<a id="L42"></a>  42      /// The call is refused. `reason` says what happened and `nextAction` says what to do about it;
+<a id="L43"></a>  43      /// an agent cannot proceed correctly with only one of those.
+<a id="L44"></a>  44      | Refused of reason: string * nextAction: string
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// Fail closed on a tool name the daemon does not register. An undeclared name has no authority
+<a id="L47"></a>  47    /// policy, and this arm is a SECOND, earlier refusal of the same thing the session-state gate
+<a id="L48"></a>  48    /// would give — it is here so the log says &quot;unknown tool&quot; rather than &quot;wrong role&quot;, which are
+<a id="L49"></a>  49    /// different faults with different fixes.
+<a id="L50"></a>  50    let private refuseUnknownTool (toolName: string) : Decision =
+<a id="L51"></a>  51      let refusal = Affordances.AuthorityRefusal.CapabilityRequired toolName
+<a id="L52"></a>  52      Refused(
+<a id="L53"></a>  53        SageFsError.describeForAgent (
+<a id="L54"></a>  54          SageFsError.CohortActionFailed(
+<a id="L55"></a>  55            Affordances.AuthorityRefusal.describe refusal,
+<a id="L56"></a>  56            Affordances.AuthorityRefusal.nextAction refusal)),
+<a id="L57"></a>  57        Affordances.AuthorityRefusal.nextAction refusal)
+<a id="L58"></a>  58  
+<a id="L59"></a>  59    /// Decide one tool call.
+<a id="L60"></a>  60    ///
+<a id="L61"></a>  61    /// `authority` is the caller&#39;s, resolved by the CALLER from the owner&#39;s published frame using the
+<a id="L62"></a>  62    /// BOUND identity — never from a self-declared role argument, which a caller controls. Passing
+<a id="L63"></a>  63    /// `Anonymous` (no cohort owner wired, e.g. pre-Slice-2 unit tests, or a caller that has not
+<a id="L64"></a>  64    /// joined) maps to `Working`: it has no seat, so there is no ROLE to narrow it, and the role gate
+<a id="L65"></a>  65    /// governs what a caller may do to its OWN session. That is NOT &quot;no authority at all&quot; — that
+<a id="L66"></a>  66    /// would make `join_cohort` unreachable — and it is also not a way around the cohort gate, which
+<a id="L67"></a>  67    /// still refuses an `Anonymous` caller every verb that needs a seat.
+<a id="L68"></a>  68    ///
+<a id="L69"></a>  69    /// `actedIn` is the label of the cohort the call acted in, so a refusal for a missing seat can say where the caller is not
+<a id="L70"></a>  70    /// seated.
+<a id="L71"></a>  71    let decideIn (actedIn: string) (who: MemberTable.MemberId) (authority: Cohort.Authority&lt;MemberTable.MemberId&gt;) (toolName: string) : Decision =
+<a id="L72"></a>  72      match Affordances.ToolName.tryParse toolName with
+<a id="L73"></a>  73      | None -&gt; refuseUnknownTool toolName
+<a id="L74"></a>  74      | Some tool -&gt;
+<a id="L75"></a>  75        Affordances.checkAuthorityAllowed authority tool
+<a id="L76"></a>  76        |&gt; Result.map (fun () -&gt; Admitted)
+<a id="L77"></a>  77        |&gt; Result.defaultWith (fun refusal -&gt;
+<a id="L78"></a>  78          let reason =
+<a id="L79"></a>  79            match refusal with
+<a id="L80"></a>  80            // No seat: naming a role would blame the one thing that is not wrong.
+<a id="L81"></a>  81            | Affordances.AuthorityRefusal.NotSeated _ -&gt;
+<a id="L82"></a>  82              match actedIn with
+<a id="L83"></a>  83              | &quot;&quot; -&gt; sprintf &quot;%s cannot call %s: %s&quot; (MemberTable.MemberId.display who) toolName (Affordances.AuthorityRefusal.describe refusal)
+<a id="L84"></a>  84              | scope -&gt;
+<a id="L85"></a>  85                sprintf
+<a id="L86"></a>  86                  &quot;%s cannot call %s: this call acted in the cohort %s, and you have no seat there (you have not joined it).&quot;
+<a id="L87"></a>  87                  (MemberTable.MemberId.display who)
+<a id="L88"></a>  88                  toolName
+<a id="L89"></a>  89                  scope
+<a id="L90"></a>  90            | Affordances.AuthorityRefusal.RoleForbids _
+<a id="L91"></a>  91            | Affordances.AuthorityRefusal.NotInGrant _
+<a id="L92"></a>  92            | Affordances.AuthorityRefusal.CapabilityRequired _ -&gt;
+<a id="L93"></a>  93              sprintf
+<a id="L94"></a>  94                &quot;%s cannot call %s (your role is %s): %s&quot;
+<a id="L95"></a>  95                (MemberTable.MemberId.display who)
+<a id="L96"></a>  96                toolName
+<a id="L97"></a>  97                (Affordances.ToolRole.toToken (Affordances.authorityRoleOf authority))
+<a id="L98"></a>  98                (Affordances.AuthorityRefusal.describe refusal)
+<a id="L99"></a>  99          Refused(
+<a id="L100"></a> 100            SageFsError.describeForAgent (SageFsError.CohortActionFailed(reason, Affordances.AuthorityRefusal.nextAction refusal)),
+<a id="L101"></a> 101            Affordances.AuthorityRefusal.nextAction refusal))
+<a id="L102"></a> 102  
+<a id="L103"></a> 103    /// `decideIn` for a caller that has no cohort to name (a pure unit test, a tool that acts on no cohort).
+<a id="L104"></a> 104    let decide (who: MemberTable.MemberId) (authority: Cohort.Authority&lt;MemberTable.MemberId&gt;) (toolName: string) : Decision =
+<a id="L105"></a> 105      decideIn &quot;&quot; who authority toolName
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    /// The caller&#39;s authority, read from the owner&#39;s published frame — wait-free, never a mailbox
+<a id="L108"></a> 108    /// round trip. `None` owner means `Anonymous`, which `ofAuthority` maps to `Working` for the same
+<a id="L109"></a> 109    /// reason an unjoined caller with an owner is: no seat, no role to narrow it, own session only.
+<a id="L110"></a> 110    let authorityOf
+<a id="L111"></a> 111      (owner: Features.CohortOwner.Handle option)
+<a id="L112"></a> 112      (who: MemberTable.MemberId)
+<a id="L113"></a> 113      : Cohort.Authority&lt;MemberTable.MemberId&gt; =
+<a id="L114"></a> 114      match owner with
+<a id="L115"></a> 115      | Some o -&gt; Affordances.authorityOfMember who (o.ReadFrame())
+<a id="L116"></a> 116      | None -&gt; Cohort.Authority.Anonymous
+</pre></body></html>

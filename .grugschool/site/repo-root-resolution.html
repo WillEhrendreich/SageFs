@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>find the checkout from the run, then follow a worktree home</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="repo-root-resolution">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> find the checkout from the run, then follow a worktree home</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable</code></li>
+            <li><code>SageFs.Core/RepoPaths.fs:166#operator</code></li>
+            <li><code>SageFs.Core/RepoPaths.fs:51#SageFs.slnx</code></li>
+            <li><code>SageFs.Core/RepoPaths.fs:57#unbounded</code></li>
+            <li><code>SageFs.Core/RepoPaths.fs:74#Directory.Exists</code></li>
+            <li><code>SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="find-the-checkout-from-the-run-then-follow-a-worktree-home">find the checkout from the run, then follow a worktree home</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: runtime-repo-root, worktree-sibling-lookup</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>compiled code remembers where the compiler saw it. a moved test assembly can then read a fixture from a tree that no longer exists. RepoPaths resolves the checkout during the run. an explicit SAGEFS_REPO_ROOT wins, then the executing assembly location leads, and the working directory is the last fallback (SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable, SageFs.Core/RepoPaths.fs:166#operator). the walk looks for SageFs.slnx and stops after 24 levels (SageFs.Core/RepoPaths.fs:51#SageFs.slnx, SageFs.Core/RepoPaths.fs:57#unbounded). it accepts .git as a file or a directory, so a worktree passes the same probe as a normal checkout (SageFs.Core/RepoPaths.fs:74#Directory.Exists).</p>
+<p>the decisive line is SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;139,150p&#39; SageFs.Core/RepoPaths.fs</code></p>
+<p>It prints:</p><pre><code>            let loc = Reflection.Assembly.GetExecutingAssembly().Location
+            if String.IsNullOrWhiteSpace loc then None else Some loc
+        with _ -&gt;
+            // A shadow-copied or otherwise relocated assembly can refuse to report its
+            // location. Falling back to the host base directory is still better than
+            // inventing a path, and the caller falls back again if it is not in a repo.
+            Some AppContext.BaseDirectory
+    match asmDir with
+    | None -&gt; None
+    | Some loc -&gt;
+        match Path.GetDirectoryName loc with</code></pre>
+<p>The cited file <code>SageFs.Core/RepoPaths.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RepoPaths.fs">open SageFs.Core/RepoPaths.fs</a>.</p>
+</div>
+<p>a worktree carries a .git file instead of a .git directory. that file points into the main checkout's admin directory. mainCheckoutRoot reads the gitdir: pointer, resolves a relative pointer against the worktree, and walks up to the .git directory whose parent is the main checkout (SageFs.Core/RepoPaths.fs:204#gitdir, SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase). siblingCheckoutDir then looks beside the main checkout (SageFs.Core/RepoPaths.fs:240#NEXT).</p>
+<p>these windows prove the runtime signals and the worktree route. they do not invent a root when the marker or pointer cannot be read.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>a hardcoded build path sends a moved fixture to the wrong checkout. AppContext.BaseDirectory names the current host, so under dotnet fsi it can name the compiler install instead of the calling assembly (SageFs.Core/RepoPaths.fs:118#HOST). a caller that treats a missing root as success then reads from a plausible wrong tree.</p>
+<p>using the worktree root's parent finds the worktree admin directory, which holds no sibling repositories (SageFs.Core/RepoPaths.fs:241#holds). sagefs.nvim then looks missing even when it sits beside the main checkout.</p>
+<p>guessing another main checkout makes an unreadable pointer worse. mainCheckoutRoot answers the supplied root when the file cannot be read (SageFs.Core/RepoPaths.fs:212#unreadable).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read this page before fixture code or workspace cleanup. <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> uses the resolved working directory to choose the project's SDK. <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> consumes paths that can name either a main checkout or a worktree. <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> starts after the host location is settled.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>create a worktree with a relative gitdir: pointer and call mainCheckoutRoot from its root.</li>
+<li>call siblingCheckoutDir for a repository that sits beside the main checkout.</li>
+<li>compare that answer with a lookup made from the worktree root's parent. the first finds the sibling, and the second lands in the admin directory.</li>
+</ol>
+<p>the decisive line is SageFs.Core/RepoPaths.fs:222#StringComparison.OrdinalIgnoreCase.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;222,233p&#39; SageFs.Core/RepoPaths.fs</code></p>
+<p>It prints:</p><pre><code>                match contents.StartsWith(GitFilePointerPrefix, StringComparison.OrdinalIgnoreCase) with
+                | true -&gt; contents.Substring(GitFilePointerPrefix.Length).Trim()
+                | false -&gt; contents
+            let adminDir =
+                match Path.IsPathRooted pointer with
+                | true -&gt; pointer
+                | false -&gt; Path.GetFullPath(Path.Combine(root, pointer))
+            let rec upToGitDir (dir: string) : string option =
+                match String.IsNullOrEmpty dir with
+                | true -&gt; None
+                | false -&gt;
+                    match Path.GetFileName(Path.TrimEndingDirectorySeparator dir) = GitDirName with</code></pre>
+<p>The cited file <code>SageFs.Core/RepoPaths.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RepoPaths.fs">open SageFs.Core/RepoPaths.fs</a>.</p>
+</div>
+<p>the decisive line is SageFs.Core/RepoPaths.fs:240#NEXT.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;240,244p&#39; SageFs.Core/RepoPaths.fs</code></p>
+<p>It prints:</p><pre><code>/// Where a repository that lives NEXT TO this one (`sagefs.nvim`) is checked out: a child of the main checkout&#39;s
+/// parent. From a worktree the repo root&#39;s own parent is `&lt;main&gt;/.claude/worktrees`, which holds no siblings,
+/// so the lookup goes through `mainCheckoutRoot` and finds the same directory from either kind of checkout.
+let siblingCheckoutDir (root: string) (name: string) : string =
+    Path.Combine(Path.GetDirectoryName(mainCheckoutRoot root), name) |&gt; Path.GetFullPath</code></pre>
+<p>The cited file <code>SageFs.Core/RepoPaths.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/RepoPaths.fs">open SageFs.Core/RepoPaths.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: find the checkout from the run, then follow a worktree home"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="repo-root-resolution" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-runtime-root-source" data-q="repo-root-resolution/q-runtime-root-source" data-level="4" data-kind="choice" data-answer="3" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>grug moves a compiled test assembly to another checkout. what should locate the repository?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the current host base directory under every runtime, even when it names the compiler install</button></li><li><button type="button" class="opt" data-i="2">the build-time source directory baked into the assembly and reused after the move</button></li><li><button type="button" class="opt" data-i="3">a bounded runtime walk from the executing assembly, with the environment override first</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. a bounded runtime walk from the executing assembly, with the environment override first</p><div class="why-answer"><b>why</b><p>compiled constants remember the compiler's folder. a runtime walk follows a moved assembly and can return None when no checkout exists.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-worktree-sibling-lookup" data-q="repo-root-resolution/q-worktree-sibling-lookup" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a worktree needs the repository beside its main checkout. what should the lookup do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">read the gitdir pointer to find the main checkout, then look beside that root</button></li><li><button type="button" class="opt" data-i="2">use the worktree root's parent because every worktree sits beside the main checkout</button></li><li><button type="button" class="opt" data-i="3">search every child of the worktree admin directory for a matching repository name</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. read the gitdir pointer to find the main checkout, then look beside that root</p><div class="why-answer"><b>why</b><p>the worktree parent holds git's admin directories. the pointer leads back to the main checkout, whose parent holds the sibling repositories.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-root-env-order" data-q="repo-root-resolution/q-root-env-order" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>what order does repoRoot use when several checkout signals exist?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the newest directory timestamp, then the longest path, then the first environment variable</button></li><li><button type="button" class="opt" data-i="2">SAGEFS_REPO_ROOT, then the executing assembly, then the working directory</button></li><li><button type="button" class="opt" data-i="3">the working directory, then SAGEFS_REPO_ROOT, then the executing assembly</button></li><li><button type="button" class="opt" data-i="4">the executing assembly, then the working directory, then SAGEFS_REPO_ROOT</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. SAGEFS_REPO_ROOT, then the executing assembly, then the working directory</p><div class="why-answer"><b>why</b><p>the explicit override belongs to the operator. assembly location follows because it names the code that is running, and the working directory serves scripts last.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-missing-root-answer" data-q="repo-root-resolution/q-missing-root-answer" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>no marker exists within the bounded walk. what should repoRoot return?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the build-time source directory as a final fallback</button></li><li><button type="button" class="opt" data-i="2">None, so the caller can refuse the missing checkout honestly</button></li><li><button type="button" class="opt" data-i="3">a fabricated root so every caller receives a string path</button></li><li><button type="button" class="opt" data-i="4">the filesystem root because the upward walk always ends there</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. None, so the caller can refuse the missing checkout honestly</p><div class="why-answer"><b>why</b><p>a missing marker gives no evidence for a checkout. None keeps that uncertainty visible instead of sending a fixture read into a plausible wrong tree.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-relative-gitdir" data-q="repo-root-resolution/q-relative-gitdir" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>a worktree writes a relative gitdir pointer. how is it interpreted?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">against the main checkout root before any file is read</button></li><li><button type="button" class="opt" data-i="2">against the worktree root, then upward to the .git directory</button></li><li><button type="button" class="opt" data-i="3">against the current working directory even when it sits elsewhere</button></li><li><button type="button" class="opt" data-i="4">as a repository name that siblingCheckoutDir searches recursively</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. against the worktree root, then upward to the .git directory</p><div class="why-answer"><b>why</b><p>git writes the pointer relative to the worktree. resolving it there preserves the admin path that leads back to the main checkout.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="repo-root-resolution"><span class="path-position">step 17 of 36</span> <span class="foot-before">before this: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></span> <span class="foot-next">next in the cave: <a href="hygiene-decisions.html">hygiene decides before it touches a disk</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

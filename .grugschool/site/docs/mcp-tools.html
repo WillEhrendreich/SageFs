@@ -1,0 +1,1608 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MCP Tools Reference</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="mcp-tools-reference">MCP Tools Reference</h1>
+<p>SageFs runs a Model Context Protocol server on port 37749. Any MCP client
+(GitHub Copilot, Claude Code, Claude Desktop, Cursor, Windsurf, OpenCode)
+can connect and drive an F# session: run code, type-check it, list and verify
+tests, and read live status. This is the surface I actually use every day to
+work on SageFs itself, so if it's clunky, I feel it first.</p>
+<p>SageFs gates tools when you call them. A connection that presents no member
+token sees the full catalog below in <code>tools/list</code>, whatever state its session
+is in. Calling one is different: a call that doesn't apply to the current session
+state gets rejected with a structured error (<code>enforceToolCallGate</code> in
+<code>SageFs/Mcp.fs</code>), instead of a raw failure. Call <code>get_daemon_status</code>
+for daemon health, then <code>get_session_status</code> to see which tools currently
+apply. In a warming-up session, for example, it
+reports <code>send_fsharp_code</code> as not yet available, even though the tool is
+still listed. I went back and forth on filtering the list by session state.
+For now the call-time gate is what's wired up for that.</p>
+<p>There are two exceptions, and both depend on the credential a request presents,
+and on nothing else. A caller that presents a <a href="#member-tokens-one-identity-per-agent-run">member token</a>
+sees only the tools its role allows. And a daemon started with
+<code>SAGEFS_IDENTITY_POLICY=TokenRequired</code> shows a caller that presents no credential
+the status tools and <code>join_cohort</code>, and shows the caller that presents the daemon's
+operator credential everything. The list does not change when a connection joins
+the cohort or takes the conductor seat. The MCP revision of 2026-07-28 says a tool
+list must not vary per connection or as a side effect of another request, and may
+vary by the authorization presented, so that is the only input, with one setting
+of the daemon beside it (next section).</p>
+<h3 id="the-size-of-the-list-and-the-starter-list">The size of the list, and the starter list</h3>
+<p><code>tools/list</code> is the largest cost an agent pays on every session, so it has a
+weight budget. <code>ToolListBudgetTests</code> builds the registered tools in process, sums
+the minified JSON of each tool's name, description and input schema, and holds
+the total to <code>RatchetBudgets.toolList</code>, a number that only goes down (<code>--ratchets --tighten</code>). The count is characters. Divide by four for tokens: that is a rule of
+thumb, and nobody has run the API's token counter over these lists yet.</p>
+<p>Three things keep it small.</p>
+<ul>
+<li><strong>One sentence per tool.</strong> The list carries <code>ToolSummaries.sentenceOf</code>, at most
+160 characters. The rest of a tool, its rules and the shape of its answer, is
+its manual, and <code>discover_features</code> with <code>tool</code> returns it (the description the
+tool is registered with, then every parameter and its description).</li>
+<li><strong>Shared parameters are described once.</strong> <code>working_directory</code> was described 18
+ways across fifty tools, <code>session_id</code> six ways across 19 and the agent name six ways
+across 17. <code>SharedParameters</code> holds a few named sentences per parameter, one for
+each role it plays, and a test fails for a tool that carries a private variant.
+A JSON Schema in <code>tools/list</code> cannot point at a shared definition, so each tool
+still carries its short sentence. The sentence is written once in the source.</li>
+<li><strong>A starter list, opt-in.</strong> A daemon started with <code>SAGEFS_TOOL_LIST=Starter</code>
+shows a caller that presents nothing nine tools: <code>create_project_session</code>,
+<code>get_session_status</code>, <code>list_sessions</code>, <code>send_fsharp_code</code>, <code>check_fsharp_code</code>,
+<code>run_tests</code>, <code>cancel_eval</code>, <code>hard_reset_fsi_session</code> and <code>discover_features</code>,
+which names the rest (<code>get_available_projects</code> and <code>stop_session</code> among them). A member token keeps its role's list and the operator credential keeps
+the full list. Every tool outside the starter list is still callable by name.
+The setting is read once at start, so the list is the same for every connection
+and does not move when a session is created or a member joins. <code>Full</code> is the
+default until a measured pass rate on a fixed task set shows no loss with the
+starter list.</li>
+</ul>
+<p>Every tool in the catalog also says what calling it does to your work.
+Eighteen of them stop, reset, discard or land something you already have, and
+each comes back with MCP's own <code>destructiveHint: true</code>, so a client that wants
+to ask before letting one through reads the list from the server instead of
+keeping a copy of its own. That copy is the trap: a renamed tool drops out of
+every hand-typed list without a sound. The eighteen live in
+<code>Affordances.destructiveTools</code>, and a test holds them to the tools that are
+actually registered.</p>
+<p>One of those eighteen goes further and stops to ask you: <code>manage_local_data</code>.
+A client that advertises MCP elicitation gets a prompt naming the tool and what
+it is about to take away, and a decline stops the call the same way a gate
+rejection does. It asks because it clears the local stores SageFs keeps on your
+machine, which belong to no session, and an agent has no reason to call it in
+the middle of a task.</p>
+<p>The other seventeen never ask. <code>stop_session</code>, <code>reset_fsi_session</code>,
+<code>hard_reset_fsi_session</code>, <code>switch_workflow</code> and <code>stop_app</code> are normal steps of
+everyday MCP use: an agent starts a session, works in it, resets it and stops
+it. A prompt on those would fire nearly every time, because the stdio bridge
+makes a new connection per call, and it would train people to click through. So
+they run at once on any session, whoever made it and whoever has run code in it
+(a dashboard tab, an editor over <code>/exec</code>, another agent). They keep their
+<code>destructiveHint</code>, which is information on <code>tools/list</code> and not a prompt.
+<code>tidy_workspace</code> already demands its plan id, <code>nudge_value</code> is scrubbed one step
+at a time from the editor, the cohort verbs are the loop an unattended agent
+runs in where nobody is sitting there to click, and <code>run_app</code> is listed as
+destructive but not asked about, because running the app is what you asked for
+and the REPL loss is written on the tool itself.</p>
+<p>Asking is separate from refusing. <code>stop_session</code>, <code>reset_fsi_session</code>,
+<code>hard_reset_fsi_session</code>, <code>switch_workflow</code> and <code>stop_app</code> (and the editor routes
+<code>POST /api/sessions/stop</code>, <code>/api/sessions/{sid}/stop-app</code> and
+<code>/api/sessions/{sid}/workflow</code>) refuse a session another member made. One rule,
+<code>SessionAccess.decide</code>, decides all of them: the member that made the session, the
+conductor of the cohort it sits in, and the operator may act, and a different bound
+member is refused with a reason and a next action. Nobody is asked. A session
+with no maker on record (made from the dashboard or the CLI, or one a restarted
+daemon resumed) and a call on no bound identity (the dashboard, an editor, the CLI)
+are open, as before. Like the roles, this keeps well-mannered agents out of each
+other's sessions and does not contain a hostile one: <code>send_fsharp_code</code> can run
+anything the daemon's user can.</p>
+<p>The part worth knowing: a client that never advertised elicitation is neither
+prompted nor refused. The prompt is skipped, and the four gates ahead of it
+still decide everything they decided before. The stdio bridge lands in exactly
+that case after it re-handshakes on a stale session id, because it announces
+empty capabilities, so confirmations stay off until that client initializes
+again. If you are not being asked, that is why. <code>SAGEFS_CONFIRM_ANSWER_SECONDS</code>
+raises the wait if you read slowly; running out refuses the call rather than
+letting it through.</p>
+<p>A refusal says plainly that nothing was done and your local data is untouched.
+A client that advertises elicitation but cannot answer (a headless agent, or a
+UI whose prompt never takes an answer) waits the full 60 seconds on
+<code>manage_local_data</code> and then gets &ldquo;needs a person to confirm it, and no answer
+came within 00:01:00&rdquo;, with the way out spelled out. There is no setting that
+turns the prompt off, and no route skips it for an agent: the person who runs
+the daemon clears the stores from a shell with
+<code>sagefs data clear [--store friction|cohort|all]</code>, which reads the operator
+credential (<code>operator.token</code>) and sends it as the Bearer header.
+<code>POST /api/local-data/clear</code> takes that credential and nothing else, so no tool and
+no member token reaches it. (<code>sagefs stop</code> stops the whole daemon, not one
+session.)</p>
+<p>The full advertised set is 76 tools, grouped below. This is separate
+from the daemon's HTTP API (<code>/api/...</code>), which the editors and dashboard use
+for completions, coverage bitmaps, run policies, and event history. Those
+HTTP endpoints are not MCP tools.</p>
+<h2 id="connect">Connect</h2>
+<p><strong>stdio (recommended)</strong>: your client spawns <code>sagefs mcp</code>, so there's no
+ordering to get wrong, no port to be missing, no cached connection
+failure, no race between your client starting and the daemon starting.
+<code>sagefs mcp</code> checks whether the daemon is up, starts it if it isn't, waits
+for it, then bridges your client's stdin/stdout to it.</p>
+<pre><code>claude mcp add sagefs -- sagefs mcp
+</code></pre>
+<h3 id="how-long-the-daemon-lives">How long the daemon lives</h3>
+<p>If <code>sagefs mcp</code> has to start the daemon, it starts it with
+<code>--owner-pid &lt;the pid of that bridge&gt;</code> (<code>startDaemonProcess</code> in
+<code>SageFs/McpStdioBridge.fs</code>). The daemon polls that pid every 2 seconds
+(<code>OwnerMonitor</code>, <code>SageFs.Core/OwnerMonitor.fs</code>) and shuts down when the owner
+is gone. So a daemon that an agent started lives exactly as long as that agent
+session: when the client exits, the daemon goes within about ten seconds, and
+the dashboard and every session go with it. Two agents sharing that daemon
+share its fate, too. The one that started it leaving takes it down for the
+other.</p>
+<p>Good for a throwaway session, bad if you want the REPL, the dashboard and the
+warm sessions to still be there tomorrow. To get a daemon that outlives the
+agent, start it yourself before the agent does: run <code>sagefs</code> in a terminal, or
+run it as a service (see &ldquo;Run it as a service (Linux)&rdquo; or &ldquo;Run it as a
+service (macOS)&rdquo; in the <a href="../Readme.md">README</a>). <code>sagefs mcp</code> checks for a
+running daemon first, so it just bridges to yours and never becomes its owner.</p>
+<p>For clients that take raw JSON config:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p><strong>Streamable HTTP</strong> (for a client that only speaks HTTP, or that's already
+started before you get to configure it, the daemon has to be running
+first):</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;streamable-http&quot;, &quot;url&quot;: &quot;http://localhost:37749/&quot; } } }
+</code></pre>
+<p><strong>SSE</strong> (for clients that don't support Streamable HTTP yet):</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;sse&quot;, &quot;url&quot;: &quot;http://localhost:37749/sse&quot; } } }
+</code></pre>
+<h3 id="no-sagefs-tools-in-your-client">No SageFs tools in your client</h3>
+<p>If your client shows no SageFs tools, or it shows them but every call
+fails, you almost certainly configured HTTP and started your client before
+the daemon. An HTTP-based MCP client that fails to connect on its first try
+usually caches that failure and never retries, even once the daemon comes
+up seconds later, restarting the client is the only fix, and nothing
+tells you that's what you need to do. Switch to stdio (<code>claude mcp add sagefs -- sagefs mcp</code>, above) and this stops happening: your client spawns
+the bridge itself, and the bridge makes sure the daemon is there before
+your client ever sees an empty tool list. If you want to stay on HTTP,
+check <code>sagefs status</code>, if it says no daemon is running, start one with
+<code>sagefs</code> and restart your client.</p>
+<h3 id="reaching-the-tools-without-a-client-sagefs-call">Reaching the tools without a client: <code>sagefs call</code></h3>
+<p>A script, a hook, CI, or an agent whose client has no SageFs tools can call
+any tool from a shell. <code>sagefs call</code> talks to the daemon's HTTP endpoint
+itself, with the same client code the stdio bridge uses, so it has no child
+process and heals a session the daemon has forgotten.</p>
+<pre><code class="language-sh">sagefs call --list                                    # each tool and the first line of what it does
+sagefs call run_tests --help                          # what one tool does and takes, one line a parameter
+sagefs call get_session_status --session_id 1a2b3c4d
+sagefs call run_tests --pattern Foo --timeout_seconds 60
+sagefs call stop_session --json '{&quot;session_id&quot;:&quot;1a2b3c4d&quot;}'
+</code></pre>
+<p><code>sagefs call &lt;tool&gt; --help</code> prints the tool's own sentence, then each parameter on a
+line with its type and whether it is required, read from the same input schema, and
+says where the full manual is (<code>sagefs call discover_features --tool &lt;tool&gt;</code>, or this
+page). A name the daemon does not list to the caller is said so, with the nearest
+tool names and a pointer to <code>--list</code>. The tool's help comes from the daemon, so with
+none running it prints the command's usage and how to start one, and exits 1.
+<code>sagefs call --help</code> alone is the command's usage.</p>
+<p>A flag is typed from the tool's own input schema (a string stays a string, a
+number a number, a boolean flag alone is <code>true</code>; <code>--ids='[1,2]'</code> is an array).
+A name the tool does not have is refused before anything is sent, with the names
+it does have. The tool's answer is on stdout. A tool that answers with an error
+goes to stderr with exit code 1, its full text kept: a refusal by a gate names the
+next action. A usage mistake is exit code 2. A daemon that is not running gets the
+words <code>sagefs status</code> uses and exit code 1. <code>--port</code> or <code>SAGEFS_MCP_PORT</code> picks the
+daemon (<code>--mcp-port</code> works too). The command's own options (<code>--list</code>, <code>--json</code>,
+<code>--token</code>, <code>--token-file</code>, <code>--port</code>, <code>--mcp-port</code>, <code>--help</code>) are never tool parameters,
+and no tool has a parameter with one of those names.</p>
+<p><strong>Who is calling.</strong> Every <code>sagefs call</code> is a new process, so the daemon sees a new
+connection each time, and what one call makes (a session, a claim) belongs to that
+connection. With no token the next call cannot stop the session the last one made:
+<code>stop_session</code> answers an error, &ldquo;made by another member&rdquo;. A member
+token outranks the connection (see &ldquo;Member tokens&rdquo; below), so pass one and every
+call is the same member:</p>
+<pre><code class="language-sh">eval &quot;$(sagefs member mint --role Implementer --dir &quot;$PWD&quot; --print-env SAGEFS_MEMBER_TOKEN)&quot;
+sagefs call create_bare_session --working_directory &quot;$PWD&quot;
+sagefs call stop_session --session_id 1a2b3c4d      # the same member, so it is allowed
+</code></pre>
+<p><code>--token-file &lt;path&gt;</code> reads the token from a file (<code>--token-file -</code> reads standard
+input), and the environment variable works the same way: neither puts the token in
+the process list or the shell history. <code>--token &lt;token&gt;</code> still works for one call
+and prints a warning, because the token sits on the command line. A token lapses
+after 30 minutes with no call (see &ldquo;Expiry&rdquo; below), and a session it made can then
+only be stopped by the conductor, the operator or a token that is the same member,
+which a new mint is not: stop such a session before you leave a token idle. <code>SAGEFS_OPERATOR_TOKEN</code> is sent too, so <code>--list</code> shows
+the full tool list under <code>TokenRequired</code>. With neither, <code>--list</code> starts with
+<code>identity: anonymous</code> and any refusal ends with what to do about it.</p>
+<h2 id="session-not-found-the-daemon-was-replaced-under-a-live-client">&ldquo;404 Session not found&rdquo;: the daemon was replaced under a live client</h2>
+<p>The single most confusing failure here, and it is not what it looks like. Read
+this before you assume your client is broken.</p>
+<p><strong>What happened.</strong> The MCP session lives in the DAEMON'S MEMORY. The SDK mints an
+<code>Mcp-Session-Id</code> when a client sends <code>initialize</code>, and the daemon holds that
+session in its process. So a client that connected over <strong>Streamable HTTP</strong>
+is holding an id the daemon only knows about. If the daemon is then
+<strong>restarted</strong>, which SageFs does on purpose whenever a new build is installed,
+so you get the new code, the new daemon has never heard of that id, and every
+request the client makes is refused.</p>
+<p>Measured, same id and same port either side of a restart:</p>
+<pre><code>held session id, before restart:  200
+held session id, after  restart:   404
+</code></pre>
+<p>Nothing was wrong with your client, your code, or your configuration. The
+connection was LIVE and pointed at a session that no longer existed.</p>
+<p><strong>Why HTTP makes this permanent.</strong> An HTTP client sends <code>initialize</code> once, at
+connect, and keeps the id it got. When the daemon changes, nothing tells the
+client to run <code>initialize</code> again, so it keeps presenting a dead id forever, and
+the only fix is a manual client reload. The protocol has no way to recover an
+id in place; <code>initialize</code> is the only thing that mints one.</p>
+<p><strong>Why stdio does not have this problem.</strong> With <code>sagefs mcp</code> the session id is
+captured by the BRIDGE (<code>SageFs/McpStdioBridge.fs</code>, <code>forward</code>), not by your
+client, the client never sees one. The bridge is a process that lives for the
+length of your session, so it is the thing that would have to recover, and
+that is what the bridge's own docs are about.</p>
+<p><strong>If you are on HTTP and you hit it, do this.</strong> One command re-establishes and
+PROVES the session (it first checks a deliberately stale id is rejected, so a
+pass cannot mean &ldquo;the endpoint merely answers&rdquo;):</p>
+<pre><code>dotnet fsi scripts/reconnect-mcp.fsx
+</code></pre>
+<p>If it prints <code>OK</code>, the session is live again, no client reload needed. That
+repairs the connection; it cannot change what your client does on its own, which
+is why the durable fix is stdio.</p>
+<p><strong>Registering the bridge, for any client</strong> (Claude Code, Open Code, Cursor,
+Windsurf, or anything that spawns a command):</p>
+<pre><code>claude mcp add sagefs -- sagefs mcp
+</code></pre>
+<p>or in raw JSON:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p>The daemon must be reachable on 37749 (the bridge's default). Point it
+somewhere else with <code>SAGEFS_MCP_PORT</code>. If the daemon is not running, the
+bridge starts one.</p>
+<h2 id="reading-a-tool-reply">Reading a tool reply</h2>
+<p>A tool's answer is the FIRST text content block of its result. When the daemon saw events since your
+last call (a warmup finished, a test run landed), it adds one more text block after it, which starts with
+<code>📡 SageFs events since last call:</code>. The echo is its own block, never part of the answer's text, so a tool
+whose answer is JSON (<code>nudge_value</code> is one) is valid JSON on its own. A client that joins every text block into one string will see the echo glued on
+the end: read the first block (or <code>structuredContent</code>, where a tool has it) and treat any later block as
+the daemon talking. Agents still get the echo, because their client shows every block.</p>
+<p>A call that failed says so with <code>isError: true</code>, on every tool. Its text is the reason and the next step
+(<code>&lt;what&gt; → Next: &lt;what to do&gt;</code>), and <code>structuredContent</code> carries <code>case</code>, <code>fields</code>, <code>message</code> and
+<code>suggestedAction</code>, so a client branches on <code>case</code> without reading the prose. A tool whose body has only text to
+give is reported as <code>ToolFailed</code>
+(<a href="https://github.com/WillEhrendreich/SageFs/blob/master/SageFs/McpTools.fs"><code>McpTools.classifyEcho</code></a>). A session
+that is restarting on purpose answers <code>SessionRestarting</code>, whose next step is to wait with <code>get_session_status</code>
+and never to hard reset.</p>
+<p>The session tools name their own case: <code>create_project_session</code>, <code>create_solution_session</code> and <code>create_bare_session</code>
+answer <code>DuplicateSession</code>, <code>UnsafeSessionPath</code> or the session manager's own refusal, <code>switch_session</code>,
+<code>switch_workflow</code> and <code>list_runnable_projects</code> answer <code>SessionNotFound</code> or the routing refusal for the session they
+could not reach, and <code>get_message_journal</code> answers <code>NoActiveSessions</code> for a caller with no session. A cohort command
+the cohort core refuses answers <code>CohortRefused</code>, and <code>fields.kind</code> says which refusal (<code>ClaimConflict</code>,
+<code>NotConductor</code>, <code>OwnerUnresponsive</code> and the rest of <code>CohortFailureKind</code>). A server that has no cohort wired answers
+<code>CohortOwnerNotWired</code>.</p>
+<p>Positions in a reply (<code>line</code>, <code>column</code>, <code>endLine</code>, <code>endColumn</code>) are the parser's own: lines count from 1,
+columns from 0 (counted in characters, not bytes), and <code>endColumn</code> is one past the last character.</p>
+<h3 id="what-an-eval-reply-looks-like">What an eval reply looks like</h3>
+<p>The reply of <code>send_fsharp_code</code> is sized for the agent that reads it (<a href="https://github.com/WillEhrendreich/SageFs/blob/master/SageFs.Core/PrintLimits.fs"><code>EvalPrintSettings</code></a>, applied by both session kinds through <code>FsiPrintConfig</code>).</p>
+<ul>
+<li>A printed value is held to 20 list items, depth 6, width 78 and size 600, for a <code>let</code> (<code>val people: Person list = [...]</code>) and for a bare expression (<code>val it: ...</code>) alike. A <code>let</code> of 24 nested records echoes about 780 characters where FSI's defaults echo about 4,500. To see more of a value, evaluate a slice of it as an expression. A <code>let</code> that echoes only its type is a setting (<code>EvalPrintSettings.forAgentTypeOnly</code>) that nothing turns on yet, because the editors show the value beside a <code>let</code>.</li>
+<li>A reply longer than 4,000 characters keeps its first 2,666 and its last 1,334, with a line between them that says how many characters were cut. That count is of the eval's own printed output; the between-calls block below is added after it and counted apart. The session also binds the whole printed text to <code>lastEvalOutput</code>, and the line gives the expression that reads the cut, <code>lastEvalOutput.Substring(2666, 2025)</code> for a 6,025 character output: it returns exactly the characters that were left out. A text over a million characters is clipped and counted but not bound, and the line then says so by not naming the binding.</li>
+<li>Output that a background thread wrote between two calls (a timer, an app's log line) comes back with the next successful reply, after its own result, under <code>[output written since your last call]</code>. The session keeps the last 2,000 characters of it. Every production session runs its FSI in an isolated host, which is where that output is caught.</li>
+<li>An eval that took 0.5 s or more, or allocated 100 MB or more, ends with one line: <code>[0.84 s · 312.4 MB allocated · GCs gen0 14 / gen1 3 / gen2 1]</code>. The time is taken around the eval in the process that ran it, without the queue wait or the wire. The bytes are the whole process's, so the tasks the eval starts are counted, and so is anything a background thread allocated meanwhile. A failed eval carries the line too. A quick, light eval carries none. The thresholds are <code>Timeouts.evalCostSlow</code> and <code>EvalCost.HeavyAllocationBytes</code>.</li>
+</ul>
+<h2 id="execution-and-status">Execution and status</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>send_fsharp_code</code></td>
+<td style="text-align: left;">Evaluate F# code in the session. Each <code>;;</code> is a transaction boundary: a failure discards that one statement and keeps everything before it. It can also change a file. Pass both <code>file_path</code> and <code>block_start_line</code>, and a successful eval of one <code>let</code> value or function that redefines the declaration at that line is written back: that one declaration in the file is replaced with the code you sent, so <code>run_app</code> and the next build see it. It writes only to a source file of a project the session owns, only when the code differs from what the file has, and never for a type, a nested module, a bare expression, several declarations or a failed eval. The write is journaled like a <code>nudge_value</code> write, so <code>nudge_value</code> with <code>action=undo</code> and the same <code>file</code> puts the old text back. A call that passed <code>file_path</code> ends its text with <code>written back to &lt;file&gt;:&lt;line&gt;</code> or <code>not persisted: &lt;reason&gt;</code>, and the structured result carries it as <code>writeBack</code>. An eval with no <code>file_path</code> touches no file. <code>timeout_seconds</code> bounds the whole call (default 120, at most 600, a larger number is cut to 600): at the limit the eval is cancelled and the answer says so, with the figure that applied. A wait (a sleep, a lock, an event) stops within a second and the session stays Ready. A tight loop cannot be stopped, and neither can most native calls (a loop that calls the runtime may or may not stop): the eval's FSI host is killed 10 seconds after the cancel, and the session then says its state and definitions are gone and offers <code>hard_reset_fsi_session</code>. Every eval runs on a thread with 256 MB of stack; code that recurses past that ends the host with a <code>stack overflow</code> report that names the recursing function.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>write_back</code></td>
+<td style="text-align: left;">Change one declaration in source through SageFs. Pass <code>code</code> (one <code>let</code> value or function), <code>file_path</code> and <code>block_start_line</code> (the 1-based line the declaration starts at); both are required. The declaration is evaluated in the live session first, and only a successful eval that matches the declaration at that line is spliced into the file, so <code>run_app</code> and the next build see the change. Writes go through the same journal as <code>nudge_value</code>, and <code>nudge_value</code> with <code>action=undo</code> and the same file puts the old text back. The result carries <code>writeBack</code>: <code>written back to &lt;file&gt;:&lt;line&gt;</code> or <code>not persisted: &lt;reason&gt;</code> naming the guard that refused. Nothing is written without a successful eval.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>profile</code></td>
+<td style="text-align: left;">Run F# in the session like <code>send_fsharp_code</code> while the daemon records the session's FSI host from outside it, then reply with the eval's own output followed by where managed CPU time went (<code>mode=cpu</code>) or where the sampled allocations went (<code>mode=alloc</code>). The recording is made by an installed <code>dotnet-trace</code> attached to the host's process id (<code>dotnet tool install -g dotnet-trace</code>), so the host loads nothing for it; it is stopped with a signal, written, converted to Speedscope for the CPU table (the allocation table reads the nettrace file itself) and read, and every file it wrote is removed when the call returns. The table has methods by self time and your own code by total time (frames of code you typed into the session, <code>FSI-ASSEMBLY</code>, and of the projects the session loaded; rows of that table overlap because a frame counts once per sample however often it recurs), each with its share of the managed CPU sampled and an <code>(other)</code> row so the shares sum to 100. Between them, the time threads spent waiting for a garbage collection to finish (a thread seen in the runtime's GC poll), as a share of the managed time: a large share means allocation is the cost, and <code>mode=alloc</code> says where. Below, what was not counted: time in native code or waiting (idle threads sit there) and blocked time. Times are the trace's sampled time and run well under the wall clock, so read the percentages. The eval needs to run for about a second or more to be sampled. <code>mode</code> is <code>cpu</code> (the default) or <code>alloc</code>. <code>mode=alloc</code> records the runtime's GC events at verbose level, which sample one allocation for about every 100 KB with the stack of the allocating thread, keeps the nettrace file the tool writes and reads it with a reader of our own (no package): the table has bytes by type, and bytes by type at the nearest frame of your code (the first frame walking from the allocation that is code you typed into the session or a project the session loaded), each with its share and an <code>(other)</code> row. Measured on a real host: 64,008,288 bytes sampled for a record type the eval had allocated 64,000,000 bytes of, placed at the function that allocated it. An unknown mode is refused by name before a session is looked up. A refusal says what to do next and the code did not run: <code>dotnet-trace</code> missing, the recorder could not attach, the session runs in the worker process or has no running FSI. A host that ends while it is recorded gives <code>HostGone</code> and the eval's own reply is kept. A trace that holds no sample to report is <code>NoSamples</code>, never an empty table. The reply is bounded (15 rows a table, 6,000 characters). A host's diagnostics socket lives in its <code>TMPDIR</code> and a socket path holds 107 characters, so a daemon started with a <code>TMPDIR</code> longer than 63 characters starts its hosts with <code>TMPDIR</code> spelled through a short link (<code>/tmp/sf-&lt;hash&gt;</code>) to the same directory; if no link can be made the profile is refused by name with the directory and the limit. When the recorder cannot attach, the refusal starts with the recorder's own message. Linux and macOS only: stopping the recorder needs a POSIX signal.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>check_fsharp_code</code></td>
+<td style="text-align: left;">Type-check a snippet without running it, in the current FSI context. Earlier <code>send_fsharp_code</code> definitions are in scope, but namespaces still need an explicit <code>open</code>. A &ldquo;not defined&rdquo; error here almost always just means you forgot the <code>open</code>, nothing more sinister.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>signature_at_caret</code></td>
+<td style="text-align: left;">The inferred signature of the declaration under a 1-based (line, column) caret in a source file, from the session's live compiler. Pass <code>file_path</code>, <code>line</code> and <code>column</code>; the caret may sit one past the line's last character. The reply is the declaration's name and its signature on one line, then the compiler's kind, or a named reason: a bad path or out-of-range address, a caret not on an identifier, a name the compiler did not offer, or a session that could not be asked. No source file is changed.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>cancel_eval</code></td>
+<td style="text-align: left;">Cancel a running evaluation. Pass <code>session_id</code> to name the session (without it the call routes by <code>working_directory</code>). The cancel that <code>send_fsharp_code</code>'s <code>timeout_seconds</code> makes names its own request, so it never reaches another caller's eval: an eval still queued behind another one is cancelled before it ran, and the eval ahead of it is untouched. The eval is cancelled in the FSI host, and the call ends when the host says it stopped. A host that has not said so after 10 seconds is killed, so a session never stays stuck in <code>Evaluating</code> or <code>Cancelling</code> behind an eval nobody can stop.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_daemon_status</code></td>
+<td style="text-align: left;">Daemon version, health, memory, process telemetry, and session counts, including with no active session. <code>overall</code> is <code>Degraded</code> while a component the daemon depends on has failed (a file watcher that lost events under a deleted worktree, for one), and <code>componentFailures</code> lists each with its <code>name</code>, <code>reason</code> and a <code>hint</code> for what to check next; <code>sagefs status</code> and the dashboard header say the same. <code>leases</code> is who holds the expensive-work pool. <code>hatch</code> is how many times the <code>sagefs-repl-guard</code> hook let a <code>dotnet build</code>, <code>test</code>, <code>run</code> or <code>fsi</code> through while this daemon was up, by kind: <code>since</code> is when the daemon started, <code>total</code> and <code>lastRecordedAt</code> (null until one is reported) say how many and when, and <code>uses</code> has one row for each of the six kinds (<code>declaration</code> is <code>declared</code> or <code>undeclared</code>, <code>repl</code> is <code>ready</code>, <code>faulted</code> or <code>not_ready</code>) with its <code>count</code>, zeros included. Only a machine running the hook reports, and the count starts over when the daemon restarts. See <a href="../tools/agent-hooks/README.html#counting-the-escape-hatch">Agent hooks</a>. <code>agentSkill</code> appears only when the <code>sagefs</code> skill in <code>~/.claude/skills</code> is an older copy or a different skill, and names <code>sagefs install-skill</code>; a missing or current skill adds nothing.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_session_status</code></td>
+<td style="text-align: left;">The selected session's lifecycle, loaded projects, progress, and tools available in the current state. Pass <code>wait_seconds</code> (default 0, capped at 60) to wait for a warming session to become Ready, or for a rebuild to finish, instead of polling; the <code>wait</code> field in the reply says how it ended (<code>NotNeeded</code>, <code>BecameReady</code>, <code>Faulted</code>, <code>TimedOut</code>). A rebuild that is still running is waited on, because the old worker keeps serving and reads Ready the whole time: <code>BecameReady</code> means the new build's worker is up, <code>Faulted</code> means the rebuild failed (the old build is still serving), and <code>wait.lastRebuild</code> says what the rebuild did (<code>Succeeded</code>, <code>FailedStillServing</code>, <code>FailedNotServing</code>, <code>InProgress</code> when the wait ran out, <code>NoneRecorded</code>). <code>lastReload</code> says what the last save did: a patch reads <code>PatchPending</code> until the new code has been seen running, then <code>Patched</code>, or <code>NeverEntered</code> if the bound passed first. See <a href="hot-reload.html#what-patched-means">Hot Reload</a>. <code>replFreshness</code> says whether the REPL and live tests run the build the app runs: <code>InSync</code>, or <code>BehindApp</code> with the number of saves and what was patched, after an app started with <code>run_app</code> was patched in place, or <code>Unknown</code> with a <code>reason</code> (<code>SessionGone</code>, <code>LookupFailed</code> or <code>NotRead</code>) when it could not be read, which is never to be taken for <code>InSync</code>. <code>send_fsharp_code</code>, <code>check_fsharp_code</code>, <code>run_tests</code> and <code>list_sessions</code> say it too, after their results. <code>sourceState</code> is a different fact: whether the build the session runs is behind the files on disk. It is <code>InSync</code>, <code>Stale</code> (with the files that were written after the build, and when), <code>Rebuilding</code> (a rebuild is in progress and the old worker is still serving), or <code>Unknown</code> (with why: no project is loaded, the worker did not say when it loaded its build, a file could not be read). It is in every shape of the reply, including the warming and faulted ones. <code>replFreshness</code> is the REPL behind the app, and <code>sourceState</code> is the disk ahead of the build, so they can be true together, apart, or not at all.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_recent_fsi_events</code></td>
+<td style="text-align: left;">Recent evals, errors, and loads with timestamps.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="sessions-and-lifecycle">Sessions and lifecycle</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>create_project_session</code></td>
+<td style="text-align: left;">Create an isolated session for one explicit <code>.fsproj</code>. Missing generated build state is rebuilt before the session is registered.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>create_solution_session</code></td>
+<td style="text-align: left;">Create an isolated session for one explicit <code>.sln</code> or <code>.slnx</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>create_bare_session</code></td>
+<td style="text-align: left;">Create an isolated project-free REPL. It never auto-discovers.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>list_sessions</code></td>
+<td style="text-align: left;">List active sessions. Every entry ends with a <code>Source:</code> line: in sync with the build, no project loaded, or the same warning <code>get_session_status</code> carries as <code>sourceState</code> when files changed after the build, a rebuild is running, or it could not be told. A session an agent created also carries an <code>Owner:</code> line above that one: whether the connection that made it is still here, or how long it has been gone, and how long the session has been idle. That is what the daemon's reaper reads (see <code>stop_session</code>). A session a person made, from the dashboard, the CLI or an editor, has no <code>Owner:</code> line.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>switch_session</code></td>
+<td style="text-align: left;">Change which session your calls route to.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>stop_session</code></td>
+<td style="text-align: left;">Stop a session by id. A session another MCP connection created can only be stopped by that connection; the refusal is an error result (<code>isError</code> is true). A session with no record of a maker can be stopped from any connection, and nobody is asked first: one made from the dashboard, the CLI or an editor, or one a daemon restart resumed (the record of makers lives in memory). If the creating connection never does, the daemon stops the session for you once the connection has been gone for 12 hours and the session has been idle for 12 hours (<code>SAGEFS_ABANDONED_SESSION_HOURS</code>, <code>0</code> turns it off). It writes one log line saying why, and <code>list_sessions</code> shows the stop under the live sessions. A session with no record of an agent maker, one made from the dashboard, the CLI or an editor, is never stopped this way. Stop your own sessions when you are done.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>reset_fsi_session</code></td>
+<td style="text-align: left;">Soft reset: clears definitions, keeps loaded DLLs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>hard_reset_fsi_session</code></td>
+<td style="text-align: left;">Full reset: rebuilds the project, reloads, starts fresh. Needed after <code>.fsproj</code> or package changes. With <code>rebuild=true</code> it answers at once and builds in the background; call <code>get_session_status</code> with <code>wait_seconds=60</code> to wait for the outcome. In a repo that builds its own SageFs.Core, the build compiles against that Core, not the daemon's.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_available_projects</code></td>
+<td style="text-align: left;">Discover <code>.fsproj</code> / <code>.sln</code> / <code>.slnx</code> files under a directory.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>list_members</code></td>
+<td style="text-align: left;">The members of a qualified name (namespace, module or type): one rung of the symbol ladder. Names only. The reply gives the total and a count per kind before the names (for example <code>12 modules, 40 methods, 3 classes</code>, then how many are drillable, the split the VS Code Type Explorer expands on), lists drillable kinds first, and ends with an offset footer for the next page. The kind of each member is the one the compiler gave it: the worker sends it with the name. The total is exact, or reads <code>at least N</code> when the worker's list was cut at its bound of 2000 members. A name that lists nothing says why instead of <code>0 total</code>: it is a leaf (a method, a value, a property), its path stops resolving (the reply names the prefix that lists, the member it cannot find there, and up to five near names), a parent's list was cut at the wire ceiling so the name may be past the cut, or the session could not be asked.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>list_references</code></td>
+<td style="text-align: left;">Every definition and use of a qualified name across the session's projects: the rung below <code>list_members</code>. The first line of the reply is the scope, <code>Scope: project-wide</code> when the compiler checked every project of the session, <code>Scope: partial</code> naming the projects it did not reach, or <code>Scope: unavailable</code> with the reason. A count never appears without that line, and a partial count covers only the projects it names. The name is walked before the compiler is asked: a name whose path stops resolving (<code>System.IO.Pth</code>) answers <code>Scope: unavailable, the name does not resolve past System.IO.</code> at once, names the member it could not find and up to five near names listed there, and does not spend the budget. A parent's member list cut at the wire ceiling, or one that could not be fetched, does not show the name is absent, so those still go to the compiler. The compiler's own full name decides what matches (a call through an alias, an <code>open</code> or a pipeline counts; a same-spelled name in another module does not; overloads of one method count together). One budget (<code>SAGEFS_REFERENCES_CHECK_SECONDS</code>) covers all projects together, and a skipped project's line states the budget and the time spent. The compiler's cache stays between asks, so a second ask goes further. The worker drops it when its resident bytes pass the ceiling (by default a share of the machine's memory, between 1280 MB and 8192 MB, so a large machine keeps a large session warm and a small one does not hold more than it can spare; <code>SAGEFS_REFERENCES_RESIDENT_CEILING_MB</code> sets it outright), when nobody has asked for ten minutes, or when the machine's memory pressure is not normal, and writes why to the worker log. The next ask after a drop starts cold and is paid for from the same budget. Files that did not check cleanly are named, because a use inside one may be missing. References are listed by file, line and column with their kind, a page at a time, ending with the offset for the next page.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>list_runnable_projects</code></td>
+<td style="text-align: left;">List the session's projects and which ones <code>run_app</code> can run (<code>OutputType=Exe</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>switch_workflow</code></td>
+<td style="text-align: left;">Switch the session's workflow: <code>repl</code> (Interactive), <code>livetesting</code> (Live Testing), or <code>live</code> (Hot Reload, aliases <code>hotreload</code>/<code>weblive</code>/<code>web</code>, kept for backward compatibility). Creates a new session in the target workflow and stops the old one; VS Code and the dashboard's own <code>POST /api/sessions/{sid}/workflow</code> route restart the same session id in place instead.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="hot-reload-and-running-apps">Hot reload and running apps</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>enable_hot_reload</code></td>
+<td style="text-align: left;">Turn on file watching and hot reload for the session.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>disable_hot_reload</code></td>
+<td style="text-align: left;">Turn it off.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>reset_hot_reload_state</code></td>
+<td style="text-align: left;">List the live state a save kept when you edited its initializer (binding, kept value, waiting initializer), or pass a binding to run only that initializer in the running app.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>set_reflection_read_mode</code></td>
+<td style="text-align: left;">Show how hot reload watches values read through reflection (the mode, whether the watch is on, and any question a hot reflective loop raised), or pass <code>exact-every-read</code>, <code>mark-on-reflect</code> or <code>probe-callers</code> to switch the running app. No restart. See <a href="hot-reload.html#reflection-reads">Hot Reload</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>nudge_value</code></td>
+<td style="text-align: left;">Nudge one value in a source file the session owns and write it back as just that expression. <code>action=inspect</code> lists what can be nudged (each address, its text, its hash, where it sits as <code>line</code>, <code>column</code>, <code>endLine</code> and <code>endColumn</code> and, for a literal, its kind and its <code>value</code> typed by that kind). <code>action=set</code> takes a literal or an expression plus the hash you inspected. <code>action=undo</code> and <code>action=redo</code> step through what the tool wrote. Pass <code>session_id</code> when several sessions share a directory. Only the session's project files are touched (a file outside them is refused as <code>NotOwned</code>; a project file hot reload is not watching is written, and the reply carries the <code>FileNotWatched</code> note), a stale address is refused with the reason and never guessed, a number its type cannot hold (a byte past 255, <code>NaN</code>) or outside a range chosen for it in <code>.SageFs/tweak-limits.json</code> is refused as <code>ValueOutOfRange</code>, the file is replaced by a rename so a failed write leaves it byte-identical, and every write is journaled first. A member token needs the Implementer role. See <a href="hot-reload.html#nudging-a-value">Hot Reload</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>run_app</code></td>
+<td style="text-align: left;">Run the session's executable project the way <code>dotnet run</code> would, with hot reload. Applies <code>launchSettings.json</code> (first &ldquo;Project&rdquo; profile) and picks a free loopback port when the project sets no URL. Restarts an Interactive session into the Hot Reload workflow first, so REPL bindings are lost. Saving source then hot-patches the running app, including a route table built once at startup.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>stop_app</code></td>
+<td style="text-align: left;">Stop the app started by <code>run_app</code>. Its web host stops and frees its port; the session keeps running.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="testing-and-verification">Testing and verification</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>list_tests</code></td>
+<td style="text-align: left;">List discovered tests, grouped by file with source locations. A compiled-project session's tests are ReflectionOnly and carry no file/line, so those come back under a separate <code>WithoutSourceLocation</code> field instead of being dropped. Optional pattern or file filter.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>run_tests</code></td>
+<td style="text-align: left;">Run the session's discovered tests through the live-testing engine and get a receipt. Filters: <code>pattern</code>, <code>file_path</code>, <code>category</code>. Waits up to <code>wait_seconds</code> (default 30, at most 60); a run still going hands back a <code>receipt_id</code> to call again with.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>targeted_verify</code></td>
+<td style="text-align: left;">Plan a trustworthy verification pass for one changed behavior. Refuses to claim green when session trust is ambiguous or loaded code is stale. It doesn't run tests itself. It returns the next trustworthy move.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>explain_test_failure</code></td>
+<td style="text-align: left;">Enriched failure context for a test that recently went from passing to failing.</td>
+</tr>
+</tbody>
+</table>
+<p><code>run_tests</code> is a door into the live-testing engine, not a second test runner. It
+sends the same request the dashboard and the editors send, and what comes back is
+the engine's own record of that run. So <code>list_tests</code>, the dashboard and the
+receipt can't disagree: they're reading one place.</p>
+<p>The receipt never calls a test passed unless this run passed it. A pass left over
+from an earlier run doesn't count, and neither does a skipped test, a test the run
+was cut off before, or one that never reported. A run where every requested test
+passed is <code>AllPassed</code>, a run where any failed is <code>SomeFailed</code>, and everything else
+is <code>Incomplete</code>, which is not green. Each line says what happened to that test in
+this run and why. If the session is still warming up, has nothing discovered, or
+your filters match nothing, <code>run_tests</code> says so and runs nothing.</p>
+<p>The tests run in the build the session loaded, and the files on disk can be newer
+than that build. So a finished receipt also carries <code>source</code>, the same
+<code>sourceState</code> that <code>get_session_status</code> has, read when the run was dispatched and
+again when it finished (the worse of the two counts, so an edit during the run
+shows up), and fixed once the run settles. <code>AllPassed</code> means every test passed and
+<code>source</code> is <code>InSync</code>. A pass over anything else gets its own verdict:
+<code>PassedOnStaleSource</code> (files changed on disk after the build; <code>source</code> names them),
+<code>PassedWhileRebuilding</code>, or <code>PassedOnUnknownSource</code> (a file could not be read, the
+worker did not say when it loaded, or no project is loaded). None of those is
+green. The text says it too, as <code>passed, but on STALE source</code>, and ends with a
+<code>Source:</code> line. The run still happens and the receipt says what it ran against.
+<code>hard_reset_fsi_session</code> with <code>rebuild=true</code> brings the build level with the files. The mtime check can read a file as changed that only
+got touched (a branch switch does that), and it cannot see an edit made inside
+the window of a build that was already running.</p>
+<p>Don't run <code>dotnet test</code> from an agent to do the same job. That's a second engine,
+and its answers are the ones that drift. <code>dotnet test</code> and <code>dotnet run</code> stay as
+the final gate before you push.</p>
+<h2 id="analysis-and-diagnostics">Analysis and diagnostics</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>diagnose</code></td>
+<td style="text-align: left;">Diagnostic report for one session: its test failures with causal changes, the cells they touch, a ripple plan, suggestions, eval timing. Says which side it could not read (<code>Unmeasured</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>coverage_intel</code></td>
+<td style="text-align: left;">Coverage-quality analysis for one session's failing tests: blind spots, correlated failures. Needs live testing's instrumented runs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>impact_forecast</code></td>
+<td style="text-align: left;">How many REPL cells sit downstream of a cell, and how long the session's evals take. About cells, not source code.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>suggest_next_action</code></td>
+<td style="text-align: left;">Prioritized &ldquo;what next&rdquo; queue combining coverage, impact, and staleness.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>suggest_next_cell</code></td>
+<td style="text-align: left;">Type-directed suggestions for what to evaluate next, from the bindings the session's evals made.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>suggest_repair</code></td>
+<td style="text-align: left;">Given a failing test, trace causal changes and suggest the symbol to fix.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>plan_ripple</code></td>
+<td style="text-align: left;">Plan cascade re-evaluation for changed cells using the session's eval dependency graph.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>preview_what_if</code></td>
+<td style="text-align: left;">Preview what would change if a binding had a different value, without executing.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>decompose_pipeline</code></td>
+<td style="text-align: left;">Break an F# pipeline into stages, each classified pure / effectful / unknown.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_cell_dependencies</code></td>
+<td style="text-align: left;">The cell dependency graph of one session: what each eval produced and consumed, and the edges between them. Reports staleness as <code>NotMeasured</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>discover_features</code></td>
+<td style="text-align: left;">Ranks the tools this daemon registers by the session's state. The list is read from the registered set, so it cannot name a tool that is not there. With <code>tool</code> it returns that one tool's full manual (its rules and every parameter), which <code>tools/list</code> no longer carries. It is callable in every session state, with no session at all, because a client on the starter list has none yet.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="measured-or-not-available">Measured, or not available</h3>
+<p>Seven of these (<code>diagnose</code>, <code>coverage_intel</code>, <code>impact_forecast</code>, <code>plan_ripple</code>, <code>preview_what_if</code>, <code>suggest_next_cell</code>,
+<code>get_cell_dependencies</code>) used to answer an empty list, <code>0 downstream</code> or <code>No issues detected</code> when they had nothing to read. A
+policy that reads that as &ldquo;measured, nothing wrong&rdquo; is acting on a number nobody counted. So each of them answers one of two
+things, in <code>structuredContent.answer</code>:</p>
+<ul>
+<li><code>Measured</code>: it read the data. The text block is the measurement as before. A <code>Measured</code> empty list or a <code>0</code> is a real zero.
+<code>unmeasured</code> lists any side it could not read (<code>diagnose</code> says <code>Tests</code> when the session has evals and no recorded test result).</li>
+<li><code>NotAvailable</code>: the data was not there. <code>reason</code> is a closed token, <code>message</code> says what is missing, <code>whatToDo</code> says what to do,
+and the text block is that same sentence, starting <code>Not available (&lt;reason&gt;).</code></li>
+</ul>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Reason</th>
+<th style="text-align: left;">Means</th>
+<th style="text-align: left;">What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>NoSessionResolved</code></td>
+<td style="text-align: left;">No session could be found for the call.</td>
+<td style="text-align: left;">Pass <code>session_id</code> or <code>working_directory</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SessionNotReady</code></td>
+<td style="text-align: left;">The session is warming up, faulted or not routable.</td>
+<td style="text-align: left;"><code>get_session_status</code> with <code>wait_seconds=60</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NoEvalsYet</code></td>
+<td style="text-align: left;">The session recorded no evals.</td>
+<td style="text-align: left;"><code>send_fsharp_code</code> in that session.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NoTestRunYet</code></td>
+<td style="text-align: left;">The session has no recorded test result.</td>
+<td style="text-align: left;"><code>run_tests</code> for that session.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NothingObservedYet</code></td>
+<td style="text-align: left;"><code>diagnose</code> has neither evals nor test results.</td>
+<td style="text-align: left;">Either of the two above.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>CellsNotInHistory</code></td>
+<td style="text-align: left;">The cell ids are not in that session's history.</td>
+<td style="text-align: left;">Take ids from <code>get_cell_dependencies</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NoUsableCellIds</code></td>
+<td style="text-align: left;"><code>changed_cells</code> was not comma-separated integers.</td>
+<td style="text-align: left;">Pass <code>'0,2'</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>BindingNotInScope</code></td>
+<td style="text-align: left;"><code>preview_what_if</code> was given a name nothing bound.</td>
+<td style="text-align: left;">Evaluate it in that session first.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NeedsAWorkflow</code></td>
+<td style="text-align: left;">Coverage comes from the LiveTesting workflow and the session is not in it.</td>
+<td style="text-align: left;"><code>switch_workflow</code> with <code>target='livetesting'</code>, then <code>run_tests</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NeedsLiveTesting</code></td>
+<td style="text-align: left;">LiveTesting workflow, but live testing is switched off.</td>
+<td style="text-align: left;">Switch it on in the dashboard or an editor, then <code>run_tests</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NoCoverageRecorded</code></td>
+<td style="text-align: left;">Live testing is on, but no instrumented run has recorded coverage yet.</td>
+<td style="text-align: left;"><code>run_tests</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Only <code>coverage_intel</code> fundamentally needs live testing: coverage bitmaps come from its instrumented runs and nowhere else. The
+others need the session's own evals or test results and nothing more.</p>
+<p><strong>One session per call.</strong> These tools take the same <code>session_id</code> and <code>working_directory</code> routing as <code>run_tests</code>, and with neither
+they answer for the session the connection is working in. They read that session's own eval history (what <code>send_fsharp_code</code>
+recorded for it) and the live-testing state that owns that session's tests, which is where <code>run_tests</code> records its results. They
+never read another session's data, and they never fall back to the primary session's.</p>
+<p><strong><code>impact_forecast</code> is about REPL cells.</strong> A cell is one <code>send_fsharp_code</code> eval. Downstream means later evals that use a name this
+one bound. It does not measure the blast radius of a change to your source files and it does not say which tests a change
+affects, so do not gate a change on it. <code>run_tests</code> is the tool that answers about tests.</p>
+<p>Completions, per-file coverage, the symbol-to-tests lookup and the domain-model diagram are not MCP tools.
+The editors reach the first and second over the daemon's HTTP API (<code>/api/completions</code>,
+<code>/api/live-testing/file-annotations</code>), and <code>discover_features</code> does not list them. The type explorer is the tool
+<code>list_members</code>; the editors keep their own route for it (<code>/api/explore</code>).</p>
+<p><code>POST /api/completions</code> answers <code>{ completions: [{ label, kind, insertText, detail? }], count, total, totalKind }</code>.
+<code>kind</code> is the compiler's own (<code>Method</code>, <code>Module</code>, <code>EnumMember</code>, ...), <code>count</code> is the items in the reply, and <code>total</code> with
+<code>totalKind</code> (<code>exact</code> or <code>atLeast</code>) give the size of the set they were cut from. The default cut is 50; a request may send
+<code>limit</code> (1 to 2000) for more. A reply that could not look, because the session was not active or its host was gone, carries
+no items and <code>unavailable</code> (a stable word) with <code>reason</code>, so an empty <code>completions</code> always means there is nothing to list.</p>
+<p><code>GET /api/dependency-graph</code> is the symbol-to-tests lookup. It lists the tests that cover a symbol; it has no call edges. It
+answers for one session: <code>?session=&lt;id&gt;</code> names it, and with none the route follows the rule <code>GET /api/live-testing/status</code>
+follows (the only session, else a refusal that names the choices). Without <code>symbol</code> the reply is
+<code>{ Session, State, Symbols: [{ Symbol, TestCount }], TotalSymbols }</code>; with <code>?symbol=&lt;full name&gt;</code> it is
+<code>{ Session, State, Symbol, Tests: [{ TestId, TestName, Status }], TotalSymbols }</code>. The tests are the ones discovery found. A
+symbol is tied to a test by the name graph or by recorded coverage: a symbol on a line of an analysed file is covered by the
+tests whose own coverage reached that line, and lines that run when a module initializes belong to no test. <code>State</code> says why
+a map is the size it is: <code>nothing_analysed</code> (no file of the session has been type-checked, so the next edit or save fills it),
+<code>no_coverage_recorded</code> (files are analysed and a test run fills it), <code>coverage_of_another_build</code> (tests have coverage, but
+not of the build the session holds, so a run against the built assembly fills it), <code>nothing_reached</code> (coverage is recorded and
+no test reaches an analysed symbol, so it will not fill by itself) or <code>mapped</code>.</p>
+<h2 id="export-and-history">Export and history</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>export_notebook</code></td>
+<td style="text-align: left;">Export the session as a notebook-style <code>.fsx</code> with cell metadata.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>export_session_transcript</code></td>
+<td style="text-align: left;">Export the session as a clean, topologically sorted <code>.fsx</code> transcript.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_session_filmstrip</code></td>
+<td style="text-align: left;">Visual history of evaluations: each a frame with code, bindings, and duration.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_eval_timeline</code></td>
+<td style="text-align: left;">Eval-duration sparkline and P50/P95/P99 statistics, and for each of the last 20 evals the bytes the host measured it allocating (<code>312.4 MB allocated</code>, the same figure as the reply's <a href="#what-an-eval-reply-looks-like">cost line</a>), left off when the eval was not measured.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_eval_diff</code></td>
+<td style="text-align: left;">Before/after diff of recent evaluation outputs.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_message_journal</code></td>
+<td style="text-align: left;">Audit log of eval events, filterable by severity and source.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>manage_scratch_pad</code></td>
+<td style="text-align: left;">View, export, or promote ephemeral snippets from session history.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="friction-telemetry-local-only">Friction telemetry (local only)</h2>
+<p>These read and write a local log. They don't phone home. I have zero
+interest in your code or your keystrokes, and building a telemetry pipeline
+sounds like a chore anyway.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>get_friction_summary</code></td>
+<td style="text-align: left;">Compact summary of recorded MCP friction.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_friction_report</code></td>
+<td style="text-align: left;">Structured JSON report of MCP pain points.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>report_friction</code></td>
+<td style="text-align: left;">Record structured feedback about a confusing tool call.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>manage_local_data</code></td>
+<td style="text-align: left;">See what SageFs stores under its data dir (rows, bytes, oldest row, retention rules), or clear it. Clearing is the one call that asks a person first, on a client that can be asked. It is refused while ANY cohort the daemon runs is active, not only the daemon's own, and only the conductor of the cohort named by <code>working_directory</code> may call it.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="leases-for-expensive-work">Leases for expensive work</h2>
+<p>A full build, a test suite and an app run each cost real memory. One night five
+agents did one each against a single daemon and nothing coordinated them, so
+the daemon's memory was already high by the time it could tell. An agent that
+starts one of these itself asks for a lease first and gets back <code>granted</code>, <code>wait</code>
+with a retry time, or <code>refused</code>. SageFs's own session creation and
+<code>hard_reset_fsi_session rebuild=true</code> take their own leases, so an agent doesn't
+lease those. The full rules, for an agent, are in
+<a href="../skills/sagefs/leases.md"><code>skills/sagefs/leases.md</code></a>.</p>
+<p>A lease belongs to the connection, the <code>agent_name</code> and the <code>working_directory</code> it
+was asked for under. Claude sub-agents of one session share one MCP connection, so
+each of them passes its own <code>agent_name</code> (and its own <code>working_directory</code>) to be a
+holder of its own. Asking again under the same three returns the lease you already
+hold (<code>grant: already_held</code>, same <code>leaseId</code>, expiry not renewed). A <code>wait</code> names who
+holds the pool (agent, connection, directory, kind of work, when it was granted and
+when it lapses), your place in line and when to ask again, and asking again keeps your
+place. <code>get_daemon_status</code> shows the same rows under <code>leases</code>, one per holder.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>acquire_full_build_lease</code></td>
+<td style="text-align: left;">A lease for a full <code>dotnet build</code> you start yourself. Takes <code>agent_name</code> and <code>working_directory</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>acquire_test_suite_lease</code></td>
+<td style="text-align: left;">A lease for a test-suite process you start yourself (<code>dotnet run --project &lt;tests&gt;</code> or <code>dotnet test</code>). SageFs has no tool that runs your suite for you. It runs its own tests through the live-testing engine, and you read them with <code>list_tests</code> or <code>run_tests</code>. Takes <code>agent_name</code> and <code>working_directory</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>acquire_run_app_lease</code></td>
+<td style="text-align: left;">A lease for a run-app process you start yourself. SageFs's own <code>run_app</code> is a different thing and needs no lease from you. Takes <code>agent_name</code> and <code>working_directory</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>release_work_lease</code></td>
+<td style="text-align: left;">Release a lease by the id a granted acquisition returned. A lease held by another connection is never released. Sub-agents that share your connection can release it by its id, so keep the id to yourself.</td>
+</tr>
+</tbody>
+</table>
+<p>A lease that is never released is reclaimed when it expires, and a queued ask
+that is not repeated within five minutes loses its place, so an agent that
+crashes can't hold a slot, or a place in line, forever.</p>
+<h2 id="workspace-hygiene">Workspace hygiene</h2>
+<p>Agents and orchestrators leave things behind: worktrees, merged branches, the
+gate's checkouts, built FSI hosts, test temp dirs, orphaned processes. These
+two tools show it and tidy the part that is safe. They are about the
+repository and the disk, not a session, so they work before one exists.
+<code>sagefs hygiene</code> prints the same plan from a shell, and <code>sagefs hygiene --tidy</code>
+runs the safe part of it. Both take <code>--repo PATH</code> for a repository you are not
+standing in.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>get_workspace_hygiene</code></td>
+<td style="text-align: left;">A dry run. Lists each leftover with its size, age, who made it and a standing that says why it is or is not safe to reclaim, then the plan: safe to reclaim, needs a look (with the command that saves the work first), and left alone with the reason. Ends with a plan id.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tidy_workspace</code></td>
+<td style="text-align: left;">Runs the safe part of that plan. Needs <code>confirm=true</code> and the plan id you were shown. Each step looks at its target again first and skips anything that became busy. Never touches unmerged commits, uncommitted work, anything in use, or anything it could not judge.</td>
+</tr>
+</tbody>
+</table>
+<p><code>create_*_session</code>, <code>get_session_status</code> and <code>get_daemon_status</code> add one line
+when a repo has more than a handful of leftover worktrees or the gate dir has
+grown past a threshold: <code>workspace: N leftover worktrees (X GB), M safe to reclaim: call get_workspace_hygiene</code>. Work that exists nowhere else leads the
+line: <code>workspace: 3 worktrees hold work that is nowhere else, oldest idle 38d</code>.</p>
+<p>The daemon does not wait to be asked. At start, every <code>SAGEFS_HYGIENE_SWEEP_MINUTES</code>
+(15 by default) and whenever a session stops, it sweeps each repository it has a
+record of (a live session, or a session it made once, if the directory still
+exists):</p>
+<ol>
+<li>It writes each agent worktree into <code>&lt;data dir&gt;/hygiene-ledger.jsonl</code> when it
+first appears and when it goes quiet or is resumed, with who made it. The file
+only grows.</li>
+<li>It commits the uncommitted files of a worktree nobody is using, ignored files
+that nothing regenerates (a local <code>.env</code>, a <code>*.db</code>) included, to
+<code>refs/sagefs/salvage/&lt;name&gt;</code>, with a temporary index, so the worktree itself
+is untouched. The ref is not a branch, so <code>git push --all</code> does not publish it.
+A second sweep with nothing changed commits nothing. A salvage ref is listed by
+<code>sagefs hygiene</code> and reaped once its worktree is gone and the base has
+everything on it, or after 30 days.
+A worktree locked with <code>git worktree lock</code> by a person is never unlocked or
+removed: only the harness's own lock (<code>claude agent &lt;name&gt; (pid N start M)</code>),
+and only when that process is dead, is released.</li>
+<li>When the setting <code>hygiene.autoTidy</code> is on (the default), it tidies what is
+provably safe: a worktree whose work has reached the base branch and that the
+ledger has seen quiet for <code>SAGEFS_FINISHED_WORKTREE_GRACE_DAYS</code> (1 day; <code>0</code>
+means no grace), expired worker logs and temp runs, orphaned registry entries
+and merged agent branches. A worktree the ledger has never seen waits a full
+grace from the first sweep, however old git says it is. A commit the base only
+has by content (a rebase or squash) is kept reachable at
+<code>refs/sagefs/removed/&lt;name&gt;</code> first, and each removal is a ledger line with the
+tip it had. A worktree that holds commits the base lacks or uncommitted
+changes, one a session, lease, process or cohort is using, and anything outside
+the managed directories is never removed.</li>
+</ol>
+<p>A checkout a cohort holds (a member token is bound to it, or it is the cohort's
+integration or trunk checkout) reads as <code>in use: a cohort holds it</code>, and a
+<code>&lt;repo&gt;.tiers</code> directory beside a repository that nothing uses (the CI
+pipeline's tier work) is listed as needing a look. <code>sagefs hygiene</code> lists both and
+removes neither.</p>
+<p><code>sagefs hygiene --rescue &lt;name&gt;</code> puts a worktree's work on <code>rescue/&lt;name&gt;</code>:
+its branch and salvage commit, rebased on the base, and it says whether the base
+already has the change, by patch id and by content.</p>
+<h2 id="cohort-and-multi-agent-coordination">Cohort and multi-agent coordination</h2>
+<p>For running several agents against one repo at once. One implicit cohort per
+daemon; the first agent to join becomes its conductor. Every tool resolves
+the caller's identity from the MCP connection, not the <code>agentName</code> argument.
+Two connections that pass the same name are still two different members.</p>
+<p>A member's id in every cohort output (<code>get_cohort_status</code>, the <code>cohort://status</code>
+frame, the SSE rows, the ledger export, the lease listing) is <code>mcp:m-&lt;16 hex&gt;</code>,
+a one-way fingerprint of the connection's session id. It used to be the session
+id itself, which is the SDK's bearer handle: anyone who could read the status
+could present it as <code>Mcp-Session-Id</code> and act as that member, the conductor
+included. The id names a member now and cannot be used to be one.</p>
+<p><strong>Which name the id is a fingerprint of.</strong> A member token, if the call presented one (the id is then <code>cap:&lt;id&gt;</code>).
+Otherwise the <strong>client key</strong> of the stdio bridge, if the request carried one. Otherwise the connection's session id,
+as before (HTTP clients, <code>sagefs call</code>, the dashboard).</p>
+<p><code>sagefs mcp</code> makes 256 random bits once, when the process starts, and sends them on every request it forwards in the
+<code>X-SageFs-Client-Key</code> header, including the requests after it re-initializes against a daemon that came back. The daemon
+derives the member id from the key (a SHA-256 fingerprint under its own domain, the same <code>mcp:m-&lt;16 hex&gt;</code> shape) at its
+HTTP edge and carries only the id from there: the key is in no claim, status text, ledger row or log line. So a daemon
+upgrade, a restart or a dropped connection leaves the same client the same member. It stays the conductor, and its
+claims stay its own. Before 2026-11-07 every restart made the bridge a new member (<code>mcp:m-ed00…</code> became <code>mcp:m-ac28…</code>),
+the old member kept the seat until its lease lapsed and <code>sagefs cohort seat</code> refuses a seat that is bound, so the
+conductor was locked out for up to 30 minutes. A second bridge is a second client with a key of its own, and is its own
+member. A key that is present and is not a key (wrong length, a character outside base64url) is refused with a 400 that says
+why.</p>
+<p>The key is a bearer secret held by the bridge process, as the session id was, and it goes only to the local daemon. Anyone
+who can read the bridge's memory or its requests can speak as it. A client key never outranks a member token.</p>
+<p><strong>What keeps a seat.</strong> A member's lease is renewed by the daemon's reaper every minute for each member it can see is there:
+one that evaluated lately, made a tool call lately (any call the daemon admitted), or holds an open push stream. A stdio
+bridge keeps its stream open for as long as its client lives, so a conductor that is only waiting on its agents keeps its
+seat. A member with no open stream and no call for 30 minutes (<code>Timeouts.cohortLeaseWindow</code>) is departed, as before. A
+member that presents a token has the token's own lease (30 minutes without a call), and the stream does not renew it.</p>
+<p><strong>Every cohort tool below takes <code>working_directory</code>.</strong> Cohorts are scoped per repository,
+so a tool needs to know WHICH repository's cohort you mean: <code>join_cohort</code> in Nehemiah and
+<code>join_cohort</code> in Molina are different cohorts with different conductor seats, and one global
+cohort would have made the second collide with a cohort it never asked for. It must be the
+exact MCP wire name <code>working_directory</code>, the registered tool surface enforces that spelling
+on every directory parameter, so one name works everywhere a client needs it. The rows
+mention it only where the behaviour is worth calling out; assume the rest take it too.</p>
+<p><strong>If a cohort tool says you have not joined.</strong> The refusal reads <code>&lt;tool&gt; needs a seat in the cohort this call acts in, and you have not joined it</code>. Either you never called <code>join_cohort</code>, or you joined a
+different repository's cohort than the one this call names. Call <code>join_cohort</code> with the same
+<code>working_directory</code> you pass to the failing tool, then retry. A call that names no directory acts in the
+cohort of the repository the daemon was started in, so an agent in any other repository has to pass its
+directory on every cohort call, not just the first. <code>get_cohort_status</code> with that directory shows whether
+you are seated there.</p>
+<p>A conductor-only tool (<code>set_integration_ref</code>, <code>mint_member</code>, <code>revoke_member</code>, <code>reassign_claim</code>, <code>delegate_conductor</code>,
+<code>resolve_veto</code>, <code>manage_local_data</code>, <code>tidy_workspace</code>) called by someone with no seat in the cohort the call acted in is
+refused the same way, naming that cohort: <code>&lt;member&gt; cannot call set_integration_ref: this call acted in the cohort repo:/path, and you have no seat there (you have not joined it).</code> The next action is to join with the same
+<code>working_directory</code> and pass it on the call. Daemons up to 0.6.940 said <code>your role is Working: set_integration_ref is not in your grant</code> here, which read as a permissions problem when the caller was the conductor of the right
+repository and had only called the daemon's own, empty cohort.</p>
+<p>Daemons up to 0.6.891 got this wrong in the other direction: an Implementer who had joined a repository
+other than the daemon's own (and was its conductor) was refused <code>acquire_claim</code>, <code>release_claim</code> and
+<code>request_landing</code> with <code>your role is Working: that needs the Working role</code>. The gate was reading the
+daemon's own cohort instead of the one the call acts in. If you see that text, the daemon predates the fix.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>join_cohort</code></td>
+<td style="text-align: left;">Join your repository's coordination session. The first joiner <strong>of that repository</strong> becomes its conductor. Takes <code>working_directory</code>: cohorts are per repository, so an agent in a second repository joins a second cohort with its own conductor seat instead of colliding with a cohort it never asked for. The reply always says which seat you hold: that you are the conductor, who the conductor is, or that the seat is vacant and why (the conductor left, its lease lapsed, or it was revoked). Through <code>sagefs mcp</code> your identity survives a daemon restart (it comes from the bridge's client key), so you are still the conductor afterwards. A client that talks HTTP directly gets a new identity after a restart, and a reply naming a conductor that is not you means your old self still holds the seat until its lease lapses.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>leave_cohort</code></td>
+<td style="text-align: left;">Leave. Any claims you still hold are orphaned, and the reply names each one with its scope (the conductor reassigns them with <code>reassign_claim</code> or clears them with <code>release_claim</code>). A conductor that leaves empties the seat, and the reply says so. <strong>The conductor is refused while it holds claims</strong> (<code>ConductorHoldsClaims</code>): leaving would orphan them with nobody seated to hand them on, so the refusal names the claims and says to <code>delegate_conductor</code> first or <code>release_claim</code> each one. A sub-agent on its parent's MCP connection is the parent, so its <code>leave_cohort</code> departs the parent.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get_cohort_status</code></td>
+<td style="text-align: left;">Members, claims and fences, the test matrix, the landing queue, and what the trunk did with each landing (see below). Wait-free: reads a published snapshot. The <code>cohort://status</code> MCP resource is the frame as JSON for subscription, and doesn't carry the trunk lines. Takes an optional <code>working_directory</code>: one daemon holds one cohort <strong>per repository</strong>, so pass the directory you are working in to read that repository's cohort. Omit it and you read the cohort of the directory the daemon itself started in.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>acquire_claim</code></td>
+<td style="text-align: left;">Take an exclusive claim over a file or project (<code>file:&lt;path&gt;</code> or <code>project:&lt;path&gt;</code>) so others know it's yours to edit. A page a script generates (<code>docs/roadmap.md</code>, <code>docs/configuration.md</code>, <code>docs/client-setup.md</code>) needs no claim: the reply says so and takes none. Asking again for a claim you already hold over the same scope keeps it and renews your lease: the reply is <code>You already hold claim c-... over &lt;scope&gt; (fence=n); your lease is renewed.</code>, with the fence <code>release_claim</code> needs. See <a href="#how-a-landing-is-verified">how a landing is verified</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>release_claim</code></td>
+<td style="text-align: left;">Release a claim you hold. The presented fence must match the current one. <strong>The conductor can also clear a claim that is not its own</strong> when its holder has gone: silent for two minutes (no open stream, no call; the same measure that calls a seat's holder silent) or orphaned (the holder left). <code>get_cohort_status</code> marks such a claim <code>| clearable: ...</code> on its line. Naming a claim whose holder is here is refused, with how long the holder has been silent and how long it must be. A clear is a release: the fence moves on, the old holder's late <code>release_claim</code> is refused as stale, and a landing it had queued is blocked as stale when it reaches the front (withdraw it and request it again). Under a member token a call never clears, and a member that is not the conductor is refused. The ledger records <code>ClaimCleared</code> (claim, former holder, how long it had been silent, who cleared it, new fence), and the <code>claim_changed</code> event has kind <code>cleared</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>reassign_claim</code></td>
+<td style="text-align: left;">Conductor-only: reassign an orphaned claim to a present member. To drop an orphaned claim with nobody to hand it to, clear it with <code>release_claim</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>delegate_conductor</code></td>
+<td style="text-align: left;">Conductor-only: hand the conductor seat to another <strong>present</strong> member. Only a sitting conductor can issue it, so it cannot fill an empty seat. Refused with the roster of present members when the target is not here, when it is yourself, and when it acts under a member token (no token may call the conductor's tools, so the seat would be stranded).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>seat_conductor</code></td>
+<td style="text-align: left;">Ask for an <strong>empty</strong> conductor seat to be filled, or for a holder whose connection is gone to be replaced. The daemon asks the person at your client through MCP elicitation, naming the repository, who is asking, who would sit and in what role, and either who held the seat and why it is empty or, with <code>replaces</code>, who holds it and how long it has been silent, and changes the seat only on an explicit yes. <code>toMember</code> names the member (default: you). <code>replaces</code> names the holder, as <code>get_cohort_status</code> prints it, and is refused (with the actual holder named, and nobody asked) when that member does not hold the seat; blank fills an empty seat. A decline, a dismissal, silence, a failed question and a client that offers no elicitation all refuse and change nothing, and the refusal names <code>sagefs cohort seat</code> and the dashboard's Seat and Replace buttons. A seated Implementer calls it; it is never callable under a member token, and a member under a token is never the one seated.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>request_landing</code></td>
+<td style="text-align: left;">Queue a landing: your commits are rebased onto the integration head, verified against affected tests, and fast-forwarded in. Landings are strictly serial (one FIFO queue).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>withdraw_landing</code></td>
+<td style="text-align: left;">Take back a landing <strong>you</strong> requested, in any state short of landed or already withdrawn (a vetoed one included). Nobody else can withdraw it, the conductor included.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>veto_landing</code></td>
+<td style="text-align: left;">Object to a <strong>live</strong> landing (queued, rebasing or verifying) with a reason. It is blocked, awaiting the conductor, and leaves the queue so it holds nobody behind it. Allowed for a seated Implementer, Verifier or the conductor; refused for an Observer, for someone who never joined and for a member who left. A landing that landed, was withdrawn, is blocked for another reason or is already vetoed is refused, and the first veto and its reason stand.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>resolve_veto</code></td>
+<td style="text-align: left;">Conductor-only: clear a veto. The landing queues again as it was, and its claims are checked again when it reaches the front.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>set_integration_ref</code></td>
+<td style="text-align: left;">Conductor-only: configure the git ref that landings rebase onto, in a dedicated integration worktree, and the trunk checkout the landings are carried to. Takes <code>working_directory</code>, the repository the integration is for: pass it unless the daemon itself was started in that repository (<code>install-local</code> starts it in its install folder), and <code>projects</code>, the repository-relative project the session loads when you want to name it. The reply names both (<code>worktree=</code> and <code>trunk=</code>). See <a href="#the-integration-one-per-daemon-for-one-repository">the integration</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>mint_member</code></td>
+<td style="text-align: left;">Conductor-only: mint a per-run member token bound to a role, a scope prefix, the one session or checkout it may act on, and an expiry. The token comes back once. See <a href="#member-tokens-one-identity-per-agent-run">member tokens</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>revoke_member</code></td>
+<td style="text-align: left;">Conductor-only: cut a member token off. It is refused from the next call, its seat departs and its claims are orphaned. Takes <code>working_directory</code> for the repository whose cohort the member is in.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="veto-withdraw-and-delegate">Veto, withdraw and delegate</h3>
+<p>Four commands sat in the cohort core for a long time with nothing that could issue them: handing the
+conductor seat on, withdrawing a landing, vetoing one, and clearing a veto. So a conductor couldn't leave
+cleanly, nobody could object to a landing, and a vetoed landing said it was waiting for the conductor when the
+conductor had no verb to answer with. They're tools now (<code>delegate_conductor</code>, <code>withdraw_landing</code>,
+<code>veto_landing</code>, <code>resolve_veto</code>), and the rules are the cohort's own. <code>SageFs.Simulation/CohortVetoSpec.fs</code>
+explores every command against every landing and target, with a twin for each rule that the proof has to catch.</p>
+<ul>
+<li><strong>Who may veto.</strong> A seated Implementer, a Verifier, or the conductor. The old design said any present member
+and checked nothing, so someone who never joined, or who had left, could block a landing, and so could an
+Observer, whose whole job is reading. A veto needs a reason (1 to 1000 characters) and a landing that's still
+live (queued, rebasing or verifying). Vetoing one that already landed or was withdrawn is refused, not
+quietly accepted. So is vetoing one that's blocked for another reason (a veto would relabel a rebase conflict
+as &ldquo;awaiting the conductor&rdquo;) or already vetoed (the first vetoer and reason stand).</li>
+<li><strong>Who may withdraw.</strong> Only the landing's requester.</li>
+<li><strong>Who may clear a veto or delegate.</strong> Only the sitting conductor. An empty seat is refused as <code>VACANT</code>, and
+nothing in the tool surface fills one: delegating needs a conductor to do it, and nobody gets promoted by a
+timer. A person seats one with <code>sagefs cohort seat &lt;member id&gt;</code> (see &ldquo;Seat a conductor&rdquo; below). A seat that is held
+by a conductor whose connection is gone is replaced by a person too, with <code>sagefs cohort seat &lt;member id&gt; --replace &lt;holder id&gt;</code>, or by a seated member who asks with <code>seat_conductor</code> and <code>replaces</code> and a person who says yes (see
+&ldquo;Replace a conductor whose connection is gone&rdquo; below). No tool does either without that yes.</li>
+<li><strong>One conductor at a time.</strong> The seat is a single binding. A delegation moves it from the caller to a present
+member in one step and the caller is an ordinary member after. A target who isn't present gets refused with
+the list of members who are. A member acting under a token can't take the seat, because no token may call
+the conductor's tools and the seat would be stuck with them.</li>
+<li><strong>Where it shows.</strong> <code>get_cohort_status</code> prints a veto as <code>Blocked(vetoed by &lt;member&gt;: &quot;&lt;reason&gt;&quot;)</code> plus the
+two ways out, and the dashboard's cohort panel lists each landing the same way.</li>
+</ul>
+<p>A Verifier token may <code>veto_landing</code> (that's the role that reads the tests). Observer and Analysis tokens may
+not. <code>delegate_conductor</code> and <code>resolve_veto</code> are conductor-only and in no token role, like <code>reassign_claim</code>.</p>
+<p>Claim paths are canonical. <code>file:src/Foo/../Bar/x.fs</code> is <code>file:src/Bar/x.fs</code>, so
+the two overlap, and a path that climbs out of the repo (<code>file:../x.fs</code>) or is
+rooted (<code>file:/etc/x</code>) is refused.</p>
+<h3 id="member-tokens-one-identity-per-agent-run">Member tokens: one identity per agent run</h3>
+<p>An orchestrator that runs N agents behind one connection used to get one member,
+because identity was the connection. <code>mint_member</code> fixes that: the conductor
+mints a token per run, each token is its own cohort member (<code>cap:&lt;16 hex&gt;</code>), and
+a token outranks the connection it arrives on.</p>
+<p><strong>Mint.</strong> <code>mint_member role=Analysis scope=src/Foo/ ttl_minutes=60 working_directory=/abs/path/to/checkout</code>.
+The reply has the member id, the grant and the token (<code>sfm_...</code>), once. SageFs
+keeps only the token's SHA-256, so it is in no ledger row, log line or status
+text, and it cannot be shown again. Tokens live in the daemon's memory and do
+not survive a restart: the orchestrator mints new ones. Because no token
+outlives a restart, there are no tokens from before the route binding existed
+and nothing to migrate. Only the conductor mints, and a token can only be
+narrower than whoever mints it: a wider role, a wider scope, another route or a
+later expiry is refused with the widenings named, never clamped.</p>
+<p><strong>Mint without an MCP connection.</strong> A person or a launcher script can mint with the
+operator credential instead of a conductor's connection, so the token goes from the
+daemon into an environment variable and never through a model:</p>
+<pre><code class="language-sh">eval &quot;$(sagefs member mint --role Analysis --scope src/Foo/ --ttl 60 \
+  --dir /abs/path/to/checkout --print-env SAGEFS_MEMBER_TOKEN)&quot;
+</code></pre>
+<p>The command reads <code>operator.token</code> from the data directory (<code>SAGEFS_DATA_DIR</code> when
+set, <code>~/.SageFs</code> otherwise), calls <code>POST /api/members/mint</code> with
+<code>Authorization: Bearer sfo_...</code>, and prints one <code>export</code> line on stdout. A summary of
+who was minted goes to stderr, without the token. Without <code>--print-env</code> it prints the
+member, the grant and the token for a person to read. <code>--dir</code> or <code>--session</code> names the
+route, exactly one of them, as for <code>mint_member</code>. The route takes the same limits as
+the tool, and the member it seats is <code>cap:&lt;id&gt;</code> as usual. The ledger and the capability
+record name the minter as <code>operator:</code>.</p>
+<p>The operator credential is <code>sfo_</code> and 43 base64url characters. The daemon makes it the
+first time it needs one: it writes a temporary file with mode 0600, reads the mode back,
+and publishes it with an atomic create-if-absent, so two daemons that start on one data
+directory end with the same credential and nobody ever reads half of it. The daemon
+holds only its SHA-256. To replace it, delete <code>operator.token</code> and restart the daemon.
+If the file cannot be made owner-only (a mounted share that ignores Unix modes, say) or
+is not a credential, the route answers <code>503</code> to every caller with the fix in the
+message, and no other route changes.</p>
+<p>The route refuses with a JSON body of <code>error</code>, <code>message</code>, <code>case</code> and <code>suggestedAction</code>:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Request carries</th>
+<th style="text-align: left;">Status</th>
+<th style="text-align: left;"><code>case</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">no <code>Authorization</code> header</td>
+<td style="text-align: left;">401</td>
+<td style="text-align: left;"><code>no_credential</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">a member token (<code>sfm_...</code>)</td>
+<td style="text-align: left;">403</td>
+<td style="text-align: left;"><code>member_not_allowed</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">an operator credential that is not this daemon's</td>
+<td style="text-align: left;">403</td>
+<td style="text-align: left;"><code>operator_not_recognized</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">a header that is not <code>Bearer</code>, is blank, has an unknown prefix or a cut-short <code>sfo_</code></td>
+<td style="text-align: left;">403</td>
+<td style="text-align: left;"><code>unreadable_...</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">the daemon could not make <code>operator.token</code></td>
+<td style="text-align: left;">503</td>
+<td style="text-align: left;"><code>operator_credential_unavailable</code></td>
+</tr>
+</tbody>
+</table>
+<p>A credential that was presented and cannot be used is a 403, like a member token the
+daemon cannot resolve, because that is the status that makes a client's header helper
+run again. Every other route still takes no credential, except <code>POST /api/local-data/clear</code>,
+which takes this one.</p>
+<p>The limit, in plain words: the operator file is readable by every process running as
+the same user, so against a hostile process of your own user this adds nothing: it can
+read the file and use the routes. It also does not keep out a caller that only reaches
+loopback. <code>/exec</code>, the evaluation tools and every other route but the mint, seat and
+local-data routes take no credential today, so a caller that can reach the daemon's port can run
+code in a session, and where the worker is not sandboxed that code can read
+<code>operator.token</code>. What the credential stops is a caller that can reach loopback and can
+neither read your home directory nor run code through the daemon: another OS user on a
+shared machine, or a forwarded dev-container port whose callers have no eval. The
+<code>a-token-for-every-daemon-call</code> item on the roadmap is what closes the open routes. The
+file's owner-only mode is set and read back on Unix. On Windows the file gets an ACL for
+the current user alone when it is made, and that is not read back, because it has not
+been run there.</p>
+<p><strong>Seat a conductor.</strong> When the conductor leaves or goes silent the seat is empty, and an empty seat stays empty until
+a person says who fills it. <code>delegate_conductor</code> cannot: only a sitting conductor can issue it. There are three ways in.
+No MCP tool builds the seating command without a question being put to the person, and no member token can take the seat.
+A process running as the same operating-system user as the daemon can still use the second and third ways (see the limit
+above), so none of them is a guarantee against a hostile process of that user. What differs is what each asks first.</p>
+<p>The first is the tool. A seated member calls <code>seat_conductor</code>, and the daemon asks the person at that member's client
+(MCP elicitation, the mechanism <code>manage_local_data</code> uses) whether to seat the member. Only an accept with the box ticked
+is a yes: the form starts unticked, so a client that applies defaults and accepts, or accepts with no content, seats nobody.
+Unlike <code>manage_local_data</code>, where a client that cannot be asked is let through, a client that offers no elicitation is
+refused here, because for this tool the prompt is the permission. The daemon cannot know that a person answered. It knows
+the client accepted, and a client that accepts every question by itself seats on its own say, which is why the reply says
+&ldquo;the client at <member> accepted&rdquo;. The seat is the authority to mint tokens, configure the integration and reassign claims,
+and an MCP tool is callable by any agent, so the code is shaped so that a seating without a yes cannot be written: the
+command is built from a <code>SeatApproval</code> that only <code>SeatingFlow.ask</code> makes, after the client said yes. The cohort's rules run
+first (<code>SeatingFlow.plan</code>), so nobody is asked about a seating the cohort would refuse.</p>
+<p>The second is the Seat button on the dashboard's cohort panel, next to the vacant-seat line (one per present member, after
+a native confirmation). It posts to <code>/dashboard/cohort/seat</code> with a one-use ticket the page was rendered with. The daemon
+holds the ticket, for that member, for 30 minutes (<code>Timeouts.dashboardSeatNonceLifetime</code>), and the first presentation
+spends it, right or wrong. A request with no ticket, a used or expired one, or one issued for another member's button is
+refused, and so is one without the <code>Sec-Fetch-Site: same-origin</code> header a browser sets, which is checked as well and
+proves nothing alone. The dashboard has no credential, so a process that can load the page can read a ticket out of it:
+the ticket stops blind, replayed and stale requests, and does not authenticate a person.</p>
+<p>The third is a command on the machine that runs the daemon, for a person with no client that can answer a question:</p>
+<pre><code class="language-sh">sagefs cohort seat                                   # who is present, and where the seat stands
+sagefs cohort seat mcp:m-0123456789abcdef            # seat that member
+sagefs cohort seat mcp:m-0123456789abcdef --dir /abs/path/to/checkout
+</code></pre>
+<p>With no member id it prints the cohort's scope, the seat (<code>held by</code>, <code>vacant since ... (who held it: why)</code> or <code>never bound</code>)
+and the present members with their roles. With one it seats that member and prints the vacancy it ended. <code>--dir</code> names
+the checkout whose cohort it is and defaults to the current directory; <code>--mcp-port</code> picks the daemon. The member id is
+the one <code>get_cohort_status</code> prints.</p>
+<p>The rules are <code>Cohort.decide</code>'s, for <code>SeatConductor</code>: the seat must be <code>Vacant</code> or <code>NeverBound</code>, and the member must be
+present. A bound seat is refused and names its holder (moving a held seat is the conductor's <code>delegate_conductor</code>). An
+absent member is refused with the roster of those who are present. A member acting under a minted token (<code>cap:&lt;id&gt;</code>) is
+refused too: no token may call the conductor's tools, so the seat would be stuck with it. The ledger records
+<code>ConductorSeated</code> with the vacancy it ended, and replay reproduces the seat after a restart.</p>
+<p>It uses the operator credential, exactly as <code>member mint</code> does: <code>GET</code> and <code>POST /api/cohort/seat</code> with
+<code>Authorization: Bearer sfo_...</code>, refused with the table of statuses above for anything else. No member token reaches the
+route and no MCP tool builds the command without a <code>SeatApproval</code>. The credential is a file the operating-system user can
+read, so a process running as that user, an agent with a shell included, can run <code>sagefs cohort seat</code> and seat itself.
+The <code>POST</code> body is <code>{&quot;working_directory&quot;: &quot;...&quot;, &quot;member&quot;: &quot;mcp:m-...&quot;}</code>.</p>
+<p><strong>Replace a conductor whose connection is gone.</strong> A conductor whose bridge changed or whose daemon restarted onto a
+different identity keeps the seat until its lease lapses, which is 30 minutes (<code>Timeouts.cohortLeaseWindow</code>), and a
+plain seating refuses a seat that is bound. The person at the machine does not have to wait:</p>
+<pre><code class="language-sh">sagefs cohort seat mcp:m-bbbbbbbbbbbbbbbb --replace mcp:m-aaaaaaaaaaaaaaaa
+sagefs cohort seat mcp:m-bbbbbbbbbbbbbbbb --replace mcp:m-aaaaaaaaaaaaaaaa --dir /abs/path/to/checkout
+</code></pre>
+<p>The first id is the present member who takes the seat, the id after <code>--replace</code> is the holder it replaces. Naming the
+holder is the safeguard: the command is refused when that member no longer holds the seat, so a person who looked at the
+seat cannot move one that changed under them (the refusal says who holds it now). The other rules are the seating's:
+the target must be present (an absent one is refused with the roster of those who are), a member acting under a minted
+token (<code>cap:&lt;id&gt;</code>) cannot take the seat, and a holder cannot replace itself. A replaced holder becomes an ordinary member:
+it stays present or departed as it was, the claims it holds stay its own and follow the normal orphan rules when it
+leaves, and its calls to conductor-only tools are refused as any member's are. The ledger records <code>ConductorReplaced</code>,
+which carries the former holder and the moment (as the seat it lost, with the reason <code>Replaced</code>), and replay reproduces
+the seat after a restart.</p>
+<p>Without <code>--replace</code>, <code>sagefs cohort seat &lt;member id&gt;</code> over a bound seat is still refused, and the refusal now says who holds
+the seat, whether that member is silent and for how long, when its lease lapses, and prints the exact command to run. A
+holder counts as silent when its lease was not renewed for two reaper passes (<code>Timeouts.cohortHolderSilentAfter</code>): the
+reaper renews a member that holds an open push stream or made a call lately on every pass, so a holder that was not
+renewed has neither. With no member id the listing carries the same line. <code>get_cohort_status</code> prints it on the
+<code>Conductor:</code> line (<code>held by X, silent for 42 min, lapses at 2026-11-07 19:30:00Z; a person can replace it: sagefs cohort seat &lt;member id&gt; --replace X</code>), and so does the dashboard's cohort panel. A holder that is not silent is shown as before,
+and the refusal says it renewed its lease lately, so a live conductor is not replaced by habit.</p>
+<p>It is the same route and the same operator credential: <code>POST /api/cohort/seat</code> takes an optional <code>&quot;replace&quot;: &quot;mcp:m-...&quot;</code>
+in the body. No member token reaches the route. The credential is a file the operating-system user can read, so a process
+running as that user can replace a conductor.</p>
+<p>Two more ways to replace one need no shell, and both put the question to a person first.</p>
+<p>By asking, in the tool. A seated member calls <code>seat_conductor</code> with <code>replaces</code> set to the holder's member id. The daemon asks
+the person at that member's client the same question as for an empty seat, and names the holder and how long it has been
+silent (or says it renewed its lease a few minutes ago, so a live conductor is not replaced by habit). Only an accept with the
+box ticked changes the seat, and the command is <code>ReplaceConductor</code>, built from a <code>SeatApproval</code> that carries the holder the
+person was shown. Only <code>SeatingFlow.ask</code> makes an approval, so no agent can replace a conductor on its own say-so. The cohort's
+own compare-and-swap on the holder still applies when the command commits: a seat that changed hands while the person read the
+question is refused, and the refusal names the new holder. A <code>replaces</code> that is not the holder, an empty seat, the holder
+replacing itself, a caller under a token and a target under a token are refused before anybody is asked.</p>
+<p>By clicking, on the dashboard. When the holder is silent, the cohort panel shows a Replace button for each present member who
+is neither the holder nor under a token (&ldquo;Replace mcp:m-aaaa with mcp:m-bbbb&rdquo;), after a native confirmation that names the
+holder and how long it has been silent. The click posts to <code>/dashboard/cohort/seat</code> with <code>replace=&lt;holder&gt;</code> and a one-use
+ticket the page was rendered with, issued for that pair of holder and member. A ticket for another pair, for a Seat button, a
+used one, an expired one and a request without the browser's <code>Sec-Fetch-Site: same-origin</code> header are refused, as for Seat.
+The same limit holds: the dashboard has no credential, so a process that can load the page can read a ticket out of it.</p>
+<p><strong>Route.</strong> Every token names the one place it may act, and you say where with
+exactly one of two parameters:</p>
+<ul>
+<li><code>working_directory</code>: an absolute path to a checkout. The token may act on
+sessions rooted inside that directory. A git worktree nested under it is its
+own checkout, so a token for <code>/repo</code> does not reach a session in
+<code>/repo/.claude/worktrees/agent-x</code>, and a token for the worktree does not reach
+<code>/repo</code>. The member is seated in that repository's cohort.</li>
+<li><code>session_id</code>: one session. The member is seated in the repository that
+session lives in.</li>
+</ul>
+<p>Naming neither is refused, naming both is refused, and a relative path or the
+file system root is refused. No mint can produce a token that routes anywhere:
+that is the conductor's own authority, which a connection with no token has, and
+it is not something a grant can carry. A token can hand out only its own route,
+because whether one session is inside a checkout is a fact about the registry and
+not about two grants.</p>
+<p>How a call is held to the route depends on what the tool does with a session or
+a directory. Every tool has exactly one of these kinds, and a tool with no kind
+is refused to a bound token, so a tool added tomorrow cannot be forgotten:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Kind</th>
+<th style="text-align: left;">Tools</th>
+<th style="text-align: left;">What a bound token may do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Acts on a session</td>
+<td style="text-align: left;">everything that evaluates, analyses, tests, resets, runs the app or reads a session's status or history</td>
+<td style="text-align: left;">Name its own session or a directory inside its route. Name nothing and the call acts on its session. Name another and it is refused.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Lists sessions</td>
+<td style="text-align: left;"><code>list_sessions</code></td>
+<td style="text-align: left;">Allowed, and it shows only the sessions inside the route.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Creates a session</td>
+<td style="text-align: left;"><code>create_project_session</code>, <code>create_solution_session</code>, <code>create_bare_session</code></td>
+<td style="text-align: left;">A checkout token creates sessions inside its checkout and nowhere else. A session token creates none.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Picks a cohort</td>
+<td style="text-align: left;">the cohort tools, <code>mint_member</code>, <code>revoke_member</code></td>
+<td style="text-align: left;">Must pass <code>working_directory</code> inside its route. Left out, the call would act in the daemon's own repository, so it is refused with the directory to pass.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Reads a directory</td>
+<td style="text-align: left;"><code>get_available_projects</code></td>
+<td style="text-align: left;">Must pass a <code>working_directory</code> inside its route.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Daemon-wide</td>
+<td style="text-align: left;"><code>get_daemon_status</code>, friction, leases, <code>decompose_pipeline</code></td>
+<td style="text-align: left;">Allowed. A session or directory it names is still held to the route.</td>
+</tr>
+</tbody>
+</table>
+<p>Two things back that up. A <code>session_id</code> or <code>working_directory</code> that a call names
+is held to the route on every tool, whatever the tool does with it, and a
+directory is resolved before it is compared, so <code>/repo/a/../b</code> is <code>/repo/b</code>. And
+underneath every tool body the daemon shows a bound caller only the sessions
+inside its route: the others are absent from <code>list_sessions</code>, from a status
+lookup and from the registry a tool reads, and a stop, restart or app command on
+one is refused. So a call that names nothing cannot fall through to &ldquo;the only
+other session&rdquo;, and an active-session pointer that points elsewhere finds
+nothing.</p>
+<p><strong>Present.</strong> In the <code>X-SageFs-Member-Token</code> HTTP header (one value per
+connection), or in the request's <code>_meta[&quot;sagefs/memberToken&quot;]</code> (per call, so one
+connection can speak for many members: the gateway sets it, the model never sees
+it). <code>sagefs mcp</code> reads <code>SAGEFS_MEMBER_TOKEN</code> from its environment and sends it as
+the header on every request. There is no tool argument for a token on purpose:
+an agent's transcript keeps every argument. A token that is presented and bad
+(unknown, expired, revoked, lapsed, unreadable) is refused. It is never quietly
+downgraded to the connection's own identity.</p>
+<p><strong>Roles.</strong> A closed set. Each role is a set of tool classes, and a tool with no
+class is refused, so a new tool cannot be reachable by accident.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Role</th>
+<th style="text-align: left;">Adds to the one above</th>
+<th style="text-align: left;">Cohort role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>Observer</code></td>
+<td style="text-align: left;"><code>get_cohort_status</code>, <code>join_cohort</code>, <code>leave_cohort</code>, <code>get_daemon_status</code>, <code>get_session_status</code>, <code>list_sessions</code>, <code>get_available_projects</code>, <code>list_runnable_projects</code>, <code>get_friction_report</code>, <code>get_friction_summary</code>, <code>discover_features</code>, <code>get_recent_fsi_events</code>, <code>switch_session</code>, <code>report_friction</code></td>
+<td style="text-align: left;">Observer</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Analysis</code></td>
+<td style="text-align: left;"><code>check_fsharp_code</code>, <code>signature_at_caret</code>, <code>diagnose</code>, <code>coverage_intel</code>, <code>impact_forecast</code>, <code>suggest_next_action</code>, <code>plan_ripple</code>, <code>preview_what_if</code>, <code>suggest_next_cell</code>, <code>get_cell_dependencies</code>, <code>decompose_pipeline</code>, <code>explain_test_failure</code>, <code>list_tests</code>, <code>suggest_repair</code>, <code>get_session_filmstrip</code>, <code>get_eval_timeline</code>, <code>get_eval_diff</code>, <code>get_message_journal</code>, <code>export_notebook</code>, <code>export_session_transcript</code>. No eval, no tests.</td>
+<td style="text-align: left;">Observer</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Verifier</code></td>
+<td style="text-align: left;"><code>run_tests</code>, <code>targeted_verify</code>, <code>acquire_full_build_lease</code>, <code>acquire_test_suite_lease</code>, <code>acquire_run_app_lease</code>, <code>release_work_lease</code>, <code>veto_landing</code>. No eval.</td>
+<td style="text-align: left;">Verifier</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Implementer</code></td>
+<td style="text-align: left;"><code>send_fsharp_code</code>, <code>cancel_eval</code>, <code>manage_scratch_pad</code>, the session tools (<code>create_*_session</code>, <code>reset_fsi_session</code>, <code>hard_reset_fsi_session</code>, <code>switch_workflow</code>, <code>stop_session</code>, the hot reload tools), <code>run_app</code>, <code>stop_app</code>, <code>acquire_claim</code>, <code>release_claim</code>, <code>request_landing</code>, <code>withdraw_landing</code></td>
+<td style="text-align: left;">Implementer</td>
+</tr>
+</tbody>
+</table>
+<p>No role can call <code>mint_member</code>, <code>revoke_member</code>, <code>reassign_claim</code>, <code>delegate_conductor</code>,
+<code>seat_conductor</code>, <code>resolve_veto</code>, <code>set_integration_ref</code>, <code>manage_local_data</code>, <code>get_workspace_hygiene</code> or
+<code>tidy_workspace</code>. A token call also passes the cohort's own role check, so an
+Observer, Analysis or Verifier token can read the cohort but not claim a scope or
+queue a landing. <code>tools/list</code> shows a token only the tools its role allows. The
+role says which tools a token may call and the route (below) says where it may call
+them, and a call must pass both.</p>
+<p><strong>The operator credential in <code>tools/list</code>.</strong> A request that carries the contents of
+<code>operator.token</code> as <code>Authorization: Bearer sfo_...</code> is listed every tool, <code>mint_member</code>
+included. <code>sagefs mcp</code> reads <code>SAGEFS_OPERATOR_TOKEN</code> from its environment and sends it
+that way on every request. A member token on the same request narrows the list to its
+role, so a launcher that holds both is listed as the member. The credential changes
+the list only. A call is still judged by the seat and the role: presenting it does not
+make a connection the conductor. An operator-shaped credential that is not the
+daemon's (an old file, another daemon's) is refused like a bad member token: the list
+holds <code>credential_status</code>, and a call gets HTTP <code>403</code> with <code>invalid_token</code>. Any other
+<code>Authorization</code> header, such as another system's bearer token, is left alone.</p>
+<p><strong>A token the daemon cannot use.</strong> A token that is unknown (minted before a daemon
+restart, since tokens live in memory), expired, revoked or lapsed gets one tool in
+<code>tools/list</code>, <code>credential_status</code>, whose description is the refusal and what to do
+about it. Connecting, <code>ping</code> and <code>tools/list</code> still succeed, so the client keeps the
+server and the model can read why. Any call, including one to <code>credential_status</code>,
+is answered with HTTP <code>403</code> and <code>{&quot;error&quot;:&quot;invalid_token&quot;,&quot;error_description&quot;:&quot;...&quot;}</code>.
+The status is <code>403</code> on purpose: a <code>401</code> starts an OAuth sign-in in Claude Code,
+Copilot CLI and opencode that the daemon cannot finish, and only a <code>403</code> makes
+Claude Code run its <code>headersHelper</code> again and retry the call. MCP's authorization
+spec says an invalid token must get a <code>401</code>; SageFs is not an OAuth resource server,
+so it departs from that, in one function with a test that pins the status. The
+refusal applies to a token in the <code>X-SageFs-Member-Token</code> header. A token in
+<code>_meta</code> is refused per call inside the JSON-RPC reply.</p>
+<p><strong>Scope.</strong> ONE directory prefix such as <code>src/Foo/</code>. The token can claim only inside it, and
+the path is canonicalized first, so <code>src/Foo/../Bar</code> counts as <code>src/Bar</code>. Leave the scope
+out for the whole repo. A list (<code>SageFs.Core/,SageFs/,docs/</code>, or one split by <code>;</code>) is
+refused by <code>mint_member</code>, by <code>POST /api/members/mint</code> and by <code>sagefs member mint --scope</code>
+before any token exists: a comma is not a path separator, so a list read as one prefix
+would cover no path and every claim by the token would be refused. A token carries one
+prefix on purpose (decided 2026-11-08): the grant order (<code>isWithin</code>, the &ldquo;never wider than
+its minter&rdquo; rule, the simulation's invariants) is defined over one directory, and a
+run that needs two directories can take their common parent or the whole repo, because a
+file claim stays exclusive per file whatever the scope. A directory whose name holds a
+comma or a semicolon cannot be a scope for that reason. This is
+policy, not a sandbox: it refuses claims, and it does not stop a process from
+writing a file. Containment is the sandbox's job. And <code>Implementer</code> includes
+<code>send_fsharp_code</code>, which runs arbitrary F# as the daemon's OS user, so against a
+hostile agent only the roles without eval mean something.</p>
+<p><strong>Expiry.</strong> <code>ttl_minutes</code> from now (0 means 120, at most 480). A token also lapses
+after 30 minutes with no call, the way a silent member's seat does, and every
+call it makes keeps its seat renewed.</p>
+<p><strong>Revoke.</strong> <code>revoke_member member_id=cap:&lt;id&gt;</code>. The token is refused from the
+next call, for ever: a revoked token stays revoked and its hash cannot be minted
+again. The seat departs and its claims are orphaned, so the conductor can
+<code>reassign_claim</code> them. A build or test lease the member already holds runs out on
+its own.</p>
+<p><strong>Identity policy.</strong> <code>SAGEFS_IDENTITY_POLICY</code> on the daemon decides what a
+connection with no token is. <code>ConnectionsAllowed</code> (the default, and what happens
+when it is unset) leaves it a plain member, exactly as before tokens existed.
+<code>TokenRequired</code> lets it read <code>get_cohort_status</code> and <code>get_daemon_status</code>, and lets
+the conductor act (so it can mint); everything else is refused with a message that
+says how to get a token. The call and the list answer different questions. A call
+is judged by who holds the conductor seat, so the conductor on its own connection
+can call <code>mint_member</code> by name. The list is judged by the credential presented, so
+that same conductor, presenting none, is listed only status and <code>join_cohort</code>,
+before and after it joins. To see the full list, present the daemon's operator
+credential (below). The first member to <code>join_cohort</code> is still the conductor,
+and a connection with no token may call <code>join_cohort</code> until there is one, so the
+orchestrator starts the daemon, joins first, then mints. A value that is set but not one of the two fails closed,
+as <code>TokenRequired</code>. Without <code>TokenRequired</code> the narrow roles sit beside an
+unrestricted door, so the allow-list is advice.</p>
+<p><strong>What a refusal looks like.</strong></p>
+<pre><code>Error: This member token has the Analysis role, which cannot call send_fsharp_code:
+that is evaluating F#. → Next: send_fsharp_code needs the Implementer role. Ask the
+conductor to mint a token with it (mint_member), or use a tool your role allows
+(tools/list shows them).
+</code></pre>
+<pre><code>Error: This member token is confined to 'src/Foo' and cannot claim file:src/Bar/a.fs.
+→ Next: Claim a path inside 'src/Foo', or ask the conductor to mint a token for a
+wider scope.
+</code></pre>
+<pre><code>Error: This member token is bound to session a1b2c3d4, and session d7b45c0e is not inside that.
+→ Next: Pass session_id a1b2c3d4, or no session at all to act on it. To reach another
+session, ask the conductor to mint a token bound to it (mint_member).
+</code></pre>
+<pre><code>Error: join_cohort acts in the repository of the directory it is given, and this call named
+none, which would mean the daemon's own repository. This member token is bound to the
+checkout /work/checkout-a.
+→ Next: Pass working_directory /work/checkout-a (or a directory inside it).
+</code></pre>
+<p><strong>What the route does not stop.</strong> It decides what the tool surface will do for a
+caller holding the token, and like the role and the scope it is policy and not a
+sandbox. These are specific to the route:</p>
+<ul>
+<li>An <code>Implementer</code> token can run code (<code>send_fsharp_code</code>), and that code runs as
+the daemon's OS user. It can call the daemon's HTTP API on loopback with any
+session id, read the data directory and read <code>/proc</code>. The route does not
+change that. Against a hostile agent only the roles without eval mean
+something.</li>
+<li>The HTTP API and the MCP resources (<code>sessions://list</code>, <code>cohort://status</code>) do
+not read the token, so they are not confined to the route.</li>
+<li>The daemon-wide reads show the whole daemon: <code>get_daemon_status</code> reports
+session counts, worker processes by session id prefix and which agents hold
+build and test leases for which directories, and the friction reports name
+sessions. They are allowed to every role that may call them.</li>
+<li>A directory is compared as a path and not through the file system, so a
+symbolic link inside a checkout that points at another checkout is inside.</li>
+<li>A token bound to a checkout acts on every session rooted in that checkout, not
+one of them in particular. Bind to a <code>session_id</code> when one is what you mean.</li>
+<li><code>switch_session</code> by a bound token moves the daemon's active-session pointer to
+that token's own session, like any caller's, and nothing else.</li>
+<li>A token dies with the daemon. The route, the role and the expiry all go with it,
+and the orchestrator mints again.</li>
+</ul>
+<p><strong>Limits.</strong> A token is held by whatever sends it, so a leaked one is
+impersonation until it expires or is revoked. A connection-wide header cannot tell
+apart sub-agents that share a connection (Claude Code's <code>Agent</code> tool): only a
+per-call <code>_meta</code> can, and Claude Code gives the model no per-call header. The
+conductor on a <code>ConnectionsAllowed</code> daemon is still identified by its connection,
+and a connection with no token routes anywhere, which is what lets the conductor
+mint for any session.</p>
+<h3 id="the-integration-one-per-daemon-for-one-repository">The integration: one per daemon, for one repository</h3>
+<p><code>set_integration_ref working_directory=&lt;repository&gt;</code> cuts the integration worktree from THAT repository (the daemon's own
+directory only when you name none), records the head in that repository's cohort, builds what the integration session
+needs and starts the session. The daemon holds one integration, so it serves one cohort: the one of the repository named when
+it was configured. <code>get_cohort_status</code> for any other cohort says which repository the integration serves and how to move it,
+and a landing in another cohort is blocked with the same words instead of being rebased and verified in the wrong tree.</p>
+<p>What the integration session loads is the test projects of the repository (a project that references Expecto, xunit, NUnit,
+MSTest or TUnit, or sets <code>IsTestProject</code>) and, through their references, what they test. The other projects a solution lists,
+such as samples that need a Rust, Python or Java toolchain, can never fail a landing and are neither built nor loaded. A
+repository with no test project loads everything the solution declares. A conductor who knows better names the project its
+landings are verified by with <code>projects=SageFs.Tests/SageFs.Tests.fsproj</code>, which is what a solution that lists many sample
+test projects wants; a name that is not in the repository is refused with the path it looked in. The worktree is built before the session starts, so
+the session reaches Ready on built outputs; a build that fails ends in <code>WARNING: the worktree build failed</code> with the cause,
+the worktree to look at and the retry.</p>
+<p>Calling <code>set_integration_ref</code> again is the retry. It stops the previous integration session, replaces the integration worktree
+and cuts a branch of its own (<code>sagefs/cohort-&lt;sha&gt;</code>, then <code>-2</code>, <code>-3</code>) because an earlier branch may hold landings and is
+never reset. A session that faulted says why in <code>get_cohort_status</code> (<code>Integration session: FAILED to start. ...</code>) with the
+same retry.</p>
+<p><strong>A landing in the queue forbids it.</strong> Replacing the integration stops the session that verifies landings and deletes the
+sources it reads, so the call is refused while the cohort's landing queue is not empty (a landing that is queued, rebasing or
+verifying). The refusal names the landings in front and the two ways out: wait for them to land, or have each requester take
+theirs back with <code>withdraw_landing</code>. Nothing is stopped or removed when it is refused. The call is also made under the gate
+every landing step takes, so a landing's rebase waits behind a replacement that is under way and cannot move the worktree
+while it is rebuilt.</p>
+<p><strong>One worktree per cohort.</strong> The integration worktree and the trunk checkout live under the data dir at
+<code>cohort-integration-&lt;repository&gt;-&lt;hash&gt;</code> and <code>cohort-trunk-&lt;repository&gt;-&lt;hash&gt;</code>, derived from the cohort's repository, so two
+repositories never share a path. Moving the integration to another repository removes the old worktree from the repository
+that made it (git refuses to remove one repository's worktree from another), reads git's answer, and ends in an error that
+names the path and what git said when the removal fails: the binding then reads <code>FAILED</code> with that text, never a session that
+is gone. The old repository's trunk checkout is left where it is, because a session may be running an app in it.</p>
+<p>The repository's own SageFs (a cohort for SageFs itself) also needs the daemon and the integration worktree to be one build:
+see &ldquo;Self-hosting skew&rdquo; in <code>AGENTS.md</code>.</p>
+<h3 id="how-a-landing-is-verified">How a landing is verified</h3>
+<p>A landing is rebased onto the integration head in the integration worktree, then verified, then fast-forwarded in. What
+verification does depends on what the landing carries (<code>SageFs.Features.CohortLandingPlan</code>, which decides, and the daemon,
+which acts):</p>
+<ul>
+<li><strong>Only a test project's own files</strong> (and documents, scripts, data): the files are re-evaluated into the integration session
+over its build and the tests the diff can affect run. This is the cheap path and it is unchanged.</li>
+<li><strong>Source of a project the session loads that is not a test project</strong> (the code the tests call into: F#, C# or Visual Basic),
+or anything that changes what the build makes (a project file of any of the three languages, props, targets, a lock file,
+<code>global.json</code>, and a resource or content file of a project in the session's closure, whatever its extension; only notes and
+scripts in a project folder are inert). The classifier fails closed: an F# or C# file whose project the index could not
+find, and a project file the index does not know, count as compiled source and a build input: the integration worktree is rebuilt at the
+rebased commit, the session restarts on what the build made, the session's tests are asked of the new worker, and the
+tests run against the rebuilt assemblies. A re-evaluation cannot do this job: the session's project already holds the file's
+types from its compiled assembly, and the first landing of <code>SageFs.Core/AppState.fs</code> was blocked three times on exactly that.
+The tests that run are the ones the session's coverage says the diff can affect, plus every test the rebuild found that was
+not known before; a diff that selects nothing runs the whole suite.</li>
+<li><strong>A landing that arrives while the integration is still being built</strong> (<code>Integration session: pending</code> in <code>get_cohort_status</code>,
+the minutes <code>set_integration_ref</code> spends building the worktree) waits in the queue and starts when the session does. It is
+not Blocked, and a member does nothing. If <code>set_integration_ref</code> fails or is refused, the integration reads <code>FAILED</code> and the
+waiting landing is refused with that reason.</li>
+<li><strong>The wait on the integration session has no deadline.</strong> A restart of the session loads the whole test project, which takes
+minutes when many builds share the machine, so the gate waits for as long as the session keeps changing phase (restarting,
+starting up, the worker's own progress text). It stops when the session is Ready, when it is dead, or when it has stayed in
+one phase for a stall window (<code>Timeouts.cohortIntegrationStallWindow</code>, 60 s on the default tier, scaled for the machine) and
+Blocks the landing with the phase it stuck in. A rebuild of the project is not judged by the window: the build runner
+bounds it with <code>Timeouts.buildCompletion</code>. The refusal text has a part for each party. A member is told to
+<code>withdraw_landing</code> and request again once <code>get_cohort_status</code> shows the session started; the conductor is told what the
+session is doing, for how long, and which tool revives it. It never tells a member to run a conductor's tool.</li>
+<li><strong>Tests the session cannot run are left to the release gate, and named.</strong> A test whose full name carries the
+<code>[Integration]</code> tag (the tag <code>TestInfrastructure.Integration.register</code> puts on every registered integration suite) starts
+real processes, daemons and ports, and inside the session ended as <code>Skipped &quot;Timed out after 5s&quot;</code>. The verdict is
+fail-closed, so each such test Blocked every landing that touched code it covers. The gate no longer asks the session to run
+them: the release gate's <code>--integration-host</code> and dedicated tiers do. Each test left out is named in the landing's report
+file (below) and the landing's status line says how many (<code>N [Integration] tests were not run by the landing gate</code>),
+whether it landed or was Blocked. Every other test is still read fail-closed: anything but a confirmed pass blocks.</li>
+<li><strong>A landing Blocked on tests names them.</strong> The blocker holds only test ids, hashes of the names, so the daemon records the
+names when the run ends. The status line says how many tests did not pass, separates the ones that failed from the ones that
+could not run (<code>3 failed, 97 could not run</code>, with <code>could not run: timed out after 5s</code> beside each such name), shows the
+first ten by name and how many more there are, and gives the path of a file in the integration worktree's
+git-ignored <code>test-results/</code> (<code>cohort-landing-&lt;id&gt;-failing-tests.txt</code>) that lists all of them with their ids. The names are
+held in the daemon's memory: after a restart the status shows the ids and says the names were not recorded, and the file
+is still on disk.</li>
+<li><strong>The rebuild trusts nothing it did not check.</strong> It reads the integration worktree's head first and refuses (Inconclusive,
+<code>the integration worktree is at &lt;sha&gt;, not at the rebased commit &lt;sha&gt;</code>) when something moved it since the rebase. It records
+the attempt before it builds, success or not: a build that fails still writes the refused commit's output, so from that
+moment the session's build is off the head and the next landing rebuilds, even a test-only one. A landing that carries a build
+input (a project file, props, a lock file, <code>nuget.config</code>), and a session whose build came from a commit that did not land,
+restores before the rebuild: the session's own rebuild is incremental and does not restore, so a package that was added, or
+a feed that cannot be reached, would otherwise pass as a green build that never saw the package.</li>
+<li><strong>A rebuild that fails</strong> refuses the landing as one of two kinds, and the status line says which:
+<ul>
+<li><code>Blocked(the landing does not compile: &lt;file&gt;(&lt;line&gt;,&lt;col&gt;): error FS....) fix it in your commit and request the landing again</code>: the first compiler error (F#, C# or Visual Basic) of the rebased commit, with its file and code. The next action is
+<code>FixTheBuild</code>, and the SSE wire carries blocker kind <code>compile_error_in_landing</code> and next action <code>fix_the_build</code>.</li>
+<li><code>Blocked(verification inconclusive: ...) nothing is known to be wrong with your commit: request the landing again</code>:
+everything else. A restore that cannot reach its feed (<code>NU1301</code>), any other <code>NU</code> error (a failed restore means the compile
+did not run against the commit's packages), a locked file (<code>MSB3027</code>), a build that did not run, a session that is not
+ready. The error is quoted, and the member is not told to fix their commit.
+The session keeps serving the build it had.</li>
+</ul>
+</li>
+<li><strong>After a landing that was refused or withdrawn</strong>, once nothing else is queued, the integration worktree is put back at the
+integration branch's tip. The session may still hold the build of the refused commit; the next verification sees that the
+commit is not in the head's history and rebuilds before it trusts the session, even when that landing only touches tests.
+Calling <code>set_integration_ref</code> is not needed.</li>
+<li><strong>Generated pages</strong> (<code>docs/roadmap.md</code>, <code>docs/configuration.md</code>, <code>docs/client-setup.md</code>) need no claim, so no member waits on
+one. After the rebase the daemon regenerates the pages whose inputs the landing touched (<code>dotnet fsi scripts/gen-roadmap.fsx</code>,
+<code>dotnet fsi scripts/gen-configuration-doc.fsx &lt;rebased head&gt;</code>, <code>dotnet fsi scripts/gen-client-setup-doc.fsx</code>) and commits the result on top of the rebased head, which is the
+head that is verified and landed. A rebase conflict that touches only generated pages is settled by taking the integration
+head's page and regenerating. A generator that fails refuses the landing and names the command to run yourself.</li>
+<li><strong>Claims</strong> a landing names are released when it lands.</li>
+<li><strong>The queue:</strong> <code>get_cohort_status</code> says where a queued landing stands and what is in front of it (<code>position 2 in queue, behind l-... (Verifying ...)</code>), so a member that waits can sleep instead of polling. A member token's lease still lapses
+after thirty minutes without a call.</li>
+</ul>
+<h3 id="the-trunk">The trunk</h3>
+<p>A landing that lands is carried into the app the trunk runs. The <strong>trunk checkout</strong> is a daemon-owned git worktree
+(<code>cohort-trunk</code> under the data dir, detached) that <code>set_integration_ref</code> creates beside the integration worktree. After a
+landing has landed, and only then, the daemon moves the trunk checkout to the landing's commit. A <strong>trunk session</strong> is a
+session whose working directory is that checkout: start one with <code>create_project_session</code> (<code>workflow</code> <code>hotreload</code>) and
+<code>run_app</code>. When it runs an app, the daemon tells its worker which files the landing changed and the worker runs the same save
+pipeline a person's save takes. The app serves the landing without a restart and keeps its in-memory state, or restarts and
+says why.</p>
+<p><code>get_cohort_status</code> ends with one line per landing:</p>
+<pre><code>Trunk: checkout=/data/cohort-trunk landings (2):
+  trunk l-4f2a...: session c5121ff3: no running app to update (the trunk checkout holds the landing; rebuild the session before run_app, so the app starts from it)
+  trunk l-9be1...: session c5121ff3: Alice.fs PatchPending by metadata-delta
+</code></pre>
+<p>The case (<code>PatchPending</code>, <code>Patched</code>, <code>Restarted</code>, <code>RestartRequired</code>, <code>NoEffect</code>, <code>CompileFailed</code>, <code>EvalFailed</code>) and the mechanism
+(<code>detour</code>, <code>metadata-delta</code>) are the ones <code>get_session_status</code> reports in <code>lastReload</code>. A patch is <code>PatchPending</code> until its new body has
+run, and the line changes to <code>Patched</code> when the worker says it has seen that. A restart names its cause on the line.
+<code>CompileFailed</code> means the compiler reported an error in the file. <code>EvalFailed</code> means the save's evaluation did not finish and it was
+not a compile error: its one reason names the cause (<code>InternalFault</code>, <code>EvalThrew</code>, <code>Interrupted</code>, <code>RefusedByReset</code>,
+<code>RefusedBySession</code> or <code>HostCrashed</code>) and what to do about it. A client that does not know <code>EvalFailed</code> still gets the failure as
+a <code>failed</code> event with the message.
+<code>lastReload</code> also carries <code>callers</code>: when a save re-signs or removes a function, it lists, per declaration, the file, line
+and calling declaration of every caller in another file that still calls the old one (<code>CallersPending</code>), with the next
+action (&ldquo;Save Pages.fs&rdquo;); it reads <code>CallersCurrent</code> once those files have landed, and <code>CallersNotChecked</code> with the reason
+when the project's other files could not be searched. A
+landing that was blocked, withdrawn or is still being verified never reaches the trunk, and a trunk session that runs no app
+only records the landing. A worker in a trunk session takes its saves from landings only, so a save a person makes in the
+trunk checkout is not hot reloaded there.</p>
+<h2 id="adding-a-tool">Adding a tool</h2>
+<p>A new tool is declared in seven places, and a test goes red for each one you miss. This is the order that keeps the build green. <code>my_tool</code> stands for the new name.</p>
+<ol>
+<li><strong>The tool.</strong> A <code>[&lt;McpServerTool&gt;]</code> member in <code>SageFs/McpTools.fs</code>, with its description and <code>[&lt;Optional; DefaultParameterValue(...)&gt;]</code> on every optional parameter, as its neighbours do. A body longer than a few lines goes in a file of its own, listed in <code>SageFs/SageFs.fsproj</code>, because the file-size ratchet asks for it (<code>list_members</code> is in <code>SageFs/McpMembersRoute.fs</code>, with its pure halves in <code>McpListMembers.fs</code>, <code>McpMemberPage.fs</code> and <code>McpNoMembers.fs</code>).</li>
+<li><strong>The gate domain.</strong> <code>gatingDomain</code> in <code>SageFs.Core/Affordances.fs</code> needs <code>&quot;my_tool&quot;, ToolGate.AlwaysAvailable</code>, or a state-gated entry. <code>McpToolGateTests</code> checks that the domain holds exactly the registered tools, so a missing entry and a stray one both fail.</li>
+<li><strong>The name.</strong> <code>ToolName</code> in the same file: the union case, its line in <code>ToolName.toToolName</code>, and its place in <code>ToolName.all</code>. <code>ToolName.allToolNames</code> is built from those.</li>
+<li><strong>The routing kind.</strong> The <code>RouteKind</code> assignments in <code>SageFs.Core/Capability.fs</code>. A tool that acts on a session is <code>OnSession</code>. <code>MemberRouteGateTests</code> fails for a tool with no kind, because a token bound to one session has to know where the call is going.</li>
+<li><strong>The tool class.</strong> <code>ToolClass.toolsOf</code> in the same file. A tool no class holds is refused to every role, and <code>CapabilityTests</code> fails for it.</li>
+<li><strong>The docs.</strong> A row for it in the table above that matches its job, and the tool count. <code>ToolSurfaceHonestyTests</code> holds the table to the registered set, and holds every page that writes &ldquo;N tools&rdquo; (this one, <code>Readme.md</code>, <code>docs/architecture.md</code>, <code>docs/architecture-decisions.md</code>, <code>docs/FEATURE_MATRIX.md</code> and <code>docs/agents.md</code>) to the registered count.</li>
+<li><strong>The test tables.</strong> Two hand-kept tables say what the surface is on purpose: a <code>requiredParamsByTool</code> row in <code>ToolDescriptionTests</code> for any parameter with no default, and the exact count in two places, <code>ToolDescriptionTests</code> (&ldquo;keeps the tool count surgical&rdquo;) and <code>McpAffordanceHardeningTests</code> (&ldquo;total exactly N&rdquo;). They are tripwires, so a new tool means editing them in the same change. <code>list_members</code> landed without them and the default suite went red on master. The set of tool names needs no table: <code>McpWireProtocolTests</code> compares the registered tools with the <code>ToolName</code> union from step 3.</li>
+</ol>
+<p>Two more things catch people. A commit that touches this page or <code>SageFs/McpTools.fs</code> is a wire-surface change, so it carries a <code>Plugin:</code> trailer (<code>done</code> with what changed in sagefs.nvim, or <code>n/a</code> with why it needs nothing), and <code>scripts/ship.fsx</code> refuses a release without one. And a name that was retired stays retired: <code>RetiredToolNameTests</code> fails on a new tool that reuses one, which is why the symbol ladder's first rung is <code>list_members</code> and not a revived old name.</p>
+<h2 id="per-client-config">Per-client config</h2>
+<p>Prefer stdio (<code>command</code>/<code>args</code>, spawns <code>sagefs mcp</code>) over HTTP (<code>url</code>,
+requires the daemon already running) for the reason above.</p>
+<p><strong>Claude Code</strong>:</p>
+<pre><code>claude mcp add sagefs -- sagefs mcp
+</code></pre>
+<p>That lands in local scope by default: it goes into the entry for your current
+project inside <code>~/.claude.json</code>, and only loads in that project. Add <code>-s user</code>
+(<code>--scope user</code>) and it's written to <code>~/.claude.json</code> for every project on the
+machine. For a team, <code>-s project</code> writes a <code>.mcp.json</code> at the project root,
+which you can commit:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p>(Claude Desktop is a different app with its own <code>claude_desktop_config.json</code>.
+Claude Code doesn't read it.)</p>
+<p><strong>GitHub Copilot (CLI)</strong>, <code>~/.copilot/github-copilot/mcp.json</code>:</p>
+<pre><code class="language-json">{ &quot;servers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;stdio&quot;, &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p><strong>Cursor / Windsurf</strong>, <code>.cursor/mcp.json</code> or the Windsurf MCP settings:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;command&quot;: &quot;sagefs&quot;, &quot;args&quot;: [ &quot;mcp&quot; ] } } }
+</code></pre>
+<p><strong>OpenCode</strong>, <code>~/.opencode.json</code>:</p>
+<pre><code class="language-json">{ &quot;mcp&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;local&quot;, &quot;command&quot;: [ &quot;sagefs&quot;, &quot;mcp&quot; ], &quot;enabled&quot;: true } } }
+</code></pre>
+<p>If your client only takes a <code>url</code> (HTTP), the daemon has to be running
+first, see the troubleshooting note above. The <code>url</code> is
+<code>http://localhost:37749/</code> for Streamable HTTP, or <code>http://localhost:37749/sse</code>
+for SSE:</p>
+<p><strong>GitHub Copilot (CLI)</strong> over HTTP:</p>
+<pre><code class="language-json">{ &quot;servers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;http&quot;, &quot;url&quot;: &quot;http://localhost:37749/&quot; } } }
+</code></pre>
+<p><strong>Claude Code / Claude Desktop</strong> over HTTP:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;url&quot;: &quot;http://localhost:37749/&quot; } } }
+</code></pre>
+<p><strong>Cursor / Windsurf</strong> over HTTP:</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;url&quot;: &quot;http://localhost:37749/&quot; } } }
+</code></pre>
+<p><strong>OpenCode</strong> over SSE:</p>
+<pre><code class="language-json">{ &quot;mcp&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;remote&quot;, &quot;url&quot;: &quot;http://localhost:37749/sse&quot;, &quot;enabled&quot;: true } } }
+</code></pre>
+<p>Works with GitHub Copilot (CLI and VS Code), Claude Code, Claude Desktop,
+OpenCode, Windsurf, Cursor, and any MCP-compatible tool. With live testing
+on, agents can edit files, let SageFs re-run the affected tests, and read the
+result through <code>list_tests</code> and <code>diagnose</code>, no eval round-trip needed. This
+is the whole point of building an MCP server instead of just a REPL: the
+agent gets the same fast feedback loop I do.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

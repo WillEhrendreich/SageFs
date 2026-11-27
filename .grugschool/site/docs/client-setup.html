@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Set SageFs up in your agent client</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="set-sagefs-up-in-your-agent-client">Set SageFs up in your agent client</h1>
+<p><code>sagefs setup</code> prints what is below for the clients it finds, and <code>sagefs setup --client &lt;name&gt;</code> prints one client's part (<code>claude-code</code>, <code>vscode</code>, <code>cursor</code>, <code>claude-desktop</code>). The part between the markers is generated from <a href="../SageFs.Core/ClientSetup.fs"><code>SageFs.Core/ClientSetup.fs</code></a> by <code>dotnet fsi scripts/gen-client-setup-doc.fsx</code>, and a test fails when it is stale. Each client's section names the documentation page its file location, key and entry shape were read from, and the date. Cursor's page lists <code>type: &quot;stdio&quot;</code> as required in its field table while its example leaves it out, so the Cursor snippet carries it.</p>
+<!-- GENERATED: client-setup (scripts/gen-client-setup-doc.fsx) -->
+<h3 id="register-sagefs-stdio-the-form-that-keeps-its-tools">Register SageFs: stdio, the form that keeps its tools</h3>
+<p>Run the daemon-starting bridge as a stdio server. The client starts <code>sagefs mcp</code>, the bridge starts the daemon if it is down, and the client talks to the bridge over a pipe.</p>
+<pre><code class="language-bash">dotnet tool install --global SageFs
+claude mcp add --scope user sagefs -- sagefs mcp
+</code></pre>
+<p><code>--scope user</code> registers it for every project. Without it Claude Code registers for the current project only, and a second project opens with no SageFs tools.</p>
+<h4 id="claude-code">Claude Code</h4>
+<p>File: .mcp.json in the project (or ~/.claude.json for every project). Key: <code>mcpServers</code>. Read from <a href="https://code.claude.com/docs/en/mcp">https://code.claude.com/docs/en/mcp</a> on 2026-11-07.</p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;sagefs&quot;: {
+      &quot;command&quot;: &quot;sagefs&quot;,
+      &quot;args&quot;: [ &quot;mcp&quot; ]
+    }
+  }
+}
+</code></pre>
+<h4 id="vs-code">VS Code</h4>
+<p>File: .vscode/mcp.json in the workspace (or <code>MCP: Open User Configuration</code> for every workspace). Key: <code>servers</code>. Read from <a href="https://code.visualstudio.com/docs/copilot/reference/mcp-configuration">https://code.visualstudio.com/docs/copilot/reference/mcp-configuration</a> on 2026-11-07.</p>
+<pre><code class="language-json">{
+  &quot;servers&quot;: {
+    &quot;sagefs&quot;: {
+      &quot;type&quot;: &quot;stdio&quot;,
+      &quot;command&quot;: &quot;sagefs&quot;,
+      &quot;args&quot;: [ &quot;mcp&quot; ]
+    }
+  }
+}
+</code></pre>
+<h4 id="cursor">Cursor</h4>
+<p>File: .cursor/mcp.json in the project (or ~/.cursor/mcp.json for every project). Key: <code>mcpServers</code>. Read from <a href="https://cursor.com/docs/context/mcp">https://cursor.com/docs/context/mcp</a> on 2026-11-07.</p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;sagefs&quot;: {
+      &quot;type&quot;: &quot;stdio&quot;,
+      &quot;command&quot;: &quot;sagefs&quot;,
+      &quot;args&quot;: [ &quot;mcp&quot; ]
+    }
+  }
+}
+</code></pre>
+<h4 id="claude-desktop">Claude Desktop</h4>
+<p>File: claude_desktop_config.json (Settings, Developer, Edit Config). Key: <code>mcpServers</code>. Read from <a href="https://modelcontextprotocol.io/quickstart/user">https://modelcontextprotocol.io/quickstart/user</a> on 2026-11-07.</p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;sagefs&quot;: {
+      &quot;command&quot;: &quot;sagefs&quot;,
+      &quot;args&quot;: [ &quot;mcp&quot; ]
+    }
+  }
+}
+</code></pre>
+<h3 id="why-an-http-registration-loses-its-tools">Why an HTTP registration loses its tools</h3>
+<p><code>claude mcp add --transport http sagefs http://localhost:37749/</code> works until the daemon restarts. Two things go wrong. A client that fails its first connect usually caches the failure and does not retry after the daemon comes up. And the daemon keeps the <code>Mcp-Session-Id</code> in memory, so after a restart (which <code>install-local</code> does on purpose) the client holds an id the daemon never minted and every call answers <code>404 Session not found</code>. The protocol cannot recover an id in place. Over stdio the bridge owns the handshake and heals the id itself, and the bridge keeps serving across a daemon stop and start, so the client never sees either problem.</p>
+<!-- END GENERATED -->
+<h2 id="after-the-registration">After the registration</h2>
+<p>Install the skill so your agent works in the REPL and does not loop on <code>dotnet build</code>: <code>sagefs install-skill</code>. <code>sagefs check</code> says whether the skill, the daemon and the SDK are in place. A daemon the bridge starts lives as long as your agent session; start <code>sagefs</code> yourself (or run it as a service) if you want it to stay up.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

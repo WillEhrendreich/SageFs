@@ -1,0 +1,232 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/Tweak/NudgeIo.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/Tweak/NudgeIo.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// How a nudge touches the disk, and nothing else. Every file operation the door
+<a id="L2"></a>   2  /// makes goes through `FileSteps`, a record of primitive steps, so the real
+<a id="L3"></a>   3  /// protocol (temp file, then rename; journal record, then fsync) is code that a
+<a id="L4"></a>   4  /// deterministic simulation can run against an in-memory disk that crashes
+<a id="L5"></a>   5  /// between any two steps. Production fills the steps with System.IO
+<a id="L6"></a>   6  /// (`NudgeFs.steps`); the simulation fills them with a fake that tears writes.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// Two rules shape this file:
+<a id="L9"></a>   9  ///  * The source file is only ever replaced by a RENAME, so a crash or a failed
+<a id="L10"></a>  10  ///    write leaves the file byte-identical to what it was, never half written.
+<a id="L11"></a>  11  ///  * The journal is append-only and every record carries a CRC, so a crash
+<a id="L12"></a>  12  ///    mid-append leaves a torn tail that the next load detects and removes. A
+<a id="L13"></a>  13  ///    torn tail is never read as an event.
+<a id="L14"></a>  14  module SageFs.Features.Tweak.NudgeIo
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  open System
+<a id="L17"></a>  17  open System.Text
+<a id="L18"></a>  18  open SageFs.Features.Tweak.TweakAddress
+<a id="L19"></a>  19  open SageFs.Features.Tweak.TweakLog
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// Which step failed. A closed set, so a refusal can say &quot;the rename failed&quot;
+<a id="L22"></a>  22  /// without a string to parse.
+<a id="L23"></a>  23  [&lt;RequireQualifiedAccess&gt;]
+<a id="L24"></a>  24  type FileOperation =
+<a id="L25"></a>  25    | Reading
+<a id="L26"></a>  26    | Decoding
+<a id="L27"></a>  27    | WritingTemp
+<a id="L28"></a>  28    | Renaming
+<a id="L29"></a>  29    | Appending
+<a id="L30"></a>  30    | Discarding
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  /// A file step that did not work, with the path and the system&#39;s own words.
+<a id="L33"></a>  33  type FileFault =
+<a id="L34"></a>  34    { Operation: FileOperation
+<a id="L35"></a>  35      Path: string
+<a id="L36"></a>  36      Reason: string }
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  /// A fault in a sentence: the path, and the system&#39;s own words.
+<a id="L39"></a>  39  let describeFault (fault: FileFault) : string = sprintf &quot;%s: %s&quot; fault.Path fault.Reason
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  /// What is at a path. Ownership refuses a symbolic link (a rename over a link
+<a id="L42"></a>  42  /// would replace the link, not the file it points at), and a missing journal is
+<a id="L43"></a>  43  /// an empty one, not an error.
+<a id="L44"></a>  44  [&lt;RequireQualifiedAccess&gt;]
+<a id="L45"></a>  45  type FileKind =
+<a id="L46"></a>  46    | RegularFile
+<a id="L47"></a>  47    | SymbolicLink
+<a id="L48"></a>  48    | Missing
+<a id="L49"></a>  49    | NotAFile
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  /// The primitive disk steps. `Append` is durable when it returns (fsync), and
+<a id="L52"></a>  52  /// `WriteTemp` leaves a durable temp file; `Rename` replaces atomically.
+<a id="L53"></a>  53  /// `Discard` removes a path and never throws: it is cleanup after a failure.
+<a id="L54"></a>  54  /// `MakeDirectory` makes a directory and the ones above it, and is not an error
+<a id="L55"></a>  55  /// when it is already there (the journal&#39;s folder, the first time).
+<a id="L56"></a>  56  type FileSteps =
+<a id="L57"></a>  57    { ReadBytes: string -&gt; Result&lt;byte[], FileFault&gt;
+<a id="L58"></a>  58      KindOf: string -&gt; FileKind
+<a id="L59"></a>  59      MakeDirectory: string -&gt; Result&lt;unit, FileFault&gt;
+<a id="L60"></a>  60      WriteTemp: string -&gt; byte[] -&gt; Result&lt;unit, FileFault&gt;
+<a id="L61"></a>  61      Rename: string -&gt; string -&gt; Result&lt;unit, FileFault&gt;
+<a id="L62"></a>  62      Append: string -&gt; byte[] -&gt; Result&lt;unit, FileFault&gt;
+<a id="L63"></a>  63      Discard: string -&gt; unit }
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  [&lt;RequireQualifiedAccess&gt;]
+<a id="L66"></a>  66  type FileEncoding =
+<a id="L67"></a>  67    | Utf8
+<a id="L68"></a>  68    | Utf8WithBom
+<a id="L69"></a>  69  
+<a id="L70"></a>  70  /// A source file as the edit engine sees it: the text, plus the one thing the
+<a id="L71"></a>  71  /// text cannot carry, whether the bytes began with a UTF-8 byte-order mark.
+<a id="L72"></a>  72  /// Putting the mark back on write is what keeps &quot;the bytes outside the edited
+<a id="L73"></a>  73  /// range never change&quot; true for a file that has one.
+<a id="L74"></a>  74  type FileImage =
+<a id="L75"></a>  75    { Text: string
+<a id="L76"></a>  76      Encoding: FileEncoding }
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  [&lt;RequireQualifiedAccess&gt;]
+<a id="L79"></a>  79  module FileImage =
+<a id="L80"></a>  80    let byteOrderMark = [| 0xEFuy; 0xBBuy; 0xBFuy |]
+<a id="L81"></a>  81  
+<a id="L82"></a>  82    let hasByteOrderMark (bytes: byte[]) : bool =
+<a id="L83"></a>  83      bytes.Length &gt;= byteOrderMark.Length &amp;&amp; bytes.[0] = byteOrderMark.[0] &amp;&amp; bytes.[1] = byteOrderMark.[1] &amp;&amp; bytes.[2] = byteOrderMark.[2]
+<a id="L84"></a>  84  
+<a id="L85"></a>  85    /// Strict UTF-8: bytes that are not valid UTF-8 are refused (`Decoding`), because
+<a id="L86"></a>  86    /// decoding them leniently would write replacement characters back over them.
+<a id="L87"></a>  87    let decode (path: string) (bytes: byte[]) : Result&lt;FileImage, FileFault&gt; =
+<a id="L88"></a>  88      let marked = hasByteOrderMark bytes
+<a id="L89"></a>  89      let body = if marked then bytes.[byteOrderMark.Length ..] else bytes
+<a id="L90"></a>  90      try
+<a id="L91"></a>  91        let text = UTF8Encoding(false, true).GetString body
+<a id="L92"></a>  92        Ok { Text = text; Encoding = (if marked then FileEncoding.Utf8WithBom else FileEncoding.Utf8) }
+<a id="L93"></a>  93      with :? DecoderFallbackException as ex -&gt;
+<a id="L94"></a>  94        Error { Operation = FileOperation.Decoding; Path = path; Reason = ex.Message }
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    /// The exact bytes of an image. `encode (decode b) = b` for every valid UTF-8 `b`.
+<a id="L97"></a>  97    let encode (image: FileImage) : byte[] =
+<a id="L98"></a>  98      let body = UTF8Encoding(false).GetBytes image.Text
+<a id="L99"></a>  99      match image.Encoding with
+<a id="L100"></a> 100      | FileEncoding.Utf8WithBom -&gt; Array.append byteOrderMark body
+<a id="L101"></a> 101      | FileEncoding.Utf8 -&gt; body
+<a id="L102"></a> 102  
+<a id="L103"></a> 103  /// Replace a file so that it is either wholly the old bytes or wholly the new.
+<a id="L104"></a> 104  [&lt;RequireQualifiedAccess&gt;]
+<a id="L105"></a> 105  module AtomicWrite =
+<a id="L106"></a> 106    /// What a temp file&#39;s name ends in. It ends in `.tmp`, which the file watcher ignores.
+<a id="L107"></a> 107    let tempSuffix = &quot;.sagefs-nudge.tmp&quot;
+<a id="L108"></a> 108  
+<a id="L109"></a> 109    /// The temp file sits next to the target (a rename across directories is not
+<a id="L110"></a> 110    /// atomic) and ends in `.tmp`, which the file watcher ignores, so only the
+<a id="L111"></a> 111    /// rename is seen as the save.
+<a id="L112"></a> 112    let tempPathFor (path: string) : string = path + tempSuffix
+<a id="L113"></a> 113  
+<a id="L114"></a> 114    /// Write the bytes to the temp file, then rename it over `path`. On any
+<a id="L115"></a> 115    /// failure the temp file is discarded and `path` is as it was.
+<a id="L116"></a> 116    let write (steps: FileSteps) (path: string) (bytes: byte[]) : Result&lt;unit, FileFault&gt; =
+<a id="L117"></a> 117      let temp = tempPathFor path
+<a id="L118"></a> 118      match steps.WriteTemp temp bytes with
+<a id="L119"></a> 119      | Error fault -&gt;
+<a id="L120"></a> 120        steps.Discard temp
+<a id="L121"></a> 121        Error fault
+<a id="L122"></a> 122      | Ok() -&gt;
+<a id="L123"></a> 123        match steps.Rename temp path with
+<a id="L124"></a> 124        | Error fault -&gt;
+<a id="L125"></a> 125          steps.Discard temp
+<a id="L126"></a> 126          Error fault
+<a id="L127"></a> 127        | Ok() -&gt; Ok()
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    /// TWIN: never wired into production. Writes straight to the target, which a
+<a id="L130"></a> 130    /// crash mid-write leaves torn. Kept so the simulation can show that its
+<a id="L131"></a> 131    /// &quot;the file is old or new, never partial&quot; invariant would catch it.
+<a id="L132"></a> 132    let writeInPlaceTwin (steps: FileSteps) (path: string) (bytes: byte[]) : Result&lt;unit, FileFault&gt; =
+<a id="L133"></a> 133      steps.WriteTemp path bytes
+<a id="L134"></a> 134  
+<a id="L135"></a> 135  /// Why a journal could not be used.
+<a id="L136"></a> 136  [&lt;RequireQualifiedAccess&gt;]
+<a id="L137"></a> 137  type JournalFault =
+<a id="L138"></a> 138    | Io of FileFault
+<a id="L139"></a> 139    /// The header is not a fingerprint at all, so nothing in the file is trusted.
+<a id="L140"></a> 140    | Unreadable of reason: string
+<a id="L141"></a> 141    /// Not a journal this build can trust for this file: another byte layout
+<a id="L142"></a> 142    /// (`LogGrade.Impossible`), or another fold version or target (`LogGrade.Risky`).
+<a id="L143"></a> 143    /// It is never folded and never appended to. The door has no use for a caveat:
+<a id="L144"></a> 144    /// a write is only safe when the history it undoes from is the file&#39;s own.
+<a id="L145"></a> 145    | Untrusted of grade: LogGrade
+<a id="L146"></a> 146  
+<a id="L147"></a> 147  /// What loading the journal had to do before it could be trusted.
+<a id="L148"></a> 148  [&lt;RequireQualifiedAccess&gt;]
+<a id="L149"></a> 149  type TailHealing =
+<a id="L150"></a> 150    | Intact
+<a id="L151"></a> 151    /// The last record was cut off by a crash. The file was rewritten without it.
+<a id="L152"></a> 152    | TornTailRemoved
+<a id="L153"></a> 153  
+<a id="L154"></a> 154  type LoadedJournal =
+<a id="L155"></a> 155    { Log: EventLog
+<a id="L156"></a> 156      Healing: TailHealing }
+<a id="L157"></a> 157  
+<a id="L158"></a> 158  /// The per-file journal of what the door wrote: `TweakSaved` for each nudge,
+<a id="L159"></a> 159  /// `RolledBack` for each undo and redo. Records are the engine&#39;s own
+<a id="L160"></a> 160  /// (`TweakLogFormat`), so the same history the engine folds is what survives a
+<a id="L161"></a> 161  /// restart.
+<a id="L162"></a> 162  [&lt;RequireQualifiedAccess&gt;]
+<a id="L163"></a> 163  module Journal =
+<a id="L164"></a> 164    /// The fingerprint a journal for `targetPath` carries. The target is the path
+<a id="L165"></a> 165    /// of the source file, so a journal can never be folded against another file.
+<a id="L166"></a> 166    let fingerprintFor (targetPath: string) : Fingerprint = Fingerprint.current (contentHash targetPath)
+<a id="L167"></a> 167  
+<a id="L168"></a> 168    let notARegularFile (journalPath: string) : JournalFault =
+<a id="L169"></a> 169      JournalFault.Io { Operation = FileOperation.Reading; Path = journalPath; Reason = &quot;the journal path is not a regular file&quot; }
+<a id="L170"></a> 170  
+<a id="L171"></a> 171    /// The log an event list makes: ids keep counting past the newest one.
+<a id="L172"></a> 172    let logOf (events: LoggedEvent list) : EventLog =
+<a id="L173"></a> 173      { Events = events; NextId = (events |&gt; List.fold (fun newest e -&gt; max newest e.Id) 0) + 1 }
+<a id="L174"></a> 174  
+<a id="L175"></a> 175    /// Read the journal at `journalPath`. A missing file is an empty log. A torn
+<a id="L176"></a> 176    /// tail is removed (the file is rewritten atomically without it) and reported.
+<a id="L177"></a> 177    let load (steps: FileSteps) (targetPath: string) (journalPath: string) : Result&lt;LoadedJournal, JournalFault&gt; =
+<a id="L178"></a> 178      match steps.KindOf journalPath with
+<a id="L179"></a> 179      | FileKind.Missing -&gt; Ok { Log = EventLog.empty; Healing = TailHealing.Intact }
+<a id="L180"></a> 180      | FileKind.SymbolicLink
+<a id="L181"></a> 181      | FileKind.NotAFile -&gt; Error(notARegularFile journalPath)
+<a id="L182"></a> 182      | FileKind.RegularFile -&gt;
+<a id="L183"></a> 183        match steps.ReadBytes journalPath with
+<a id="L184"></a> 184        | Error fault -&gt; Error(JournalFault.Io fault)
+<a id="L185"></a> 185        | Ok bytes -&gt;
+<a id="L186"></a> 186          let current = fingerprintFor targetPath
+<a id="L187"></a> 187          match TweakLogFormat.decodeSegment current bytes with
+<a id="L188"></a> 188          | Error corrupt -&gt; Error(JournalFault.Unreadable corrupt.CorruptionReason)
+<a id="L189"></a> 189          | Ok decoded -&gt;
+<a id="L190"></a> 190            match decoded.Grade with
+<a id="L191"></a> 191            | LogGrade.Fine -&gt;
+<a id="L192"></a> 192              let log = logOf decoded.Events
+<a id="L193"></a> 193              match decoded.TornTail with
+<a id="L194"></a> 194              | false -&gt; Ok { Log = log; Healing = TailHealing.Intact }
+<a id="L195"></a> 195              | true -&gt;
+<a id="L196"></a> 196                match AtomicWrite.write steps journalPath (TweakLogFormat.encodeSegment current decoded.Events) with
+<a id="L197"></a> 197                | Ok() -&gt; Ok { Log = log; Healing = TailHealing.TornTailRemoved }
+<a id="L198"></a> 198                | Error fault -&gt; Error(JournalFault.Io fault)
+<a id="L199"></a> 199            | grade -&gt; Error(JournalFault.Untrusted grade)
+<a id="L200"></a> 200  
+<a id="L201"></a> 201    /// The record&#39;s bytes, appended once the journal is known to be whole.
+<a id="L202"></a> 202    let appendRecord (steps: FileSteps) (journalPath: string) (event: LoggedEvent) : Result&lt;unit, JournalFault&gt; =
+<a id="L203"></a> 203      steps.Append journalPath (TweakLogFormat.encodeStream [ event ]) |&gt; Result.mapError JournalFault.Io
+<a id="L204"></a> 204  
+<a id="L205"></a> 205    /// Append one event, durably, creating the file with its header first when it
+<a id="L206"></a> 206    /// is not there. When this returns Ok the record is on disk. An existing journal
+<a id="L207"></a> 207    /// is loaded first, which checks it is this file&#39;s and heals a torn tail, so a
+<a id="L208"></a> 208    /// record is never appended after bytes that cannot be read.
+<a id="L209"></a> 209    let append (steps: FileSteps) (targetPath: string) (journalPath: string) (event: LoggedEvent) : Result&lt;unit, JournalFault&gt; =
+<a id="L210"></a> 210      match steps.KindOf journalPath with
+<a id="L211"></a> 211      | FileKind.Missing -&gt;
+<a id="L212"></a> 212        let folderResult =
+<a id="L213"></a> 213          match IO.Path.GetDirectoryName journalPath with
+<a id="L214"></a> 214          | null
+<a id="L215"></a> 215          | &quot;&quot; -&gt; Ok()
+<a id="L216"></a> 216          | folder -&gt; steps.MakeDirectory folder
+<a id="L217"></a> 217        match folderResult with
+<a id="L218"></a> 218        | Error fault -&gt; Error(JournalFault.Io fault)
+<a id="L219"></a> 219        | Ok() -&gt;
+<a id="L220"></a> 220          match AtomicWrite.write steps journalPath (TweakLogFormat.encodeSegment (fingerprintFor targetPath) []) with
+<a id="L221"></a> 221          | Error fault -&gt; Error(JournalFault.Io fault)
+<a id="L222"></a> 222          | Ok() -&gt; appendRecord steps journalPath event
+<a id="L223"></a> 223      | _ -&gt;
+<a id="L224"></a> 224        match load steps targetPath journalPath with
+<a id="L225"></a> 225        | Error fault -&gt; Error fault
+<a id="L226"></a> 226        | Ok _ -&gt; appendRecord steps journalPath event
+<a id="L227"></a> 227  
+</pre></body></html>

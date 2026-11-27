@@ -1,0 +1,186 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemRun/Workspace.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Workspace.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The lemming&#39;s working directory: the fixture (or a copy of a SageFs checkout), a task&#39;s setup,
+<a id="L2"></a>   2  /// a real git repository with no remote and a baseline commit, and the skill and MCP registration a
+<a id="L3"></a>   3  /// new user would have. Nothing here hands the lemming more than a new user has.
+<a id="L4"></a>   4  module LemRun.Workspace
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  open System
+<a id="L7"></a>   7  open System.IO
+<a id="L8"></a>   8  open System.Text
+<a id="L9"></a>   9  open System.Text.Json
+<a id="L10"></a>  10  open LemRun.Failure
+<a id="L11"></a>  11  open LemScore.Program
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  // ---- the fixture ------------------------------------------------------------------------------
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  /// A fixture is a directory under fixtures/, or a copy of a SageFs checkout.
+<a id="L16"></a>  16  type Fixture =
+<a id="L17"></a>  17    | Named of name: string
+<a id="L18"></a>  18    | SagefsCopy of checkout: string
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  let private sagefsPrefix = &quot;sagefs-copy:&quot;
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  let parseFixture (text: string) : Fixture =
+<a id="L23"></a>  23    match text.StartsWith sagefsPrefix with
+<a id="L24"></a>  24    | true -&gt; SagefsCopy (text.Substring sagefsPrefix.Length)
+<a id="L25"></a>  25    | false -&gt; Named text
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  /// Tracked files a lemming must not start with: agent instructions, private notes, another agent&#39;s state.
+<a id="L28"></a>  28  let private excludedFromCopy (path: string) : bool =
+<a id="L29"></a>  29    path = &quot;AGENTS.md&quot; || path = &quot;CLAUDE.md&quot; || path = &quot;.mcp.json&quot;
+<a id="L30"></a>  30    || path.StartsWith &quot;.claude/&quot; || path.StartsWith &quot;.commandcode/&quot; || path.StartsWith &quot;.agents/&quot;
+<a id="L31"></a>  31  
+<a id="L32"></a>  32  /// The projects whose build output is copied too (LEM_COPY_BUILD, default SageFs.Core), so a
+<a id="L33"></a>  33  /// session loads quickly.
+<a id="L34"></a>  34  let private copyBuildProjects () : string list =
+<a id="L35"></a>  35    Env.varOr &quot;LEM_COPY_BUILD&quot; &quot;SageFs.Core&quot; |&gt; fun s -&gt; s.Split([| &#39; &#39;; &#39;\t&#39;; &#39;\n&#39; |], StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  /// A SageFs checkout without what would hand the lemming more than a new user has: no .git (a fresh
+<a id="L38"></a>  38  /// one is made after), no agent-instruction files, no private notes (only tracked files are
+<a id="L39"></a>  39  /// copied), and build output only for the projects a lemming loads. The checkout is never touched.
+<a id="L40"></a>  40  let copySagefs (source: string) (destination: string) : unit =
+<a id="L41"></a>  41    match Proc.run (Proc.spec &quot;git&quot; [ &quot;-C&quot;; source; &quot;rev-parse&quot;; &quot;--git-dir&quot; ]) None with
+<a id="L42"></a>  42    | { ExitCode = 0 } -&gt; ()
+<a id="L43"></a>  43    | _ -&gt; fail (Refused (sprintf &quot;sagefs-copy: %s is not a git checkout&quot; source))
+<a id="L44"></a>  44    let listing = Proc.run (Proc.spec &quot;git&quot; [ &quot;-C&quot;; source; &quot;ls-files&quot;; &quot;-z&quot; ]) None
+<a id="L45"></a>  45    listing.Stdout.Split(&#39;\000&#39;, StringSplitOptions.RemoveEmptyEntries)
+<a id="L46"></a>  46    |&gt; Array.filter (excludedFromCopy &gt;&gt; not)
+<a id="L47"></a>  47    |&gt; Array.iter (fun relative -&gt;
+<a id="L48"></a>  48      let from = Path.Combine(source, relative)
+<a id="L49"></a>  49      match File.Exists from with
+<a id="L50"></a>  50      | false -&gt; ()
+<a id="L51"></a>  51      | true -&gt;
+<a id="L52"></a>  52        let target = Path.Combine(destination, relative)
+<a id="L53"></a>  53        Directory.CreateDirectory(Path.GetDirectoryName target |&gt; Option.ofObj |&gt; Option.defaultValue destination) |&gt; ignore
+<a id="L54"></a>  54        File.Copy(from, target, true))
+<a id="L55"></a>  55    for project in copyBuildProjects () do
+<a id="L56"></a>  56      for sub in [ &quot;bin&quot;; &quot;obj&quot; ] do
+<a id="L57"></a>  57        let built = Path.Combine(source, project, sub)
+<a id="L58"></a>  58        match Directory.Exists built with
+<a id="L59"></a>  59        | true -&gt;
+<a id="L60"></a>  60          match Store.copyTree built (Path.Combine(destination, project, sub)) with
+<a id="L61"></a>  61          | Ok () -&gt; ()
+<a id="L62"></a>  62          | Error e -&gt; fail (Refused e)
+<a id="L63"></a>  63        | false -&gt; say (sprintf &quot;sagefs-copy: %s does not exist, so the lemming&#39;s first session will have to build&quot; built)
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  /// Lays the fixture into `workdir`. A named fixture that does not exist is refused.
+<a id="L66"></a>  66  let copyFixture (fixture: Fixture) (workdir: string) : unit =
+<a id="L67"></a>  67    match fixture with
+<a id="L68"></a>  68    | SagefsCopy checkout -&gt; copySagefs checkout workdir
+<a id="L69"></a>  69    | Named name -&gt;
+<a id="L70"></a>  70      let dir = Path.Combine(Env.lemDir, &quot;fixtures&quot;, name)
+<a id="L71"></a>  71      match Directory.Exists dir with
+<a id="L72"></a>  72      | false -&gt; fail (Refused (sprintf &quot;no fixture: %s&quot; dir))
+<a id="L73"></a>  73      | true -&gt;
+<a id="L74"></a>  74        match Store.copyTree dir workdir with
+<a id="L75"></a>  75        | Ok () -&gt; ()
+<a id="L76"></a>  76        | Error e -&gt; fail (Refused e)
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  // ---- task setup -------------------------------------------------------------------------------
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// Work a task needs done to the fixture BEFORE the baseline commit, so the diff is the lemming&#39;s.
+<a id="L81"></a>  81  /// Only tasks named here have any; everything else starts from the fixture as it is.
+<a id="L82"></a>  82  let setupFor (task: string) : (string -&gt; unit) option =
+<a id="L83"></a>  83    match task with
+<a id="L84"></a>  84    | &quot;sagefs-small-fix&quot; -&gt;
+<a id="L85"></a>  85      // Seeds one off-by-one into RingBuffer.tryGet: the existing test &quot;age beyond count returns None&quot;
+<a id="L86"></a>  86      // then fails, and the fix is one character in the one named file. This only ever runs on the
+<a id="L87"></a>  87      // disposable copy; the checkout it came from is never touched.
+<a id="L88"></a>  88      Some (fun workdir -&gt;
+<a id="L89"></a>  89        let file = Path.Combine(workdir, &quot;SageFs.Core&quot;, &quot;RingBuffer.fs&quot;)
+<a id="L90"></a>  90        match replaceExact (File.ReadAllText file) &quot;match age &gt;= 0 &amp;&amp; age &lt; buf.Count with&quot; &quot;match age &gt;= 0 &amp;&amp; age &lt;= buf.Count with&quot; with
+<a id="L91"></a>  91        | Ok updated -&gt; File.WriteAllText(file, updated)
+<a id="L92"></a>  92        | Error why -&gt; fail (Refused (sprintf &quot;task setup refused: %s in %s&quot; why file)))
+<a id="L93"></a>  93    | _ -&gt; None
+<a id="L94"></a>  94  
+<a id="L95"></a>  95  // ---- the git repository -----------------------------------------------------------------------
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  let gitIn (workdir: string) (args: string list) : Proc.Captured = Proc.run (Proc.spec &quot;git&quot; (&quot;-C&quot; :: workdir :: args)) None
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  /// git for the harness, run outside the sandboxes on a workspace an editor could write to: the
+<a id="L100"></a> 100  /// editor&#39;s .git is read-only, but a repository is also a list of programs to run, so those are
+<a id="L101"></a> 101  /// pinned off on the command line as well (a -c beats every config file).
+<a id="L102"></a> 102  let hardenedGit (workdir: string) (args: string list) : Proc.Captured =
+<a id="L103"></a> 103    Proc.run (Proc.spec &quot;git&quot; (LemDrive.EditorSandbox.harnessGitPins @ [ &quot;-C&quot;; workdir ] @ args)) None
+<a id="L104"></a> 104  
+<a id="L105"></a> 105  let private mustGit (workdir: string) (args: string list) : unit =
+<a id="L106"></a> 106    match gitIn workdir args with
+<a id="L107"></a> 107    | { ExitCode = 0 } -&gt; ()
+<a id="L108"></a> 108    | failed -&gt; fail (Refused (sprintf &quot;git %s failed in %s: %s&quot; (String.Join(&quot; &quot;, args)) workdir (failed.Stdout + failed.Stderr)))
+<a id="L109"></a> 109  
+<a id="L110"></a> 110  /// How a workspace&#39;s repository is made.
+<a id="L111"></a> 111  type Baseline =
+<a id="L112"></a> 112    { UserName: string
+<a id="L113"></a> 113      Message: string
+<a id="L114"></a> 114      /// Lines for .git/info/exclude, so harness files stay out of `git status`.
+<a id="L115"></a> 115      Excludes: string list
+<a id="L116"></a> 116      /// Written to .gitignore when there is none, so build output is not the lemming&#39;s work.
+<a id="L117"></a> 117      GitignoreIfAbsent: string list
+<a id="L118"></a> 118      /// The run&#39;s baseline is tagged, so its diff is the lemming&#39;s.
+<a id="L119"></a> 119      Tag: bool }
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  /// A real git repository with no remote: the lemming can commit locally and cannot push.
+<a id="L122"></a> 122  let initRepository (workdir: string) (b: Baseline) : unit =
+<a id="L123"></a> 123    mustGit workdir [ &quot;init&quot;; &quot;-q&quot; ]
+<a id="L124"></a> 124    let exclude = Path.Combine(workdir, &quot;.git&quot;, &quot;info&quot;, &quot;exclude&quot;)
+<a id="L125"></a> 125    Directory.CreateDirectory(Path.GetDirectoryName exclude |&gt; Option.ofObj |&gt; Option.defaultValue workdir) |&gt; ignore
+<a id="L126"></a> 126    File.AppendAllText(exclude, (b.Excludes |&gt; List.map (fun l -&gt; l + &quot;\n&quot;) |&gt; String.concat &quot;&quot;))
+<a id="L127"></a> 127    mustGit workdir [ &quot;config&quot;; &quot;user.name&quot;; b.UserName ]
+<a id="L128"></a> 128    mustGit workdir [ &quot;config&quot;; &quot;user.email&quot;; b.UserName + &quot;@lem.invalid&quot; ]
+<a id="L129"></a> 129    mustGit workdir [ &quot;config&quot;; &quot;commit.gpgsign&quot;; &quot;false&quot; ]
+<a id="L130"></a> 130    match b.GitignoreIfAbsent, File.Exists(Path.Combine(workdir, &quot;.gitignore&quot;)) with
+<a id="L131"></a> 131    | [], _ | _, true -&gt; ()
+<a id="L132"></a> 132    | lines, false -&gt; File.WriteAllText(Path.Combine(workdir, &quot;.gitignore&quot;), lines |&gt; List.map (fun l -&gt; l + &quot;\n&quot;) |&gt; String.concat &quot;&quot;)
+<a id="L133"></a> 133    mustGit workdir [ &quot;add&quot;; &quot;--&quot;; &quot;.&quot; ]
+<a id="L134"></a> 134    mustGit workdir [ &quot;commit&quot;; &quot;-q&quot;; &quot;-m&quot;; b.Message ]
+<a id="L135"></a> 135    match b.Tag with
+<a id="L136"></a> 136    | true -&gt; mustGit workdir [ &quot;tag&quot;; Env.Names.baselineTag ]
+<a id="L137"></a> 137    | false -&gt; ()
+<a id="L138"></a> 138  
+<a id="L139"></a> 139  /// Build output and SageFs&#39;s own state are not the lemming&#39;s work.
+<a id="L140"></a> 140  let cmdBaseline : Baseline =
+<a id="L141"></a> 141    { UserName = &quot;lemming&quot;; Message = &quot;lemming baseline&quot;; Excludes = [ &quot;bin/&quot;; &quot;obj/&quot;; &quot;.SageFs/&quot; ]; GitignoreIfAbsent = []; Tag = true }
+<a id="L142"></a> 142  
+<a id="L143"></a> 143  /// What changed relative to where the lemming started: tracked changes and untracked files that
+<a id="L144"></a> 144  /// are not ignored, sorted and distinct.
+<a id="L145"></a> 145  let changedFiles (git: string -&gt; string list -&gt; Proc.Captured) (workdir: string) : string list =
+<a id="L146"></a> 146    let lines (c: Proc.Captured) = c.Stdout.Split(&#39;\n&#39;, StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
+<a id="L147"></a> 147    (lines (git workdir [ &quot;diff&quot;; &quot;--name-only&quot;; Env.Names.baselineTag ]) @ lines (git workdir [ &quot;ls-files&quot;; &quot;--others&quot;; &quot;--exclude-standard&quot; ]))
+<a id="L148"></a> 148    |&gt; List.distinct
+<a id="L149"></a> 149    |&gt; List.sortWith (fun a b -&gt; String.CompareOrdinal(a, b))
+<a id="L150"></a> 150  
+<a id="L151"></a> 151  // ---- the skill and the MCP registration --------------------------------------------------------
+<a id="L152"></a> 152  
+<a id="L153"></a> 153  let private jsonText = JsonSerializerOptions(Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  /// The `.mcp.json` text, written the way the README tells a user to: `command` and `args`, with
+<a id="L156"></a> 156  /// SAGEFS_MCP_PORT so the bridge attaches to the running daemon instead of starting one. With no
+<a id="L157"></a> 157  /// bridge (an editor lemming) it lists no server at all.
+<a id="L158"></a> 158  let mcpJson (command: string list) (port: int) : string =
+<a id="L159"></a> 159    match command with
+<a id="L160"></a> 160    | [] -&gt; &quot;{ \&quot;mcpServers\&quot;: {} }\n&quot;
+<a id="L161"></a> 161    | cmd :: args -&gt;
+<a id="L162"></a> 162      let q (s: string) = JsonSerializer.Serialize(s, jsonText)
+<a id="L163"></a> 163      sprintf &quot;{ \&quot;mcpServers\&quot;: { \&quot;sagefs\&quot;: { \&quot;command\&quot;: %s, \&quot;args\&quot;: [%s],\n  \&quot;env\&quot;: { \&quot;SAGEFS_MCP_PORT\&quot;: \&quot;%d\&quot; } } } }\n&quot; (q cmd) (String.Join(&quot;, &quot;, args |&gt; List.map q)) port
+<a id="L164"></a> 164  
+<a id="L165"></a> 165  /// The skill where Command Code finds project skills (unless the directory is already there: an
+<a id="L166"></a> 166  /// empty one means &quot;no skill&quot;), and the MCP registration. Harness files stay out of `git status`.
+<a id="L167"></a> 167  let install (workdir: string) (command: string list) (port: int) : unit =
+<a id="L168"></a> 168    let skills = Path.Combine(workdir, &quot;.commandcode&quot;, &quot;skills&quot;)
+<a id="L169"></a> 169    Directory.CreateDirectory skills |&gt; ignore
+<a id="L170"></a> 170    let skill = Path.Combine(skills, &quot;sagefs&quot;)
+<a id="L171"></a> 171    match Directory.Exists skill with
+<a id="L172"></a> 172    | true -&gt; ()
+<a id="L173"></a> 173    | false -&gt;
+<a id="L174"></a> 174      match Store.copyTree (Path.Combine(Env.repoRoot, &quot;skills&quot;, &quot;sagefs&quot;)) skill with
+<a id="L175"></a> 175      | Ok () -&gt; ()
+<a id="L176"></a> 176      | Error e -&gt; fail (ToolchainMissing e)
+<a id="L177"></a> 177    File.WriteAllText(Path.Combine(workdir, &quot;.mcp.json&quot;), mcpJson command port)
+<a id="L178"></a> 178    match Directory.Exists(Path.Combine(workdir, &quot;.git&quot;)) with
+<a id="L179"></a> 179    | true -&gt; File.AppendAllText(Path.Combine(workdir, &quot;.git&quot;, &quot;info&quot;, &quot;exclude&quot;), &quot;.commandcode/\n.mcp.json\n&quot;)
+<a id="L180"></a> 180    | false -&gt; ()
+<a id="L181"></a> 181  
+</pre></body></html>

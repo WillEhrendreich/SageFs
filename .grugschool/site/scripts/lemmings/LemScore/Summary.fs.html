@@ -1,0 +1,218 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore/Summary.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore/Summary.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// summary.json: what one lemming run did, measured by the harness, never self-reported.
+<a id="L2"></a>   2  module LemScore.Summary
+<a id="L3"></a>   3  
+<a id="L4"></a>   4  open System
+<a id="L5"></a>   5  open System.IO
+<a id="L6"></a>   6  open System.Text
+<a id="L7"></a>   7  open System.Text.Json
+<a id="L8"></a>   8  open LemScore.Types
+<a id="L9"></a>   9  open LemScore.CmdcStream
+<a id="L10"></a>  10  open LemScore.Classify
+<a id="L11"></a>  11  open LemScore.Provenance
+<a id="L12"></a>  12  open LemScore.SharedDaemon
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// A daemon reading taken by the harness (start of run, end of run).
+<a id="L15"></a>  15  type DaemonSnapshot =
+<a id="L16"></a>  16    { Pressure: string
+<a id="L17"></a>  17      AvailableBytes: int64
+<a id="L18"></a>  18      ActiveLeases: int }
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  type SummaryInput =
+<a id="L21"></a>  21    { Id: string
+<a id="L22"></a>  22      Model: string
+<a id="L23"></a>  23      Harness: Harness
+<a id="L24"></a>  24      SagefsVersion: string
+<a id="L25"></a>  25      /// The shared daemon&#39;s version and the lemming&#39;s bridge version, as the harness read them.
+<a id="L26"></a>  26      /// A different commit on each side is reported as `versionSkew`.
+<a id="L27"></a>  27      DaemonVersion: string
+<a id="L28"></a>  28      BridgeVersion: string
+<a id="L29"></a>  29      /// The run directory, so a session or code that named a path outside it is noticed.
+<a id="L30"></a>  30      RunDir: string
+<a id="L31"></a>  31      Task: string
+<a id="L32"></a>  32      Seconds: int
+<a id="L33"></a>  33      Facts: RunFacts
+<a id="L34"></a>  34      Teardown: CmdcTeardown
+<a id="L35"></a>  35      DaemonStart: DaemonSnapshot option
+<a id="L36"></a>  36      DaemonEnd: DaemonSnapshot option
+<a id="L37"></a>  37      DashboardUrl: string
+<a id="L38"></a>  38      /// Sessions under the run directory that the dashboard API showed while the lemming ran,
+<a id="L39"></a>  39      /// as (id, every status seen in order). Empty when the watcher did not run or nothing appeared.
+<a id="L40"></a>  40      SessionsSeen: (string * string list) list
+<a id="L41"></a>  41      /// Processes still alive in the sandbox when cmdc exited (they die with the sandbox).
+<a id="L42"></a>  42      SandboxProcessesLeft: string list
+<a id="L43"></a>  43      ChangedFiles: string list
+<a id="L44"></a>  44      Extra: FellOver list }
+<a id="L45"></a>  45  
+<a id="L46"></a>  46  /// How many characters of a SageFs error and of the lemming&#39;s final words are kept.
+<a id="L47"></a>  47  let errorTextLimit = 600
+<a id="L48"></a>  48  let finalTextLimit = 900
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  let private clip (limit: int) (text: string) : string =
+<a id="L51"></a>  51    match text.Length &gt; limit with
+<a id="L52"></a>  52    | true -&gt; text.Substring(0, limit) + &quot;...&quot;
+<a id="L53"></a>  53    | false -&gt; text
+<a id="L54"></a>  54  
+<a id="L55"></a>  55  let private snapshotJson (w: Utf8JsonWriter) (name: string) (s: DaemonSnapshot option) =
+<a id="L56"></a>  56    match s with
+<a id="L57"></a>  57    | None -&gt; w.WriteNull name
+<a id="L58"></a>  58    | Some snap -&gt;
+<a id="L59"></a>  59      w.WriteStartObject name
+<a id="L60"></a>  60      w.WriteString(&quot;memoryPressure&quot;, snap.Pressure)
+<a id="L61"></a>  61      w.WriteNumber(&quot;availableBytes&quot;, snap.AvailableBytes)
+<a id="L62"></a>  62      w.WriteNumber(&quot;activeLeases&quot;, snap.ActiveLeases)
+<a id="L63"></a>  63      w.WriteEndObject()
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  let private oracleName (o: OracleVerdict) : string =
+<a id="L66"></a>  66    match o with
+<a id="L67"></a>  67    | OracleNotRun -&gt; &quot;not-run&quot;
+<a id="L68"></a>  68    | OraclePassed -&gt; &quot;passed&quot;
+<a id="L69"></a>  69    | OracleFailed _ -&gt; &quot;failed&quot;
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  let private leaseTools =
+<a id="L72"></a>  72    set [ &quot;acquire_full_build_lease&quot;; &quot;acquire_test_suite_lease&quot;; &quot;acquire_run_app_lease&quot;; &quot;release_work_lease&quot;; &quot;acquire_claim&quot;; &quot;release_claim&quot; ]
+<a id="L73"></a>  73  
+<a id="L74"></a>  74  let private createTools =
+<a id="L75"></a>  75    set [ &quot;create_project_session&quot;; &quot;create_solution_session&quot;; &quot;create_bare_session&quot; ]
+<a id="L76"></a>  76  
+<a id="L77"></a>  77  let render (input: SummaryInput) (assessment: Assessment) : string =
+<a id="L78"></a>  78    use stream = new MemoryStream()
+<a id="L79"></a>  79    let options = JsonWriterOptions(Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
+<a id="L80"></a>  80    use w = new Utf8JsonWriter(stream, options)
+<a id="L81"></a>  81    let facts = input.Facts
+<a id="L82"></a>  82    let calls = facts.Stream.Calls
+<a id="L83"></a>  83    let sage = sagefsCalls facts.Stream
+<a id="L84"></a>  84    let sageErrors = sage |&gt; List.filter isSagefsError
+<a id="L85"></a>  85    w.WriteStartObject()
+<a id="L86"></a>  86    w.WriteString(&quot;id&quot;, input.Id)
+<a id="L87"></a>  87    w.WriteString(&quot;model&quot;, input.Model)
+<a id="L88"></a>  88    w.WriteString(&quot;harness&quot;, Harness.toString input.Harness)
+<a id="L89"></a>  89    w.WriteString(&quot;sagefsVersion&quot;, input.SagefsVersion)
+<a id="L90"></a>  90    w.WriteString(&quot;daemonVersion&quot;, input.DaemonVersion)
+<a id="L91"></a>  91    w.WriteString(&quot;bridgeVersion&quot;, input.BridgeVersion)
+<a id="L92"></a>  92    match compareBuilds input.DaemonVersion input.BridgeVersion with
+<a id="L93"></a>  93    | SkewedBuild -&gt; w.WriteBoolean(&quot;versionSkew&quot;, true)
+<a id="L94"></a>  94    | SameBuild -&gt; w.WriteBoolean(&quot;versionSkew&quot;, false)
+<a id="L95"></a>  95    | UnknownBuild -&gt; w.WriteNull &quot;versionSkew&quot;
+<a id="L96"></a>  96    w.WriteString(&quot;task&quot;, input.Task)
+<a id="L97"></a>  97    w.WriteString(&quot;outcome&quot;, Outcome.toString assessment.Outcome)
+<a id="L98"></a>  98    w.WriteString(&quot;outcomeReason&quot;, assessment.Reason)
+<a id="L99"></a>  99    match assessment.Provider with
+<a id="L100"></a> 100    | Some kind -&gt; w.WriteString(&quot;providerError&quot;, ProviderKind.toString kind)
+<a id="L101"></a> 101    | None -&gt; w.WriteNull &quot;providerError&quot;
+<a id="L102"></a> 102    w.WriteNumber(&quot;seconds&quot;, input.Seconds)
+<a id="L103"></a> 103    w.WriteNumber(&quot;turns&quot;, facts.Stream.Turns)
+<a id="L104"></a> 104    w.WriteNumber(&quot;cmdcExit&quot;, facts.CmdcExit)
+<a id="L105"></a> 105    // tool calls by name
+<a id="L106"></a> 106    w.WriteStartObject &quot;toolCalls&quot;
+<a id="L107"></a> 107    calls
+<a id="L108"></a> 108    |&gt; List.countBy _.Name
+<a id="L109"></a> 109    |&gt; List.sortByDescending snd
+<a id="L110"></a> 110    |&gt; List.iter (fun (name, n) -&gt; w.WriteNumber(name, n))
+<a id="L111"></a> 111    w.WriteEndObject()
+<a id="L112"></a> 112    // SageFs MCP
+<a id="L113"></a> 113    w.WriteStartObject &quot;sagefsMcp&quot;
+<a id="L114"></a> 114    w.WriteNumber(&quot;calls&quot;, sage.Length)
+<a id="L115"></a> 115    w.WriteNumber(&quot;errorCount&quot;, sageErrors.Length)
+<a id="L116"></a> 116    w.WriteNumber(&quot;evalFailures&quot;, evalFailures facts.Stream)
+<a id="L117"></a> 117    w.WriteNumber(&quot;inputRepairs&quot;, facts.Stream.Repairs.Length)
+<a id="L118"></a> 118    w.WriteStartArray &quot;callSequence&quot;
+<a id="L119"></a> 119    sage |&gt; List.iter (fun c -&gt; w.WriteStringValue(sprintf &quot;%d:%s%s&quot; c.Turn (sagefsToolName c) (if isSagefsError c then &quot;!&quot; else &quot;&quot;)))
+<a id="L120"></a> 120    w.WriteEndArray()
+<a id="L121"></a> 121    w.WriteStartArray &quot;errors&quot;
+<a id="L122"></a> 122    sageErrors
+<a id="L123"></a> 123    |&gt; List.iter (fun c -&gt;
+<a id="L124"></a> 124      w.WriteStartObject()
+<a id="L125"></a> 125      w.WriteString(&quot;tool&quot;, sagefsToolName c)
+<a id="L126"></a> 126      w.WriteNumber(&quot;turn&quot;, c.Turn)
+<a id="L127"></a> 127      w.WriteString(&quot;text&quot;, clip errorTextLimit c.Text)
+<a id="L128"></a> 128      w.WriteEndObject())
+<a id="L129"></a> 129    w.WriteEndArray()
+<a id="L130"></a> 130    w.WriteEndObject()
+<a id="L131"></a> 131    // oracle
+<a id="L132"></a> 132    w.WriteStartObject &quot;oracle&quot;
+<a id="L133"></a> 133    w.WriteBoolean(&quot;ran&quot;, facts.Oracle &lt;&gt; OracleNotRun)
+<a id="L134"></a> 134    w.WriteBoolean(&quot;passed&quot;, facts.Oracle = OraclePassed)
+<a id="L135"></a> 135    w.WriteString(&quot;verdict&quot;, oracleName facts.Oracle)
+<a id="L136"></a> 136    match facts.Oracle with
+<a id="L137"></a> 137    | OracleFailed code -&gt; w.WriteNumber(&quot;exit&quot;, code)
+<a id="L138"></a> 138    | OraclePassed | OracleNotRun -&gt; w.WriteNull &quot;exit&quot;
+<a id="L139"></a> 139    w.WriteEndObject()
+<a id="L140"></a> 140    // sessions, leases, residue
+<a id="L141"></a> 141    w.WriteStartObject &quot;residue&quot;
+<a id="L142"></a> 142    w.WriteNumber(&quot;sessionsCreatedByCalls&quot;, sage |&gt; List.filter (fun c -&gt; createTools.Contains(sagefsToolName c) &amp;&amp; not (isSagefsError c)) |&gt; List.length)
+<a id="L143"></a> 143    w.WriteStartArray &quot;sessionsLeftBehind&quot;
+<a id="L144"></a> 144    facts.ResidueSessions |&gt; List.iter w.WriteStringValue
+<a id="L145"></a> 145    w.WriteEndArray()
+<a id="L146"></a> 146    w.WriteStartArray &quot;sessionsSeenInDashboard&quot;
+<a id="L147"></a> 147    input.SessionsSeen |&gt; List.iter (fun (id, statuses) -&gt; w.WriteStringValue(sprintf &quot;%s (%s)&quot; id (String.concat &quot; &gt; &quot; statuses)))
+<a id="L148"></a> 148    w.WriteEndArray()
+<a id="L149"></a> 149    w.WriteStartArray &quot;sandboxProcessesLeft&quot;
+<a id="L150"></a> 150    input.SandboxProcessesLeft |&gt; List.iter (fun p -&gt; w.WriteStringValue(clip 160 p))
+<a id="L151"></a> 151    w.WriteEndArray()
+<a id="L152"></a> 152    w.WriteStartArray &quot;leaseCalls&quot;
+<a id="L153"></a> 153    sage
+<a id="L154"></a> 154    |&gt; List.filter (fun c -&gt; leaseTools.Contains(sagefsToolName c))
+<a id="L155"></a> 155    |&gt; List.iter (fun c -&gt; w.WriteStringValue(sprintf &quot;%d:%s%s&quot; c.Turn (sagefsToolName c) (if isSagefsError c then &quot;!&quot; else &quot;&quot;)))
+<a id="L156"></a> 156    w.WriteEndArray()
+<a id="L157"></a> 157    w.WriteEndObject()
+<a id="L158"></a> 158    w.WriteStartObject &quot;teardown&quot;
+<a id="L159"></a> 159    w.WriteString(&quot;cmdc&quot;, CmdcTeardown.toString input.Teardown)
+<a id="L160"></a> 160    w.WriteString(&quot;sessionCleanup&quot;, Cleanup.toString facts.Cleanup)
+<a id="L161"></a> 161    w.WriteEndObject()
+<a id="L162"></a> 162    w.WriteString(&quot;dashboardUrl&quot;, input.DashboardUrl)
+<a id="L163"></a> 163    w.WriteStartObject &quot;daemon&quot;
+<a id="L164"></a> 164    snapshotJson w &quot;start&quot; input.DaemonStart
+<a id="L165"></a> 165    snapshotJson w &quot;end&quot; input.DaemonEnd
+<a id="L166"></a> 166    w.WriteEndObject()
+<a id="L167"></a> 167    w.WriteStartObject &quot;verification&quot;
+<a id="L168"></a> 168    w.WriteStartArray &quot;changedFiles&quot;
+<a id="L169"></a> 169    input.ChangedFiles |&gt; List.iter w.WriteStringValue
+<a id="L170"></a> 170    w.WriteEndArray()
+<a id="L171"></a> 171    w.WriteNumber(&quot;unreadableStreamLines&quot;, facts.Stream.Unreadable.Length)
+<a id="L172"></a> 172    w.WriteEndObject()
+<a id="L173"></a> 173    w.WriteStartArray &quot;knownLimits&quot;
+<a id="L174"></a> 174    knownLimits input.Harness |&gt; List.iter w.WriteStringValue
+<a id="L175"></a> 175    w.WriteEndArray()
+<a id="L176"></a> 176    w.WriteStartArray &quot;fellOver&quot;
+<a id="L177"></a> 177    (skewFellOver input.DaemonVersion input.BridgeVersion @ assessment.FellOver @ outsideRunDir input.RunDir calls @ input.Extra)
+<a id="L178"></a> 178    |&gt; List.iter (fun f -&gt;
+<a id="L179"></a> 179      w.WriteStartObject()
+<a id="L180"></a> 180      w.WriteString(&quot;stage&quot;, Stage.toString f.Stage)
+<a id="L181"></a> 181      w.WriteString(&quot;symptom&quot;, f.Symptom)
+<a id="L182"></a> 182      w.WriteString(&quot;evidence&quot;, f.Evidence)
+<a id="L183"></a> 183      w.WriteEndObject())
+<a id="L184"></a> 184    w.WriteEndArray()
+<a id="L185"></a> 185    w.WriteString(&quot;finalText&quot;, clip finalTextLimit (facts.Stream.Result |&gt; Option.map _.FinalText |&gt; Option.defaultValue &quot;&quot;))
+<a id="L186"></a> 186    w.WriteEndObject()
+<a id="L187"></a> 187    w.Flush()
+<a id="L188"></a> 188    Encoding.UTF8.GetString(stream.ToArray())
+<a id="L189"></a> 189  
+<a id="L190"></a> 190  /// `[ {&quot;stage&quot;:&quot;Editor&quot;,&quot;symptom&quot;:&quot;...&quot;,&quot;evidence&quot;:&quot;...&quot;} ]`, written by an editor driver
+<a id="L191"></a> 191  /// that saw something the cmdc stream cannot show. Unknown stages are refused by name.
+<a id="L192"></a> 192  let parseExtraFellOver (json: string) : Result&lt;FellOver list, string&gt; =
+<a id="L193"></a> 193    try
+<a id="L194"></a> 194      use doc = JsonDocument.Parse json
+<a id="L195"></a> 195      match doc.RootElement.ValueKind with
+<a id="L196"></a> 196      | JsonValueKind.Array -&gt;
+<a id="L197"></a> 197        doc.RootElement.EnumerateArray()
+<a id="L198"></a> 198        |&gt; Seq.map (fun el -&gt;
+<a id="L199"></a> 199          let get (name: string) =
+<a id="L200"></a> 200            match el.TryGetProperty name with
+<a id="L201"></a> 201            | true, v when v.ValueKind = JsonValueKind.String -&gt; Ok (v.GetString())
+<a id="L202"></a> 202            | _ -&gt; Error (sprintf &quot;extra fellOver entry has no string &#39;%s&#39;&quot; name)
+<a id="L203"></a> 203          match get &quot;stage&quot;, get &quot;symptom&quot;, get &quot;evidence&quot; with
+<a id="L204"></a> 204          | Ok s, Ok sym, Ok ev -&gt; Stage.tryParse s |&gt; Result.map (fun stage -&gt; { Stage = stage; Symptom = sym; Evidence = ev })
+<a id="L205"></a> 205          | Error e, _, _ | _, Error e, _ | _, _, Error e -&gt; Error e)
+<a id="L206"></a> 206        |&gt; Seq.toList
+<a id="L207"></a> 207        |&gt; List.fold (fun acc r -&gt; match acc, r with
+<a id="L208"></a> 208                                   | Ok xs, Ok x -&gt; Ok (xs @ [ x ])
+<a id="L209"></a> 209                                   | (Error _ as e), _ -&gt; e
+<a id="L210"></a> 210                                   | _, Error e -&gt; Error e) (Ok [])
+<a id="L211"></a> 211      | _ -&gt; Error &quot;extra fellOver file must be a JSON array&quot;
+<a id="L212"></a> 212    with :? JsonException as ex -&gt; Error (sprintf &quot;extra fellOver file is not JSON: %s&quot; ex.Message)
+<a id="L213"></a> 213  
+</pre></body></html>

@@ -1,0 +1,355 @@
+
+> plan · deepseek-v4.1-flash
+$ ls -la .grugschool/ .grugschool/topics/ .grugschool/quizzes/ .grugschool/exercises/ 2>&1 | head -60
+.grugschool/:
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  3038 Nov 27 01:50 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will   793 Nov 27 01:56 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 01:56 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will   103 Nov 27 01:56 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will    80 Nov 27 01:56 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+
+.grugschool/exercises/:
+total 8
+drwxr-xr-x 1 will will  40 Nov  2 21:54 .
+drwxr-xr-x 1 will will 240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 756 Nov 27 00:40 cold.tsv
+-rw-r--r-- 1 will will 209 Nov  2 21:54 registry.tsv
+
+.grugschool/quizzes/:
+total 40
+drwxr-xr-x 1 will will  374 Nov 27 00:40 .
+drwxr-xr-x 1 will will  240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 1499 Nov 27 00:40 sagefs-boot.tsv
+-rw-r--r-- 1 will will  472 Nov 27 00:40 sagefs-boot.why.md
+-rw-r--r-- 1 will will 1500 Nov 27 00:40 sagefs-dashboard.tsv
+-rw-r--r-- 1 will will  489 Nov 27 00:40 sagefs-dashboard.why.md
+-rw-r--r-- 1 will will 1121 Nov 27 00:40 sagefs-live-tweaks.tsv
+-rw-r--r-- 1 will will  359 Nov 27 00:40 sagefs-live-tweaks.why.md
+-rw-r--r-- 1 will will 1777 Nov 27 00:40 sagefs-loop.tsv
+-rw-r--r-- 1 will will  527 Nov 27 00:40 sagefs-loop.why.md
+-rw-r--r-- 1 will will 1546 Nov 27 00:40 sagefs-mcp.tsv
+-rw-r--r-- 1 will will  497 Nov 27 00:40 sagefs-mcp.why.md
+
+.grugschool/topics/:
+total 24
+drwxr-xr-x 1 will will    80 Nov 27 01:56 .
+drwxr-xr-x 1 will will   240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will  7949 Nov 27 01:56 decide-do-read.md
+-rw-r--r-- 1 will will 15165 Nov 27 01:56 same-name-two-copies.md
+$ cat .grugschool/reviews.tsv 2>&1; echo "---MANIFEST---"; cat .grugschool/manifest.tsv 2>&1
+# page	state	by	note
+topics/decide-do-read.md	unreviewed		
+topics/same-name-two-copies.md	unreviewed		
+---MANIFEST---
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+SageFs.Core/Cohort.fs	decide-do-read
+SageFs.Core/WorkspaceHygiene.fs	decide-do-read
+SageFs.Core/Features/LiveTestingCycle.fs	decide-do-read
+SageFs.Core/SessionManager.fs	decide-do-read
+SageFs.Core/AppState.fs	decide-do-read
+SageFs.Core/Middleware/HotReloadCore.fs	same-name-two-copies
+SageFs.Core/Middleware/QualifiedNameMatch.fs	same-name-two-copies
+SageFs.Core/Middleware/ValueReadTracking.fs	same-name-two-copies
+SageFs.Core/Features/LiveTestingExecutors.fs	same-name-two-copies
+SageFs.Core/Features/LiveTestingTypes.fs	same-name-two-copies
+SageFs.Core/ProjectLoading.fs	same-name-two-copies
+SageFs.Core/IsolatedFsiSession.fs	same-name-two-copies
+SageFs.Core/FsiNaming.fs	same-name-two-copies
+> plan · deepseek-v4.1-flash
+→ Read .grugschool/topics/same-name-two-copies.md 
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/engine.tsv; echo "---COLD---"; cat .grugschool/exercises/cold.tsv; echo "---LEVELS---"; cat .grugschool/levels.tsv; echo "---REGISTRY---"; cat .grugschool/exercises/registry.tsv
+minimum	32b2285e8c3077058a159569e052b818d15b3c63
+# Written by grugschool new: the engine this content needs. A build records what actually ran.
+# A dirty build is still identified by its source SHA: the pin drops the -dirty suffix so a clean build of that source meets it.
+---COLD---
+# One row per cold item: the tier it gates, the concept it proves, and the item that proves it.
+tier	concept	item
+4	one-message	q-one-message
+4	effect-edge	q-effect-edge
+4	bounded-summary	q-bounded-summary
+4	source-bound	q-source-bound
+4	one-morph	q-one-morph
+4	escape-once	q-escape-once
+4	name-the-session	q-name-the-session
+4	theme-vars	q-theme-vars
+4	state-said-once	q-state-said-once
+4	signal-not-morph	q-signal-not-morph
+4	stale-refusal	q-stale-refusal
+4	worker-per-session	q-worker-per-session
+4	typed-refusal	q-typed-refusal
+4	connection-identity	q-connection-identity
+4	fanout-ledger	q-fanout-ledger
+3	settings-before-timeouts	q-settings-before-timeouts
+3	one-port	q-one-port
+3	closed-verbs	q-closed-verbs
+3	fail-closed-sweeps	q-fail-closed-sweeps
+---LEVELS---
+tier	name
+1	junior grug
+2	mid grug
+3	senior grug
+4	staff grug
+5	principal grug
+6	distinguished grug
+---REGISTRY---
+# One row per form this school uses. The engine implements quizzes, koans and boss-battles; a fourth row
+# waits until the owner names a fourth form (docs/plans/exercise-system.md, open decision 1).
+form	what
+$ which grugschool; grugschool --help 2>&1 | head -40
+which: no grugschool in (/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.local/share/mise/installs/bun/latest/bin:/home/will/.local/share/mise/installs/go/1.27.4/bin:/home/will/.local/share/mise/installs/uv/latest/.mise-bins:/home/will/.local/share/mise/installs/claude/latest:/home/will/.local/share/mise/installs/codex/latest/bin:/home/will/.local/share/mise/installs/gh/latest/gh_2.104.0_linux_amd64/bin:/home/will/.local/share/mise/installs/node/latest/bin:/home/will/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/will/.local/share/mise/installs/playwright/latest/node_modules/.bin:/home/will/.local/share/mise/shims:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/will/.local/bin:/opt/cuda/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin)
+/usr/bin/bash: line 1: grugschool: command not found
+> plan · deepseek-v4.1-flash
+$ sed -n '55,80p' SageFs.Core/FsiNaming.fs
+///
+/// MIRRORS `CheckDeclarations.TryStripPrefixPath`'s decisive clause
+/// (`src/Compiler/Checking/CheckDeclarations.fs:278-279`):
+///
+///     p.idText.StartsWithOrdinal FsiDynamicModulePrefix &&
+///     p.idText[FsiDynamicModulePrefix.Length..] |> String.forall Char.IsDigit
+///
+/// Mirrored FAITHFULLY, including the edge the compiler accepts: `String.forall`
+/// over an empty remainder is `true`, so the bare prefix `"FSI_"` qualifies
+/// upstream and qualifies here. Deviating "to be safer" would make this a
+/// different rule than the compiler's, which is the whole defect being fixed.
+let isDynamicModuleSegment (segment: string) : bool =
+  match isNull segment with
+  | true -> false
+  | false ->
+    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+
+/// The path segment FSI gives submission `fragmentId`.
+///
+/// MIRRORS `fsi.fs:2395-2400` (`nextFragmentId` = `$"%04d{fragmentId}"`, wrapped
+/// by `mkFragmentPath` as `FsiDynamicModulePrefix + fragmentId ()`) and the same
+/// format at `fsi.fs:3215` (`PeekNextFragmentPath`). Note `%04d` is a MINIMUM
+/// width, not a fixed one: submission 12345 is `FSI_12345`, which is exactly why
+/// `isDynamicModuleSegment` tests "all digits" rather than "four digits".
+let fragmentPathSegment (fragmentId: int) : string =
+$ grep -n "isDynamicModuleSegment" SageFs.Core/FsiNaming.fs
+66:let isDynamicModuleSegment (segment: string) : bool =
+79:/// `isDynamicModuleSegment` tests "all digits" rather than "four digits".
+105:  | head :: rest when not rest.IsEmpty && isDynamicModuleSegment head -> rest
+133:  | head :: _ -> isDynamicModuleSegment head
+143:/// module does not mirror upstream exactly: `isDynamicModuleSegment` gets its
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && sed -n '66p' SageFs.Core/FsiNaming.fs | cat -A | head -3
+let isDynamicModuleSegment (segment: string) : bool =$
+$ cd /home/will/Work/SageFs && for t in "isDynamicModuleSegment (segment: string)" "(segment: string)" "segment: string" "let isDynamicModuleSegment" "isDynamicModuleSegment (segment"; do n=$(grep -c -F "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done
+1	isDynamicModuleSegment (segment: string)
+1	(segment: string)
+1	segment: string
+1	let isDynamicModuleSegment
+1	isDynamicModuleSegment (segment
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for t in "(segment:" "segment:" ": string) : bool"; do n=$(grep -c -F "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done
+1	(segment:
+1	segment:
+3	: string) : bool
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && sed -n '67,71p' SageFs.Core/FsiNaming.fs && for t in "Rules.dynamicModulePrefix, StringComparison.Ordinal" "Seq.forall Char.IsDigit" "segment.Substring(Rules.dynamicModulePrefix.Length)"; do n=$(grep -c -F "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done
+match isNull segment with
+  | true -> false
+  | false ->
+    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+1	Rules.dynamicModulePrefix, StringComparison.Ordinal
+1	Seq.forall Char.IsDigit
+1	segment.Substring(Rules.dynamicModulePrefix.Length)
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for t in "Seq.forall" "Char.IsDigit" "dynamicModulePrefix.Length" "StringComparison.Ordinal" "isNull segment"; do n=$(grep -c -F "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done
+1	Seq.forall
+3	Char.IsDigit
+1	dynamicModulePrefix.Length
+2	StringComparison.Ordinal
+1	isNull segment
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for t in forall Substring IsDigit dynamicModulePrefix; do n=$(grep -cw "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done; echo "--- lines with forall ---"; grep -n "forall" SageFs.Core/FsiNaming.fs
+3	forall
+1	Substring
+3	IsDigit
+5	dynamicModulePrefix
+--- lines with forall ---
+60:///     p.idText[FsiDynamicModulePrefix.Length..] |> String.forall Char.IsDigit
+62:/// Mirrored FAITHFULLY, including the edge the compiler accepts: `String.forall`
+71:    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for t in StartsWith Ordinal Rules; do n=$(grep -cw "$t" SageFs.Core/FsiNaming.fs); echo "$n	$t"; done
+1	StartsWith
+2	Ordinal
+7	Rules
+> plan · deepseek-v4.1-flash
+→ Read .grugschool/topics/decide-do-read.md 
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && echo "== 2119,2122"; sed -n '2119,2122p' SageFs.Core/Cohort.fs; echo "== 390 wh"; sed -n '390p' SageFs.Core/WorkspaceHygiene.fs; echo "== 1025,1028"; sed -n '1025,1028p' SageFs.Core/WorkspaceHygiene.fs; echo "== 1163,1165"; sed -n '1163,1165p' SageFs.Core/WorkspaceHygiene.fs
+== 2119,2122
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+== 390 wh
+type Confirmation = private ConfirmedSafe of PlanId
+== 1025,1028
+  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
+    match current.Id = shown with
+    | true -> Result.Ok(ConfirmedSafe shown)
+    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+== 1163,1165
+  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
+    let (ConfirmedSafe confirmed) = confirmation
+    match confirmed = plan.Id with
+$ cd /home/will/Work/SageFs && echo "== 451,454"; sed -n '451,454p' SageFs.Core/SessionManager.fs; echo "== 1566"; sed -n '1566p' SageFs.Core/SessionManager.fs; echo "== 177,180"; sed -n '177,180p' SageFs.Core/AppState.fs; echo "== 105,108"; sed -n '105,108p' SageFs.Core/AppState.fs; echo "== 123,124"; sed -n '123,124p' SageFs.Core/AppState.fs
+== 451,454
+    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->
+      let publishSnapshot (state: ManagerState) =
+        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
+        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
+== 1566
+    (mailbox, fun () -> snapshotRef.Value)
+== 177,180
+type QuerySnapshot = {
+  Phase: SessionPhase
+  EvalStats: Affordances.EvalStats
+}
+== 105,108
+type SessionPhase =
+  | Initializing of statusMessage: string option
+  | Active of AppState * SessionActivity
+  | Faulted of reason: string
+== 123,124
+    | Active (_, Cancelling) -> SessionState.Faulted
+    | Active (_, HostCrashed _) -> SessionState.Faulted
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && echo "== 83,86"; sed -n '83,86p' SageFs.Core/Middleware/HotReloadCore.fs; echo "== 19,22"; sed -n '19,22p' SageFs.Core/Middleware/QualifiedNameMatch.fs; echo "== 174,184"; sed -n '174,184p' SageFs.Core/Middleware/HotReloadCore.fs; echo "== 75,79 types"; sed -n '75,79p' SageFs.Core/Features/LiveTestingTypes.fs
+== 83,86
+      let pathForChildren =
+        match SageFs.FsiNaming.isDynamicModuleSegment t.Name with
+        | true -> currentPath
+        | false -> t.Name :: currentPath
+== 19,22
+let endsAtSegment (longer: string) (shorter: string) : bool =
+  String.Equals(longer, shorter, StringComparison.Ordinal)
+  || (longer.Length > shorter.Length
+      && longer.EndsWith("." + shorter, StringComparison.Ordinal))
+== 174,184
+  let seedPath (t: Type) : string list =
+    match t.Namespace with
+    | null | "" -> []
+    | ns ->
+      ns.Split('.')
+      // Same rule, same reason as `pathForChildren` above: a `Contains` here
+      // drops a user namespace segment like `Acme.FSI_Adapters` from the
+      // qualified name and silently disables hot reload for everything in it.
+      |> Array.filter (fun seg -> not (SageFs.FsiNaming.isDynamicModuleSegment seg))
+      |> Array.rev
+      |> Array.toList
+== 75,79 types
+  let create (fullName: string) (framework: TestFramework) =
+    let input = sprintf "%s|%s" fullName (TestFramework.toString framework)
+    let bytes = Encoding.UTF8.GetBytes(input)
+    let hash = SHA256.HashData(bytes)
+    TestId.TestId(Convert.ToHexString(hash).Substring(0, 16))
+$ cd /home/will/Work/SageFs && echo "== 156,157"; sed -n '156,157p' SageFs.Core/Features/LiveTestingExecutors.fs; echo "== 93,94"; sed -n '93,94p' SageFs.Core/Middleware/ValueReadTracking.fs; echo "== 85,86"; sed -n '85,86p' SageFs.Core/Middleware/ValueReadTracking.fs; echo "== 44,47"; sed -n '44,47p' SageFs.Core/ProjectLoading.fs; echo "== 504,508"; sed -n '504,508p' SageFs.Core/IsolatedFsiSession.fs; echo "== 171,172"; sed -n '171,172p' SageFs.Core/Features/LiveTestingExecutors.fs; echo "== 66,71"; sed -n '66,71p' SageFs.Core/FsiNaming.fs; echo "== 195,203"; sed -n '195,203p' SageFs.Core/Features/LiveTestingCycle.fs; echo "== 2129,2132"; sed -n '2129,2132p' SageFs.Core/Cohort.fs; echo "== 2215"; sed -n '2215p' SageFs.Core/Cohort.fs
+== 156,157
+  let normalizeTypeFullName (name: string) : string =
+    SageFs.FsiNaming.normalizeReflectionFullName name
+== 93,94
+let private readerIdOf (m: MethodBase) : ReaderId =
+  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken
+== 85,86
+let valueKeyOf (getter: MethodInfo) : string =
+  String.concat "." (pathOf getter.DeclaringType @ [ getter.Name.Substring "get_".Length ])
+== 44,47
+  /// The project references a FSharp.Compiler.Service that is not the one the host runs on. One process
+  /// holds one, and the host's own code is compiled against the SDK's, so the project's copy cannot
+  /// replace it.
+  | CompilerServiceShadowed of projectVersion: string * hostVersion: string * hostSdk: string
+== 504,508
+let rewriteProjectFSharpCoreReferences
+    (logger: ILogger)
+    (hostFSharpCore: string)
+    (sln: SageFs.ProjectLoading.Solution)
+    : FSharpCoreRewrites =
+== 171,172
+    let fullName = sprintf "%s.%s" (normalizeTypeFullName declaringTypeFullName) methodName
+    { Id = TestId.create fullName framework
+== 66,71
+let isDynamicModuleSegment (segment: string) : bool =
+  match isNull segment with
+  | true -> false
+  | false ->
+    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+== 195,203
+      let shouldFallback = Array.isEmpty affected && isCompiledFile
+      let wideAffected,
+          widePrecision,
+          wideReason =
+        match shouldFallback with
+        | true ->
+          state.DiscoveredTests |> Array.map (fun tc -> tc.Id),
+          SelectionPrecision.ConservativeFallback,
+          // Mechanism-neutral (Brief 4): redirectToEvalBuffer may retarget
+== 2129,2132
+    Seq: int64<ledgerSeq>
+    Clock: Clock
+    Entropy: Entropy
+    Command: CohortCommand<'m>
+== 2215
+  let replay (entries: LedgerEntry<'m> list) : CohortState<'m> = replayIn CohortScope.Machine entries
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && check() { f="$1"; l="$2"; t="$3"; line=$(sed -n "${l}p" "$f"); case "$line" in *"$t"*) on="yes";; *) on="NO";; esac; n=$(grep -c -F -- "$t" "$f"); echo "$on	uniq=$n	$f:$l#$t"; }; check SageFs.Core/Cohort.fs 13 reproducible; check SageFs.Core/WorkspaceHygiene.fs 10 description; check SageFs.Core/WorkspaceHygiene.fs 5 WorkspaceHygieneGather; check SageFs.Core/WorkspaceHygiene.fs 14 liveness; check SageFs.Core/SessionManager.fs 14 Chesterton; check SageFs.Core/SessionManager.fs 16 bypass; check SageFs.Core/SessionManager.fs 21 Spawning; check SageFs.Core/SessionManager.fs 230 Published; check SageFs.Core/AppState.fs 175 derivable; check SageFs.Core/AppState.fs 104 Replaces; check SageFs.Core/AppState.fs 151 Pulled; check SageFs.Core/Features/LiveTestingCycle.fs 78 conflating; check SageFs.Core/Features/LiveTestingCycle.fs 187 landing
+yes	uniq=1	SageFs.Core/Cohort.fs:13#reproducible
+yes	uniq=1	SageFs.Core/WorkspaceHygiene.fs:10#description
+yes	uniq=1	SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather
+yes	uniq=1	SageFs.Core/WorkspaceHygiene.fs:14#liveness
+yes	uniq=1	SageFs.Core/SessionManager.fs:14#Chesterton
+yes	uniq=1	SageFs.Core/SessionManager.fs:16#bypass
+yes	uniq=1	SageFs.Core/SessionManager.fs:21#Spawning
+yes	uniq=1	SageFs.Core/SessionManager.fs:230#Published
+yes	uniq=1	SageFs.Core/AppState.fs:175#derivable
+yes	uniq=1	SageFs.Core/AppState.fs:104#Replaces
+yes	uniq=1	SageFs.Core/AppState.fs:151#Pulled
+yes	uniq=1	SageFs.Core/Features/LiveTestingCycle.fs:78#conflating
+yes	uniq=1	SageFs.Core/Features/LiveTestingCycle.fs:187#landing
+$ cd /home/will/Work/SageFs && check() { f="$1"; l="$2"; t="$3"; line=$(sed -n "${l}p" "$f"); case "$line" in *"$t"*) on="yes";; *) on="NO";; esac; n=$(grep -c -F -- "$t" "$f"); echo "$on	uniq=$n	$f:$l#$t"; }; check SageFs.Core/Features/LiveTestingExecutors.fs 149 FSI_0042; check SageFs.Core/FsiNaming.fs 70 StartsWith; check SageFs.Core/Middleware/HotReloadCore.fs 76 MyFSI_Helpers; check SageFs.Core/Middleware/HotReloadCore.fs 79 diagnostic; check SageFs.Core/Middleware/HotReloadCore.fs 169 shorter; check SageFs.Core/Features/LiveTestingExecutors.fs 151 different; check SageFs.Core/Features/LiveTestingExecutors.fs 153 overriding; check SageFs.Core/Middleware/ValueReadTracking.fs 65 namespace; check SageFs.Core/ProjectLoading.fs 80 TypeLoadException; check SageFs.Core/ProjectLoading.fs 30 Something; check SageFs.Core/Middleware/HotReloadCore.fs 181 disables
+yes	uniq=1	SageFs.Core/Features/LiveTestingExecutors.fs:149#FSI_0042
+yes	uniq=2	SageFs.Core/FsiNaming.fs:70#StartsWith
+yes	uniq=1	SageFs.Core/Middleware/HotReloadCore.fs:76#MyFSI_Helpers
+yes	uniq=1	SageFs.Core/Middleware/HotReloadCore.fs:79#diagnostic
+yes	uniq=1	SageFs.Core/Middleware/HotReloadCore.fs:169#shorter
+yes	uniq=1	SageFs.Core/Features/LiveTestingExecutors.fs:151#different
+yes	uniq=1	SageFs.Core/Features/LiveTestingExecutors.fs:153#overriding
+yes	uniq=1	SageFs.Core/Middleware/ValueReadTracking.fs:65#namespace
+yes	uniq=1	SageFs.Core/ProjectLoading.fs:80#TypeLoadException
+yes	uniq=1	SageFs.Core/ProjectLoading.fs:30#Something
+yes	uniq=1	SageFs.Core/Middleware/HotReloadCore.fs:181#disables
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs && for t in "Substring" "Substring(" "segment.Substring" "isNull segment" "segment with"; do echo "$(grep -c -F -- "$t" SageFs.Core/FsiNaming.fs)	[$t]"; done; sed -n '71p' SageFs.Core/FsiNaming.fs
+1	[Substring]
+1	[Substring(]
+1	[segment.Substring]
+1	[isNull segment]
+1	[segment with]
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs/.grugschool/topics && grep -nE "—|–|not sure|unsure|did not run|never ran|never run|not run|could not verify|cannot verify|not verified|unverified|grug guess|did not read|not reproduced|not tested|i think|probably|likely|maybe|perhaps|grug find no|grug did not find|grug grep" decide-do-read.md same-name-two-copies.md; echo "exit=$?"
+exit=1
+$ cd /home/will/Work/SageFs/.grugschool/topics && grep -nE "\b(seamless|robust|comprehensive|leverage|delve|tapestry|testament|landscape|realm|synergy|pivotal|crucial|holistic|unlock|unleash|elevate|empower|foster|streamline|showcase|embark|enhance|cornerstone|ecosystem)\b" decide-do-read.md same-name-two-copies.md; echo "exit=$?"
+exit=1
+> plan · deepseek-v4.1-flash

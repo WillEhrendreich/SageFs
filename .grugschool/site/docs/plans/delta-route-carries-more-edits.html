@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>The delta route takes the edits the FSI planner refuses for FSI's own reasons</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="the-delta-route-takes-the-edits-the-fsi-planner-refuses-for-fsis-own-reasons">The delta route takes the edits the FSI planner refuses for FSI's own reasons</h1>
+<p>Written 2026-11-11 against master <code>c80f8d49</code> plus the hot reload roast fixes of the same day (roast 2.1, finding C1). Status: not
+started. Nothing here is built; the routing decision stays as it is until this lands with a hot-reload gate pass.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>A <code>run_app</code> app whose handler reads an unedited <code>let mutable private hits</code> keeps <code>hits</code> across a save of that handler: the edit
+lands by metadata delta in the same process, the save says <code>Patched</code> with mechanism <code>metadataDelta</code>, and <code>hits</code> reads what it read
+before. The same holds for a function that calls a private function of its own file. Today both restart the app on the default route
+(<code>SAGEFS_METADATA_DELTA</code> unset is on) and lose every live value.</p>
+<p>The outcome gate is a <code>RunAppDeltaTests</code> row per shape, on both runtimes (<code>HostRuntime.all</code>), that asks the same pid for the new body
+AND the carried counter after the save. Linux x64 only, as every hot reload proof is today (<code>decisions.md</code>, &ldquo;Linux x64 only&rdquo;);
+Windows and macOS stay unproven.</p>
+<h3 id="where-the-code-is-today-read-on-2026-11-11">2. Where the code is today (read on 2026-11-11)</h3>
+<ul>
+<li><code>SageFs.Core/Features/PatchRoute.fs:28-37</code> <code>PatchRoute.choose</code>: only <code>ReloadPlan.PatchFunctions (_ :: _)</code> with
+<code>AppPlacement.InWorkerProcess</code> and <code>MetadataDeltaMode.On</code> goes to <code>SaveRoute.ByMetadataDelta</code>. A <code>PatchKeepingState</code> there
+becomes a restart naming each state (<code>ReloadChange.LiveStateOffDeltaRoute</code>, <code>:35-36</code>). Everything else goes through
+<code>AppPlacement.adjust</code>.</li>
+<li><code>SageFs.Core/Features/ReloadPlanning.fs:1619</code> <code>AppPlacement.adjust</code> turns a patch plan in the worker into
+<code>RestartRequired (RunsOutsideAgent name, ...)</code>, which is now reached only with the route off. Until 2026-11-11 it was also the
+route-on reason for live state, and said the app &ldquo;runs outside the process SageFs patches&rdquo;, which was false.</li>
+<li><code>ReloadPlanning.fs:1307</code> <code>planReloadThen</code>: an unedited non-public <code>let mutable</code> the patch uses becomes <code>LiveState.Carried</code>
+(<code>isCarryable</code> at <code>:1300</code>); a non-public function or value the patch uses becomes <code>ReloadChange.UsesNonPublicMember</code>, a restart
+(<code>:1334-1339</code>); an edited <code>let mutable</code> initializer is <code>LiveState.Kept</code>; a redefined public value is <code>LiveState.Redefined</code>. All three
+<code>LiveState</code> cases ride in <code>PatchKeepingState</code> (<code>:1351</code>). Both refusals exist because the FSI patch is compiled outside the app's
+assembly and cannot name its private members. A metadata delta is the app's own assembly rebuilt, so neither reason applies to it.</li>
+<li><code>[&lt;RequireQualifiedAccess&gt;]</code>: the roast listed it as a third refusal. It is not one on the delta route. <code>RequiresQualifiedAccess</code>
+is raised only inside the FSI emit (<code>SageFs.Host/WorkerMain.fs:~1593</code>, <code>emitPatchWithDefinitions</code> answering
+<code>PatchRefusal.QualifiedAccess</code>), and <code>patchInPlace</code> is reached in a <code>run_app</code> worker only with the route off, because
+<code>PatchRoute.choose</code> already sent <code>PatchFunctions</code> to the delta. <code>QualifiedAccessRoute.RestartApp</code> (<code>ReloadPlanning.fs:1649</code>) is
+therefore the route-off path. Nothing to do for it here.</li>
+<li>The emitter already refuses what a delta cannot do with state: a changed static initializer or startup class body is
+<code>RudeCause.StaticInitializerChanged</code> (<code>SageFs.Core/Features/MetadataDelta/MethodDiff.fs:173</code> <code>isStaticInitializer</code>, <code>:285-287</code>).
+So <code>Kept</code> and <code>Redefined</code> sent to the delta should come back as a named restart, the same outcome they have today, because F#
+compiles a module-level initializer into the startup class. <code>[not verified by a run]</code>: step 4 starts by checking it with a row.</li>
+<li><code>SageFs.Tests/DeltaRouteTests.fs</code>, the case &quot;an edit the planner sends to a restart stays one ...&quot;, pins the restart for
+<code>PatchKeepingState</code> on both modes, and the reason on each (<code>LiveStateOffDeltaRoute</code> with the route on, <code>RunsOutsideAgent</code> with it
+off). That pin is the decision this work changes.</li>
+<li>The real-app rows: <code>SageFs.Tests/RunAppDeltaTests.fs:285</code> (<code>hostListConcurrent</code>, in <code>--integration-host</code>) over
+<code>SageFs.Tests/fixtures/RunAppDeltaFixture/Handlers.fs</code>. The fixture has no module-level <code>let mutable private</code> today
+(<code>Handlers.fs:45</code> and <code>:83</code> are locals of a type and a function).</li>
+<li>Latency tiers that time a <code>run_app</code> save: <code>--integration-hr-restart</code>, <code>--integration-hr-delta</code>, <code>--integration-hr-growth</code>
+(<code>ci-pipeline.fsx:2004-2017</code>), plus the journeys in <code>--integration-hr</code> (<code>ci-pipeline.fsx:2003</code>).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>RED, edge (fixture plus test): add a module-level <code>let mutable private hits = 0</code> and a <code>/hits</code> handler that increments and returns
+it to <code>RunAppDeltaFixture/Handlers.fs</code>, and a row in <code>RunAppDeltaTests.rows</code> named <code>carried</code> that hits the route twice, edits the
+handler's text, and expects <code>Ending.PatchedByDelta</code> with the counter continuing (<code>AlsoAfter</code>). Add a second row <code>nonPublicCall</code>: a
+public handler that calls a <code>let private helper</code>, editing the handler. Both rows go in the <code>patching</code> list. Run
+<code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary --filter-test-list &quot;run_app metadata delta&quot;</code>
+and watch both fail with a restart.</li>
+<li>RED, domain: in <code>DeltaRouteTests.fs</code> replace the <code>keeping</code> half of that case with a property over the <code>LiveState</code> cases:
+with <code>InWorkerProcess</code> and <code>On</code>, a <code>PatchKeepingState</code> whose state is all <code>Carried</code> goes to <code>SaveRoute.ByMetadataDelta</code>; with <code>Off</code>
+it stays the restart it is. Add the same for a plan the planner refused only for <code>UsesNonPublicMember</code>.</li>
+<li>GREEN, domain: <code>PatchRoute.choose</code> routes <code>PatchKeepingState (functions, state)</code> to <code>ByMetadataDelta functions</code> when every state is
+<code>LiveState.Carried</code>. For <code>UsesNonPublicMember</code> the planner has to stop deciding a restart before routing: give <code>planReloadThen</code> the
+placement and mode, or (simpler, recommended) have the planner keep <code>UsesNonPublicMember</code> as data on a patch plan
+(<code>ReloadPlan.PatchFunctions</code> plus the unreachable list) and let <code>PatchRoute.choose</code> decide: the delta takes it, FSI restarts it.
+That changes <code>ReloadPlan</code>'s shape, so do it in its own commit and let the compiler list every match.</li>
+<li>DECISION (Will): <code>Kept</code> and <code>Redefined</code> on the delta route.
+<ul>
+<li>(a) Leave them on the restart they have today. Smallest change.</li>
+<li>(b) Send them to the delta and let <code>StaticInitializerChanged</code> refuse. Same outcome as (a), one less special case in <code>choose</code>.</li>
+<li>(c) Teach the emitter rule 3: drop the <code>.cctor</code> / startup-class body change from the delta, patch the readers, and report
+<code>KeptLiveState</code> the way the detour does. This is the real parity with the detour route and a separate plan.
+Recommendation: (b) now, (c) as its own plan, because (b) removes the special case and costs nothing a user can see.</li>
+</ul>
+</li>
+<li>DECISION (Will): ship behind a setting first, or not.
+<ul>
+<li>(a) Behind <code>SAGEFS_DELTA_CARRIES_STATE=on</code> for one release, default off, flipped after a week of saves on Will's own apps.</li>
+<li>(b) Default on, with <code>SAGEFS_METADATA_DELTA=off</code> as the existing escape hatch.
+Recommendation: (a). The failure this risks is the worst one hot reload has: a save that says <code>Patched</code> while the app runs something
+else, or a counter that silently resets. A flag keeps that off every user until the rows and Will's own apps agree. The flag is a
+closed DU parsed next to <code>MetadataDeltaMode</code> (<code>MetadataDeltaMode.parse</code> is the pattern), never a bool.</li>
+</ul>
+</li>
+<li>Re-pin that <code>DeltaRouteTests.fs</code> case to the new decision, and update the &ldquo;Every refusal is a named restart&rdquo; and run_app sections of
+<code>docs/how-hot-reload-works.md</code> and <code>docs/decisions.md</code> to say which edits the delta now takes.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests/SageFs.Tests.fsproj</code>, <code>send_fsharp_code</code> the new <code>PatchRoute.choose</code> over every
+<code>LiveState</code> combination before writing it.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>--filter-test-list &quot;delta route&quot;</code> (default suite) and the <code>--integration-host</code> filter in step 1.</li>
+<li>Acceptance, all unfiltered, each <code>Trusted</code> in the TRUST table: the default suite (net11 and net10), <code>--integration-host</code>,
+<code>--integration-hr</code>, <code>--integration-hr-restart</code>, <code>--integration-hr-delta</code>, <code>--integration-hr-growth</code>. The hr tiers matter because a
+save that used to restart now patches, which moves the <code>hr-delta</code> and <code>hr-restart</code> series; a restart row whose saves now patch fails
+by design (<code>docs/how-hot-reload-works.md</code>, the paragraph on rows checking their route) and has to be given an edit that still
+restarts.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A <code>run_app</code> row starts a real host: it calls <code>SpawnEnvironment.apply</code> through the harness; a new harness entry point must too.</li>
+<li>No timing-sensitive asserts in the rows: wait on the probe (<code>settle</code>), never a sleep.</li>
+<li><code>ReloadPlan</code> and <code>ReloadChange</code> are matched in <code>WorkerMain.fs</code>, <code>ReloadPlanning.fs</code> and the tests: change the DU and let the compiler
+list the sites. Do not add a wildcard arm to make it compile.</li>
+<li>The setting in step 5 must be read where <code>MetadataDeltaMode</code> is read for the worker (<code>Args.buildWorkerSpawnConfigWith</code>), and the
+variable must not leak into spawned builds (<code>ProcessEnvironment.poisonedVariables</code> is the pattern for that).</li>
+<li>SAGE-005: a new <code>choose</code> overload with two <code>string</code>s or two <code>bool</code>s fails the analyzer stage.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>About two days for one person: half a day for the fixture rows (step 1), half a day for <code>choose</code> and the property (steps 2, 3 for
+<code>Carried</code>), a day for moving <code>UsesNonPublicMember</code> out of the planner's restart list, which touches every <code>ReloadPlan</code> match. Step 1
+lands first and alone (red rows are fine on master only if they are in a tier the gate runs, so land step 1 and step 3 together if the
+gate would go red). The first commit is the fixture's <code>hits</code> route and the <code>carried</code> row.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Rule 3 for <code>Kept</code> on the delta (step 4 option c): its own plan.</li>
+<li>Fields and types the delta adds: <code>docs/plans/delta-adds-fields-and-types.md</code>.</li>
+<li>The FSI route's own <code>UsesNonPublicMember</code> restart (InternalsVisibleTo, re-emitting members): unrelated to the delta.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Step 1: the <code>hits</code> route in <code>RunAppDeltaFixture/Handlers.fs</code> and the <code>carried</code> row in <code>RunAppDeltaTests.rows</code>, run red.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (steps 4 and 5 are Will's)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The <code>[&lt;RequireQualifiedAccess&gt;]</code> refusal the roast listed never reaches the delta route; see &ldquo;Where the code is today&rdquo;.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-neighbouring-measurement">The neighbouring measurement</h2>
+<p>The roast that found this also proposed moving the child-spawning <code>metadata delta emitter</code> cases out of the default tier, to see whether
+the <code>EBADF</code> flake follows them. That experiment is written up, with steps, in <code>docs/fd-loss-in-the-default-tier.md</code> under &ldquo;Experiment:
+move the delta children out of the default tier&rdquo;. It is independent of this plan and can run first.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

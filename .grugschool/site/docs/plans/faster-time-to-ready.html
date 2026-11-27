@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Faster time to Ready</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="faster-time-to-ready">Faster time to Ready</h1>
+<p>Roadmap item: <code>faster-time-to-ready</code> (Exploring, REPL). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read at that commit; the &ldquo;What exists today&rdquo; section below still carries the 59a8692c numbers (<code>createFsiSession</code> was at 719 then and is at 673 now, and so on).</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>First deliverable: a stage table that says where create-to-Ready goes on a big solution, from numbers the product reports itself. The roadmap sentence &ldquo;opening namespaces is 60 to 90 percent&rdquo; is an estimate from before anything was measured (<code>docs/fsi warmup.md:47</code>, <code>docs/warmup-design-next.md:14-16</code> say so; <code>docs/plans/README.md:189</code> lists it as resting on a cumulative clock). Second deliverable, only after the table: a speedup aimed at the largest stage, with nothing a user can observe about the ready session changed (same names in scope, same <code>FailedOpens</code>). Gate for any change to how names are opened: a host-tier scope-equivalence test (the matrix in &ldquo;What done looks like&rdquo;). Speed is recorded in <code>docs/repl-loop-benchmarks.md</code> with the commit and machine, never asserted in a test. Linux desktop only; a slower machine is <code>scripts/machine-bench-tiers.fsx</code>'s job.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<p>The path. <code>createFsiSession</code> at <code>SageFs.Core/AppState.fs:673</code>; one <code>Stopwatch</code> <code>sw</code> at 676 that is never restarted. Then: FSI create (log &ldquo;FSI session created in %dms&rdquo; at 730, cumulative); embedded <code>base.fsx</code> 733-754; <code>resolveWarmupReplayPlan</code> call 775 (defined 376; <code>discoverWarmupReplayPlan</code> 403); <code>scanPhaseMs = sw.ElapsedMilliseconds</code> 790; <code>assemblyPhaseMs</code> 793, three lines later, so the &ldquo;asm&rdquo; phase is about zero; the opens <code>WarmUp.openWithRetryRichBatched 5 WarmUp.DefaultOpenBatchSize</code> at 875 (batch size 8, <code>WarmUp.fs:196</code>), with its own <code>openSw</code> at 821 and 853; <code>openPhaseMs</code> 879; the log &ldquo;Opened %d/%d namespaces/modules in %dms&rdquo; at 882 prints the cumulative <code>sw</code>; the milestones record at 934; &ldquo;Warm-up complete in %dms (scan=%dms, asm=%dms, open=%dms)&rdquo; at 936; the two operator restores at 948-949, after the total.</p>
+<p>The numbers. <code>WarmupPhaseTiming</code> is <code>SageFs.Core/WarmUp.fs:151-154</code>. <code>WarmupMilestones</code> (<code>ScanDoneMs</code>, <code>AssembliesDoneMs</code>, <code>OpensDoneMs</code>, cumulative) is <code>SageFs.Core/WarmupContext.fs:42-46</code>, turned into phases by <code>phaseTimingFromMilestones</code> at 52-57: <code>ScanSourceFilesMs = ScanDoneMs</code>, so it contains FSI create, <code>base.fsx</code>, startup files and the plan. <code>TotalMs = OpensDoneMs</code>. The same numbers go out as <code>phaseTiming</code> in <code>SageFs/SseEvent.fs:148-156</code>, on the dashboard as &ldquo;Scan source files&rdquo; and &ldquo;Scan assemblies&rdquo; and &ldquo;Open namespaces&rdquo; at <code>SageFs/DashboardFragments.fs:3991-3993</code>, in MCP text at <code>SageFs/McpAdapter.fs:247</code>, and over <code>GET /api/sessions/{sid}/warmup-context</code> (<code>SageFs.Core/EndpointContracts.fs:59</code>, proxied at <code>SageFs/DaemonMode.fs:1112</code>). <code>SageFs.Tests/TestTimeouts.fs:1016</code> has a fixture builder for the record.</p>
+<p>The bench. <code>scripts/machine-bench.fsx</code> (816 lines) reads those log lines by regex (597-625: &ldquo;Creating FSI session&rdquo;, &ldquo;FSI session created in&rdquo;, &ldquo;Warm-up complete in&rdquo;) and adds <code>daemon_up</code>, <code>create_request</code>, <code>worker_boot</code>, <code>project_load</code>, <code>host_prep</code>, <code>ready_total</code> (rows named at 725-732). Its fixture is a two-project solution it writes itself (245-316). There is no <code>--fixture-dir</code>. <code>SageFs.Core/FsiHostBuild.fs:6</code> says a cold host build is 7 to 11 s. <code>MachineProfile.fs:185-186</code> says <code>WorkerReady</code> includes test discovery.</p>
+<p>Sibling. <code>sessions-learn-the-load-order</code> is stopped (its plan: &ldquo;the premise was not borne out&rdquo;, 2026-11-07). The references below to it landing or waiting are stale: the eval counter (test 3) is added here or not at all.</p>
+<p>Tests. <code>WarmupContextTests.fs</code> (fsproj line 452) has no stage test; <code>WarmupBatchedOpenTests.fs</code> (459) has three cases; <code>WarmupSimTests.fs</code> (189); <code>WarmupOutcomeIntegrationTests.fs</code> (205, <code>Integration.hostList</code>). <code>Mono.Cecil</code> is already a Core reference (<code>SageFs.Core.fsproj:769</code>), so option C adds no package.</p>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li>Measure with what exists, no code. (a) <code>dotnet fsi scripts/machine-bench.fsx --sagefs &lt;dir holding SageFs.dll&gt; --runs 5 --cold-runs 3 --out /tmp/bench-small.json</code> for the small fixture: that gives every stage outside the FSI host. (b) For a big solution, <code>create_solution_session</code> on <code>~/Work/SageTech</code> through MCP, then <code>get_session_status</code> until Ready and note the wall time; <code>curl http://localhost:37749/api/sessions/&lt;sid&gt;/warmup-context</code> and read <code>phaseTiming</code>, remembering <code>scanSourceFilesMs</code> is cumulative to the plan; and read the worker's log for the four cumulative lines (730, 789, 792, 936) and subtract: FSI create = line 730; base plus startup plus plan = 789 minus 730; opens = <code>open=</code>. Where the worker log lands on disk is <code>[not verified]</code>; <code>get_daemon_status</code> and the dashboard session page show it. Write the table into this plan under &ldquo;Measure first&rdquo; with the date. If opens are under 40 percent of Ready on SageTech, the item's premise changes and step 5 aims elsewhere.</li>
+<li>RED in <code>SageFs.Tests/WarmupContextTests.fs</code>: &ldquo;WHY - the plan segment excludes FSI creation&rdquo; with marks (created 4000, base 4100, plan 4200, opens 9000, post 9100) expecting <code>FsiCreateMs = 4000</code>, <code>PlanMs = 100</code>, <code>OpensMs = 4800</code>, and the property that stages sum to the last mark. It fails because <code>WarmupMilestones</code> has three fields. Then <code>WarmupStageTimes</code> (the record in &ldquo;Design&rdquo;) beside the old fields in <code>WarmupContext.fs:42-57</code>, marks in <code>AppState.fs</code> at 730, 754, 790, 879 and after 949, the cumulative log at 882 corrected, and the new fields added to <code>SseEvent.fs:148</code>, <code>McpAdapter.fs:247</code>, <code>DashboardFragments.fs:3991</code>. Domain (the builder) plus edge (the marks). Additive wire, <code>apiVersion</code> stays 4, trailer <code>Plugin: n/a, added fields on warmup-context that no editor reads</code>; <code>docs/sse-events.md</code> gets the fields.</li>
+<li>Docs: retract the 60 to 90 claim in <code>docs/fsi warmup.md:47</code> and <code>docs/warmup-design-next.md:14-16</code>, note R2R is partly done (<code>SageFs.Host/ReadyToRun.targets</code>), and that <code>open WarmupPrecompiled</code> cannot work as written. Parallel with 3.</li>
+<li><code>scripts/machine-bench.fsx</code>: <code>--fixture-dir &lt;path&gt;</code> (skip <code>writeFixture</code> and <code>buildFixture</code> when given) and rows from <code>warmup-context</code> instead of the regexes. Glue only; the logic stays in the product.</li>
+<li>M1 to M7 on the desktop, results into <code>docs/repl-loop-benchmarks.md</code> with the commit.</li>
+<li>DECISION with Will from the table, then one option at a time, each with its own RED test and sim invariant as &ldquo;Tests&rdquo; says. A (<code>OpenBatching.fs</code>, pure) and B (<code>AppState.fs</code> create region) are file-disjoint and can run together.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code>; the builder is pure, so <code>send_fsharp_code</code> the marks and read the record.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Filtered: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;WarmupContext&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> on net11 and the net10 lane (the SSE payload is JSON, so both frameworks matter); <code>--integration-host --summary</code> for the scope-equivalence gate when an option lands.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>TimeoutLiteralsTests</code>: stopwatch marks are not durations, but the test's fixture marks are <code>int64</code> literals; put them in <code>TestTimeouts.fs</code> next to the existing warmup fixture (line 1016).</li>
+<li><code>JsonCentralizationTests</code>: <code>SseEvent.fs</code> writes through the shared profile; do not build options.</li>
+<li>Logic in projects, not scripts: <code>machine-bench.fsx</code> stays glue.</li>
+<li><code>DashboardTypes.fs</code> is on the <code>Plugin:</code> trailer list; the label edit is in <code>DashboardFragments.fs</code>, not there.</li>
+<li>No wall-clock assertions. The host cases wait on Ready through the existing ready-wait path.</li>
+<li>Do not run <code>dotnet restore -p:TargetFramework=net10.0</code> in the tree (AGENTS.md).</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 0 to 4: S, two to four days, most of it running the benchmarks. The first option after that is S to M. Step 0 is the first thing to do and needs no commit; the first commit is step 1.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Option C (<code>AutoOpen</code> assembly) and D (first-run crossgen2 for the published tool) until M4 and M5 point at them; both are M to L and C has a user-visible failure mode.</li>
+<li>Opening in the background after Ready: rejected. Ready means the namespaces are open.</li>
+<li>The learned open order: stopped on measurement; its branch is <code>archive/2026-11-07/rescue-load-order</code>.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S to measure, S to M for the first change</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the plan segment excludes FSI creation. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Create to Ready on a large solution takes measurably less, and nothing a user can observe about the ready session differs: the same names are in scope, the same opens fail with the same diagnostics, and &ldquo;Ready&rdquo; still means the namespaces are open. The first deliverable is not a speedup. It is a stage table that says where the time goes, so the speedup is aimed at a measured stage. The published cold-start numbers (5.5 s on <code>samples/counter</code>, 12.5 s on <code>SageFs.Simulation</code>, 12.3 s on <code>SageFs.Core</code>, <code>docs/repl-loop-benchmarks.md</code>) get a second table with the stage breakdown and a larger solution.</p>
+<p>Outcome gate for any optimization that changes how names are brought into scope: a host-tier test that creates a session the old way and the new way on each fixture and compares the names in scope across the matrix {namespace, top-level module, <code>open type</code>, a library that shadows core operators, a name that fails to open, a name that opens only after another} x {cold plan, replay cache hit} x {opens as evals (control), the new mechanism}. Every cell must give the same resolved identifiers and the same <code>FailedOpens</code>. Speed is checked by the benchmark, recorded in the doc with the commit, and never asserted as a wall-clock threshold in a test.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified in the tree on master.</p>
+<p>The path. <code>createFsiSession</code> (<code>SageFs.Core/AppState.fs:719</code>) starts one <code>Stopwatch</code> <code>sw</code> on line 720 and never restarts it. In order: build args, create the FSI session in the isolated host (<code>SessionKinds.Isolated</code> is how every session runs), evaluate the embedded <code>base.fsx</code> (line 776) and any startup files, resolve the replay plan (<code>resolveWarmupReplayPlan</code>, line 818: cache hit or <code>discoverWarmupReplayPlan</code>, line 447), open the names (<code>WarmUp.openWithRetryRichBatched 5 WarmUp.DefaultOpenBatchSize</code>, line 918, batch size 8), verify assemblies loaded, then two more evals that restore <code>Microsoft.FSharp.Core.Operators</code> and <code>ExtraTopLevelOperators</code> (line 993; they exist because libraries such as FSharpPlus shadow <code>min</code>, <code>max</code> and the async builder).</p>
+<p>The phase numbers are mislabelled. <code>scanPhaseMs = sw.ElapsedMilliseconds</code> (line 833) is time since <code>createFsiSession</code> began, so <code>WarmupPhaseTiming.ScanSourceFilesMs</code> includes FSI session creation, <code>base.fsx</code> and the startup files. <code>assemblyPhaseMs</code> (line 836) is read a few lines later, so <code>ScanAssembliesMs</code> is about zero (the assembly scan runs inside <code>discoverWarmupReplayPlan</code>, inside the first number). <code>OpenNamespacesMs</code> is correct. <code>TotalMs</code> is the open mark, which excludes the post-open work. The log line &ldquo;Opened %d/%d namespaces/modules in %dms&rdquo; (line 925) prints the cumulative <code>sw</code>, not the opens phase. The dashboard shows these as &ldquo;Scan source files&rdquo; and &ldquo;Open namespaces&rdquo; (<code>SageFs/DashboardFragments.fs:3536</code>), <code>McpAdapter.fs:247</code> prints them, <code>SseEvent.fs:151</code> sends them. So &ldquo;opening namespaces is 60 to 90 percent&rdquo; in <code>docs/fsi warmup.md</code> and <code>docs/warmup-design-next.md</code> is a share of <code>createFsiSession</code>'s own time with FSI creation hidden in another phase, written before anything was measured (both pages say so). It says nothing about create to Ready.</p>
+<p>Create to Ready has more in it. <code>scripts/machine-bench.fsx</code> (816 lines) already measures stage by stage on a throwaway daemon (own data dir and ports): <code>daemon_up</code>, <code>create_request</code>, <code>worker_boot</code>, <code>project_load</code> (MSBuild load, shadow copies), <code>host_prep</code> (a cold start builds the FSI host here, 7 to 11 s per <code>FsiHostBuild.fs</code>'s header), <code>fsi_session_create</code>, <code>warmup_after_session</code>, <code>ready_total</code>, then evals, hard reset, stop, and peak RSS per process. Options: <code>--sagefs</code>, <code>--runs</code>, <code>--cold-runs</code>, <code>--env K=V</code> (a daemon environment override, so a runtime switch is measurable), <code>--out FILE</code> (raw samples), <code>--label</code>. Its fixture is a small two-project solution it writes itself, so it cannot answer &ldquo;a bigger solution&rdquo; today. <code>MachineProfile.fs:181</code> documents that the <code>WorkerReady</code> stage also includes test discovery; I have not seen that time measured on its own.</p>
+<p>The replay cache (<code>SageFs.Core/WarmupReplayCache.fs</code>) removes the scan and assembly reflection only. It stores the list of names, never the result of opening them.</p>
+<p>ReadyToRun is partly done, and both warmup pages say it is not. <code>SageFs.Host/ReadyToRun.targets</code> (commit 17241280, 2026-10-04) compiles nine assemblies (FCS, FSharp.Core, Fantomas, SageFs.Core and others) with the SDK's crossgen2 pack into the daemon's <code>host/</code> directory on Release builds. Measured by that commit: median -0.6 s wall of about 5 s on one hot reload fixture, 10 pairs. It does not reach users of the published tool: the package keeps plain IL on purpose, because one payload serves every OS and CPU and a foreign R2R image throws <code>BadImageFormatException</code> (measured; <code>HostManifestTests</code> pins it). <code>warmup-design-next.md</code> says &ldquo;I grepped every .fsproj and .props ... found nothing&rdquo;; it missed the <code>.targets</code> file. Which assemblies the FSI host process loads is a different question: <code>FsiHostBuild</code> compiles <code>SageFs.FsiHost</code> with the project's own SDK against that SDK's FCS, so the FCS in the process that runs the opens may or may not be R2R already. Unknown.</p>
+<p><code>System.Reflection.Emit</code>-style dependencies for a generated assembly exist: <code>Mono.Cecil</code> is a Core reference (<code>SageFs.Core.fsproj:612</code>), used by <code>FsiHostBuild.fs</code>, <code>IsolatedFsiSession.fs</code> and <code>CoverageInstrumenter.fs</code>.</p>
+<p>The proposal in <code>warmup-design-next.md</code> (&quot;a script <code>namespace WarmupPrecompiled; open System; ...</code> compiled to a DLL, then <code>#r</code> it and <code>open WarmupPrecompiled</code>&quot;) cannot work as written. An <code>open</code> is a scoping directive that applies to the file containing it. An assembly exports no opens, so <code>open WarmupPrecompiled</code> would bring in nothing. The candidate that could work is the assembly-level <code>AutoOpen(&quot;Some.Namespace&quot;)</code> attribute (it exists in FSharp.Core for assemblies). Whether FSI honours it on a <code>#r</code>'d assembly, and what that costs, is untested here (experiment M4).</p>
+<p>Supervision interacts. <code>WarmupSupervision.fs</code> and <code>WorkerStartup.fs</code> bound startup by silence: the inactivity timer resets on every <code>WARMUP_PROGRESS=</code> line. Opens report progress per chunk today. One giant batch is silent until it finishes. <code>SageFs.Simulation/WarmupSim.fs</code> models this guard.</p>
+<h2 id="design">Design</h2>
+<p>Phase 0, make the numbers true. Replace the four-field <code>WarmupPhaseTiming</code> meaning with separately measured stages, additive on the wire:</p>
+<pre><code class="language-fsharp">type WarmupStageTimes =
+  { FsiCreateMs: int64        // host process start to session created
+    BaseAndStartupMs: int64   // base.fsx and startup files
+    PlanMs: int64             // replay plan; PlanSource says hit or discovery
+    PlanSource: PlanSource    // CacheHit | Discovered of PlanMiss
+    OpensMs: int64
+    OpenEvals: int            // every EvalInteractionNonThrowing call made for opens
+    OpenRounds: int
+    PostOpenMs: int64 }       // assembly verification and the two operator restores
+</code></pre>
+<p><code>ScanSourceFilesMs</code> keeps its field name and takes the plan segment (so the dashboard row means what it says); the new fields ride beside it in <code>warmup-context</code>, in <code>SseEvent.fs</code>'s warmup payload and in the MCP text. A clock function is passed in so the pure builder is tested with fake marks. Clients: <code>sagefs-vscode</code> and <code>sagefs.nvim</code> do not read the phase fields (I grepped both trees for <code>ScanSourceFilesMs</code> and <code>OpenNamespacesMs</code>: only SageFs, SageFs.Core and tests). <code>apiVersion</code> stays 4; <code>docs/sse-events.md</code> documents the added fields.</p>
+<p>Phase 1, the harness. Extend <code>scripts/machine-bench.fsx</code> (it stays thin glue; the logic is already in the product) with <code>--fixture-dir &lt;path&gt;</code> to load a real solution instead of the generated one, and with rows read from <code>GET /api/sessions/{sid}/warmup-context</code> instead of scraping log lines: <code>warmup_fsi_create</code>, <code>warmup_base</code>, <code>warmup_plan_cached</code>, <code>warmup_plan_miss</code>, <code>warmup_opens</code>, <code>warmup_open_evals</code>, <code>warmup_post_open</code>, plus <code>discovery</code> for test discovery inside Ready.</p>
+<p>Phase 2, one or more of these, chosen by the measurements and not before. Each is a separate commit series.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What changes</th>
+<th>Wins when</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A. Fewer, bigger evals</td>
+<td>batch size follows the measured per-interaction cost; on failure bisect to the bad name instead of falling to singles; progress still emitted per chunk</td>
+<td>per-interaction overhead dominates the opens</td>
+<td>a bigger chunk widens the silent gap for the inactivity guard; failure attribution must stay per name</td>
+</tr>
+<tr>
+<td>B. Overlap</td>
+<td>start <code>resolveWarmupReplayPlan</code> while the FSI host is being created (the plan does not need FSI)</td>
+<td>plan on a cache miss is seconds on a big solution</td>
+<td>none for semantics; only scheduling</td>
+</tr>
+<tr>
+<td>C. Assembly <code>AutoOpen</code></td>
+<td>write <code>.SageFs/warmup-opens.dll</code> with Cecil (<code>[&lt;assembly: AutoOpen &quot;X&quot;&gt;]</code> per namespace or module), <code>#r</code> it, drop the per-name evals; keep <code>open type</code> entries and the two operator restores as evals</td>
+<td>the cost is per interaction and FSI honours the attribute</td>
+<td>shadowing depends on open order, which must be preserved in attribute order; a failing name fails differently (no per-name diagnostic); stale DLL under a changed fingerprint</td>
+</tr>
+<tr>
+<td>D. R2R for the published tool</td>
+<td>on first run of a new tool version, crossgen the daemon's <code>host/</code> into the user cache with the same keying as <code>ReadyToRun.targets</code></td>
+<td>JIT time is a large share and the FSI host's FCS is IL</td>
+<td>needs the crossgen2 pack on the user's machine (a download); fail-open path must leave IL; a new first-run cost</td>
+</tr>
+<tr>
+<td>E. Cut work</td>
+<td>none planned. Opening in the background after Ready is rejected: Ready must mean ready</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p>Wire and client impact beyond Phase 0: none for A, B, C, D. Token cost: no MCP tool added.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first.</p>
+<ol>
+<li><code>WarmupContextTests.fs</code>: &ldquo;the plan segment excludes FSI creation&rdquo;: call the new builder with marks (created 4000 ms, base 4100, plan 4200, opens 9000, post 9100) and expect <code>FsiCreateMs = 4000</code>, <code>PlanMs = 100</code>, <code>OpensMs = 4800</code>, <code>ScanSourceFilesMs = PlanMs</code>. It fails today because <code>completeWarmup</code> has no such inputs.</li>
+<li>Same file, property: for any non-decreasing marks, every stage is non-negative and the stages sum to the last mark minus the first.</li>
+<li><code>WarmupBatchedOpenTests.fs</code>: &ldquo;OpenEvals counts batch and single evals&rdquo;. The counter is added here: the sibling plan <code>sessions-learn-the-load-order</code> was stopped on 2026-11-07 and its code stays on an archive branch.</li>
+<li>Phase 2, per option, RED before code. A: &ldquo;a failing name inside a chunk of 32 costs at most ceil(log2 32) + 1 extra evals and is reported with its own diagnostics&rdquo;. B: &ldquo;plan resolution starts before the FSI create completes&rdquo; asserted on an event order log from fakes. C: scope-equivalence cells of the outcome gate; &ldquo;an AutoOpen DLL with a missing namespace reports the name that failed&rdquo;.</li>
+<li>Property tests over a pure <code>OpenBatching.plan</code> (names, per-interaction cost model in, chunk list out): chunks are a partition of the names in order; chunk count never exceeds <code>ceil(N / minChunk)</code>; progress points between chunks never leave a silent gap larger than the tier's allowance.</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/OpenBatchSim.fs</code> and its Generators and Invariants, shaped like <code>WarmupSim.fs</code>, listed in <code>SageFs.Simulation.fsproj</code>). Pool: 1..400 names, each with a cost, a set of names it needs opened first, some that always fail. Fake FSI: per-eval overhead <code>a</code> plus per-name cost <code>b</code>. Ops (seeded data): Open with batch policy P, tier change (slow machine), a worker stall mid-chunk, a failing name. Invariants: (B1) the opened set and the failed set (with each failing name's own diagnostic) equal the one-eval-per-name control for every policy; (B2) the silent gap between progress lines never exceeds the inactivity allowance of the <code>MachineTier</code> in force, so <code>WarmupSupervision</code> cannot time out a progressing worker; (B3) evals made never exceed <code>ceil(N/chunk) + failures x (log2 chunk + 1)</code>; (B4) result order is deterministic for a seed. Twin: a policy of one chunk for everything must violate B2 on a slow tier, and a bisect that merges diagnostics must violate B1, so each invariant is shown to bite. Faults: stall, duplicate progress line, drop a progress line.</p>
+<p>Tier placement. Pure tests and the sim: default suite on net11 and net10. The scope-equivalence gate: host tier (<code>Integration.hostList</code>), fixtures under <code>SageFs.Tests/fixtures/</code> (there are <code>FSharpCoreIdentityFixture</code> and others to model on). Benchmarks are not tests: they run on the desktop before a release, results are recorded in <code>docs/repl-loop-benchmarks.md</code> with the commit and the machine, CI only checks the doc's freshness against its source data if a freshness check is added (decide below).</p>
+<p>No wall-clock waits in tests: host cases wait for the session's Ready transition through the existing ready-wait path; the sim has no clock.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED tests 1 and 2, then <code>WarmupStageTimes</code> and the call-site changes in <code>AppState.fs</code> (stopwatch marks around create, base, plan, opens, post) and the cumulative-time log line fix. Owns <code>WarmupContext.fs</code>, <code>WarmUp.fs</code> (the record), the warmup region of <code>AppState.fs</code>, <code>SseEvent.fs</code>, <code>McpAdapter.fs</code>, <code>DashboardFragments.fs</code> (labels). Lands first.</li>
+<li>Update <code>docs/fsi warmup.md</code> and <code>docs/warmup-design-next.md</code> status notes: R2R partly done, opens-share claim retracted until M2, the <code>open WarmupPrecompiled</code> design cannot work as written. Docs only; parallel with 3.</li>
+<li><code>machine-bench.fsx</code>: <code>--fixture-dir</code>, rows from <code>warmup-context</code>. Owns only that script. Parallel with 2.</li>
+<li>Run the experiments M1 to M7 below. Output: a results table in the PR and a short &ldquo;where the time goes&rdquo; section in <code>docs/repl-loop-benchmarks.md</code>.</li>
+<li>Choose options with Will (Decisions). Then, per chosen option, a series of its own RED test, sim invariant, change, gate. B and A can run in parallel (different files: B in <code>AppState.fs</code>'s create region, A in <code>WarmUp.fs</code> and a new <code>OpenBatching.fs</code>). C is serial after A because it replaces the opener. D touches <code>SageFs.Host/ReadyToRun.targets</code>, a new first-run module and <code>HostManifest</code>; independent of A to C.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>All runs use <code>machine-bench.fsx</code> on the desktop, with the daemon at normal priority and other agents idle, 3 cold and 5 warm runs, medians reported, raw samples saved with <code>--out</code>. Fixtures: <code>samples/counter</code>, <code>SageFs.Simulation</code>, <code>SageFs.Core</code>, and one solution large enough that you notice the wait (<code>~/Work/SageTech</code> is the candidate; the 86,000-line number in the doc is <code>SageFs.Core</code>).</p>
+<p>M1. The stage table after step 1 and 3. Question: what fraction of create to Ready is <code>project_load</code>, <code>host_prep</code>, <code>fsi_session_create</code>, plan, opens, post-open and test discovery? If opens are under 40 percent of Ready on the large solution, stop optimizing opens and aim at the largest stage; the item's premise changes.</p>
+<p>M2. Plan cost on a cache miss versus a hit (delete <code>.SageFs/warmup-replay-cache.json</code>). If a miss costs more than 1 s on the large solution, option B is worth doing first because it is free of semantic risk.</p>
+<p>M3. Opens anatomy by batch size. Temporarily make the chunk size a local environment read (not committed) and run sizes 1, 8, 32 and all-in-one on the large solution; record interactions and opens ms. Fit <code>T = a x interactions + b x names</code>. If total time falls close to linearly with interaction count, per-interaction overhead dominates and option A is the cheap answer; if it stays flat, names dominate and A will not help.</p>
+<p>M4. Does <code>AutoOpen</code> work, and does the DLL idea's control fail as predicted. In a SageFs session on <code>samples/counter</code> (REPL, no build of SageFs itself): with Cecil in an <code>.fsx</code> write two DLLs, one with <code>[&lt;assembly: AutoOpen &quot;System.IO&quot;&gt;]</code> and one containing a source-compiled <code>namespace W</code> that opens <code>System.IO</code>. <code>#r</code> each and evaluate <code>File.Exists &quot;x&quot;</code> without an <code>open</code>. Expect the first to resolve if FSI honours the attribute and the second not to. Then time <code>#r</code> of an AutoOpen DLL naming all N names against the opens phase. If the first does not resolve, option C is dead and the page that proposes it gets corrected.</p>
+<p>M5. JIT share. In the FSI host process read <code>System.Runtime.JitInfo.GetCompiledMethodCount(false)</code>, <code>GetCompiledILBytes(false)</code> and <code>GetCompilationTime(false)</code> before and after the opens. No product change is needed: create the session with auto-open disabled (<code>autoOpenNamespaces</code> false, the &ldquo;Auto-open disabled&rdquo; branch at <code>AppState.fs:920</code>; the setting is <code>AutoOpenNamespaces</code> in <code>DirectoryConfigTypes.fs:80</code>), read the counters with one eval (an eval runs in the FSI host process, where FCS lives), paste the opens as a single script, read the counters again. Repeat with <code>--env DOTNET_ReadyToRun=0</code> to see how much the existing R2R already buys the worker. Also check whether <code>FSharp.Compiler.Service.dll</code> in the FSI host's directory is a ReadyToRun image (read the PE header's managed native header). If JIT time is over half of the opens phase and FCS is IL, option D has a target; if FCS is already R2R, D is not worth its first-run cost.</p>
+<p>M6. The floor. Evaluate <code>1+1;;</code> twenty times right after Ready and record the first and the median of the rest. That is <code>a</code> for M3's model.</p>
+<p>M7. Test discovery inside Ready. With live testing off versus on, measure <code>ready_total</code>. If discovery is a large slice, it becomes its own candidate (overlap it with the opens).</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The 12 s on <code>SageFs.Core</code> may be mostly <code>project_load</code> and <code>host_prep</code>, in which case this whole plan shrinks to Phase 0 and Option B. That is a good outcome, found cheaply.</li>
+<li>Machine noise. The bench numbers in the doc were taken on a loaded machine on purpose; compare only paired runs on one box, as commit 17241280 did.</li>
+<li>Option C changes shadowing order risk and diagnostics; it is the only option with a user-visible failure mode, which is why it carries the scope-equivalence gate.</li>
+<li><code>ReadyToRun.targets</code> is Release-only and fail-open; do not let option D change that.</li>
+<li>Shares the opens loop with <code>sessions-learn-the-load-order</code>. Land step 1 here first. Learned open order also shrinks A's failure cost, so the two compound.</li>
+<li>Nothing else depends on this item.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S for steps 1 to 4 (a few days, mostly the corrected timings and running the experiments). The first optimization after that is S to M (B or A). C or D are M to L each and only if M3/M4/M5 point at them.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Which solution is &ldquo;a bigger solution&rdquo; for the published table? Recommendation: <code>SageTech</code>, plus the <code>SageFs.Core</code> row already in the doc, and say which commit each was measured at.</li>
+<li>Is a first-run crossgen2 step (download of the pack on a user's machine) acceptable for option D? Recommendation: decide only after M5; I would not ship a download for a 0.6 s gain.</li>
+<li>Should raw benchmark samples be committed so CI can run a freshness check on the doc table? Recommendation: yes, a small JSON beside the doc, because the local-first rule says heavy generation happens on the desktop and CI only compares.</li>
+<li>Confirm that &ldquo;Ready&rdquo; keeps meaning &ldquo;namespaces are open&rdquo;. Recommendation: yes; background opens after a Ready are off the table.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

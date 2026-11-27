@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 720" role="img" aria-labelledby="title desc">
+<title id="title">GrugSchool cave schoolhouse</title><desc id="desc">A warm ink-and-watercolor cave schoolhouse on the right, with an open winding path and empty dark rock space on the left for a headline.</desc>
+<defs>
+ <linearGradient id="cave" x2="0" y2="1"><stop stop-color="#39271b"/><stop offset="1" stop-color="#1a120c"/></linearGradient>
+ <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".65"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
+ <linearGradient id="light" x2="0" y2="1"><stop stop-color="#ffd17a"/><stop offset="1" stop-color="#ee7048"/></linearGradient>
+ <pattern id="grain" width="37" height="31" patternUnits="userSpaceOnUse"><path d="M2 8l5-1m12 13l7-2m5-12l3 1M8 28l4-1" stroke="#f0e6d2" opacity=".13" stroke-width="1.3" stroke-linecap="round"/></pattern>
+ <filter id="rough"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="9"/><feDisplacementMap in="SourceGraphic" scale="1.8"/></filter>
+</defs>
+<rect width="1600" height="720" fill="#1a120c"/>
+<!-- left headline field -->
+<path d="M0 0H1050Q950 80 1010 170Q890 260 980 360Q870 500 1020 720H0Z" fill="url(#cave)"/>
+<path d="M0 0H1050Q950 80 1010 170Q890 260 980 360Q870 500 1020 720H0Z" fill="url(#grain)"/>
+<g fill="none" stroke="#8b6544" stroke-width="3" opacity=".34" stroke-linecap="round">
+ <path d="M0 104q130-52 252-20t236-17q112-28 208 9"/><path d="M0 123q155-48 276-13t235-17q106-26 190 2" stroke-width="1.5"/>
+ <path d="M0 600q160-54 300-15t260-20q95-23 175 8"/><path d="M0 624q140-42 280-12t260-16" stroke-width="1.5"/>
+</g>
+<!-- cave mouth and mountain silhouette -->
+<path d="M790 720Q830 590 895 510Q858 421 930 328Q975 251 1035 198Q1058 87 1180 42Q1300-3 1395 67Q1498 119 1518 225Q1600 306 1600 720Z" fill="#302116" stroke="#8d6845" stroke-width="7" stroke-linejoin="round"/>
+<path d="M866 720Q894 570 976 470Q925 356 1022 258Q1100 164 1175 130Q1248 74 1337 112Q1450 141 1485 257Q1560 343 1552 720Z" fill="#21170f" stroke="#b08353" stroke-width="4"/>
+<path d="M915 720q24-130 104-218t-1-181q63-112 170-166M1498 720q-2-146-70-233t-8-177" fill="none" stroke="#6d4a2e" stroke-width="8" opacity=".65"/>
+<!-- schoolhouse -->
+<g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+ <path d="M1075 477l186-154 204 154v194h-390Z" fill="#795332"/>
+ <path d="M1038 482l220-183 244 183-26 22-218-159-193 159Z" fill="#b47b43"/>
+ <path d="M1105 493l155-128 175 128v178h-330Z" fill="#3a281b"/>
+ <path d="M1234 671V518q0-38 35-38t35 38v153Z" fill="#21160f"/>
+ <path d="M1140 532h49v-57h-49zM1370 532h49v-57h-49z" fill="url(#light)" stroke="#1a120c" stroke-width="7"/>
+ <path d="M1164 475v57m-24-28h49m205-29v57m-24-28h49" fill="none" stroke="#5b371f" stroke-width="5"/>
+ <path d="M1238 407l24-37 25 37" fill="#ee7048"/>
+ <path d="M1235 409h54v-45h-54z" fill="#8b6038"/>
+</g>
+<!-- torch glows -->
+<circle cx="1065" cy="457" r="115" fill="url(#torch)"/><circle cx="1455" cy="458" r="115" fill="url(#torch)"/>
+<g stroke="#2a1d14" stroke-width="8" stroke-linecap="round"><path d="M1061 468l-4 65m0-65l-20-22m20 22l20-22M1451 468l-4 65m0-65l-20-22m20 22l20-22"/></g>
+<g fill="url(#light)" stroke="#2a1d14" stroke-width="5"><path d="M1038 446q-15-25 5-48 0 17 15 22 12 17-4 31Z"/><path d="M1428 446q-15-25 5-48 0 17 15 22 12 17-4 31Z"/></g>
+<!-- stepping stone path -->
+<path d="M1280 675Q1180 708 1090 690T910 700Q800 714 720 720" fill="none" stroke="#6d4a2e" stroke-width="4" stroke-dasharray="3 15"/>
+<g fill="#a98258" stroke="#1a120c" stroke-width="6">
+ <path d="M1190 682l42-12 38 17-12 18-51 3Z"/><path d="M1088 696l35-17 35 13-8 19-51 3Z"/><path d="M976 692l42-12 37 15-15 20-53-4Z"/><path d="M855 706l35-17 37 13-8 19-51 3Z"/><path d="M741 711l35-14 32 14-11 18h-50Z"/>
+</g>
+<!-- students -->
+<g stroke="#1a120c" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+ <g transform="translate(1015 595)"><circle cx="0" cy="0" r="19" fill="#bd8c5b"/><path d="M-19-7q17-28 38-4l-3 9q-17-11-34 2Z" fill="#4b3020"/><path d="M-17 20q17-13 34 0l13 49h-59Z" fill="#9cc27f"/><path d="M-7 65l-8 24m25-24l9 24" fill="none"/><path d="M19 33l26-23"/><path d="M42 7l14-5 3 19-14 3Z" fill="#f0e6d2"/></g>
+ <g transform="translate(1500 605)"><circle cx="0" cy="0" r="18" fill="#bd8c5b"/><path d="M-18-8q13-26 35-5l-1 10q-16-10-34 1Z" fill="#4b3020"/><path d="M-16 19q16-12 33 0l12 47h-57Z" fill="#ee7048"/><path d="M-7 64l-8 25m23-25l8 25" fill="none"/><path d="M17 31l22 10m-1-2l11-16m-11 16l15 10" fill="none" stroke-width="5"/></g>
+</g>
+<!-- fireflies -->
+<g fill="#f2a33a"><circle cx="1125" cy="246" r="4"/><circle cx="1490" cy="320" r="3"/><circle cx="935" cy="398" r="3"/><circle cx="1370" cy="215" r="4"/><circle cx="1540" cy="550" r="3"/></g>
+<g fill="none" stroke="#f2a33a" stroke-width="1.5" opacity=".55"><path d="M1125 236v-9m-9 19h-9m18 0h9M1370 204v-8m-8 16h-8m16 0h8"/></g>
+<!-- imperfect ink hatching -->
+<g stroke="#d4a16a" stroke-width="2" opacity=".35" stroke-linecap="round"><path d="M980 283l-24 22m36-8l-21 20m-42 220l-18 25m36-17l-17 22M1510 283l22 22m-33-7l20 20"/><path d="M1090 550l-17 13m25-4l-15 12m292-4l-16 13m25-4l-14 11"/></g>
+</svg>

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A sandboxed getter leaves no filtered thread behind</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-sandboxed-getter-leaves-no-filtered-thread-behind">A sandboxed getter leaves no filtered thread behind</h1>
+<p>Roadmap item: <code>sandboxed-getters-keep-the-pool-clean</code> (Built, Isolation). Plan written 2026-11-08 against master 213fbc10, closed by 97252b11 the same day.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done (97252b11). Four things are unverified, listed under &ldquo;What is still unproven&rdquo;.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none; on master</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">97252b11. The ratchet lane read 554/554 on net11 and net10, and the <code>ThreadSandbox</code> list ran 27 of 27 in six quiet runs, four runs under 64 busy loops, and three on net10.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Nothing is required. If a getter ever reads as hung in a real host, look at <code>Timeouts.sandboxPoolHoldCeiling</code> first: it frees the pool's limits after at most 15 s.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">In process, not a supervisor and not out of process. The filter refuses <code>clone(CLONE_THREAD)</code> under every policy, the pool is made ready on the caller's unfiltered thread before the call, and the pool's limits are held while the call runs. Details in <code>docs/decisions.md</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">Refusing thread creation alone corrupts the pool: <code>MaybeAddWorkingWorker</code> raises its counts before it starts the thread, a refused start throws with the counts left raised, and the pool then believes in a thread that does not exist. A child that blocked every worker and queued one more hung to its ceiling in 9 runs of 40.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A live-bindings getter that queues work to the thread pool leaves no thread in the process carrying the seccomp filter after the call returns, and its own I/O is still stopped while it runs. The kernel is the witness: <code>/proc/self/task/&lt;tid&gt;/status</code> says <code>Seccomp: 0</code> for every thread that is not the sandbox thread.</p>
+<h2 id="what-shipped">What shipped</h2>
+<ul>
+<li><code>Seccomp.denyProgramFor</code> builds the filter from <code>ThreadCreation.Refused | Allowed</code>. <code>Refused</code> is what runs. <code>Allowed</code> is the old program and stays as the twin that proves the case has teeth.</li>
+<li><code>SandboxPool.prepare</code> makes a worker, the gate thread and the timer thread on the caller's thread before the filter goes on. A call it cannot prepare is refused as <code>PoolNotReady</code>, with the reason on the row.</li>
+<li><code>PoolHold</code> (pure, applied by <code>SandboxPool.Guard</code> under one lock) pins the pool's maximum at the threads that exist, so the pool wakes an idle worker or leaves work queued and never starts a thread. Overlapping calls share one hold, and a late leave from an earlier epoch does nothing. A hold that outlives the ceiling is released by a timer, so an abandoned getter cannot freeze the host's pool.</li>
+<li>A getter loses two things: <code>Thread.Start</code> throws inside it (the call still completes), and the pool cannot grow while it runs.</li>
+</ul>
+<h2 id="evidence">Evidence</h2>
+<ul>
+<li>Before: after one call the kernel named 5 threads with <code>Seccomp: 2</code> on net11. On net10, 12 rounds each followed by 64 pool file writes left 17 threads filtered and failed 768 of 768 writes with &ldquo;Operation not permitted&rdquo;, 5 runs of 5.</li>
+<li>After: 0 threads and 0 failures.</li>
+<li>The twin without the hold: a busy pool throws <code>OutOfMemoryException</code> from <code>Thread.StartCore</code>, 12 of 12 on net11 and 6 of 6 on net10. With the hold the same scenario completes and the limits are restored.</li>
+<li>Every real-filter case runs in a fresh child process (<code>SandboxChild</code>) under one named ceiling.</li>
+</ul>
+<h2 id="what-is-still-unproven">What is still unproven</h2>
+<ul>
+<li>The runtime's tiering compiler thread is refused too and nothing here controls it. A getter that got a method promoted completed in every run.</li>
+<li>One earlier build threw an <code>InvalidCastException</code> out of a getter, once in about four runs. It has not come back in over 200 child runs and about 30 list runs. It is unexplained and not shown fixed.</li>
+<li>The hold's ceiling timer is proven by the child scenario and the pure epoch cases, not by a long getter in a real host.</li>
+<li>The net10 <code>facts.txt</code> error (&ldquo;Bad file descriptor&rdquo;) was not this leak, since a leak shows as EPERM on a write. The real list passed 6 of 6 on net10 and the cause is unknown.</li>
+<li>aarch64 stays unverified, which is the item <a href="getter-sandbox-beyond-linux.md">the getter sandbox beyond Linux x86-64</a>. No full unfiltered tier run of the new cases has happened outside the gate.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

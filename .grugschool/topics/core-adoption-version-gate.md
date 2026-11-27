@@ -1,0 +1,46 @@
+---
+tier: 5
+requires: daemon-worker-model
+concepts: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root
+covers: SageFs.Core/HostCoreAdoption.fs
+---
+
+# core adoption happens before the worker exists
+
+## why
+
+Grug moves adoption before process spawn because the native host binder wins before managed load hooks can. `SageFs.Host` carries `SageFs.Core` as a trusted platform assembly, so preloading the project's copy inside the spawned process still resolves the host's own copy (SageFs.Core/HostCoreAdoption.fs:32#launched). The fix gives the new process a private host directory whose Core file is already the candidate.
+
+The decision reads three facts. Version checks the API contract, SHA-256 checks the bytes, and write time orders two different builds (SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData, SageFs.Core/HostCoreAdoption.fs:145#CLOCK). Equal bytes are adopted whatever the clock says. Different newer bytes are adopted as the rebuild the person just made. Different older bytes are refused because the worker would die on a method the daemon calls. A different version is refused with remediation.
+
+The dangerous case has the same version. `isStaleCopy` names equal version, different bytes and an older write time (SageFs.Core/HostCoreAdoption.fs:189#STALE). The daemon removes that copy before session creation so the project rebuild writes back the daemon's Core (SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor). The refusal remains for a copy the rebuild cannot replace.
+
+`materialize` copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.
+
+## what breaks
+
+A version-only gate waves an older same-version Core into the worker. The failure then appears as a `MissingMethodException` inside the product, with the useful trace in a worker log.
+
+A bytes-only gate refuses a newer same-version rebuild whose bytes differ from the daemon's. A clock-only gate refuses a plain project reference that copied the daemon's own Core when its timestamp differs.
+
+Deleting every older copy removes useful build output beside a good newest candidate. The stale-copy selection acts on the newest candidate first.
+
+Mutating the shared host directory races another spawn and can change the files under a running worker. The private root keeps adoption local to one session.
+
+## where it fits
+
+Read SageFs.Core/HostCoreAdoption.fs from the binder comment through `decide`, `isStaleCopy` and `materialize`. Grug reads `daemon-worker-process-model` first for the process boundary. `run-app-delta-serialization`, `host-bound-reset` and `debug-hold-lifetime` explain what stays valid inside the worker after that spawn succeeds.
+
+## try it
+
+Give the host and candidate the same version. First use equal bytes with an older candidate timestamp. The candidate is adopted. Then change the bytes and keep the older timestamp. The candidate is stale. Make the different bytes newer, and the candidate is adopted.
+
+The decisive line is SageFs.Core/HostCoreAdoption.fs:189#STALE.
+
+```proof
+grep -n "let isStaleCopy" SageFs.Core/HostCoreAdoption.fs
+---
+193:  let isStaleCopy (host: BuildFacts) (candidate: BuildFacts) : bool =
+```
+
+The build widens the definition to the three-part condition. Read it beside the three arms of `decide`. The stale predicate exists so the daemon can repair the copy before spawn instead of merely refusing it.

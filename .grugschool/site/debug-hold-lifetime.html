@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>a debug ticket belongs to one living host</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="debug-hold-lifetime">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> a debug ticket belongs to one living host</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>docs/LIVE_TESTING_GUIDE.md:333#throwaway</code></li>
+            <li><code>SageFs.Core/DebugTestRequest.fs:89#host_not_answering</code></li>
+            <li><code>SageFs.Core/Timeouts.fs:745#debugContinuePark</code></li>
+            <li><code>SageFs.Core/DebugTestRequest.fs:429#bounds</code></li>
+            <li><code>SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="a-debug-ticket-belongs-to-one-living-host">a debug ticket belongs to one living host</h1>
+<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: debug-hold-liveness, silent-host-bound</span><span class="tag">needs: native-binder-boundary</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>A debug hold has a physical lifetime. The host holds one test and returns a pid and ticket. A confirming build uses a throwaway worker when a hold exists, so the session keeps the host and ticket (docs/LIVE_TESTING_GUIDE.md:333#throwaway). Swapping the session worker would destroy the process the debugger attached to.</p>
+<p>A silent host is still alive and still holds the test. <code>continue</code> ends with <code>host_not_answering</code> after a bounded park, and the ticket remains valid (SageFs.Core/DebugTestRequest.fs:89#host_not_answering, SageFs.Core/Timeouts.fs:745#debugContinuePark). The daemon bounds its own wait on the worker with one more grace (SageFs.Core/DebugTestRequest.fs:429#bounds, SageFs.Core/DebugTestRequest.fs:432#SilentHost.Wait.relayCeilingFor).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Swapping the worker during a debug hold destroys the process the debugger attached to. The ticket then answers <code>no_such_hold</code>.</p>
+<p>An unbounded <code>continue</code> waits forever when a breakpoint or inspector freezes the runtime. The bounded answer tells the person to release the host and ask again.</p>
+<p>Treating silence as death discards a valid ticket. The host may still be holding the test and may answer as soon as the debugger continues.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first, then <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> for the state that a host replacement clears. This page sits beside <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> because both mechanisms must preserve the process that owns live runtime state.</p>
+<h2 id="try-it">try it</h2>
+<p>Hold one test for a debugger and confirm an edit. The session worker keeps its pid while a throwaway worker runs the confirmation. Release the ticket and the original host answers. Freeze that host at a breakpoint and call <code>continue</code> again. The daemon returns <code>host_not_answering</code> after the park and grace.</p>
+<p>The decisive line is SageFs.Core/DebugTestRequest.fs:429#bounds.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;429,433p&#39; SageFs.Core/DebugTestRequest.fs</code></p>
+<p>It prints:</p><pre><code>/// Release the held test (the editor&#39;s debugger is attached) and wait for it to finish, up to `park`. The worker bounds its own
+/// wait on the host (`park` and a grace), and the daemon&#39;s wait on the worker ends one grace after that.
+let continueDebug (ops: SessionManagementOps) (sessionId: SessionId) (ticket: string) (park: TimeSpan) : Task&lt;DebugAnswer&gt; =
+  let ceiling = SilentHost.Wait.relayCeilingFor park Timeouts.debugHostAnswerGrace
+  askWorker ops sessionId (WorkerMessage.DebugTestContinue(ticket, park, newReplyId ())) (Some ceiling) (fun payload -&gt;</code></pre>
+<p>The cited file <code>SageFs.Core/DebugTestRequest.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/DebugTestRequest.fs">open SageFs.Core/DebugTestRequest.fs</a>.</p>
+</div>
+<p>The build widens the request to its relay ceiling. The worker bounds the host wait first, and the daemon bounds the worker wait second.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></p><pre class="mermaid">
+flowchart LR
+  A0["core adoption happens before the worker exists"]
+  H["you are here: a debug ticket belongs to one living host"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="debug-hold-lifetime" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The session worker cannot build while a ticket is open.</button></li><li><button type="button" class="opt" data-i="2">Swapping the session worker would destroy the host and ticket.</button></li><li><button type="button" class="opt" data-i="3">The held test needs a second host to finish its assertion.</button></li><li><button type="button" class="opt" data-i="4">The debugger attaches to every worker in the cohort.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. Swapping the session worker would destroy the host and ticket.</p><div class="why-answer"><b>why</b><p>The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-silent-host" data-q="debug-hold-lifetime/q-silent-host" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>What does host_not_answering establish about a silent test host?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The test failed because its debugger stopped responding.</button></li><li><button type="button" class="opt" data-i="2">The daemon lost the session record during a rebuild.</button></li><li><button type="button" class="opt" data-i="3">The process still holds the test and the ticket remains valid.</button></li><li><button type="button" class="opt" data-i="4">The host exited and the ticket can never be used again.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The process still holds the test and the ticket remains valid.</p><div class="why-answer"><b>why</b><p>A breakpoint stops managed execution without closing the transport, so silence describes a live host waiting for the debugger.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-debug-begin" data-q="debug-hold-lifetime/q-debug-begin" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>What does a successful debug begin establish?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The test has already passed under an attached debugger.</button></li><li><button type="button" class="opt" data-i="2">The session can replace its worker while the ticket stays open.</button></li><li><button type="button" class="opt" data-i="3">The host holds one test and returns its pid and ticket.</button></li><li><button type="button" class="opt" data-i="4">The daemon starts a second worker for every debugger in the cohort.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The host holds one test and returns its pid and ticket.</p><div class="why-answer"><b>why</b><p>The pid tells the editor which process to attach to, and the ticket binds every later release to that one hold.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-debug-repeat" data-q="debug-hold-lifetime/q-debug-repeat" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>Why can a repeated continue use the same ticket after host_not_answering?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The silent host lost the test and only keeps its socket open.</button></li><li><button type="button" class="opt" data-i="2">The ticket now belongs to the throwaway confirmation worker.</button></li><li><button type="button" class="opt" data-i="3">The daemon minted a replacement ticket and discarded the original host.</button></li><li><button type="button" class="opt" data-i="4">The live host still owns the hold and can answer after it thaws.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. The live host still owns the hold and can answer after it thaws.</p><div class="why-answer"><b>why</b><p>A silent host still owns its hold, so the daemon keeps the ticket valid until the host reports a real ending.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-debug-confirm" data-q="debug-hold-lifetime/q-debug-confirm" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q5 · </b>What must a confirming build preserve when a ticket is open?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The daemon's MCP session and every connected editor stream.</button></li><li><button type="button" class="opt" data-i="2">The session worker and the host process named by the ticket.</button></li><li><button type="button" class="opt" data-i="3">The app's metadata delta chain and its current semaphore owner.</button></li><li><button type="button" class="opt" data-i="4">A fresh worker, a new session id and a rebuilt test discovery list.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The session worker and the host process named by the ticket.</p><div class="why-answer"><b>why</b><p>The debugger and the held test live in the same process, so a confirmation must avoid replacing that process.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="debug-hold-lifetime"><span class="path-position">step 31 of 36</span> <span class="foot-before">before this: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></span> <span class="foot-next">next in the cave: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

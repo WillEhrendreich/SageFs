@@ -1,0 +1,969 @@
+GRUG SCHOOL BRIEF: SageFs.FsiHost
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (SageFs.FsiHost) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Write one topic for this project at .grugschool/topics/<name>.md, unless the measured facts below justify more. Each
+topic teaches the ideas a reader needs before changing this code, says why the code is that way, and says what goes
+wrong if the reader ignores it. Do not restate the file list. <name> is lowercase letters, digits and dashes, and
+should not start with project- (the chapter pages use that prefix; no gate checks this). An explanation topic has a floor of two ideas
+with no ceiling, and a runbook tutorial carries more. Do not write
+.grugschool/start.md: the entrance page is the owner's voice.
+
+Write each topic with an author heading and four short sections, in this order. The gate reads a section by its name
+and accepts every heading listed for it, so use one the gate accepts:
+
+  ## why                  why the code is shaped this way, and what the reader gains from that choice
+                          the gate also accepts ## why, ## why this exists, ## why it is shaped so
+  ## what breaks          what goes wrong if a reader changes it without knowing this
+                          the gate also accepts ## what breaks, ## what breaks without it, ## if it is red
+  ## where it fits        the parts and pages this joins, and where it sits in the flow of work
+                          the gate also accepts ## where it fits, ## where it sits, ## where this sits
+  ## try it               one trace the reader can follow, with a proof block or a citation that holds it
+                          the gate also accepts ## try it, ## do this, ## worked example
+
+Open with the idea. The gate reads these openers as a file walk and refuses them: 'the code', 'this gate', 'this file', 'the component', 'the program', 'this module', 'grug wants to know', 'a reader must', 'it provides'.
+Say the cause first, then the code that backs it. Cite a line only where it backs a sentence. A topic made
+of one sentence for each line of a file is a listing, and it teaches nothing the file does not already say.
+
+In ## where it fits, say what to read first. If a topic page that exists fits, write its slug in backticks and say what
+it teaches. Every backticked slug in that section should name a topic page that exists. This is a request for the
+reader: check does not validate the slugs.
+No topic page exists yet, so this section names none. Write no backticked slug until the gate has kept a topic.
+Do not write sentences about frontmatter keys a page lacks; name the real page instead.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys the parser accepts are tier, kind, concepts, requires, covers. Any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  kind: explanation            optional. One of tutorial, how-to, reference, explanation. A topic with no kind: is an explanation, the default the parser uses.
+  concepts: slug-a, slug-b     optional. Write at least two concepts for an explanation topic, one slug per idea the lesson teaches.
+                               There is no ceiling. A runbook tutorial across several files carries 5 or more. Behind every
+                               concept write its quiz question in .grugschool/quizzes/, its own heading in the .why.md beside it,
+                               and its own cold row. The gate names an explanation topic that declares fewer than two concepts.
+  requires: slug-c             optional. Concepts a reader must know first. The gate accepts a concept taught at or before this tier, including one this topic teaches itself: teach the concept at or before this level, or drop it from this topic's prerequisites.
+                               A topic that teaches what it requires goes quiet. Write the key only for a concept some topic
+                               teaches. A concept no topic teaches is a required-but-taught-nowhere finding: teach the concept in some topic, or drop it from this topic's prerequisites.
+                               In a one-pass school the topic being written can be that teacher, so the key stays usable.
+  covers: src/Core/Run.fs      optional. The source files this topic explains, comma separated. A topic may name several
+                               paths here, and a tutorial names every file its steps walk through. A topic with no line here
+                               explains no file, which the coverage half counts and the handoff puts in its work list
+
+After the frontmatter, a heading line starting with # that names the idea, then the four sections as ## headings.
+
+FOUR JOBS, ONE PAGE EACH
+
+Write kind: only when the page does a job other than explanation. A topic with no kind: is an explanation, which is
+the default the parser uses. The sections listed for a job are the minimum that job needs; an explanation may also
+carry where-it-fits and try-it, as the four teaching sections above ask. Choose the job before you write: tutorial,
+how-to, reference or explanation. The four are from Diátaxis: https://diataxis.fr/.
+
+  tutorial: ## do this or try it, ## you should see. Do not use ## why, ## what breaks on this job. Name at least 2 source files in covers:. Number the steps in the walk. A tutorial teaches by doing and leaves the why to an explanation page.
+  how-to: ## goal, ## steps. Do not use ## why, ## what breaks on this job. A how-to serves a reader who knows the idea and has a goal.
+  reference: ## what is here. Do not use ## why, ## what breaks, ## do this, ## steps, ## goal on this job. Reference is looked up and carries no why or what-breaks section.
+  explanation: ## why, ## what breaks. Do not use ## do this, ## steps, ## goal on this job. Explanation says why the code has its shape.
+
+A file walk that says no reason is reference, whatever badge it carries. A page that teaches the shape of a system is
+explanation. Write the reason on the explanation page and link the tutorial and the how-to to it.
+
+THE MULTI-FILE RUNBOOK TUTORIAL
+
+A tutorial may carry a reader through several source files in one run. This is the largest page a one-pass author can
+request. Ask for it when the measured facts show a path across files that a reader must follow in order. The shape is
+kind: tutorial, a numbered list of steps, at least 2 covers: paths and 5 or more concepts. The gate holds the
+concept floor through the pedagogy half. The covers and numbered steps are requests for the reader: the page-kind
+half measures them and never reds on them.
+
+  kind: tutorial
+  covers: src/cli/CliRunsReport.fs, src/compose/PilotReport.fs, src/cli/CliHost.fs
+  concepts: run-report, readout-session, hand-over, run-lock, leased-cores
+
+Write the steps as a numbered list, 1. then 2. then 3., in the order the reader runs them. Put the steps under the ## do
+this section the tutorial shape asks for, and say what the reader should see under ## you should see. Every path a step
+names sits on the covers: line, and every concept gets its own question and cold row. A tutorial leaves the main why
+to an explanation page and links to it from where it fits, while a short ### Why note under a step is welcome: the
+refined runbooks use those notes and page-kinds does not forbid them. Numbered parts under ## 1., ## 2. with ### Do
+this and ### You should see under each are also accepted.
+
+Keep the one-topic-for-this-project guidance for the ordinary explanation pages beside the runbook. The runbook is the
+one case where one page walks several files.
+
+WALK THE READER THROUGH THE STEPS
+
+A tutorial carries 2 guided walks. The gate asks for both: put a ::::::: walk under the ## do this section. Give every command a
+:::::: step, ask the reader to guess the result with a ::::: predict before it, and put the result under a :::: answer. The gate checks that the markers are present, not their order; close each block
+with one fewer colon than the block that holds it, in reverse order.
+
+Put the other ::::::: walk under a ## finish this section. Leave blanks in its steps for the reader to fill in, with
+the answers under :::: answer, so the reader runs the path again from memory.
+
+The gate reads ::::::: walk, ::::: predict, :::: answer and the ## finish this section, and names a tutorial that omits them. It does not check
+the step markers or the order; write those for the reader. Clear the findings the gate prints to get the page accepted.
+
+WHY DEPTH
+
+A deep ## why section carries at least 2 distinct anchored citations (path:line#token). The pedagogy half names a section under that floor; its key can be grandfathered while the source is written.
+add a second anchored citation (path:line#token) under ## why; 2 distinct anchors are required
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Write every citation as path:line#token, for example src/Core/Run.fs:42#appendEvent. The number must land on a
+   non-empty line and the token must be text on that exact line. A bare path:line is a finding: write a #token after
+   the number. Each numbered source line below carries a [cite: ...] suggestion whose token appears on that line and
+   nowhere else in the file, so a moved pointer cannot pass. Copy that whole citation, or choose another word from
+   the line that is unique in the file.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script.
+   Keep the expected block to 20 lines or fewer: a longer block is a finding whatever the command, and the gate says filter the command's output to the signal lines, then assert only the lines that come back
+
+A filtered grep proof and a self-test proof carry the same weight. Both assert literal lines the gate must print; pick
+the one whose output stays stable as the code moves. Example of a filtered grep proof:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+Where a gate offers --self-test, build it
+first with dotnet build <project> -c Release: the DLL is not in a clean checkout, and a proof command must run from
+the repository root without a build step. The whole-verdict form asserts every line the gate prints, including the
+GATE-VERDICT line. Write the PASS line you saw:
+GATE-VERDICT: PASS. A FAIL line cannot satisfy that expected text, because the gate runs the command and holds its
+output to the lines you wrote; GATE-VERDICT: FAIL differs from GATE-VERDICT: PASS and the proof goes red. A planted
+defect that turns the verdict red is what makes the proof falsifiable.
+
+A gate that prints many lines makes a whole-verdict proof brittle: one new line in its output stops the expected block
+from matching, even when the claim still holds. The stable form filters first. Pipe the self-test through grep -E on
+the signal lines and the verdict, and assert only what comes back:
+
+     ```proof
+     dotnet <gate.dll> --self-test | grep -E 'GATE-VERDICT|<signal>'
+     ---
+     GATE-VERDICT: PASS
+     <signal line you saw>
+     ```
+
+The filter names the lines that carry the claim; each stays a literal the gate must print. Keep the whole-verdict form
+for a gate whose output is one line.
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules, among others:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedge words: grug not sure, not sure, unsure, did not run, never ran, never run, not run, could not verify, cannot verify, not verified, unverified, grug guess, did not read, not reproduced, not tested, i think, probably, likely, maybe, perhaps, grug find no, grug did not find, grug grep. Settle the claim by running it, or drop it
+- the hedge list includes phrases about a run that did not happen, even when they describe a gate verdict. Write
+  that the gate refuses or returns its second verdict; do not write could not run or not run.
+- a hedge in a quiz row fails the gate. The quiz-hedges half reads every prompt and option with this same hedge list,
+  so a shrug in a .tsv file is a finding with its file and line.
+- no marketing words, no stock openers, no stock closers
+- avoid template sentences such as 'if a reader changes X, Y happens'; state the cause as a plain sentence. This is
+  a request; the prose gate names no such rule.
+
+QUESTIONS AND THEIR WHY
+
+Write one quiz file per topic at .grugschool/quizzes/<name>.tsv, where <name> is the topic's file name without .md,
+and put its why beside it at .grugschool/quizzes/<name>.why.md. A row tags the concept slug in the concept column, with its
+own id. The ## heading in .why.md is the question's id
+from the quiz file, not the prompt and not the
+concept slug; the gate names a heading it cannot match. Under it write a reason that adds a cause in your own words.
+The gate refuses a reason with fewer than 5 words, and one where 90 percent or more of its distinct words already appear in the prompt: write a reason under this question's id that adds a cause the question does not state, with at least 5 words and under 90 percent of its distinct words taken from the prompt.
+A question with an empty why teaches
+the option letter rather than the idea. Ask what changes when the seed changes, what a gate would miss and why the code
+has this shape. Questions about an exact flag or an exact number stay a small part of the set.
+
+The engine reads .why.md beside the quiz. A page that shows an answer with no why teaches the learner to remember the
+position of the right option, which is not what this school is for.
+
+FILE FORMATS YOU MUST COPY EXACTLY
+
+A concept is a short slug for the idea, not the topic's file name. Every page owes at least two ideas and there is no
+ceiling; a runbook across several files carries 5 or more when the path needs it, and each idea gets its own question,
+why heading and cold row. Pick a slug that names the idea, for example exact-cap or layer-edges, and never a slug equal
+to the topic's file name or to another concept.
+
+A quiz file carries this header, tab separated: id, difficulty, concept, kind, prompt, options, answer
+An id is a lowercase hyphenated slug. difficulty is a whole number from 1 to 6. concept is one of the topic's concept
+slugs. kind is choice or exact. prompt is the question. options are separated by a single | in this order; answer is
+the 1-based position of the right option for choice, or the exact expected text for exact. Write the question and the
+options in grug voice, about the idea and not the option letter.
+
+The cold file carries this header: tier, concept, item
+Write one row for each concept: the tier that gates it, the concept slug, and the quiz question id that tests it.
+
+The manifest carries this header: page, topic
+Each row is the source file path this topic explains, a tab, then the topic's file name without .md. The first field
+is the path, not a slug: copy it from the covers: line of the topic.
+
+THE GATE'S QUIZ AND COLD-ROW RULES
+
+A topic's quiz carries a question at difficulty equal to the topic's tier: a tier-3 topic needs a question at difficulty 3. The gate says: add one question at that difficulty to the quiz and write its reason in the .why.md sidecar.
+The gate holds every page to at least two concepts. It asks for one question at the topic's tier and refuses a question
+tagged with a concept the topic does not teach. Each declared concept owes its own question, its own why heading and its
+own cold row: the gate names a concept with no question and says 'add a row to the quiz of example-topic tagging example-concept'.
+Write one question per concept, so every idea has a check.
+
+The slot rule applies from 5 choice questions, and no slot may hold more than 40 percent of the answers: move the right option to other slots, so no slot holds more than 40 percent of the answers (the options may be reordered freely, the key is the number of the right one). A quiz with fewer than 5 choice questions is a small sample and carries no habit finding.
+The right option may be the single longest one in at most 50 percent of the questions: write the wrong options as long and as specific as the right one, so the right option is the longest in at most 50 percent of the questions
+
+Each concept a topic teaches owes a cold row at the tier that first teaches it: add a cold row for it at this tier. A row at an earlier tier is a finding: move the row to the tier that teaches it, or teach the concept earlier. A row for a concept no topic teaches is a finding: teach the concept in some topic, or drop the row.
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path>[, <path>...] ===
+
+A complete reply for one file has the header, then frontmatter, then a heading and the sections. Reply with the
+files themselves, not a description or a plan for writing them. For example:
+
+  === example-name explains src/Clock.fs ===
+  ---
+  tier: 3
+  ---
+
+  # the idea this topic teaches
+
+  ## why this exists
+
+  the real prose goes here
+
+<name> is the topic's file name without .md. <path> is a source file of this project that the topic explains, copied from
+the file list below. A topic may explain several files: list every path from its covers: line in the header, separated by
+commas and in the same order, so one header names them all. One-path headers stay valid. No file is explained twice across
+the reply. After the header, write the whole file, frontmatter first. Do not wrap a file in a code fence and write nothing
+between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 4
+lines of code: 1119
+project file: FsiHost.fsproj
+entry files (a program starts here):
+  SageFs.FsiHost/Program.fs
+references these projects of the repository: none
+referenced by these projects of the repository: none
+test projects that reference it: none
+folders by lines of code:
+  .: 4 files, 1119 lines
+files with a demon-watch sign (a place where behaviour hides):
+  SageFs.FsiHost/FsiProtocol.fs: reflection in 16 place(s) (line 274, 275, 276 and 13 more): reflection reads types while the program runs, so the compiler does not check what it does
+  SageFs.FsiHost/FcsQueries.fs: reflection in 1 place(s) (line 104): reflection reads types while the program runs, so the compiler does not check what it does
+  SageFs.FsiHost/Program.fs: reflection in 1 place(s) (line 272): reflection reads types while the program runs, so the compiler does not check what it does
+
+files in compile order (a file uses only what came before it):
+  SageFs.FsiHost/ConfigDsl.fs (4 lines of code)
+  SageFs.FsiHost/FsiProtocol.fs (588 lines of code)
+  SageFs.FsiHost/FcsQueries.fs (109 lines of code)
+  SageFs.FsiHost/Program.fs (418 lines of code)
+
+SOURCE: 4 of 4 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== SageFs.FsiHost/ConfigDsl.fs (10 lines)
+   1| namespace SageFs   [cite: SageFs.FsiHost/ConfigDsl.fs:1#namespace]
+   2| 
+   3| /// The `DirectoryConfig.empty` that existing `.SageFs/config.fsx` files are written against   [cite: SageFs.FsiHost/ConfigDsl.fs:3#existing]
+   4| /// (`{ DirectoryConfig.empty with AutoOpenNamespaces = false }`). Compiled ONLY into the isolated FSI host, where a   [cite: SageFs.FsiHost/ConfigDsl.fs:4#AutoOpenNamespaces]
+   5| /// config script is evaluated; the daemon has its own `DirectoryConfig` module for the file operations. Both point   [cite: SageFs.FsiHost/ConfigDsl.fs:5#operations]
+   6| /// at the one definition in DirectoryConfigDefaults, so the script's view of "the default" cannot drift.   [cite: SageFs.FsiHost/ConfigDsl.fs:6#definition]
+   7| [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]   [cite: SageFs.FsiHost/ConfigDsl.fs:7#CompilationRepresentationFlags]
+   8| module DirectoryConfig =
+   9|   let empty = DirectoryConfigDefaults.empty
+  10| 
+
+=== SageFs.FsiHost/FsiProtocol.fs (822 lines, cut after 250 lines)
+   1| /// Wire protocol between SageFs and an isolated FSI host process.   [cite: SageFs.FsiHost/FsiProtocol.fs:1#isolated]
+   2| ///
+   3| /// BCL + FSharp.Core ONLY. This single file is compiled into BOTH SageFs.Core and the per-SDK   [cite: SageFs.FsiHost/FsiProtocol.fs:3#single]
+   4| /// generated FSI host (see FsiHostBuild in SageFs.Core), and the host may reference nothing from   [cite: SageFs.FsiHost/FsiProtocol.fs:4#FsiHostBuild]
+   5| /// SageFs: that is what makes it impossible for a SageFs package or runtime to conflict with the   [cite: SageFs.FsiHost/FsiProtocol.fs:5#impossible]
+   6| /// user's code.
+   7| ///
+   8| /// It cannot drift, by construction:   [cite: SageFs.FsiHost/FsiProtocol.fs:8#construction]
+   9| ///   * the message types below are the ONLY definition of the protocol, shared by source between   [cite: SageFs.FsiHost/FsiProtocol.fs:9#shared]
+  10| ///     both sides, so a sender and a receiver can never disagree about a shape;   [cite: SageFs.FsiHost/FsiProtocol.fs:10#receiver]
+  11| ///   * the codec is generic over those types (F# reflection): case names and field names on the wire   [cite: SageFs.FsiHost/FsiProtocol.fs:11#those]
+  12| ///     ARE the type's own names, there is not one hand-written wire string, and adding a case or a   [cite: SageFs.FsiHost/FsiProtocol.fs:12#adding]
+  13| ///     field changes encoding and decoding together;   [cite: SageFs.FsiHost/FsiProtocol.fs:13#decoding]
+  14| ///   * consumers pattern-match on the DUs, so the compiler enforces exhaustiveness at every use;   [cite: SageFs.FsiHost/FsiProtocol.fs:14#exhaustiveness]
+  15| ///   * `checkSupported` proves every type the protocol mentions is representable, and runs at host   [cite: SageFs.FsiHost/FsiProtocol.fs:15#proves]
+  16| ///     start (fail closed) and in the tests.   [cite: SageFs.FsiHost/FsiProtocol.fs:16#closed]
+  17| ///
+  18| /// Framing: one JSON object per line (JSON escapes newlines, so a message never contains a raw one).   [cite: SageFs.FsiHost/FsiProtocol.fs:18#newlines]
+  19| module SageFs.FsiHost.FsiProtocol   [cite: SageFs.FsiHost/FsiProtocol.fs:19#FsiProtocol]
+  20| 
+  21| open System
+  22| open System.IO
+  23| open System.Text
+  24| open System.Text.Json
+  25| open Microsoft.FSharp.Reflection   [cite: SageFs.FsiHost/FsiProtocol.fs:25#Microsoft]
+  26| open SageFs
+  27| open SageFs.Features   [cite: SageFs.FsiHost/FsiProtocol.fs:27#Features]
+  28| 
+  29| type DiagnosticSeverity =
+  30|   | DiagHidden   [cite: SageFs.FsiHost/FsiProtocol.fs:30#DiagHidden]
+  31|   | DiagInfo   [cite: SageFs.FsiHost/FsiProtocol.fs:31#DiagInfo]
+  32|   | DiagWarning   [cite: SageFs.FsiHost/FsiProtocol.fs:32#DiagWarning]
+  33|   | DiagError   [cite: SageFs.FsiHost/FsiProtocol.fs:33#DiagError]
+  34| 
+  35| type FsiDiagnostic =
+  36|   { Severity: DiagnosticSeverity
+  37|     ErrorNumber: int   [cite: SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber]
+  38|     Subcategory: string   [cite: SageFs.FsiHost/FsiProtocol.fs:38#Subcategory]
+  39|     Message: string
+  40|     StartLine: int   [cite: SageFs.FsiHost/FsiProtocol.fs:40#StartLine]
+  41|     StartColumn: int   [cite: SageFs.FsiHost/FsiProtocol.fs:41#StartColumn]
+  42|     EndLine: int   [cite: SageFs.FsiHost/FsiProtocol.fs:42#EndLine]
+  43|     EndColumn: int }   [cite: SageFs.FsiHost/FsiProtocol.fs:43#EndColumn]
+  44| 
+  45| /// How a submission ended. Compile errors arrive as `EvalFailed` plus diagnostics.   [cite: SageFs.FsiHost/FsiProtocol.fs:45#errors]
+  46| type EvalOutcome =
+  47|   | EvalSucceeded   [cite: SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded]
+  48|   | EvalFailed of message: string
+  49|   | EvalInterrupted   [cite: SageFs.FsiHost/FsiProtocol.fs:49#EvalInterrupted]
+  50|   /// The eval was still queued behind another one when its caller cancelled it: it never ran, nothing was evaluated.
+  51|   | EvalNeverRan
+  52| 
+  53| type OutputStream =
+  54|   | StdOut   [cite: SageFs.FsiHost/FsiProtocol.fs:54#StdOut]
+  55|   | StdErr   [cite: SageFs.FsiHost/FsiProtocol.fs:55#StdErr]
+  56| 
+  57| /// What a boolean feature gate (`_SageFsHotReload`, `_SageFsCompExpr`) holds in the session.   [cite: SageFs.FsiHost/FsiProtocol.fs:57#_SageFsHotReload]
+  58| type FlagReading =
+  59|   | FlagWasUnbound   [cite: SageFs.FsiHost/FsiProtocol.fs:59#FlagWasUnbound]
+  60|   | FlagWasBool of value: bool   [cite: SageFs.FsiHost/FsiProtocol.fs:60#FlagWasBool]
+  61|   | FlagWasNotBool of typeName: string   [cite: SageFs.FsiHost/FsiProtocol.fs:61#FlagWasNotBool]
+  62| 
+  63| /// What a bound name holds, as display text (a value itself cannot cross the process boundary).   [cite: SageFs.FsiHost/FsiProtocol.fs:63#boundary]
+  64| type ValueReading =
+  65|   | ValueUnbound   [cite: SageFs.FsiHost/FsiProtocol.fs:65#ValueUnbound]
+  66|   | ValueText of typeName: string * text: string   [cite: SageFs.FsiHost/FsiProtocol.fs:66#ValueText]
+  67| 
+  68| /// How a symbol occurs in checked code (a DU, not a bool: a use is not merely "not a definition").   [cite: SageFs.FsiHost/FsiProtocol.fs:68#occurs]
+  69| type WireSymbolUse =
+  70|   | WireDefinition   [cite: SageFs.FsiHost/FsiProtocol.fs:70#WireDefinition]
+  71|   | WireUsage   [cite: SageFs.FsiHost/FsiProtocol.fs:71#WireUsage]
+  72| 
+  73| /// A resolved symbol occurrence, for the live-testing dependency graph.   [cite: SageFs.FsiHost/FsiProtocol.fs:73#occurrence]
+  74| type WireSymbolRef =
+  75|   { SymbolFullName: string   [cite: SageFs.FsiHost/FsiProtocol.fs:75#SymbolFullName]
+  76|     Use: WireSymbolUse
+  77|     FilePath: string   [cite: SageFs.FsiHost/FsiProtocol.fs:77#FilePath]
+  78|     Line: int }
+  79| 
+  80| /// One completion candidate. The glyph is FCS's own case name for it, mapped back by SageFs's exhaustive   [cite: SageFs.FsiHost/FsiProtocol.fs:80#mapped]
+  81| /// `ofGlyph`; the (possibly expensive) description is fetched on demand with `Describe`.   [cite: SageFs.FsiHost/FsiProtocol.fs:81#expensive]
+  82| type WireCompletion =
+  83|   { DisplayText: string   [cite: SageFs.FsiHost/FsiProtocol.fs:83#DisplayText]
+  84|     ReplacementText: string   [cite: SageFs.FsiHost/FsiProtocol.fs:84#ReplacementText]
+  85|     Glyph: string }
+  86| 
+  87| /// Why the host could not list candidates at the caret. An empty list means there are none; these mean it could not look.   [cite: SageFs.FsiHost/FsiProtocol.fs:87#these]
+  88| type CompletionFailure =
+  89|   /// FCS recovered from an error and flagged the declaration list as an error (`IsError`).   [cite: SageFs.FsiHost/FsiProtocol.fs:89#declaration]
+  90|   | ListingFlaggedError   [cite: SageFs.FsiHost/FsiProtocol.fs:90#ListingFlaggedError]
+  91|   /// The check raised; the message is the exception's.   [cite: SageFs.FsiHost/FsiProtocol.fs:91#exception]
+  92|   | CheckRaised of message: string   [cite: SageFs.FsiHost/FsiProtocol.fs:92#CheckRaised]
+  93| 
+  94| /// Why a config.fsx expression did not produce a DirectoryConfig.
+  95| type ConfigFailure =
+  96|   | ConfigDoesNotCompile of diagnostics: FsiDiagnostic list   [cite: SageFs.FsiHost/FsiProtocol.fs:96#ConfigDoesNotCompile]
+  97|   | ConfigWrongType of typeName: string   [cite: SageFs.FsiHost/FsiProtocol.fs:97#ConfigWrongType]
+  98|   | ConfigNoValue   [cite: SageFs.FsiHost/FsiProtocol.fs:98#ConfigNoValue]
+  99|   | ConfigThrew of message: string   [cite: SageFs.FsiHost/FsiProtocol.fs:99#ConfigThrew]
+ 100| 
+ 101| type ConfigOutcome =
+ 102|   | ConfigEvaluated of config: DirectoryConfig   [cite: SageFs.FsiHost/FsiProtocol.fs:102#ConfigEvaluated]
+ 103|   | ConfigRejected of failure: ConfigFailure   [cite: SageFs.FsiHost/FsiProtocol.fs:103#ConfigRejected]
+ 104| 
+ 105| /// How a clicked getter was kept from doing harm, said on the row so "no I/O containment here" always comes with its reason.   [cite: SageFs.FsiHost/FsiProtocol.fs:105#always]
+ 106| type Containment =
+ 107|   /// It ran on a thread under this syscall filter (and a deadline).
+ 108|   | ContainedBy of policy: SandboxPolicy   [cite: SageFs.FsiHost/FsiProtocol.fs:108#SandboxPolicy]
+ 109|   /// It ran on a thread under a deadline only: no syscall filter could be installed here, for this reason.   [cite: SageFs.FsiHost/FsiProtocol.fs:109#installed]
+ 110|   | NotContained of why: SandboxUnavailable   [cite: SageFs.FsiHost/FsiProtocol.fs:110#SandboxUnavailable]
+ 111| 
+ 112| /// Why a click on a "not evaluated" row was not run: the walk mode the session is in already settled it.   [cite: SageFs.FsiHost/FsiProtocol.fs:112#settled]
+ 113| type MemberRefusal =
+ 114|   /// Everything mode ran every getter already, so there is nothing left to click.
+ 115|   | EveryGetterAlreadyRan
+ 116|   /// Off mode does not open class instances, so there is no row to click.
+ 117|   | ClassesAreCollapsed
+ 118| 
+ 119| /// Why a click could not be asked of a session at all.
+ 120| type MemberUnavailableReason =
+ 121|   /// The session's FSI lives in the worker's own process, where there is no host to contain a getter in.
+ 122|   | NoIsolatedHost
+ 123|   /// The session's host is gone, for this reason.
+ 124|   | HostNotRunning of reason: string
+ 125| 
+ 126| /// What a click on a "not evaluated" row came to.   [cite: SageFs.FsiHost/FsiProtocol.fs:126#came]
+ 127| type MemberOutcome =
+ 128|   /// The binding walked again with the clicked member run (or the reason it was not).
+ 129|   | MemberShown of binding: LiveValueTree.LiveBindingValue * containment: Containment * guards: GuardOutcome   [cite: SageFs.FsiHost/FsiProtocol.fs:129#LiveBindingValue]
+ 130|   /// The session has no binding of that name any more (a reset or a rebind between the pane and the click).   [cite: SageFs.FsiHost/FsiProtocol.fs:130#rebind]
+ 131|   | BindingNotFound of name: string   [cite: SageFs.FsiHost/FsiProtocol.fs:131#BindingNotFound]
+ 132|   /// The session's walk mode makes the click meaningless, and says so.   [cite: SageFs.FsiHost/FsiProtocol.fs:132#meaningless]
+ 133|   | MemberRefused of refusal: MemberRefusal   [cite: SageFs.FsiHost/FsiProtocol.fs:133#MemberRefused]
+ 134|   /// The click could not be put to the session, and says why.
+ 135|   | MemberUnavailable of reason: MemberUnavailableReason
+ 136| 
+ 137| type Request =
+ 138|   | Eval of id: int64 * code: string
+ 139|   /// Evaluate a config.fsx expression (in the host, never in the daemon) and answer with the DirectoryConfig it builds.   [cite: SageFs.FsiHost/FsiProtocol.fs:139#daemon]
+ 140|   | EvalConfig of id: int64 * content: string   [cite: SageFs.FsiHost/FsiProtocol.fs:140#EvalConfig]
+ 141|   | ReadFlag of id: int64 * name: string   [cite: SageFs.FsiHost/FsiProtocol.fs:141#ReadFlag]
+ 142|   | ReadValue of id: int64 * name: string   [cite: SageFs.FsiHost/FsiProtocol.fs:142#ReadValue]
+ 143|   /// The session's bound values as an expanded, bounded tree (the dashboard's watch window). The client picks the generation.   [cite: SageFs.FsiHost/FsiProtocol.fs:143#dashboard]
+ 144|   | ReadLiveValues of id: int64 * generation: int64   [cite: SageFs.FsiHost/FsiProtocol.fs:144#ReadLiveValues]
+ 145|   /// Run ONE getter the live-values walk listed as "not evaluated", under containment, and answer with that binding walked   [cite: SageFs.FsiHost/FsiProtocol.fs:145#listed]
+ 146|   /// again. `path` is the labels from the binding down to the member. Answered beside the session thread: a getter that   [cite: SageFs.FsiHost/FsiProtocol.fs:146#labels]
+ 147|   /// never returns must never hold up an eval.
+ 148|   | EvaluateMember of id: int64 * binding: string * path: string list   [cite: SageFs.FsiHost/FsiProtocol.fs:148#EvaluateMember]
+ 149|   /// Choose how much of a class the live-values walk may run, from now on. The host keeps it for the life of the session.   [cite: SageFs.FsiHost/FsiProtocol.fs:149#Choose]
+ 150|   | SetWalkMode of id: int64 * mode: LiveValueTree.WalkMode   [cite: SageFs.FsiHost/FsiProtocol.fs:150#SetWalkMode]
+ 151|   /// Parse + type-check a snippet against the session's current state and report diagnostics.   [cite: SageFs.FsiHost/FsiProtocol.fs:151#snippet]
+ 152|   | Check of id: int64 * text: string
+ 153|   /// Like Check, plus the symbol references of error-free code (the live-testing cycle's type-check effect).   [cite: SageFs.FsiHost/FsiProtocol.fs:153#references]
+ 154|   | CheckWithSymbols of id: int64 * filePath: string * text: string   [cite: SageFs.FsiHost/FsiProtocol.fs:154#CheckWithSymbols]
+ 155|   /// Completion candidates for the caret position; unsorted (SageFs ranks them).   [cite: SageFs.FsiHost/FsiProtocol.fs:155#position]
+ 156|   | Complete of id: int64 * text: string * caret: int
+ 157|   /// The description of one candidate from the most recent Complete (`completionsId` is that request's id).   [cite: SageFs.FsiHost/FsiProtocol.fs:157#recent]
+ 158|   | Describe of id: int64 * completionsId: int64 * index: int
+ 159|   /// Start the agent (hot reload + live testing) that lives beside the user's code: load the projects, register the   [cite: SageFs.FsiHost/FsiProtocol.fs:159#projects]
+ 160|   /// resolver. Answered with what could not be loaded. Every other agent request needs this first.   [cite: SageFs.FsiHost/FsiProtocol.fs:160#resolver]
+ 161|   | AgentStart of id: int64 * init: HostAgent.AgentInit   [cite: SageFs.FsiHost/FsiProtocol.fs:161#AgentInit]
+ 162|   /// The agent's work after an eval: register or detour the redefined methods, then look for tests.   [cite: SageFs.FsiHost/FsiProtocol.fs:162#redefined]
+ 163|   | AgentAfterEval of id: int64 * request: HostAgent.AfterEval
+ 164|   /// Scan what the process has loaded for tests.   [cite: SageFs.FsiHost/FsiProtocol.fs:164#Scan]
+ 165|   | AgentDiscoverLoaded of id: int64   [cite: SageFs.FsiHost/FsiProtocol.fs:165#AgentDiscoverLoaded]
+ 166|   /// The simple names of the assemblies the process has loaded.   [cite: SageFs.FsiHost/FsiProtocol.fs:166#assemblies]
+ 167|   | AgentLoadedAssemblies of id: int64
+ 168|   /// The coverage recorded since the last take (resets it).   [cite: SageFs.FsiHost/FsiProtocol.fs:168#recorded]
+ 169|   | AgentTakeCoverage of id: int64   [cite: SageFs.FsiHost/FsiProtocol.fs:169#AgentTakeCoverage]
+ 170|   /// Run one test. Runs beside the session thread, so a long test never blocks evals or completions.
+ 171|   | AgentRunTest of id: int64 * test: LiveTesting.TestCase
+ 172|   /// Hold one test for a debugger. Answered at once with the process to attach to and the ticket that releases the test.   [cite: SageFs.FsiHost/FsiProtocol.fs:172#releases]
+ 173|   | AgentDebugBegin of id: int64 * test: LiveTesting.TestCase
+ 174|   /// Release a held test (the editor's debugger is attached), then wait up to `park` for it to finish. Runs beside the   [cite: SageFs.FsiHost/FsiProtocol.fs:174#attached]
+ 175|   /// session thread, like AgentRunTest: a test stopped on a breakpoint must not freeze evals.   [cite: SageFs.FsiHost/FsiProtocol.fs:175#breakpoint]
+ 176|   | AgentDebugContinue of id: int64 * ticket: HostAgent.TestDebug.DebugTicket * park: TimeSpan   [cite: SageFs.FsiHost/FsiProtocol.fs:176#DebugTicket]
+ 177|   /// Where each named module value's reads went, and which readers ran (hot reload rule 2).   [cite: SageFs.FsiHost/FsiProtocol.fs:177#went]
+ 178|   | AgentValueReads of id: int64 * values: string list
+ 179|   /// Where rule 2's reflection reads stand. Answered beside the session thread.   [cite: SageFs.FsiHost/FsiProtocol.fs:179#stand]
+ 180|   | AgentReflectionReads of id: int64
+ 181|   /// Switch the reflection read mode of the running app. Answered beside the session thread.   [cite: SageFs.FsiHost/FsiProtocol.fs:181#Switch]
+ 182|   | AgentSetReflectionMode of id: int64 * mode: SageFs.Middleware.ValueReads.ReflectionReadMode   [cite: SageFs.FsiHost/FsiProtocol.fs:182#AgentSetReflectionMode]
+ 183|   /// Wait until every probe has been sighted (the patched function's new body ran, or a newer save replaced it) or the   [cite: SageFs.FsiHost/FsiProtocol.fs:183#function]
+ 184|   /// bound passes, then say what is known. Answered beside the session thread: a wait must never hold up a save.   [cite: SageFs.FsiHost/FsiProtocol.fs:184#passes]
+ 185|   | AgentAwaitEntries of id: int64 * probes: int64 list * bound: TimeSpan   [cite: SageFs.FsiHost/FsiProtocol.fs:185#AgentAwaitEntries]
+ 186|   /// Interrupt the eval of this request (the id its `Eval` carried), and no other: if it is the running one it is cancelled, if it   [cite: SageFs.FsiHost/FsiProtocol.fs:186#carried]
+ 187|   /// is still queued it is answered `EvalNeverRan` and skipped, and if it has answered already nothing happens.   [cite: SageFs.FsiHost/FsiProtocol.fs:187#skipped]
+ 188|   | Interrupt of id: int64
+ 189|   | Shutdown   [cite: SageFs.FsiHost/FsiProtocol.fs:189#Shutdown]
+ 190| 
+ 191| type Response =
+ 192|   | Ready of runtime: string * fsharpCore: string   [cite: SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore]
+ 193|   /// How a submission ended, with what it cost in the host: the time around the eval, the bytes allocated and the GC counts.   [cite: SageFs.FsiHost/FsiProtocol.fs:193#allocated]
+ 194|   | EvalResult of id: int64 * outcome: EvalOutcome * diagnostics: FsiDiagnostic list * cost: EvalCost
+ 195|   | FlagResult of id: int64 * reading: FlagReading   [cite: SageFs.FsiHost/FsiProtocol.fs:195#FlagResult]
+ 196|   | ValueResult of id: int64 * reading: ValueReading   [cite: SageFs.FsiHost/FsiProtocol.fs:196#ValueResult]
+ 197|   | LiveValuesResult of id: int64 * snapshot: LiveValueTree.LiveValueSnapshot   [cite: SageFs.FsiHost/FsiProtocol.fs:197#LiveValueSnapshot]
+ 198|   | MemberResult of id: int64 * outcome: MemberOutcome   [cite: SageFs.FsiHost/FsiProtocol.fs:198#MemberResult]
+ 199|   | WalkModeSet of id: int64 * mode: LiveValueTree.WalkMode   [cite: SageFs.FsiHost/FsiProtocol.fs:199#WalkModeSet]
+ 200|   | CheckResult of id: int64 * diagnostics: FsiDiagnostic list   [cite: SageFs.FsiHost/FsiProtocol.fs:200#CheckResult]
+ 201|   | SymbolsResult of id: int64 * diagnostics: FsiDiagnostic list * symbols: WireSymbolRef list   [cite: SageFs.FsiHost/FsiProtocol.fs:201#SymbolsResult]
+ 202|   | CompletionsResult of id: int64 * items: WireCompletion list   [cite: SageFs.FsiHost/FsiProtocol.fs:202#CompletionsResult]
+ 203|   | CompletionsFailed of id: int64 * failure: CompletionFailure   [cite: SageFs.FsiHost/FsiProtocol.fs:203#CompletionsFailed]
+ 204|   | DescriptionResult of id: int64 * text: string   [cite: SageFs.FsiHost/FsiProtocol.fs:204#DescriptionResult]
+ 205|   | ConfigResult of id: int64 * outcome: ConfigOutcome   [cite: SageFs.FsiHost/FsiProtocol.fs:205#ConfigResult]
+ 206|   | AgentStartResult of id: int64 * started: HostAgent.AgentStarted   [cite: SageFs.FsiHost/FsiProtocol.fs:206#AgentStartResult]
+ 207|   | AgentAfterEvalResult of id: int64 * report: HostAgent.AfterEvalReport   [cite: SageFs.FsiHost/FsiProtocol.fs:207#AgentAfterEvalResult]
+ 208|   | AgentDiscoveryResult of id: int64 * discovery: HostAgent.Discovery   [cite: SageFs.FsiHost/FsiProtocol.fs:208#AgentDiscoveryResult]
+ 209|   | AgentTestResult of id: int64 * result: LiveTesting.TestResult   [cite: SageFs.FsiHost/FsiProtocol.fs:209#AgentTestResult]
+ 210|   | AgentDebugBeginResult of id: int64 * answer: HostAgent.TestDebug.DebugBegin   [cite: SageFs.FsiHost/FsiProtocol.fs:210#AgentDebugBeginResult]
+ 211|   | AgentDebugContinueResult of id: int64 * progress: HostAgent.TestDebug.DebugProgress   [cite: SageFs.FsiHost/FsiProtocol.fs:211#AgentDebugContinueResult]
+ 212|   | AgentLoadedAssembliesResult of id: int64 * names: string list   [cite: SageFs.FsiHost/FsiProtocol.fs:212#AgentLoadedAssembliesResult]
+ 213|   | AgentCoverageResult of id: int64 * coverage: HostAgent.CoverageReading   [cite: SageFs.FsiHost/FsiProtocol.fs:213#AgentCoverageResult]
+ 214|   | AgentValueReadsResult of id: int64 * evidence: SageFs.Middleware.ValueReads.ValueEvidence list   [cite: SageFs.FsiHost/FsiProtocol.fs:214#AgentValueReadsResult]
+ 215|   | AgentReflectionReadsResult of id: int64 * report: SageFs.Middleware.ValueReads.ReflectionReadsReport   [cite: SageFs.FsiHost/FsiProtocol.fs:215#AgentReflectionReadsResult]
+ 216|   | AgentEntriesResult of id: int64 * reading: SageFs.Middleware.EntryProbes.EntryReading   [cite: SageFs.FsiHost/FsiProtocol.fs:216#AgentEntriesResult]
+ 217|   /// An agent request the host cannot serve (it was not started, or the request failed): the reason, never a guess.   [cite: SageFs.FsiHost/FsiProtocol.fs:217#serve]
+ 218|   | AgentRefused of id: int64 * reason: string
+ 219|   | Output of stream: OutputStream * text: string   [cite: SageFs.FsiHost/FsiProtocol.fs:219#stream]
+ 220| 
+ 221| /// Why a message could not be encoded/decoded. A typed union (never a bare string) so callers can match on the   [cite: SageFs.FsiHost/FsiProtocol.fs:221#encoded]
+ 222| /// reason; `describeError` is the one place that turns it into text.
+ 223| type ProtocolError =
+ 224|   | NotJson of message: string
+ 225|   | MissingField of field: string
+ 226|   | WrongShape of expected: string * found: string
+ 227|   | UnknownCase of typeName: string * caseName: string
+ 228|   | NotRepresentable of typeName: string
+ 229| 
+ 230| let describeError (error: ProtocolError) : string =
+ 231|   match error with
+ 232|   | NotJson message -> sprintf "not valid JSON: %s" message
+ 233|   | MissingField field -> sprintf "missing field '%s'" field   [cite: SageFs.FsiHost/FsiProtocol.fs:233#missing]
+ 234|   | WrongShape(expected, found) -> sprintf "expected %s but found %s" expected found
+ 235|   | UnknownCase(typeName, caseName) -> sprintf "unknown case '%s' of %s" caseName typeName   [cite: SageFs.FsiHost/FsiProtocol.fs:235#unknown]
+ 236|   | NotRepresentable typeName -> sprintf "protocol type %s is not representable on the wire" typeName
+ 237| 
+ 238| // ---- generic codec -------------------------------------------------------------------------
+ 239| 
+ 240| /// Builds an F# list or an array of a runtime-known element type from boxed items. Reached through a generic class   [cite: SageFs.FsiHost/FsiProtocol.fs:240#Builds]
+ 241| /// behind an interface (not a reflected method name), so there is no lookup-by-string to go stale. One instance per   [cite: SageFs.FsiHost/FsiProtocol.fs:241#reflected]
+ 242| /// element type, made once when the type's plan is made.   [cite: SageFs.FsiHost/FsiProtocol.fs:242#made]
+ 243| type private ICollectionBuilder =
+ 244|   abstract MakeList: ResizeArray<obj> -> obj
+ 245|   abstract MakeArray: ResizeArray<obj> -> obj
+ 246| 
+ 247| type private CollectionBuilderOf<'T>() =
+ 248|   interface ICollectionBuilder with
+ 249|     member _.MakeList(items: ResizeArray<obj>) : obj =
+ 250|       let mutable list: 'T list = []
+
+=== SageFs.FsiHost/FcsQueries.fs (138 lines)
+   1| /// The compiler-service queries the isolated host answers (diagnostics, symbol references, completion   [cite: SageFs.FsiHost/FcsQueries.fs:1#references]
+   2| /// candidates). Compiled ONLY into the host, against the SDK's own FSharp.Compiler.Service, and returning wire   [cite: SageFs.FsiHost/FcsQueries.fs:2#returning]
+   3| /// types from FsiProtocol: no FCS object ever crosses the process boundary, and SageFs needs no FCS to ask.   [cite: SageFs.FsiHost/FcsQueries.fs:3#boundary]
+   4| module SageFs.FsiHost.FcsQueries   [cite: SageFs.FsiHost/FcsQueries.fs:4#FcsQueries]
+   5| 
+   6| open System
+   7| open FSharp.Compiler.CodeAnalysis   [cite: SageFs.FsiHost/FcsQueries.fs:7#CodeAnalysis]
+   8| open FSharp.Compiler.Diagnostics
+   9| open FSharp.Compiler.EditorServices   [cite: SageFs.FsiHost/FcsQueries.fs:9#EditorServices]
+  10| open FSharp.Compiler.Interactive.Shell   [cite: SageFs.FsiHost/FcsQueries.fs:10#Interactive]
+  11| open Microsoft.FSharp.Reflection   [cite: SageFs.FsiHost/FcsQueries.fs:11#Microsoft]
+  12| open SageFs
+  13| open SageFs.FsiHost.FsiProtocol
+  14| 
+  15| let private severityOf (severity: FSharpDiagnosticSeverity) : DiagnosticSeverity =
+  16|   match severity with
+  17|   | FSharpDiagnosticSeverity.Hidden -> DiagHidden   [cite: SageFs.FsiHost/FcsQueries.fs:17#DiagHidden]
+  18|   | FSharpDiagnosticSeverity.Info -> DiagInfo   [cite: SageFs.FsiHost/FcsQueries.fs:18#DiagInfo]
+  19|   | FSharpDiagnosticSeverity.Warning -> DiagWarning   [cite: SageFs.FsiHost/FcsQueries.fs:19#DiagWarning]
+  20|   | FSharpDiagnosticSeverity.Error -> DiagError
+  21| 
+  22| let toWire (d: FSharpDiagnostic) : FsiDiagnostic =
+  23|   { Severity = severityOf d.Severity
+  24|     ErrorNumber = d.ErrorNumber   [cite: SageFs.FsiHost/FcsQueries.fs:24#ErrorNumber]
+  25|     Subcategory = d.Subcategory   [cite: SageFs.FsiHost/FcsQueries.fs:25#Subcategory]
+  26|     Message = d.Message
+  27|     StartLine = d.StartLine
+  28|     StartColumn = d.StartColumn   [cite: SageFs.FsiHost/FcsQueries.fs:28#StartColumn]
+  29|     EndLine = d.EndLine   [cite: SageFs.FsiHost/FcsQueries.fs:29#EndLine]
+  30|     EndColumn = d.EndColumn }   [cite: SageFs.FsiHost/FcsQueries.fs:30#EndColumn]
+  31| 
+  32| /// All diagnostics of a parse + check, in the same order and de-duplicated the same way SageFs reports them in-process.   [cite: SageFs.FsiHost/FcsQueries.fs:32#duplicated]
+  33| let private diagnosticsOf (parse: FSharpParseFileResults) (typed: FSharpCheckFileResults) (glob: FSharpCheckProjectResults) =   [cite: SageFs.FsiHost/FcsQueries.fs:33#FSharpCheckProjectResults]
+  34|   parse.Diagnostics
+  35|   |> Seq.append typed.Diagnostics
+  36|   |> Seq.append glob.Diagnostics
+  37|   |> Seq.map toWire
+  38|   |> Seq.distinct   [cite: SageFs.FsiHost/FcsQueries.fs:38#distinct]
+  39|   |> Seq.toList
+  40| 
+  41| let check (session: FsiEvaluationSession) (text: string) : FsiDiagnostic list =
+  42|   let parse, typed, glob = session.ParseAndCheckInteraction text
+  43|   diagnosticsOf parse typed glob
+  44| 
+  45| /// Diagnostics plus, for error-free code, every symbol definition and use (opens excluded): the live-testing   [cite: SageFs.FsiHost/FcsQueries.fs:45#definition]
+  46| /// dependency graph's input.   [cite: SageFs.FsiHost/FcsQueries.fs:46#dependency]
+  47| let checkWithSymbols (session: FsiEvaluationSession) (filePath: string) (text: string) : FsiDiagnostic list * WireSymbolRef list =   [cite: SageFs.FsiHost/FcsQueries.fs:47#checkWithSymbols]
+  48|   let parse, typed, glob = session.ParseAndCheckInteraction text
+  49|   let diagnostics = diagnosticsOf parse typed glob
+  50|   let hasErrors = diagnostics |> List.exists (fun d -> d.Severity = DiagError)   [cite: SageFs.FsiHost/FcsQueries.fs:50#exists]
+  51|   let symbols =
+  52|     match hasErrors with
+  53|     | true -> []
+  54|     | false ->
+  55|       typed.GetAllUsesOfAllSymbolsInFile()   [cite: SageFs.FsiHost/FcsQueries.fs:55#GetAllUsesOfAllSymbolsInFile]
+  56|       |> Seq.choose (fun symbolUse ->   [cite: SageFs.FsiHost/FcsQueries.fs:56#choose]
+  57|         match symbolUse.IsFromOpenStatement with   [cite: SageFs.FsiHost/FcsQueries.fs:57#IsFromOpenStatement]
+  58|         | true -> None
+  59|         | false ->
+  60|           Some
+  61|             { SymbolFullName = symbolUse.Symbol.FullName   [cite: SageFs.FsiHost/FcsQueries.fs:61#SymbolFullName]
+  62|               Use = (if symbolUse.IsFromDefinition then WireDefinition else WireUsage)   [cite: SageFs.FsiHost/FcsQueries.fs:62#IsFromDefinition]
+  63|               FilePath = filePath   [cite: SageFs.FsiHost/FcsQueries.fs:63#FilePath]
+  64|               Line = symbolUse.Range.StartLine })   [cite: SageFs.FsiHost/FcsQueries.fs:64#Range]
+  65|       |> Seq.toList
+  66|   diagnostics, symbols
+  67| 
+  68| /// Evaluate a config.fsx expression in this session and hand back the DirectoryConfig it builds. The script's   [cite: SageFs.FsiHost/FcsQueries.fs:68#expression]
+  69| /// `DirectoryConfig.empty` / `LoadStrategy` come from this host's own assembly (ConfigDsl.fs), so the value is the   [cite: SageFs.FsiHost/FcsQueries.fs:69#LoadStrategy]
+  70| /// real thing, and the daemon never runs the user's script.   [cite: SageFs.FsiHost/FcsQueries.fs:70#daemon]
+  71| let evalConfig (session: FsiEvaluationSession) (content: string) : ConfigOutcome =   [cite: SageFs.FsiHost/FcsQueries.fs:71#ConfigOutcome]
+  72|   try
+  73|     session.EvalInteractionNonThrowing "open SageFs;;" |> ignore   [cite: SageFs.FsiHost/FcsQueries.fs:73#EvalInteractionNonThrowing]
+  74|     let result, diagnostics = session.EvalExpressionNonThrowing content   [cite: SageFs.FsiHost/FcsQueries.fs:74#EvalExpressionNonThrowing]
+  75|     let errors = diagnostics |> Array.filter (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)   [cite: SageFs.FsiHost/FcsQueries.fs:75#filter]
+  76|     match errors.Length > 0 with   [cite: SageFs.FsiHost/FcsQueries.fs:76#Length]
+  77|     | true -> ConfigRejected(ConfigDoesNotCompile(errors |> Array.map toWire |> Array.toList))   [cite: SageFs.FsiHost/FcsQueries.fs:77#ConfigDoesNotCompile]
+  78|     | false ->
+  79|       match result with
+  80|       | Choice1Of2(Some value) ->
+  81|         match value.ReflectionValue with   [cite: SageFs.FsiHost/FcsQueries.fs:81#ReflectionValue]
+  82|         | :? DirectoryConfig as config -> ConfigEvaluated config   [cite: SageFs.FsiHost/FcsQueries.fs:82#ConfigEvaluated]
+  83|         | null -> ConfigRejected(ConfigWrongType "null")
+  84|         | other -> ConfigRejected(ConfigWrongType(other.GetType().Name))   [cite: SageFs.FsiHost/FcsQueries.fs:84#other]
+  85|       | Choice1Of2 None -> ConfigRejected ConfigNoValue   [cite: SageFs.FsiHost/FcsQueries.fs:85#ConfigNoValue]
+  86|       | Choice2Of2 ex -> ConfigRejected(ConfigThrew ex.Message)   [cite: SageFs.FsiHost/FcsQueries.fs:86#Choice2Of2]
+  87|   with ex -> ConfigRejected(ConfigThrew ex.Message)
+  88| 
+  89| /// The completion candidates at the caret, kept as FCS items so a description can be produced on demand.   [cite: SageFs.FsiHost/FcsQueries.fs:89#produced]
+  90| let candidates (session: FsiEvaluationSession) (text: string) (caret: int) : Result<DeclarationListItem[], CompletionFailure> =   [cite: SageFs.FsiHost/FcsQueries.fs:90#CompletionFailure]
+  91|   try
+  92|     let partialName = QuickParse.GetPartialLongNameEx(text, caret - 1)   [cite: SageFs.FsiHost/FcsQueries.fs:92#GetPartialLongNameEx]
+  93|     let parse, typed, _ = session.ParseAndCheckInteraction text
+  94|     let listing = typed.GetDeclarationListInfo(Some parse, 1, text, partialName)   [cite: SageFs.FsiHost/FcsQueries.fs:94#GetDeclarationListInfo]
+  95|     // On an error FCS hands back one `<Note>` item flagged IsError. That is a refusal to list, not a member.   [cite: SageFs.FsiHost/FcsQueries.fs:95#flagged]
+  96|     match listing.IsError with
+  97|     | true -> Result.Error ListingFlaggedError   [cite: SageFs.FsiHost/FcsQueries.fs:97#ListingFlaggedError]
+  98|     | false -> Result.Ok listing.Items   [cite: SageFs.FsiHost/FcsQueries.fs:98#Items]
+  99|   with ex ->
+ 100|     Result.Error(CheckRaised ex.Message)   [cite: SageFs.FsiHost/FcsQueries.fs:100#CheckRaised]
+ 101| 
+ 102| /// FCS's own name for a glyph, read from the type (no hand-written strings): SageFs maps it back by name.   [cite: SageFs.FsiHost/FcsQueries.fs:102#written]
+ 103| let private glyphName (glyph: FSharpGlyph) : string =
+ 104|   let case, _ = FSharpValue.GetUnionFields(box glyph, typeof<FSharpGlyph>)   [cite: SageFs.FsiHost/FcsQueries.fs:104#GetUnionFields]
+ 105|   case.Name
+ 106| 
+ 107| let toCompletion (item: DeclarationListItem) : WireCompletion =   [cite: SageFs.FsiHost/FcsQueries.fs:107#WireCompletion]
+ 108|   { DisplayText = item.NameInList   [cite: SageFs.FsiHost/FcsQueries.fs:108#DisplayText]
+ 109|     ReplacementText = item.NameInCode   [cite: SageFs.FsiHost/FcsQueries.fs:109#ReplacementText]
+ 110|     Glyph = glyphName item.Glyph }
+ 111| 
+ 112| /// The plain text of a tooltip's main description. THE ONE API-drift seam of this file: the property's type changed   [cite: SageFs.FsiHost/FcsQueries.fs:112#tooltip]
+ 113| /// between SDKs (a TaggedText[] on SDK 10, a RichText on SDK 11), and both expose a `Text` — so it is read through   [cite: SageFs.FsiHost/FcsQueries.fs:113#TaggedText]
+ 114| /// that, by shape, and the same source compiles against every SDK's FSharp.Compiler.Service.   [cite: SageFs.FsiHost/FcsQueries.fs:114#compiles]
+ 115| let private textOf (description: obj) : string =
+ 116|   let textProperty (value: obj) =
+ 117|     match value.GetType().GetProperty "Text" with   [cite: SageFs.FsiHost/FcsQueries.fs:117#GetProperty]
+ 118|     | null -> ""
+ 119|     | property ->
+ 120|       match property.GetValue value with   [cite: SageFs.FsiHost/FcsQueries.fs:120#GetValue]
+ 121|       | :? string as text -> text
+ 122|       | _ -> ""
+ 123|   match description with
+ 124|   | null -> ""
+ 125|   | :? System.Collections.IEnumerable as parts -> parts |> Seq.cast<obj> |> Seq.map textProperty |> String.concat ""   [cite: SageFs.FsiHost/FcsQueries.fs:125#Collections]
+ 126|   | single -> textProperty single   [cite: SageFs.FsiHost/FcsQueries.fs:126#single]
+ 127| 
+ 128| /// The first description group's main text, as plain text.   [cite: SageFs.FsiHost/FcsQueries.fs:128#first]
+ 129| let describe (item: DeclarationListItem) : string =   [cite: SageFs.FsiHost/FcsQueries.fs:129#describe]
+ 130|   item.Description
+ 131|   |> (fun (ToolTipText elements) -> elements)   [cite: SageFs.FsiHost/FcsQueries.fs:131#ToolTipText]
+ 132|   |> Seq.collect (function   [cite: SageFs.FsiHost/FcsQueries.fs:132#function]
+ 133|     | ToolTipElement.Group group -> group   [cite: SageFs.FsiHost/FcsQueries.fs:133#ToolTipElement]
+ 134|     | _ -> [])
+ 135|   |> Seq.tryHead   [cite: SageFs.FsiHost/FcsQueries.fs:135#tryHead]
+ 136|   |> Option.map (fun element -> textOf (box element.MainDescription))   [cite: SageFs.FsiHost/FcsQueries.fs:136#MainDescription]
+ 137|   |> Option.defaultValue ""   [cite: SageFs.FsiHost/FcsQueries.fs:137#defaultValue]
+ 138| 
+
+=== SageFs.FsiHost/Program.fs (517 lines, cut after 250 lines)
+   1| /// The isolated FSI host: a tiny program that owns ONE FsiEvaluationSession and speaks   [cite: SageFs.FsiHost/Program.fs:1#program]
+   2| /// FsiProtocol over a loopback socket. It is compiled by the project's own SDK against that SDK's own   [cite: SageFs.FsiHost/Program.fs:2#against]
+   3| /// FSharp.Compiler.Service and FSharp.Core (see FsiHost.fsproj), so the only assemblies in the process   [cite: SageFs.FsiHost/Program.fs:3#fsproj]
+   4| /// next to the user's code are the SDK's and this file's. It references nothing from SageFs.   [cite: SageFs.FsiHost/Program.fs:4#references]
+   5| ///
+   6| /// Lifecycle: start a loopback listener, print `FSIHOST_PORT=<n>`, accept the ONE parent connection,   [cite: SageFs.FsiHost/Program.fs:6#Lifecycle]
+   7| /// send Ready, serve requests until Shutdown or until the connection closes (a dead parent therefore   [cite: SageFs.FsiHost/Program.fs:7#therefore]
+   8| /// takes the host down with it: no orphaned workers).   [cite: SageFs.FsiHost/Program.fs:8#orphaned]
+   9| module SageFs.FsiHost.Program   [cite: SageFs.FsiHost/Program.fs:9#Program]
+  10| 
+  11| open System
+  12| open System.Collections.Concurrent   [cite: SageFs.FsiHost/Program.fs:12#Concurrent]
+  13| open System.IO
+  14| open System.Net
+  15| open System.Net.Sockets   [cite: SageFs.FsiHost/Program.fs:15#Sockets]
+  16| open System.Text
+  17| open System.Threading   [cite: SageFs.FsiHost/Program.fs:17#Threading]
+  18| open FSharp.Compiler.EditorServices   [cite: SageFs.FsiHost/Program.fs:18#EditorServices]
+  19| open FSharp.Compiler.Interactive.Shell   [cite: SageFs.FsiHost/Program.fs:19#Interactive]
+  20| open SageFs
+  21| open SageFs.Features   [cite: SageFs.FsiHost/Program.fs:21#Features]
+  22| open SageFs.FsiHost.FsiProtocol
+  23| 
+  24| /// A TextWriter that forwards what is written as Output messages (flushed per line and on Flush).   [cite: SageFs.FsiHost/Program.fs:24#forwards]
+  25| type EventWriter(stream: OutputStream, send: Response -> unit) =   [cite: SageFs.FsiHost/Program.fs:25#OutputStream]
+  26|   inherit TextWriter()   [cite: SageFs.FsiHost/Program.fs:26#inherit]
+  27|   let buffer = StringBuilder()   [cite: SageFs.FsiHost/Program.fs:27#StringBuilder]
+  28| 
+  29|   let flushBuffer () =
+  30|     if buffer.Length > 0 then
+  31|       let text = buffer.ToString()
+  32|       buffer.Clear() |> ignore   [cite: SageFs.FsiHost/Program.fs:32#Clear]
+  33|       send (Output(stream, text))
+  34| 
+  35|   override _.Encoding = Encoding.UTF8
+  36| 
+  37|   override _.Write(c: char) =   [cite: SageFs.FsiHost/Program.fs:37#char]
+  38|     lock buffer (fun () ->
+  39|       buffer.Append c |> ignore
+  40|       if c = '\n' then flushBuffer ())
+  41| 
+  42|   override _.Write(value: string) =
+  43|     lock buffer (fun () ->
+  44|       buffer.Append value |> ignore
+  45|       if not (isNull value) && value.Contains '\n' then flushBuffer ())   [cite: SageFs.FsiHost/Program.fs:45#Contains]
+  46| 
+  47|   override _.Flush() = lock buffer flushBuffer
+  48| 
+  49| /// One unit of work for the session thread.
+  50| type private Work =
+  51|   | RunEval of id: int64 * code: string
+  52|   | RunReadFlag of id: int64 * name: string
+  53|   | RunReadValue of id: int64 * name: string
+  54|   | RunReadLiveValues of id: int64 * generation: int64
+  55|   | RunEvaluateMember of id: int64 * binding: string * path: string list
+  56|   | RunCheck of id: int64 * text: string
+  57|   | RunCheckWithSymbols of id: int64 * filePath: string * text: string
+  58|   | RunComplete of id: int64 * text: string * caret: int
+  59|   | RunDescribe of id: int64 * completionsId: int64 * index: int
+  60|   | RunEvalConfig of id: int64 * content: string
+  61|   | RunAgentStart of id: int64 * init: HostAgent.AgentInit   [cite: SageFs.FsiHost/Program.fs:61#AgentInit]
+  62|   | RunAgentAfterEval of id: int64 * request: HostAgent.AfterEval
+  63|   | RunAgentDiscover of id: int64
+  64|   | RunAgentLoadedAssemblies of id: int64
+  65|   | RunAgentTakeCoverage of id: int64
+  66|   | RunAgentValueReads of id: int64 * values: string list
+  67| 
+  68| /// Whether the agent has been started. A DU, so "asked before started" is a case to handle, not a null to trip over.   [cite: SageFs.FsiHost/Program.fs:68#Whether]
+  69| type private AgentState =   [cite: SageFs.FsiHost/Program.fs:69#AgentState]
+  70|   | AgentNotStarted
+  71|   | AgentRunning of HostAgent.Agent
+  72| 
+  73| let private typeNameOf (value: FsiValue) =   [cite: SageFs.FsiHost/Program.fs:73#FsiValue]
+  74|   match value.ReflectionType with   [cite: SageFs.FsiHost/Program.fs:74#ReflectionType]
+  75|   | null -> ""
+  76|   | t -> t.Name
+  77| 
+  78| let private readFlag (session: FsiEvaluationSession) (name: string) : FlagReading =   [cite: SageFs.FsiHost/Program.fs:78#FlagReading]
+  79|   match session.TryFindBoundValue name with   [cite: SageFs.FsiHost/Program.fs:79#TryFindBoundValue]
+  80|   | None -> FlagWasUnbound   [cite: SageFs.FsiHost/Program.fs:80#FlagWasUnbound]
+  81|   | Some bound ->
+  82|     match bound.Value.ReflectionValue with
+  83|     | :? bool as value -> FlagWasBool value   [cite: SageFs.FsiHost/Program.fs:83#FlagWasBool]
+  84|     | _ -> FlagWasNotBool(typeNameOf bound.Value)   [cite: SageFs.FsiHost/Program.fs:84#FlagWasNotBool]
+  85| 
+  86| let private maxValueText = 4096
+  87| 
+  88| let private readValue (session: FsiEvaluationSession) (name: string) : ValueReading =   [cite: SageFs.FsiHost/Program.fs:88#ValueReading]
+  89|   match session.GetBoundValues() |> List.tryFind (fun bound -> bound.Name = name) with   [cite: SageFs.FsiHost/Program.fs:89#tryFind]
+  90|   | None -> ValueUnbound   [cite: SageFs.FsiHost/Program.fs:90#ValueUnbound]
+  91|   | Some bound ->
+  92|     let text =
+  93|       try
+  94|         match bound.Value.ReflectionValue with
+  95|         | null -> "null"
+  96|         | value -> value.ToString()
+  97|       with ex -> sprintf "<%s while reading the value>" (ex.GetType().Name)
+  98|     let text = if text.Length > maxValueText then text.Substring(0, maxValueText) + "…" else text   [cite: SageFs.FsiHost/Program.fs:98#Substring]
+  99|     ValueText(typeNameOf bound.Value, text)
+ 100| 
+ 101| /// The session's bound values walked into the bounded tree the dashboard renders. A failed walk yields an empty   [cite: SageFs.FsiHost/Program.fs:101#dashboard]
+ 102| /// snapshot rather than an error: the watch window degrades, the session does not. `mode` is how much of a class it may run.   [cite: SageFs.FsiHost/Program.fs:102#degrades]
+ 103| let private liveValues (session: FsiEvaluationSession) (mode: LiveValueTree.WalkMode) (generation: int64) : LiveValueTree.LiveValueSnapshot =   [cite: SageFs.FsiHost/Program.fs:103#LiveValueSnapshot]
+ 104|   try
+ 105|     let boundValues =
+ 106|       session.GetBoundValues()
+ 107|       |> List.map (fun bound ->
+ 108|         let value =
+ 109|           try bound.Value.ReflectionValue
+ 110|           with _ -> null
+ 111|         let typeSignature =
+ 112|           try typeNameOf bound.Value
+ 113|           with _ -> ""
+ 114|         (bound.Name, typeSignature, value))
+ 115|     LiveValueTree.buildSnapshotWithin mode Timeouts.liveValueBindingBudget "" generation boundValues   [cite: SageFs.FsiHost/Program.fs:115#liveValueBindingBudget]
+ 116|   with _ -> LiveValueTree.buildSnapshot "" generation []
+ 117| 
+ 118| /// The eval currently running, so Interrupt can reach it.   [cite: SageFs.FsiHost/Program.fs:118#currently]
+ 119| type private Running =
+ 120|   { /// The request id the eval was submitted with: an `Interrupt` reaches it only when it names this id.   [cite: SageFs.FsiHost/Program.fs:120#submitted]
+ 121|     Id: int64
+ 122|     Cancel: CancellationTokenSource
+ 123|     Thread: Thread }
+ 124| 
+ 125| /// #142: AppContext.BaseDirectory otherwise reports THIS process's own directory (the isolated host's   [cite: SageFs.FsiHost/Program.fs:125#reports]
+ 126| /// build-output dir under ~/.SageFs/hosts/), never the project's — nothing about hosting user code in a   [cite: SageFs.FsiHost/Program.fs:126#hosting]
+ 127| /// separate process makes that true for the user's own code. SAGEFS_PROJECT_OUTPUT (set by the worker that   [cite: SageFs.FsiHost/Program.fs:127#separate]
+ 128| /// launched this host — see IsolatedFsiSession.primaryProjectOutputDir) is the project's real build output   [cite: SageFs.FsiHost/Program.fs:128#primaryProjectOutputDir]
+ 129| /// directory; overriding AppContext's own backing data with it, once, before any user code runs, makes   [cite: SageFs.FsiHost/Program.fs:129#overriding]
+ 130| /// AppContext.BaseDirectory tell the truth for the rest of this process's life. Safe: this host process   [cite: SageFs.FsiHost/Program.fs:130#truth]
+ 131| /// exists for exactly one session's projects, so there is no "someone else's BaseDirectory" to clobber.   [cite: SageFs.FsiHost/Program.fs:131#projects]
+ 132| let private applyProjectBaseDirectory () =
+ 133|   match Environment.GetEnvironmentVariable "SAGEFS_PROJECT_OUTPUT" with
+ 134|   | null
+ 135|   | "" -> ()
+ 136|   | dir -> AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", dir)   [cite: SageFs.FsiHost/Program.fs:136#APP_CONTEXT_BASE_DIRECTORY]
+ 137| 
+ 138| /// The native libraries the session's packages carry (a package keeps them under runtimes/<rid>/native in the NuGet   [cite: SageFs.FsiHost/Program.fs:138#libraries]
+ 139| /// cache, which the loader never searches, and a class library's build output holds no copy): read from the   [cite: SageFs.FsiHost/Program.fs:139#searches]
+ 140| /// `project.assets.json` files the worker names in SAGEFS_PROJECT_ASSETS, made loadable by the resolver, and kept as   [cite: SageFs.FsiHost/Program.fs:140#SAGEFS_PROJECT_ASSETS]
+ 141| /// the facts that explain a library that still will not load. A bare session names none, and the resolver then   [cite: SageFs.FsiHost/Program.fs:141#none]
+ 142| /// only looks beside the assemblies that ask.   [cite: SageFs.FsiHost/Program.fs:142#looks]
+ 143| let installNativeResolution () : NativeFacts =
+ 144|   let files =
+ 145|     match Environment.GetEnvironmentVariable NativeAssets.EnvironmentVariable with
+ 146|     | null -> []
+ 147|     | value -> NativeAssets.splitFileList value   [cite: SageFs.FsiHost/Program.fs:147#splitFileList]
+ 148|   let facts, problems = NativeAssets.currentFacts files   [cite: SageFs.FsiHost/Program.fs:148#currentFacts]
+ 149|   for problem in problems do
+ 150|     eprintfn "[fsihost] native assets: %s" problem
+ 151|   NativeResolution.install (fun message -> eprintfn "[fsihost] %s" message) (NativeAssets.directories facts.Compatible facts.Packages)   [cite: SageFs.FsiHost/Program.fs:151#directories]
+ 152|   facts
+ 153| 
+ 154| /// A native library that will not load can end the process from a thread no eval is waiting on (a finalizer, a timer):   [cite: SageFs.FsiHost/Program.fs:154#finalizer]
+ 155| /// the runtime then prints the bare exception and exits. This says what the failure means first, on the real stderr   [cite: SageFs.FsiHost/Program.fs:155#exception]
+ 156| /// (the redirected one is gone with the process), so the crash report the daemon keeps carries it.   [cite: SageFs.FsiHost/Program.fs:156#redirected]
+ 157| let explainFatalNativeFailure (facts: NativeFacts) (args: UnhandledExceptionEventArgs) : unit =   [cite: SageFs.FsiHost/Program.fs:157#UnhandledExceptionEventArgs]
+ 158|   try
+ 159|     match args.ExceptionObject with   [cite: SageFs.FsiHost/Program.fs:159#ExceptionObject]
+ 160|     | :? exn as failure ->
+ 161|       match NativeDiagnosis.explain facts failure with
+ 162|       | NativeDiagnosis.NotANativeLoadFailure -> ()   [cite: SageFs.FsiHost/Program.fs:162#NotANativeLoadFailure]
+ 163|       | NativeDiagnosis.NativeLoadFailure text ->
+ 164|         use stderr = Console.OpenStandardError()   [cite: SageFs.FsiHost/Program.fs:164#OpenStandardError]
+ 165|         let bytes = Encoding.UTF8.GetBytes(sprintf "[fsihost] %s\n" text)   [cite: SageFs.FsiHost/Program.fs:165#GetBytes]
+ 166|         stderr.Write(bytes, 0, bytes.Length)
+ 167|         stderr.Flush()
+ 168|     | _ -> ()
+ 169|   with _ -> ()
+ 170| 
+ 171| let private run (fsiArgs: string list) : int =
+ 172|   applyProjectBaseDirectory ()
+ 173| 
+ 174|   let listener = TcpListener(IPAddress.Loopback, 0)   [cite: SageFs.FsiHost/Program.fs:174#TcpListener]
+ 175|   listener.Start()
+ 176|   printfn "FSIHOST_PORT=%d" (listener.LocalEndpoint :?> IPEndPoint).Port   [cite: SageFs.FsiHost/Program.fs:176#LocalEndpoint]
+ 177|   Console.Out.Flush()
+ 178|   use client = listener.AcceptTcpClient()   [cite: SageFs.FsiHost/Program.fs:178#AcceptTcpClient]
+ 179|   listener.Stop()   [cite: SageFs.FsiHost/Program.fs:179#Stop]
+ 180|   use stream = client.GetStream()   [cite: SageFs.FsiHost/Program.fs:180#GetStream]
+ 181|   use reader = new StreamReader(stream, UTF8Encoding false)
+ 182|   use writer = new StreamWriter(stream, UTF8Encoding false)   [cite: SageFs.FsiHost/Program.fs:182#StreamWriter]
+ 183|   writer.AutoFlush <- true   [cite: SageFs.FsiHost/Program.fs:183#AutoFlush]
+ 184|   let sendLock = obj ()
+ 185| 
+ 186|   let send (response: Response) =
+ 187|     lock sendLock (fun () ->
+ 188|       try writer.WriteLine(encodeResponse response) with _ -> ())   [cite: SageFs.FsiHost/Program.fs:188#encodeResponse]
+ 189| 
+ 190|   let outWriter = new EventWriter(StdOut, send)   [cite: SageFs.FsiHost/Program.fs:190#StdOut]
+ 191|   let errWriter = new EventWriter(StdErr, send)
+ 192|   // User code writing to the console shows up as Output, just like FSI's own printing.   [cite: SageFs.FsiHost/Program.fs:192#writing]
+ 193|   Console.SetOut outWriter   [cite: SageFs.FsiHost/Program.fs:193#SetOut]
+ 194|   Console.SetError errWriter   [cite: SageFs.FsiHost/Program.fs:194#SetError]
+ 195|   let nativeFacts = installNativeResolution ()
+ 196|   AppDomain.CurrentDomain.UnhandledException.Add(explainFatalNativeFailure nativeFacts)   [cite: SageFs.FsiHost/Program.fs:196#CurrentDomain]
+ 197| 
+ 198|   // The same printing limits the in-process session applies (FsiPrintConfig is compiled into both).   [cite: SageFs.FsiHost/Program.fs:198#applies]
+ 199|   let config = FsiPrintConfig.forSession EvalPrintSettings.forAgent   [cite: SageFs.FsiHost/Program.fs:199#EvalPrintSettings]
+ 200|   use session =
+ 201|     FsiEvaluationSession.Create(config, List.toArray fsiArgs, new StreamReader(Stream.Null), outWriter, errWriter, collectible = true)   [cite: SageFs.FsiHost/Program.fs:201#collectible]
+ 202| 
+ 203|   send (
+ 204|     Ready(
+ 205|       System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,   [cite: SageFs.FsiHost/Program.fs:205#FrameworkDescription]
+ 206|       typeof<unit>.Assembly.GetName().Version.ToString()   [cite: SageFs.FsiHost/Program.fs:206#GetName]
+ 207|     )
+ 208|   )
+ 209| 
+ 210|   // Everything that touches the session runs on the one eval thread, in order: FSI sessions are not thread-safe.   [cite: SageFs.FsiHost/Program.fs:210#Everything]
+ 211|   // Bounded (HostLimits.EvalQueueCapacity): a caller piling up work behind a long evaluation is refused with a   [cite: SageFs.FsiHost/Program.fs:211#evaluation]
+ 212|   // reason (see `enqueue`), not allowed to grow this queue without limit.   [cite: SageFs.FsiHost/Program.fs:212#allowed]
+ 213|   let requests = new BlockingCollection<Work>(HostLimits.EvalQueueCapacity)   [cite: SageFs.FsiHost/Program.fs:213#BlockingCollection]
+ 214|   // The candidates of the latest Complete, for Describe. Only the session thread reads or writes it.   [cite: SageFs.FsiHost/Program.fs:214#writes]
+ 215|   let lastCompletions = ref (0L, ([||]: DeclarationListItem[]))   [cite: SageFs.FsiHost/Program.fs:215#DeclarationListItem]
+ 216|   let runningLock = obj ()
+ 217|   let mutable running: Running option = None   [cite: SageFs.FsiHost/Program.fs:217#option]
+ 218|   // Both guarded by `runningLock`. Queued evals answered `EvalNeverRan` when their caller cancelled them (skipped when dequeued),   [cite: SageFs.FsiHost/Program.fs:218#dequeued]
+ 219|   // and interrupts that named an eval that was neither running nor queued at that moment (it had just left the queue).   [cite: SageFs.FsiHost/Program.fs:219#interrupts]
+ 220|   let neverRun = System.Collections.Generic.HashSet<int64>()
+ 221|   let interruptEarly = System.Collections.Generic.HashSet<int64>()
+ 222|   // The agent (hot reload + live testing) that lives beside the user's code. Written on the session thread, read by test runs.   [cite: SageFs.FsiHost/Program.fs:222#testing]
+ 223|   let agentState = ref AgentNotStarted
+ 224|   // How much of a class the live-values walk may run: one value for the whole session, read by the walk and by a click's   [cite: SageFs.FsiHost/Program.fs:224#whole]
+ 225|   // re-walk, written by SetWalkMode. Safe until the daemon says otherwise.
+ 226|   let walkMode = ref LiveValueTree.WalkMode.Safe
+ 227|   let refuse (id: int64) (reason: string) = send (AgentRefused(id, reason))   [cite: SageFs.FsiHost/Program.fs:227#AgentRefused]
+ 228|   // A click runs a getter the live-values walk would not. Where a syscall filter can be installed the getter runs under   [cite: SageFs.FsiHost/Program.fs:228#syscall]
+ 229|   // it; where it cannot, it still runs on its own thread under a deadline, and every answer says which it was.   [cite: SageFs.FsiHost/Program.fs:229#deadline]
+ 230|   let containment, memberEvaluator =
+ 231|     match ThreadSandbox.availability () with   [cite: SageFs.FsiHost/Program.fs:231#ThreadSandbox]
+ 232|     | Result.Ok _ ->
+ 233|       ContainedBy SandboxPolicy.NoNetworkNoWritesNoSpawn,   [cite: SageFs.FsiHost/Program.fs:233#ContainedBy]
+ 234|       MemberEvaluation.createGuarded MemberEvaluation.productLimits (MemberEvaluation.filtered SandboxPolicy.NoNetworkNoWritesNoSpawn)
+ 235|     | Result.Error why ->
+ 236|       NotContained why, MemberEvaluation.createGuarded MemberEvaluation.productLimits MemberEvaluation.unfiltered   [cite: SageFs.FsiHost/Program.fs:236#NotContained]
+ 237|   /// Run agent work that needs a started agent; a failure is reported as a refusal, never a crash of the host.   [cite: SageFs.FsiHost/Program.fs:237#reported]
+ 238|   let withAgent (id: int64) (work: HostAgent.Agent -> unit) =
+ 239|     match Volatile.Read(&agentState.contents) with
+ 240|     | AgentNotStarted -> refuse id "the agent was not started: send AgentStart first"
+ 241|     | AgentRunning agent ->
+ 242|       try work agent
+ 243|       with ex -> refuse id (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
+ 244| 
+ 245|   let evalLoop () =
+ 246|     let mutable alive = true
+ 247|     while alive do
+ 248|       try
+ 249|         match requests.Take() with
+ 250|         | RunReadFlag(id, name) -> send (FlagResult(id, readFlag session name))   [cite: SageFs.FsiHost/Program.fs:250#FlagResult]

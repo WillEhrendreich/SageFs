@@ -1,0 +1,151 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Demos/Program.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Demos/Program.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// `sagefs-demos` CLI entry point (demo-gif-plan.md &#167;8): `doctor | list |
+<a id="L2"></a>   2  /// storyboard | record | check | measure | compose`, plus the hidden
+<a id="L3"></a>   3  /// `cell-agent` verb this same binary runs AS when it is executed inside a
+<a id="L4"></a>   4  /// sealed cell (&#167;4.1: one process, one boundary, no second published tool).
+<a id="L5"></a>   5  /// Standalone tool — this project never references SageFs.Core/SageFs; it
+<a id="L6"></a>   6  /// drives the daemon over HTTP and Playwright at runtime instead (the
+<a id="L7"></a>   7  /// host-closure lesson, &#167;4/roast &#167;1).
+<a id="L8"></a>   8  module SageFs.Demos.Program
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  open System
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  [&lt;RequireQualifiedAccess&gt;]
+<a id="L13"></a>  13  type Verb =
+<a id="L14"></a>  14    | Doctor
+<a id="L15"></a>  15    | List
+<a id="L16"></a>  16    | Storyboard
+<a id="L17"></a>  17    | Record of scenarioId: string option
+<a id="L18"></a>  18    | Check
+<a id="L19"></a>  19    | Measure
+<a id="L20"></a>  20    | Compose
+<a id="L21"></a>  21    | CellAgent
+<a id="L22"></a>  22    | Unknown of string
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  let private parseVerb (argv: string[]) : Verb option =
+<a id="L25"></a>  25    match argv |&gt; Array.tryHead with
+<a id="L26"></a>  26    | Some &quot;doctor&quot; -&gt; Some Verb.Doctor
+<a id="L27"></a>  27    | Some &quot;list&quot; -&gt; Some Verb.List
+<a id="L28"></a>  28    | Some &quot;storyboard&quot; -&gt; Some Verb.Storyboard
+<a id="L29"></a>  29    | Some &quot;record&quot; -&gt; Some(Verb.Record(argv |&gt; Array.tryItem 1))
+<a id="L30"></a>  30    | Some &quot;check&quot; -&gt; Some Verb.Check
+<a id="L31"></a>  31    | Some &quot;measure&quot; -&gt; Some Verb.Measure
+<a id="L32"></a>  32    | Some &quot;compose&quot; -&gt; Some Verb.Compose
+<a id="L33"></a>  33    | Some &quot;cell-agent&quot; -&gt; Some Verb.CellAgent
+<a id="L34"></a>  34    | Some other -&gt; Some(Verb.Unknown other)
+<a id="L35"></a>  35    | None -&gt; None
+<a id="L36"></a>  36  
+<a id="L37"></a>  37  let private notImplemented (name: string) =
+<a id="L38"></a>  38    printfn &quot;%s: not implemented&quot; name
+<a id="L39"></a>  39    0
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  /// The full scenario registry (Island F, demo-actors-plan.md &#167;1.3): every
+<a id="L42"></a>  42  /// client&#39;s scenarios, aggregated once in `Scenarios.All.fs`. After Island F,
+<a id="L43"></a>  43  /// no actor island ever edits this file again — each fills its own
+<a id="L44"></a>  44  /// `Scenarios.&lt;X&gt;.scenarios` stub instead.
+<a id="L45"></a>  45  let private allScenarios: Domain.Scenario list = Scenarios.All.all
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  let private scenarioById (scenarioId: string) : Domain.Scenario option =
+<a id="L48"></a>  48    allScenarios |&gt; List.tryFind (fun s -&gt; Domain.ScenarioId.value s.Id = scenarioId)
+<a id="L49"></a>  49  
+<a id="L50"></a>  50  /// `record &lt;scenarioId&gt;` — builds the daemon from this worktree&#39;s source,
+<a id="L51"></a>  51  /// records the cell, and writes the artifacts under `artifacts/demos/&lt;id&gt;/`
+<a id="L52"></a>  52  /// (&#167;1, &#167;10 Phase 1). Every failure is reported with the exact stage reached,
+<a id="L53"></a>  53  /// never silently swallowed (the job&#39;s own &quot;do NOT fake it&quot; instruction).
+<a id="L54"></a>  54  let private runRecord (scenarioIdArg: string option) : int =
+<a id="L55"></a>  55    match scenarioIdArg with
+<a id="L56"></a>  56    | None -&gt;
+<a id="L57"></a>  57      eprintfn &quot;usage: sagefs-demos record &lt;scenario-id&gt;&quot;
+<a id="L58"></a>  58      1
+<a id="L59"></a>  59    | Some scenarioId -&gt;
+<a id="L60"></a>  60  
+<a id="L61"></a>  61    match scenarioById scenarioId with
+<a id="L62"></a>  62    | None -&gt;
+<a id="L63"></a>  63      let known = allScenarios |&gt; List.map (fun s -&gt; Domain.ScenarioId.value s.Id) |&gt; String.concat &quot;, &quot;
+<a id="L64"></a>  64      eprintfn &quot;sagefs-demos: unknown scenario &#39;%s&#39; (known: %s)&quot; scenarioId known
+<a id="L65"></a>  65      1
+<a id="L66"></a>  66    | Some scenario -&gt;
+<a id="L67"></a>  67  
+<a id="L68"></a>  68    match Runtime.Core.findRepoRoot AppContext.BaseDirectory with
+<a id="L69"></a>  69    | None -&gt;
+<a id="L70"></a>  70      eprintfn &quot;sagefs-demos: could not find the repo root (no SageFs.slnx above %s)&quot; AppContext.BaseDirectory
+<a id="L71"></a>  71      1
+<a id="L72"></a>  72    | Some repoRoot -&gt;
+<a id="L73"></a>  73  
+<a id="L74"></a>  74    printfn &quot;sagefs-demos: recording &#39;%s&#39; from %s ...&quot; scenarioId repoRoot
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    match Runtime.Core.record repoRoot scenario |&gt; Async.RunSynchronously with
+<a id="L77"></a>  77    | Error message -&gt;
+<a id="L78"></a>  78      eprintfn &quot;sagefs-demos: record failed:\n%s&quot; message
+<a id="L79"></a>  79      1
+<a id="L80"></a>  80    | Ok(stepLog, artifacts) -&gt;
+<a id="L81"></a>  81      printfn &quot;sagefs-demos: recorded &#39;%s&#39;&quot; scenarioId
+<a id="L82"></a>  82  
+<a id="L83"></a>  83      for step in stepLog.Steps do
+<a id="L84"></a>  84        printfn &quot;  step %d [%s]: %s&quot; step.Index step.Outcome step.Message
+<a id="L85"></a>  85  
+<a id="L86"></a>  86      printfn &quot;  gif:      %s&quot; artifacts.Gif
+<a id="L87"></a>  87      printfn &quot;  mp4:      %s&quot; artifacts.Mp4
+<a id="L88"></a>  88      printfn &quot;  stills:   %s&quot; artifacts.StillsDir
+<a id="L89"></a>  89      printfn &quot;  steps.md: %s&quot; artifacts.StepsMd
+<a id="L90"></a>  90      printfn &quot;  manifest: %s&quot; artifacts.Manifest
+<a id="L91"></a>  91  
+<a id="L92"></a>  92      // Fail only on a real Failed beat; a Skipped (no-expectation) beat is
+<a id="L93"></a>  93      // honestly unverified, visible as not-Passed in the manifest, and does not
+<a id="L94"></a>  94      // fail the record — a green can be audited for what it did NOT prove.
+<a id="L95"></a>  95      if stepLog.Steps |&gt; List.forall (fun s -&gt; s.Outcome &lt;&gt; &quot;Failed&quot;) then 0 else 1
+<a id="L96"></a>  96  
+<a id="L97"></a>  97  /// The cell-agent verb: runs ONLY inside a sealed cell, as the bwrap-launched
+<a id="L98"></a>  98  /// pid 1 (`Runtime.fs`&#39;s inner script invokes exactly this). Never throws
+<a id="L99"></a>  99  /// past `main` — every unhandled exception is caught, reported as a `Failed`
+<a id="L100"></a> 100  /// StepLog line, and turned into a non-zero exit (&#167;4.11: no `abort()`, ever).
+<a id="L101"></a> 101  let private runCellAgent () : int =
+<a id="L102"></a> 102    try
+<a id="L103"></a> 103      CellAgent.run () |&gt; Async.RunSynchronously
+<a id="L104"></a> 104    with ex -&gt;
+<a id="L105"></a> 105      let log: Wire.StepLog =
+<a id="L106"></a> 106        { ScenarioId = &quot;unknown&quot;
+<a id="L107"></a> 107          Steps =
+<a id="L108"></a> 108            [ { Index = 0
+<a id="L109"></a> 109                Caption = &quot;cell-agent crashed&quot;
+<a id="L110"></a> 110                Segment = &quot;&quot;
+<a id="L111"></a> 111                StartedMs = 0L
+<a id="L112"></a> 112                EndedMs = 0L
+<a id="L113"></a> 113                PointerPath = []
+<a id="L114"></a> 114                ObservedAtMs = 0L
+<a id="L115"></a> 115                Outcome = &quot;Failed&quot;
+<a id="L116"></a> 116                Message = sprintf &quot;unhandled exception: %s&quot; (ex.ToString()) } ] }
+<a id="L117"></a> 117  
+<a id="L118"></a> 118      Wire.serializeStepLog log |&gt; Console.Out.WriteLine
+<a id="L119"></a> 119      Console.Out.Flush()
+<a id="L120"></a> 120      1
+<a id="L121"></a> 121  
+<a id="L122"></a> 122  [&lt;EntryPoint&gt;]
+<a id="L123"></a> 123  let main argv =
+<a id="L124"></a> 124    try
+<a id="L125"></a> 125      match parseVerb argv with
+<a id="L126"></a> 126      | Some Verb.Doctor -&gt; notImplemented &quot;doctor&quot;
+<a id="L127"></a> 127      | Some Verb.List -&gt; notImplemented &quot;list&quot;
+<a id="L128"></a> 128      | Some Verb.Storyboard -&gt; notImplemented &quot;storyboard&quot;
+<a id="L129"></a> 129      | Some(Verb.Record scenarioIdArg) -&gt; runRecord scenarioIdArg
+<a id="L130"></a> 130      | Some Verb.Check -&gt; notImplemented &quot;check&quot;
+<a id="L131"></a> 131      | Some Verb.Measure -&gt; notImplemented &quot;measure&quot;
+<a id="L132"></a> 132      | Some Verb.Compose -&gt; notImplemented &quot;compose&quot;
+<a id="L133"></a> 133      | Some Verb.CellAgent -&gt; runCellAgent ()
+<a id="L134"></a> 134      | Some(Verb.Unknown other) -&gt;
+<a id="L135"></a> 135        eprintfn &quot;sagefs-demos: unknown verb &#39;%s&#39;&quot; other
+<a id="L136"></a> 136        eprintfn &quot;usage: sagefs-demos &lt;doctor|list|storyboard|record|check|measure|compose&gt; [args]&quot;
+<a id="L137"></a> 137        1
+<a id="L138"></a> 138      | None -&gt;
+<a id="L139"></a> 139        eprintfn &quot;usage: sagefs-demos &lt;doctor|list|storyboard|record|check|measure|compose&gt; [args]&quot;
+<a id="L140"></a> 140        1
+<a id="L141"></a> 141    with ex -&gt;
+<a id="L142"></a> 142      // &#167;4.11: no unhandled exception ever reaches the runtime&#39;s abort() path
+<a id="L143"></a> 143      // — this is the top-level try/with every entry point in this tool needs.
+<a id="L144"></a> 144      eprintfn &quot;sagefs-demos: fatal: %s&quot; (ex.ToString())
+<a id="L145"></a> 145      1
+<a id="L146"></a> 146  
+</pre></body></html>

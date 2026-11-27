@@ -1,0 +1,2210 @@
+GRUG SCHOOL BRIEF: sagefs-vs/SageFs.VisualStudio.Core
+
+A grug school is a learning site that teaches one codebase and holds every claim it makes to the code. Its pages for this
+project (sagefs-vs/SageFs.VisualStudio.Core) already list its files, who uses it and what tests it. What the pages lack is the why: why the code is
+shaped as it is, and what a reader must be careful of before changing it. You write that. This file is everything you
+need about the project. Read it, write the topics, run the gate, and fix what the gate names.
+
+WHAT TO WRITE
+
+Aim for two to five topic files, each at .grugschool/topics/<name>.md. Each topic teaches one idea a reader needs before
+changing this code, says why the code is that way, and says what goes wrong if the reader ignores it. Do not restate the
+file list. <name> is lowercase letters, digits and dashes, and does not start with project- (the chapter pages use that
+prefix). Do not write .grugschool/start.md: the entrance page is the owner's voice.
+
+FILE FORMAT
+
+A topic opens with frontmatter between two lines of three hyphens, then the body as Markdown. The keys are tier, concepts
+and requires, and any other key is refused.
+
+  tier: 3                      required. A whole number from 1 to 6: 1 is for a reader's first day, 6 for the deepest
+  concepts: slug-a, slug-b     optional. The ideas this topic teaches, as comma separated slugs. Every concept listed needs a
+                               quiz question and a cold row behind it, and the gate names each one that is missing, so leave
+                               this key out unless you also write those
+  requires: slug-c             optional. Concepts a reader must know first, taught by a topic of a lower tier
+
+After the frontmatter, a heading line, then the body.
+
+EVIDENCE: WHAT THE GATE HOLDS THE DRAFT TO
+
+1. Every path:line in the text, such as src/Core/Run.fs:42, must land on a file of this repository and on a non-empty
+   line of it. Copy citations from the numbered source below.
+2. Every code fence must copy lines from a file of this repository exactly, or be marked as invented with the word
+   illustration after the language, as in ```fsharp illustration.
+3. A claim about what the code does when it runs is a proof: a fence tagged proof. The first line is the command, then a
+   line of three hyphens, then the lines the command must print. The gate runs every proof from the repository root with
+   no network and no database, so a proof is a command that reads files or runs a script. Example:
+
+     ```proof
+     grep -n "let run" src/Core/Run.fs
+     ---
+     let run
+     ```
+
+A claim you can neither cite nor prove is a claim to leave out.
+
+VOICE
+
+Write in grug voice: grug is a developer who has shipped many systems and distrusts complexity. Short declarative
+sentences, simple words, grug in the third person ("grug find no test for this"). Simple words never mean simple
+thinking: keep every fact and condition. The gate checks these rules:
+
+- no em dashes or en dashes
+- no sentence that rejects one framing and then supplies another ("not X, it is Y")
+- no hedges such as probably, likely, maybe, not sure or did not run. Settle the claim by running it, or drop it
+- no marketing words, no stock openers, no stock closers
+
+HOW TO ANSWER
+
+Reply with the topic files. Introduce each file with one header line:
+
+  === <name> explains <path> ===
+
+<name> is the topic's file name without .md. <path> is the one source file of this project that the topic explains, copied
+from the file list below. One topic explains one file, and no file is explained twice. After the header, write the whole file,
+frontmatter first. Do not wrap a file in a code fence and write nothing between files.
+
+The engine writes each file to .grugschool/topics/<name>.md, adds the manifest row, and runs the gate, grugschool check .
+The gate prints each finding with its file, its line and what to do about it. The engine sends back every finding that names
+your files, and you correct them. The gate decides whether a draft is accepted.
+
+If your tool can write files and run commands, you may do the same by hand instead: write .grugschool/topics/<name>.md, add
+a line of the page, a tab and the name to .grugschool/manifest.tsv, run grugschool check . from the repository root, and fix
+each finding it names. Do not edit any file outside .grugschool/.
+
+MEASURED FACTS (read from the repository's bytes)
+
+language: F#
+source files: 13
+lines of code: 2688
+project file: SageFs.VisualStudio.Core.fsproj
+entry files (a program starts here): none
+references these projects of the repository: none
+referenced by these projects of the repository:
+  sagefs-vs/SageFs.VisualStudio
+  sagefs-vs/SageFs.VisualStudio.Core.Tests
+test projects that reference it:
+  sagefs-vs/SageFs.VisualStudio.Core.Tests
+folders by lines of code:
+  .: 13 files, 2688 lines
+files past a demon-watch limit:
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingTypes.fs: function update (line 340) run 98 lines, and grug get wary past 50. long function hard to read
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingParser.fs: function parseTestResult (line 69) run 60 lines, and grug get wary past 50. long function hard to read
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingSubscriber.fs: function Start (line 60) run 73 lines, and grug get wary past 50. long function hard to read; 16 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Core/SessionSubscriber.fs: function parseEvent (line 128) run 65 lines, and grug get wary past 50. long function hard to read; 21 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+  sagefs-vs/SageFs.VisualStudio.Core/EvalService.fs: 21 line change thing in place (mutable, <-, field =, push or set or add calls), and grug get wary past 12. mutable gotcha hard to see
+
+files in compile order (a file uses only what came before it):
+  sagefs-vs/SageFs.VisualStudio.Core/Constants.fs (5 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/Types.fs (127 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/BufferChangeRequest.fs (89 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingTypes.fs (557 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/GlyphProjection.fs (70 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingParser.fs (357 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/LiveTestingSubscriber.fs (192 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/SessionSubscriber.fs (234 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/DaemonManager.fs (131 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/DaemonTargetFinder.fs (60 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/SageFsClient.fs (694 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/DiagnosticsSubscriber.fs (71 lines of code)
+  sagefs-vs/SageFs.VisualStudio.Core/EvalService.fs (101 lines of code)
+
+SOURCE: 12 of 13 files, the largest by lines of code, in reading order. Each is numbered so a citation can be copied.
+A file longer than 250 lines is cut, and its header says so.
+
+=== sagefs-vs/SageFs.VisualStudio.Core/Types.fs (179 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Text.Json
+   5| 
+   6| /// Result of evaluating F# code via the daemon.
+   7| type EvalResult =
+   8|   { Output: string
+   9|     Diagnostics: string list
+  10|     ExitCode: int }
+  11| 
+  12| /// Info about an FSI session from the daemon.
+  13| type SessionInfo =
+  14|   { Id: string
+  15|     ProjectNames: string list
+  16|     State: string
+  17|     WorkingDirectory: string
+  18|     EvalCount: int }
+  19| 
+  20| /// Status of the SageFs daemon connection.
+  21| [<RequireQualifiedAccess>]
+  22| type DaemonStatus =
+  23|   | Offline
+  24|   | Connecting
+  25|   | Connected of sessionCount: int
+  26| 
+  27| /// Info about a loaded assembly from warmup context.
+  28| type LoadedAssemblyInfo =
+  29|   { Name: string
+  30|     Path: string
+  31|     NamespaceCount: int
+  32|     ModuleCount: int }
+  33| 
+  34| /// Info about an opened namespace/module from warmup context.
+  35| type OpenedBindingInfo =
+  36|   { Name: string
+  37|     IsModule: bool
+  38|     Source: string }
+  39| 
+  40| /// Warmup context for a session.
+  41| type WarmupContextInfo =
+  42|   { SourceFilesScanned: int
+  43|     AssembliesLoaded: LoadedAssemblyInfo list
+  44|     NamespacesOpened: OpenedBindingInfo list
+  45|     FailedOpens: string list list
+  46|     WarmupDurationMs: int }
+  47| 
+  48| /// Hot reload file info.
+  49| type HotReloadFile =
+  50|   { Path: string
+  51|     Watched: bool }
+  52| 
+  53| /// Hot reload state for a session.
+  54| type HotReloadState =
+  55|   { Files: HotReloadFile list
+  56|     WatchedCount: int }
+  57| 
+  58| /// Kind of change in an eval diff line.
+  59| type DiffLineKind = Unchanged = 0 | Added = 1 | Removed = 2 | Modified = 3
+  60| 
+  61| /// A single line from an eval diff result.
+  62| type DiffLineInfo =
+  63|   { Kind: DiffLineKind
+  64|     Text: string
+  65|     OldText: string option }
+  66| 
+  67| /// Summary counts for an eval diff.
+  68| type DiffSummaryInfo =
+  69|   { Added: int
+  70|     Removed: int
+  71|     Modified: int
+  72|     Unchanged: int }
+  73| 
+  74| /// Complete eval diff result.
+  75| type EvalDiffInfo =
+  76|   { Lines: DiffLineInfo list
+  77|     Summary: DiffSummaryInfo
+  78|     HasDiff: bool }
+  79| 
+  80| /// A cell node in the dependency graph.
+  81| type CellNodeInfo =
+  82|   { CellId: int
+  83|     Source: string
+  84|     Produces: string list
+  85|     Consumes: string list
+  86|     IsStale: bool }
+  87| 
+  88| /// An edge in the cell dependency graph.
+  89| type CellEdgeInfo = { From: int; To: int }
+  90| 
+  91| /// Complete cell dependency graph.
+  92| type CellGraphInfo =
+  93|   { Cells: CellNodeInfo list
+  94|     Edges: CellEdgeInfo list }
+  95| 
+  96| /// Details about a binding in scope.
+  97| type BindingDetailInfo =
+  98|   { Name: string
+  99|     TypeSig: string
+ 100|     CellIndex: int
+ 101|     IsShadowed: bool
+ 102|     ShadowedBy: int list
+ 103|     ReferencedIn: int list }
+ 104| 
+ 105| /// Snapshot of all bindings in scope.
+ 106| type BindingScopeInfo =
+ 107|   { Bindings: BindingDetailInfo list
+ 108|     ActiveCount: int
+ 109|     ShadowedCount: int }
+ 110| 
+ 111| /// A single eval timeline entry.
+ 112| type TimelineEntryInfo =
+ 113|   { CellId: int
+ 114|     DurationMs: float
+ 115|     Status: string
+ 116|     Timestamp: float }
+ 117| 
+ 118| /// Aggregated eval timeline statistics.
+ 119| type TimelineStatsInfo =
+ 120|   { Count: int
+ 121|     P50Ms: float option
+ 122|     P95Ms: float option
+ 123|     P99Ms: float option
+ 124|     MeanMs: float option
+ 125|     Sparkline: string }
+ 126| 
+ 127| /// A cell in an exported notebook.
+ 128| type NotebookCellInfo =
+ 129|   { Index: int
+ 130|     Label: string option
+ 131|     Code: string
+ 132|     Output: string option
+ 133|     Deps: int list
+ 134|     Bindings: string list }
+ 135| 
+ 136| /// A completion request sent to the /dashboard/completions endpoint.
+ 137| /// Session-awareness remains optional: when a working directory is present, the
+ 138| /// daemon can route the request through the matching active session; otherwise it
+ 139| /// falls back to the daemon's ambient active session.
+ 140| type CompletionRequest =
+ 141|   { Code: string
+ 142|     CursorPosition: int
+ 143|     WorkingDirectory: string option }
+ 144|   member this.IsSessionAware =
+ 145|     this.WorkingDirectory
+ 146|     |> Option.isSome
+ 147| 
+ 148| [<RequireQualifiedAccess>]
+ 149| module CompletionRequest =
+ 150|   let private normalizeWorkingDirectory (workingDirectory: string) =
+ 151|     match workingDirectory with
+ 152|     | null -> None
+ 153|     | value when String.IsNullOrWhiteSpace value -> None
+ 154|     | value -> Some value
+ 155| 
+ 156|   let create (code: string) (cursorPosition: int) (workingDirectory: string) =
+ 157|     { Code = code
+ 158|       CursorPosition = cursorPosition
+ 159|       WorkingDirectory = normalizeWorkingDirectory workingDirectory }
+ 160| 
+ 161|   let toJson (request: CompletionRequest) =
+ 162|     match request.WorkingDirectory with
+ 163|     | Some workingDirectory ->
+ 164|         JsonSerializer.Serialize
+ 165|           {| code = request.Code
+ 166|              cursor_position = request.CursorPosition
+ 167|              working_directory = workingDirectory |}
+ 168|     | None ->
+ 169|         JsonSerializer.Serialize
+ 170|           {| code = request.Code
+ 171|              cursor_position = request.CursorPosition |}
+ 172| 
+ 173| /// A single code completion item returned by the /dashboard/completions endpoint.
+ 174| type CompletionItem =
+ 175|   { Label: string
+ 176|     Kind: string
+ 177|     InsertText: string
+ 178|     Description: string option }
+ 179| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/BufferChangeRequest.fs (111 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.IO
+   5| open System.Text.Json
+   6| 
+   7| type SessionOwnershipResolution =
+   8|   | NoMatch
+   9|   | UniqueMatch of sessionId: string
+  10|   | AmbiguousMatch of sessionIds: string list
+  11| 
+  12| type BufferChangeRequest =
+  13|   { SessionId: string
+  14|     FilePath: string
+  15|     Content: string }
+  16| 
+  17| [<RequireQualifiedAccess>]
+  18| module BufferChangeRequest =
+  19|   let private trimTrailingSeparators (path: string) =
+  20|     let root = Path.GetPathRoot(path)
+  21| 
+  22|     match String.Equals(path, root, StringComparison.OrdinalIgnoreCase) with
+  23|     | true -> path
+  24|     | false -> path.TrimEnd('\\', '/')
+  25| 
+  26|   let private normalizePath (path: string) =
+  27|     match String.IsNullOrWhiteSpace path with
+  28|     | true -> ""
+  29|     | false ->
+  30|         path.Replace('/', '\\')
+  31|         |> Path.GetFullPath
+  32|         |> trimTrailingSeparators
+  33| 
+  34|   let private withTrailingSeparator (path: string) =
+  35|     match path.EndsWith("\\", StringComparison.Ordinal) with
+  36|     | true -> path
+  37|     | false -> path + "\\"
+  38| 
+  39|   let private pathContains (directory: string) (filePath: string) =
+  40|     let normalizedDirectory = normalizePath directory
+  41|     let normalizedFilePath = normalizePath filePath
+  42| 
+  43|     match String.IsNullOrWhiteSpace normalizedDirectory, String.IsNullOrWhiteSpace normalizedFilePath with
+  44|     | true, _
+  45|     | _, true -> false
+  46|     | _ when String.Equals(normalizedDirectory, normalizedFilePath, StringComparison.OrdinalIgnoreCase) -> true
+  47|     | _ ->
+  48|         normalizedFilePath.StartsWith(
+  49|           withTrailingSeparator normalizedDirectory,
+  50|           StringComparison.OrdinalIgnoreCase)
+  51| 
+  52|   let private isCompiledSourceFile (filePath: string) =
+  53|     match String.IsNullOrWhiteSpace filePath with
+  54|     | true -> false
+  55|     | false ->
+  56|         match Path.GetExtension(filePath).ToLowerInvariant() with
+  57|         | ".fs"
+  58|         | ".fsi" -> true
+  59|         | _ -> false
+  60| 
+  61|   let resolveSessionOwnership (sessions: SessionInfo list) (filePath: string) =
+  62|     let owners =
+  63|       sessions
+  64|       |> List.filter (fun session -> pathContains session.WorkingDirectory filePath)
+  65|       |> List.map (fun session -> session.Id)
+  66| 
+  67|     match owners with
+  68|     | [] -> NoMatch
+  69|     | [ sessionId ] -> UniqueMatch sessionId
+  70|     | sessionIds -> AmbiguousMatch sessionIds
+  71| 
+  72|   let tryCreate (sessions: SessionInfo list) (filePath: string) (content: string) =
+  73|     match isCompiledSourceFile filePath, resolveSessionOwnership sessions filePath with
+  74|     | true, UniqueMatch sessionId ->
+  75|         Some
+  76|           { SessionId = sessionId
+  77|             FilePath = filePath
+  78|             Content = content }
+  79|     | _ -> None
+  80| 
+  81|   let toJson (request: BufferChangeRequest) =
+  82|     JsonSerializer.Serialize
+  83|       {| filePath = request.FilePath
+  84|          content = request.Content |}
+  85| 
+  86| type BufferChangeRequestInterop =
+  87|   static member TryCreate(
+  88|     sessions: System.Collections.Generic.IEnumerable<SessionInfo>,
+  89|     filePath: string,
+  90|     content: string) =
+  91|       let sessionList = sessions |> Seq.toList
+  92|       BufferChangeRequest.tryCreate sessionList filePath content
+  93| 
+  94|   /// Resolve the session that owns the given document. Prefers the unique
+  95|   /// owning session (document-owning selection, not sessions[0]); falls back
+  96|   /// to the first session when no session owns the file (global commands and
+  97|   /// files outside any session's working dir). Returns null when there are no
+  98|   /// sessions at all.
+  99|   static member ResolveSessionId(
+ 100|     sessions: System.Collections.Generic.IEnumerable<SessionInfo>,
+ 101|     filePath: string) =
+ 102|       let sessionList = sessions |> Seq.toList
+ 103|       match BufferChangeRequest.resolveSessionOwnership sessionList filePath with
+ 104|       | SessionOwnershipResolution.UniqueMatch sessionId -> sessionId
+ 105|       | SessionOwnershipResolution.AmbiguousMatch (sessionId :: _) -> sessionId
+ 106|       | SessionOwnershipResolution.AmbiguousMatch [] -> null
+ 107|       | SessionOwnershipResolution.NoMatch ->
+ 108|         match sessionList with
+ 109|         | first :: _ -> first.Id
+ 110|         | [] -> null
+ 111| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/LiveTestingTypes.fs (688 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| 
+   5| /// Test outcome with associated data
+   6| [<RequireQualifiedAccess>]
+   7| type TestOutcome =
+   8|   | Passed of durationMs: float
+   9|   | Failed of message: string * durationMs: float option
+  10|   | Skipped of reason: string
+  11|   | Errored of message: string
+  12|   | Running
+  13|   | Detected
+  14|   | Stale
+  15|   | PolicyDisabled
+  16| 
+  17| /// Stable test identity across reloads
+  18| [<RequireQualifiedAccess>]
+  19| type TestId =
+  20|   | TestId of string
+  21| 
+  22| [<RequireQualifiedAccess>]
+  23| module TestId =
+  24|   let create (s: string) = TestId.TestId s
+  25|   let value (TestId.TestId s) = s
+  26| 
+  27| /// Discovered test metadata
+  28| type TestInfo = {
+  29|   Id: TestId
+  30|   DisplayName: string
+  31|   FullName: string
+  32|   FilePath: string option
+  33|   Line: int option
+  34| }
+  35| 
+  36| /// Result of a single test execution
+  37| type TestResult = {
+  38|   Id: TestId
+  39|   Outcome: TestOutcome
+  40|   DurationMs: float option
+  41|   Output: string option
+  42| }
+  43| 
+  44| [<RequireQualifiedAccess>]
+  45| type SelectionPrecision =
+  46|   | ExactDependencyMatch
+  47|   | CoverageApproximation
+  48|   | ConservativeFallback
+  49|   | NoImpactedTests
+  50|   | SuppressedByPolicy
+  51| 
+  52| [<RequireQualifiedAccess>]
+  53| type FreshnessTrust =
+  54|   | FreshExact
+  55|   | FreshApproximate
+  56|   | StaleAwaitingRerun
+  57|   | Suppressed
+  58| 
+  59| [<RequireQualifiedAccess>]
+  60| type RerunCause =
+  61|   | KeystrokeBuffered
+  62|   | FileSaved
+  63|   | ExplicitRunRequested
+  64| 
+  65| type LiveTestingDecision = {
+  66|   Cause: RerunCause
+  67|   FilePath: string
+  68|   Precision: SelectionPrecision
+  69|   Trust: FreshnessTrust
+  70|   ChangedSymbols: string array
+  71|   SelectedTests: string array
+  72|   DeferredTests: string array
+  73|   Reason: string
+  74| }
+  75| 
+  76| /// Test summary counts
+  77| type TestSummary = {
+  78|   Total: int
+  79|   Passed: int
+  80|   Failed: int
+  81|   Running: int
+  82|   Stale: int
+  83|   Disabled: int
+  84|   /// Server discovery state wire value: disabled | discovering |
+  85|   /// ready_zero_tests | ready_with_tests. The AUTHORITATIVE activation +
+  86|   /// phase signal (the client's Enabled must derive from this, not from
+  87|   /// local optimistic toggles). "disabled" ⇔ live testing off.
+  88|   DiscoveryState: string
+  89|   /// Server discovery generation — a summary carrying an OLDER generation
+  90|   /// than the client's applied generation is stale and must be rejected.
+  91|   DiscoveryGeneration: int64
+  92|   LastDecision: LiveTestingDecision option
+  93| }
+  94| 
+  95| [<RequireQualifiedAccess>]
+  96| module TestSummary =
+  97|   let formatDecisionHint (decision: LiveTestingDecision) =
+  98|     match decision.Precision with
+  99|     | SelectionPrecision.ExactDependencyMatch ->
+ 100|       sprintf "Why: exact dependency match (%d selected)" decision.SelectedTests.Length
+ 101|     | SelectionPrecision.CoverageApproximation ->
+ 102|       sprintf "Why: coverage widened the rerun (%d selected)" decision.SelectedTests.Length
+ 103|     | SelectionPrecision.ConservativeFallback ->
+ 104|       sprintf "Why: conservative fallback rebuild (%d selected)" decision.SelectedTests.Length
+ 105|     | SelectionPrecision.NoImpactedTests ->
+ 106|       "Why: no impacted tests were identified"
+ 107|     | SelectionPrecision.SuppressedByPolicy ->
+ 108|       sprintf "Why: run policy deferred %d test(s)" decision.DeferredTests.Length
+ 109| 
+ 110|   /// Format for VS tool window header. Returns (text, severity).
+ 111|   let formatToolWindowLine (s: TestSummary) =
+ 112|     let parts = [
+ 113|       if s.Passed > 0 then sprintf "✓ %d passed" s.Passed
+ 114|       if s.Failed > 0 then sprintf "✗ %d failed" s.Failed
+ 115|       if s.Stale > 0 then sprintf "◌ %d stale" s.Stale
+ 116|       if s.Disabled > 0 then sprintf "⊘ %d disabled" s.Disabled
+ 117|       if s.Running > 0 then sprintf "● %d running" s.Running
+ 118|     ]
+ 119|     let text =
+ 120|       if parts.IsEmpty then sprintf "%d tests" s.Total
+ 121|       else sprintf "%d tests: %s" s.Total (parts |> String.concat ", ")
+ 122|     let severity =
+ 123|       if s.Failed > 0 then "error"
+ 124|       elif s.Stale > 0 then "warning"
+ 125|       else "info"
+ 126|     let textWithWhy =
+ 127|       s.LastDecision
+ 128|       |> Option.map (fun decision -> sprintf "%s — %s" text (formatDecisionHint decision))
+ 129|       |> Option.defaultValue text
+ 130|     textWithWhy, severity
+ 131| 
+ 132| /// Whether live testing is enabled
+ 133| [<RequireQualifiedAccess>]
+ 134| type LiveTestingEnabled =
+ 135|   | On
+ 136|   | Off
+ 137| 
+ 138| /// Result freshness — mirrors daemon's ResultFreshness
+ 139| [<RequireQualifiedAccess>]
+ 140| type ResultFreshness =
+ 141|   | Fresh
+ 142|   | StaleCodeEdited
+ 143|   | StaleWrongGeneration
+ 144| 
+ 145| /// Run policy — when tests auto-execute
+ 146| [<RequireQualifiedAccess>]
+ 147| type RunPolicy =
+ 148|   | EveryKeystroke
+ 149|   | OnSave
+ 150|   | OnDemand
+ 151|   | Disabled
+ 152| 
+ 153|   member this.ToApiString() =
+ 154|     match this with
+ 155|     | EveryKeystroke -> "every"
+ 156|     | OnSave -> "save"
+ 157|     | OnDemand -> "demand"
+ 158|     | Disabled -> "disabled"
+ 159| 
+ 160|   static member All = [ EveryKeystroke; OnSave; OnDemand; Disabled ]
+ 161| 
+ 162|   static member DisplayName(p: RunPolicy) =
+ 163|     match p with
+ 164|     | EveryKeystroke -> "On every change"
+ 165|     | OnSave -> "On save"
+ 166|     | OnDemand -> "On demand only"
+ 167|     | Disabled -> "Disabled"
+ 168| 
+ 169|   static member OfApiString(s: string) =
+ 170|     match s with
+ 171|     | "every" -> EveryKeystroke
+ 172|     | "save" -> OnSave
+ 173|     | "demand" -> OnDemand
+ 174|     | _ -> Disabled
+ 175| 
+ 176| /// Test category — determines default run policy
+ 177| [<RequireQualifiedAccess>]
+ 178| type TestCategory =
+ 179|   | Unit
+ 180|   | Integration
+ 181|   | Browser
+ 182|   | Benchmark
+ 183|   | Architecture
+ 184|   | Property
+ 185| 
+ 186|   member this.ToApiString() =
+ 187|     match this with
+ 188|     | Unit -> "unit"
+ 189|     | Integration -> "integration"
+ 190|     | Browser -> "browser"
+ 191|     | Benchmark -> "benchmark"
+ 192|     | Architecture -> "architecture"
+ 193|     | Property -> "property"
+ 194| 
+ 195|   static member All = [ Unit; Integration; Browser; Benchmark; Architecture; Property ]
+ 196| 
+ 197|   static member DisplayName(cat: TestCategory) =
+ 198|     match cat with
+ 199|     | Unit -> "Unit"
+ 200|     | Integration -> "Integration"
+ 201|     | Browser -> "Browser"
+ 202|     | Benchmark -> "Benchmark"
+ 203|     | Architecture -> "Architecture"
+ 204|     | Property -> "Property"
+ 205| 
+ 206|   static member OfApiString(s: string) =
+ 207|     match s with
+ 208|     | "unit" -> Unit
+ 209|     | "integration" -> Integration
+ 210|     | "browser" -> Browser
+ 211|     | "benchmark" -> Benchmark
+ 212|     | "architecture" -> Architecture
+ 213|     | _ -> Property
+ 214| 
+ 215| /// Coverage health — whether all covering tests pass
+ 216| [<RequireQualifiedAccess>]
+ 217| type CoverageHealth =
+ 218|   | AllPassing
+ 219|   | SomeFailing
+ 220| 
+ 221| /// Coverage status for a single line
+ 222| [<RequireQualifiedAccess>]
+ 223| type CoverageStatus =
+ 224|   | Covered of testCount: int * health: CoverageHealth
+ 225|   | NotCovered
+ 226|   | Pending
+ 227| 
+ 228| /// Line-level coverage detail
+ 229| [<RequireQualifiedAccess>]
+ 230| type LineCoverage =
+ 231|   | FullyCovered
+ 232|   | PartiallyCovered of covered: int * total: int
+ 233|   | NotCovered
+ 234| 
+ 235| /// Coverage annotation for a single source line
+ 236| type CoverageLineAnnotation = {
+ 237|   Line: int
+ 238|   EndLine: int
+ 239|   EndColumn: int
+ 240|   Detail: CoverageStatus
+ 241|   CoveringTestIds: string array
+ 242|   BranchCoverage: LineCoverage option
+ 243| }
+ 244| 
+ 245| /// Source location for a test (for test→source navigation)
+ 246| type TestSourceLocation = {
+ 247|   TestName: string
+ 248|   FilePath: string
+ 249|   StartLine: int
+ 250|   EndLine: int
+
+=== sagefs-vs/SageFs.VisualStudio.Core/GlyphProjection.fs (88 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| 
+   5| /// Simplified glyph status for editor gutter rendering
+   6| type GlyphStatus =
+   7|   | GlyphPassed
+   8|   | GlyphFailed
+   9|   | GlyphRunning
+  10|   | GlyphStale
+  11|   | GlyphNotRun
+  12| 
+  13| /// A projected glyph entry for a specific test line in an editor
+  14| type GlyphEntry = {
+  15|   FilePath: string
+  16|   Line: int  // 1-based, as provided by daemon/source-mapper
+  17|   Outcome: TestOutcome
+  18|   Status: GlyphStatus
+  19|   DisplayName: string
+  20| }
+  21| 
+  22| /// Pure projection functions for test glyph state.
+  23| /// Used by both the MEF glyph provider (net472) and the test suite (net8.0).
+  24| /// All functions are pure and deterministic.
+  25| [<RequireQualifiedAccess>]
+  26| module GlyphProjection =
+  27| 
+  28|   /// Classify a TestOutcome into a glyph rendering category
+  29|   let classify (outcome: TestOutcome) : GlyphStatus =
+  30|     match outcome with
+  31|     | TestOutcome.Passed _     -> GlyphPassed
+  32|     | TestOutcome.Failed _
+  33|     | TestOutcome.Errored _    -> GlyphFailed
+  34|     | TestOutcome.Running      -> GlyphRunning
+  35|     | TestOutcome.Stale        -> GlyphStale
+  36|     | TestOutcome.Detected
+  37|     | TestOutcome.Skipped _
+  38|     | TestOutcome.PolicyDisabled -> GlyphNotRun
+  39| 
+  40|   /// Get all glyph entries for a specific file from the live test state.
+  41|   /// Path comparison is case-insensitive (Windows paths can differ in case
+  42|   /// between the daemon's source-mapped path and VS's ITextDocument.FilePath).
+  43|   let forFile (state: LiveTestState) (filePath: string) : GlyphEntry list =
+  44|     state.Tests
+  45|     |> Map.toSeq
+  46|     |> Seq.choose (fun (id, info) ->
+  47|       match info.FilePath, info.Line with
+  48|       | Some fp, Some ln
+  49|         when String.Equals(fp, filePath, StringComparison.OrdinalIgnoreCase) ->
+  50|         let outcome =
+  51|           state.Results
+  52|           |> Map.tryFind id
+  53|           |> Option.map (fun r -> r.Outcome)
+  54|           |> Option.defaultValue TestOutcome.Detected
+  55|         Some {
+  56|           FilePath = fp
+  57|           Line = ln
+  58|           Outcome = outcome
+  59|           Status = classify outcome
+  60|           DisplayName = info.DisplayName
+  61|         }
+  62|       | _ -> None)
+  63|     |> List.ofSeq
+  64|     |> List.sortBy (fun e -> e.Line)
+  65| 
+  66|   /// Get all glyph entries across all files, sorted by file then line.
+  67|   let allEntries (state: LiveTestState) : GlyphEntry list =
+  68|     state.Tests
+  69|     |> Map.toSeq
+  70|     |> Seq.choose (fun (id, info) ->
+  71|       match info.FilePath, info.Line with
+  72|       | Some fp, Some ln ->
+  73|         let outcome =
+  74|           state.Results
+  75|           |> Map.tryFind id
+  76|           |> Option.map (fun r -> r.Outcome)
+  77|           |> Option.defaultValue TestOutcome.Detected
+  78|         Some {
+  79|           FilePath = fp
+  80|           Line = ln
+  81|           Outcome = outcome
+  82|           Status = classify outcome
+  83|           DisplayName = info.DisplayName
+  84|         }
+  85|       | _ -> None)
+  86|     |> List.ofSeq
+  87|     |> List.sortBy (fun e -> e.FilePath, e.Line)
+  88| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/LiveTestingParser.fs (396 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Text.Json
+   5| 
+   6| /// Pure JSON parsers for SSE events from the /events endpoint.
+   7| [<RequireQualifiedAccess>]
+   8| module LiveTestingParser =
+   9|   let tryStr (el: JsonElement) (prop: string) (fb: string) =
+  10|     let mutable v = Unchecked.defaultof<JsonElement>
+  11|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.String then v.GetString() else fb
+  12| 
+  13|   let tryInt (el: JsonElement) (prop: string) (fb: int) =
+  14|     let mutable v = Unchecked.defaultof<JsonElement>
+  15|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Number then v.GetInt32() else fb
+  16| 
+  17|   let getProp (el: JsonElement) (prop: string) =
+  18|     let mutable v = Unchecked.defaultof<JsonElement>
+  19|     if el.TryGetProperty(prop, &v) then Some v else None
+  20| 
+  21|   let parseDurationToMs (dur: string) =
+  22|     let parts = dur.Split(':')
+  23|     if parts.Length = 3 then
+  24|       let h = float parts.[0]
+  25|       let m = float parts.[1]
+  26|       let s = float parts.[2]
+  27|       Some ((h * 3600.0 + m * 60.0 + s) * 1000.0)
+  28|     else None
+  29| 
+  30|   let parseTestId (el: JsonElement) =
+  31|     match getProp el "Fields" with
+  32|     | Some fields when fields.ValueKind = JsonValueKind.Array ->
+  33|       let first = fields.[0]
+  34|       if first.ValueKind = JsonValueKind.String then TestId.create (first.GetString())
+  35|       else TestId.create (first.GetRawText())
+  36|     | _ ->
+  37|       if el.ValueKind = JsonValueKind.String then TestId.create (el.GetString())
+  38|       else TestId.create (el.GetRawText())
+  39| 
+  40|   let parseTestInfo (entry: JsonElement) =
+  41|     let id =
+  42|       match getProp entry "TestId" with
+  43|       | Some tid -> parseTestId tid
+  44|       | None -> TestId.create ""
+  45|     let filePath, line =
+  46|       match getProp entry "Origin" with
+  47|       | Some origin ->
+  48|         let case = tryStr origin "Case" ""
+  49|         match case with
+  50|         | "SourceMapped" ->
+  51|           match getProp origin "Fields" with
+  52|           | Some fields when fields.ValueKind = JsonValueKind.Array && fields.GetArrayLength() >= 2 ->
+  53|             let fp =
+  54|               if fields.[0].ValueKind = JsonValueKind.String then Some(fields.[0].GetString())
+  55|               else None
+  56|             let ln =
+  57|               if fields.[1].ValueKind = JsonValueKind.Number then Some(fields.[1].GetInt32())
+  58|               else None
+  59|             fp, ln
+  60|           | _ -> None, None
+  61|         | _ -> None, None
+  62|       | None -> None, None
+  63|     { Id = id
+  64|       DisplayName = tryStr entry "DisplayName" ""
+  65|       FullName = tryStr entry "FullName" ""
+  66|       FilePath = filePath
+  67|       Line = line }
+  68| 
+  69|   let parseTestResult (entry: JsonElement) =
+  70|     let id =
+  71|       match getProp entry "TestId" with
+  72|       | Some tid -> parseTestId tid
+  73|       | None -> TestId.create ""
+  74|     let status = getProp entry "Status"
+  75|     let statusCase =
+  76|       match status with
+  77|       | Some s -> tryStr s "Case" "Detected"
+  78|       | None -> "Detected"
+  79|     let outcome, durationMs =
+  80|       match statusCase with
+  81|       | "Passed" ->
+  82|         match status with
+  83|         | Some s ->
+  84|           match getProp s "Fields" with
+  85|           | Some fields when fields.ValueKind = JsonValueKind.Array && fields.GetArrayLength() >= 1 ->
+  86|             let dur =
+  87|               if fields.[0].ValueKind = JsonValueKind.String then
+  88|                 parseDurationToMs (fields.[0].GetString())
+  89|               else None
+  90|             TestOutcome.Passed (dur |> Option.defaultValue 0.0), dur
+  91|           | _ -> TestOutcome.Passed 0.0, None
+  92|         | None -> TestOutcome.Passed 0.0, None
+  93|       | "Failed" ->
+  94|         match status with
+  95|         | Some s ->
+  96|           match getProp s "Fields" with
+  97|           | Some fields when fields.ValueKind = JsonValueKind.Array && fields.GetArrayLength() >= 1 ->
+  98|             let failObj = fields.[0]
+  99|             let msg =
+ 100|               match getProp failObj "Fields" with
+ 101|               | Some flds when flds.ValueKind = JsonValueKind.Array && flds.GetArrayLength() >= 1 ->
+ 102|                 if flds.[0].ValueKind = JsonValueKind.String then flds.[0].GetString()
+ 103|                 else "test failed"
+ 104|               | _ ->
+ 105|                 if failObj.ValueKind = JsonValueKind.String then failObj.GetString()
+ 106|                 else "test failed"
+ 107|             let dur =
+ 108|               if fields.GetArrayLength() >= 2 && fields.[1].ValueKind = JsonValueKind.String then
+ 109|                 parseDurationToMs (fields.[1].GetString())
+ 110|               else None
+ 111|             TestOutcome.Failed (msg, dur), dur
+ 112|           | _ -> TestOutcome.Failed ("test failed", None), None
+ 113|         | None -> TestOutcome.Failed ("test failed", None), None
+ 114|       | "Skipped" ->
+ 115|         match status with
+ 116|         | Some s ->
+ 117|           match getProp s "Fields" with
+ 118|           | Some fields when fields.ValueKind = JsonValueKind.Array && fields.GetArrayLength() >= 1 ->
+ 119|             let reason =
+ 120|               if fields.[0].ValueKind = JsonValueKind.String then fields.[0].GetString()
+ 121|               else ""
+ 122|             TestOutcome.Skipped reason, None
+ 123|           | _ -> TestOutcome.Skipped "", None
+ 124|         | None -> TestOutcome.Skipped "", None
+ 125|       | "Stale" -> TestOutcome.Stale, None
+ 126|       | "PolicyDisabled" -> TestOutcome.PolicyDisabled, None
+ 127|       | "Running" -> TestOutcome.Running, None
+ 128|       | _ -> TestOutcome.Detected, None
+ 129|     { Id = id; Outcome = outcome; DurationMs = durationMs; Output = None }
+ 130| 
+ 131|   let parseSelectionPrecision (value: string) =
+ 132|     match value with
+ 133|     | "exact_dependency_match" -> Some SelectionPrecision.ExactDependencyMatch
+ 134|     | "coverage_approximation" -> Some SelectionPrecision.CoverageApproximation
+ 135|     | "conservative_fallback" -> Some SelectionPrecision.ConservativeFallback
+ 136|     | "no_impacted_tests" -> Some SelectionPrecision.NoImpactedTests
+ 137|     | "suppressed_by_policy" -> Some SelectionPrecision.SuppressedByPolicy
+ 138|     | _ -> None
+ 139| 
+ 140|   let parseFreshnessTrust (value: string) =
+ 141|     match value with
+ 142|     | "fresh_exact" -> Some FreshnessTrust.FreshExact
+ 143|     | "fresh_approximate" -> Some FreshnessTrust.FreshApproximate
+ 144|     | "stale_awaiting_rerun" -> Some FreshnessTrust.StaleAwaitingRerun
+ 145|     | "suppressed" -> Some FreshnessTrust.Suppressed
+ 146|     | _ -> None
+ 147| 
+ 148|   let parseRerunCause (value: string) =
+ 149|     match value with
+ 150|     | "keystroke_buffered" -> Some RerunCause.KeystrokeBuffered
+ 151|     | "file_saved" -> Some RerunCause.FileSaved
+ 152|     | "explicit_run_requested" -> Some RerunCause.ExplicitRunRequested
+ 153|     | _ -> None
+ 154| 
+ 155|   let parseStringArray (el: JsonElement) =
+ 156|     match el.ValueKind with
+ 157|     | JsonValueKind.Array ->
+ 158|       [| for item in el.EnumerateArray() do
+ 159|            if item.ValueKind = JsonValueKind.String then
+ 160|              yield item.GetString() |]
+ 161|     | _ -> [||]
+ 162| 
+ 163|   let parseLastDecision (root: JsonElement) : LiveTestingDecision option =
+ 164|     let readStringValue (element: JsonElement option) =
+ 165|       match element with
+ 166|       | Some el when el.ValueKind = JsonValueKind.String -> Some (el.GetString())
+ 167|       | _ -> None
+ 168|     let precision = getProp root "Precision" |> readStringValue |> Option.bind parseSelectionPrecision
+ 169|     let trust = getProp root "Trust" |> readStringValue |> Option.bind parseFreshnessTrust
+ 170|     let cause = getProp root "Cause" |> readStringValue |> Option.bind parseRerunCause
+ 171|     match precision, trust, cause with
+ 172|     | Some precision, Some trust, Some cause ->
+ 173|       let readString prop =
+ 174|         match getProp root prop with
+ 175|         | Some el when el.ValueKind = JsonValueKind.String -> el.GetString()
+ 176|         | _ -> ""
+ 177|       let readArray prop =
+ 178|         match getProp root prop with
+ 179|         | Some el -> parseStringArray el
+ 180|         | None -> [||]
+ 181|       Some {
+ 182|         Cause = cause
+ 183|         FilePath = readString "FilePath"
+ 184|         Precision = precision
+ 185|         Trust = trust
+ 186|         ChangedSymbols = readArray "ChangedSymbols"
+ 187|         SelectedTests = readArray "SelectedTests"
+ 188|         DeferredTests = readArray "DeferredTests"
+ 189|         Reason = readString "Reason" }
+ 190|     | _ -> None
+ 191| 
+ 192|   let parseSummary (root: JsonElement) =
+ 193|     { Total = tryInt root "Total" 0
+ 194|       Passed = tryInt root "Passed" 0
+ 195|       Failed = tryInt root "Failed" 0
+ 196|       Running = tryInt root "Running" 0
+ 197|       Stale = tryInt root "Stale" 0
+ 198|       Disabled = tryInt root "Disabled" 0
+ 199|       DiscoveryState = tryStr root "DiscoveryState" "disabled"
+ 200|       DiscoveryGeneration =
+ 201|         match getProp root "DiscoveryGeneration" with
+ 202|         | Some el when el.ValueKind = JsonValueKind.Number -> el.GetInt64()
+ 203|         | _ -> 0L
+ 204|       LastDecision =
+ 205|         getProp root "LastDecision"
+ 206|         |> Option.filter (fun el -> el.ValueKind = JsonValueKind.Object)
+ 207|         |> Option.bind parseLastDecision }
+ 208| 
+ 209|   let parseFreshness (root: JsonElement) : ResultFreshness =
+ 210|     match getProp root "Freshness" with
+ 211|     | Some el when el.ValueKind = JsonValueKind.Object ->
+ 212|       match tryStr el "Case" "Fresh" with
+ 213|       | "StaleCodeEdited" -> ResultFreshness.StaleCodeEdited
+ 214|       | "StaleWrongGeneration" -> ResultFreshness.StaleWrongGeneration
+ 215|       | _ -> ResultFreshness.Fresh
+ 216|     | Some el when el.ValueKind = JsonValueKind.String ->
+ 217|       match el.GetString() with
+ 218|       | "StaleCodeEdited" -> ResultFreshness.StaleCodeEdited
+ 219|       | "StaleWrongGeneration" -> ResultFreshness.StaleWrongGeneration
+ 220|       | _ -> ResultFreshness.Fresh
+ 221|     | _ -> ResultFreshness.Fresh
+ 222| 
+ 223|   /// Completion DU (Complete | Partial | Superseded) from a batch payload.
+ 224|   /// Only Complete marks the Entries as the authoritative discovery set.
+ 225|   let parseIsComplete (root: JsonElement) : bool =
+ 226|     match getProp root "Completion" with
+ 227|     | Some el when el.ValueKind = JsonValueKind.Object ->
+ 228|       tryStr el "Case" "" = "Complete"
+ 229|     | _ -> false
+ 230| 
+ 231|   /// discoveryGeneration is supplied by the caller (the subscriber's last
+ 232|   /// summary generation) — the batch itself carries only the RUN generation.
+ 233|   let parseResultsBatch (discoveryGeneration: int64) (root: JsonElement) : LiveTestEvent list =
+ 234|     let freshness = parseFreshness root
+ 235|     let isComplete = parseIsComplete root
+ 236|     match getProp root "Entries" with
+ 237|     | Some entries when entries.ValueKind = JsonValueKind.Array ->
+ 238|       let entryArray = [| for e in entries.EnumerateArray() -> e |]
+ 239|       let testInfos = entryArray |> Array.map parseTestInfo
+ 240|       let testResults = entryArray |> Array.map parseTestResult
+ 241|       [ LiveTestEvent.TestsDiscovered (testInfos, isComplete, discoveryGeneration)
+ 242|         LiveTestEvent.TestResultBatch (testResults, freshness) ]
+ 243|     | _ -> []
+ 244| 
+ 245|   let parseTestSourceLocations (root: JsonElement) : TestSourceLocation array =
+ 246|     match getProp root "Locations" with
+ 247|     | Some arr when arr.ValueKind = JsonValueKind.Array ->
+ 248|       [| for loc in arr.EnumerateArray() do
+ 249|           let testName = tryStr loc "TestName" ""
+ 250|           let filePath = tryStr loc "FilePath" ""
+
+=== sagefs-vs/SageFs.VisualStudio.Core/LiveTestingSubscriber.fs (235 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Net.Http
+   5| open System.Threading
+   6| open System.Threading.Tasks
+   7| 
+   8| /// SSE subscriber for the /events endpoint.
+   9| /// Parses event:/data: lines, maintains LiveTestState, dispatches callbacks.
+  10| type LiveTestingSubscriber(port: int) =
+  11|   let handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+  12|   let http = new HttpClient(handler)
+  13|   let mutable cts: CancellationTokenSource option = None
+  14|   let mutable state = LiveTestState.empty
+  15|   let mutable connected = false
+  16|   let stateChanged = Event<LiveTestState>()
+  17|   let summaryChanged = Event<TestSummary>()
+  18|   let changeEmitted = Event<LiveTestChange>()
+  19|   let featureReceived = Event<FeatureEvent>()
+  20|   let narrativesReceived = Event<FailureNarrative array>()
+  21|   let connectionLost = Event<unit>()
+  22|   let connectionRestored = Event<unit>()
+  23| 
+  24|   /// Fires when test state changes (discovery, results, toggle)
+  25|   [<CLIEvent>]
+  26|   member _.StateChanged = stateChanged.Publish
+  27| 
+  28|   /// Fires when a discrete change occurs (for UI adapters)
+  29|   [<CLIEvent>]
+  30|   member _.ChangeEmitted = changeEmitted.Publish
+  31| 
+  32|   /// Fires when a test_summary SSE event arrives
+  33|   [<CLIEvent>]
+  34|   member _.SummaryChanged = summaryChanged.Publish
+  35| 
+  36|   /// Fires when a feature event (eval_diff, cell_dependencies, etc.) arrives
+  37|   [<CLIEvent>]
+  38|   member _.FeatureReceived = featureReceived.Publish
+  39| 
+  40|   /// Fires when failure narratives arrive
+  41|   [<CLIEvent>]
+  42|   member _.NarrativesReceived = narrativesReceived.Publish
+  43| 
+  44|   /// Fires when the SSE connection drops (for eval watchdog)
+  45|   [<CLIEvent>]
+  46|   member _.ConnectionLost = connectionLost.Publish
+  47| 
+  48|   /// Fires when the SSE connection is restored after a drop
+  49|   [<CLIEvent>]
+  50|   member _.ConnectionRestored = connectionRestored.Publish
+  51| 
+  52|   /// Whether the SSE stream is currently connected
+  53|   member _.IsConnected = connected
+  54| 
+  55|   member _.State = state
+  56| 
+  57|   /// C#-friendly property for current state
+  58|   member _.CurrentState = state
+  59| 
+  60|   member _.Start() =
+  61|     let newCts = new CancellationTokenSource()
+  62|     cts <- Some newCts
+  63|     let url = sprintf "http://localhost:%d/events" port
+  64|     let mutable retryDelay = 1000
+  65| 
+  66|     let rec loop () = task {
+  67|       try
+  68|         let! resp =
+  69|           http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, newCts.Token)
+  70|         use! stream = resp.Content.ReadAsStreamAsync(newCts.Token)
+  71|         use reader = new IO.StreamReader(stream)
+  72|         retryDelay <- 1000
+  73|         match connected with
+  74|         | false ->
+  75|           connected <- true
+  76|           connectionRestored.Trigger()
+  77|         | true -> ()
+  78|         let mutable currentEvent = "message"
+  79|         while not (reader.EndOfStream || newCts.Token.IsCancellationRequested) do
+  80|           let! line = reader.ReadLineAsync(newCts.Token)
+  81|           if line <> null then
+  82|             if line.StartsWith("event: ") then
+  83|               currentEvent <- line.Substring(7).Trim()
+  84|             elif line.StartsWith("data: ") then
+  85|               let json = line.Substring(6)
+  86|               // Parse batches against the newest discovery generation applied
+  87|               // so a complete batch from a newer generation sweeps (and a
+  88|               // same-generation affected-run batch never does).
+  89|               let events =
+  90|                 LiveTestingParser.parseSseEventWithGeneration
+  91|                   state.DiscoveryGeneration currentEvent json
+  92|               for evt in events do
+  93|                 let newState, changes = LiveTestState.update evt state
+  94|                 state <- newState
+  95|                 for change in changes do
+  96|                   changeEmitted.Trigger(change)
+  97|                 match evt with
+  98|                 | LiveTestEvent.SummaryUpdated s -> summaryChanged.Trigger(s)
+  99|                 | _ -> ()
+ 100|               if not events.IsEmpty then
+ 101|                 stateChanged.Trigger(state)
+ 102|               match LiveTestingParser.parseFeatureSseEvent currentEvent json with
+ 103|               | Some fe -> featureReceived.Trigger(fe)
+ 104|               | None -> ()
+ 105|               if currentEvent = "failure_narratives" then
+ 106|                 let narratives = LiveTestingParser.parseFailureNarratives json
+ 107|                 if narratives.Length > 0 then
+ 108|                   let newMap =
+ 109|                     narratives |> Array.fold (fun m n -> Map.add n.TestId n m) state.FailureNarratives
+ 110|                   state <- { state with FailureNarratives = newMap }
+ 111|                   narrativesReceived.Trigger(narratives)
+ 112|                   stateChanged.Trigger(state)
+ 113|               currentEvent <- "message"
+ 114|             elif line.Trim() = "" then
+ 115|               currentEvent <- "message"
+ 116|       with
+ 117|       | :? OperationCanceledException -> ()
+ 118|       | _ ->
+ 119|         match connected with
+ 120|         | true ->
+ 121|           connected <- false
+ 122|           connectionLost.Trigger()
+ 123|         | false -> ()
+ 124|         retryDelay <- min (retryDelay * 2) 30000
+ 125|         do! Task.Delay(retryDelay, newCts.Token)
+ 126|         if not newCts.Token.IsCancellationRequested then
+ 127|           do! loop ()
+ 128|     }
+ 129|     Task.Run(fun () ->
+ 130|       task {
+ 131|         try do! loop ()
+ 132|         with :? OperationCanceledException -> ()
+ 133|       } :> Task) |> ignore
+ 134| 
+ 135|   member _.Summary () = LiveTestState.summary state
+ 136| 
+ 137|   member _.TestsForFile (filePath: string) =
+ 138|     LiveTestState.testsForFile filePath state
+ 139| 
+ 140|   member _.ResultFor (testId: TestId) =
+ 141|     LiveTestState.resultFor testId state
+ 142| 
+ 143|   member _.Stop() =
+ 144|     match cts with
+ 145|     | Some c -> c.Cancel(); c.Dispose(); cts <- None
+ 146|     | None -> ()
+ 147| 
+ 148|   interface IDisposable with
+ 149|     member this.Dispose() =
+ 150|       this.Stop()
+ 151|       http.Dispose()
+ 152| 
+ 153|   /// Find a test result at a specific file/line. Returns None if no test there.
+ 154|   static member findTestAtLine
+ 155|     (state: LiveTestState, filePath: string, line: int) : (TestInfo * TestResult option) voption =
+ 156|     let tests = LiveTestState.testsForFile filePath state
+ 157|     tests
+ 158|     |> List.tryFind (fun t ->
+ 159|       match t.Line with
+ 160|       | Some l -> l = line
+ 161|       | None -> false)
+ 162|     |> function
+ 163|       | Some t ->
+ 164|         let result = LiveTestState.resultFor t.Id state
+ 165|         ValueSome (t, result)
+ 166|       | None -> ValueNone
+ 167| 
+ 168|   /// Find a test by name (display name or full name contains the query).
+ 169|   /// Returns null if no match (C#-friendly).
+ 170|   static member findTestByName
+ 171|     (state: LiveTestState, name: string) : struct (TestInfo * TestResult option) option =
+ 172|     if System.String.IsNullOrWhiteSpace name then None
+ 173|     else
+ 174|       state.Tests
+ 175|       |> Map.tryPick (fun _ t ->
+ 176|         if t.DisplayName.Contains(name, System.StringComparison.OrdinalIgnoreCase)
+ 177|            || t.FullName.Contains(name, System.StringComparison.OrdinalIgnoreCase)
+ 178|         then Some t
+ 179|         else None)
+ 180|       |> Option.map (fun t ->
+ 181|         let result = LiveTestState.resultFor t.Id state
+ 182|         struct (t, result))
+ 183| 
+ 184|   /// Format a CodeLens label for a test at a given line.
+ 185|   static member formatTestLabel(info: TestInfo, result: TestResult option) : string =
+ 186|     match result with
+ 187|     | Some r ->
+ 188|       match r.Outcome with
+ 189|       | TestOutcome.Passed durationMs -> sprintf "✓ Passed (%0.0fms)" durationMs
+ 190|       | TestOutcome.Failed (msg, _) -> sprintf "✗ Failed: %s" (if msg.Length > 50 then msg.[..49] + "…" else msg)
+ 191|       | TestOutcome.Skipped reason -> sprintf "⊘ Skipped: %s" reason
+ 192|       | TestOutcome.Errored msg -> sprintf "✗ Error: %s" (if msg.Length > 50 then msg.[..49] + "…" else msg)
+ 193|       | TestOutcome.Running -> "◆ Running…"
+ 194|       | TestOutcome.Detected -> "● Detected"
+ 195|       | TestOutcome.Stale -> "◌ Stale"
+ 196|       | TestOutcome.PolicyDisabled -> "⊘ Disabled"
+ 197|     | None -> "● Not Run"
+ 198| 
+ 199|   /// Format a tooltip with full test details. Optionally enriched with freshness and narrative context.
+ 200|   static member formatTestTooltip(info: TestInfo, result: TestResult option, ?freshness: ResultFreshness, ?narrative: FailureNarrative, ?lastDecision: LiveTestingDecision) : string =
+ 201|     match result with
+ 202|     | Some r ->
+ 203|       let status =
+ 204|         match r.Outcome with
+ 205|         | TestOutcome.Passed _ -> "Passed"
+ 206|         | TestOutcome.Failed _ -> "Failed"
+ 207|         | TestOutcome.Skipped _ -> "Skipped"
+ 208|         | TestOutcome.Errored _ -> "Errored"
+ 209|         | TestOutcome.Running -> "Running"
+ 210|         | TestOutcome.Detected -> "Detected"
+ 211|         | TestOutcome.Stale ->
+ 212|           match freshness with
+ 213|           | Some ResultFreshness.StaleCodeEdited -> "Stale — code edited since last run"
+ 214|           | Some ResultFreshness.StaleWrongGeneration -> "Stale — generation mismatch (re-run needed)"
+ 215|           | _ -> "Stale"
+ 216|         | TestOutcome.PolicyDisabled -> "Disabled by policy"
+ 217|       let duration =
+ 218|         match r.DurationMs with
+ 219|         | Some ms -> sprintf " (%0.1fms)" ms
+ 220|         | None -> ""
+ 221|       let output =
+ 222|         match r.Output with
+ 223|         | Some o when o.Length > 0 -> sprintf "\n%s" o
+ 224|         | _ -> ""
+ 225|       let narrativeText =
+ 226|         match narrative with
+ 227|         | Some n when n.Summary <> "" -> sprintf "\nℹ️ %s" n.Summary
+ 228|         | _ -> ""
+ 229|       let explanationText =
+ 230|         match lastDecision with
+ 231|         | Some decision -> sprintf "\n%s" (TestSummary.formatDecisionHint decision)
+ 232|         | None -> ""
+ 233|       sprintf "%s — %s%s%s%s%s" info.DisplayName status duration output narrativeText explanationText
+ 234|     | None -> sprintf "%s — Not Run" info.DisplayName
+ 235| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/SessionSubscriber.fs (256 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Net.Http
+   5| open System.Text.Json
+   6| open System.Threading
+   7| open System.Threading.Tasks
+   8| 
+   9| type SessionEvent =
+  10|   | SessionStarted of {| Config: Map<string, string>; StartedAt: DateTimeOffset |}
+  11|   | SessionWarmupCompleted of {| Duration: TimeSpan; Errors: string list |}
+  12|   | SessionWarmupProgress of {| Step: int; Total: int; Message: string |}
+  13|   | SessionReady
+  14|   | SessionFaulted of {| Error: string; StackTrace: string option |}
+  15|   | SessionReset
+  16|   | SessionHardReset of {| Rebuild: bool |}
+  17|   | DaemonSessionCreated of {| SessionId: string; Projects: string list; WorkingDir: string; CreatedAt: DateTimeOffset |}
+  18|   | DaemonSessionStopped of {| SessionId: string; StoppedAt: DateTimeOffset |}
+  19|   | DaemonSessionSwitched of {| FromId: string option; ToId: string; SwitchedAt: DateTimeOffset |}
+  20|   | WorkflowSwitched of {| WorkflowLabel: string |}
+  21| 
+  22| type SessionStreamState = {
+  23|   LastEvent: SessionEvent option
+  24|   LastEventAt: DateTimeOffset
+  25|   ActiveSessionId: string option
+  26|   IsReady: bool
+  27|   IsFaulted: bool
+  28|   FaultMessage: string option
+  29|   WarmupProgress: {| Step: int; Total: int; Message: string |} option
+  30|   WorkflowLabel: string
+  31| }
+  32| 
+  33| module SessionStreamState =
+  34|   let empty = {
+  35|     LastEvent = None
+  36|     LastEventAt = DateTimeOffset.MinValue
+  37|     ActiveSessionId = None
+  38|     IsReady = false
+  39|     IsFaulted = false
+  40|     FaultMessage = None
+  41|     WarmupProgress = None
+  42|     WorkflowLabel = "REPL"
+  43|   }
+  44| 
+  45|   let update (evt: SessionEvent) (s: SessionStreamState) =
+  46|     let base' = { s with LastEvent = Some evt; LastEventAt = DateTimeOffset.UtcNow }
+  47|     match evt with
+  48|     | SessionStarted _ ->
+  49|       { base' with IsReady = false; IsFaulted = false; FaultMessage = None; WarmupProgress = None }
+  50|     | SessionWarmupCompleted _ ->
+  51|       { base' with WarmupProgress = None }
+  52|     | SessionWarmupProgress p ->
+  53|       { base' with WarmupProgress = Some p }
+  54|     | SessionReady ->
+  55|       { base' with IsReady = true; IsFaulted = false; FaultMessage = None; WarmupProgress = None }
+  56|     | SessionFaulted f ->
+  57|       { base' with IsFaulted = true; IsReady = false; FaultMessage = Some f.Error }
+  58|     | SessionReset ->
+  59|       { base' with IsReady = false; IsFaulted = false; FaultMessage = None; WarmupProgress = None }
+  60|     | SessionHardReset _ ->
+  61|       { base' with IsReady = false; IsFaulted = false; FaultMessage = None; WarmupProgress = None }
+  62|     | DaemonSessionCreated c ->
+  63|       let sessionId =
+  64|         match s.ActiveSessionId with
+  65|         | None -> Some c.SessionId
+  66|         | existing -> existing
+  67|       { base' with ActiveSessionId = sessionId }
+  68|     | DaemonSessionStopped d ->
+  69|       let sessionId =
+  70|         match s.ActiveSessionId with
+  71|         | Some id when id = d.SessionId -> None
+  72|         | existing -> existing
+  73|       { base' with ActiveSessionId = sessionId }
+  74|     | DaemonSessionSwitched sw ->
+  75|       { base' with ActiveSessionId = Some sw.ToId }
+  76|     | WorkflowSwitched w ->
+  77|       { base' with WorkflowLabel = w.WorkflowLabel }
+  78| 
+  79| /// SSE subscriber for the /events endpoint, filtering for session-related events.
+  80| type SessionSubscriber(port: int) =
+  81|   let handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+  82|   let http = new HttpClient(handler)
+  83|   let mutable cts: CancellationTokenSource option = None
+  84|   let mutable state = SessionStreamState.empty
+  85|   let stateChanged = Event<SessionStreamState>()
+  86|   let eventReceived = Event<SessionEvent>()
+  87| 
+  88|   let tryStr (el: JsonElement) (prop: string) (fb: string) =
+  89|     let mutable v = Unchecked.defaultof<JsonElement>
+  90|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.String then v.GetString() else fb
+  91| 
+  92|   let tryBool (el: JsonElement) (prop: string) (fb: bool) =
+  93|     let mutable v = Unchecked.defaultof<JsonElement>
+  94|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.True || (el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.False)
+  95|     then v.GetBoolean() else fb
+  96| 
+  97|   let tryInt (el: JsonElement) (prop: string) (fb: int) =
+  98|     let mutable v = Unchecked.defaultof<JsonElement>
+  99|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Number then v.GetInt32() else fb
+ 100| 
+ 101|   let tryStrArr (el: JsonElement) (prop: string) =
+ 102|     let mutable v = Unchecked.defaultof<JsonElement>
+ 103|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Array then
+ 104|       [ for e in v.EnumerateArray() do
+ 105|           if e.ValueKind = JsonValueKind.String then yield e.GetString() ]
+ 106|     else []
+ 107| 
+ 108|   let tryDateTimeOffset (el: JsonElement) (prop: string) =
+ 109|     let mutable v = Unchecked.defaultof<JsonElement>
+ 110|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.String then
+ 111|       match DateTimeOffset.TryParse(v.GetString()) with
+ 112|       | true, dt -> dt
+ 113|       | _ -> DateTimeOffset.UtcNow
+ 114|     else DateTimeOffset.UtcNow
+ 115| 
+ 116|   let tryTimeSpan (el: JsonElement) (prop: string) =
+ 117|     let mutable v = Unchecked.defaultof<JsonElement>
+ 118|     if el.TryGetProperty(prop, &v) then
+ 119|       match v.ValueKind with
+ 120|       | JsonValueKind.String ->
+ 121|         match TimeSpan.TryParse(v.GetString()) with
+ 122|         | true, ts -> ts
+ 123|         | _ -> TimeSpan.Zero
+ 124|       | JsonValueKind.Number -> TimeSpan.FromMilliseconds(v.GetDouble())
+ 125|       | _ -> TimeSpan.Zero
+ 126|     else TimeSpan.Zero
+ 127| 
+ 128|   let parseEvent (eventType: string) (json: string) : SessionEvent option =
+ 129|     try
+ 130|       use doc = JsonDocument.Parse(json)
+ 131|       let root = doc.RootElement
+ 132|       match eventType with
+ 133|       | "session_started" ->
+ 134|         let config =
+ 135|           let mutable v = Unchecked.defaultof<JsonElement>
+ 136|           if root.TryGetProperty("Config", &v) && v.ValueKind = JsonValueKind.Object then
+ 137|             [ for p in v.EnumerateObject() -> p.Name, p.Value.GetString() ]
+ 138|             |> Map.ofList
+ 139|           else Map.empty
+ 140|         let startedAt = tryDateTimeOffset root "StartedAt"
+ 141|         Some (SessionStarted {| Config = config; StartedAt = startedAt |})
+ 142|       | "session_warmup_completed" ->
+ 143|         let duration = tryTimeSpan root "Duration"
+ 144|         let errors = tryStrArr root "Errors"
+ 145|         Some (SessionWarmupCompleted {| Duration = duration; Errors = errors |})
+ 146|       | "session_warmup_progress" | "warmup_progress" ->
+ 147|         let step = tryInt root "Step" 0
+ 148|         let total = tryInt root "Total" 0
+ 149|         let message = tryStr root "Message" ""
+ 150|         Some (SessionWarmupProgress {| Step = step; Total = total; Message = message |})
+ 151|       | "session_ready" ->
+ 152|         Some SessionReady
+ 153|       | "session_faulted" ->
+ 154|         let error = tryStr root "Error" "Unknown error"
+ 155|         let mutable stEl = Unchecked.defaultof<JsonElement>
+ 156|         let stackTrace =
+ 157|           if root.TryGetProperty("StackTrace", &stEl) && stEl.ValueKind = JsonValueKind.String
+ 158|           then Some (stEl.GetString())
+ 159|           else None
+ 160|         Some (SessionFaulted {| Error = error; StackTrace = stackTrace |})
+ 161|       | "session_reset" ->
+ 162|         Some SessionReset
+ 163|       | "session_hard_reset" ->
+ 164|         let rebuild = tryBool root "Rebuild" false
+ 165|         Some (SessionHardReset {| Rebuild = rebuild |})
+ 166|       | "daemon_session_created" ->
+ 167|         let sessionId = tryStr root "SessionId" ""
+ 168|         let projects = tryStrArr root "Projects"
+ 169|         let workingDir = tryStr root "WorkingDir" ""
+ 170|         let createdAt = tryDateTimeOffset root "CreatedAt"
+ 171|         Some (DaemonSessionCreated {| SessionId = sessionId; Projects = projects; WorkingDir = workingDir; CreatedAt = createdAt |})
+ 172|       | "daemon_session_stopped" ->
+ 173|         let sessionId = tryStr root "SessionId" ""
+ 174|         let stoppedAt = tryDateTimeOffset root "StoppedAt"
+ 175|         Some (DaemonSessionStopped {| SessionId = sessionId; StoppedAt = stoppedAt |})
+ 176|       | "daemon_session_switched" ->
+ 177|         let mutable fromEl = Unchecked.defaultof<JsonElement>
+ 178|         let fromId =
+ 179|           if root.TryGetProperty("FromId", &fromEl) && fromEl.ValueKind = JsonValueKind.String
+ 180|           then Some (fromEl.GetString())
+ 181|           else None
+ 182|         let toId = tryStr root "ToId" ""
+ 183|         let switchedAt = tryDateTimeOffset root "SwitchedAt"
+ 184|         Some (DaemonSessionSwitched {| FromId = fromId; ToId = toId; SwitchedAt = switchedAt |})
+ 185|       | "session" ->
+ 186|         let subtype = tryStr root "type" ""
+ 187|         match subtype with
+ 188|         | "workflow_switched" ->
+ 189|           let label = tryStr root "workflowLabel" "REPL"
+ 190|           Some (WorkflowSwitched {| WorkflowLabel = label |})
+ 191|         | _ -> None
+ 192|       | _ -> None
+ 193|     with _ -> None
+ 194| 
+ 195|   [<CLIEvent>]
+ 196|   member _.StateChanged = stateChanged.Publish
+ 197| 
+ 198|   [<CLIEvent>]
+ 199|   member _.EventReceived = eventReceived.Publish
+ 200| 
+ 201|   member _.State = state
+ 202| 
+ 203|   member _.Start() =
+ 204|     let newCts = new CancellationTokenSource()
+ 205|     cts <- Some newCts
+ 206|     let url = sprintf "http://localhost:%d/events" port
+ 207|     let mutable retryDelay = 1000
+ 208| 
+ 209|     let rec loop () = task {
+ 210|       try
+ 211|         let! resp =
+ 212|           http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, newCts.Token)
+ 213|         use! stream = resp.Content.ReadAsStreamAsync(newCts.Token)
+ 214|         use reader = new IO.StreamReader(stream)
+ 215|         retryDelay <- 1000
+ 216|         let mutable currentEvent = "message"
+ 217|         while not (reader.EndOfStream || newCts.Token.IsCancellationRequested) do
+ 218|           let! line = reader.ReadLineAsync(newCts.Token)
+ 219|           if line <> null then
+ 220|             if line.StartsWith("event: ") then
+ 221|               currentEvent <- line.Substring(7).Trim()
+ 222|             elif line.StartsWith("data: ") then
+ 223|               let json = line.Substring(6)
+ 224|               match parseEvent currentEvent json with
+ 225|               | Some evt ->
+ 226|                 state <- SessionStreamState.update evt state
+ 227|                 eventReceived.Trigger(evt)
+ 228|                 stateChanged.Trigger(state)
+ 229|               | None -> ()
+ 230|               currentEvent <- "message"
+ 231|             elif line.Trim() = "" then
+ 232|               currentEvent <- "message"
+ 233|       with
+ 234|       | :? OperationCanceledException -> ()
+ 235|       | _ ->
+ 236|         retryDelay <- min (retryDelay * 2) 30000
+ 237|         do! Task.Delay(retryDelay, newCts.Token)
+ 238|         if not newCts.Token.IsCancellationRequested then
+ 239|           do! loop ()
+ 240|     }
+ 241|     Task.Run(fun () ->
+ 242|       task {
+ 243|         try do! loop ()
+ 244|         with :? OperationCanceledException -> ()
+ 245|       } :> Task) |> ignore
+ 246| 
+ 247|   member _.Stop() =
+ 248|     match cts with
+ 249|     | Some c -> c.Cancel(); c.Dispose(); cts <- None
+ 250|     | None -> ()
+
+=== sagefs-vs/SageFs.VisualStudio.Core/DaemonManager.fs (163 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Diagnostics
+   5| open System.Net.Http
+   6| open System.IO
+   7| 
+   8| /// Manages the SageFs daemon process lifecycle.
+   9| module DaemonManager =
+  10| 
+  11|   let defaultMcpPort = Constants.DefaultMcpPort
+  12| 
+  13|   let private daemonJsonPath () =
+  14|     Path.Combine(
+  15|       Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+  16|       "SageFs",
+  17|       "daemon.json")
+  18| 
+  19|   let tryReadConfiguredDaemonUrlFromContent (json: string) =
+  20|     match String.IsNullOrWhiteSpace json with
+  21|     | true -> None
+  22|     | false ->
+  23|       let marker = "\"Url\":\""
+  24|       let start = json.IndexOf(marker, StringComparison.OrdinalIgnoreCase)
+  25|       match start >= 0 with
+  26|       | false -> None
+  27|       | true ->
+  28|         let valueStart = start + marker.Length
+  29|         let valueEnd = json.IndexOf('"', valueStart)
+  30|         match valueEnd > valueStart with
+  31|         | false -> None
+  32|         | true ->
+  33|           let url = json.Substring(valueStart, valueEnd - valueStart)
+  34|           match String.IsNullOrWhiteSpace url with
+  35|           | true -> None
+  36|           | false -> Some url
+  37| 
+  38|   let tryReadConfiguredDaemonUrl () =
+  39|     let path = daemonJsonPath ()
+  40|     match File.Exists path with
+  41|     | false -> None
+  42|     | true ->
+  43|       try
+  44|         File.ReadAllText(path)
+  45|         |> tryReadConfiguredDaemonUrlFromContent
+  46|       with _ ->
+  47|         None
+  48| 
+  49|   let private tryParsePort (url: string) =
+  50|     match Uri.TryCreate(url, UriKind.Absolute) with
+  51|     | true, uri when uri.Port > 0 -> Some uri.Port
+  52|     | _ -> None
+  53| 
+  54|   let resolveConfiguredMcpPort (daemonUrl: string option) =
+  55|     daemonUrl
+  56|     |> Option.bind tryParsePort
+  57|     |> Option.defaultValue defaultMcpPort
+  58| 
+  59|   let buildDaemonArguments (projectOrSln: string) (mcpPort: int) =
+  60|     let flag =
+  61|       if projectOrSln.EndsWith(".sln", StringComparison.OrdinalIgnoreCase)
+  62|          || projectOrSln.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase) then
+  63|         "--sln"
+  64|       else
+  65|         "--proj"
+  66| 
+  67|     sprintf "%s \"%s\" --mcp-port %d" flag projectOrSln mcpPort
+  68| 
+  69|   /// Check if a SageFs daemon is already running on the given port.
+  70|   let isDaemonRunning (mcpPort: int) =
+  71|     use handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+  72|     use client = new HttpClient(handler, Timeout = TimeSpan.FromSeconds(2.0))
+  73|     let dashboardPort = mcpPort + 1
+  74|     try
+  75|       let resp =
+  76|         client.GetAsync(sprintf "http://localhost:%d/api/daemon-info" dashboardPort).Result
+  77|       resp.IsSuccessStatusCode
+  78|     with _ ->
+  79|       try
+  80|         let resp =
+  81|           client.GetAsync(sprintf "http://localhost:%d/dashboard" dashboardPort).Result
+  82|         resp.IsSuccessStatusCode
+  83|       with _ -> false
+  84| 
+  85|   let resolveDiscoveryMcpPortWith (isPortRunning: int -> bool) (daemonUrl: string option) =
+  86|     let configuredPort =
+  87|       daemonUrl
+  88|       |> Option.bind tryParsePort
+  89| 
+  90|     match configuredPort with
+  91|     | Some port when isPortRunning port -> port
+  92|     | Some port when port <> defaultMcpPort && isPortRunning defaultMcpPort -> defaultMcpPort
+  93|     | Some port -> port
+  94|     | None -> defaultMcpPort
+  95| 
+  96|   /// Resolve the MCP port for client discovery.
+  97|   /// Prefers the persisted port when a daemon is actually running there, otherwise
+  98|   /// falls back to a live daemon on the default port before reusing the configured port.
+  99|   let resolveDiscoveryMcpPort (daemonUrl: string option) =
+ 100|     resolveDiscoveryMcpPortWith isDaemonRunning daemonUrl
+ 101| 
+ 102|   /// Find the SageFs executable on PATH.
+ 103|   let findSageFs () =
+ 104|     let psi =
+ 105|       ProcessStartInfo(
+ 106|         "where", "SageFs",
+ 107|         RedirectStandardOutput = true,
+ 108|         UseShellExecute = false,
+ 109|         CreateNoWindow = true)
+ 110|     try
+ 111|       use p = Process.Start(psi)
+ 112|       let line = p.StandardOutput.ReadLine()
+ 113|       p.WaitForExit(3000) |> ignore
+ 114|       if String.IsNullOrEmpty line then None
+ 115|       else Some line
+ 116|     with _ -> None
+ 117| 
+ 118|   /// Start the SageFs daemon on a specific port.
+ 119|   let startDaemonOnPort (projectOrSln: string) (mcpPort: int) =
+ 120|     if isDaemonRunning mcpPort then
+ 121|       Error "SageFs daemon is already running"
+ 122|     else
+ 123|       match findSageFs () with
+ 124|       | None -> Error "SageFs not found on PATH. Install with: dotnet tool install --global SageFs"
+ 125|       | Some exe ->
+ 126|         let psi =
+ 127|           ProcessStartInfo(
+ 128|             exe,
+ 129|             buildDaemonArguments projectOrSln mcpPort,
+ 130|             UseShellExecute = false,
+ 131|             RedirectStandardError = true,
+ 132|             CreateNoWindow = true)
+ 133|         try
+ 134|           let proc = Process.Start(psi)
+ 135|           Ok proc
+ 136|         with ex ->
+ 137|           Error (sprintf "Failed to start SageFs: %s" ex.Message)
+ 138| 
+ 139|   /// Start the SageFs daemon with a project or solution.
+ 140|   /// Uses the persisted daemon URL port when one has already been configured.
+ 141|   let startDaemon (projectOrSln: string) =
+ 142|     tryReadConfiguredDaemonUrl ()
+ 143|     |> resolveDiscoveryMcpPort
+ 144|     |> startDaemonOnPort projectOrSln
+ 145| 
+ 146|   /// Read captured stderr from a daemon process (non-blocking snapshot).
+ 147|   let readStderr (proc: Process) =
+ 148|     try
+ 149|       if proc.HasExited then
+ 150|         proc.StandardError.ReadToEnd()
+ 151|       else
+ 152|         // Non-blocking: read whatever is available
+ 153|         let sb = System.Text.StringBuilder()
+ 154|         while proc.StandardError.Peek() >= 0 do
+ 155|           sb.Append(char (proc.StandardError.Read())) |> ignore
+ 156|         sb.ToString()
+ 157|     with _ -> ""
+ 158| 
+ 159|   /// Open the SageFs dashboard in the default browser.
+ 160|   let openDashboard (port: int) =
+ 161|     let url = sprintf "http://localhost:%d/dashboard" port
+ 162|     Process.Start(ProcessStartInfo(url, UseShellExecute = true)) |> ignore
+ 163| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/DaemonTargetFinder.fs (76 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.IO
+   5| 
+   6| /// Finds the best SageFs startup target (solution or project file) in a directory.
+   7| /// Preference order: .slnx (top-level) > .sln (top-level) > single .fsproj > test .fsproj among many > first .fsproj.
+   8| module DaemonTargetFinder =
+   9| 
+  10|   /// Result of scanning for targets when multiple are found.
+  11|   type TargetScanResult =
+  12|     | SingleTarget of string
+  13|     | MultipleTargets of chosen: string * all: string array
+  14|     | NoTargets of message: string
+  15| 
+  16|   let private scanDir (searchDir: string) =
+  17|     let slnx =
+  18|       Directory.GetFiles(searchDir, "*.slnx", SearchOption.TopDirectoryOnly)
+  19|       |> Array.sort
+  20|     let sln =
+  21|       Directory.GetFiles(searchDir, "*.sln", SearchOption.TopDirectoryOnly)
+  22|       |> Array.sort
+  23|     let fsproj =
+  24|       Directory.GetFiles(searchDir, "*.fsproj", SearchOption.AllDirectories)
+  25|       |> Array.filter (fun f ->
+  26|         not (f.Contains("\\bin\\", StringComparison.Ordinal)) &&
+  27|         not (f.Contains("\\obj\\", StringComparison.Ordinal)))
+  28|       |> Array.sort
+  29|     (slnx, sln, fsproj)
+  30| 
+  31|   /// Find the best SageFs startup target in the given directory.
+  32|   /// Returns Ok(path) if a target is found, Error(message) if not.
+  33|   /// Returns Error if the directory does not exist.
+  34|   /// Results are sorted alphabetically within each category for deterministic output.
+  35|   let findTarget (searchDir: string) : Result<string, string> =
+  36|     if not (Directory.Exists(searchDir)) then
+  37|       Error (sprintf "Directory not found: %s" searchDir)
+  38|     else
+  39|       let slnx, sln, fsproj = scanDir searchDir
+  40|       if slnx.Length > 0 then
+  41|         Ok slnx.[0]
+  42|       elif sln.Length > 0 then
+  43|         Ok sln.[0]
+  44|       elif fsproj.Length = 0 then
+  45|         Error "No F# projects found. Open a folder with .fsproj files first."
+  46|       elif fsproj.Length = 1 then
+  47|         Ok fsproj.[0]
+  48|       else
+  49|         let testProj =
+  50|           fsproj
+  51|           |> Array.tryFind (fun f -> f.Contains("Test", StringComparison.OrdinalIgnoreCase))
+  52|         Ok (testProj |> Option.defaultValue fsproj.[0])
+  53| 
+  54|   /// Scan for targets and report whether user disambiguation is needed.
+  55|   /// Returns all candidates so the caller can prompt when multiple .fsproj files exist.
+  56|   let findTargetWithCandidates (searchDir: string) : TargetScanResult =
+  57|     if not (Directory.Exists(searchDir)) then
+  58|       NoTargets (sprintf "Directory not found: %s" searchDir)
+  59|     else
+  60|       let slnx, sln, fsproj = scanDir searchDir
+  61|       let all = Array.concat [| slnx; sln; fsproj |]
+  62|       if slnx.Length > 0 then
+  63|         SingleTarget slnx.[0]
+  64|       elif sln.Length > 0 then
+  65|         SingleTarget sln.[0]
+  66|       elif fsproj.Length = 0 then
+  67|         NoTargets "No F# projects found. Open a folder with .fsproj files first."
+  68|       elif fsproj.Length = 1 then
+  69|         SingleTarget fsproj.[0]
+  70|       else
+  71|         let testProj =
+  72|           fsproj
+  73|           |> Array.tryFind (fun f -> f.Contains("Test", StringComparison.OrdinalIgnoreCase))
+  74|         let chosen = testProj |> Option.defaultValue fsproj.[0]
+  75|         MultipleTargets(chosen, all)
+  76| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/SageFsClient.fs (834 lines, cut after 250 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Net.Http
+   5| open System.Text
+   6| open System.Text.Json
+   7| open System.Threading
+   8| open System.Threading.Tasks
+   9| 
+  10| [<AutoOpen>]
+  11| module JsonHelpers =
+  12|   let tryStr (el: JsonElement) (prop: string) (fallback: string) =
+  13|     let mutable v = Unchecked.defaultof<JsonElement>
+  14|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.String then
+  15|       v.GetString()
+  16|     else fallback
+  17| 
+  18|   let tryInt (el: JsonElement) (prop: string) (fallback: int) =
+  19|     let mutable v = Unchecked.defaultof<JsonElement>
+  20|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Number then
+  21|       v.GetInt32()
+  22|     else fallback
+  23| 
+  24|   let tryBool (el: JsonElement) (prop: string) (fallback: bool) =
+  25|     let mutable v = Unchecked.defaultof<JsonElement>
+  26|     if el.TryGetProperty(prop, &v) then v.GetBoolean()
+  27|     else fallback
+  28| 
+  29|   let tryArr (el: JsonElement) (prop: string) =
+  30|     let mutable v = Unchecked.defaultof<JsonElement>
+  31|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Array then
+  32|       Some v
+  33|     else None
+  34| 
+  35|   let hasProp (el: JsonElement) (prop: string) =
+  36|     let mutable v = Unchecked.defaultof<JsonElement>
+  37|     el.TryGetProperty(prop, &v)
+  38| 
+  39|   let getProp (el: JsonElement) (prop: string) =
+  40|     let mutable v = Unchecked.defaultof<JsonElement>
+  41|     if el.TryGetProperty(prop, &v) then Some v else None
+  42| 
+  43|   let tryFloat (el: JsonElement) (prop: string) =
+  44|     let mutable v = Unchecked.defaultof<JsonElement>
+  45|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Number then
+  46|       Some (v.GetDouble())
+  47|     else None
+  48| 
+  49| [<AutoOpen>]
+  50| module FeatureParsers =
+  51|   let parseDiffLineInfo (el: JsonElement) : DiffLineInfo =
+  52|     let kind =
+  53|       match tryStr el "kind" "unchanged" with
+  54|       | "added" -> DiffLineKind.Added
+  55|       | "removed" -> DiffLineKind.Removed
+  56|       | "modified" -> DiffLineKind.Modified
+  57|       | _ -> DiffLineKind.Unchanged
+  58|     let oldText =
+  59|       match getProp el "oldText" with
+  60|       | Some v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+  61|       | _ -> None
+  62|     { Kind = kind; Text = tryStr el "text" ""; OldText = oldText }
+  63| 
+  64|   let parseDiffSummaryInfo (el: JsonElement) : DiffSummaryInfo =
+  65|     { Added = tryInt el "added" 0
+  66|       Removed = tryInt el "removed" 0
+  67|       Modified = tryInt el "modified" 0
+  68|       Unchanged = tryInt el "unchanged" 0 }
+  69| 
+  70|   let parseEvalDiffInfo (el: JsonElement) : EvalDiffInfo =
+  71|     let lines =
+  72|       match tryArr el "lines" with
+  73|       | Some arr -> [ for l in arr.EnumerateArray() -> parseDiffLineInfo l ]
+  74|       | None -> []
+  75|     let summary =
+  76|       match getProp el "summary" with
+  77|       | Some s -> parseDiffSummaryInfo s
+  78|       | None -> { Added = 0; Removed = 0; Modified = 0; Unchanged = 0 }
+  79|     { Lines = lines; Summary = summary; HasDiff = tryBool el "hasDiff" false }
+  80| 
+  81|   let parseCellNodeInfo (el: JsonElement) : CellNodeInfo =
+  82|     let produces =
+  83|       match tryArr el "produces" with
+  84|       | Some arr -> [ for p in arr.EnumerateArray() -> p.GetString() ]
+  85|       | None -> []
+  86|     let consumes =
+  87|       match tryArr el "consumes" with
+  88|       | Some arr -> [ for c in arr.EnumerateArray() -> c.GetString() ]
+  89|       | None -> []
+  90|     { CellId = tryInt el "cellId" 0
+  91|       Source = tryStr el "source" ""
+  92|       Produces = produces
+  93|       Consumes = consumes
+  94|       IsStale = tryBool el "isStale" false }
+  95| 
+  96|   let parseCellEdgeInfo (el: JsonElement) : CellEdgeInfo =
+  97|     { From = tryInt el "from" 0; To = tryInt el "to" 0 }
+  98| 
+  99|   let parseCellGraphInfo (el: JsonElement) : CellGraphInfo =
+ 100|     let cells =
+ 101|       match tryArr el "cells" with
+ 102|       | Some arr -> [ for c in arr.EnumerateArray() -> parseCellNodeInfo c ]
+ 103|       | None -> []
+ 104|     let edges =
+ 105|       match tryArr el "edges" with
+ 106|       | Some arr -> [ for e in arr.EnumerateArray() -> parseCellEdgeInfo e ]
+ 107|       | None -> []
+ 108|     { Cells = cells; Edges = edges }
+ 109| 
+ 110|   let parseBindingDetailInfo (el: JsonElement) : BindingDetailInfo =
+ 111|     let shadowedBy =
+ 112|       match tryArr el "shadowedBy" with
+ 113|       | Some arr -> [ for s in arr.EnumerateArray() -> s.GetInt32() ]
+ 114|       | None -> []
+ 115|     let referencedIn =
+ 116|       match tryArr el "referencedIn" with
+ 117|       | Some arr -> [ for r in arr.EnumerateArray() -> r.GetInt32() ]
+ 118|       | None -> []
+ 119|     { Name = tryStr el "name" ""
+ 120|       TypeSig = tryStr el "typeSig" ""
+ 121|       CellIndex = tryInt el "cellIndex" 0
+ 122|       IsShadowed = tryBool el "isShadowed" false
+ 123|       ShadowedBy = shadowedBy
+ 124|       ReferencedIn = referencedIn }
+ 125| 
+ 126|   let parseBindingScopeInfo (el: JsonElement) : BindingScopeInfo =
+ 127|     let bindings =
+ 128|       match tryArr el "bindings" with
+ 129|       | Some arr -> [ for b in arr.EnumerateArray() -> parseBindingDetailInfo b ]
+ 130|       | None -> []
+ 131|     { Bindings = bindings
+ 132|       ActiveCount = tryInt el "activeCount" 0
+ 133|       ShadowedCount = tryInt el "shadowedCount" 0 }
+ 134| 
+ 135|   let parseTimelineStatsInfo (el: JsonElement) : TimelineStatsInfo =
+ 136|     { Count = tryInt el "count" 0
+ 137|       P50Ms = tryFloat el "p50Ms"
+ 138|       P95Ms = tryFloat el "p95Ms"
+ 139|       P99Ms = tryFloat el "p99Ms"
+ 140|       MeanMs = tryFloat el "meanMs"
+ 141|       Sparkline = tryStr el "sparkline" "" }
+ 142| 
+ 143|   let parseNotebookCellInfo (el: JsonElement) : NotebookCellInfo =
+ 144|     let deps =
+ 145|       match tryArr el "deps" with
+ 146|       | Some arr -> [ for d in arr.EnumerateArray() -> d.GetInt32() ]
+ 147|       | None -> []
+ 148|     let bindings =
+ 149|       match tryArr el "bindings" with
+ 150|       | Some arr -> [ for b in arr.EnumerateArray() -> b.GetString() ]
+ 151|       | None -> []
+ 152|     { Index = tryInt el "index" 0
+ 153|       Label =
+ 154|         match getProp el "label" with
+ 155|         | Some v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+ 156|         | _ -> None
+ 157|       Code = tryStr el "code" ""
+ 158|       Output =
+ 159|         match getProp el "output" with
+ 160|         | Some v when v.ValueKind = JsonValueKind.String -> Some (v.GetString())
+ 161|         | _ -> None
+ 162|       Deps = deps
+ 163|       Bindings = bindings }
+ 164| 
+ 165| /// Typed error from the /health endpoint's error field.
+ 166| type HealthError = {
+ 167|   Case: string
+ 168|   Message: string
+ 169|   SuggestedAction: string
+ 170| }
+ 171| 
+ 172| [<RequireQualifiedAccess>]
+ 173| module WatchPath =
+ 174|   /// Normalize a directory path for prefix comparison (case-insensitive on
+ 175|   /// Windows, trailing separators trimmed, forward slashes converted).
+ 176|   let normalizeDirectory (directory: string) =
+ 177|     match String.IsNullOrWhiteSpace directory with
+ 178|     | true -> ""
+ 179|     | false ->
+ 180|         directory.Replace('/', '\\')
+ 181|         |> fun p ->
+ 182|           match p.Length with
+ 183|           | n when n > 3 && p.EndsWith("\\") -> p.TrimEnd('\\')
+ 184|           | n when n = 3 && p.EndsWith("\\") -> p // drive root "C:\" keeps its slash
+ 185|           | _ -> p
+ 186| 
+ 187|   /// Does the (normalized) directory prefix-contain the path?
+ 188|   let pathUnderDirectory (directory: string) (path: string) =
+ 189|     match String.IsNullOrWhiteSpace directory, String.IsNullOrWhiteSpace path with
+ 190|     | true, _
+ 191|     | _, true -> false
+ 192|     | _ ->
+ 193|         let normalizedPath = path.Replace('/', '\\')
+ 194|         let dir = normalizeDirectory directory
+ 195|         match dir with
+ 196|         | "" -> false
+ 197|         | d when d.EndsWith(":") -> // drive root "C:" — treat as "C:\"
+ 198|           normalizedPath.StartsWith(d + "\\", StringComparison.OrdinalIgnoreCase)
+ 199|         | d when d.EndsWith("\\") -> // drive root "C:\"
+ 200|           normalizedPath.StartsWith(d, StringComparison.OrdinalIgnoreCase)
+ 201|         | d ->
+ 202|           normalizedPath.StartsWith(d + "\\", StringComparison.OrdinalIgnoreCase)
+ 203|         || String.Equals(normalizedPath, dir, StringComparison.OrdinalIgnoreCase)
+ 204| 
+ 205| /// HTTP client for communicating with the SageFs daemon.
+ 206| /// Registered as a singleton via DI in the extension entry point.
+ 207| type SageFsClient(http: HttpClient) =
+ 208|   let mutable mcpPort = Constants.DefaultMcpPort
+ 209|   let mutable dashboardPort = Constants.DefaultDashboardPort
+ 210| 
+ 211|   new() =
+ 212|     let handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+ 213|     new SageFsClient(new HttpClient(handler))
+ 214| 
+ 215|   new(testHandler: HttpMessageHandler) =
+ 216|     new SageFsClient(new HttpClient(testHandler))
+ 217| 
+ 218|   member _.McpPort
+ 219|     with get () = mcpPort
+ 220|     and set v = mcpPort <- v
+ 221| 
+ 222|   member _.DashboardPort
+ 223|     with get () = dashboardPort
+ 224|     and set v = dashboardPort <- v
+ 225| 
+ 226|   member _.BaseUrl = sprintf "http://localhost:%d" mcpPort
+ 227|   member _.DashUrl = sprintf "http://localhost:%d" dashboardPort
+ 228| 
+ 229|   /// Check if the daemon is reachable.
+ 230|   member this.PingAsync(ct: CancellationToken) = task {
+ 231|     try
+ 232|       let! resp = http.GetAsync(sprintf "%s/api/sessions" this.BaseUrl, ct)
+ 233|       return resp.IsSuccessStatusCode
+ 234|     with _ ->
+ 235|       return false
+ 236|   }
+ 237| 
+ 238|   /// Evaluate F# code via the daemon's exec endpoint.
+ 239|   member this.EvalAsync(code: string, ct: CancellationToken) =
+ 240|     this.EvalWithContextAsync(code, "", "", 0, ct)
+ 241| 
+ 242|   /// Evaluate F# code with compilation context (file path, eval mode, block start line).
+ 243|   member this.EvalWithContextAsync(code: string, filePath: string, evalMode: string, blockStartLine: int, ct: CancellationToken) = task {
+ 244|     try
+ 245|       let json =
+ 246|         sprintf """{"code":%s,"file_path":%s,"eval_mode":%s,"block_start_line":%d}"""
+ 247|           (JsonSerializer.Serialize(code))
+ 248|           (JsonSerializer.Serialize(filePath))
+ 249|           (JsonSerializer.Serialize(evalMode))
+ 250|           blockStartLine
+
+=== sagefs-vs/SageFs.VisualStudio.Core/DiagnosticsSubscriber.fs (83 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Net.Http
+   5| open System.Text.Json
+   6| open System.Threading
+   7| open System.Threading.Tasks
+   8| 
+   9| /// Connects to SageFs daemon's SSE diagnostics endpoint and
+  10| /// forwards events through a callback.
+  11| type DiagnosticsSubscriber(port: int) =
+  12|   let handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
+  13|   let http = new HttpClient(handler)
+  14|   let mutable cts: CancellationTokenSource option = None
+  15| 
+  16|   let tryStr (el: JsonElement) (prop: string) (fb: string) =
+  17|     let mutable v = Unchecked.defaultof<JsonElement>
+  18|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.String then v.GetString() else fb
+  19| 
+  20|   let tryInt (el: JsonElement) (prop: string) (fb: int) =
+  21|     let mutable v = Unchecked.defaultof<JsonElement>
+  22|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Number then v.GetInt32() else fb
+  23| 
+  24|   let tryArr (el: JsonElement) (prop: string) =
+  25|     let mutable v = Unchecked.defaultof<JsonElement>
+  26|     if el.TryGetProperty(prop, &v) && v.ValueKind = JsonValueKind.Array then Some v else None
+  27| 
+  28|   member _.Start(onDiagnostic: Action<string, string, int, int, int, int, string>) =
+  29|     let newCts = new CancellationTokenSource()
+  30|     cts <- Some newCts
+  31|     let url = sprintf "http://localhost:%d/diagnostics" port
+  32|     let mutable retryDelay = 1000
+  33| 
+  34|     let rec loop () = task {
+  35|       try
+  36|         let! resp = http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, newCts.Token)
+  37|         use! stream = resp.Content.ReadAsStreamAsync(newCts.Token)
+  38|         use reader = new IO.StreamReader(stream)
+  39|         retryDelay <- 1000
+  40|         while not (reader.EndOfStream || newCts.Token.IsCancellationRequested) do
+  41|           let! line = reader.ReadLineAsync(newCts.Token)
+  42|           if line <> null && line.StartsWith("data: ") then
+  43|             try
+  44|               let json = line.Substring(6)
+  45|               use doc = JsonDocument.Parse(json)
+  46|               let root = doc.RootElement
+  47|               match tryArr root "diagnostics" with
+  48|               | Some arr ->
+  49|                 for d in arr.EnumerateArray() do
+  50|                   let file = tryStr d "file" ""
+  51|                   let message = tryStr d "message" ""
+  52|                   let startLine = tryInt d "startLine" 1
+  53|                   let startCol = tryInt d "startColumn" 1
+  54|                   let endLine = tryInt d "endLine" 1
+  55|                   let endCol = tryInt d "endColumn" 1
+  56|                   let severity = tryStr d "severity" "error"
+  57|                   onDiagnostic.Invoke(file, message, startLine, startCol, endLine, endCol, severity)
+  58|               | None -> ()
+  59|             with _ -> ()
+  60|       with
+  61|       | :? OperationCanceledException -> ()
+  62|       | _ ->
+  63|         retryDelay <- min (retryDelay * 2) 30000
+  64|         do! Task.Delay(retryDelay, newCts.Token)
+  65|         if not newCts.Token.IsCancellationRequested then
+  66|           do! loop ()
+  67|     }
+  68|     Task.Run(fun () ->
+  69|       task {
+  70|         try do! loop ()
+  71|         with :? OperationCanceledException -> ()
+  72|       } :> Task) |> ignore
+  73| 
+  74|   member _.Stop() =
+  75|     match cts with
+  76|     | Some c -> c.Cancel(); c.Dispose(); cts <- None
+  77|     | None -> ()
+  78| 
+  79|   interface IDisposable with
+  80|     member this.Dispose() =
+  81|       this.Stop()
+  82|       http.Dispose()
+  83| 
+
+=== sagefs-vs/SageFs.VisualStudio.Core/EvalService.fs (138 lines)
+   1| namespace SageFs.VisualStudio.Core
+   2| 
+   3| open System
+   4| open System.Threading
+   5| 
+   6| /// Holds the active eval cancellation token source and exposes cancel.
+   7| /// Centralises the eval lifecycle so all commands share one CTS.
+   8| /// Includes a 5-second watchdog timer that fires when SSE disconnects
+   9| /// while an eval is in flight — matching the VS Code and Neovim pattern.
+  10| type EvalCancellation() =
+  11|   let mutable cts: CancellationTokenSource = new CancellationTokenSource()
+  12|   let mutable isEvaluating = false
+  13|   // Monotonic eval ID — prevents phantom "eval interrupted" notifications
+  14|   // when a new eval starts within the watchdog window of a previous eval.
+  15|   let mutable evalId = 0
+  16|   let mutable watchdogTimer: Timer option = None
+  17|   let evalInterrupted = Event<unit>()
+  18| 
+  19|   let cancelWatchdog () =
+  20|     match watchdogTimer with
+  21|     | Some t -> t.Dispose(); watchdogTimer <- None
+  22|     | None -> ()
+  23| 
+  24|   /// Returns a fresh CancellationToken for a new eval, cancelling any in-flight eval.
+  25|   member _.StartNew() =
+  26|     let old = cts
+  27|     let next = new CancellationTokenSource()
+  28|     cts <- next
+  29|     isEvaluating <- true
+  30|     Interlocked.Increment(&evalId) |> ignore
+  31|     cancelWatchdog ()
+  32|     try old.Cancel(); old.Dispose() with _ -> ()
+  33|     next.Token
+  34| 
+  35|   /// Cancel any in-flight eval without starting a new one.
+  36|   member _.Cancel() =
+  37|     try cts.Cancel() with _ -> ()
+  38|     isEvaluating <- false
+  39|     cancelWatchdog ()
+  40| 
+  41|   member _.IsEvaluating = isEvaluating
+  42| 
+  43|   member _.Done() =
+  44|     isEvaluating <- false
+  45|     cancelWatchdog ()
+  46| 
+  47|   /// Fires when the watchdog determines an eval was interrupted by daemon disconnect.
+  48|   [<CLIEvent>]
+  49|   member _.EvalInterrupted = evalInterrupted.Publish
+  50| 
+  51|   /// Called when SSE connection drops. Starts 5-second watchdog if eval is in flight.
+  52|   member _.NotifyDisconnected() =
+  53|     match isEvaluating with
+  54|     | true ->
+  55|       let capturedId = evalId
+  56|       cancelWatchdog ()
+  57|       let timer =
+  58|         new Timer(
+  59|           (fun _ ->
+  60|             // Only fire if the same eval is still in flight (no new eval started)
+  61|             match evalId = capturedId && isEvaluating with
+  62|             | true ->
+  63|               isEvaluating <- false
+  64|               cancelWatchdog ()
+  65|               evalInterrupted.Trigger()
+  66|             | false ->
+  67|               cancelWatchdog ()),
+  68|           null, 5000, Timeout.Infinite)
+  69|       watchdogTimer <- Some timer
+  70|     | false -> ()
+  71| 
+  72|   /// Called when SSE connection is restored. Cancels any pending watchdog timer.
+  73|   member _.NotifyReconnected() =
+  74|     cancelWatchdog ()
+  75| 
+  76|   /// Wire SSE connection events from a LiveTestingSubscriber to the eval watchdog.
+  77|   /// Call once after both instances are created (e.g., in DI registration).
+  78|   static member Wire(cancel: EvalCancellation, sub: LiveTestingSubscriber) =
+  79|     sub.ConnectionLost.Add(fun () -> cancel.NotifyDisconnected())
+  80|     sub.ConnectionRestored.Add(fun () -> cancel.NotifyReconnected())
+  81| 
+  82|   interface IDisposable with
+  83|     member this.Dispose() =
+  84|       cancelWatchdog ()
+  85|       try cts.Cancel(); cts.Dispose() with _ -> ()
+  86| 
+  87| /// Request to evaluate F# code with source context.
+  88| type EvalRequest = {
+  89|   Code: string
+  90|   FilePath: string
+  91|   EvalMode: string
+  92|   BlockStartLine: int
+  93| }
+  94| 
+  95| /// Wraps SageFsClient with cancellation, UI-thread assertion, and lifecycle management.
+  96| /// Must only be called from the UI thread (VS command infrastructure guarantees this
+  97| /// for commands; callers from other threads must marshal first).
+  98| type EvalService(client: SageFsClient, cancellation: EvalCancellation, ?liveTestingSubscriber: LiveTestingSubscriber) =
+  99|   let mutable connectionLostDuringEval = false
+ 100| 
+ 101|   do
+ 102|     match liveTestingSubscriber with
+ 103|     | Some sub ->
+ 104|       sub.ConnectionLost.Add(fun () ->
+ 105|         match cancellation.IsEvaluating with
+ 106|         | true -> connectionLostDuringEval <- true
+ 107|         | false -> ())
+ 108|       sub.ConnectionRestored.Add(fun () ->
+ 109|         connectionLostDuringEval <- false)
+ 110|     | None -> ()
+ 111| 
+ 112|   member _.CancelPending() = cancellation.Cancel()
+ 113| 
+ 114|   member _.EvalAsync(request: EvalRequest, ct: System.Threading.CancellationToken) = task {
+ 115|     connectionLostDuringEval <- false
+ 116|     let tok = cancellation.StartNew()
+ 117|     use linked = System.Threading.CancellationTokenSource.CreateLinkedTokenSource(tok, ct)
+ 118|     try
+ 119|       let! result = client.EvalWithContextAsync(request.Code, request.FilePath, request.EvalMode, request.BlockStartLine, linked.Token)
+ 120|       cancellation.Done()
+ 121|       match connectionLostDuringEval with
+ 122|       | true ->
+ 123|         connectionLostDuringEval <- false
+ 124|         return { Output = "⚠ Evaluation completed but daemon connection was lost during execution. Results may be incomplete."; Diagnostics = result.Diagnostics; ExitCode = result.ExitCode }
+ 125|       | false -> return result
+ 126|     with ex ->
+ 127|       cancellation.Done()
+ 128|       match connectionLostDuringEval with
+ 129|       | true ->
+ 130|         connectionLostDuringEval <- false
+ 131|         return { Output = "⚠ Evaluation interrupted: daemon connection lost"; Diagnostics = []; ExitCode = 1 }
+ 132|       | false ->
+ 133|         return { Output = ex.Message; Diagnostics = []; ExitCode = 1 }
+ 134|   }
+ 135| 
+ 136|   interface System.IDisposable with
+ 137|     member _.Dispose() = (cancellation :> System.IDisposable).Dispose()
+ 138| 

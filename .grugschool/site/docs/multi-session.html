@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Multi-Session: Isolated Worker Processes</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="multi-session-isolated-worker-processes">Multi-Session: Isolated Worker Processes</h1>
+<p>Run several F# sessions at once, each on a different project and in a
+different state. Every session is a separate OS worker process, so one
+session can't corrupt or crash another. SSE events carry a <code>SessionId</code>, so
+editor windows watching different projects never see each other's output.
+Create, switch, and stop sessions from any client.</p>
+<p>This exists because I kept wanting to work on SageFs itself while also
+having a session open on whatever project I was dogfooding it against, and
+one shared FSI process for both is a recipe for a bad afternoon.</p>
+<h2 id="creating-sessions">Creating Sessions</h2>
+<p>Clients (editors, AI agents, the dashboard) create sessions on demand. The
+daemon starts bare and waits for create requests.</p>
+<pre><code>POST /api/sessions/create        (on the MCP port, 37749)
+{
+  &quot;workingDirectory&quot;: &quot;path/to/project&quot;,
+  &quot;projects&quot;: [&quot;path/to/MyProject.fsproj&quot;],
+  &quot;workflow&quot;: &quot;Interactive&quot;
+}
+</code></pre>
+<p><code>workingDirectory</code> is the session's directory. Leave it out and the daemon
+uses its own current directory, which is rarely what you want. <code>projects</code> is an
+array of <code>.fsproj</code> paths (omit it to start bare). <code>workflow</code> is optional and
+defaults to <code>Interactive</code>. Agents use the MCP tools instead:
+<code>create_project_session</code>, <code>create_solution_session</code> or <code>create_bare_session</code>.</p>
+<h2 id="session-isolation">Session Isolation</h2>
+<p>Each session is its own worker process plus its own FSI host process (so two), with its own:</p>
+<ul>
+<li>FSI instance</li>
+<li>Loaded project assemblies</li>
+<li>File watcher</li>
+<li>Test-runner state</li>
+</ul>
+<p>If one session crashes, the others keep running. See
+<a href="session-isolation.md">Session Isolation</a> for the routing design behind
+this.</p>
+<h3 id="a-sessions-working-directory-is-its-file-watchers-root">A session's working directory is its file watcher's root</h3>
+<p>The daemon gives each session a recursive file watcher rooted at the session's
+working directory. That costs one inotify watch per directory under it, so a
+working directory that is your home directory, a directory that holds it, or a
+filesystem root is refused. The session still starts. What you see is an entry in
+<code>/health</code>'s <code>componentFailures</code> named <code>file-watcher:&lt;directory&gt;</code>, with the reason
+(<code>refused to watch &lt;directory&gt;: ... is the home directory or contains it</code>, or
+<code>... is a filesystem root</code>) and this hint: open the session in a project
+directory, not the home directory or a filesystem root, and restart it. Per that
+hint, hot reload and live testing get no file events for the session until then.
+A dotfiles repo at <code>$HOME</code> is refused too, because the cost is the number of
+directories, not whether <code>.git</code> is there. See
+<a href="hot-reload.html#file-watching">file watching</a> for the rest.</p>
+<h2 id="session-management">Session Management</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Action</th>
+<th style="text-align: left;">HTTP</th>
+<th style="text-align: left;">MCP tool</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Create</td>
+<td style="text-align: left;"><code>POST /api/sessions/create</code></td>
+<td style="text-align: left;"><code>create_project_session</code>, <code>create_solution_session</code>, <code>create_bare_session</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">List</td>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>list_sessions</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Switch</td>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>switch_session</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Stop</td>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>stop_session</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each client keeps its own active session. Switching in one client doesn't
+move any other client. An editor forcing every other window and every
+other agent onto whatever session it just switched to was the actual bug
+this whole design exists to not have. VS Code, Neovim, and the dashboard all
+expose these actions in their UIs.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

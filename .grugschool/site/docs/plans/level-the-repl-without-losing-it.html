@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Level the REPL after a patch without losing it</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="level-the-repl-after-a-patch-without-losing-it">Level the REPL after a patch without losing it</h1>
+<p>Roadmap item: <code>level-the-repl-without-losing-it</code> (Next, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done (shipped in 0.6.940; the idle-machine measurement of the 10 second budget is the one thing left, in Next action)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none; on master since 0.6.940. The agent's worktree (<code>worktree-agent-a9111e89c20aeb7f4</code>) is merged and can be reaped.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">the commit that carries this block: <code>dotnet SageFs.Tests.dll --summary</code> (unfiltered) 15077 of 15077, <code>--ratchets</code> 517 of 517, both Trusted. The host tier ran, filtered: the six <code>run_app repl leveling</code> cells (net10 and net11), the in-flight cell and the large-project measurement, all green.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Nothing blocks. The landmark <code>SageFs.Core/ReplLeveling.fs</code> <code>ReplLeveling</code> is in the tree and the roadmap item is Built. What is left is a measurement: repeat the large-project reset on an idle machine. The budget is 10 s (<code>Timeouts.replLevelCostBudget</code>) and SageFs.Tests measured 25 to 39 s under load, so if idle it is still over 10 s the bound stands, and if it is under, say so here and in the roadmap item. Also check the self-hosting skew below once the daemon runs 0.6.940: a project session on a worktree should reach Ready. This release also fixed two ways the state could say Leveled while the daemon held the old host's tests (a status read leaving Starting in the registry, and a level's refetched tests dropped, 80b8cc4b and f382c678).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, the agent on this item, from the plan's recommendations: defer-only (no replay of definitions); <code>Leveling</code> and <code>CannotLevel</code> are <code>BehindApp</code> on the wire, with an additive <code>blockedBy</code> array; leveling is always on, with no setting. 2026-11-07, Will, through the orchestrator: the automatic level does not start when the host's last reset took longer than a named bound (<code>Timeouts.replLevelCostBudget</code>, 10 s: a small project's 2.6 to 3.4 s levels, SageFs.Tests' 25 to 39 s does not), and a host that has not reset yet levels once and records. An eval that arrives during a level was meant to be made to wait; it already does (see item 2 below). A level waits for a test run in flight instead of answering <code>TestsRunning</code> and being retried: the worker's gate holds the level until the last run leaves, so no timer and no second channel from the worker to the daemon are needed.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">See &ldquo;What changed from the plan&rdquo; below.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="self-hosting-skew-for-the-orchestrator">Self-hosting skew (for the orchestrator)</h3>
+<p>A project session on this worktree faulted against the 0.6.939 daemon (tree 0.6.940), 2026-11-07, session <code>8ec59e5f</code>, created with
+<code>create_project_session .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj</code>. The daemon's
+status said:</p>
+<pre><code>Cannot reach session '8ec59e5f': Session transport closed - Response status code does not indicate success: 500 (Internal Server Error).. The worker may have crashed - try hard_reset_fsi_session. -&gt; Next: Run hard_reset_fsi_session
+</code></pre>
+<p>The worker's own log, <code>~/.SageFs/workers/8ec59e5f.log</code>, says, before that:</p>
+<pre><code>[WRN] [Warmup] Project assembly loaded only partially: /tmp/sagefs-shadow-3074228-13b7d10a/SageFs.Tests.dll - 3285 of its type(s) could not be loaded (Could not load file or assembly 'Expecto, Version=11.0.0.0, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.
+; Could not load file or assembly 'SageFs, Version=0.6.939.0, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.
+; Could not load file or assembly 'SageFs.Simulation, Version=0.6.939.0, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.
+; Could not load file or assembly 'FsCheck, Version=3.3.2.0, ...'. ; 'ModelContextProtocol.Core, Version=1.0.0.0, ...'. ; 'Microsoft.Data.Sqlite, Version=9.0.1.0, ...'. ; 'Falco.Markup, Version=1.4.0.0, ...'. ; 'Microsoft.Playwright, Version=1.58.0.0, ...'.
+[WRN] [Warmup] Project assembly loaded only partially: /tmp/sagefs-shadow-3074228-13b7d10a/SageFs.dll - 80 of its type(s) could not be loaded (... 'ModelContextProtocol.Core, Version=1.0.0.0 ...', 'Falco.Markup, Version=1.4.0.0 ...', 'Falco, Version=5.2.0.0 ...')
+</code></pre>
+<p>The assemblies it names are in <code>SageFs.Tests/bin/Debug/net11.0</code> and <code>bin/Release/net11.0</code> of the worktree, so they are missing from the
+shadow copy in <code>/tmp/sagefs-shadow-3074228-13b7d10a/</code>, not from the build. The first project session on the same worktree reached
+Ready, before this change touched the worker wire (<code>WorkerMessage.LevelRepl</code>, <code>WorkerResponse.LevelResult</code>), so the skew may be the
+wire (a 0.6.939 daemon talking to a 0.6.940 worker) or the shadow copy, and this run did not separate the two. A bare session
+(<code>create_bare_session</code>) on the worktree reached Ready and has no SageFs assemblies loaded: loading <code>HostBoundState.fs</code> in it fails with
+<code>The namespace or module 'SageFs' is not defined.</code> To check after the upgrade: create a project session on <code>SageFs.Tests.fsproj</code> in this
+worktree and read <code>get_session_status</code>; Ready means the skew was the daemon's.</p>
+<p>Retried 2026-11-07 after the daemon was restarted on master 0.6.940-local (from 4827ab9a). The project session now fails at once, with a
+different and plain cause (<code>create_project_session</code> on <code>SageFs.Tests.fsproj</code> in this worktree):</p>
+<pre><code>Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
+</code></pre>
+<p>The cause is this branch's base, not a stale build: <code>Directory.Build.props</code> here says <code>&lt;Version&gt;0.6.939&lt;/Version&gt;</code> (branch base <code>24ec1101</code>),
+and master moved to 0.6.940 (<code>dbfc472a chore: release v0.6.940</code>). A fresh <code>dotnet build SageFs.Tests</code> (Debug) leaves it at 0.6.939.0.
+So a REPL session on this worktree is possible only once the branch is on master (0.6.940 or later); then the worktree's own Core carries
+the new types too. Until then they are proved by build and tests. The earlier 500 and partial-load fault above was against the 0.6.939 daemon.</p>
+<p>After <code>git rebase master</code> (tree and daemon both 0.6.940, version check passes) the project session still faults, so the version was one
+cause and not the only one. <code>create_project_session</code> on <code>SageFs.Tests.fsproj</code> and a second one on <code>SageFs.Host.fsproj</code> (session
+<code>d2724d23</code>) both get from the daemon:</p>
+<pre><code>Cannot reach session '...': Session transport closed - Response status code does not indicate success: 500 (Internal Server Error).
+</code></pre>
+<p>and the worker log again carries <code>Project assembly loaded only partially ... Could not load file or assembly 'Expecto ...'</code> and
+<code>'Falco.Markup ...'</code> for the copy in <code>/tmp/sagefs-shadow-*</code>. The cause of the 500 is not found: the shadow copy is missing the third-party
+assemblies that sit next to the project's output, and this run did not check whether the daemon's wire without <code>LevelRepl</code> also
+contributes. What worked: a bare session with <code>#r</code> of the worktree's own
+<code>SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll</code> and <code>SageFs.Host/bin/Debug/net11.0/SageFs.Host.dll</code>. The decision logic, the
+<code>LevelKeeper</code> gate order and the <code>HostBound</code> clearing were submitted there on real inputs (see the report).</p>
+<p>Resolved 2026-11-07 by the <code>p0-selfhost</code> packet (issue #153). The cause was the one the log pointed away from. This branch added
+<code>WorkerMessage.LevelRepl</code> in the middle of the union, so its <code>SageFs.Core</code> carried the daemon's version number and a different public
+shape. The daemon adopted that Core into the worker's host directory beside its own <code>SageFs.Host.dll</code>, which was compiled against the
+old shape: its <code>match</code> on the old tags cast a message to the wrong case, and every route of the worker answered 500 with nothing in the
+worker log. The partial-load warning is a separate, harmless fault that every healthy session on a test project also logs. Reproduced
+on the daemon built from 27163dfa by swapping two <code>WorkerMessage</code> cases in a copy of the Core (a session on <code>SageFs.Host.fsproj</code>
+answered 500 to every ready poll); a session on the unchanged tree reached Ready. Now <code>HostCoreAdoption.surfaceVerdict</code> compares the
+public shape of the two Cores and a project's Core of another shape is not adopted (the worker runs the daemon's Core, the REPL loads
+the project's, and the daemon log says so), a worker route that throws logs it and says what threw, and the warm-up scan finds a shadow
+copy's dependencies. See <code>docs/TROUBLESHOOTING.md</code>.</p>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>After a metadata delta lands in a <code>run_app</code> app, the session brings its FSI host up to the patched build in the background
+whenever that loses nothing: the REPL holds none of your definitions, no init script defined anything, no test run is in
+flight and no eval is running. The app keeps its process id and its state. Live testing's coverage maps and discovery are
+fetched again before the session says it is level. The session stays loudly <code>BehindApp</code> until that has finished, and when it
+cannot level it says which of those four things stopped it and what to do.</p>
+<p>The outcome gate extends the <code>run_app repl freshness</code> case in <code>SageFs.Tests/RunAppDeltaTests.fs</code>. Matrix: runtime (net10,
+net11) by REPL contents (untouched; one user definition; a value defined by <code>.SageFs/init.fsx</code>) by test run (idle; in flight)
+by app (running). Expected: untouched and idle levels by itself and the REPL answers the patched body with the same pid;
+a user definition or an init-script value never levels and the reason names it; a run in flight finishes first and leveling
+follows its end. No cell skips.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>ReplFreshness</code> (<code>SageFs.Core/SessionReload.fs</code>): <code>InSync | BehindApp of savesSince * declarations | Unknown</code>.
+<code>ReplFreshness.observe</code> moves it on every reload report with the metadata-delta mechanism. <code>ReplFreshness.afterWorkerSwap</code>
+clears it, and only <code>SessionManager</code> line ~500 (a worker replaced) calls that. I found no code that clears it after an
+in-worker FSI host reset, so the editor's <code>RequestHardReset</code> (<code>SageFs/SageFsEffectHandler.fs</code>) leaves the banner up after a
+successful reset. Measurement 3 confirms.</li>
+<li>The folding happens in <code>SessionManager</code> at <code>SessionCommand.ReloadObserved</code> (<code>Freshness = ReplFreshness.observe ...</code>). That
+arm is the natural trigger.</li>
+<li>The worker can level the host already. <code>WorkerMessage.HardResetSession(false, rid)</code> reaches <code>AppState.fs</code> where the router
+(<code>HardResetSession</code> arm, ~line 1928) first cancels the running eval and interrupts its thread, then posts <code>EvalHardReset</code>.
+The <code>EvalHardReset</code> arm (~line 1476) disposes the FSI session, makes new shadow copies, re-instruments and builds a new
+session. The test <code>the REPL answers the build from before a delta, and the worker's own reset of its FSI host brings it level</code>
+in <code>RunAppDeltaTests.fs</code> measured 2.5 and 2.7 s on net10 and 2.1 and 2.0 s on net11 on the tiny fixture, with the pid
+unchanged. I have no number for a large solution.</li>
+<li>The daemon already fetches live testing state again after a host swap: <code>SessionRefetch.postRefetchLiveTestingStateAfterReset</code>,
+gated by <code>WorkerPostReady.RefetchGate.decide</code> (refuses a session whose worker is not <code>Ready</code> or has a swap parked) and
+<code>judgeReply</code> (drops an answer from a replaced worker). <code>SwapRefetchTests.fs</code> and <code>WorkerPostReadyRefetchTests.fs</code> pin it.
+The refetch is fire-and-forget (<code>refetch id handle.Pid session.Proxy</code>); nothing tells the caller it finished.</li>
+<li>Facts the actor owns: <code>evalStats.EvalCount</code> (<code>SageFs.Core/Affordances.fs</code>), <code>StartupConfig.StartupProfileLoaded : string option</code>
+(<code>AppState.fs</code> ~line 84) and the <code>SessionActivity</code> of the phase (<code>EvalActorDecision.fs</code>: <code>Idle | Evaluating | Cancelling | HostCrashed</code>). The pure router is <code>EvalActorDecision.decide</code>, and <code>SageFs.Simulation/EvalActorSim.fs</code> folds it.</li>
+<li>Test runs execute in the host through the worker: <code>WorkerMessage.RunTests</code> in <code>SageFs.Host/WorkerMain.fs</code> (~line 288) calls
+<code>TestOrchestrator.executeFiltered</code>. Nothing counts runs in flight. <code>latestDynamicRunTest</code> (~line 747) points at tests an
+<code>EvalLiveTestFile</code> defined in the current host; I did not check whether a reset clears it.</li>
+<li><code>docs/decisions.md</code> (&quot;The REPL is behind the app after a delta, and the session says so&hellip;&quot;) names the missing pieces: the
+actor-side idle-and-empty check and the host's in-flight test count. The refetch half is done.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>Facts and verdict, pure, in a new file <code>SageFs.Core/ReplLeveling.fs</code> compiled before <code>AppState.fs</code> (the same reason
+<code>EvalActorDecision.fs</code> is its own file, and <code>AppState.fs</code> has a line budget in <code>ArchitectureTests</code>):</p>
+<pre><code class="language-fsharp">type LevelBlocker =                       // closed set, one describe, one wire token
+  | EvalRunning of SessionActivity
+  | ReplHoldsDefinitions of evalCount: int
+  | InitScriptDefined of path: string
+  | LiveTestsDefined                      // latestDynamicRunTest is set
+  | TestsRunning of count: int
+  | SwapInProgress
+  | GateDriven                            // the cohort gate drives this session; see the risks
+
+type LevelVerdict =
+  | Level
+  | Deferred of LevelBlocker list         // never empty
+
+type LevelFacts =
+  { Activity: SessionActivity
+    EvalCount: int
+    StartupProfile: StartupProfile
+    DynamicTests: DynamicTests
+    TestRuns: TestRunGate.Standing }
+</code></pre>
+<p><code>StartupProfile</code> and <code>DynamicTests</code> are two-case DUs (<code>NoneLoaded | Loaded of path</code>), because the existing <code>string option</code> is
+the Option-as-state the house rules forbid; the actor's <code>StartupConfig</code> field converts at the edge.</p>
+<p>Closing the race. The check and the reset run in one actor message, <code>EvalLevel</code>, so no eval can start between them.
+The router must not cancel anything for it: the point of leveling is that nothing was running. Tests need the same
+guarantee, so <code>TestRunGate</code> in the worker is a small state machine, <code>Idle | Running of int | Leveling</code>:</p>
+<ul>
+<li><code>RunTests</code>, <code>EvalLiveTestFile</code> and <code>DebugTestBegin</code> enter the gate. While the gate is <code>Leveling</code> they await its completion
+event, so a test run waits two seconds at worst and is never killed.</li>
+<li><code>EvalLevel</code> asks the gate to move <code>Idle -&gt; Leveling</code>. A gate in <code>Running n</code> answers <code>TestsRunning n</code> and the actor
+answers <code>Deferred</code>. When the last run leaves, the gate raises one event (<code>TestRunsDrained</code>) which the worker forwards, and
+the daemon asks again. No timer.</li>
+</ul>
+<p>Daemon side, in <code>SessionManager</code>:</p>
+<ul>
+<li>On <code>ReloadObserved</code> that leaves the session <code>BehindApp</code> with a <code>Ready</code> worker and no swap parked, post <code>LevelRepl</code>.
+A faulted, restarting or cohort-driven session is never leveled (see risks).</li>
+<li><code>LevelRepl</code> sends a new worker message <code>WorkerMessage.LevelRepl(rid)</code>. The reply is <code>Leveled | Deferred of blockers</code>.</li>
+<li>On <code>Leveled</code>, the daemon runs the refetch and waits for both answers (discovery and maps). The state is
+<code>ReplFreshness.Leveling</code> internally until both arrive from the worker pid that was asked, then <code>InSync</code>. A failed refetch
+makes it <code>Unknown</code> with the reason, never <code>InSync</code>.</li>
+<li>On <code>Deferred</code>, the state stays <code>BehindApp</code> and carries the blockers; a <code>TestsRunning</code> deferral is retried on
+<code>TestRunsDrained</code>, the others wait for something the user does.</li>
+</ul>
+<p>Wire and clients. <code>ReplFreshness.toWire</code> keeps its three states. <code>Leveling</code> maps to <code>BehindApp</code> on the wire with a different
+<code>message</code> (&ldquo;being brought level, about 2 seconds&rdquo;), and <code>BehindApp</code> gains an additive <code>blockedBy</code> array of the blocker tokens.
+That keeps <code>sagefs.nvim</code> (<code>lua/sagefs/closed_set.lua</code>, <code>repl_freshness.STATE</code>) and <code>sagefs-vscode</code>
+(<code>ReloadReportPure.fs</code>, <code>BehindApp of ...</code>) working unchanged. Adding a fourth wire state would force both clients first and
+move <code>apiVersion</code> (VS Code requires an exact match). The trade is that a client cannot draw a spinner. I recommend the
+additive route now. The commit carries <code>Plugin: done &lt;show blockedBy in the banner&gt;</code> or <code>Plugin: n/a</code> after nvim is checked.
+The dashboard card line (<code>DashboardFragments.fs</code>, <code>ReplFreshness.banner</code>) shows the blockers.</p>
+<p>Token cost: no new tool. The banner text that <code>get_session_status</code>, <code>send_fsharp_code</code> and others append grows by one short
+sentence while blocked. The <code>hard_reset_fsi_session</code> description gains &ldquo;a rebuild-free reset is automatic when nothing would
+be lost&rdquo;, about 30 tokens.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first:</p>
+<ol>
+<li><code>SageFs.Tests/ReplLevelingTests.fs</code>, &ldquo;an idle REPL with no evals, no init script, no dynamic tests and no runs levels&rdquo;;
+plus one case per blocker. Compile-red today (no <code>ReplLeveling</code> module). A table-driven property: for any facts,
+<code>Level</code> iff the blocker list is empty.</li>
+<li><code>SessionManagerLevelOutcomeTests.fs</code>, built like <code>SessionManagerRebuildOutcomeTests.fs</code> on the <code>mkRuntime</code> fake:
+&ldquo;a delta report on a Ready worker makes the manager ask the worker to level, and the session is InSync only after the
+refetch answers from that same worker pid&rdquo;. A stale answer from a replaced worker leaves it <code>BehindApp</code>.</li>
+<li><code>ReplFreshnessTests.fs</code>: &ldquo;an in-worker reset that resolves Ok clears BehindApp&rdquo;, the bug in the first section.</li>
+<li>Host tier in <code>RunAppDeltaTests.fs</code>: the matrix above. The &ldquo;tests in flight&rdquo; cell starts a run, saves, and asserts the REPL
+is still behind until the run's own completion event, then level.</li>
+</ol>
+<p>Simulation. Extend <code>SageFs.Simulation/EvalActorSim.fs</code> with op <code>Level</code> and a new <code>TestRunGateSim.fs</code> (ops <code>RunStart</code>,
+<code>RunEnd</code>, <code>Level</code>, <code>DebugBegin</code>) whose invariants are:</p>
+<ul>
+<li>L1: a level never runs while an eval is <code>Evaluating</code> or <code>Cancelling</code>, or while a run is <code>Running</code>.</li>
+<li>L2: a <code>Submit</code> or <code>RunStart</code> that arrives during <code>Leveling</code> is held and then served, never dropped or run on the old host.</li>
+<li>L3: a level never runs when <code>EvalCount &gt; 0</code>.</li>
+<li>L4: the refetch is asked once per level and its answer is judged by pid.</li>
+</ul>
+<p>Twins: <code>runCancelsFirst</code> (the router cancels the running eval before it levels, today's behaviour for <code>HardResetSession</code>)
+breaks L1; <code>runCheckThenAct</code> (the gate reads, then the reset runs later) breaks L1 under a <code>RunStart</code> between them;
+<code>runNoPidJudge</code> (accepts a stale answer) breaks L4.</p>
+<p>Tiers: the pure tests, the manager test and the sims in the default suite; the matrix in <code>--integration-host</code>. No wall-clock
+waits: the host cells wait on the worker's <code>/events</code> frames and on the session's own freshness transition.</p>
+<h2 id="steps">Steps</h2>
+<ol>
+<li>Measure first (below).</li>
+<li>RED tests 1 and 3, the sim ops and twins. Files: <code>SageFs.Tests/ReplLevelingTests.fs</code> (new),
+<code>SageFs.Tests/ReplFreshnessTests.fs</code>, <code>SageFs.Simulation/EvalActorSim.fs</code>, <code>SageFs.Simulation/TestRunGateSim.fs</code> (new).</li>
+<li><code>ReplLeveling.fs</code> (pure) and the clear-after-reset fix in <code>SessionManager</code>. Green for 1 and 3.</li>
+<li><code>TestRunGate</code> in the worker and its three enter points. Files: <code>SageFs.Host/WorkerMain.fs</code> only.</li>
+<li><code>EvalLevel</code> in the actor: extract the <code>EvalHardReset</code> body into a function shared with <code>EvalLevel</code>; the router posts it
+without cancelling. Files: <code>SageFs.Core/AppState.fs</code>, <code>EvalActorDecision.fs</code>. Steps 4 and 5 are file-disjoint and run in
+parallel.</li>
+<li><code>WorkerMessage.LevelRepl</code>, the response, the HTTP route (<code>WorkerHttpTransport.fs</code>, <code>HttpWorkerClient.fs</code>,
+<code>WorkerProtocol.fs</code>).</li>
+<li>Manager side: <code>LevelRepl</code> command, <code>Leveling</code>, the refetch completion signal, <code>TestRunsDrained</code> retry. Test 2.</li>
+<li>Wire text, dashboard line, <code>blockedBy</code>. Matrix cells. Docs.</li>
+</ol>
+<p>First week: steps 1 to 5. The first commit is step 2.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>What does <code>EvalCount</code> count? Create a session on a project with and without <code>.SageFs/init.fsx</code>, read <code>EvalCount</code> from the
+worker status right after Ready. If warmup or init evals bump it, &ldquo;empty&rdquo; needs a separate user-eval counter. If it stays
+0, the field is enough.</li>
+<li>Hard reset cost on a large solution. The 2 to 2.7 s figure is the tiny fixture. Run the same test against <code>SageFs.Tests</code>'s
+project and record p50 over five runs. Over about 10 s, the automatic step needs a progress line on the dashboard card
+in addition to the banner.</li>
+<li>Does the in-worker reset clear <code>BehindApp</code> today? Expect no; confirm with the existing test plus one assertion.</li>
+<li>What a test run in flight does when the host is disposed. This builds the RED for the gate and decides whether the gate
+needs to drain or may cancel.</li>
+<li>Does a reset leave <code>latestDynamicRunTest</code> pointing at the disposed host? If so, that is a separate defect to fix in step 4.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Never level a session the cohort gate drives. The verifying session is driven by the gate alone (commit d571efe9). Leveling
+it would disturb a landing verification. The manager treats it as a blocker, <code>GateDriven</code>, in the facts.</li>
+<li>Trunk sessions follow landings and also go <code>BehindApp</code>. They have no user REPL, so they level freely, but not during a
+landing in flight.</li>
+<li>The refetch is fire-and-forget today, so adding a completion signal touches code <code>WorkerPostReady</code> owns.</li>
+<li>Depends on nothing unbuilt. <code>repl-eval-reaches-the-running-app</code> makes <code>BehindApp</code> more frequent; this item keeps that
+frequency from turning into noise. Nothing depends on it.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The gate, the actor message and the manager command are each small, and the three sims are the larger part. The only
+open number is the reset cost on a big solution.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Replay your definitions into the fresh host instead of deferring? <code>EvalStore</code> already keeps every cell. A replay of
+declaration-only cells (functions, types, opens, by <code>ReloadPlanning.extractDecls</code> kind) is plausible. A value binding
+re-runs its initializer, which is a side effect, so those stay blockers. Recommend: ship the defer-only version first, then
+decide on replay with real usage.</li>
+<li>Keep <code>Leveling</code> off the wire (my plan) or add a fourth state and move <code>apiVersion</code>? Recommend off the wire.</li>
+<li>Should leveling apply to every <code>BehindApp</code> session, or only when a setting is on? Recommend always on, because the user
+loses nothing, and a setting to turn it off for the first release.</li>
+</ul>
+<h2 id="what-changed-from-the-plan-2026-11-07">What changed from the plan (2026-11-07)</h2>
+<p>Measure first:</p>
+<ol>
+<li><code>EvalStats.EvalCount</code> cannot say &ldquo;empty&rdquo;. The init script and the startup profile run through <code>FsiSession.evalOrThrow</code> in <code>init</code>,
+not through <code>EvalRun</code>, so the count is 0 after Ready with or without an init script (read from the code, not from a status).
+But a hard reset keeps <code>evalStats</code>, so once any eval has run the count never returns to 0, and a hot reload's <code>#load</code> counts as
+an eval. The actor now keeps its own <code>hostHolds</code> (<code>ReplLeveling.HostHolds</code>): evals started since the host was built, leaving out
+the hot reload's (<code>hotReload</code> argument), and the init script that ran in the host. Every reset empties it.</li>
+<li>The host reset on a large project, measured 2026-11-07 (<code>A level on the largest project here</code> in <code>LevelInFlightTests.fs</code>, which
+runs the real <code>LevelSession</code> through the actor against <code>SageFs.Tests.fsproj</code>, five levels in one process): 26101, 26738, 25133,
+25122 and 39068 ms, p50 26.1 s, max 39.1 s. The machine was loaded by other agents' builds and the release gate: load averages
+24.45 26.73 31.66 before and 37.18 30.40 32.27 after, 16 logical cores. The small <code>run_app</code> fixture on the same machine took
+3444 ms on net10 and 2599 and 2822 ms on net11. A second run of the large measurement, after the cost rule was built and with the
+load lower (load averages 12.32 13.83 20.69 before, 11.38 13.33 19.82 after): 19745 ms for the first level, then 16620, 16277,
+14927 and 16015 ms for four rebuild-free hard resets, p50 16.3 s; and the second <code>LevelSession</code> was answered
+<code>LevelDeferred [LevelWouldTakeTooLong]</code>, as it should be. So even at half the load SageFs.Tests is over the 10 s bound, and the
+small fixture's worst (3.4 s) is under a third of it. So the &ldquo;about 2 seconds&rdquo; budget holds for a small project and does not hold for a
+large one. Decided from these numbers: the session records how long its last rebuild-free reset took (<code>lastResetCost</code> in the
+eval actor) and <code>ReplLeveling.decide</code> defers with <code>LevelWouldTakeTooLong</code> when that is over 10 s (<code>Timeouts.replLevelCostBudget</code>,
+three times the small project's worst, under SageFs.Tests' best). The banner then says the last reset's time and the bound, and
+names <code>hard_reset_fsi_session</code>. A host that has not reset yet is not estimated: it levels once and records, so a large project
+pays one level and is then left to the person. An idle-machine number is still to take.
+An eval sent during a level already waits for it and runs on the new host, and is never refused: the eval actor is a serial
+mailbox that awaits the whole reset before it reads the next message, so <code>Submit</code> is queued behind it. The <code>Session is resetting</code>
+refusal in <code>EvalActorDecision.decide</code> is only reachable during the first warm-up. Pinned by <code>An eval sent while a level replaces the host</code> (<code>LevelInFlightTests.fs</code>, host tier), which sends an eval once the session has left Ready and requires it to run after
+the level finished, on the new host. The wait is bounded by the 10 minutes the worker gives an eval (<code>Timeouts.workerHttpRequest</code>),
+which is the repo's one rule for a request parked behind a swap, so no second bound was added.</li>
+<li>Nothing cleared <code>BehindApp</code> after an in-worker reset, as expected. <code>SessionProxy.observingHostRebuilds</code> now sees every
+<code>HardResetSession</code> that resolves Ok on the session's own proxy (the editor's reset, the smart reset, a level) and posts
+<code>HostRebuilt</code>. A soft <code>ResetSession</code> does not rebuild the shadow copy (<code>EvalReset</code> re-warms on the existing one), so it leaves the
+state alone.</li>
+<li>What a test run in flight does when its host is disposed is not measured. The gate makes it unreachable for a level (a level
+waits), so the answer only matters for a user's own hard reset while a run is in flight. That case is unchanged.</li>
+<li>A reset did not clear <code>latestDynamicRunTest</code>, so after a hard reset it still pointed at the disposed host, and a level that
+followed was refused for tests that were gone. Fixed: <code>HostBound</code> (<code>SageFs.Host/HostBoundState.fs</code>) holds what the worker keeps
+about the host's code: the run-test slot, the tests a buffer discovered, the buffer evals' record of evaluated modules and the file
+watcher's (the last two were the same omission, found by sweeping). <code>WorkerMain.forgettingHost</code> empties it after a hard reset, a
+soft reset or a level that answers Ok, and the level proceeds afterwards (<code>HostBoundTests</code>, <code>LevelKeeperTests</code>).</li>
+</ol>
+<p>Built differently from the steps:</p>
+<ul>
+<li>The simulation is one world, <code>SageFs.Simulation/ReplLevelSim.fs</code>, instead of an <code>EvalActorSim</code> op plus a <code>TestRunGateSim</code>: the
+races are between the worker's handler, the actor, the gate and the daemon's pid judgement, so the four invariants (and a fifth,
+<code>InSync</code> only when the host was built at or after the latest save) are checked over all of them at once, with seven twins.</li>
+<li>A level waits for the last test run (<code>TestRunGate.LevelPending</code>) and holds new runs back so it cannot starve. There is no
+<code>TestsRunning</code> deferral to retry and no <code>TestRunsDrained</code> event; <code>TestsRunning</code> stays in the blocker set as a fact the actor is
+told and a reason a level would not have acted.</li>
+<li>Every test entry point holds the gate: <code>RunTests</code>, <code>EvalLiveTestFile</code> and the streamed run (<code>/run-tests-stream</code>, which the first
+plan missed, and which is the one live testing uses). A test held for a debugger holds the gate only for the length of the
+<code>DebugTestBegin</code> call and sets the keeper's debug hold, which the level counts as a run in flight and refuses on: holding the gate
+until the editor ends the hold would have a pending level hold every other run behind a hold nobody may ever end.</li>
+<li><code>ReplFreshness</code> gained <code>Leveling</code> and <code>CannotLevel</code> (and <code>FreshnessUnknown.LevelFailed</code>). <code>DashboardFragments.fs</code> and
+<code>SessionReadiness.fs</code> each needed one match arm, so the card line shows the blockers without any other dashboard change.</li>
+<li>The host tier ran on both runtimes: the three <code>run_app repl leveling</code> cells pass on net10 (level took 3444 ms) and net11 (2599 ms),
+after <code>dotnet build build/GateProducts.proj -c Release</code> built the net10 host. Nothing differed between them.</li>
+<li>The in-flight cell is <code>A level and a test run in flight</code> (<code>LevelInFlightTests.fs</code>, host tier). It is not a spawned worker
+process: a run_app fixture has no test that can block, so it wires the worker's real parts (a real FSI host behind the real
+eval actor, <code>WorkerHttpTransport.startServerGated</code> with the streamed run and the level route, the real <code>LevelKeeper</code>) and a test
+runner that blocks until the case lets it go. It proves: the level waits (<code>LevelPending 1</code>), a run that arrives meanwhile is
+held (the runner is not reached), the run in flight ends on the host it started on, the level answers Leveled, and the held run
+then runs on the new host. Breaking <code>LevelKeeper</code> so a pending level acts at once makes it fail.</li>
+<li>Three file budgets rose with comments in <code>RatchetBudgets.fs</code> (<code>SessionManager.fs</code>, <code>AppState.fs</code>, <code>SessionManagerCallbacks.fs</code>).</li>
+</ul>
+<p>What sagefs.nvim and the VS Code extension need: nothing to keep working. Both read <code>replFreshness.state == &quot;BehindApp&quot;</code> and
+<code>message</code>; the new states use the same name and wording in <code>message</code>. To show the reason, read <code>replFreshness.blockedBy</code>
+(an array of tokens: <code>NotServing</code>, <code>EvalRunning</code>, <code>HostGone</code>, <code>ReplHoldsDefinitions</code>, <code>InitScriptDefined</code>, <code>LiveTestsDefined</code>,
+<code>TestsRunning</code>, <code>LevelAlreadyRunning</code>, <code>SwapInProgress</code>, <code>GateDriven</code>). A client cannot tell leveling from a plain gap except by
+the words in <code>message</code>.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

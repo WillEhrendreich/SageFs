@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>each tab owns its view, and the server renders the truth</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-dashboard">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> each tab owns its view, and the server renders the truth</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs/Dashboard.fs:400#DomIds.Main</code></li>
+            <li><code>SageFs/Dashboard.fs:389#OutputPinned</code></li>
+            <li><code>SageFs/DashboardTypes.fs:1469#GetActiveSessionId</code></li>
+            <li><code>SageFs/Dashboard.fs:1675#artifact</code></li>
+            <li><code>SageFs/DashboardTypes.fs:101#unambiguous</code></li>
+            <li><code>SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="each-tab-owns-its-view-and-the-server-renders-the-truth">each tab owns its view, and the server renders the truth</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: one-morph, escape-once, name-the-session, theme-vars, browser-state-shell, connection-retarget, keyboard-navigation</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>The dashboard server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it (<a href="SageFs/Dashboard.fs.html#L400"><code><code>SageFs/Dashboard.fs:400#DomIds.Main</code></code></a>). Output pinning, elapsed clocks and open details live outside <code>#main</code>, so a one-second fallback morph cannot reset them (<a href="SageFs/Dashboard.fs.html#L389"><code><code>SageFs/Dashboard.fs:389#OutputPinned</code></code></a>).</p>
+<p>Session choice belongs to one browser connection. The <code>viewingSessionId</code> signal names the session in that tab, and the stream keeps its own current session and cohort scrub position. There is no daemon-global active-session accessor for the dashboard (<a href="SageFs/DashboardTypes.fs.html#L1469"><code><code>SageFs/DashboardTypes.fs:1469#GetActiveSessionId</code></code></a>). A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (<a href="SageFs/Dashboard.fs.html#L1675"><code><code>SageFs/Dashboard.fs:1675#artifact</code></code></a>).</p>
+<p>A mutating route takes an explicit session id. One live session and no id still works. Several sessions and no id returns <code>AmbiguousSessions</code> with the candidates, because the ambient pointer can move between a second client's clicks (<a href="SageFs/DashboardTypes.fs.html#L101"><code><code>SageFs/DashboardTypes.fs:101#unambiguous</code></code></a>). The Evaluate click makes the same choice before it runs code, and each refusal keeps the code in the box (<a href="SageFs/DashboardRequests.fs.html#L45"><code><code>SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace</code></code></a>).</p>
+<p>Computed text crosses named encoding sinks. <code>UserText</code> marks outside text, and <code>Sink.signal</code> applies JavaScript-string encoding before attribute encoding. HTML text, attributes and expressions need different escapes, so one raw Falco call cannot serve all three (<a href="SageFs/DashboardSinks.fs.html#L24"><code><code>SageFs/DashboardSinks.fs:24#private</code></code></a>, <a href="SageFs/DashboardSinks.fs.html#L139"><code><code>SageFs/DashboardSinks.fs:139#Encode.jsInner</code></code></a>). A source scan refuses computed values in raw renderer calls.</p>
+<p>Theme and navigation use the same state rules. One <code>ThemeConfig</code> becomes CSS custom properties, and an unknown preset is refused before a saved name reaches later tabs (<a href="SageFs/Theme.fs.html#L157"><code><code>SageFs/Theme.fs:157#toCssVariables</code></code></a>, <a href="SageFs/ThemePresets.fs.html#L122"><code><code>SageFs/ThemePresets.fs:122#spelling</code></code></a>). The keyboard handler leaves text entry and native controls alone (<a href="SageFs/Dashboard.fs.html#L284"><code><code>SageFs/Dashboard.fs:284#adjustment</code></code></a>). The workflow picker sets <code>$workflowTarget</code> before its post because Datastar's second <code>@post</code> argument holds request options (<a href="SageFs/DashboardTypes.fs.html#L340"><code><code>SageFs/DashboardTypes.fs:340#WorkflowTarget</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A per-element patch asks the server to track one more target. A missed target leaves part of the page on an old snapshot. One <code>#main</code> render keeps the browser's diffing job small and predictable.</p>
+<p>Browser state placed inside <code>#main</code> disappears on a morph. A pinned output panel starts following again, an elapsed clock restarts and a details panel closes. Keep that state in the shell or preserve the native attribute.</p>
+<p>A mutating route that reads the active pointer can change another tab's session. The refusal names the candidates so the caller can send an id.</p>
+<p>A raw computed attribute can end a quoted value. A raw computed signal can end a JavaScript string. The page origin can run F#, so both mistakes become code execution in the user's session.</p>
+<p>A hard-coded colour survives a theme change. A saved unknown theme reaches every later tab. Root variables and the preset table keep those choices in one place.</p>
+<p>A workflow value written as an arbitrary key in <code>@post</code> options never reaches the server. Set the signal first and let the default payload carry it.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> for the model and effect edge that feed the dashboard. Then read <code>SageFs/DashboardTypes.fs</code> for routing and per-connection state, <code>SageFs/DashboardSinks.fs</code> for encoding, and <code>SageFs/Dashboard.fs</code> for the shell and stream. <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> covers panel presence and live controls inside that shell. <a href="sagefs-cohorts.html">cohort panels count seats and prove the stream is alive</a> covers the cohort frame and the stream guards.</p>
+<h2 id="try-it">try it</h2>
+<p>The signal sink encodes outside text for a JavaScript string and then for the attribute that carries it.</p>
+<p>the decisive line is SageFs/DashboardSinks.fs:139#Encode.jsInner.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;139,150p&#39; SageFs/DashboardSinks.fs</code></p>
+<p>It prints:</p><pre><code>    Ds.signal (name, Encode.attrValue (Encode.jsInner (UserText.value value)))
+  /// A number signal. A number cannot leave its place.
+  let signalNumber (name: string) (value: int64) : XmlAttribute = Ds.signal (name, value)
+  /// A true/false signal.
+  let signalFlag (name: string) (value: bool) : XmlAttribute = Ds.signal (name, value)
+  /// Outside text as a JS string literal, for building an expression: `sprintf &quot;f(%s)&quot; (Sink.jsArg text)`.
+  let jsArg (value: UserText) : string = Encode.jsString (UserText.value value)
+  /// Datastar&#39;s `@post` to `url`, with the URL as a JS string literal. `Ds.post` puts the URL between quotes as it is.</code></pre>
+<p>The cited file <code>SageFs/DashboardSinks.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardSinks.fs">open SageFs/DashboardSinks.fs</a>.</p>
+</div>
+<p>A session switch drops every artifact that belonged to the old view. The cache reset and subscription disposal happen before the new watch starts.</p>
+<p>the decisive line is SageFs/Dashboard.fs:1675#artifact.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1675,1686p&#39; SageFs/Dashboard.fs</code></p>
+<p>It prints:</p><pre><code>    /// every cached artifact is stale and the live-bindings watch follows.
+    let retargetTo (sidOpt: WorkerProtocol.SessionId option) =
+      currentSessionOpt &lt;- sidOpt
+      workerCache &lt;- None
+      lastWorkerFetch &lt;- DateTime.MinValue
+      lastSessionId &lt;- currentSessionOpt |&gt; Option.defaultValue (WorkerProtocol.SessionId.newId ())
+      lastWorkingDir &lt;- &quot;&quot;
+      liveBindingsSub.Value |&gt; Option.iter (fun d -&gt; d.Dispose())
+      liveBindingsSub.Value &lt;- None
+      currentSessionOpt |&gt; Option.iter (subscribeLiveBindings infra clientId liveBindingsSub)
+    /// Patches `DashboardConnection.HeartbeatSignal` to &quot;now&quot; when at least</code></pre>
+<p>The cited file <code>SageFs/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Dashboard.fs">open SageFs/Dashboard.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><pre class="mermaid">
+flowchart LR
+  H["you are here: each tab owns its view, and the server renders the truth"]
+  B0["panels say what they know, and live controls keep their state"]
+  H --> B0
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-dashboard" data-total="7"><p class="grill-score"></p>
+          <div class="q" id="q-one-morph" data-q="sagefs-dashboard/q-one-morph" data-level="4" data-kind="choice" data-answer="2" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a session status changes while a person watches the dashboard. what does the server send?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a JSON delta that the client applies to the fields named in it</button></li><li><button type="button" class="opt" data-i="2">the whole main region rendered from state, diffed by Datastar</button></li><li><button type="button" class="opt" data-i="3">a new page load, so the browser replaces the document</button></li><li><button type="button" class="opt" data-i="4">one patch for the status span, addressed by its element id</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the whole main region rendered from state, diffed by Datastar</p><div class="why-answer"><b>why</b><p>A full render per push removes element targeting, and the diff still keeps keystrokes and scroll position intact.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-escape-once" data-q="sagefs-dashboard/q-escape-once" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a working directory named with a quote character reaches the page. where is it made safe?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the route rejects any directory name that holds punctuation</button></li><li><button type="button" class="opt" data-i="2">Sink.signal applies JavaScript-string encoding then attribute encoding</button></li><li><button type="button" class="opt" data-i="3">the browser escapes it while parsing the attribute value</button></li><li><button type="button" class="opt" data-i="4">the renderer builds the node from a literal and skips the value</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. Sink.signal applies JavaScript-string encoding then attribute encoding</p><div class="why-answer"><b>why</b><p>Sink.signal first encodes the value as a JavaScript string literal, then encodes the resulting attribute value. The first stage protects the script context, and the second protects the HTML attribute around it.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-name-the-session" data-q="sagefs-dashboard/q-name-the-session" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>two sessions are live and a mutating request names none. what does the route do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">it acts on the session the daemon marked active most recently</button></li><li><button type="button" class="opt" data-i="2">it refuses and lists the sessions the caller could name</button></li><li><button type="button" class="opt" data-i="3">it applies the change to both sessions and reports each result</button></li><li><button type="button" class="opt" data-i="4">it creates a new session and applies the change there</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. it refuses and lists the sessions the caller could name</p><div class="why-answer"><b>why</b><p>An explicit id removes the ambient pointer, and a refusal tells the caller which sessions exist.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-theme-vars" data-q="sagefs-dashboard/q-theme-vars" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>a theme change arrives over SSE. how does the page repaint?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">every element carries its own colour and the server re-sends each one</button></li><li><button type="button" class="opt" data-i="2">the client reloads the stylesheet with a new query string</button></li><li><button type="button" class="opt" data-i="3">the theme picker stores the choice and the next page load applies it</button></li><li><button type="button" class="opt" data-i="4">a style element rewrites the root variables and CSS follows them</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. a style element rewrites the root variables and CSS follows them</p><div class="why-answer"><b>why</b><p>Colours live in root variables, so one style element repaints every surface that reads them.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-browser-state-shell" data-q="sagefs-dashboard/q-browser-state-shell" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>a fallback morph replaces #main while output is pinned. why does the pin survive?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the output panel cancels all morphs until the reader scrolls again</button></li><li><button type="button" class="opt" data-i="2">the shell declares the browser-owned signal outside #main</button></li><li><button type="button" class="opt" data-i="3">the server stores the pin in the session model and sends it again after every render</button></li><li><button type="button" class="opt" data-i="4">Datastar preserves every signal whose name starts with an underscore</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the shell declares the browser-owned signal outside #main</p><div class="why-answer"><b>why</b><p>The morph targets one node inside the body. Signals declared beside that node keep their values because the server never replaces their owner.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-connection-retarget" data-q="sagefs-dashboard/q-connection-retarget" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q6 · </b>a tab switches from session A to session B. what must the stream clear?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">every other tab's cohort scrub position, because all views share one stream</button></li><li><button type="button" class="opt" data-i="2">only the rendered #main node, because the browser creates fresh signals for a new session</button></li><li><button type="button" class="opt" data-i="3">the worker cache, fetch time and live-bindings subscription for A</button></li><li><button type="button" class="opt" data-i="4">the daemon's session registry, because B needs a clean list of available workers</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the worker cache, fetch time and live-bindings subscription for A</p><div class="why-answer"><b>why</b><p>Cached worker answers and subscriptions name one session. Reusing either after a switch would show A's data while the header names B.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-keyboard-navigation" data-q="sagefs-dashboard/q-keyboard-navigation" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q7 · </b>a workflow select must send its newly picked value. which shape works?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">set $workflowTarget in the change expression, then post the default signal payload</button></li><li><button type="button" class="opt" data-i="2">put the value in the URL query string and let the next stream reconnect read it</button></li><li><button type="button" class="opt" data-i="3">pass the value as an arbitrary key in the second @post argument and let Datastar serialize it</button></li><li><button type="button" class="opt" data-i="4">write the value into a browser local variable and reload the page after the post returns</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. set $workflowTarget in the change expression, then post the default signal payload</p><div class="why-answer"><b>why</b><p>Datastar treats the second argument as fetch options and drops unknown keys. A signal enters the default payload, so the server receives the picked value.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-dashboard"><span class="path-position">step 24 of 36</span> <span class="foot-before">before this: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></span> <span class="foot-next">next in the cave: <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

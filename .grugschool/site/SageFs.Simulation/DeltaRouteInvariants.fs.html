@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Simulation/DeltaRouteInvariants.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Simulation/DeltaRouteInvariants.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs.Simulation
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open SageFs.Features.MetadataDelta
+<a id="L5"></a>   5  open SageFs.Simulation.DeltaRouteSim
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  /// Named invariants over a drained `DeltaRouteSim.Trace`. Same stable-id / `Holds`-vs-`Violated` shape as the other
+<a id="L8"></a>   8  /// simulations.
+<a id="L9"></a>   9  module DeltaRouteInvariants =
+<a id="L10"></a>  10  
+<a id="L11"></a>  11    [&lt;RequireQualifiedAccess&gt;]
+<a id="L12"></a>  12    type Outcome =
+<a id="L13"></a>  13      | Holds
+<a id="L14"></a>  14      | Violated of message: string
+<a id="L15"></a>  15  
+<a id="L16"></a>  16    type Invariant =
+<a id="L17"></a>  17      { Id: string
+<a id="L18"></a>  18        Description: string
+<a id="L19"></a>  19        Check: Trace -&gt; Outcome }
+<a id="L20"></a>  20  
+<a id="L21"></a>  21    let private replay (t: Trace) : string = sprintf &quot;seed=%d, rude=%A, ops=%A&quot; t.Scenario.Seed t.Scenario.Rude t.Scenario.Ops
+<a id="L22"></a>  22  
+<a id="L23"></a>  23    /// The first step where `bad` says the step is wrong, as a violation naming the step, the op and what was seen.
+<a id="L24"></a>  24    let private firstBadStep (t: Trace) (bad: StepRecord -&gt; string option) : Outcome =
+<a id="L25"></a>  25      t.Steps
+<a id="L26"></a>  26      |&gt; List.tryPick (fun s -&gt;
+<a id="L27"></a>  27        bad s |&gt; Option.map (fun why -&gt; sprintf &quot;step %d (%A): %s (%s)&quot; s.Index s.Op why (replay t)))
+<a id="L28"></a>  28      |&gt; function
+<a id="L29"></a>  29         | Some message -&gt; Outcome.Violated message
+<a id="L30"></a>  30         | None -&gt; Outcome.Holds
+<a id="L31"></a>  31  
+<a id="L32"></a>  32    /// never-patched-with-a-stale-baseline: a delta is applied only to the module it was computed for, from the build
+<a id="L33"></a>  33    /// that module runs. Applied to anything else, the runtime reads it against metadata that is not the delta&#39;s own, and
+<a id="L34"></a>  34    /// the process runs a mix of two builds nobody wrote.
+<a id="L35"></a>  35    let neverPatchedWithAStaleBaseline : Invariant =
+<a id="L36"></a>  36      { Id = &quot;never-patched-with-a-stale-baseline&quot;
+<a id="L37"></a>  37        Description = &quot;A delta is applied only to the module it was prepared for, and only when it was computed against the build that module runs.&quot;
+<a id="L38"></a>  38        Check = fun t -&gt;
+<a id="L39"></a>  39          match t.Applications |&gt; List.tryFind (fun a -&gt; a.Basis &lt;&gt; a.ProcessRan || a.PreparedFor &lt;&gt; a.RanIn) with
+<a id="L40"></a>  40          | None -&gt; Outcome.Holds
+<a id="L41"></a>  41          | Some a -&gt;
+<a id="L42"></a>  42            Outcome.Violated(
+<a id="L43"></a>  43              sprintf &quot;save %d was computed against build %d for module %d and applied to a process running build %d in module %d (%s)&quot;
+<a id="L44"></a>  44                a.Save a.Basis a.PreparedFor a.ProcessRan a.RanIn (replay t)) }
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// a-failed-apply-restarts-not-lies: when the runtime refuses a delta the save says it restarts, and nothing is applied
+<a id="L47"></a>  47    /// to that process afterwards. The process may hold part of the delta, so a later one would be built on a state nobody knows.
+<a id="L48"></a>  48    let aFailedApplyRestartsNotLies : Invariant =
+<a id="L49"></a>  49      { Id = &quot;a-failed-apply-restarts-not-lies&quot;
+<a id="L50"></a>  50        Description = &quot;A delta the runtime refused is reported as a restart, and no delta is applied to that process after it.&quot;
+<a id="L51"></a>  51        Check = fun t -&gt;
+<a id="L52"></a>  52          match t.Applications |&gt; List.tryFind (fun a -&gt; a.ProcessWasBroken) with
+<a id="L53"></a>  53          | Some a -&gt;
+<a id="L54"></a>  54            Outcome.Violated(sprintf &quot;save %d was applied to a process a delta had already failed in (%s)&quot; a.Save (replay t))
+<a id="L55"></a>  55          | None -&gt;
+<a id="L56"></a>  56            firstBadStep t (fun s -&gt;
+<a id="L57"></a>  57              match s.RuntimeRefused, s.Said with
+<a id="L58"></a>  58              | true, Said.Restarted _ -&gt; None
+<a id="L59"></a>  59              | true, said -&gt; Some(sprintf &quot;the runtime refused the delta and the save said %A&quot; said)
+<a id="L60"></a>  60              | false, _ -&gt; None) }
+<a id="L61"></a>  61  
+<a id="L62"></a>  62    /// chain-never-forks: where the route still tracks the module that runs, its chain is at exactly the number of deltas
+<a id="L63"></a>  63    /// that process has taken. Behind, a delta is applied twice; ahead, one is skipped; either way the next delta is
+<a id="L64"></a>  64    /// computed against a build the process does not run.
+<a id="L65"></a>  65    let chainNeverForks : Invariant =
+<a id="L66"></a>  66      { Id = &quot;chain-never-forks&quot;
+<a id="L67"></a>  67        Description = &quot;A chain that tracks the module that runs is at exactly the number of deltas the process has taken.&quot;
+<a id="L68"></a>  68        Check = fun t -&gt;
+<a id="L69"></a>  69          firstBadStep t (fun s -&gt;
+<a id="L70"></a>  70            match s.Observed.Tracks = s.Truth.Module, s.Observed.ChainGeneration = s.Truth.Applied with
+<a id="L71"></a>  71            | true, false -&gt;
+<a id="L72"></a>  72              Some(sprintf &quot;the chain is at generation %d and the process has taken %d deltas&quot; s.Observed.ChainGeneration s.Truth.Applied)
+<a id="L73"></a>  73            | true, true
+<a id="L74"></a>  74            | false, _ -&gt; None) }
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    /// patched-means-the-process-runs-it: a save that says patched left the process running the build it was made from.
+<a id="L77"></a>  77    let patchedMeansTheProcessRunsIt : Invariant =
+<a id="L78"></a>  78      { Id = &quot;patched-means-the-process-runs-it&quot;
+<a id="L79"></a>  79        Description = &quot;A save that says it was patched left the process running the version it said.&quot;
+<a id="L80"></a>  80        Check = fun t -&gt;
+<a id="L81"></a>  81          firstBadStep t (fun s -&gt;
+<a id="L82"></a>  82            match s.Said with
+<a id="L83"></a>  83            | Said.Patched(_, target) when s.Truth.Running &lt;&gt; target -&gt; Some(sprintf &quot;said patched to %d and the process runs %d&quot; target s.Truth.Running)
+<a id="L84"></a>  84            | _ -&gt; None) }
+<a id="L85"></a>  85  
+<a id="L86"></a>  86    /// confirmed-only-after-the-new-body-ran: a patch is called live only once a call has entered the NEW body. A call that
+<a id="L87"></a>  87    /// was already running the old one and finished after the delta landed proves nothing.
+<a id="L88"></a>  88    let confirmedOnlyAfterTheNewBodyRan : Invariant =
+<a id="L89"></a>  89      { Id = &quot;confirmed-only-after-the-new-body-ran&quot;
+<a id="L90"></a>  90        Description = &quot;A patch is confirmed only when a call entered its new body after it landed.&quot;
+<a id="L91"></a>  91        Check = fun t -&gt;
+<a id="L92"></a>  92          firstBadStep t (fun s -&gt;
+<a id="L93"></a>  93            match s.Said with
+<a id="L94"></a>  94            | Said.Confirmed(save, target) when not (Set.contains target s.Truth.Ran) -&gt;
+<a id="L95"></a>  95              Some(sprintf &quot;save %d was confirmed for version %d and no call has entered that body&quot; save target)
+<a id="L96"></a>  96            | _ -&gt; None) }
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// a-refused-edit-is-never-applied: a version the emitter cannot carry never reaches the runtime.
+<a id="L99"></a>  99    let aRefusedEditIsNeverApplied : Invariant =
+<a id="L100"></a> 100      { Id = &quot;a-refused-edit-is-never-applied&quot;
+<a id="L101"></a> 101        Description = &quot;A version the emitter refused is never handed to the runtime.&quot;
+<a id="L102"></a> 102        Check = fun t -&gt;
+<a id="L103"></a> 103          match t.Applications |&gt; List.tryFind (fun a -&gt; Set.contains a.Target t.Scenario.Rude) with
+<a id="L104"></a> 104          | None -&gt; Outcome.Holds
+<a id="L105"></a> 105          | Some a -&gt; Outcome.Violated(sprintf &quot;save %d applied version %d, which the emitter refuses (%s)&quot; a.Save a.Target (replay t)) }
+<a id="L106"></a> 106  
+<a id="L107"></a> 107    let all : Invariant list =
+<a id="L108"></a> 108      [ neverPatchedWithAStaleBaseline
+<a id="L109"></a> 109        aFailedApplyRestartsNotLies
+<a id="L110"></a> 110        chainNeverForks
+<a id="L111"></a> 111        patchedMeansTheProcessRunsIt
+<a id="L112"></a> 112        confirmedOnlyAfterTheNewBodyRan
+<a id="L113"></a> 113        aRefusedEditIsNeverApplied ]
+<a id="L114"></a> 114  
+<a id="L115"></a> 115    /// The invariants that failed for a trace, if any (id, message).
+<a id="L116"></a> 116    let violations (t: Trace) : (string * string) list =
+<a id="L117"></a> 117      all
+<a id="L118"></a> 118      |&gt; List.choose (fun inv -&gt;
+<a id="L119"></a> 119        match inv.Check t with
+<a id="L120"></a> 120        | Outcome.Holds -&gt; None
+<a id="L121"></a> 121        | Outcome.Violated msg -&gt; Some(inv.Id, msg))
+<a id="L122"></a> 122  
+</pre></body></html>

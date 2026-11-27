@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Agent identity and credentials: what the standards say, what clients do, and what fits SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="agent-identity-and-credentials-what-the-standards-say-what-clients-do-and-what-fits-sagefs">Agent identity and credentials: what the standards say, what clients do, and what fits SageFs</h1>
+<p>Written 2026-11-01 against master <code>7f25f3e9</code> and the 0.6.929 local build. Claude Code 2.1.316. It backs issues #181 and #182 and the plans <code>a-token-per-subagent-in-claude-code</code>, <code>a-token-for-every-daemon-call</code> and <code>tokens-survive-a-restart</code>.</p>
+<p>Every number below is either quoted from a page whose URL is given, or measured on a throwaway daemon or stand-in server and marked &ldquo;measured&rdquo;. Anything neither is marked &ldquo;not measured&rdquo;.</p>
+<h2 id="the-five-problems">The five problems</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">Problem</th>
+<th style="text-align: left;">Where it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">A</td>
+<td style="text-align: left;">A token the daemon cannot use (unknown, expired, revoked, lapsed) empties <code>tools/list</code>, so the agent never sees the refusal</td>
+<td style="text-align: left;">#182</td>
+</tr>
+<tr>
+<td style="text-align: left;">B</td>
+<td style="text-align: left;"><code>TokenRequired</code> builds the tool list from the connection's conductor seat in the daemon's own repo, so a conductor never sees its tools</td>
+<td style="text-align: left;">#181</td>
+</tr>
+<tr>
+<td style="text-align: left;">C</td>
+<td style="text-align: left;">A sub-agent whose own server is dropped falls back to the parent's connection and becomes the parent's member, and nothing says so</td>
+<td style="text-align: left;">the sub-agent plan</td>
+</tr>
+<tr>
+<td style="text-align: left;">D</td>
+<td style="text-align: left;">Minting a token needs the conductor's MCP connection, so the token passes through a model</td>
+<td style="text-align: left;">the sub-agent plan</td>
+</tr>
+<tr>
+<td style="text-align: left;">E</td>
+<td style="text-align: left;">A daemon restart ends every token</td>
+<td style="text-align: left;"><code>tokens-survive-a-restart</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-the-standards-say">What the standards say</h2>
+<p>MCP revision 2026-07-28 is the latest dated revision (<code>llms.txt</code> lists 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, 2026-07-28, draft).</p>
+<ul>
+<li>Invalid credentials. Authorization, &ldquo;Token Handling&rdquo;: &ldquo;Invalid or expired tokens <strong>MUST</strong> receive a HTTP 401 response.&rdquo; Insufficient scope is <code>403</code> with <code>WWW-Authenticate: Bearer error=&quot;insufficient_scope&quot;</code>. <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization">https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization</a></li>
+<li>Per request. &ldquo;authorization <strong>MUST</strong> be included in every HTTP request from client to server.&rdquo; Same page.</li>
+<li>No sessions. Streamable HTTP lists &ldquo;Removal of the GET stream endpoint. Removal of protocol-level sessions.&rdquo; and says to ignore an <code>Mcp-Session-Id</code> header. <a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http">https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http</a> SEP-2567 is the proposal, summarised at <a href="https://dev.to/rabinarayanpatra/why-mcp-2026-07-28-spec-drops-sessions-and-goes-stateless-1gd">https://dev.to/rabinarayanpatra/why-mcp-2026-07-28-spec-drops-sessions-and-goes-stateless-1gd</a></li>
+<li>The tool list. Tools page: the server &ldquo;<strong>MUST</strong> respond to <code>tools/list</code> requests with the set of tools currently available to the requesting client. This set <strong>MAY</strong> be empty and <strong>MAY</strong> change over time ..., but <strong>MUST NOT</strong> vary per-connection or as a side effect of other requests on the connection. The set <strong>MAY</strong> vary by the authorization presented on the request ... since credentials are per-request input, not connection state.&rdquo; <a href="https://modelcontextprotocol.io/specification/2026-07-28/server/tools">https://modelcontextprotocol.io/specification/2026-07-28/server/tools</a></li>
+<li>The spec says nothing about what <code>tools/list</code> returns for a bad token, and nothing about mapping a token to a user or agent.</li>
+</ul>
+<p>Industry practice, from vendor guides and issue threads (a synthesis, not a standard): 401 for a missing or invalid token, a filtered or empty list only for a valid caller with no grants, the same rule enforced again at call time, and a warning that a 200 with an empty list can hide an auth failure (<a href="https://docs.litellm.ai/docs/mcp_control">https://docs.litellm.ai/docs/mcp_control</a>, <a href="https://openfga.dev/docs/modeling/agents/mcp-authorization">https://openfga.dev/docs/modeling/agents/mcp-authorization</a>, <a href="https://github.com/redpanda-data/connect/issues/4916">https://github.com/redpanda-data/connect/issues/4916</a>).</p>
+<p>Two consequences for SageFs. Problem A breaks the 401 MUST. Problem B breaks the &ldquo;MUST NOT vary per-connection or as a side effect of other requests&rdquo; rule, because the list changes after <code>join_cohort</code>. The connection-bound identity SageFs uses for token-less callers (<code>mcp:&lt;session&gt;</code>) is the thing the new revision removes.</p>
+<h2 id="what-the-clients-do">What the clients do</h2>
+<p>Claude Code 2.1.316 already sends <code>server/discover</code> first, the 2026-07-28 handshake, and falls back to <code>initialize</code> (measured, in the stand-in server's log). Whether the real daemon answers <code>server/discover</code> is not measured.</p>
+<p>Documented (<a href="https://code.claude.com/docs/en/mcp">https://code.claude.com/docs/en/mcp</a>, <a href="https://code.claude.com/docs/en/sub-agents">https://code.claude.com/docs/en/sub-agents</a>):</p>
+<ul>
+<li><code>headersHelper</code> runs &ldquo;fresh on each connection&rdquo;, with a 10 second limit, and receives <code>CLAUDE_CODE_MCP_SERVER_NAME</code> and <code>CLAUDE_CODE_MCP_SERVER_URL</code>. Measured: it also gets no arguments, runs in <code>~/.claude</code>, and has no <code>agent_id</code>.</li>
+<li><code>list_changed</code>: an interactive session re-fetches the list. <code>-p</code> mode &ldquo;refreshes only the tool list&rdquo;. A failed refresh keeps the previous tools.</li>
+<li>The docs say a 401 or 403 on a tool call re-runs the helper and retries once. That section was read through a summary, so it was not verified verbatim.</li>
+</ul>
+<p>Measured with a stand-in MCP server that rotates the token it accepts after the first call, one sub-agent per row, a descriptive JSON body on every rejection:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Server response to the stale token</th>
+<th style="text-align: left;">Helper runs</th>
+<th style="text-align: left;">What the sub-agent saw</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>401</code> with <code>WWW-Authenticate: Bearer</code></td>
+<td style="text-align: left;">1</td>
+<td style="text-align: left;">Claude Code started OAuth dynamic client registration against the server and failed. No re-run, no retry. The model got <code>Dynamic Client Registration rejected (HTTP 401): &lt;body&gt;</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>401</code> without the header</td>
+<td style="text-align: left;">1</td>
+<td style="text-align: left;">The same. The status alone starts the OAuth path.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>403</code>, with or without <code>WWW-Authenticate</code></td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">The helper re-ran, Claude Code reconnected with the fresh token and retried the call once. The call succeeded.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>403</code>, helper that returns the same stale token</td>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">After the retry the model got <code>MCP server &quot;rotsrv&quot; rejected the credential from its headersHelper (check the helper and run /mcp to reconnect ...)</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>403</code> or <code>401</code>, static <code>headers</code></td>
+<td style="text-align: left;">0</td>
+<td style="text-align: left;">The model got the server's response body verbatim (<code>Error POSTing to endpoint: {&quot;error&quot;:&quot;invalid_token&quot;,&quot;error_description&quot;:&quot;...&quot;}</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>200</code> with an empty tool list (what SageFs does today)</td>
+<td style="text-align: left;">1</td>
+<td style="text-align: left;"><code>NO SFX TOOL</code>. No cause reaches the model.</td>
+</tr>
+</tbody>
+</table>
+<p>Two things follow. The text of a rejection body reaches the model in every HTTP-error case, so the daemon's existing sentence (&ldquo;the daemon restarted ... ask the conductor to mint a new one&rdquo;) can be delivered. And in Claude Code the status code decides the behavior: only <code>403</code> refreshes and retries.</p>
+<p>Hook facts (measured): a sub-agent's <code>PreToolUse</code> input carries <code>agent_id</code>, <code>agent_type</code> and, for MCP calls, <code>mcp_server</code>. A hook <code>deny</code> reaches the sub-agent with its reason verbatim.</p>
+<h3 id="the-other-clients">The other clients</h3>
+<p>Measured on 2026-11-01 against the same stand-in server (<code>server2.mjs</code>: switchable mode, token rotated after the first good call, or stale from the first request), one small prompt per cell, static <code>X-Test-Token</code> header. Copilot CLI 1.0.92 ran on <code>claude-haiku-4.5</code>, opencode 2.1.2 on <code>glm-5.3-flash-free</code>. Command Code 1.88.2 could not run a model (the account hit its weekly limit), so only its connection behavior is measured. Cursor's CLI is not logged in, and VS Code is a GUI, so those two are read from documentation and source.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Cell</th>
+<th style="text-align: left;">Claude Code 2.1.316</th>
+<th style="text-align: left;">Copilot CLI</th>
+<th style="text-align: left;">opencode</th>
+<th style="text-align: left;">Command Code</th>
+<th style="text-align: left;">VS Code (source)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>403</code> on a call, static header</td>
+<td style="text-align: left;">body reaches the model</td>
+<td style="text-align: left;">body reaches the model, no retry</td>
+<td style="text-align: left;">body plus <code>(HTTP 403)</code> reaches the model, no retry</td>
+<td style="text-align: left;">not measured</td>
+<td style="text-align: left;">treated like <code>401</code>, see below</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>401</code> on a call, static header</td>
+<td style="text-align: left;">OAuth registration fails, body reaches the model</td>
+<td style="text-align: left;">OAuth discovery probes, then <code>Re-authentication required for MCP server &quot;rot&quot;. Sign in again through your MCP client's authentication settings.</code> The body is dropped.</td>
+<td style="text-align: left;">OAuth discovery probes, then <code>requires a login before it can register a client</code>. The body is dropped.</td>
+<td style="text-align: left;">not measured</td>
+<td style="text-align: left;">same path as <code>403</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Refused at connect (any status)</td>
+<td style="text-align: left;">not measured (the table above is mid-run; a stale token from the first request with the real daemon gave 0 tools)</td>
+<td style="text-align: left;">the model sees no tool, <code>NO TOOL</code></td>
+<td style="text-align: left;">the model sees no <code>rot</code> server</td>
+<td style="text-align: left;"><code>401</code> probes four OAuth metadata URLs, <code>403</code> probes none; <code>mcp list</code> shows the server as enabled either way</td>
+<td style="text-align: left;"><code>Error</code> state</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>200</code> with an empty list</td>
+<td style="text-align: left;"><code>NO TOOL</code></td>
+<td style="text-align: left;"><code>NO TOOL</code></td>
+<td style="text-align: left;">indistinguishable from a refused connect</td>
+<td style="text-align: left;"><code>mcp list</code> shows it as enabled</td>
+<td style="text-align: left;">cached as a normal empty list</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>200</code>, in-band refusal on a call</td>
+<td style="text-align: left;">reaches the model</td>
+<td style="text-align: left;">reaches the model</td>
+<td style="text-align: left;">reaches the model</td>
+<td style="text-align: left;">not measured</td>
+<td style="text-align: left;">rethrown</td>
+</tr>
+<tr>
+<td style="text-align: left;">Where a human finds the cause</td>
+<td style="text-align: left;"><code>/mcp</code></td>
+<td style="text-align: left;">the log: a <code>403</code> body is in a <code>server/discover failed</code> warning, a <code>401</code> is logged as <code>Browser-based OAuth required</code></td>
+<td style="text-align: left;">not found</td>
+<td style="text-align: left;"><code>/mcp</code> per its docs</td>
+<td style="text-align: left;"><code>403 status sending message to &lt;url&gt;: &lt;body&gt;</code></td>
+</tr>
+</tbody>
+</table>
+<p>Other facts from the same runs and sources:</p>
+<ul>
+<li>Copilot CLI sends <code>server/discover</code> first, as Claude Code does, and on a <code>403</code> logs <code>server/discover failed; retrying with legacy initialize</code>, then stops after the second refusal.</li>
+<li>opencode reaches MCP tools through a search-and-run <code>execute</code> tool, not as listed tools. A prompt that names tool names finds nothing.</li>
+<li>Command Code's <code>mcp add</code> probes the URL once with no headers, which would hit a daemon route that has no token.</li>
+<li>VS Code (<code>extHostMcp.ts</code>, <code>_fetchWithAuthRetry</code>): <code>isAuthStatusCode</code> is <code>401 || 403</code>, so both start OAuth discovery from <code>WWW-Authenticate</code> and retry up to three fetches. Configured headers come from an object that is never reassigned, so they are fixed for the life of the connection. The final error includes the response body unparsed. Its server set is global in the files read; custom agent files were not read.</li>
+<li>Header interpolation: Copilot, Command Code and Claude Code take <code>${VAR}</code>; Cursor takes <code>${env:NAME}</code> (docs); opencode's schema shows static <code>headers</code> only (not tested). None of the five has a helper command except Claude Code. Copilot's binary contains the string <code>HTTP2_HEADER_REFRESH</code>, and its error type is named <code>HeaderRefreshHttpClient</code>; the setting that drives it was not found.</li>
+</ul>
+<p>Sub-agent identity across clients:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Client</th>
+<th style="text-align: left;">A sub-agent with its own credential</th>
+<th style="text-align: left;">What happens when it fails</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Claude Code</td>
+<td style="text-align: left;">inline <code>mcpServers</code> in agent frontmatter, measured</td>
+<td style="text-align: left;">silently falls back to the parent's server, so the sub-agent becomes the parent's member</td>
+</tr>
+<tr>
+<td style="text-align: left;">Copilot CLI</td>
+<td style="text-align: left;"><code>mcp-servers</code> in <code>.github/agents/*.agent.md</code> with <code>X-Test-Token: ${ROT_TOKEN}</code>, run through the <code>task</code> tool, measured: the server saw the sub-agent's token</td>
+<td style="text-align: left;">a same-named server in the parent loses to the agent's own entry. A refused sub-agent token leaves it with no tool, and the parent's token was never used for its calls. An unset <code>ROT_TOKEN</code> sends the literal text <code>${ROT_TOKEN}</code> with no warning.</td>
+</tr>
+<tr>
+<td style="text-align: left;">opencode</td>
+<td style="text-align: left;">none: the agent schema has <code>tools</code> and <code>permission</code> but no <code>mcp</code> or <code>headers</code></td>
+<td style="text-align: left;">not applicable</td>
+</tr>
+<tr>
+<td style="text-align: left;">Command Code</td>
+<td style="text-align: left;">none: the sub-agent frontmatter lists no MCP key (docs)</td>
+<td style="text-align: left;">not applicable</td>
+</tr>
+<tr>
+<td style="text-align: left;">Cursor</td>
+<td style="text-align: left;">none: &ldquo;Subagents inherit all tools from the parent, including MCP tools&rdquo; (docs)</td>
+<td style="text-align: left;">not applicable</td>
+</tr>
+<tr>
+<td style="text-align: left;">VS Code</td>
+<td style="text-align: left;">none found: the server set is global in the files read</td>
+<td style="text-align: left;">not applicable</td>
+</tr>
+</tbody>
+</table>
+<p>Two clients can give a sub-agent its own identity, and one of them fails closed. In the other four, every sub-agent shares the parent's connection, which is F8 as it stands. Plan C1 therefore covers Claude Code and Copilot CLI, and C4 to C6 are detectors only for Claude Code.</p>
+<h2 id="precedent-for-a-local-daemon-credential">Precedent for a local daemon credential</h2>
+<ul>
+<li>Jupyter Server authenticates every request with a token, accepted as <code>Authorization: token ...</code>, on by default, and runs authorization after authentication. <a href="https://jupyter-server.readthedocs.io/en/latest/operators/security.html">https://jupyter-server.readthedocs.io/en/latest/operators/security.html</a> Its runtime file is written through <code>secure_write</code>, which checks for mode 0600. That check failed for users on mounted filesystems (CIFS reported 0o677) and <code>jupyter_core</code> 4.6.2 added <code>JUPYTER_ALLOW_INSECURE_WRITES</code> for them. <a href="https://github.com/jupyter-server/jupyter_server/pull/77">https://github.com/jupyter-server/jupyter_server/pull/77</a> The lesson for an <code>operator.token</code> file: verify the mode after writing, and decide in advance what happens when the filesystem cannot hold it.</li>
+<li>Attenuating tokens. Macaroons, Biscuit and the IETF draft on attenuating agent tokens (<a href="https://datatracker.ietf.org/doc/html/draft-niyikiza-oauth-attenuating-agent-tokens-00">https://datatracker.ietf.org/doc/html/draft-niyikiza-oauth-attenuating-agent-tokens-00</a>) all make the same rule: a derived token can only narrow its parent. SageFs already enforces that at mint time (<code>Grant.wideningsOf</code>, <code>MintRefusal.WouldWiden</code>). Offline derivation is what those designs add, and a local daemon that is always reachable does not need it. CAPMAS applies macaroons to orchestrators and sub-agents (<a href="https://arxiv.org/html/2609.06500v1">https://arxiv.org/html/2609.06500v1</a>).</li>
+</ul>
+<h2 id="options-weighed">Options, weighed</h2>
+<p>Criteria, from how this product is built: C1 follows the standard and its direction; C2 works in Claude Code today (measured) and fails visibly elsewhere; C3 the agent and the human can see the cause; C4 fails closed and makes the wrong state hard to reach; C5 size and risk in this code base (SDK <code>ModelContextProtocol</code> 1.0.0-rc.1, 2.3.0 not yet adopted); C6 local first, no external identity provider.</p>
+<h3 id="a.a-presented-token-the-daemon-cannot-use-182">A. A presented token the daemon cannot use (#182)</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">C1</th>
+<th style="text-align: left;">C2</th>
+<th style="text-align: left;">C3</th>
+<th style="text-align: left;">C4</th>
+<th style="text-align: left;">C5</th>
+<th style="text-align: left;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">A1. Keep <code>200</code> with an empty list</td>
+<td style="text-align: left;">breaks a MUST</td>
+<td style="text-align: left;">works, silently</td>
+<td style="text-align: left;">nothing</td>
+<td style="text-align: left;">fails closed but invisible</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">A2. <code>401</code> with <code>WWW-Authenticate</code> and a body</td>
+<td style="text-align: left;">follows the MUST</td>
+<td style="text-align: left;">Claude Code starts OAuth and fails; body reaches the model; no refresh</td>
+<td style="text-align: left;">model: yes. human: a confusing OAuth error</td>
+<td style="text-align: left;">closed</td>
+<td style="text-align: left;">S in the existing <code>useMemberToken</code> edge</td>
+<td style="text-align: left;">acceptable, worse today</td>
+</tr>
+<tr>
+<td style="text-align: left;">A3. <code>403</code> with an <code>invalid_token</code> JSON body</td>
+<td style="text-align: left;">departs from the MUST (the spec reserves 403 for insufficient scope)</td>
+<td style="text-align: left;">helper refresh and retry works; static header shows the body</td>
+<td style="text-align: left;">model and human: yes</td>
+<td style="text-align: left;">closed</td>
+<td style="text-align: left;">S, same edge</td>
+<td style="text-align: left;">recommended for a presented-but-unusable token</td>
+</tr>
+<tr>
+<td style="text-align: left;">A4. Keep the empty list, add a diagnostic tool</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">the model must know to call it</td>
+<td style="text-align: left;">partial</td>
+<td style="text-align: left;">closed</td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">A5. Full list, refuse at the call</td>
+<td style="text-align: left;">allowed (list may vary by credential)</td>
+<td style="text-align: left;">works; refusal text reaches the model</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">opens the list to a bad token</td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;">acceptable fallback</td>
+</tr>
+<tr>
+<td style="text-align: left;">A6. A bad token lists exactly one tool, <code>credential_status</code>, whose description says the credential is unusable and to call it. Every call, that one included, answers <code>403</code> with the <code>invalid_token</code> body</td>
+<td style="text-align: left;">allowed (list may vary by credential)</td>
+<td style="text-align: left;">measured against the daemon (0.6.929 plus the #182 commits, a stale token from the first request, one run each): Claude Code 2.1.316 (<code>haiku</code>), Copilot CLI 1.0.92 (<code>claude-haiku-4.5</code>) and opencode 2.1.2 (<code>glm-5.3-flash-free</code>) all listed <code>credential_status</code> and the model quoted its description, which holds the cause and the fix. Before, Copilot and opencode gave the model no tool and no cause. A call to the tool answered <code>403</code> with the body (curl)</td>
+<td style="text-align: left;">model: yes in every client measured. human: yes</td>
+<td style="text-align: left;">closed: no tool but the one that refuses</td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">built, see below</td>
+</tr>
+</tbody>
+</table>
+<p>Reasoning for A3. SageFs is not an OAuth resource server: it publishes no protected-resource metadata and has no authorization server, so a <code>401</code> starts a protocol it cannot finish, and measured it also blocks the one behavior that heals the restart case. A <code>403</code> with a body in the standard <code>invalid_token</code> shape gets the refresh and retry in Claude Code, and the body reaches the model everywhere else. The cost is a departure from &ldquo;MUST 401&rdquo;, so it goes in one named function with a test that pins the status, and a gate that pins the Claude Code behavior so a client update that changes it fails loudly. A token that is missing under a policy that requires one stays <code>401</code>, because there is nothing to refresh and that is exactly what the spec describes.</p>
+<p>The other clients support A3 and expose its limit. A <code>403</code> is never worse than a <code>401</code> in any client measured. In Copilot and opencode a <code>401</code> replaces our sentence with an OAuth sign-in message, and a <code>403</code> delivers it; Command Code probes OAuth metadata on a <code>401</code> and not on a <code>403</code>. VS Code treats the two alike, so the status costs nothing there. The limit is a token that is stale from the first request, for example a sub-agent launched after a restart with an environment variable minted before it. Then Copilot and opencode show the model no tool and no cause whatever the status, and the cause is only in a log. A6 closes that gap, because a list with one tool the model can call turns a connect-time refusal into a call-time one.</p>
+<p>A related cheap check: Copilot sends the literal text <code>${ROT_TOKEN}</code> when the variable is unset. A presented token that begins with <code>${</code> or <code>$</code> can get its own refusal that names an unset environment variable.</p>
+<h3 id="b.the-tool-list-depends-on-connection-state-181">B. The tool list depends on connection state (#181)</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">C1</th>
+<th style="text-align: left;">C2</th>
+<th style="text-align: left;">C3</th>
+<th style="text-align: left;">C4</th>
+<th style="text-align: left;">C5</th>
+<th style="text-align: left;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">B1. Look up the caller's seat in every scope instead of the daemon's own</td>
+<td style="text-align: left;">still varies by connection state</td>
+<td style="text-align: left;">Claude Code lists once, before the join, so it still shows 3 tools</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">patches one symptom</td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">B2. Send <code>list_changed</code> when the seat binds</td>
+<td style="text-align: left;">the list still changes as a side effect</td>
+<td style="text-align: left;">depends on the client re-fetching; the stateless revision has no GET stream for it</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">no</td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">B3. The list depends on the presented credential only. Seat-based authority is enforced at the call</td>
+<td style="text-align: left;">conforms</td>
+<td style="text-align: left;">works with a client that lists once</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">yes: the state that varies is the credential</td>
+<td style="text-align: left;">M, needs problem D solved first</td>
+<td style="text-align: left;">recommended</td>
+</tr>
+<tr>
+<td style="text-align: left;">B4. Remove <code>TokenRequired</code></td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">leaves narrow tokens beside an open door</td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;">reject</td>
+</tr>
+</tbody>
+</table>
+<p>B3 depends on D: under <code>TokenRequired</code> the conductor must present a credential instead of a seat, so something other than &ldquo;the first joiner&rdquo; has to be able to mint. Until then the honest statement is that <code>TokenRequired</code> works only with a client that calls tools by name (the integration tests do).</p>
+<h3 id="c.the-sub-agent-fallback">C. The sub-agent fallback</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">Measured</th>
+<th style="text-align: left;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">C1. One inline server and one token per sub-agent</td>
+<td style="text-align: left;">works</td>
+<td style="text-align: left;">do it</td>
+</tr>
+<tr>
+<td style="text-align: left;">C2. A token in <code>_meta</code> from a hook</td>
+<td style="text-align: left;">hooks cannot set <code>_meta</code>, and a token in <code>updatedInput</code> lands in the transcript</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">C3. The daemon detects it</td>
+<td style="text-align: left;">impossible: the call carries the parent's credential</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">C4. A <code>PreToolUse</code> hook denies a sub-agent a server that is not its own</td>
+<td style="text-align: left;"><code>agent_id</code>, <code>agent_type</code>, <code>mcp_server</code> present; the deny reaches the model</td>
+<td style="text-align: left;">do it</td>
+</tr>
+<tr>
+<td style="text-align: left;">C5. The who-am-I line, so the agent and any test can check</td>
+<td style="text-align: left;">not built</td>
+<td style="text-align: left;">do it, last line only</td>
+</tr>
+<tr>
+<td style="text-align: left;">C6. <code>sagefs check</code> warns on a string-referenced server, a strict MCP config, a <code>tools:</code> list naming inline tools, an untrusted project folder</td>
+<td style="text-align: left;">trust is readable and not inherited</td>
+<td style="text-align: left;">do it</td>
+</tr>
+<tr>
+<td style="text-align: left;">C7. The orchestrator holds only a coordination role, so an inherited fallback is refused by the role gate with a message naming the role and the tool</td>
+<td style="text-align: left;">not measured</td>
+<td style="text-align: left;">worth measuring</td>
+</tr>
+</tbody>
+</table>
+<p>C7 would make the fallback structurally loud with machinery that already exists (the role gate), where C4 to C6 are detectors. It needs an orchestrator that can mint while holding a narrow token, which the mint rules (<code>checkMint</code>) do allow for &ldquo;a conductor acting under a token&rdquo;, so it is a measurement and not a design yet.</p>
+<h3 id="d.minting-without-a-model">D. Minting without a model</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">C1</th>
+<th style="text-align: left;">C2</th>
+<th style="text-align: left;">C4</th>
+<th style="text-align: left;">C5</th>
+<th style="text-align: left;">C6</th>
+<th style="text-align: left;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">D1. An unauthenticated mint route</td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">works</td>
+<td style="text-align: left;">any local process can mint an Implementer token, which can run code</td>
+<td style="text-align: left;">S</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">reject</td>
+</tr>
+<tr>
+<td style="text-align: left;">D2. Wait for all of <code>a-token-for-every-daemon-call</code></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">L</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">reject, too late</td>
+</tr>
+<tr>
+<td style="text-align: left;">D3. Slice 0: an owner-only <code>operator.token</code> file, <code>Authorization: Bearer sfo_...</code>, one route</td>
+<td style="text-align: left;">follows the Jupyter pattern</td>
+<td style="text-align: left;">works with <code>headersHelper</code> and a CLI verb</td>
+<td style="text-align: left;">the credential is a file only the user can read; the plan states the same-user limit</td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">recommended</td>
+</tr>
+<tr>
+<td style="text-align: left;">D4. A real OAuth authorization server in the daemon</td>
+<td style="text-align: left;">the standard path</td>
+<td style="text-align: left;">Claude Code's native flow</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">L, needs a browser consent step that a headless launch does not have</td>
+<td style="text-align: left;">needs a flow and metadata</td>
+<td style="text-align: left;">later; opaque bearer tokens stay compatible with it</td>
+</tr>
+<tr>
+<td style="text-align: left;">D5. A Unix domain socket with peer credentials</td>
+<td style="text-align: left;">kernel-attested uid</td>
+<td style="text-align: left;">Claude Code's <code>http</code> type needs a TCP URL, so only the stdio bridge could use it</td>
+<td style="text-align: left;">strong on Unix</td>
+<td style="text-align: left;">M</td>
+<td style="text-align: left;">Unix only</td>
+<td style="text-align: left;">not as the primary</td>
+</tr>
+</tbody>
+</table>
+<p>D3 detail from the Jupyter precedent: write to a temp file, set mode 0600, rename into place, verify the mode, and when the filesystem cannot hold it refuse to enable the route with a message that says how to fix it. Add an escape hatch only when someone needs one.</p>
+<h3 id="e.a-restart-ends-every-token">E. A restart ends every token</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Option</th>
+<th style="text-align: left;">Keeps identity across a restart</th>
+<th style="text-align: left;">Persistent state</th>
+<th style="text-align: left;">Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">E1. Persist the token hashes</td>
+<td style="text-align: left;">yes (<code>cap:&lt;id&gt;</code> is the same member, claims stay)</td>
+<td style="text-align: left;">a file of hashes; weakens &ldquo;holds nothing to steal&rdquo;</td>
+<td style="text-align: left;">only if identity continuity is shown to matter</td>
+</tr>
+<tr>
+<td style="text-align: left;">E2. The helper mints a fresh token when the call is refused (needs A3 and D3)</td>
+<td style="text-align: left;">no: a new token is a new member, and the old member's claims are orphaned until the conductor reassigns them</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">do it first: it restores access with no persistence</td>
+</tr>
+<tr>
+<td style="text-align: left;">E3. Self-contained signed tokens (a key in the data dir)</td>
+<td style="text-align: left;">yes</td>
+<td style="text-align: left;">a key plus a revocation list; a new token format</td>
+<td style="text-align: left;">not now</td>
+</tr>
+<tr>
+<td style="text-align: left;">E4. Document that a restart ends an orchestrated run</td>
+<td style="text-align: left;">n/a</td>
+<td style="text-align: left;">none</td>
+<td style="text-align: left;">the floor</td>
+</tr>
+</tbody>
+</table>
+<p>Restarts come in bursts: 22 <code>release v</code> commits in 21 days, up to five a day from 10-16 to 10-25, none since, and the running daemon has been up 5.5 days. E2 depends on measuring that the refresh and retry really works against the daemon (it does against the stand-in), and on counting how many claims a restart orphans before E1 is worth its privacy cost.</p>
+<h2 id="recommended-order">Recommended order</h2>
+<ol>
+<li>The who-am-I line (last line), the planner, the <code>sagefs check</code> warnings and the hook (C4 to C6). No dependencies.</li>
+<li>The HTTP-level refusal for a presented-but-unusable credential (A3) in the existing <code>useMemberToken</code> edge, with a pin test, plus the one-tool list (A6) once it is measured. Built on 2026-11-01 (<code>edgeAnswer</code>, <code>credentialStatusTool</code> in <code>SageFs/McpCapability.fs</code>); #182 is fixed on master and waits for a release.</li>
+<li>Slice 0 of the operator credential (D3).</li>
+<li>The credential-only tool list (B3), which fixes #181 and makes <code>TokenRequired</code> usable.</li>
+<li>The helper that mints on refusal (E2).</li>
+<li>Measure C7, and the orphaned-claims count that decides E1.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li><code>403</code> or <code>401</code> for a presented-but-unusable token. Recommendation: <code>403</code> with an <code>invalid_token</code> body, behind one function and a pin test, with <code>401</code> kept for a missing token under a policy that requires one. The cost is a departure from a MUST. The benefit is the only refresh-and-retry path measured in the client SageFs is built for.</li>
+<li>Accept B3, that the tool list depends on the presented credential only. It drops the conductor-by-connection shortcut for <code>TokenRequired</code>, and it is what the stateless revision requires.</li>
+<li>If <code>operator.token</code> cannot be made owner-only, refuse the route with a message that says how to fix it. No escape hatch until someone asks.</li>
+<li>Measure C7 before designing it.</li>
+<li>Add A6 beside A3, so a token that is stale from the first request still shows the model a tool and a cause. Measure it against the stand-in in Claude Code, Copilot and opencode first.</li>
+</ol>
+<h2 id="not-measured">Not measured</h2>
+<ul>
+<li>Command Code with a model: the account is at its weekly limit, so its mid-run and model-visible behavior is open, and a <code>403</code> or <code>401</code> mid-run is untested there.</li>
+<li>Cursor and VS Code were not run. Cursor's CLI is not logged in and approving a server writes to the user's Cursor config. Everything about them comes from documentation and source, and the Cursor docs say nothing about <code>401</code> or <code>403</code>.</li>
+<li>Copilot's header refresh: the error type is named <code>HeaderRefreshHttpClient</code> and the binary has the string <code>HTTP2_HEADER_REFRESH</code>, but no configuration key was found.</li>
+<li>opencode with a header that changes: <code>headers</code> is static in its schema, and <code>${VAR}</code> interpolation was not tested.</li>
+<li>A6 was measured with a stale token and the model asked to say why it could not call a tool. The models read the description in all three clients; no run had the model call <code>credential_status</code> itself, so the retry path through Claude Code's <code>headersHelper</code> against the real daemon is still only measured on the stand-in. Whether the real daemon answers <code>server/discover</code> is open.</li>
+<li>Claude Code in an interactive session instead of <code>-p</code>; the orchestrator-on-a-narrow-token option; what a restart orphans in practice; the Windows ACL.</li>
+<li>Each cell above is one run with a small model. They show what each client does with a status code. They do not show how often a model reads the result correctly.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

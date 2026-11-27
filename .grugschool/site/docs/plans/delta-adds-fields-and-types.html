@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Adding a field or a lambda without a restart</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="adding-a-field-or-a-lambda-without-a-restart">Adding a field or a lambda without a restart</h1>
+<p>Roadmap item: <code>delta-adds-fields-and-types</code> (Later, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit. The plan under &ldquo;Resume here&rdquo; is
+still the design; this section is what to do on Monday morning with nobody to ask.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today a <code>run_app</code> save that adds a lambda capturing a local, adds a field to a class or record, or adds a type restarts the app
+(pid changes, state is lost). Afterwards those three saves land as a metadata delta: same pid, state kept, verdict <code>Patched</code>,
+mechanism <code>metadata-delta</code>. Saves the runtime cannot take still restart and name the declaration and the cause.</p>
+<p>Outcome gate: new rows in the <code>rows</code> table of <code>SageFs.Tests/RunAppDeltaTests.fs:60</code> (today: <code>generic</code>, <code>closure</code>, <code>instance</code>,
+<code>taskBody</code>, <code>addedMethod</code>, <code>rudeVirtual</code>, <code>rudeStruct</code>). Each row runs once per runtime through
+<code>Integration.hostListConcurrent</code> (<code>RunAppDeltaTests.fs:285</code>, runtimes from <code>HostRuntime</code> in
+<code>SageFs.Tests/HotReloadStateHarness.fs:31</code>, net10 and net11). A row asserts <code>Before</code>, <code>After</code>, same pid and <code>Ending</code>
+(<code>Ending.PatchedByDelta</code> or <code>Ending.RestartsNaming</code>, <code>RunAppDeltaTests.fs:39</code>). Linux only is proven; the metadata rows are
+platform-neutral but no Windows or macOS run exists, say so in the row's name if a cell is skipped there.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>SageFs.Core/Features/MetadataDelta/RudeCause.fs</code>: <code>TypeRemoved:46</code>, <code>TypeAdded:49</code>, <code>FieldsChanged:51</code>,
+<code>PropertiesOrEventsChanged:55</code>, <code>AttributesChanged:57</code>, <code>AddedMethodUnsupported:70</code>, <code>StaticInitializerChanged:73</code>,
+<code>ClosureMatchAmbiguous:76</code>. <code>describe</code> at <code>:86</code> says &quot;(a new closure class or type needs a restart)&quot;, which phase A makes false.</li>
+<li><code>RequiredFeature</code> is in <code>DeltaWriter.fs:35</code> (<code>Baseline</code>, <code>AddMethodToExistingType</code>, <code>GenericUpdateMethod</code>), with
+<code>capabilityName:42</code>. The plan below says <code>DeltaApply.fs</code>; that file only reads the names: <code>RuntimeCapability.Features:44</code>,
+<code>GetCapabilities</code> by reflection at <code>DeltaApply.fs:104</code>, <code>MissingFeature</code> check at <code>:197</code>.</li>
+<li><code>DeltaWriter.fs</code>: <code>KnownRows:364</code> (only <code>Methods: Map&lt;string, MethodRow&gt;</code> at <code>:371</code>), <code>ChainState:393</code>,
+<code>DeltaChain.write:492</code>, the token <code>map</code> at <code>:582</code>, <code>AddParameter:855</code>, EnC log <code>AddMethod:868</code>.</li>
+<li><code>MethodDiff.fs</code>: <code>MethodChange:39</code> (<code>Unchanged | BodyChanged | Added | Rude of RudeCause</code>), <code>fieldsOf:138</code>, <code>membersOf:151</code>,
+closure matching by <code>FoldedName</code> with <code>ClosureMatchAmbiguous</code> at <code>:198-208</code>, <code>TypeRemoved:213</code>, <code>TypeAdded:218</code>.</li>
+<li><code>SageFs.Core/Features/PatchRoute.fs:28</code> <code>choose</code>: only <code>AppPlacement.InWorkerProcess, MetadataDeltaMode.On, ReloadPlan.PatchFunctions</code> goes to <code>SaveRoute.ByMetadataDelta</code> (<code>:30-31</code>).</li>
+<li>Planner restart reasons the gate must widen for: <code>ReloadOutcome.RestartReason.TypeShapeChanged</code>, <code>NewDeclaration</code>,
+<code>ClosureShapeChanged</code> (<code>SageFs.Core/Features/RestartSubjectDecision.fs:45-86</code>, names at <code>ReloadBroadcast.fs:60-67</code>).
+<code>ReloadPlanning.planReloadAsync</code> is at <code>ReloadPlanning.fs:1377</code>.</li>
+<li>Harness: <code>SageFs.Tests/DeltaProgram.fs</code> (<code>Closure:61</code>, <code>CallClosure:52</code>, <code>interpret:162</code>, <code>genNextVersion:262</code>),
+<code>DeltaChild.fs</code>, <code>MetadataDeltaTests.fs:402</code> (<code>testList &quot;metadata delta emitter&quot;</code>, a plain <code>[&lt;Tests&gt;]</code> in the DEFAULT suite,
+it spawns its own child; the plan below calls it host-tier, which is wrong), <code>RealFSharpDeltaTests.fs</code>,
+<code>DeltaRouteTests.fs:64-85</code> (tests of <code>choose</code>), <code>DeltaRouteSimTests.fs</code>.</li>
+<li>Sim: <code>SageFs.Simulation/DeltaRouteSim.fs</code>, <code>DeltaRouteGenerators.fs:19-28</code> (ops <code>Edit</code>, <code>Prepare</code>, <code>Apply</code>, <code>ArmFault</code>,
+<code>ReplaceProcess</code>, <code>Respawn</code>, <code>AttachDebugger</code>, <code>DetachDebugger</code>, <code>RequestStarts</code>, <code>RequestEnds</code>, <code>BoundElapses</code>),
+<code>DeltaRouteInvariants.fs</code>.</li>
+<li>Fixture: <code>SageFs.Tests/fixtures/RunAppDeltaFixture/Handlers.fs</code> and <code>Program.fs</code>.</li>
+<li>Doc sentence to change when phase A lands: <code>docs/how-hot-reload-works.md:183</code>.</li>
+<li><code>[not verified]</code>: what the runtime's <code>GetCapabilities</code> returns on net10 and net11 (step 1 reads it), and what the planner
+answers for each target edit (step 1).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>Each step is one commit. New test files go in <code>SageFs.Tests/SageFs.Tests.fsproj</code> as <code>&lt;Compile Include=&quot;...&quot;/&gt;</code> before
+<code>Program.fs</code> (<code>:1194</code>); <code>DeltaProgram.fs</code> is at <code>:690</code>, <code>RunAppDeltaTests.fs</code> at <code>:1006</code>.</p>
+<ol>
+<li>Measure (no code). In a SageFs session on <code>SageFs.Tests</code>, eval
+<code>typeof&lt;System.Reflection.Metadata.MetadataUpdater&gt;.GetMethod(&quot;GetCapabilities&quot;, System.Reflection.BindingFlags.NonPublic ||| System.Reflection.BindingFlags.Static).Invoke(null, [||])</code>
+and write the list into &ldquo;What exists today&rdquo; below (replace the &ldquo;from my memory&rdquo; paragraph). Do it once in a net11 host and
+once in a net10 host. Then run <code>ReloadPlanning.planReloadAsync</code> on a before/after <code>FileDecls</code> pair for each of the six
+edits and record <code>PatchFunctions</code> or the <code>RestartReason</code>. If <code>NewTypeDefinition</code> is absent on both runtimes, stop and say so.</li>
+<li>RED, pure: <code>SageFs.Tests/MetadataDeltaTests.fs</code>, case &ldquo;WHY - the runtime reports every capability the writer needs&rdquo;
+(fails while <code>RequiredFeature</code> lacks <code>NewTypeDefinition</code>; add the case to <code>RequiredFeature</code> and <code>capabilityName</code> in
+<code>DeltaWriter.fs:35-45</code>). Domain logic.</li>
+<li>RED, outcome: row <code>addLambdaCapturing</code> in <code>RunAppDeltaTests.fs</code> with <code>Ending.PatchedByDelta</code>, and the route in
+<code>fixtures/RunAppDeltaFixture/Handlers.fs</code>. It fails today with a restart. Commit red (marker from <code>sagefs-workflow</code>).</li>
+<li>RED, harness: <code>DeltaProgram.genNextVersion</code> gains &ldquo;append a <code>Closure</code> and a <code>CallClosure</code> to an existing method&rdquo;; case
+&ldquo;WHY - a closure class added by a later version is created by the patched method and answers like the interpreter&rdquo;. Red
+until step 6. Test files only; runs in parallel with 5.</li>
+<li><code>MethodDiff.fs</code>, domain logic: closure pairing by canonical <code>Invoke</code> IL (<code>IlCanon</code>) plus captured field types; unmatched
+new closure is <code>MethodChange.AddedType</code> (new case, with the <code>TypeAddition</code> record from &ldquo;Design&rdquo;); <code>TypeAdded</code> stays for
+generic, interface, enum and unspellable-base types. <code>RudeCause.describe:86</code> text changes.</li>
+<li><code>DeltaWriter.fs</code>, domain logic: TypeDef, NestedClass, Field, MethodDef (<code>.ctor</code>, <code>Invoke</code>), Param rows and their EnC
+entries; <code>KnownRows.Types</code> and <code>Fields</code>; <code>map:582</code> maps a next-image TypeDef the baseline lacks. Step 4 goes green.</li>
+<li><code>PatchRoute.choose</code>, domain logic: with the app in the worker and delta mode on, a <code>RestartRequired</code> plan whose reason is
+<code>ClosureShapeChanged</code>, <code>TypeShapeChanged</code> or <code>NewDeclaration</code> goes to the emitter. RED first in <code>DeltaRouteTests.fs</code>.
+<code>DeltaRouteGenerators.fs</code> learns an <code>AddClosure</code> op; invariants D1 to D3 from &ldquo;Tests&rdquo; below. Parallel with 6.</li>
+<li>Edge: whatever <code>WorkerMain.fs</code> needs so the emitter's refusal, when it refuses, is reported with the planner's reason as the
+fallback. Row 3 goes green on both runtimes. Ship phase A here (recommendation below).</li>
+<li>Phase B rows <code>addClassField</code>, <code>addRecordField</code> (RED), then Property, PropertyMap, MethodSemantics, CustomAttribute and
+constructor rows. <code>DECISION:</code> see 6.</li>
+<li><code>docs/how-hot-reload-works.md:183</code> and the comparison table; a <code>decisions.md</code> entry.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: a SageFs session on <code>SageFs.Tests</code> (build first), <code>send_fsharp_code</code> the pure diff/writer functions against a
+Cecil-built pair; <code>run_tests</code> filtered to <code>metadata delta emitter</code>.</li>
+<li>Gate lane: <code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Row inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary --filter-test-list &quot;run_app metadata delta&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> (emitter tests, route tests, sim) and unfiltered <code>--integration-host --summary</code> (rows),
+read the <code>TRUST</code> line's <code>ran=</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>SAGE-005: <code>TypeAddition</code> has <code>Type: string</code> beside method names; wrap the type key or keep one string field per record.</li>
+<li>A new <code>RudeCause</code> case is a string on the wire inside <code>reasons</code> (<code>ReloadRefusal.Case</code>); clients render it as text, so
+<code>Plugin: n/a</code>, but say so in the commit trailer because <code>ReloadBroadcast.fs</code> is on the wire list.</li>
+<li><code>MetadataDeltaTests</code> runs in the default suite and spawns a child with <code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code>; a child
+process test goes through <code>SpawnEnvironment.apply</code>.</li>
+<li>No timing: a row waits on the <code>Patched</code> frame, never a sleep.</li>
+<li>Linux only machine; no Windows row has ever run.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="12">
+<li>Phase A (steps 1 to 8) two to three weeks for one person; phase B another two to three. Step 1 first (one day, can end
+the item). Steps 4 and 5 in parallel, 6 after 5, 7 in parallel with 6. First commit: step 1's measurement written into this
+file plus step 2's red test.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>A lambda that already exists and starts capturing: live closure objects have no slot for it; stays a restart (C# does the same).</li>
+<li>Struct layout, static fields, module-level values: the runtime cannot, or the initializer never reruns.</li>
+<li>Waiting for <code>dotnet/fsharp#19941</code>: no date; keep the rows behind <code>DeltaWriter.fs</code> so the apply/confirm/refuse half survives.</li>
+<li><code>type-change-keeps-state</code> (old objects read the CLR zero in a new field) is its own item; this one only emits the refusal hook.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a capability probe, then <code>addLambdaCapturing</code>. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A save to a <code>run_app</code> app that adds a lambda capturing something, adds a field to a class or record, or adds a type, lands as a
+metadata delta. The app keeps its process id and its state, the verdict is <code>Patched</code> once the new code has run, and the report
+says the mechanism is <code>metadata-delta</code>. Edits the runtime cannot take stay restarts that name the declaration: a struct that
+gains a field, a lambda that already exists and starts capturing something, a virtual member whose signature changes, a
+changed module-level value.</p>
+<p>The outcome gate adds rows to the <code>rows</code> table in <code>SageFs.Tests/RunAppDeltaTests.fs</code> (the table that already holds <code>generic</code>,
+<code>closure</code>, <code>instance</code>, <code>addedMethod</code>, <code>rudeVirtual</code>, <code>rudeStruct</code>). Matrix: runtime (net10, net11) by edit (new capturing
+lambda held in a route list; new non-capturing lambda; new <code>task { }</code> body; field added to a class with an instance member;
+field added to a record; new top-level type used by a patched function) with each row's <code>Before</code>, <code>After</code>, same pid, and a
+state counter that carries on. The existing refusal rows stay and must still restart with the same cause. No cell skips.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li><code>SageFs.Core/Features/MetadataDelta/DeltaWriter.fs</code> writes a delta from two finished assemblies. It carries new bodies for
+existing methods and methods added to an existing, non-generic, non-interface type (<code>AddedMethodUnsupported</code> otherwise).
+New rows it can add: AssemblyRef, TypeRef, TypeSpec, MemberRef, MethodSpec, StandAloneSig, user strings, and for an added
+method its MethodDef and Param rows with the EnC log entries <code>AddMethod</code> and <code>AddParameter</code> (<code>DeltaChain.write</code>, near line 492).</li>
+<li>Everything else is a named refusal in <code>RudeCause</code> (<code>RudeCause.fs</code>): <code>TypeAdded</code>, <code>FieldsChanged</code>, <code>PropertiesOrEventsChanged</code>,
+<code>AttributesChanged</code>, <code>AddedMethodUnsupported</code> (virtual, constructor, generic method, generic owner, interface owner),
+<code>StaticInitializerChanged</code>, <code>ClosureMatchAmbiguous</code>.</li>
+<li><code>MethodDiff.fs</code> finds those refusals. <code>compareType</code> compares the type's shape, field list (<code>fieldsOf</code>), members
+(<code>membersOf</code>) and attributes, then the methods one by one. Closures are matched by <code>PeImage.FoldedName</code> (the name with the
+line number folded out); a group whose size changes is <code>ClosureMatchAmbiguous</code> and nothing is paired.</li>
+<li>The chain keeps a ledger of what it added so a later delta can name it: <code>KnownRows</code> and <code>ChainState</code> in <code>DeltaWriter.fs</code>
+(<code>Methods: Map&lt;string, MethodRow&gt;</code> only; there is no type or field ledger yet).</li>
+<li>The save never reaches the emitter for some type edits. <code>SageFs.Core/Features/PatchRoute.fs</code> <code>choose</code> sends only a
+<code>ReloadPlan.PatchFunctions</code> plan to <code>SaveRoute.ByMetadataDelta</code>. A plan that is <code>RestartRequired</code> (for example
+<code>TypeShapeChanged</code> for a record, row <code>rudeStruct</code>, <code>Cause.Planner</code>) is a restart before <code>MethodDiff</code> is asked. A save that
+adds a lambda is judged by the planner's closure rules first; I did not run what it answers, see Measure first.</li>
+<li><code>DeltaApply.fs</code> checks the runtime before a call. <code>RequiredFeature</code> (defined in <code>DeltaWriter.fs:35</code>, not in <code>DeltaApply.fs</code>)
+knows three names: <code>Baseline</code>, <code>AddMethodToExistingType</code>, <code>GenericUpdateMethod</code>, compared against the list <code>DeltaApply.fs:104</code>
+reads from the runtime's internal <code>MetadataUpdater.GetCapabilities</code>.</li>
+<li>The existing proofs: <code>MetadataDeltaTests.fs</code> (seeded programs from <code>DeltaProgram.fs</code>, compiled with Cecil, run in a child
+with <code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code>, answers compared with an interpreter, one to three deltas in a row, twins),
+<code>RealFSharpDeltaTests.fs</code> (the F# compiler's own output) and <code>DeltaRouteSim.fs</code>.</li>
+<li><code>docs/how-hot-reload-works.md</code> says it plainly: &ldquo;Mine writes the rows for a method body and for a method added to a type,
+and not yet for a field or a type.&rdquo; It also says Microsoft takes some of these in C# and that the F# compiler PR #19941 would
+write them.</li>
+</ul>
+<p>What the runtime may add, from my memory of its capability names and not from the runtime's source (I do not have that source
+here, and <code>GetCapabilities</code> has not been read for this plan): Baseline, AddMethodToExistingType, AddStaticFieldToExistingType,
+AddInstanceFieldToExistingType, NewTypeDefinition, ChangeCustomAttributes, UpdateParameters, and the Generic* variants. The
+first step of this plan reads the real list on net10 and net11 and fixes this paragraph.</p>
+<h2 id="design">Design</h2>
+<p>Order by value and by risk. Phase A, new closure and state-machine classes, covers &ldquo;adds a lambda that captures something&rdquo; and
+a new <code>task { }</code> body, and needs the new-type capability only. Phase B, an instance field on an existing class or record with
+its constructor, property and attribute rows, covers the second sentence of the roadmap item and feeds
+<code>type-change-keeps-state</code>. Phase C, anything else the measurements allow.</p>
+<p>Phase A, the rows for a new nested class: TypeDef, NestedClass, Field (the captured values), MethodDef for <code>.ctor</code> and <code>Invoke</code>,
+Param, and the EnC log entries in the order the runtime wants them. The type's base is <code>FSharpFunc&lt;_,_&gt;</code>, a TypeSpec the writer
+already rewrites. Attributes on a new compiler-generated type may be left out; measurement 2 checks that the runtime and the
+debugger do not care. The patched caller's body refers to the new type's <code>.ctor</code> by MethodDef token, so <code>map</code> in <code>write</code>
+(near line 582) maps a next-image MethodDef or TypeDef that the baseline lacks to the row the delta is adding, the way it
+already does for an added method.</p>
+<p>Matching closures by shape. Today a group whose size changed refuses. The new rule pairs old and new closures of a group by
+canonical IL of <code>Invoke</code> plus the list of captured field types (<code>IlCanon</code> already produces the canonical form), treats an
+unmatched new one as added, and treats an unmatched old one as left in place, since a delta cannot remove a type and the
+compiler reuses names when lines shift. An ambiguity that survives this still refuses with <code>ClosureMatchAmbiguous</code>.</p>
+<p>Types, the pure part:</p>
+<pre><code class="language-fsharp">/// What MethodDiff now says about a type the running assembly lacks.
+type TypeAddition =
+  { Type: string                       // Ns.Outer+Inner, as RudeCause spells it
+    Fields: FieldAddition list
+    Methods: MethodId list
+    Nested: bool }
+
+type MethodChange =                    // existing DU gains cases
+  | ...
+  | AddedType of TypeAddition
+  | AddedField of typeName: string * FieldAddition
+</code></pre>
+<p><code>KnownRows</code> gains <code>Types</code> and <code>Fields</code> maps so the next delta can mention a type or field this one added. <code>RudeCause.TypeAdded</code>
+stays for the types the writer still refuses (generic, interface, enum, anything with a base it cannot spell). The text
+&ldquo;(a new closure class or type needs a restart)&rdquo; in <code>RudeCause.describe</code> changes, because it becomes false for phase A.</p>
+<p>Planner gate. <code>PatchRoute.choose</code> widens: with the app in the worker and the delta mode on, a plan that is <code>RestartRequired</code>
+for a reason in {<code>ClosureShapeChanged</code>, <code>TypeShapeChanged</code>, <code>NewDeclaration</code>, an added value of a type} is handed to the
+emitter as <code>SaveRoute.ByMetadataDelta</code>. The emitter or the runtime check then either takes it or refuses, and a refusal
+reports the first refusal from the emitter, or the planner's own reason when the emitter had none. The pure decision lives in
+<code>PatchRoute</code>, which <code>DeltaRouteSim</code> already folds. Failure always means a restart that names why, so the route cannot report
+a patch it did not make.</p>
+<p>What stays a restart, with the reason: a struct (the CLR cannot change a value type's layout); an existing lambda that starts
+capturing (its live closure objects have no field for the value, and Microsoft draws the same line for C#, see
+<code>how-hot-reload-works.md</code>); a static field or a module-level value (a delta never runs its initializer, which is what
+<code>StaticInitializerChanged</code> protects); a virtual member's signature.</p>
+<p>Old instances of a type that gained a field hold the CLR's zero in it. That is a semantic the user must be told about, and the
+policy for which kinds are honest sits in <code>type-change-keeps-state</code>. This item only emits a refusal hook the writer calls with
+the field's type (<code>RudeCause.FieldHasNoHonestZero</code>, owned there).</p>
+<p>Wire and clients. No tool changes and no change to the SSE payload shape: new <code>RudeCause</code> cases surface as strings in the
+existing <code>reasons</code> array (<code>ReloadRefusal.Case</code>). <code>sagefs.nvim</code> and <code>sagefs-vscode</code> render <code>Case</code> and <code>Message</code> as text, so a
+new case needs nothing from them; <code>Plugin: n/a</code>. <code>apiVersion</code> does not move. Token cost: none.</p>
+<p>Persistence: none. Each delta chain lives in the worker's memory and dies with the process.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first:</p>
+<ol>
+<li><code>SageFs.Tests/MetadataDeltaTests.fs</code> or a new <code>MetadataDeltaTypesTests.fs</code>: &ldquo;the runtime reports the capabilities this
+emitter needs&rdquo; (a host-tier test that fails on a runtime missing <code>NewTypeDefinition</code>; prints the full list for the record).</li>
+<li>The same file, &ldquo;a closure class added by a later version is created by the patched method and answers like the
+interpreter&rdquo;. Needs <code>DeltaProgram.genNextVersion</code> to append a <code>Closure</code> and a <code>CallClosure</code> to an existing method. The
+oracle (<code>interpret</code>) already evaluates closures, so only the generator and <code>compile</code> change.</li>
+<li><code>RunAppDeltaTests.fs</code> rows <code>addLambdaCapturing</code>, <code>addLambdaPlain</code>, <code>addTaskBody</code> (the first red row, which proves the whole
+path; today it restarts), then <code>addClassField</code> and <code>addRecordField</code> for phase B. The fixture <code>Handlers.fs</code> gets the routes.</li>
+<li><code>SageFs.Tests/DeltaRouteTests.fs</code> (where <code>PatchRoute.choose</code> is tested today): &ldquo;a closure-shape plan goes to the emitter when the app is in the worker and the delta mode is on, and
+to a restart otherwise&rdquo;. Red until <code>choose</code> changes.</li>
+</ol>
+<p>Simulation: <code>SageFs.Simulation/DeltaRouteSim.fs</code> and its generators learn two ops, <code>AddClosure</code> and <code>AddField</code>. New invariants:</p>
+<ul>
+<li>D1: after any sequence of saves, calling every method answers what the interpreter says for the last version saved.</li>
+<li>D2: no save is reported <code>Patched</code> that the runtime refused (the sim's runtime refuses a configurable set).</li>
+<li>D3: a refusal always carries a cause and the process is unchanged afterwards.</li>
+</ul>
+<p>Twins: <code>runForgetsNestedClass</code> (writes a type with no NestedClass row) breaks D1 in the real-runtime harness (the sim
+cannot see a missing row); <code>runIgnoresRuntimeRefusal</code> breaks D2; <code>runFirstMatchByOrdinal</code> (pairs closures by position) breaks D1 when a lambda is
+added above another. The mutation style that exists for the writer applies: remove one row kind at a time and each removal
+must turn a harness case red.</p>
+<p>Tiers: 1, 2 and 4 and the sim run where their current siblings run (<code>MetadataDeltaTests</code> is a plain <code>[&lt;Tests&gt;]</code> list in the
+default suite, checked 2026-11-11; it starts its own child with the modifiable environment, so a new case there needs no
+registration). Row tests run in <code>--integration-host</code>. No waits on time: each row waits on the <code>Patched</code> frame, and the harness reads answers from the child
+after <code>ApplyUpdate</code> returns.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Capability probe (test 1) and the RED rows (test 3, first row only). Measure first runs here.</li>
+<li>Harness: <code>DeltaProgram.fs</code> generator and <code>compile</code> support for added closures and added fields; <code>DeltaChild.fs</code> if the child
+needs a new command. Files: <code>SageFs.Tests/DeltaProgram.fs</code>, <code>DeltaChild.fs</code>, <code>MetadataDeltaTests.fs</code>. Runs in parallel with
+steps 3 and 4 since it owns test files only.</li>
+<li><code>MethodDiff.fs</code>: <code>AddedType</code>, closure matching by IL and fields. Files: <code>MethodDiff.fs</code>, <code>RudeCause.fs</code>, <code>PeImage.fs</code> if
+a helper is needed.</li>
+<li><code>DeltaWriter.fs</code>: type, nested class, field and constructor rows, <code>KnownRows.Types</code> and <code>Fields</code>, the capability names in
+<code>RequiredFeature</code> and <code>DeltaApply.fs</code>. After 3 (it consumes the new verdict), same file set otherwise disjoint from 2.</li>
+<li><code>PatchRoute.choose</code> and its test. Files: <code>PatchRoute.fs</code>, <code>DeltaRouteTests.fs</code>. Parallel with 4.</li>
+<li>Phase B: instance field rows, property rows (Property, PropertyMap, MethodSemantics), custom attribute rows for the type
+members that carry <code>CompilationMapping</code>, constructors. Coordinates with <code>type-change-keeps-state</code> on <code>RudeCause.fs</code>.</li>
+<li>State machines for <code>task { }</code> and <code>async { }</code> (check what the compiler emits in a Debug build).</li>
+<li><code>how-hot-reload-works.md</code> (&ldquo;What it can't do yet&rdquo; bullet and the comparison table row for adding members) and a
+<code>decisions.md</code> entry. The orchestrator owns the roadmap files.</li>
+</ol>
+<p>First week: steps 1 to 4 for phase A, ending with <code>addLambdaCapturing</code> green on both runtimes. The first commit is step 1.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol start="0">
+<li>What the planner answers today for each target edit. Run the six edits through <code>ReloadPlanning.planReloadAsync</code> in the
+REPL (a pure call). If a new lambda is already <code>PatchFunctions</code>, step 5 shrinks; if it is a restart with
+<code>ClosureShapeChanged</code>, step 5 is required.</li>
+<li>The runtime's real capability list on net10 and net11. If <code>NewTypeDefinition</code> is missing on net10, phase A ships for net11
+only, and the matrix cell for net10 says so in its name instead of skipping.</li>
+<li>A hand-written delta in the Cecil child for each row kind, one at a time: a new nested class with a constructor and an
+<code>Invoke</code>; an instance field read from an object created earlier; a property; a constructor added to an existing class; a
+custom attribute change. For each, record applied, <code>ApplyUpdate</code> threw (which exception), or the child crashed. This table
+decides the scope of phases A and B and replaces the memory-based paragraph above.</li>
+<li>The rows a real F# build adds for a new capturing lambda, using the <code>RealFSharpDeltaTests</code> approach (two builds of the
+fixture, diff the tables). It names every table the writer must learn, including any the compiler adds for debug info or
+attributes.</li>
+<li>Whether a <code>MetadataUpdateHandler</code> or a framework cache reacts to a new type. <code>DeltaApply</code> runs handlers already
+(<code>HandlerRun</code>); check that ASP.NET routing, which holds the old closures, is untouched.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Delta writing is unforgiving: a bad table leaves the process in a state the sim cannot see. The mitigations are the
+child-process harness with the interpreter oracle, the mutation twins, and the rule that a refused delta is never applied.</li>
+<li>The runtime applies a delta once and cannot undo it. A bug in the type rows shows as a failed save followed by a forced
+restart (the route already restarts after a refused apply), and the harm is bounded to that session.</li>
+<li><code>dotnet/fsharp#19941</code>, and the roadmap item &ldquo;Use the F# compiler's own deltas&rdquo;. If it ships in an SDK the compiler writes
+these rows. The apply, confirm and refuse parts stay. That argues for keeping phase A small and putting the rows behind one
+writer module. Waiting has no date, and the compiler change needs a flag users would have to set.</li>
+<li>Depends on nothing unbuilt. <code>type-change-keeps-state</code> waits on phase B. <code>repl-eval-reaches-the-running-app</code> waits on phase A
+for a graft of a body that needs a new closure class.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="12">
+<li>Phase A is two to three weeks including the harness. Phase B adds property, attribute and constructor rows and is another
+two to three. Phase C has no estimate.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Is a lambda that starts capturing in an existing closure a permanent restart, as in C#? Recommend yes. Any fix changes what
+the app's live closure objects hold, which this item will not guess at.</li>
+<li>Ship phase A on its own as soon as <code>addLambdaCapturing</code> is green, or hold for phase B? Recommend ship phase A: adding a
+lambda to a route list is the common edit.</li>
+<li>Build the rows ourselves or wait for #19941? Recommend build, behind one module, and read the PR again when phase B starts.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

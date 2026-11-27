@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sessions learn the right load order</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sessions-learn-the-right-load-order">Sessions learn the right load order</h1>
+<p>Roadmap item: <code>sessions-learn-the-load-order</code> (Later, REPL). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. This item was stopped on 2026-11-07 after a measurement. This section says whether
+it should be closed, what would reopen it, and what to do with the one real cost the measurement found.</p>
+<h3 id="outcome-and-the-recommendation">1. Outcome, and the recommendation</h3>
+<p><code>DECISION:</code> close it. Recommend: close the roadmap item as &ldquo;stopped, measured, nothing to fix&rdquo; and keep the branch. The
+measurement in &ldquo;Run 2026-10-26&rdquo; below found no project whose opens need a second pass that a learned order could remove. The
+code (steps 1 to 6, green) sits on <code>archive/2026-11-07/rescue-load-order</code>: 9 commits on top of merge base <code>1f4daeee</code>, 12
+files, +984/-25 (<code>SageFs.Core/OpenOrder.fs</code> 395 lines, <code>SageFs.Tests/OpenOrderTests.fs</code> 436 lines, a schema 6 bump in
+<code>WarmupReplayCache.fs</code>, a public <code>orderByProjectReferences</code>). Verified on 2026-11-11 with <code>git log master..archive/2026-11-07/rescue-load-order</code>.</p>
+<p>What a user would get if it were built: a session whose warmup opens every name on the first pass on the second start. Nobody
+has a project where the first pass fails for an order reason, so the user-visible gain today is zero.</p>
+<p>Evidence that reopens it, any one of these:</p>
+<ul>
+<li>A worker log (<code>&lt;data dir&gt;/workers/&lt;session&gt;.log</code>) for a real project showing a batch-failure line whose names then open in a
+later round of <code>openWithRetryRichCore</code> (<code>SageFs.Core/WarmUp.fs:212</code>). The 2026-10-26 run saw none on four projects.</li>
+<li><code>warmup-context</code> (fetched by <code>SageFs/DaemonMode.fs:3922</code>) for a project listing a name with <code>RetryCount &gt; 0</code> that did open.</li>
+<li>A source file in a user's project with a bare relative <code>open Inner</code> under <code>namespace Outer</code> (the static scan found zero
+such edges in 1,454 files in this repo). <code>~/Work/SageTech</code> and T-Gro's <code>dotnet/fsharp</code> trial were never measured; run the
+measurement there first if either shows a slow warmup.</li>
+</ul>
+<h3 id="where-the-code-is-today-master">2. Where the code is today (master)</h3>
+<ul>
+<li>Discovery: <code>SageFs.Core/AppState.fs:539-550</code> builds <code>rootNamespaces</code> from the FIRST segment of each type's namespace
+(<code>parts.[0]</code>), so <code>SageFs.Simulation</code> never enters a plan, only <code>SageFs</code>. Opens phase: <code>AppState.fs:874-875</code> calls
+<code>WarmUp.openWithRetryRichBatched 5 WarmUp.DefaultOpenBatchSize</code> (<code>WarmUp.fs:343</code>, batch size 8 at <code>:196</code>). The plan body's
+<code>AppState.fs:447</code>, <code>:918</code> and <code>WarmUp.fs:325</code> are stale numbers.</li>
+<li>Drops before replay: <code>SageFs.Core/OpenReplay.fs:146</code> <code>resolveWarmupOpens</code> with <code>DroppedOpenReason:69</code> (<code>InternalTopLevelModule | NestedModuleBareReference | NestedModuleNotVisible</code>), applied at <code>AppState.fs:635-639</code>.</li>
+<li>The two bare opens that fail on every start of a <code>SageFs.Simulation</code> session are still there:
+<code>SageFs.Simulation/ConfirmationGateSim.fs:161</code> and <code>:231</code> (<code>open ConfirmationGateSim</code>), <code>ReflectionReadSim.fs:448</code>
+(<code>open ReflectionReadSim</code>). Cost measured 2026-10-26: 19 of 44 eval calls wasted, two warnings per start.</li>
+<li><code>WarmupReplayCache.SchemaVersion = 5</code> at <code>WarmupReplayCache.fs:20</code>.</li>
+<li>Neighbour: <code>docs/plans/faster-time-to-ready.md</code> is &ldquo;Not started&rdquo;; its first deliverable is a stage table, which is where the
+opens-phase share would be read from.</li>
+<li><code>[not verified]</code>: that the archive branch still builds against today's master (it is 4 days and many commits behind).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>The item itself has none. The one real cost has a small fix that belongs to <code>faster-time-to-ready</code>, and it can be done alone:</p>
+<ol>
+<li>RED, domain: <code>SageFs.Tests/WarmupOpenReplayTests.fs</code>, &ldquo;a bare open of a module that lives directly in a non-root namespace
+is dropped before replay with a reason that names the namespace to open&rdquo;. Today <code>resolveWarmupOpens</code> lets
+<code>ConfirmationGateSim</code> through. Add <code>DroppedOpenReason.ModuleInUndiscoveredNamespace of dottedFullName</code> (one <code>describe</code> arm)
+and the rule in <code>OpenReplay.fs</code>. Pure. No schema bump.</li>
+<li>Or, the larger fix: discovery adds full namespace paths (every prefix of <code>t.Namespace</code>, not <code>parts.[0]</code>) at
+<code>AppState.fs:539-550</code>, which needs <code>SchemaVersion</code> 6 and the existing schema test in <code>WarmupReplayCacheTests.fs</code> extended.
+<code>DECISION:</code> 1 or 2. Recommend 1 now (a day, zero risk to plans on disk) and 2 only when <code>faster-time-to-ready</code> has its
+stage table and can show the opens share.</li>
+</ol>
+<p>If the item is reopened: rebase <code>archive/2026-11-07/rescue-load-order</code> onto master, rerun its tests, then continue at its step 7
+(sim) and step 8 (host-tier gate) as the plan body describes.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop (step 1): SageFs session on <code>SageFs.Tests</code>; eval <code>OpenReplay.resolveWarmupOpens [&quot;ConfirmationGateSim&quot;] facts</code>
+with facts from <code>OpenReplay.fs:106</code> and watch it move from <code>Replayable</code> to <code>Dropped</code>; <code>run_tests</code> filtered to <code>WarmupOpenReplay</code>.</li>
+<li>Lane: <code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Proof on the real project: create a session on <code>SageFs.Simulation</code> and read the worker log; the two &ldquo;Dropped source-scanned
+open&rdquo; lines (<code>AppState.fs:639</code>) replace the two batch failures, and the eval count falls from 44.</li>
+<li>Acceptance: unfiltered <code>--summary</code>.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>AppState.fs</code> is line-budgeted (its own comment); keep the discovery change to the existing block.</li>
+<li>A schema bump invalidates every user's replay cache once; do it only with the measured reason.</li>
+<li><code>WarmupCacheGitIgnoreTests.fs</code> pins what SageFs writes under <code>.SageFs/</code>; the archive branch adds a file there.</li>
+<li>Wire: <code>warmup-context</code> is unchanged by step 1; <code>Plugin: n/a</code>.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Closing: an hour (roadmap process, Will). Step 1: a day. Reopening: a week, after the rebase.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Merging the archive branch: it adds a store file, a schema bump and a wired call for no measured effect.</li>
+<li>Learning anything else from warmup (timings, failing names): <code>faster-time-to-ready</code> owns the stage table first.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Stopped: the premise was not borne out. The measurement under &ldquo;Measure first&rdquo; found no project whose opens need a second pass, so a learned order would change nothing today.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S to M, if it were ever picked up again</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">Not merged. The code (steps 1 to 6, green, with its tests) is kept on the branch <code>archive/2026-11-07/rescue-load-order</code>, cut from <code>rescue/load-order</code> at 255bbe94 on top of master 1f4daeee.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">255bbe94 on that branch (steps 1 to 6 green; step 7, the sim, and step 8, the host-tier gate, were never started).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">None. Pick the branch up only if a project turns up whose opens need a second pass, and run the measurement on it first.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07, Will: the code does not land. The measurement found nothing for it to fix, and it would add a store file, a schema bump and a wired call in <code>AppState.fs</code> for no effect. The measurement and this note land; the branch stays.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The one project whose retry fires, <code>SageFs.Simulation</code>, fails on a discovery gap that learning cannot fix (see the run below).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A project whose warmup needs more than one pass to open its namespaces opens them in one pass on the second start. The user sees the same Ready session sooner, and <code>warmup-context</code> reports every name opened on the first pass with no single-name fallback evals. The outcome gate is a host-tier test that starts a real worker twice on a fixture with a hidden open-order edge and compares the count of FSI evals warmup made (not the wall time) across a matrix: first start, second start unchanged, second start after a source edit that adds a name, second start with the memory file deleted, second start with the memory file corrupt, each at batch size 8 and batch size 1. Every cell must end Ready with the same set of names opened.</p>
+<p>Step 1 is a measurement that can kill the item. If no project we have ever needs a second pass, the premise is false and the plan stops after step 2.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>The roadmap sentence says projects &ldquo;load in the wrong order and retry&rdquo;. I found two orderings in the code, and only one of them retries.</p>
+<p>Reference order (done). <code>ProjectLoading.topoSortByProjectReferences</code> (<code>SageFs.Core/ProjectLoading.fs:1293</code>, private) sorts a solution's projects so each comes after its <code>ReferencedProjects</code>, and <code>solutionToFsiArgs</code> (same file, line 1365) uses it to order the <code>-r:</code> flags. The doc comment records why: a dependent DLL referenced before its dependency made FCS resolve <code>SageFs.Tests.EvalTimelineTests</code> wrongly. <code>ReferencedProjects</code> comes from Ionide's load of the MSBuild graph, so &ldquo;order by MSBuild's project graph first&rdquo; already holds for DLL references.</p>
+<p>Open order (not ordered by the graph, and the only retry). <code>discoverWarmupReplayPlan</code> (<code>SageFs.Core/AppState.fs:447</code>) builds the names to open in this sequence: <code>open X</code> lines scanned from source files in the order <code>sourceFilesForSolution</code> returns them (<code>WarmupReplayCache.fs:131</code>), then root namespaces and public top-level modules reflected from each project in <code>for project in sln.Projects</code> (Ionide order, not topologically sorted), all deduplicated first-wins through one <code>HashSet</code>. <code>AppState.fs:918</code> then calls <code>WarmUp.openWithRetryRichBatched 5 WarmUp.DefaultOpenBatchSize</code> (8). Inside <code>openWithRetryRichCore</code> (<code>SageFs.Core/WarmUp.fs:212</code>) a round tries every remaining name; a name that fails is retried in the next round; the loop stops when a round opens nothing or after 5 rounds. <code>openWithRetryRichBatched</code> (<code>WarmUp.fs:325</code>) evals each chunk of 8 as one script, and when the chunk fails it evals each name of the chunk on its own. A chunk with one bad name therefore costs 1 failed batch eval plus 8 single evals, and the bad name costs one more eval per later round.</p>
+<p>What the retry records. A failure keeps <code>RetryCount</code> (<code>WarmupOpenFailure</code>, <code>WarmUp.fs:101</code>). A success keeps no round: <code>OpenedBinding</code> is <code>Name, Kind, Source, DurationMs</code>. So the daemon cannot tell today which names needed a second pass.</p>
+<p>What the cache keeps. <code>WarmupReplayCache.ReplayPlan.NamesToOpen</code> stores the order discovery produced (<code>WarmupReplayCache.fs:57</code>). It never learns from the retry. Its key is <code>Fingerprint</code> (schema 5, stamps of every source file, hashes of project files), so any source edit discards the whole plan, and anything learned would be lost with it unless stored apart.</p>
+<p>What I could not find. A retry at the level of loading whole projects into a session, other than the open retry above. If the roadmap author means a different retry, this plan does not cover it (see Decisions).</p>
+<p>Neighbours worth knowing. <code>StartLedger</code> / <code>MachineProfile</code> (<code>SageFs.Core/StartLedger.fs</code>, <code>MachineProfile.fs</code>) already show the house pattern for &ldquo;remember what this machine taught us, between runs, fail open&rdquo;: a pure fold plus a small file in the data directory. <code>SageFs.Simulation/StartLearningSim.fs</code> is the sim with the same shape (real code as subject, a twin that never learns). <code>WarmupCacheGitIgnoreTests.fs</code> pins what SageFs may write into a project's <code>.SageFs/</code> and lists the generated files, so a new file there must be added to it.</p>
+<h2 id="design">Design</h2>
+<p>The unit of learning is a rank per name: how many passes the name needed. Absence means rank 1.</p>
+<pre><code class="language-fsharp">/// 1 is the first pass. OpenRound.ofInt refuses zero and below.
+type OpenRound = OpenRound of int
+
+[&lt;RequireQualifiedAccess&gt;]
+type OrderMemory =
+  | NothingRemembered
+  | Remembered of ranks: Map&lt;string, OpenRound&gt;
+  | Unreadable of reason: string
+
+module OpenOrder =
+  /// Stable sort by (rank, original index). A name with no rank is rank 1.
+  /// Unreadable behaves as NothingRemembered and the reason is logged, never hidden.
+  val arrange : OrderMemory -&gt; (string * OpenableKind) list -&gt; (string * OpenableKind) list
+  /// rank' = rank + (observedRound - 1). Ranks never fall, so a name that only
+  /// opened on the first pass because it was placed late stays placed late.
+  /// Only names that opened are kept; a name that no longer exists is dropped.
+  val learn : OrderMemory -&gt; opened: Map&lt;string, OpenRound&gt; -&gt; Map&lt;string, OpenRound&gt;
+</code></pre>
+<p>Why the rank never falls: if the rule were &ldquo;rank = the round observed&rdquo;, a name placed late succeeds on round 1, its rank drops to 1, the next start places it early, it fails again, and the order flip-flops forever. The sim twin below reproduces exactly that, so the invariant has teeth.</p>
+<p>Why this is the right edge model: a name that fails on pass 1 failed because a name later in the list had not been opened yet (a relative <code>open Inner</code> written inside <code>namespace Outer</code>, which resolves in the source file and not at FSI's top level until <code>open Outer</code> has run). No project graph contains that edge. Observed rounds are the edge, compressed to a topological level. A dependency chain of any depth converges in one learning start, because the observed round of the deepest name already carries the depth.</p>
+<p>Pure core and edge.</p>
+<ul>
+<li><code>WarmUp.openWithRetryRichBatched</code> stays as it is and becomes a thin wrapper over a new <code>openWithRetryRichBatchedTraced</code> that also returns <code>Rounds: Map&lt;string, OpenRound&gt;</code> and <code>OpenEvals: int</code> (every <code>EvalInteractionNonThrowing</code> call, batch or single). <code>OpenedBinding</code> is not touched, because it is on the wire (<code>PluginContractTests</code>, <code>SseEvent.fs</code>, <code>sagefs-vscode</code>'s <code>SageFsClient.fs</code>) and has about ten construction sites in tests.</li>
+<li><code>SageFs.Core/OpenOrder.fs</code> (new, compiled before <code>AppState.fs</code>): the types above, <code>arrange</code>, <code>learn</code>, and <code>OpenOrderStore.load / trySave</code> using a <code>SageFs.Json</code> profile (JSON goes through <code>SageFs.Json</code>, never a hand-built <code>JsonSerializerOptions</code>). The file is <code>&lt;project&gt;/.SageFs/warmup-open-order.json</code>, next to the replay cache, written with the same temp-file-then-move as <code>WarmupReplayCache.save</code>. A missing file is <code>NothingRemembered</code>, a file that does not parse is <code>Unreadable reason</code>.</li>
+<li><code>AppState.fs</code> is line-budgeted (its own comment says so), so the edge is one call: <code>OpenOrder.arrange memory (namePairs replayPlan)</code> before line 918 and <code>OpenOrder.learn</code> plus <code>trySave</code> after. Put the closure that wires them in <code>OpenOrder.fs</code>, not in <code>AppState.fs</code>, and run the ratchet lane to see the budget.</li>
+<li>Discovery order (the &ldquo;MSBuild graph first&rdquo; half). Make <code>topoSortByProjectReferences</code> public as <code>ProjectLoading.orderByProjectReferences</code> and iterate it in the <code>for project in sln.Projects</code> loop of <code>discoverWarmupReplayPlan</code>. A project's namespaces then come after the namespaces of the projects it references. This changes what discovery puts in a plan, so <code>WarmupReplayCache.SchemaVersion</code> goes 5 to 6 (its own comment says to bump on exactly this kind of change).</li>
+<li><code>.gitignore</code> handling: <code>WarmupCacheGitIgnoreTests</code> lists what SageFs writes in <code>.SageFs/</code>; add the new file there and wherever the generated <code>.gitignore</code> text is built.</li>
+</ul>
+<p>Wire and clients. None. The ranks stay in the project's <code>.SageFs/</code> and the logs; <code>warmup-context</code>, SSE and MCP are untouched, so <code>apiVersion</code> stays 4 and no commit touches a wire file. If step 7 reports rounds through <code>warmup-context</code>, that is an additive field and then the <code>Plugin:</code> trailer is needed (<code>n/a</code>: clients ignore unknown fields; sagefs-vscode parses <code>warmup-context</code> leniently, which I did not verify field by field).</p>
+<p>Persistence. One new small JSON file per project. No binary format, no schema migration of existing files. Token cost: no MCP tool added.</p>
+<h2 id="tests">Tests</h2>
+<p>RED tests, in order, all in the default suite unless marked.</p>
+<ol>
+<li><code>WarmupBatchedOpenTests.fs</code>: &ldquo;traced opener reports the round each name opened in&rdquo;. An opener that fails <code>B</code> until <code>A</code> has opened, list <code>[B; A; C]</code>. Expect <code>Rounds</code>: <code>B = 2</code>, <code>A = 1</code>, <code>C = 1</code>; <code>OpenEvals</code> equals the number of batch and single calls made. Compile-red until the function exists.</li>
+<li><code>OpenOrderTests.fs</code> (new): &ldquo;arrange puts a rank 2 name after every rank 1 name and keeps the rest in order&rdquo; (example), then properties with FsCheck: arrange is a permutation of its input; arrange with <code>NothingRemembered</code> or <code>Unreadable</code> is the identity; arrange is stable within a rank.</li>
+<li><code>OpenOrderTests.fs</code>: &ldquo;learn never lowers a rank&rdquo; (property over any memory and any observed rounds); &ldquo;learn drops names that did not open&rdquo;; &ldquo;a name observed on round 1 at rank 2 keeps rank 2&rdquo; (the flip-flop guard).</li>
+<li><code>OpenOrderTests.fs</code>: store round trip through a temp directory (path built with <code>Path.Combine</code>), missing file gives <code>NothingRemembered</code>, garbage gives <code>Unreadable</code>, a save over a read-only directory returns an error and does not throw.</li>
+<li><code>ProjectLoadingTests.fs</code>: &ldquo;discovery orders namespaces dependency-first&rdquo;. Three <code>ProjectOptions</code> whose Ionide order lists the dependent first; expect the dependency's names first. Needs the public <code>orderByProjectReferences</code>.</li>
+<li><code>WarmupReplayCacheTests.fs</code>: schema 6 invalidates a plan written at schema 5 (extend the existing schema test).</li>
+</ol>
+<p>Simulation (<code>SageFs.Simulation/OpenOrderSim.fs</code>, <code>OpenOrderGenerators.fs</code>, <code>OpenOrderInvariants.fs</code>, registered in <code>SageFs.Simulation.fsproj</code> near <code>WarmupSim.fs</code>; the test list in <code>SageFs.Tests/OpenOrderSimTests.fs</code>, same shape as <code>WarmupSimTests.fs</code>).</p>
+<ul>
+<li>Pool: names 1..40; a hidden DAG of &ldquo;needs&rdquo; edges over them (the generator builds a DAG, so it never emits a cycle).</li>
+<li>Fake FSI: a name opens when its needs are open; a chunk eval succeeds only if every name in it can open in order; the model counts evals.</li>
+<li>Ops, as seeded data: Start, EditAddName (with edges), EditRemoveName, EditAddEdge, DeleteMemory, CorruptMemory, Restart.</li>
+<li>Invariants: (I1) after a Start on unchanged edges, the next Start takes 1 round and 0 fallback evals; (I2) every Start opens exactly the set of names that are openable, none lost, none duplicated; (I3) a surviving name's rank never falls while its edges are unchanged; (I4) a Start after EditAddName costs at most 2 rounds and the one after it costs 1; (I5) <code>Unreadable</code> and <code>NothingRemembered</code> produce the same opens; (I6) rounds stay within the configured maximum.</li>
+<li>Twins that must be caught: <code>learnByObservedRound</code> (rank := observed round, violates I1 on alternating starts) and <code>neverLearn</code> (violates I1). The test asserts each twin produces a violation for some seed, so a weakened invariant fails the suite.</li>
+<li>Faults from <code>FaultInjection.fs</code>: drop and duplicate the Learn step (a crash between opens and save), reorder Start and Edit.</li>
+</ul>
+<p>Outcome gate (host tier, <code>Integration.hostList</code>, so it joins <code>--integration-host</code> by registration; new <code>SageFs.Tests/OpenOrderOutcomeTests.fs</code> modelled on <code>WarmupOutcomeIntegrationTests.fs</code>). Fixture <code>SageFs.Tests/fixtures/OpenOrderFixture/</code> with <code>namespace Outer</code> in one file and, in a second file listed first, <code>namespace Outer.Sub</code> that opens <code>Inner</code> relative to <code>Outer</code> (the edge nothing but the retry sees). Step 0 of the work is to confirm in a REPL session that FSI top level rejects <code>open Inner</code> before <code>open Outer</code> and accepts it after; if it does not, find a fixture that does before writing the test. Matrix as above; the assertion is on the eval count and the opened set read from <code>warmup-context</code>, never on elapsed time.</p>
+<p>No wall-clock waits. The host test waits on the session reaching Ready through the existing ready-wait path (<code>ReadyWait.fs</code>, the <code>Integration</code> helpers), which ends on the state transition. The sim has no clock at all.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Measure first (see below). Output: a table in the PR description. Decide go or stop. Files: temporary logging only, not committed.</li>
+<li>RED test 1, then <code>openWithRetryRichBatchedTraced</code> in <code>WarmUp.fs</code> with the old function as a wrapper. Green on its own. Also fix the cumulative <code>sw.ElapsedMilliseconds</code> in the &ldquo;Opened %d/%d&rdquo; log line (<code>AppState.fs</code>, it prints time since the start of <code>createFsiSession</code>, not the opens phase) only if <code>faster-time-to-ready</code> has not already.</li>
+<li><code>OpenOrder.fs</code> with <code>arrange</code> and <code>learn</code>, RED tests 2 and 3 first. File-disjoint from step 5.</li>
+<li><code>OpenOrderStore</code>, RED test 4, gitignore list and <code>WarmupCacheGitIgnoreTests</code>.</li>
+<li>Public <code>orderByProjectReferences</code>, discovery loop, schema 6, RED tests 5 and 6. Owns <code>ProjectLoading.fs</code>, <code>WarmupReplayCache.fs</code>, and the discovery function in <code>AppState.fs</code>.</li>
+<li>Wire <code>arrange</code>, <code>learn</code> and save into the open phase (<code>AppState.fs</code> plus the closure in <code>OpenOrder.fs</code>). After 3, 4 and 5 land, because it touches <code>AppState.fs</code> too.</li>
+<li>Sim files and <code>OpenOrderSimTests.fs</code>. Can start after step 3 fixes the types; owns only <code>SageFs.Simulation/OpenOrder*.fs</code> and the one test file.</li>
+<li>Host-tier fixture and outcome gate. Needs 6.</li>
+<li>Docs: <code>docs/fsi warmup.md</code> and <code>docs/warmup-design-next.md</code> (their status notes), and the roadmap line. Do not edit <code>scripts/roadmap/RoadmapItems.fs</code> except through the roadmap's own process.</li>
+</ol>
+<p>Parallel: 3 with 5; 7 with 4 and 5; 8 with 7. Serial: 2, then 6.</p>
+<h2 id="measure-first">Measure first</h2>
+<p>Question: how often does a real project need a second pass, and what share of the opens phase do the fallback evals take?</p>
+<p>Experiment. After step 2's traced function, log one line per warmup: names, rounds used, <code>OpenEvals</code>, evals that were single fallbacks, and the wall time of the opens phase (a <code>Stopwatch</code> around the call, not the cumulative <code>sw</code>). Create a session, once cold and once with the replay cache hit, on: <code>samples/counter</code>, <code>SageFs.Simulation</code>, <code>SageFs.Core</code>, <code>SageFs.Tests</code>, and <code>~/Work/SageTech</code>. Read the lines from the worker log (<code>&lt;data dir&gt;/workers/&lt;session&gt;.log</code>) and from <code>warmup-context</code>.</p>
+<p>Reading it. If rounds is 1 and fallback evals is 0 on all five, stop: the item solves nothing we have. If fallback evals plus later rounds are under 5 percent of the opens phase, keep steps 2 and 3 as instrumentation and drop the rest. If they are over 15 percent on any real project, go. These cut-offs are my judgment, not a measured threshold. The 5.5 s and 12 s cold numbers in <code>docs/repl-loop-benchmarks.md</code> carry no open breakdown, so I have no basis today to say which side we are on.</p>
+<h3 id="run-2026-10-26-agent-load-order">Run 2026-10-26, agent-load-order</h3>
+<p>Ran in the item worktree at master 1cbf8fc3, with one session per project and the worker logs and replay caches those sessions wrote. The traced function from step 2 did not exist yet and <code>WarmUp.fs</code> was outside this agent's file set, so rounds were read from the worker log's batch-failure lines and from checking every plan name against what FSI top level can resolve.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Project</th>
+<th style="text-align: right;">Plan names</th>
+<th style="text-align: right;">Rounds</th>
+<th style="text-align: right;">Eval calls</th>
+<th style="text-align: right;">Fallback singles</th>
+<th style="text-align: right;">Names that never open</th>
+<th style="text-align: right;">Relative-open edges in sources</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">samples/counter</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0 of 1 file</td>
+</tr>
+<tr>
+<td style="text-align: left;">SageFs.Core</td>
+<td style="text-align: right;">123</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0 of 333 files</td>
+</tr>
+<tr>
+<td style="text-align: left;">SageFs.Simulation</td>
+<td style="text-align: right;">198</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">44</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0 of 142 files</td>
+</tr>
+<tr>
+<td style="text-align: left;">SageFs.Tests</td>
+<td style="text-align: right;">not sessioned, no build in this worktree</td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;">0 of 978 files</td>
+</tr>
+<tr>
+<td style="text-align: left;">~/Work/SageTech</td>
+<td style="text-align: right;">not measured, outside this agent's workspace</td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+<td style="text-align: right;"></td>
+</tr>
+</tbody>
+</table>
+<p>The only project whose retry fires is SageFs.Simulation, and its cause is a discovery gap, not an order problem. Two names, <code>ConfirmationGateSim</code> and <code>ReflectionReadSim</code>, are bare opens of modules that live directly inside <code>namespace SageFs.Simulation</code>, scraped from indented <code>open</code> lines inside sibling nested modules. Discovery adds only first-segment root namespaces (<code>SageFs</code>), so <code>SageFs.Simulation</code> never enters the plan and the bare names can never resolve at FSI's top level. They fail every start, each poisons one chunk of 8, and the measured cost is 19 wasted eval calls out of 44 (about 43 percent of the eval calls, about 23 percent of the opens phase by the log's own durations) plus two warning lines on every start. Learning the order cannot fix them: a name that never opens never earns a rank, and the plan never contains the namespace that would make it resolvable.</p>
+<p>No project in this tree has this plan's true second-pass edge (a bare relative namespace open, <code>open Inner</code> in a file under <code>namespace Outer</code>, resolvable only after <code>open Outer</code> has run). A static scan found zero such edges in 1,454 source files across the four in-repo projects, and the live check showed every plan name in SageFs.Core and samples/counter resolved on its first pass.</p>
+<p>Reading, against this plan's own cut-offs: no project needs a second pass that learning could fix, so wiring the learning into the open phase would change nothing measurable today. The waste that does exist has two candidate fixes, both in files outside that agent's set: <code>OpenReplay.resolveWarmupOpens</code> could drop bare names that can never resolve at top level (one more <code>DroppedOpenReason</code> case), or discovery could add full namespace paths to the plan (which needs the schema 6 bump from step 5). Either removes the Simulation waste outright; the second also turns relative namespace opens into round 2 successes that learning could then rank.</p>
+<h3 id="outcome">Outcome</h3>
+<p>Stopped here. The premise (a second pass that a learned order would remove) was not borne out on any project I could measure, so the item stays unbuilt and the code stays on <code>archive/2026-11-07/rescue-load-order</code>. The Simulation waste above is real and small (two names, two warning lines per start) and has its own two fixes, which belong to whoever next works on <code>faster-time-to-ready</code>, not to this item.</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The premise may be false on our projects (step 1 exists for that).</li>
+<li>A stale rank is harmless: opening a name later never breaks an open that succeeded earlier. The file could grow, and <code>learn</code> bounds it by keeping only names present in the current plan.</li>
+<li><code>AppState.fs</code> budget ratchet: the wiring must fit. Check with <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Shares the opens loop, <code>WarmUp.fs</code> and the AppState warmup region with <code>faster-time-to-ready</code>. Land that plan's timing fix and <code>WarmupStageTimes</code> first, then this one, or the two collide in the same 100 lines.</li>
+<li>Depends on nothing else. Nothing depends on it, though a precompiled-opens experiment in <code>faster-time-to-ready</code> would reuse the learned order.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S to M, about a week if step 1 says go, because the pure core is small and the cost is in the sim, the fixture and the schema bump. A stop at step 1 costs a day.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Is the retry you mean the open retry in <code>WarmUp.openWithRetryRichCore</code>? I found no project-level retry. Recommendation: treat it as the open retry, and if there is another one, name the log line.</li>
+<li>Where should the memory live: the project's <code>.SageFs/</code> next to the replay cache, or the data directory? Recommendation: <code>.SageFs/</code>. Both describe one project, and the gitignore test already guards that directory.</li>
+<li>May step 1 end the item? Recommendation: yes, with the 5 and 15 percent cut-offs above. Answered 2026-11-07: yes. The measurement ended it.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

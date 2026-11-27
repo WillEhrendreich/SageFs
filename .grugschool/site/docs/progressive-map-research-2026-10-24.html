@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Progressive map for SageFs: research, 2026-10-24</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="progressive-map-for-sagefs-research-2026-10-24">Progressive map for SageFs: research, 2026-10-24</h1>
+<p>The ask, from a user reviewing agent sessions: &ldquo;I think what would work best is to not offer the AI a
+complete map but let it progressively get it. Projects -&gt; Namespaces -&gt; Modules -&gt; Types and
+Functions. And then for a given type/function, references.&rdquo; Research question: what would this mean
+inside SageFs, where does it apply best, and what prior art (compiler design, data-oriented design,
+memoized caching) already points the way.</p>
+<h2 id="what-already-exists-the-ladder-is-half-built">1. What already exists (the ladder is half-built)</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Rung</th>
+<th style="text-align: left;">Existing surface</th>
+<th style="text-align: left;">Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Projects</td>
+<td style="text-align: left;">Project classification with roles, per solution snapshot</td>
+<td style="text-align: left;"><code>SageFs.Core/ProjectLoading.fs:104</code> (<code>ProjectRole</code>), <code>:1117</code> <code>classifyProject</code>, <code>:1142</code> <code>classifyProjects</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Namespaces / Modules / Types, lazily expanded</td>
+<td style="text-align: left;">The VS Code Type Explorer tree: icons per kind, <code>drillableKinds = {Namespace; Module; Class; Struct; Interface; Enum; Union; Type}</code> as expandable nodes, members as leaves, <code>getChildren</code> fetching per node</td>
+<td style="text-align: left;"><code>sagefs-vscode/src/TypeExplorerProvider.fs:36</code> (<code>drillableKinds</code>), <code>:91-94</code> (<code>exploreAndParse</code> calls <code>Client.exploreCompletions</code>), <code>:122</code> (<code>getChildren</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">The daemon-side data for that tree</td>
+<td style="text-align: left;"><code>exploreCompletions</code> on the client, backed by the daemon's completion/explore path (the worker already answers <code>GetCompletions</code>)</td>
+<td style="text-align: left;"><code>sagefs-vscode/src/TypeExplorerProvider.fs:94</code>; <code>SageFs.Core/HttpWorkerClient.fs:34</code> (<code>WorkerMessage.GetCompletions</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Types and functions, ranked rather than dumped</td>
+<td style="text-align: left;"><code>discover_features</code> returns a ranked list plus context and counts, never the catalogue</td>
+<td style="text-align: left;"><code>SageFs.Core/Features/FeatureDiscovery.fs:46</code> (<code>DiscoveryReport</code>: <code>Suggestions</code>, <code>ContextSummary</code>, <code>TotalKnownFeatures</code>), <code>:68</code> (<code>Boosted of relevance * whyNow</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">References (usages)</td>
+<td style="text-align: left;">Real FCS symbol-use resolution already exists, but private to hot reload: symbol uses, declaration lines, hidden-use computation</td>
+<td style="text-align: left;"><code>SageFs.Core/Features/ReloadPlanning.fs:1222</code> (<code>symbolUsesOfAsync</code>), <code>:1258-1260</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Symbol or coverage line -&gt; location</td>
+<td style="text-align: left;">Coverage annotations keyed by file plus definition line</td>
+<td style="text-align: left;"><code>SageFs.Core/Features/LiveTestingTypes.fs:537</code> (<code>DefinitionLine</code>), <code>:3183</code> (lookup by file and line)</td>
+</tr>
+<tr>
+<td style="text-align: left;">One symbol's next fact on demand</td>
+<td style="text-align: left;"><code>nudge_value</code> resolves a value's address to edit it in place</td>
+<td style="text-align: left;"><code>SageFs/McpNudge.fs</code> (route named in <code>scripts/roadmap/RoadmapItems.fs:112</code> landmark)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test names, filtered not listed</td>
+<td style="text-align: left;"><code>list_tests</code> with <code>pattern</code> and <code>file_path</code></td>
+<td style="text-align: left;">tool contract in <code>SageFs/McpTools.fs</code></td>
+</tr>
+</tbody>
+</table>
+<p>The editor has therefore been building this ladder for humans for a while; agents get pieces of it
+(<code>discover_features</code>, <code>list_tests</code>, <code>get_available_projects</code>) but no single walking tool.</p>
+<h2 id="what-the-compilers-do-the-analogues-that-matter">2. What the compilers do (the analogues that matter)</h2>
+<ol>
+<li><strong>Resolve, do not enumerate.</strong> Name resolution in FCS and Roslyn walks a scope chain; nobody
+materialises the whole symbol table to answer &ldquo;what is this&rdquo;. The agent equivalent: a query by
+name should resolve through the rungs internally, so &ldquo;signature and references for <code>Foo.bar</code>&rdquo; is
+one call, while browsing remains available for orientation.</li>
+<li><strong>Cache keyed by content or snapshot, invalidate by difference.</strong> Incremental builds keep
+per-unit state and re-do only the dirty unit. SageFs already has this at file level: the parse
+cache is keyed by path plus file text, so an edit invalidates itself by construction
+(<code>SageFs.Core/Middleware/CompilationContext.fs:58</code> <code>FileCache: Map&lt;string, string * FileStructure&gt;</code>,
+<code>:180</code> <code>parseFileStructureCached</code>).</li>
+<li><strong>Intern names, index symbols.</strong> Compilers store names once and refer to them by handle. The
+agent-facing map should be a flat table of <code>{parent; kind; name; detail}</code> per build snapshot with
+integer handles, not a tree of objects that has to be rebuilt and re-serialised per request.</li>
+<li><strong>Wire what changed, not what exists.</strong> SageFs's SSE dedup already is this: one key built from a
+monotonic version plus cached counters, appended by hand, no reflection and no per-entry
+formatting (<code>SageFs/SageFsSseDedup.fs:40-50</code>, and it reads <code>RecentOutput.Version</code> first).</li>
+</ol>
+<h2 id="data-oriented-shape-for-the-map-itself">3. Data-oriented shape for the map itself</h2>
+<ul>
+<li><strong>Storage:</strong> one flat array per session-solution snapshot. Rows: interned name id, kind (a small
+closed set matching <code>drillableKinds</code>), parent handle, and a detail id (signature or summary).
+Siblings of a node are an index range; a &ldquo;children&rdquo; call returns one slice of the array, so a
+rung is a view, not a query plan.</li>
+<li><strong>Chunking:</strong> children fetched as <code>parent + offset + limit</code>, each chunk capped at the house byte
+budget, with the sibling count in the reply so the caller can page (the same shape as
+<code>get_recent_fsi_events</code> count and <code>RecentOutput</code>'s ring capacity of 500 at <code>TuiEvent.fs:176</code>).</li>
+<li><strong>Invalidation:</strong> key the whole index by the build/snapshot version. Hot reload already knows
+which declarations moved (<code>ReloadPlanning</code> computes declaration lines for exactly this reason), so
+an edit can dirty the subtree instead of the table.</li>
+<li><strong>Answers derived, not stored:</strong> a type's &ldquo;references&rdquo; are computed by FCS on demand (rung 5) and
+memoised per (symbol, snapshot), because storing them means invalidating them on every keystroke.</li>
+</ul>
+<h2 id="memoization-what-exists-what-is-worth-adding">4. Memoization: what exists, what is worth adding</h2>
+<p>Have (all measured or in-tree):</p>
+<ul>
+<li>content-keyed parse memo (<code>CompilationContext.FileCache</code>);</li>
+<li>id-indexed, byte-budgeted eval history with per-event summaries of about 310 characters and cell
+recall (<code>SageFs.Core/Features/EvalStore.fs:1</code>; measured 2026-10-24, see section 7);</li>
+<li>version-keyed SSE dedup (<code>SageFsSseDedup.fs:40</code>);</li>
+<li>content hashes for rendered graphs (this note first cited <code>SageFs/DocsRender.fs</code>, which is not in the tree
+or in git history, so the hash field is unverified; the cohort list content hashes decision is in
+<code>docs/decisions.md</code>);</li>
+<li>bounded replies with an explicit notice (<code>SageFs.Core/Features/EvalResultSummary.fs</code>, capped at
+4,000 characters, pinned by <code>SageFs.Tests/EvalResultSummaryTests.fs</code>).</li>
+</ul>
+<p>Worth adding (the map's own caches):</p>
+<ul>
+<li>the flat name index per snapshot (build it once per solution/build event, not per request);</li>
+<li>memoised references per (symbol handle, snapshot) with the snapshot in the key, so a patch
+invalidates the memo the same way <code>FileCache</code> does;</li>
+<li>a repeat-aware transport for the map itself: if a client asks for the same chunk it already holds,
+send the chunk id and count (the <code>SageFsSseDedup</code> idea applied to tool replies).</li>
+</ul>
+<h2 id="where-it-applies-best-ranked">5. Where it applies best (ranked)</h2>
+<ol>
+<li><strong>An MCP tool family over the existing type-explorer data.</strong> The tree, the drillable set and the
+<code>exploreCompletions</code> data source already exist for the editor; agents should get the same ladder
+as tools: list children of a handle (or by name), describe one symbol, then references. Smallest
+delta in the system, one shared implementation for human and agent, and it retires the
+&ldquo;GetDynamicTools namespace dump&rdquo; pattern on the harness side by giving agents a bounded door.</li>
+<li><strong>Rung 5, references, as its own capped tool.</strong> The engine is <code>ReloadPlanning.symbolUsesOfAsync</code>
+(FCS, real usages, declaration lines). Expose it per symbol with a top-N result and a note that
+says how to get the rest. This is the only rung whose engine is not yet reachable from a tool.</li>
+<li><strong><code>discover_features</code> stays the orientation rung</strong> (it already ranks by session state and reports
+<code>TotalKnownFeatures</code> rather than the catalogue) and should gain links: each suggestion can name
+the handle its feature lives in, so orientation flows into walking.</li>
+<li><strong><code>list_tests</code>-style filters anywhere a set is large:</strong> already the house pattern; new list-shaped
+tools should copy it rather than invent paging.</li>
+<li><strong>Not the dashboard panels or the eval surfaces.</strong> Those were measured bounded this week
+(4,000-character reply cap with notice, 310-character history lines). Nothing to change there.</li>
+</ol>
+<h2 id="contracts-to-write-down-before-building">6. Contracts to write down before building</h2>
+<ul>
+<li>Per-rung byte cap in one named home, and a per-tool result-size ratchet in the default tier (the
+same enforcement class as the endpoint registry and timeout ratchets, which caught real
+violations in this very release cycle).</li>
+<li>Skippable levels: every rung accepts a name query, not only a parent handle, so a caller never
+walks five levels to reach one function.</li>
+<li>Sibling context in every children reply (counts and next-page handle) so navigation never has to
+climb up to re-orient.</li>
+<li>Auto-compact: if the whole set fits the cap, return it whole; paginate only past it.</li>
+<li>Every reply carries the snapshot/version it came from, so a client can tell a stale walk from a
+fresh one (the house rule about freshness receipts).</li>
+</ul>
+<h2 id="measured-context-2026-10-24-sizes-through-the-daemons-own-mcp-endpoint">7. Measured context (2026-10-24, sizes through the daemon's own MCP endpoint)</h2>
+<p>A 50,000-character eval returned a 4,290-character result item (4,000 cap plus notice) and a
+217-character tail; <code>get_recent_fsi_events</code> returned a 310-character line carrying cell id <code>#0</code>;
+journal and filmstrip replies were 227 and 182 bytes. The reported 125KB namespace dump had zero
+matches in this repository and is harness-side. Conclusion: the reply surfaces are already
+progressive; the gap is navigation over the symbol map, which is what this document scopes.</p>
+<h2 id="open-questions">8. Open questions</h2>
+<ul>
+<li>Whether <code>exploreCompletions</code>'s server entry point is a tool or a route (confirm at implementation
+time; the client symbol is <code>SageFsClient.exploreCompletions</code>).</li>
+<li>Whether the flat index should be built in the worker (where FCS contexts already live) and served
+to the daemon, or in the daemon from worker replies; the worker keeps the FCS cost off the daemon
+loop either way.</li>
+<li>The byte caps themselves (they belong in the named tunables home, measured against the chunk sizes
+the type explorer already requests).</li>
+</ul>
+<h2 id="revision-after-the-roast-and-the-probes-2026-10-24-supersedes-4-6-where-they-differ">9. Revision after the roast and the probes (2026-10-24, supersedes §4-§6 where they differ)</h2>
+<p>Probed and read before any code. This section is the plan of record; the sections above stay as
+evidence.</p>
+<p><strong>Overturned: &ldquo;the references engine exists&rdquo;.</strong> <code>ReloadPlanning.symbolUsesOfAsync</code> takes a source
+string, builds a synthetic <code>reload-planning-check-N.fs</code>, and resolves through
+<code>GetProjectOptionsFromScript</code>, under <code>Timeouts.reloadPlanningCheck</code> with an explicit fallback to
+identifier-name reading. That is file-scoped approximation for patch planning. Project-wide uses are
+NEW worker work: a protocol message, a project context, and a reply that states its scope
+(&ldquo;file-scoped (n)&rdquo; versus &quot;project-wide (n)&quot;), because an agent that hears a bare count will trust
+it. Rung 5 is a feature, not an exposure.</p>
+<p><strong>Overturned: integer handles as the public key.</strong> The engine that exists is name-keyed:
+<code>exploreQualifiedName</code> (SageFs/Mcp.fs:2184) sends <code>&lt;qualifiedName&gt;.</code> to the worker as
+<code>GetCompletions</code> and prints members; the extension posts the same shape to <code>/api/completions</code> and
+parses <code>{ completions: [{label, kind, insertText, detail?}], count}</code> (SageFsClient.fs:786-794).
+<code>POST /api/explore</code> (McpServer.fs:4215) is the same engine through <code>exploreNamespace</code>. Decision:
+qualified NAME paths are the public key (they survive edits, which integer handles do not), and any
+index built later is an internal memo keyed by snapshot, never the reply's identity.</p>
+<p><strong>The history nobody put in the plan.</strong> <code>explore_namespace</code>, <code>explore_type</code> and <code>get_completions</code>
+were NEVER registered tools: <code>discover_features</code> advertised six names <code>tools/list</code> never had, and
+the fix sealed the surface (docs/decisions.md:1351). The names sit in
+<code>SageFs.Core/Affordances.fs</code> <code>RetiredTool</code>; <code>RetiredToolNameTests</code> scans docs for them;
+<code>ToolSurfaceHonestyTests</code> fails if discovery, affordances or <code>docs/mcp-tools.md</code> disagree with the
+registered set or name a retired tool. Consequences: (a) slice 1 must use a FRESH registered name,
+not resurrect a retired one; (b) the enforcement this plan needs already exists and is inherited:
+docs cannot drift from the registry without a red default-tier test, which is the exact
+&ldquo;correct by construction&rdquo; answer for the tool surface; (c) a prior audit already flagged Readme
+capability rows claiming MCP completion/type-explorer that are not MCP tools
+(outcome-gate-sweep.md, row 9a); registering honestly is what closes that row.</p>
+<p><strong>Probe results.</strong> <code>POST /api/explore {&quot;name&quot;: ...}</code> answers HTTP 200 with the house refusal when no
+session is bound (&quot;No active session. Use get_available_projects, then ...&quot;), i.e. the route is
+session-routed exactly like the tools. The engine's current output is unbounded plain text (one line
+per completion, no count, no paging) (<code>SageFs/Mcp.fs:2193-2201</code>), so the bound is genuinely missing
+and is the product this plan adds.</p>
+<h3 id="how-this-stays-true-structural-enforcement">How this stays true (structural enforcement)</h3>
+<ol>
+<li>One builder constructs every ladder reply (caps, counts, snapshot, name path attached by the
+builder; raw lists cannot be sent; module-private constructors), the <code>EvalResultSummary</code>
+doctrine pushed into types.</li>
+<li>One shared <code>LadderContract</code> F# file compiled into .NET and into the Fable extension, so kinds and
+caps have one source for both sides.</li>
+<li>Registration is the gate: a tool joins <code>SageFsTools</code> plus its <code>docs/mcp-tools.md</code> row in the same
+change or <code>ToolSurfaceHonestyTests</code> goes red; <code>RetiredToolNameTests</code> forbids the six old names.
+The rest of a tool's declarations (gate domain, name, routing kind, class) are listed in order in
+<code>docs/mcp-tools.md</code> under &ldquo;Adding a tool&rdquo;, so each slice registers once.</li>
+<li>Every numeric budget lives in <code>TestTimeouts</code>/the budget tables and only ratchets down; a
+per-tool result-size row per new tool.</li>
+<li>Each slice ships its exit test in the default tier as a plain <code>[&lt;Tests&gt;]</code> case, verified through
+a SageFs session receipt (TRUST <code>ran=registered</code>), never a filter-only gate.</li>
+<li>The plan itself lives under a &ldquo;reopen it if&rdquo; clause in <code>docs/decisions.md</code> once adopted, and its
+size claims carry committed probe scripts, so the document cannot outlive its evidence.</li>
+</ol>
+<h3 id="slices-one-surface-one-exit-test-each">Slices (one surface, one exit test each)</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Slice</th>
+<th style="text-align: left;">Deliverable</th>
+<th style="text-align: left;">Exit test (default tier)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">1</td>
+<td style="text-align: left;"><code>list_members</code> (fresh name): bounded member listing of a qualified name, count and paging footer, session-routed through the existing engine</td>
+<td style="text-align: left;">registry contains the tool and its docs row; a 500-member fixture reply is capped and carries the count; no retired name appears in its description</td>
+</tr>
+<tr>
+<td style="text-align: left;">2</td>
+<td style="text-align: left;">Kind grouping and sibling counts matching <code>drillableKinds</code>; skill teaches the ladder</td>
+<td style="text-align: left;">reply shape test; skill-mentions-tool guard</td>
+</tr>
+<tr>
+<td style="text-align: left;">3</td>
+<td style="text-align: left;">References tool: new worker message, project-scoped, scope stated in the reply</td>
+<td style="text-align: left;">scope line asserted both ways; failure states the budget used</td>
+</tr>
+<tr>
+<td style="text-align: left;">4</td>
+<td style="text-align: left;">Name-path resolution fallback for stale references</td>
+<td style="text-align: left;">stale name resolves, test pins the fallback</td>
+</tr>
+<tr>
+<td style="text-align: left;">5</td>
+<td style="text-align: left;">Result-size ratchet rows for the family; wire the Readme capability row (closes outcome-gate-sweep 9a)</td>
+<td style="text-align: left;">ratchet table contains the rows; capability table matches the registry</td>
+</tr>
+</tbody>
+</table>
+<p>Status, 2026-10-25: slices 1 and 2 are built. Slice 2 first shipped with two groups (drillable and leaf)
+because the worker sent display names only and the daemon guessed a kind from the shape of the name, so
+<code>Cons</code> and <code>Empty</code> under <code>List</code> counted as drillable. The worker now carries the compiler's own kind and a
+true total (<code>CompletionTotal</code>, exact or at least N), so the reply counts classes, modules, methods and so
+on. Two limits remain. The completions request still passes an empty word, so a partial identifier gets the
+50 shortest names in scope. And a total is only marked &ldquo;at least&rdquo; past the wire ceiling of 2,000 members,
+which none of the sets measured reached.</p>
+<p>Slice 3, 2026-10-25: <code>list_references</code> is built, and the probe the plan asked for said yes. Project-wide uses
+are reachable in the worker: it already holds each project's compiler options (<code>CheckOptions</code>, the same ones the
+caller check on a save uses) and <code>FSharpCheckProjectResults.GetAllUsesOfAllSymbols</code> resolves every use, so the
+worker message <code>GetReferences</code> checks the session's projects and keeps the uses whose full name equals the name
+asked for. Measured on 2026-10-25 against a daemon built from this tree, on a machine at load average 18 to 26,
+Debug build: SageFs.Core alone (330 files) 23.5 s cold and 0.7 s warm; the SageFs.Tests session (8 projects,
+17,379 tests) 7 of 8 projects in the 60 s budget, then the last, the test project, in 41 s on the second ask, then
+3.7 s warm. Two things the first run got wrong are fixed and pinned. The caller check's checker keeps three
+projects, so a session of eight evicted each project before the next ask came back to it and every ask started
+from nothing; the references checker has its own cache of 12 (<code>SAGEFS_REFERENCES_PROJECT_CACHE</code>). The test
+project came first in session order and used the whole budget before any other project was reached; the projects
+are now tried smallest first. The reply's first line is the scope (project-wide, partial naming the projects not
+reached, or unavailable with the reason) and is derived in one place, <code>ReferenceReply.ofAnswer</code>; one budget
+(<code>Timeouts.referencesCheck</code>, <code>SAGEFS_REFERENCES_CHECK_SECONDS</code>, 60 s) covers all projects together, and a skipped
+project's line states the budget and the time spent. Not done: no file-scoped answer exists. The tool takes a name
+with no file, so the only file-scoped engine (<code>ReloadPlanning.symbolUsesOfAsync</code>) has no file to run on. Not proved: that a check cut off partway through one project keeps its partial work (the evidence is
+that finished projects stay checked). Cost: the worker holding all eight projects was at 4.5 GB resident.</p>
+<p>Reopen it if: the <code>GetCompletions</code> route cannot express true children (fuzzy prefix instead of
+members), in which case slice 1 shrinks to <code>list_members</code> on namespaces only and the index question
+returns to this document with a measured symbol census.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

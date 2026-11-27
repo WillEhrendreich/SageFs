@@ -1,0 +1,364 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/SourceState.fs</title></head><body>
+<p><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/SourceState.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  // ── SourceState: is the build this session runs behind the files on disk? ─────────
+<a id="L6"></a>   6  //
+<a id="L7"></a>   7  // Two different facts sit next to each other on every status surface, and a reader must not confuse them:
+<a id="L8"></a>   8  //
+<a id="L9"></a>   9  //   * `ReplFreshness` (SessionReload.fs): the REPL is BEHIND THE APP. A save was patched into the running app by a
+<a id="L10"></a>  10  //     metadata delta, and the FSI host the REPL and the tests run in kept the build from before it.
+<a id="L11"></a>  11  //   * `SourceState` (this file): the DISK IS AHEAD OF THE BUILD. A file the build was made from was written after that
+<a id="L12"></a>  12  //     build, so the host (and the tests in it) run code that is not what the files say.
+<a id="L13"></a>  13  //
+<a id="L14"></a>  14  // They can be true together, apart, or not at all. Neither implies the other.
+<a id="L15"></a>  15  //
+<a id="L16"></a>  16  // The decision is a pure function of what an edge read (when the worker loaded its build, when the build&#39;s output was
+<a id="L17"></a>  17  // written, when each source file was written) and of the session&#39;s rebuild record. Every IO failure arrives as a CASE
+<a id="L18"></a>  18  // (`StampRead.Unreadable`, `LoadedAt.NotReported`, `ProjectEvidence.NotInspectable`), so &quot;could not tell&quot; is its own
+<a id="L19"></a>  19  // answer and can never be read as &quot;in sync&quot;.
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// A file&#39;s last-write time as the edge read it. A read that failed is a case, never a missing value.
+<a id="L22"></a>  22  [&lt;RequireQualifiedAccess&gt;]
+<a id="L23"></a>  23  type StampRead =
+<a id="L24"></a>  24    | Written of at: DateTime
+<a id="L25"></a>  25    | Unreadable of reason: string
+<a id="L26"></a>  26  
+<a id="L27"></a>  27  /// One file and what the edge read of it.
+<a id="L28"></a>  28  type StampedFile = { Path: string; Stamp: StampRead }
+<a id="L29"></a>  29  
+<a id="L30"></a>  30  /// What the edge found out about one project the session loaded.
+<a id="L31"></a>  31  [&lt;RequireQualifiedAccess&gt;]
+<a id="L32"></a>  32  type ProjectEvidence =
+<a id="L33"></a>  33    /// The project&#39;s build output, and every file that builds into it (the project file included).
+<a id="L34"></a>  34    | Inspected of project: string * output: StampedFile * sources: StampedFile list
+<a id="L35"></a>  35    /// What builds into it could not be listed (project file unreadable or unparsable, a wildcard item, no loaded
+<a id="L36"></a>  36    /// assembly that the project built).
+<a id="L37"></a>  37    | NotInspectable of project: string * reason: string
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  /// When the worker loaded the build it runs.
+<a id="L40"></a>  40  [&lt;RequireQualifiedAccess&gt;]
+<a id="L41"></a>  41  type LoadedAt =
+<a id="L42"></a>  42    | Reported of at: DateTime
+<a id="L43"></a>  43    | NotReported of reason: string
+<a id="L44"></a>  44  
+<a id="L45"></a>  45  /// Why a file counts as changed.
+<a id="L46"></a>  46  [&lt;RequireQualifiedAccess&gt;]
+<a id="L47"></a>  47  type StaleBecause =
+<a id="L48"></a>  48    /// The file was written after the build this session runs was made.
+<a id="L49"></a>  49    | EditedAfterBuild of editedAt: DateTime * builtAt: DateTime
+<a id="L50"></a>  50    /// A newer build of the project exists on disk than the one this session loaded.
+<a id="L51"></a>  51    | RebuiltAfterLoad of builtAt: DateTime * loadedAt: DateTime
+<a id="L52"></a>  52  
+<a id="L53"></a>  53  type StaleFile = { Path: string; Because: StaleBecause }
+<a id="L54"></a>  54  
+<a id="L55"></a>  55  /// Why nothing can be said about the build. Each case names what is missing.
+<a id="L56"></a>  56  [&lt;RequireQualifiedAccess&gt;]
+<a id="L57"></a>  57  type UnknownReason =
+<a id="L58"></a>  58    /// Nobody looked: the receipt was read without a source check.
+<a id="L59"></a>  59    | NotAssessed
+<a id="L60"></a>  60    /// The session loaded no project, so there is no build to be behind.
+<a id="L61"></a>  61    | NoProjectLoaded
+<a id="L62"></a>  62    /// The worker did not say when it loaded its build.
+<a id="L63"></a>  63    | LoadTimeNotReported of reason: string
+<a id="L64"></a>  64    /// A file&#39;s write time could not be read.
+<a id="L65"></a>  65    | Unreadable of path: string * reason: string
+<a id="L66"></a>  66    /// What builds into a project could not be listed.
+<a id="L67"></a>  67    | NotInspectable of project: string * reason: string
+<a id="L68"></a>  68  
+<a id="L69"></a>  69  [&lt;RequireQualifiedAccess&gt;]
+<a id="L70"></a>  70  type SourceState =
+<a id="L71"></a>  71    /// Nothing the build was made from has been written since the build the session runs. `builtAt` is the oldest
+<a id="L72"></a>  72    /// build among the session&#39;s projects; `filesChecked` is how many files were compared.
+<a id="L73"></a>  73    | InSync of builtAt: DateTime * filesChecked: int
+<a id="L74"></a>  74    /// These files changed on disk after the build the session runs.
+<a id="L75"></a>  75    | Stale of changed: StaleFile list
+<a id="L76"></a>  76    /// A rebuild is in progress. The old worker keeps serving the build from before it.
+<a id="L77"></a>  77    | Rebuilding of since: DateTime
+<a id="L78"></a>  78    /// Could not tell, and why. Never to be read as in sync.
+<a id="L79"></a>  79    | Unknown of reason: UnknownReason
+<a id="L80"></a>  80  
+<a id="L81"></a>  81  /// The directory a session works in, as a card knows it. A session that reported none has none to be relative to.
+<a id="L82"></a>  82  [&lt;RequireQualifiedAccess&gt;]
+<a id="L83"></a>  83  type WorkingDirectory =
+<a id="L84"></a>  84    | Reported of path: string
+<a id="L85"></a>  85    | NotReported
+<a id="L86"></a>  86  
+<a id="L87"></a>  87  /// What a card says about the build when it is not known to be current: one short sentence a reader takes in at a glance, and
+<a id="L88"></a>  88  /// the detail (when, and which files) to keep behind a disclosure. Paths are relative to the session&#39;s working directory.
+<a id="L89"></a>  89  [&lt;RequireQualifiedAccess&gt;]
+<a id="L90"></a>  90  type CardNote =
+<a id="L91"></a>  91    /// The build is current, or there is no build to be behind. The card says nothing.
+<a id="L92"></a>  92    | NothingToSay
+<a id="L93"></a>  93    | Note of headline: string * details: string list
+<a id="L94"></a>  94  
+<a id="L95"></a>  95  [&lt;RequireQualifiedAccess&gt;]
+<a id="L96"></a>  96  module SourceState =
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// How many changed files a sentence names before it says how many more there are.
+<a id="L99"></a>  99    let private namedInSentence = 5
+<a id="L100"></a> 100  
+<a id="L101"></a> 101    /// How many lines of detail a card lists before it says how many more there are.
+<a id="L102"></a> 102    let detailLines = 20
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    let private clock (at: DateTime) = at.ToString(&quot;yyyy-MM-dd HH:mm:ss&#39;Z&#39;&quot;)
+<a id="L105"></a> 105  
+<a id="L106"></a> 106    let private stamp (file: StampedFile) : Result&lt;DateTime, string&gt; =
+<a id="L107"></a> 107      match file.Stamp with
+<a id="L108"></a> 108      | StampRead.Written at -&gt; Result.Ok at
+<a id="L109"></a> 109      | StampRead.Unreadable reason -&gt; Result.Error reason
+<a id="L110"></a> 110  
+<a id="L111"></a> 111    /// What one project says: the files that changed after the build it ran, what it could not read, and how many files it
+<a id="L112"></a> 112    /// compared.
+<a id="L113"></a> 113    type private Reading =
+<a id="L114"></a> 114      { Changed: StaleFile list
+<a id="L115"></a> 115        Unknown: UnknownReason list
+<a id="L116"></a> 116        Compared: int
+<a id="L117"></a> 117        BuiltAt: DateTime voption }
+<a id="L118"></a> 118  
+<a id="L119"></a> 119    let private readProject (loadedAt: DateTime) (evidence: ProjectEvidence) : Reading =
+<a id="L120"></a> 120      match evidence with
+<a id="L121"></a> 121      | ProjectEvidence.NotInspectable (project, reason) -&gt;
+<a id="L122"></a> 122        { Changed = []; Unknown = [ UnknownReason.NotInspectable (project, reason) ]; Compared = 0; BuiltAt = ValueNone }
+<a id="L123"></a> 123      | ProjectEvidence.Inspected (_, output, sources) -&gt;
+<a id="L124"></a> 124        match stamp output with
+<a id="L125"></a> 125        | Result.Error reason -&gt;
+<a id="L126"></a> 126          { Changed = []; Unknown = [ UnknownReason.Unreadable (output.Path, reason) ]; Compared = 0; BuiltAt = ValueNone }
+<a id="L127"></a> 127        | Result.Ok builtAt -&gt;
+<a id="L128"></a> 128          let outputChange =
+<a id="L129"></a> 129            match builtAt &gt; loadedAt with
+<a id="L130"></a> 130            | true -&gt; [ { Path = output.Path; Because = StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) } ]
+<a id="L131"></a> 131            | false -&gt; []
+<a id="L132"></a> 132          let readSources =
+<a id="L133"></a> 133            sources
+<a id="L134"></a> 134            |&gt; List.map (fun source -&gt;
+<a id="L135"></a> 135              match stamp source with
+<a id="L136"></a> 136              | Result.Ok editedAt when editedAt &gt; builtAt -&gt;
+<a id="L137"></a> 137                Result.Ok (ValueSome { Path = source.Path; Because = StaleBecause.EditedAfterBuild (editedAt, builtAt) })
+<a id="L138"></a> 138              | Result.Ok _ -&gt; Result.Ok ValueNone
+<a id="L139"></a> 139              | Result.Error reason -&gt; Result.Error (UnknownReason.Unreadable (source.Path, reason)))
+<a id="L140"></a> 140          { Changed = outputChange @ (readSources |&gt; List.choose (function Result.Ok (ValueSome change) -&gt; Some change | _ -&gt; None))
+<a id="L141"></a> 141            Unknown = readSources |&gt; List.choose (function Result.Error reason -&gt; Some reason | _ -&gt; None)
+<a id="L142"></a> 142            Compared = sources.Length
+<a id="L143"></a> 143            BuiltAt = ValueSome builtAt }
+<a id="L144"></a> 144  
+<a id="L145"></a> 145    /// The decision. The rebuild record answers first (a rebuild in progress answers by itself), then there must be a project and
+<a id="L146"></a> 146    /// a load time, then what changed is named, then what could not be read, and only when every part of the evidence checked
+<a id="L147"></a> 147    /// out is the answer InSync. A file that changed outranks one that could not be read: it is the fact someone can act on, and
+<a id="L148"></a> 148    /// the rebuild that fixes it reads the rest again.
+<a id="L149"></a> 149    let decide (rebuild: LastRebuild) (loaded: LoadedAt) (projects: ProjectEvidence list) : SourceState =
+<a id="L150"></a> 150      match rebuild with
+<a id="L151"></a> 151      | LastRebuild.Latest (RebuildOutcome.InProgress since) -&gt; SourceState.Rebuilding since
+<a id="L152"></a> 152      | LastRebuild.NeverRebuilt
+<a id="L153"></a> 153      | LastRebuild.Latest (RebuildOutcome.Succeeded _)
+<a id="L154"></a> 154      | LastRebuild.Latest (RebuildOutcome.FailedStillServing _)
+<a id="L155"></a> 155      | LastRebuild.Latest (RebuildOutcome.FailedNotServing _) -&gt;
+<a id="L156"></a> 156        match projects, loaded with
+<a id="L157"></a> 157        | [], _ -&gt; SourceState.Unknown UnknownReason.NoProjectLoaded
+<a id="L158"></a> 158        | _, LoadedAt.NotReported reason -&gt; SourceState.Unknown (UnknownReason.LoadTimeNotReported reason)
+<a id="L159"></a> 159        | _, LoadedAt.Reported loadedAt -&gt;
+<a id="L160"></a> 160          let readings = projects |&gt; List.map (readProject loadedAt)
+<a id="L161"></a> 161          match readings |&gt; List.collect (fun r -&gt; r.Changed), readings |&gt; List.collect (fun r -&gt; r.Unknown) with
+<a id="L162"></a> 162          | _ :: _ as changed, _ -&gt; SourceState.Stale changed
+<a id="L163"></a> 163          | [], firstUnknown :: _ -&gt; SourceState.Unknown firstUnknown
+<a id="L164"></a> 164          | [], [] -&gt;
+<a id="L165"></a> 165            let oldestBuild = readings |&gt; List.choose (fun r -&gt; match r.BuiltAt with ValueSome at -&gt; Some at | ValueNone -&gt; None) |&gt; List.min
+<a id="L166"></a> 166            SourceState.InSync (oldestBuild, readings |&gt; List.sumBy (fun r -&gt; r.Compared))
+<a id="L167"></a> 167  
+<a id="L168"></a> 168    /// The one wire spelling of each state.
+<a id="L169"></a> 169    let token (state: SourceState) : string =
+<a id="L170"></a> 170      match state with
+<a id="L171"></a> 171      | SourceState.InSync _ -&gt; &quot;InSync&quot;
+<a id="L172"></a> 172      | SourceState.Stale _ -&gt; &quot;Stale&quot;
+<a id="L173"></a> 173      | SourceState.Rebuilding _ -&gt; &quot;Rebuilding&quot;
+<a id="L174"></a> 174      | SourceState.Unknown _ -&gt; &quot;Unknown&quot;
+<a id="L175"></a> 175  
+<a id="L176"></a> 176    /// Stale outranks a rebuild, a rebuild outranks not knowing, and not knowing outranks in sync.
+<a id="L177"></a> 177    let private rank (state: SourceState) : int =
+<a id="L178"></a> 178      match state with
+<a id="L179"></a> 179      | SourceState.InSync _ -&gt; 0
+<a id="L180"></a> 180      | SourceState.Unknown _ -&gt; 1
+<a id="L181"></a> 181      | SourceState.Rebuilding _ -&gt; 2
+<a id="L182"></a> 182      | SourceState.Stale _ -&gt; 3
+<a id="L183"></a> 183  
+<a id="L184"></a> 184    /// The worse of two readings of the same session, for a run that spans both (dispatched at one, finished at the other).
+<a id="L185"></a> 185    /// Two stale readings keep every file either named, each once.
+<a id="L186"></a> 186    let worse (earlier: SourceState) (later: SourceState) : SourceState =
+<a id="L187"></a> 187      match earlier, later with
+<a id="L188"></a> 188      | SourceState.Stale first, SourceState.Stale second -&gt;
+<a id="L189"></a> 189        SourceState.Stale (first @ second |&gt; List.distinctBy (fun file -&gt; file.Path))
+<a id="L190"></a> 190      | _ when rank earlier &gt; rank later -&gt; earlier
+<a id="L191"></a> 191      | SourceState.Unknown _, SourceState.Unknown _ -&gt; earlier
+<a id="L192"></a> 192      | _ -&gt; later
+<a id="L193"></a> 193  
+<a id="L194"></a> 194    let private reasonText (reason: UnknownReason) : string =
+<a id="L195"></a> 195      match reason with
+<a id="L196"></a> 196      | UnknownReason.NotAssessed -&gt; &quot;this receipt was read without a source check&quot;
+<a id="L197"></a> 197      | UnknownReason.NoProjectLoaded -&gt; &quot;the session loaded no project, so there is no build to be behind&quot;
+<a id="L198"></a> 198      | UnknownReason.LoadTimeNotReported detail -&gt; sprintf &quot;the worker did not report when it loaded its build (%s)&quot; detail
+<a id="L199"></a> 199      | UnknownReason.Unreadable (path, detail) -&gt; sprintf &quot;%s could not be read (%s)&quot; path detail
+<a id="L200"></a> 200      | UnknownReason.NotInspectable (project, detail) -&gt; sprintf &quot;what builds into %s could not be listed (%s)&quot; project detail
+<a id="L201"></a> 201  
+<a id="L202"></a> 202    let private reasonKind (reason: UnknownReason) : string =
+<a id="L203"></a> 203      match reason with
+<a id="L204"></a> 204      | UnknownReason.NotAssessed -&gt; &quot;NotAssessed&quot;
+<a id="L205"></a> 205      | UnknownReason.NoProjectLoaded -&gt; &quot;NoProjectLoaded&quot;
+<a id="L206"></a> 206      | UnknownReason.LoadTimeNotReported _ -&gt; &quot;LoadTimeNotReported&quot;
+<a id="L207"></a> 207      | UnknownReason.Unreadable _ -&gt; &quot;Unreadable&quot;
+<a id="L208"></a> 208      | UnknownReason.NotInspectable _ -&gt; &quot;NotInspectable&quot;
+<a id="L209"></a> 209  
+<a id="L210"></a> 210    let private becauseKind (because: StaleBecause) : string =
+<a id="L211"></a> 211      match because with
+<a id="L212"></a> 212      | StaleBecause.EditedAfterBuild _ -&gt; &quot;EditedAfterBuild&quot;
+<a id="L213"></a> 213      | StaleBecause.RebuiltAfterLoad _ -&gt; &quot;RebuiltAfterLoad&quot;
+<a id="L214"></a> 214  
+<a id="L215"></a> 215    let private becauseText (file: StaleFile) : string =
+<a id="L216"></a> 216      match file.Because with
+<a id="L217"></a> 217      | StaleBecause.EditedAfterBuild (editedAt, builtAt) -&gt;
+<a id="L218"></a> 218        sprintf &quot;%s (edited %s, the build is from %s)&quot; file.Path (clock editedAt) (clock builtAt)
+<a id="L219"></a> 219      | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) -&gt;
+<a id="L220"></a> 220        sprintf &quot;%s (a build from %s exists, this session loaded at %s)&quot; file.Path (clock builtAt) (clock loadedAt)
+<a id="L221"></a> 221  
+<a id="L222"></a> 222    /// What the state says, in a sentence a reader can act on without knowing the history.
+<a id="L223"></a> 223    let describe (state: SourceState) : string =
+<a id="L224"></a> 224      match state with
+<a id="L225"></a> 225      | SourceState.InSync (builtAt, checkedFiles) -&gt;
+<a id="L226"></a> 226        sprintf &quot;Nothing the build was made from has changed since the build (%s); %d file(s) compared.&quot; (clock builtAt) checkedFiles
+<a id="L227"></a> 227      | SourceState.Stale changed -&gt;
+<a id="L228"></a> 228        let named =
+<a id="L229"></a> 229          match changed.Length &lt;= namedInSentence with
+<a id="L230"></a> 230          | true -&gt; changed |&gt; List.map becauseText |&gt; String.concat &quot;; &quot;
+<a id="L231"></a> 231          | false -&gt;
+<a id="L232"></a> 232            sprintf &quot;%s; and %d more&quot; (changed |&gt; List.truncate namedInSentence |&gt; List.map becauseText |&gt; String.concat &quot;; &quot;) (changed.Length - namedInSentence)
+<a id="L233"></a> 233        sprintf
+<a id="L234"></a> 234          &quot;STALE SOURCE: %d file(s) changed on disk after the build this session runs, so the REPL and the tests run code that is not what the files say: %s. To build the files and load them, press HARD_RESET in the dashboard, run SageFs: Hard Reset (Rebuild) in VS Code or :SageFsHardReset in Neovim, or from an MCP client call hard_reset_fsi_session with rebuild=true.&quot;
+<a id="L235"></a> 235          changed.Length named
+<a id="L236"></a> 236      | SourceState.Rebuilding since -&gt;
+<a id="L237"></a> 237        sprintf &quot;A rebuild is in progress (started %s). The session keeps serving the build from before it, so a run now says nothing about the edits the rebuild is picking up.&quot; (clock since)
+<a id="L238"></a> 238      | SourceState.Unknown reason -&gt;
+<a id="L239"></a> 239        sprintf &quot;Whether the build is current could not be told: %s.&quot; (reasonText reason)
+<a id="L240"></a> 240  
+<a id="L241"></a> 241    /// The warning a tool result carries, or nothing when the build is current.
+<a id="L242"></a> 242    let banner (state: SourceState) : string =
+<a id="L243"></a> 243      match state with
+<a id="L244"></a> 244      | SourceState.InSync _ -&gt; &quot;&quot;
+<a id="L245"></a> 245      | SourceState.Stale _
+<a id="L246"></a> 246      | SourceState.Rebuilding _
+<a id="L247"></a> 247      | SourceState.Unknown _ -&gt; sprintf &quot;WARNING: %s&quot; (describe state)
+<a id="L248"></a> 248  
+<a id="L249"></a> 249    /// The line a session list carries under each session: always one, so a reader never has to read an absence as &quot;fine&quot;.
+<a id="L250"></a> 250    let listLine (state: SourceState) : string =
+<a id="L251"></a> 251      match state with
+<a id="L252"></a> 252      | SourceState.InSync (_, checkedFiles) -&gt; sprintf &quot;Source: in sync with the build (%d file(s) compared)&quot; checkedFiles
+<a id="L253"></a> 253      | SourceState.Unknown UnknownReason.NoProjectLoaded -&gt; &quot;Source: no project is loaded, so there is no build to be behind&quot;
+<a id="L254"></a> 254      | SourceState.Stale _
+<a id="L255"></a> 255      | SourceState.Rebuilding _
+<a id="L256"></a> 256      | SourceState.Unknown _ -&gt; banner state
+<a id="L257"></a> 257  
+<a id="L258"></a> 258    /// A path as a reader of the card sees it: relative to the session&#39;s working directory, so it never starts at the root of
+<a id="L259"></a> 259    /// the disk. A path outside the working directory (a chain of `..`), on another drive, or with no working directory to be
+<a id="L260"></a> 260    /// relative to shrinks to its file name.
+<a id="L261"></a> 261    let relativeTo (root: WorkingDirectory) (path: string) : string =
+<a id="L262"></a> 262      match root with
+<a id="L263"></a> 263      | WorkingDirectory.NotReported -&gt; System.IO.Path.GetFileName path
+<a id="L264"></a> 264      | WorkingDirectory.Reported workingDir -&gt;
+<a id="L265"></a> 265        let relative = System.IO.Path.GetRelativePath(workingDir, path)
+<a id="L266"></a> 266        let leavesWorkingDir =
+<a id="L267"></a> 267          relative = &quot;..&quot; || relative.StartsWith(&quot;../&quot;, StringComparison.Ordinal) || relative.StartsWith(&quot;..\\&quot;, StringComparison.Ordinal)
+<a id="L268"></a> 268        match System.IO.Path.IsPathRooted relative || leavesWorkingDir with
+<a id="L269"></a> 269        | true -&gt; System.IO.Path.GetFileName path
+<a id="L270"></a> 270        | false -&gt; relative
+<a id="L271"></a> 271  
+<a id="L272"></a> 272    let count (n: int) (noun: string) : string =
+<a id="L273"></a> 273      match n with
+<a id="L274"></a> 274      | 1 -&gt; sprintf &quot;1 %s&quot; noun
+<a id="L275"></a> 275      | _ -&gt; sprintf &quot;%d %ss&quot; n noun
+<a id="L276"></a> 276  
+<a id="L277"></a> 277    let cardReason (root: WorkingDirectory) (reason: UnknownReason) : string =
+<a id="L278"></a> 278      match reason with
+<a id="L279"></a> 279      | UnknownReason.Unreadable (path, detail) -&gt; sprintf &quot;%s could not be read (%s)&quot; (relativeTo root path) detail
+<a id="L280"></a> 280      | UnknownReason.NotInspectable (project, detail) -&gt;
+<a id="L281"></a> 281        sprintf &quot;what builds into %s could not be listed (%s)&quot; (relativeTo root project) detail
+<a id="L282"></a> 282      | UnknownReason.NotAssessed
+<a id="L283"></a> 283      | UnknownReason.NoProjectLoaded
+<a id="L284"></a> 284      | UnknownReason.LoadTimeNotReported _ -&gt; reasonText reason
+<a id="L285"></a> 285  
+<a id="L286"></a> 286    let cardFileLine (root: WorkingDirectory) (file: StaleFile) : string =
+<a id="L287"></a> 287      match file.Because with
+<a id="L288"></a> 288      | StaleBecause.EditedAfterBuild (editedAt, builtAt) -&gt;
+<a id="L289"></a> 289        sprintf &quot;%s: edited %s, the build is from %s&quot; (relativeTo root file.Path) (clock editedAt) (clock builtAt)
+<a id="L290"></a> 290      | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) -&gt;
+<a id="L291"></a> 291        sprintf &quot;%s: a build from %s exists, this session loaded at %s&quot; (relativeTo root file.Path) (clock builtAt) (clock loadedAt)
+<a id="L292"></a> 292  
+<a id="L293"></a> 293    let capped (lines: string list) : string list =
+<a id="L294"></a> 294      match lines.Length &lt;= detailLines with
+<a id="L295"></a> 295      | true -&gt; lines
+<a id="L296"></a> 296      | false -&gt; (lines |&gt; List.truncate detailLines) @ [ sprintf &quot;and %d more&quot; (lines.Length - detailLines) ]
+<a id="L297"></a> 297  
+<a id="L298"></a> 298    /// The card&#39;s short form of the state. `describe`, `banner` and `listLine` keep their long wording for tool results and
+<a id="L299"></a> 299    /// `sagefs status`, which agents read; a card has a few characters of width and a person in front of it, so it gets one
+<a id="L300"></a> 300    /// sentence and the rest behind a disclosure, with no absolute path anywhere.
+<a id="L301"></a> 301    let cardNote (workingDir: string) (state: SourceState) : CardNote =
+<a id="L302"></a> 302      let root =
+<a id="L303"></a> 303        match String.IsNullOrWhiteSpace workingDir with
+<a id="L304"></a> 304        | true -&gt; WorkingDirectory.NotReported
+<a id="L305"></a> 305        | false -&gt; WorkingDirectory.Reported workingDir
+<a id="L306"></a> 306      match state with
+<a id="L307"></a> 307      | SourceState.InSync _
+<a id="L308"></a> 308      | SourceState.Unknown UnknownReason.NoProjectLoaded -&gt; CardNote.NothingToSay
+<a id="L309"></a> 309      | SourceState.Stale changed -&gt;
+<a id="L310"></a> 310        let rebuilt = changed |&gt; List.filter (fun file -&gt; match file.Because with StaleBecause.RebuiltAfterLoad _ -&gt; true | StaleBecause.EditedAfterBuild _ -&gt; false) |&gt; List.length
+<a id="L311"></a> 311        let edited = changed.Length - rebuilt
+<a id="L312"></a> 312        let headline =
+<a id="L313"></a> 313          match edited, rebuilt with
+<a id="L314"></a> 314          // The cause only. The card&#39;s pill beside this note already says &quot;Running older code&quot;, and a reviewer counted that phrase five
+<a id="L315"></a> 315          // times on one screen.
+<a id="L316"></a> 316          | 0, _ -&gt; &quot;A newer build exists than the one this session loaded.&quot;
+<a id="L317"></a> 317          // The banner in the live bindings pane says &quot;1 change is saved but not live&quot;; the card says the same thing in the same words.
+<a id="L318"></a> 318          | _, 0 -&gt; sprintf &quot;%s saved but not live.&quot; (count edited &quot;change&quot;)
+<a id="L319"></a> 319          | _ -&gt; sprintf &quot;%s changed since the build, and a newer build exists.&quot; (count edited &quot;file&quot;)
+<a id="L320"></a> 320        CardNote.Note (headline, changed |&gt; List.map (cardFileLine root) |&gt; capped)
+<a id="L321"></a> 321      | SourceState.Rebuilding since -&gt;
+<a id="L322"></a> 322        CardNote.Note
+<a id="L323"></a> 323          (&quot;Rebuilding: this session keeps serving the build from before it until the rebuild finishes.&quot;,
+<a id="L324"></a> 324           [ sprintf &quot;The rebuild started %s.&quot; (clock since) ])
+<a id="L325"></a> 325      | SourceState.Unknown reason -&gt;
+<a id="L326"></a> 326        CardNote.Note (&quot;Cannot tell whether this session runs current code.&quot;, [ cardReason root reason ])
+<a id="L327"></a> 327  
+<a id="L328"></a> 328    /// A tool&#39;s result, with the warning after it when the build is not known to be current. The result stays first and whole.
+<a id="L329"></a> 329    let annotate (state: SourceState) (text: string) : string =
+<a id="L330"></a> 330      match banner state with
+<a id="L331"></a> 331      | &quot;&quot; -&gt; text
+<a id="L332"></a> 332      | warning -&gt; sprintf &quot;%s\n\n%s&quot; text warning
+<a id="L333"></a> 333  
+<a id="L334"></a> 334    /// How the state appears in every status shape: always a field, never an absence a client has to read as &quot;fine&quot;.
+<a id="L335"></a> 335    let toWire (state: SourceState) : obj =
+<a id="L336"></a> 336      match state with
+<a id="L337"></a> 337      | SourceState.InSync (builtAt, checkedFiles) -&gt;
+<a id="L338"></a> 338        box {| state = token state; message = describe state; builtAt = builtAt; filesChecked = checkedFiles |}
+<a id="L339"></a> 339      | SourceState.Stale changed -&gt;
+<a id="L340"></a> 340        box
+<a id="L341"></a> 341          {| state = token state
+<a id="L342"></a> 342             message = describe state
+<a id="L343"></a> 343             changedFiles =
+<a id="L344"></a> 344               changed
+<a id="L345"></a> 345               |&gt; List.map (fun file -&gt;
+<a id="L346"></a> 346                 let writtenAt, comparedTo =
+<a id="L347"></a> 347                   match file.Because with
+<a id="L348"></a> 348                   | StaleBecause.EditedAfterBuild (editedAt, builtAt) -&gt; editedAt, builtAt
+<a id="L349"></a> 349                   | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) -&gt; builtAt, loadedAt
+<a id="L350"></a> 350                 {| path = file.Path
+<a id="L351"></a> 351                    because = becauseKind file.Because
+<a id="L352"></a> 352                    writtenAt = writtenAt
+<a id="L353"></a> 353                    comparedTo = comparedTo
+<a id="L354"></a> 354                    detail = becauseText file |})
+<a id="L355"></a> 355               |&gt; List.toArray |}
+<a id="L356"></a> 356      | SourceState.Rebuilding since -&gt; box {| state = token state; message = describe state; since = since |}
+<a id="L357"></a> 357      | SourceState.Unknown reason -&gt;
+<a id="L358"></a> 358        box {| state = token state; message = describe state; reason = {| kind = reasonKind reason; detail = reasonText reason |} |}
+<a id="L359"></a> 359  
+</pre></body></html>

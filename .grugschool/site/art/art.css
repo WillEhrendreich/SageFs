@@ -1,0 +1,12 @@
+:root { --grug-amber: #f2a33a; }
+html[data-theme="day"] { --grug-amber: #8a4600; }
+body {
+  background-image: url("rock-paper-texture.png");
+  background-size: 320px 320px;
+  background-blend-mode: soft-light;
+}
+.art-hero { margin: 1.2rem 0 1.6rem; padding: 0; }
+.art-hero img { display: block; width: 100%; height: auto; border: 2px solid var(--line); border-radius: 14px 6px 12px 8px; }
+.art-hero figcaption { margin-top: .4rem; text-align: right; font: .78rem var(--serif); color: var(--grug-amber); }
+.art-note { display: flex; align-items: center; gap: .6rem; margin: 1.2rem 0; padding: .5rem .8rem; border: 2px dashed var(--line); border-radius: 12px 6px 10px 8px; background: var(--rock); }
+.art-note img { width: 56px; height: 56px; flex: none; object-fit: contain; }

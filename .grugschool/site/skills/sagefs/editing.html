@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Editing safely</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="editing-safely">Editing safely</h1>
+<p>Read this before your first edit in a session, when you are about to change more than one call site, when a <code>#load</code> gives a type-incompatibility error, or when a build fails on F# syntax you could have known.</p>
+<h2 id="editing-prove-it-then-write-it">Editing: prove it, then write it</h2>
+<p>The loop (see loop.md) is for CODE. This is for CHANGING it, and it is the second
+biggest source of wasted time after drifting back to <code>dotnet</code>.</p>
+<p><strong>The rule: never write a change you have not already seen work.</strong> Not &ldquo;seen
+work somewhere similar&rdquo; — seen <em>this</em> change, on <em>this</em> code, produce <em>this</em>
+result. A <code>send_fsharp_code</code> eval of the new logic takes under a second. The
+<code>edit_file</code> that persists it is instant. The <code>dotnet build</code> that finds out you
+misread the type is two minutes, and it finds out after you have already edited.</p>
+<p>So, in order:</p>
+<ol>
+<li><strong>Prove the behaviour in the REPL.</strong> Write the new function, call it on real
+input, and <em>read the output</em> before it touches a file.</li>
+<li><strong>Then persist it</strong> with the editor tool: read the region, replace that
+exact text.</li>
+<li><strong>Then re-verify</strong> with <code>hard_reset_fsi_session rebuild=true</code>.</li>
+</ol>
+<h3 id="no-sed-i-no-python3-c-no-bulk-regex-rewrites">No <code>sed -i</code>, no <code>python3 -c</code>, no bulk regex rewrites</h3>
+<p>This is not a style preference. A scripted edit rewrites what it did not read,
+swallows the one file that differed, and cannot tell you which of thirty call
+sites it actually changed. <strong>A silent no-op reads exactly like a successful
+one</strong>, which is the worst possible failure: you go on to build, the build is
+green, and the thing you meant to change is unchanged.</p>
+<ul>
+<li><strong>Use the editor tool for a specific change.</strong> A call that did not match is a
+bug to investigate, not something to widen until something sticks.</li>
+<li><strong>Scripting is F#, and it is dogfooded.</strong> A genuinely repeated mechanical
+change goes in an <code>.fsx</code> run through SageFs, then the script is F# you can
+evaluate, and it reports its own result. It MUST assert that each
+replacement matched, and say so out loud, rather than exiting quietly.</li>
+<li><strong>Verify the diff after any scripted change.</strong> A pattern that matched in 4
+files and silently missed a 5th is exactly what this rule exists to prevent.</li>
+</ul>
+<h3 id="the-load-duplicate-trap">The <code>#load</code> duplicate trap</h3>
+<p><code>#load</code> a Core file into a session that <strong>already has Core loaded</strong>, and you
+get two copies of every type. The symptom is not a load error:</p>
+<pre><code>The type 'FSI_0035.SageFs.HolderRegistry' is not compatible with the type 'SageFs.HolderRegistry'
+</code></pre>
+<p>That is not a version mismatch and not a bug in the code, it is your own
+<code>#load</code>. The rule:</p>
+<ul>
+<li><strong>Core (or any already-loaded project) is never <code>#load</code>ed.</strong> Use the loaded
+types directly. If the session's Core predates your change, that is <em>skew</em>,
+not a reason to <code>#load</code>, see &ldquo;a stale daemon&rdquo; in troubleshooting.md.</li>
+<li><strong><code>#load</code> a PURE file</strong>, one with no dependency on the loaded project. That
+is the reliable way to evaluate a pure decision function fast, and it is how
+you prototype a new module before it is wired in.</li>
+</ul>
+<h3 id="f-syntax-that-costs-a-build-cycle">F# syntax that costs a build cycle</h3>
+<p>Cheaper to know up front than to discover in a 90-second build:</p>
+<ul>
+<li><code>///</code> is not valid between DU fields, use <code>//</code>.</li>
+<li>A DU case carrying an inline value needs parens (<code>Case 0</code>), or F# reads it as
+function application.</li>
+<li>Cases under <code>[&lt;RequireQualifiedAccess&gt;]</code> must be qualified at the call site.</li>
+<li><code>_.X</code> does not chain, use an explicit <code>this</code> parameter.</li>
+<li><code>let mutable</code> bindings must precede members in a type.</li>
+<li>Two types with the same name in one namespace collide at every call site.</li>
+<li>A case with two fields wants one tuple, not a bare <code>*</code> list.</li>
+<li><code>ResizeArray.Remove</code> returns a <code>bool</code> that must be explicitly discarded.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

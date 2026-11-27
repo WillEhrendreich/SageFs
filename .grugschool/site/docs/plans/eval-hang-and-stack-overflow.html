@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>An eval that hangs or overflows the stack answers in bounded time and says what it cost</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="an-eval-that-hangs-or-overflows-the-stack-answers-in-bounded-time-and-says-what-it-cost">An eval that hangs or overflows the stack answers in bounded time and says what it cost</h1>
+<p>Roadmap item: <code>eval-hang-and-stack-overflow</code> (Repl, Built). Plan written 2026-11-07 against master 27163dfa. It closes a gap against FsiMcp 0.3.0, which cuts an eval at a timeout and gives each eval a 256 MB thread.</p>
+<h2 id="resume-here">Resume here</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Done</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;"><code>cohort/p5-hang</code>, <code>$SCRATCH/cohort/p5-hang</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">the newest commit that touches this file (<code>git log -1 -- docs/plans/eval-hang-and-stack-overflow.md</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Land through the cohort. Then run the packaged tool against the measurements below on a quiet machine and write the timings next to them.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-07: the default <code>timeout_seconds</code> is 120 (FsiMcp's), and a call at the limit cancels the eval instead of leaving it running; the <code>/exec</code> route (<code>sagefs eval</code>) keeps the worker's 10 minutes because it has no way to ask yet.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The host crash was already reported (<code>HostCrash</code>, <code>HostCrashed</code>); what was missing was the word &ldquo;stack&rdquo; and the first lines of the runtime's report. The bigger defect was not the overflow: cancelling an eval ended the CALL while the host went on running it.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-was-measured-2026-11-07-daemon-0.6.940-a-bare-session-on-this-checkout-machine-load-average-about-50-no-timings-are-recorded-only-behaviour-and-counts">What was measured (2026-11-07, daemon 0.6.940, a bare session on this checkout, machine load average about 50: no timings are recorded, only behaviour and counts)</h2>
+<ol>
+<li><strong>Eval stack.</strong> The host's eval thread had the process's 8 MB (<code>ulimit -s 8192</code>). A plain <code>let rec f n = if n = 0 then 0 else 1 + f (n-1)</code> survived 521,875 frames and died at 550,000. FsiMcp gives each eval a 256 MB thread. The runtime ends the whole process on a stack overflow, so the host died with exit 134.</li>
+<li><strong>What the caller read after the overflow.</strong> The session went <code>HostCrashed</code> (the daemon survived and the session id survived: <code>hard_reset_fsi_session</code> started a fresh host under the same id). The message was <code>the FSI host crashed (exit 134) ... Last output from the host: ... &lt;40 lines of frames&gt;</code>. The runtime's own lines (<code>Stack overflow.</code>, <code>Repeated 261771 times: at FSI_0004.f(Int32)</code>) come first in the output, so the 40-line tail had cut them off. Nothing said &ldquo;stack&rdquo;.</li>
+<li><strong>Waiting.</strong> <code>send_fsharp_code</code> had no timeout parameter. The only bound was the worker call's 10 minutes (<code>Timeouts.workerHttpRequest</code>).</li>
+<li><strong>Cancel.</strong> <code>cancel_eval</code> had no <code>session_id</code> parameter (it routes by <code>working_directory</code> only, so two sessions in one directory could not be cancelled by name). Against <code>while true do ()</code> it returned in about a second and the session read Ready. Against a native <code>sleep(600)</code> it also returned and the session read Ready. In both only the CALL had ended: <code>AppState.evalFn</code> registered <code>Thread.Interrupt</code> on the worker thread, which was waiting for the host's answer, so the interrupt abandoned the wait. The host's eval thread was still running the loop. The next eval queued behind it and never answered, the session read <code>Evaluating</code>, and <code>hard_reset_fsi_session</code> was refused because of that state. Only <code>stop_session</code> got out. A deep unwind (an exception thrown 500,000 frames down, which is what a stack check that throws does) did the same: the host stayed busy for over two minutes after the cancel and every later call waited behind it.</li>
+</ol>
+<h2 id="what-changed">What changed</h2>
+<ul>
+<li><code>Timeouts.evalCall</code> (120 s), <code>evalCallCap</code> (the worker's 10 minutes), <code>evalCancelGrace</code> (10 s), <code>evalCancelAnswer</code>.</li>
+<li><code>SageFs.Core/EvalBound.fs</code>: <code>EvalLimit.ofRequest</code> (what <code>timeout_seconds</code> means), <code>EvalWait.next</code> (the one decision), <code>EvalWait.run</code> (the caller's loop, which uses <code>next</code>), <code>EvalBoundMessage</code> (what the caller reads). Proven in a SageFs session before it was written to the file.</li>
+<li><code>send_fsharp_code</code> takes <code>timeout_seconds</code> (default 120, capped at 600, covers the whole call). At the limit the eval is cancelled and the answer says so. If the eval then does not answer within <code>evalCancelAnswer</code> the caller is answered without it and told how to recover.</li>
+<li><code>cancel_eval</code> takes <code>session_id</code>.</li>
+<li>A cancel of a session whose FSI is in a host no longer interrupts the worker thread (<code>AppState.workerThreadMayBeInterrupted</code>); the cancel reaches the host through the token, and the call ends when the host says its eval stopped.</li>
+<li><code>FsiHostSession</code>: an eval that is cancelled and not confirmed stopped within <code>evalCancelGrace</code> has its host killed. The session ends as <code>HostExit.StoppedAfterCancel</code> and says what was lost; it no longer sits in <code>Cancelling</code> or <code>Evaluating</code>.</li>
+<li><code>HostExit.OverflowedStack</code>: <code>HostOutputTail</code> keeps the first four lines of the runtime's report apart from the tail, and the session says &ldquo;stack overflow&rdquo;, names the repeating frame and how often, says the state is gone, and says to make the recursion tail-recursive or loop.</li>
+<li>The host's eval thread has a 256 MB stack (<code>HostLimits.EvalStackBytes</code>), the same as FsiMcp. So does the eval thread of an in-process session.</li>
+</ul>
+<h2 id="several-callers-one-host-found-by-the-roast-of-2026-11-08-fixed-on-top-of-the-first-two-commits">Several callers, one host (found by the roast of 2026-11-08, fixed on top of the first two commits)</h2>
+<p>The first version cancelled &ldquo;whatever eval the host is running&rdquo;. Agent B's eval waiting in the host's queue behind agent A's long, legitimate eval timed out at B's 120 seconds, B's cancel interrupted A's eval, and ten seconds later the host was killed with every client's definitions. A reply that landed as the grace ended was killed too. Now:</p>
+<ul>
+<li><code>WorkerMessage.CancelEvalRequest replyId</code> (<code>POST /cancel-request</code>) names the request. The worker keeps the cancellation source of every <code>EvalCode</code> in flight by its id (<code>WorkerMain.inFlightEvals</code>); the timeout's cancel in <code>Mcp.fs</code> carries the id its own <code>EvalCode</code> carried.</li>
+<li><code>Request.Interrupt</code> carries the id of the eval request. The host acts through <code>EvalInterrupts.planInterrupt</code>: the running eval is interrupted only if the id is its own; a queued one is answered <code>EvalNeverRan</code> at once and skipped when its turn comes; an unknown one does nothing (an interrupt that names an eval which just left the queue is remembered and answers <code>EvalNeverRan</code> when that eval starts).</li>
+<li>The client kills the host only through <code>EvalInterrupts.graceExpired</code>, and the question &ldquo;is the request still waiting&rdquo; is answered by taking it off the pending table in one step: a reply that took it first has answered, so there is no window in which a reply and the kill both happen.</li>
+<li>A call that times out while queued is answered with the text the worker gives for <code>EvalNeverRan</code> (&ldquo;queued behind another eval ... never ran and nothing was evaluated&rdquo;) under the timeout note; the other eval is not touched.</li>
+<li>A cancel that itself fails is logged with its exception (<code>EvalWait.logCancelFailure</code>), not dropped.</li>
+<li><code>cancel_eval</code> (the tool and the dashboard) still cancels the newest eval the worker received, as before; it is a person's or agent's explicit act on a session, not a timeout.</li>
+</ul>
+<p><code>SageFs.Simulation/EvalQueueSim.fs</code> runs several callers against one host with a queue and folds the real decisions; its twins (an interrupt with no request id, a grace the reply does not disarm) are caught. <code>EvalHangHostTests</code> has the two-caller case against a real host.</p>
+<h2 id="tests">Tests</h2>
+<ul>
+<li><code>SageFs.Tests/EvalBoundTests.fs</code>: the limit, the decision, the wait against a real clock, the messages, the output tail.</li>
+<li><code>SageFs.Simulation/EvalBoundSim.fs</code> with <code>EvalBoundSimTests.fs</code>: an eval that finishes, stops when cancelled, or never answers, under the real <code>EvalWait.next</code>. Three twins (never cancels, cancels early, waits forever after the cancel) each trip an invariant.</li>
+<li><code>SageFs.Tests/EvalHangHostTests.fs</code> (<code>--integration-host</code>, a real host): 4 million frames return; an infinite recursion ends as <code>OverflowedStack</code> with the right text and a hard reset recovers; a cancelled wait (an event nobody sets) leaves the session Ready and the next eval runs; a cancelled empty loop ends as <code>StoppedAfterCancel</code> within the bound and a hard reset recovers. A native <code>sleep</code> is not a fixture: the interrupt's signal ends it early on some runs. Measured: waits stop on cancel and an empty loop does not. A loop calling <code>Thread.Yield()</code> was killed on one run and stopped on another, so it is not a fixture.</li>
+</ul>
+<h2 id="not-changed-and-why">Not changed, and why</h2>
+<ul>
+<li>A thread the eval starts that never returns is not touched: the eval returns, the thread keeps running in the host, and only a reset ends it. I did not measure what FsiMcp does with one.</li>
+<li>An exception thrown deep in a very deep stack still unwinds slowly (the runtime's cost). A cancel during that unwind now ends in the host being stopped after the grace, not in a hang.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

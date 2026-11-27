@@ -1,0 +1,280 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/FsiSession.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/FsiSession.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The seam between SageFs&#39;s session logic and the FSI session it drives.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// `IFsiSession` names exactly what the worker needs from a session, in FCS-free terms, so the session can be
+<a id="L4"></a>   4  /// either in this process (`InProcessFsiSession`, wrapping an FsiEvaluationSession) or in an isolated host
+<a id="L5"></a>   5  /// process (the remote implementation over FsiProtocol). Nothing above this seam touches a compiler-service type.
+<a id="L6"></a>   6  module SageFs.FsiSession
+<a id="L7"></a>   7  
+<a id="L8"></a>   8  open System
+<a id="L9"></a>   9  open System.Reflection
+<a id="L10"></a>  10  open System.Threading
+<a id="L11"></a>  11  open FSharp.Compiler.Interactive.Shell
+<a id="L12"></a>  12  open SageFs.Features
+<a id="L13"></a>  13  open SageFs.HostAgent
+<a id="L14"></a>  14  open SageFs.Utils
+<a id="L15"></a>  15  
+<a id="L16"></a>  16  /// A boolean feature gate bound in the session (`_SageFsHotReload`, `_SageFsCompExpr`).
+<a id="L17"></a>  17  type FlagValue =
+<a id="L18"></a>  18    | FlagUnbound
+<a id="L19"></a>  19    | FlagBound of value: bool
+<a id="L20"></a>  20    | FlagNotBool of typeName: string
+<a id="L21"></a>  21  
+<a id="L22"></a>  22  /// How a submission ended.
+<a id="L23"></a>  23  type FsiEvalOutcome =
+<a id="L24"></a>  24    | FsiSucceeded
+<a id="L25"></a>  25    | FsiFailed of exn
+<a id="L26"></a>  26    | FsiInterrupted
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  type FsiEval =
+<a id="L29"></a>  29    { Outcome: FsiEvalOutcome
+<a id="L30"></a>  30      Diagnostics: Diagnostics.Diagnostic array
+<a id="L31"></a>  31      /// What the eval cost where it ran (the session&#39;s process): time, bytes allocated, GC counts. `EvalCost.unmeasured` when the
+<a id="L32"></a>  32      /// session could not say, for instance because its host was lost.
+<a id="L33"></a>  33      Cost: EvalCost }
+<a id="L34"></a>  34  
+<a id="L35"></a>  35  /// Whether the process the session&#39;s FSI lives in can end on its own, and how to learn that it did.
+<a id="L36"></a>  36  type HostLifetime =
+<a id="L37"></a>  37    /// FSI is in this process, so it lives and dies with the worker; there is nothing separate to watch.
+<a id="L38"></a>  38    | SharesTheWorkerProcess
+<a id="L39"></a>  39    /// FSI is in a host process of its own. `ended` completes once, with how that process&#39;s life ended.
+<a id="L40"></a>  40    | SeparateHost of ended: System.Threading.Tasks.Task&lt;HostEnd&gt;
+<a id="L41"></a>  41  
+<a id="L42"></a>  42  /// What telling a session its walk mode came to.
+<a id="L43"></a>  43  type WalkModeOutcome =
+<a id="L44"></a>  44    /// The session walks in this mode from now on.
+<a id="L45"></a>  45    | WalkModeNow of LiveValueTree.WalkMode
+<a id="L46"></a>  46    /// The mode could not be put to the session, for this reason.
+<a id="L47"></a>  47    | WalkModeNotSet of reason: SageFs.FsiHost.FsiProtocol.MemberUnavailableReason
+<a id="L48"></a>  48  
+<a id="L49"></a>  49  [&lt;AllowNullLiteral&gt;]
+<a id="L50"></a>  50  type IFsiSession =
+<a id="L51"></a>  51    inherit IDisposable
+<a id="L52"></a>  52    /// Where the session&#39;s FSI lives, and the way to watch it die.
+<a id="L53"></a>  53    abstract HostLifetime: HostLifetime
+<a id="L54"></a>  54    /// Evaluate a submission without throwing. Cancelling the token interrupts the eval.
+<a id="L55"></a>  55    abstract Eval: code: string * cancellationToken: CancellationToken -&gt; FsiEval
+<a id="L56"></a>  56    /// Read a boolean feature gate.
+<a id="L57"></a>  57    abstract ReadFlag: name: string -&gt; FlagValue
+<a id="L58"></a>  58    /// The session&#39;s bound values as a serialized LiveValueSnapshot (increments the generation).
+<a id="L59"></a>  59    abstract LiveValuesJson: generation: int64 ref -&gt; string
+<a id="L60"></a>  60    /// Run ONE getter the live-values walk listed as &quot;not evaluated&quot;, under containment, and answer with the JSON of a
+<a id="L61"></a>  61    /// FsiProtocol.MemberOutcome: the binding walked again, or why the click was not run. Only an isolated host can contain a
+<a id="L62"></a>  62    /// getter, so an in-process session answers MemberUnavailable.
+<a id="L63"></a>  63    abstract EvaluateMember: binding: string * path: string list -&gt; string
+<a id="L64"></a>  64    /// Choose how much of a class the live-values walk may run, from now on. A new session walks in Safe mode.
+<a id="L65"></a>  65    abstract SetWalkMode: mode: LiveValueTree.WalkMode -&gt; WalkModeOutcome
+<a id="L66"></a>  66    /// Ranked candidates at the caret, cut to `limit`, with the size of the set they came from; or why nobody could look.
+<a id="L67"></a>  67    abstract Completions: text: string * caret: int * word: string * limit: AutoCompletion.CompletionLimit -&gt; AutoCompletion.CompletionAnswer&lt;AutoCompletion.CompletionItem&gt;
+<a id="L68"></a>  68    abstract Diagnose: text: string -&gt; Diagnostics.Diagnostic array
+<a id="L69"></a>  69    abstract TypeCheckWithSymbols: filePath: string * text: string -&gt; Diagnostics.TypeCheckWithSymbolsResult
+<a id="L70"></a>  70    /// The current value of a bound name, or null when it is not bound.
+<a id="L71"></a>  71    abstract BoundValue: name: string -&gt; obj | null
+<a id="L72"></a>  72    /// What starting the session&#39;s agent found (which project assemblies could not be loaded, and why).
+<a id="L73"></a>  73    abstract AgentStarted: AgentReply&lt;AgentStarted&gt;
+<a id="L74"></a>  74    /// The agent&#39;s work after an eval: redefined methods (detoured when asked) and the tests found. The agent runs where
+<a id="L75"></a>  75    /// the user&#39;s code runs, so this is an in-process call or a message to the isolated host.
+<a id="L76"></a>  76    abstract AfterEval: AfterEval -&gt; AgentReply&lt;AfterEvalReport&gt;
+<a id="L77"></a>  77    /// The coverage the instrumented assemblies recorded since the last take (and reset it).
+<a id="L78"></a>  78    abstract TakeCoverage: unit -&gt; AgentReply&lt;CoverageReading&gt;
+<a id="L79"></a>  79    /// The simple names of the assemblies the session&#39;s process has loaded.
+<a id="L80"></a>  80    abstract LoadedAssemblyNames: unit -&gt; AgentReply&lt;string list&gt;
+<a id="L81"></a>  81    /// Scan what the session&#39;s process has loaded for tests.
+<a id="L82"></a>  82    abstract DiscoverLoaded: unit -&gt; AgentReply&lt;Discovery&gt;
+<a id="L83"></a>  83    /// Where each named module value&#39;s reads went, and which readers ran (hot reload rule 2).
+<a id="L84"></a>  84    abstract ValueReads: values: string list -&gt; AgentReply&lt;SageFs.Middleware.ValueReads.ValueEvidence list&gt;
+<a id="L85"></a>  85    /// Where rule 2&#39;s reflection reads stand in the session&#39;s process.
+<a id="L86"></a>  86    abstract ReflectionReads: unit -&gt; AgentReply&lt;SageFs.Middleware.ValueReads.ReflectionReadsReport&gt;
+<a id="L87"></a>  87    /// Switch the reflection read mode of the running app.
+<a id="L88"></a>  88    abstract SetReflectionMode: mode: SageFs.Middleware.ValueReads.ReflectionReadMode -&gt; AgentReply&lt;SageFs.Middleware.ValueReads.ReflectionReadsReport&gt;
+<a id="L89"></a>  89    /// Wait until every probe has been sighted (the patched function&#39;s new body ran, or a newer save replaced it) or the
+<a id="L90"></a>  90    /// bound passes, then say what is known. Where the user&#39;s code runs, like every other agent call.
+<a id="L91"></a>  91    abstract AwaitEntries: probes: int64 list * bound: TimeSpan -&gt; Async&lt;AgentReply&lt;SageFs.Middleware.EntryProbes.EntryReading&gt;&gt;
+<a id="L92"></a>  92    /// Run one discovered test where it lives.
+<a id="L93"></a>  93    abstract RunTest: test: LiveTesting.TestCase -&gt; Async&lt;AgentReply&lt;LiveTesting.TestResult&gt;&gt;
+<a id="L94"></a>  94    /// Hold one test where it lives, for a debugger: the process to attach to and the ticket that releases the test.
+<a id="L95"></a>  95    abstract DebugBegin: test: LiveTesting.TestCase -&gt; Async&lt;AgentReply&lt;TestDebug.DebugBegin&gt;&gt;
+<a id="L96"></a>  96    /// Release a held test (the editor&#39;s debugger is attached) and wait up to `park` for it to finish.
+<a id="L97"></a>  97    abstract DebugContinue: ticket: TestDebug.DebugTicket * park: TimeSpan -&gt; Async&lt;AgentReply&lt;TestDebug.DebugProgress&gt;&gt;
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  /// A session&#39;s diagnostics in the warmup&#39;s shape, so a warmup report and a failed startup script describe an error
+<a id="L100"></a> 100  /// the same way. Neither session kind carries a file name, so none is given, and `formatLine` shows no location: a
+<a id="L101"></a> 101  /// line alone could belong to a file the script `#load`s.
+<a id="L102"></a> 102  let warmupDiagnostics (diagnostics: Diagnostics.Diagnostic array) : WarmUp.WarmupFcsDiagnostic list =
+<a id="L103"></a> 103    diagnostics
+<a id="L104"></a> 104    |&gt; Array.map (fun d -&gt;
+<a id="L105"></a> 105      ({ Message = d.Message
+<a id="L106"></a> 106         Severity =
+<a id="L107"></a> 107           match d.Severity with
+<a id="L108"></a> 108           | Diagnostics.DiagnosticSeverity.Blocking -&gt; WarmUp.WarmupSeverity.Blocking
+<a id="L109"></a> 109           | Diagnostics.DiagnosticSeverity.Warning -&gt; WarmUp.WarmupSeverity.Warning
+<a id="L110"></a> 110           | Diagnostics.DiagnosticSeverity.Info
+<a id="L111"></a> 111           | Diagnostics.DiagnosticSeverity.Hidden -&gt; WarmUp.WarmupSeverity.Info
+<a id="L112"></a> 112         ErrorNumber = d.ErrorNumber
+<a id="L113"></a> 113         FileName = None
+<a id="L114"></a> 114         StartLine = d.Range.StartLine
+<a id="L115"></a> 115         EndLine = d.Range.EndLine
+<a id="L116"></a> 116         StartColumn = d.Range.StartColumn
+<a id="L117"></a> 117         EndColumn = d.Range.EndColumn } : WarmUp.WarmupFcsDiagnostic))
+<a id="L118"></a> 118    |&gt; Array.toList
+<a id="L119"></a> 119  
+<a id="L120"></a> 120  /// Whether callers tell this failure apart by its type: a cancellation or a structured SageFs error, including one that
+<a id="L121"></a> 121  /// arrives inside an `AggregateException`, which callers unwrap before they look (`McpRouteError.tryMapTransportFailure`).
+<a id="L122"></a> 122  let rec private isTyped (ex: exn) =
+<a id="L123"></a> 123    match ex with
+<a id="L124"></a> 124    | :? OperationCanceledException
+<a id="L125"></a> 125    | :? SageFsErrorException -&gt; true
+<a id="L126"></a> 126    | :? AggregateException as aggregate when not (isNull aggregate.InnerException) -&gt; isTyped aggregate.InnerException
+<a id="L127"></a> 127    | _ -&gt; false
+<a id="L128"></a> 128  
+<a id="L129"></a> 129  /// The exception a failed startup script raises. One with error diagnostics carries them in its message, with FSI&#39;s
+<a id="L130"></a> 130  /// exception inside, since its message alone names no cause. A typed failure is raised as it is, because wrapping it
+<a id="L131"></a> 131  /// would hide it from the callers that match on its type.
+<a id="L132"></a> 132  let failureToRaise (ex: exn) (diagnostics: Diagnostics.Diagnostic array) : exn =
+<a id="L133"></a> 133    match isTyped ex, WarmUp.WarmupFcsDiagnostic.failureMessage ex.Message (warmupDiagnostics diagnostics) with
+<a id="L134"></a> 134    | true, _
+<a id="L135"></a> 135    | _, None -&gt; ex
+<a id="L136"></a> 136    | false, Some message -&gt; Exception(message, ex)
+<a id="L137"></a> 137  
+<a id="L138"></a> 138  /// Free a worker thread that is blocked running an eval, as a cancel does. For FSI inside this process that thread IS the
+<a id="L139"></a> 139  /// eval, and an interrupt frees it from a wait. For FSI in a host process the thread only waits for the host&#39;s answer, and
+<a id="L140"></a> 140  /// interrupting that wait abandons it: the eval goes on running in the host, the session reads Ready, and the next eval
+<a id="L141"></a> 141  /// queues behind a run nobody waits for. The cancel reaches the host through the eval&#39;s token instead, and the call ends
+<a id="L142"></a> 142  /// when the host says its eval stopped (or is killed when it does not).
+<a id="L143"></a> 143  let interruptWorkerThread (session: IFsiSession) (thread: System.Threading.Thread) : unit =
+<a id="L144"></a> 144    match session.HostLifetime with
+<a id="L145"></a> 145    | SharesTheWorkerProcess -&gt; thread.Interrupt()
+<a id="L146"></a> 146    | SeparateHost _ -&gt; ()
+<a id="L147"></a> 147  
+<a id="L148"></a> 148  /// Evaluate and raise on failure: the throwing form, for startup scripts whose failure must abort.
+<a id="L149"></a> 149  let evalOrThrow (session: IFsiSession) (code: string) (cancellationToken: CancellationToken) : unit =
+<a id="L150"></a> 150    let eval = session.Eval(code, cancellationToken)
+<a id="L151"></a> 151    match eval.Outcome with
+<a id="L152"></a> 152    | FsiSucceeded -&gt; ()
+<a id="L153"></a> 153    | FsiFailed ex -&gt; raise (failureToRaise ex eval.Diagnostics)
+<a id="L154"></a> 154    | FsiInterrupted -&gt; raise (OperationCanceledException &quot;the evaluation was interrupted&quot;)
+<a id="L155"></a> 155  
+<a id="L156"></a> 156  /// Reflection-walk an FSI session&#39;s bound values into a JSON-serialized Features.LiveValueTree.LiveValueSnapshot,
+<a id="L157"></a> 157  /// for the dashboard&#39;s watch window. Pulled on demand AFTER an eval reply, never attached to it — the walk used to
+<a id="L158"></a> 158  /// sit between the eval finishing and the caller getting its result (roast-4 #2).
+<a id="L159"></a> 159  let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: LiveValueTree.WalkMode) (generationRef: int64 ref) : string =
+<a id="L160"></a> 160    try
+<a id="L161"></a> 161      let boundValues =
+<a id="L162"></a> 162        session.GetBoundValues()
+<a id="L163"></a> 163        |&gt; List.map (fun bv -&gt;
+<a id="L164"></a> 164          let value =
+<a id="L165"></a> 165            try bv.Value.ReflectionValue
+<a id="L166"></a> 166            with _ -&gt; null
+<a id="L167"></a> 167          let typeSig =
+<a id="L168"></a> 168            try
+<a id="L169"></a> 169              match bv.Value.ReflectionType with
+<a id="L170"></a> 170              | null -&gt; &quot;&quot;
+<a id="L171"></a> 171              | t -&gt; t.Name
+<a id="L172"></a> 172            with _ -&gt; &quot;&quot;
+<a id="L173"></a> 173          (bv.Name, typeSig, value))
+<a id="L174"></a> 174      let generation = Interlocked.Increment(&amp;generationRef.contents)
+<a id="L175"></a> 175      let snap = LiveValueTree.buildSnapshotWith (Array.map (fun (name, value) -&gt; LiveValueTree.buildValueNodeIn mode name value)) &quot;&quot; generation boundValues
+<a id="L176"></a> 176      // Use WorkerProtocol.Serialization (FSharp.SystemTextJson) so the NodeKind DU and other F# types serialize correctly.
+<a id="L177"></a> 177      WorkerProtocol.Serialization.serialize snap
+<a id="L178"></a> 178    with ex -&gt;
+<a id="L179"></a> 179      Log.warn &quot;[FsiSession] Live value snapshot capture failed: %s\n%s&quot; ex.Message (ex.StackTrace |&gt; Option.ofObj |&gt; Option.defaultValue &quot;&quot;)
+<a id="L180"></a> 180      let generation = Interlocked.Increment(&amp;generationRef.contents)
+<a id="L181"></a> 181      WorkerProtocol.Serialization.serialize (LiveValueTree.buildSnapshot &quot;&quot; generation [])
+<a id="L182"></a> 182  
+<a id="L183"></a> 183  /// An FSI session that lives in THIS process: today&#39;s behaviour, behind the port.
+<a id="L184"></a> 184  [&lt;Sealed; AllowNullLiteral&gt;]
+<a id="L185"></a> 185  type InProcessFsiSession(session: FsiEvaluationSession, init: AgentInit) =
+<a id="L186"></a> 186    let agent = Agent(init, currentProcess (fun () -&gt; session.DynamicAssemblies))
+<a id="L187"></a> 187    // How much of a class the walk may run: Safe until the worker says otherwise.
+<a id="L188"></a> 188    let walkMode = ref LiveValueTree.WalkMode.Safe
+<a id="L189"></a> 189  
+<a id="L190"></a> 190    interface IFsiSession with
+<a id="L191"></a> 191      member _.HostLifetime = SharesTheWorkerProcess
+<a id="L192"></a> 192  
+<a id="L193"></a> 193      member _.Eval(code, cancellationToken) =
+<a id="L194"></a> 194        let before = EvalCost.take ()
+<a id="L195"></a> 195        let result, diagnostics = session.EvalInteractionNonThrowing(code, cancellationToken)
+<a id="L196"></a> 196        let cost = EvalCost.between before (EvalCost.take ())
+<a id="L197"></a> 197        { Outcome =
+<a id="L198"></a> 198            match result with
+<a id="L199"></a> 199            | Choice1Of2 _ -&gt; FsiSucceeded
+<a id="L200"></a> 200            | Choice2Of2 ex -&gt; FsiFailed ex
+<a id="L201"></a> 201          Diagnostics = diagnostics |&gt; Array.map Diagnostics.Diagnostic.mkDiagnostic
+<a id="L202"></a> 202          Cost = cost }
+<a id="L203"></a> 203  
+<a id="L204"></a> 204      member _.ReadFlag(name) =
+<a id="L205"></a> 205        match session.TryFindBoundValue name with
+<a id="L206"></a> 206        | None -&gt; FlagUnbound
+<a id="L207"></a> 207        | Some bound -&gt;
+<a id="L208"></a> 208          match bound.Value.ReflectionValue with
+<a id="L209"></a> 209          | :? bool as value -&gt; FlagBound value
+<a id="L210"></a> 210          | _ -&gt;
+<a id="L211"></a> 211            FlagNotBool(
+<a id="L212"></a> 212              match bound.Value.ReflectionType with
+<a id="L213"></a> 213              | null -&gt; &quot;&quot;
+<a id="L214"></a> 214              | t -&gt; t.Name
+<a id="L215"></a> 215            )
+<a id="L216"></a> 216  
+<a id="L217"></a> 217      member _.LiveValuesJson(generation) = captureLiveValueSnapshotJson session (Volatile.Read(&amp;walkMode.contents)) generation
+<a id="L218"></a> 218  
+<a id="L219"></a> 219      member _.EvaluateMember(_, _) =
+<a id="L220"></a> 220        WorkerProtocol.Serialization.serialize (SageFs.FsiHost.FsiProtocol.MemberUnavailable SageFs.FsiHost.FsiProtocol.NoIsolatedHost)
+<a id="L221"></a> 221  
+<a id="L222"></a> 222      member _.SetWalkMode(mode) =
+<a id="L223"></a> 223        Volatile.Write(&amp;walkMode.contents, mode)
+<a id="L224"></a> 224        WalkModeNow mode
+<a id="L225"></a> 225  
+<a id="L226"></a> 226      member _.Completions(text, caret, word, limit) = AutoCompletion.getCompletions session limit text caret (AutoCompletion.EnteredWord word)
+<a id="L227"></a> 227  
+<a id="L228"></a> 228      member _.Diagnose(text) = Diagnostics.getDiagnostics session text
+<a id="L229"></a> 229  
+<a id="L230"></a> 230      member _.TypeCheckWithSymbols(filePath, text) = Diagnostics.getTypeCheckWithSymbols session filePath text
+<a id="L231"></a> 231  
+<a id="L232"></a> 232      member _.BoundValue(name) =
+<a id="L233"></a> 233        session.GetBoundValues()
+<a id="L234"></a> 234        |&gt; List.tryFind (fun bound -&gt; bound.Name = name)
+<a id="L235"></a> 235        |&gt; Option.map (fun bound -&gt; bound.Value.ReflectionValue)
+<a id="L236"></a> 236        |&gt; Option.toObj
+<a id="L237"></a> 237  
+<a id="L238"></a> 238      member _.AgentStarted = AgentAnswered agent.Started
+<a id="L239"></a> 239  
+<a id="L240"></a> 240      member _.AfterEval(request) = AgentAnswered(agent.AfterEval request)
+<a id="L241"></a> 241  
+<a id="L242"></a> 242      member _.TakeCoverage() = AgentAnswered(agent.TakeCoverage())
+<a id="L243"></a> 243  
+<a id="L244"></a> 244      member _.LoadedAssemblyNames() = AgentAnswered(agent.LoadedAssemblyNames())
+<a id="L245"></a> 245  
+<a id="L246"></a> 246      member _.DiscoverLoaded() = AgentAnswered(agent.DiscoverLoaded())
+<a id="L247"></a> 247  
+<a id="L248"></a> 248      member _.ValueReads(values) = AgentAnswered(agent.ValueReads values)
+<a id="L249"></a> 249  
+<a id="L250"></a> 250      member _.ReflectionReads() = AgentAnswered(agent.ReflectionReads())
+<a id="L251"></a> 251  
+<a id="L252"></a> 252      member _.SetReflectionMode(mode) = AgentAnswered(agent.SetReflectionMode mode)
+<a id="L253"></a> 253  
+<a id="L254"></a> 254      member _.AwaitEntries(probes, bound) =
+<a id="L255"></a> 255        async {
+<a id="L256"></a> 256          let! reading = agent.AwaitEntries(probes, bound)
+<a id="L257"></a> 257          return AgentAnswered reading
+<a id="L258"></a> 258        }
+<a id="L259"></a> 259  
+<a id="L260"></a> 260      member _.RunTest(test) =
+<a id="L261"></a> 261        async {
+<a id="L262"></a> 262          let! result = agent.RunTest test
+<a id="L263"></a> 263          return AgentAnswered result
+<a id="L264"></a> 264        }
+<a id="L265"></a> 265  
+<a id="L266"></a> 266      member _.DebugBegin(test) = async { return AgentAnswered(agent.DebugBegin test) }
+<a id="L267"></a> 267  
+<a id="L268"></a> 268      member _.DebugContinue(ticket, park) =
+<a id="L269"></a> 269        async {
+<a id="L270"></a> 270          let! progress = agent.DebugContinue(ticket, park)
+<a id="L271"></a> 271          return AgentAnswered progress
+<a id="L272"></a> 272        }
+<a id="L273"></a> 273  
+<a id="L274"></a> 274      member _.Dispose() = (session :&gt; IDisposable).Dispose()
+<a id="L275"></a> 275  
+</pre></body></html>

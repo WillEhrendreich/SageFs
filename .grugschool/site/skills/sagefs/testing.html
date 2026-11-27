@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Running tests and slow gates</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="running-tests-and-slow-gates">Running tests and slow gates</h1>
+<p>Read this when you are about to run tests, wait on a build or a test suite, or decide whether a green result actually covered anything.</p>
+<p>Running tests from the session: evaluate
+<code>Expecto.Tests.runTestsWithCLIArgs [] [| &quot;--filter-test-case&quot;; &quot;name&quot; |] MyTests.tests</code>.
+It returns the exit code. The runner's console output goes to the worker, so if
+you need the details, use <code>explain_test_failure</code>.</p>
+<h3 id="dont-await-a-slow-gate">Don't await a slow gate</h3>
+<p>A full test suite, a build, or <code>scripts/local-gate.fsx</code> takes minutes. Blocking on
+one, or polling it in a loop, is the same waste as having run it inline, and
+it blocks the actual work.</p>
+<ul>
+<li><strong>Launch it, then keep working.</strong> Use a background agent or a background
+shell task, and read the result when you need it.</li>
+<li><strong>The release gate is a decision, not an iteration tool.</strong> Do not re-roll it
+to escape a flake; that costs minutes and proves nothing. Isolate the
+suspicion once with a cheap filtered run, and report the evidence.</li>
+<li><strong>A filtered run is never the acceptance check.</strong> <code>--filter</code> matching nothing
+still prints <code>Failed: 0</code> and <strong>exits 0</strong>. Read the <code>TRUST</code> line's
+<code>ran=</code> count, not the absence of red.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

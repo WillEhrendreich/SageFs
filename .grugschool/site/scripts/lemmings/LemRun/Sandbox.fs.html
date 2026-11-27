@@ -1,0 +1,130 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemRun/Sandbox.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Sandbox.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The bubblewrap sandbox every lemming-facing process runs in, as pure functions from a description
+<a id="L2"></a>   2  /// to an argument list. Nothing here starts a process, so every wall can be read and tested as data.
+<a id="L3"></a>   3  ///
+<a id="L4"></a>   4  /// The sandbox: the toolchain read-only, a tmpfs HOME, its own pid, ipc and uts namespaces (so it
+<a id="L5"></a>   5  /// cannot see or signal a host process, the shared daemon included), a cleared environment, and
+<a id="L6"></a>   6  /// only the working directory, a scratch directory and the run&#39;s own NuGet folder writable. The
+<a id="L7"></a>   7  /// network is NOT isolated unless asked: the model API and localhost are reachable, because the
+<a id="L8"></a>   8  /// lemming&#39;s MCP bridge talks to the daemon over localhost. What the daemon does for a lemming is
+<a id="L9"></a>   9  /// outside this sandbox (README.md, Isolation).
+<a id="L10"></a>  10  module LemRun.Sandbox
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open System.IO
+<a id="L13"></a>  13  
+<a id="L14"></a>  14  /// Whether the sandbox can reach the network. An oracle that runs the lemming&#39;s code is isolated.
+<a id="L15"></a>  15  type Network =
+<a id="L16"></a>  16    | NetworkOpen
+<a id="L17"></a>  17    | NetworkIsolated
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  /// What the core sandbox is built from.
+<a id="L20"></a>  20  type Core =
+<a id="L21"></a>  21    { Home: string
+<a id="L22"></a>  22      RunDir: string
+<a id="L23"></a>  23      Workdir: string
+<a id="L24"></a>  24      /// A directory put on PATH ahead of the system&#39;s (cmdc&#39;s, say).
+<a id="L25"></a>  25      ExtraPath: string option
+<a id="L26"></a>  26      /// The user&#39;s NuGet cache exists: it is mounted read-only as a fallback folder.
+<a id="L27"></a>  27      NugetCache: bool
+<a id="L28"></a>  28      /// The global tools (the published `sagefs`, which can stop the shared daemon) are hidden.
+<a id="L29"></a>  29      MaskDotnetTools: bool
+<a id="L30"></a>  30      /// Stored builds the sandbox may read, mounted read-only at their own paths.
+<a id="L31"></a>  31      ReadOnlyMounts: string list }
+<a id="L32"></a>  32  
+<a id="L33"></a>  33  /// The directory of the SDK the lemming builds with, and the scratch area it writes to.
+<a id="L34"></a>  34  let dotnetHome (c: Core) = Path.Combine(c.RunDir, &quot;dotnethome&quot;)
+<a id="L35"></a>  35  let sbxDir (c: Core) = Path.Combine(c.RunDir, &quot;out&quot;, &quot;sbx&quot;)
+<a id="L36"></a>  36  let binDir (c: Core) = Path.Combine(c.RunDir, &quot;bin&quot;)
+<a id="L37"></a>  37  
+<a id="L38"></a>  38  let private mount (flag: string) (src: string) (dst: string) = [ flag; src; dst ]
+<a id="L39"></a>  39  let private roBind (p: string) = mount &quot;--ro-bind&quot; p p
+<a id="L40"></a>  40  let private bind (p: string) = mount &quot;--bind&quot; p p
+<a id="L41"></a>  41  let private setenv (name: string) (value: string) = [ &quot;--setenv&quot;; name; value ]
+<a id="L42"></a>  42  
+<a id="L43"></a>  43  /// The core sandbox. The same arguments the bash harness built, in the same order.
+<a id="L44"></a>  44  let baseArgs (c: Core) : string list =
+<a id="L45"></a>  45    let nuget = Path.Combine(dotnetHome c, &quot;nuget&quot;)
+<a id="L46"></a>  46    [ [ &quot;--die-with-parent&quot;; &quot;--unshare-pid&quot;; &quot;--unshare-ipc&quot;; &quot;--unshare-uts&quot;; &quot;--clearenv&quot; ]
+<a id="L47"></a>  47      roBind &quot;/usr&quot; @ roBind &quot;/etc&quot;
+<a id="L48"></a>  48      [ &quot;--symlink&quot;; &quot;usr/bin&quot;; &quot;/bin&quot;; &quot;--symlink&quot;; &quot;usr/sbin&quot;; &quot;/sbin&quot;; &quot;--symlink&quot;; &quot;usr/lib&quot;; &quot;/lib&quot;; &quot;--symlink&quot;; &quot;usr/lib64&quot;; &quot;/lib64&quot; ]
+<a id="L49"></a>  49      roBind &quot;/run/systemd/resolve&quot;
+<a id="L50"></a>  50      [ &quot;--proc&quot;; &quot;/proc&quot;; &quot;--dev&quot;; &quot;/dev&quot;; &quot;--tmpfs&quot;; &quot;/tmp&quot;; &quot;--tmpfs&quot;; c.Home ]
+<a id="L51"></a>  51      roBind (Path.Combine(c.Home, &quot;.dotnet&quot;))
+<a id="L52"></a>  52      roBind (Path.Combine(c.Home, &quot;.local&quot;, &quot;share&quot;, &quot;mise&quot;))
+<a id="L53"></a>  53      bind c.Workdir
+<a id="L54"></a>  54      roBind (binDir c)
+<a id="L55"></a>  55      (c.ReadOnlyMounts |&gt; List.collect roBind)
+<a id="L56"></a>  56      bind (dotnetHome c)
+<a id="L57"></a>  57      bind (sbxDir c)
+<a id="L58"></a>  58      [ &quot;--chdir&quot;; c.Workdir ]
+<a id="L59"></a>  59      setenv &quot;HOME&quot; c.Home @ setenv &quot;TERM&quot; &quot;dumb&quot; @ setenv &quot;LANG&quot; &quot;C.UTF-8&quot;
+<a id="L60"></a>  60      setenv &quot;PATH&quot; (sprintf &quot;%s/.dotnet:%s/.dotnet/tools:%s/usr/bin:/bin&quot; c.Home c.Home (match c.ExtraPath with Some p -&gt; p + &quot;:&quot; | None -&gt; &quot;&quot;))
+<a id="L61"></a>  61      setenv &quot;DOTNET_ROOT&quot; (Path.Combine(c.Home, &quot;.dotnet&quot;)) @ setenv &quot;DOTNET_CLI_HOME&quot; (dotnetHome c)
+<a id="L62"></a>  62      setenv &quot;DOTNET_CLI_TELEMETRY_OPTOUT&quot; &quot;1&quot; @ setenv &quot;DOTNET_NOLOGO&quot; &quot;1&quot; @ setenv &quot;DOTNET_SKIP_FIRST_TIME_EXPERIENCE&quot; &quot;1&quot;
+<a id="L63"></a>  63      setenv &quot;NUGET_PACKAGES&quot; (Path.Combine(nuget, &quot;packages&quot;))
+<a id="L64"></a>  64      setenv &quot;NUGET_HTTP_CACHE_PATH&quot; (Path.Combine(nuget, &quot;http&quot;))
+<a id="L65"></a>  65      setenv &quot;NUGET_PLUGINS_CACHE_PATH&quot; (Path.Combine(nuget, &quot;plugins&quot;))
+<a id="L66"></a>  66      // The packages the lemming restores go to a cache of this run&#39;s own, and the user&#39;s package cache
+<a id="L67"></a>  67      // is only a read-only fallback, so a restore cannot change what the next build on this machine sees.
+<a id="L68"></a>  68      (match c.NugetCache with
+<a id="L69"></a>  69       | true -&gt;
+<a id="L70"></a>  70         let cache = Path.Combine(c.Home, &quot;.nuget&quot;, &quot;packages&quot;)
+<a id="L71"></a>  71         roBind cache @ setenv &quot;NUGET_FALLBACK_PACKAGES&quot; cache
+<a id="L72"></a>  72       | false -&gt; [])
+<a id="L73"></a>  73      (match c.MaskDotnetTools with
+<a id="L74"></a>  74       | true -&gt; [ &quot;--tmpfs&quot;; Path.Combine(c.Home, &quot;.dotnet&quot;, &quot;tools&quot;) ]
+<a id="L75"></a>  75       | false -&gt; []) ]
+<a id="L76"></a>  76    |&gt; List.concat
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  /// What cmdc is given on top of the core sandbox: its own private ~/.commandcode with only the
+<a id="L79"></a>  79  /// credential bound over it, read-only, plus the caller&#39;s extra environment and mounts.
+<a id="L80"></a>  80  let lemmingArgs (c: Core) (extraEnv: (string * string) list) (extraBwrap: string list) : string list =
+<a id="L81"></a>  81    let commandcode = Path.Combine(c.Home, &quot;.commandcode&quot;)
+<a id="L82"></a>  82    baseArgs c
+<a id="L83"></a>  83    @ mount &quot;--bind&quot; (Path.Combine(c.RunDir, &quot;cmdchome&quot;)) commandcode
+<a id="L84"></a>  84    @ mount &quot;--ro-bind&quot; (Path.Combine(commandcode, &quot;auth.json&quot;)) (Path.Combine(commandcode, &quot;auth.json&quot;))
+<a id="L85"></a>  85    @ setenv &quot;COMMANDCODE_SKIP_UPDATES&quot; &quot;1&quot;
+<a id="L86"></a>  86    @ (extraEnv |&gt; List.collect (fun (k, v) -&gt; setenv k v))
+<a id="L87"></a>  87    @ extraBwrap
+<a id="L88"></a>  88  
+<a id="L89"></a>  89  /// The sandbox for an oracle that runs code the lemming wrote: the core sandbox, no network unless
+<a id="L90"></a>  90  /// the run needs a restore, and no credentials (nothing here binds them).
+<a id="L91"></a>  91  let execArgs (c: Core) (network: Network) (extraBwrap: string list) : string list =
+<a id="L92"></a>  92    baseArgs c
+<a id="L93"></a>  93    @ (match network with
+<a id="L94"></a>  94       | NetworkIsolated -&gt; [ &quot;--unshare-net&quot; ]
+<a id="L95"></a>  95       | NetworkOpen -&gt; [])
+<a id="L96"></a>  96    @ extraBwrap
+<a id="L97"></a>  97  
+<a id="L98"></a>  98  /// The command that ends a process after a limit, the way the bash harness did, so its exit
+<a id="L99"></a>  99  /// codes (124 on the limit, 137 when it had to KILL) mean what they always meant.
+<a id="L100"></a> 100  let withTimeout (killAfterSeconds: int) (seconds: int) (command: string list) : string list =
+<a id="L101"></a> 101    [ &quot;timeout&quot;; sprintf &quot;--kill-after=%d&quot; killAfterSeconds; string seconds ] @ command
+<a id="L102"></a> 102  
+<a id="L103"></a> 103  /// The command line cmdc is run with, headless, on a free model.
+<a id="L104"></a> 104  let cmdcCommand (prompt: string) (model: string) (maxTurns: int) : string list =
+<a id="L105"></a> 105    [ &quot;cmdc&quot;; &quot;-p&quot;; prompt; &quot;--model&quot;; model; &quot;--max-turns&quot;; string maxTurns
+<a id="L106"></a> 106      &quot;--output-format&quot;; &quot;json&quot;; &quot;--yolo&quot;; &quot;--no-session&quot;; &quot;--skip-onboarding&quot;; &quot;--no-auto-update&quot; ]
+<a id="L107"></a> 107  
+<a id="L108"></a> 108  /// Runs inside the sandbox, in place of the shell the bash harness used: runs the command, and when
+<a id="L109"></a> 109  /// it has exited lists what is still alive in the sandbox (the residue of processes) into
+<a id="L110"></a> 110  /// `&lt;out/sbx&gt;/ps.txt`. Everything in the sandbox dies with it, so this is a record, not a cleanup.
+<a id="L111"></a> 111  /// The exit code is the command&#39;s.
+<a id="L112"></a> 112  let supervise (psDir: string) (command: string list) : int =
+<a id="L113"></a> 113    match command with
+<a id="L114"></a> 114    | [] -&gt; 2
+<a id="L115"></a> 115    | file :: args -&gt;
+<a id="L116"></a> 116      let code = Proc.runInheriting (Proc.spec file args)
+<a id="L117"></a> 117      let ps = Proc.run (Proc.spec &quot;ps&quot; [ &quot;-eo&quot;; &quot;pid,ppid,etimes,args&quot;; &quot;--no-headers&quot; ]) None
+<a id="L118"></a> 118      File.WriteAllText(Path.Combine(psDir, &quot;ps.txt&quot;), ps.Stdout)
+<a id="L119"></a> 119      code
+<a id="L120"></a> 120  
+<a id="L121"></a> 121  /// Creates the directories the sandbox mounts: bubblewrap refuses a mount whose source is missing.
+<a id="L122"></a> 122  let ensureDirs (c: Core) : unit =
+<a id="L123"></a> 123    for d in [ dotnetHome c; Path.Combine(dotnetHome c, &quot;nuget&quot;); sbxDir c; binDir c ] do
+<a id="L124"></a> 124      Directory.CreateDirectory d |&gt; ignore
+<a id="L125"></a> 125  
+</pre></body></html>

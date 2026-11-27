@@ -1,0 +1,442 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/DebugTestRequest.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/DebugTestRequest.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// &quot;Debug this test&quot;, from the editor&#39;s side of the daemon.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// The test runs in the process that loaded the user&#39;s code, so a debugger has to attach to that process. The daemon&#39;s
+<a id="L4"></a>   4  /// part is small: pick the test, ask the session&#39;s worker to hold it (the worker asks the host that runs it), and tell
+<a id="L5"></a>   5  /// the editor which process to attach to and what it will and will not be able to stop in. The editor attaches, then
+<a id="L6"></a>   6  /// asks to continue, which releases the test and waits for it to finish.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// Everything here is pure except the two calls to the worker, and those go through the session&#39;s `SessionProxy`, so a
+<a id="L9"></a>   9  /// fake worker is a function.
+<a id="L10"></a>  10  module SageFs.DebugTestRequest
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  open System
+<a id="L13"></a>  13  open System.Threading.Tasks
+<a id="L14"></a>  14  open SageFs.Features.LiveTesting
+<a id="L15"></a>  15  open SageFs.HostAgent.TestDebug
+<a id="L16"></a>  16  open SageFs.WorkerProtocol
+<a id="L17"></a>  17  
+<a id="L18"></a>  18  // ---- choosing the test ------------------------------------------------------------------------------
+<a id="L19"></a>  19  
+<a id="L20"></a>  20  /// How the editor names the test it wants to debug.
+<a id="L21"></a>  21  [&lt;RequireQualifiedAccess&gt;]
+<a id="L22"></a>  22  type TestSelector =
+<a id="L23"></a>  23    /// The test&#39;s id, as the daemon reports it. Exact.
+<a id="L24"></a>  24    | ById of string
+<a id="L25"></a>  25    /// A name the person sees: the full name or display name, whole or in part.
+<a id="L26"></a>  26    | ByName of string
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  [&lt;RequireQualifiedAccess&gt;]
+<a id="L29"></a>  29  type Resolution =
+<a id="L30"></a>  30    | Resolved of TestCase
+<a id="L31"></a>  31    | NoMatch
+<a id="L32"></a>  32    | Ambiguous of names: string list
+<a id="L33"></a>  33  
+<a id="L34"></a>  34  /// Pick one test out of what the session has discovered. An id matches at most one test. A name prefers a whole match
+<a id="L35"></a>  35  /// over a partial one, and refuses to guess when more than one test fits.
+<a id="L36"></a>  36  let resolve (discovered: TestCase array) (selector: TestSelector) : Resolution =
+<a id="L37"></a>  37    let one (tests: TestCase list) =
+<a id="L38"></a>  38      match tests with
+<a id="L39"></a>  39      | [ test ] -&gt; Some(Resolution.Resolved test)
+<a id="L40"></a>  40      | [] -&gt; None
+<a id="L41"></a>  41      | many -&gt; Some(Resolution.Ambiguous(many |&gt; List.map (fun t -&gt; t.FullName)))
+<a id="L42"></a>  42    match selector with
+<a id="L43"></a>  43    | TestSelector.ById id -&gt;
+<a id="L44"></a>  44      discovered
+<a id="L45"></a>  45      |&gt; Array.filter (fun t -&gt; TestId.value t.Id = id)
+<a id="L46"></a>  46      |&gt; Array.toList
+<a id="L47"></a>  47      |&gt; one
+<a id="L48"></a>  48      |&gt; Option.defaultValue Resolution.NoMatch
+<a id="L49"></a>  49    | TestSelector.ByName name -&gt;
+<a id="L50"></a>  50      let whole = discovered |&gt; Array.filter (fun t -&gt; t.FullName = name || t.DisplayName = name) |&gt; Array.toList
+<a id="L51"></a>  51      match one whole with
+<a id="L52"></a>  52      | Some answer -&gt; answer
+<a id="L53"></a>  53      | None -&gt;
+<a id="L54"></a>  54        discovered
+<a id="L55"></a>  55        |&gt; Array.filter (fun t -&gt; t.FullName.Contains name || t.DisplayName.Contains name)
+<a id="L56"></a>  56        |&gt; Array.toList
+<a id="L57"></a>  57        |&gt; one
+<a id="L58"></a>  58        |&gt; Option.defaultValue Resolution.NoMatch
+<a id="L59"></a>  59  
+<a id="L60"></a>  60  // ---- what the editor is told ------------------------------------------------------------------------
+<a id="L61"></a>  61  
+<a id="L62"></a>  62  /// Every status the endpoint can answer with. A closed set, with one function that spells it.
+<a id="L63"></a>  63  [&lt;RequireQualifiedAccess&gt;]
+<a id="L64"></a>  64  type DebugStatus =
+<a id="L65"></a>  65    | Held
+<a id="L66"></a>  66    | StillRunning
+<a id="L67"></a>  67    /// The host is alive and did not answer: something has stopped it. The ticket is still valid.
+<a id="L68"></a>  68    | HostNotAnswering
+<a id="L69"></a>  69    | Attached
+<a id="L70"></a>  70    | NoDebuggerWithin
+<a id="L71"></a>  71    | ReleasedWithoutDebugger
+<a id="L72"></a>  72    | NoSuchHold
+<a id="L73"></a>  73    | HostLost
+<a id="L74"></a>  74    | HoldAlreadyOpen
+<a id="L75"></a>  75    | HostUnavailable
+<a id="L76"></a>  76    | NotDiscovered
+<a id="L77"></a>  77    | NoTestMatched
+<a id="L78"></a>  78    | AmbiguousTest
+<a id="L79"></a>  79    | NoWorker
+<a id="L80"></a>  80    | NoSession
+<a id="L81"></a>  81    | WorkerFailed
+<a id="L82"></a>  82    | BadRequest
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  module DebugStatus =
+<a id="L85"></a>  85    let wire (status: DebugStatus) : string =
+<a id="L86"></a>  86      match status with
+<a id="L87"></a>  87      | DebugStatus.Held -&gt; &quot;held&quot;
+<a id="L88"></a>  88      | DebugStatus.StillRunning -&gt; &quot;still_running&quot;
+<a id="L89"></a>  89      | DebugStatus.HostNotAnswering -&gt; &quot;host_not_answering&quot;
+<a id="L90"></a>  90      | DebugStatus.Attached -&gt; &quot;attached&quot;
+<a id="L91"></a>  91      | DebugStatus.NoDebuggerWithin -&gt; &quot;no_debugger_within&quot;
+<a id="L92"></a>  92      | DebugStatus.ReleasedWithoutDebugger -&gt; &quot;released_without_debugger&quot;
+<a id="L93"></a>  93      | DebugStatus.NoSuchHold -&gt; &quot;no_such_hold&quot;
+<a id="L94"></a>  94      | DebugStatus.HostLost -&gt; &quot;host_lost&quot;
+<a id="L95"></a>  95      | DebugStatus.HoldAlreadyOpen -&gt; &quot;hold_already_open&quot;
+<a id="L96"></a>  96      | DebugStatus.HostUnavailable -&gt; &quot;host_unavailable&quot;
+<a id="L97"></a>  97      | DebugStatus.NotDiscovered -&gt; &quot;not_discovered&quot;
+<a id="L98"></a>  98      | DebugStatus.NoTestMatched -&gt; &quot;no_test_matched&quot;
+<a id="L99"></a>  99      | DebugStatus.AmbiguousTest -&gt; &quot;ambiguous_test&quot;
+<a id="L100"></a> 100      | DebugStatus.NoWorker -&gt; &quot;no_worker&quot;
+<a id="L101"></a> 101      | DebugStatus.NoSession -&gt; &quot;no_session&quot;
+<a id="L102"></a> 102      | DebugStatus.BadRequest -&gt; &quot;bad_request&quot;
+<a id="L103"></a> 103      | DebugStatus.WorkerFailed -&gt; &quot;worker_failed&quot;
+<a id="L104"></a> 104  
+<a id="L105"></a> 105  /// What a finished test run came to, for the editor.
+<a id="L106"></a> 106  [&lt;RequireQualifiedAccess&gt;]
+<a id="L107"></a> 107  type TestOutcome =
+<a id="L108"></a> 108    | Passed
+<a id="L109"></a> 109    | Failed
+<a id="L110"></a> 110    | Skipped
+<a id="L111"></a> 111    | NotRun
+<a id="L112"></a> 112    | NoResult
+<a id="L113"></a> 113  
+<a id="L114"></a> 114  module TestOutcome =
+<a id="L115"></a> 115    let wire (outcome: TestOutcome) : string =
+<a id="L116"></a> 116      match outcome with
+<a id="L117"></a> 117      | TestOutcome.Passed -&gt; &quot;passed&quot;
+<a id="L118"></a> 118      | TestOutcome.Failed -&gt; &quot;failed&quot;
+<a id="L119"></a> 119      | TestOutcome.Skipped -&gt; &quot;skipped&quot;
+<a id="L120"></a> 120      | TestOutcome.NotRun -&gt; &quot;not_run&quot;
+<a id="L121"></a> 121      | TestOutcome.NoResult -&gt; &quot;no_result&quot;
+<a id="L122"></a> 122  
+<a id="L123"></a> 123    /// The outcome, the person-readable detail (the failure message, the skip reason) and the duration in milliseconds.
+<a id="L124"></a> 124    let describe (result: TestResult) : TestOutcome * string * float =
+<a id="L125"></a> 125      match result with
+<a id="L126"></a> 126      | TestResult.Passed duration -&gt; TestOutcome.Passed, &quot;&quot;, duration.TotalMilliseconds
+<a id="L127"></a> 127      | TestResult.Failed(failure, duration) -&gt;
+<a id="L128"></a> 128        let message =
+<a id="L129"></a> 129          match failure with
+<a id="L130"></a> 130          | TestFailure.AssertionFailed message -&gt; message
+<a id="L131"></a> 131          | TestFailure.ExceptionThrown(message, _) -&gt; message
+<a id="L132"></a> 132          | TestFailure.TimedOut after -&gt; sprintf &quot;timed out after %.0f seconds&quot; after.TotalSeconds
+<a id="L133"></a> 133        TestOutcome.Failed, message, duration.TotalMilliseconds
+<a id="L134"></a> 134      | TestResult.Skipped reason -&gt; TestOutcome.Skipped, reason, 0.0
+<a id="L135"></a> 135      | TestResult.NotRun -&gt; TestOutcome.NotRun, &quot;&quot;, 0.0
+<a id="L136"></a> 136      | TestResult.NoResult reason -&gt; TestOutcome.NoResult, NoResultReason.describe reason, 0.0
+<a id="L137"></a> 137  
+<a id="L138"></a> 138  /// What the daemon answers the editor with. Flat on purpose: an editor reads a field or leaves it, and a field that does
+<a id="L139"></a> 139  /// not apply to this status is empty or zero. `Message` always says what happened and what to do about it.
+<a id="L140"></a> 140  type DebugWire =
+<a id="L141"></a> 141    { Status: string
+<a id="L142"></a> 142      Message: string
+<a id="L143"></a> 143      /// The process to attach the debugger to. Zero unless the test is held.
+<a id="L144"></a> 144      Pid: int
+<a id="L145"></a> 145      /// Hand this back to continue. Empty unless the test is held.
+<a id="L146"></a> 146      Ticket: string
+<a id="L147"></a> 147      TestId: string
+<a id="L148"></a> 148      TestName: string
+<a id="L149"></a> 149      /// &quot;compiled&quot; when breakpoints can bind, &quot;eval&quot; when the test&#39;s code has no debug symbols. Empty unless held.
+<a id="L150"></a> 150      Symbols: string
+<a id="L151"></a> 151      SymbolsNote: string
+<a id="L152"></a> 152      /// &quot;open&quot; or &quot;blocked&quot;: whether the operating system lets a debugger attach. Empty unless held.
+<a id="L153"></a> 153      Access: string
+<a id="L154"></a> 154      AccessNote: string
+<a id="L155"></a> 155      /// How long the host keeps the test held, in milliseconds. Zero unless held.
+<a id="L156"></a> 156      HoldMs: int
+<a id="L157"></a> 157      /// How the test ended, once it ran under the debugger.
+<a id="L158"></a> 158      Outcome: string
+<a id="L159"></a> 159      Detail: string
+<a id="L160"></a> 160      DurationMs: float }
+<a id="L161"></a> 161  
+<a id="L162"></a> 162  /// What a wire field that does not apply to this status holds.
+<a id="L163"></a> 163  let private notApplicable = 0
+<a id="L164"></a> 164  let private notMeasured = 0.0
+<a id="L165"></a> 165  
+<a id="L166"></a> 166  let private emptyWire (status: DebugStatus) (message: string) : DebugWire =
+<a id="L167"></a> 167    { Status = DebugStatus.wire status
+<a id="L168"></a> 168      Message = message
+<a id="L169"></a> 169      Pid = notApplicable
+<a id="L170"></a> 170      Ticket = &quot;&quot;
+<a id="L171"></a> 171      TestId = &quot;&quot;
+<a id="L172"></a> 172      TestName = &quot;&quot;
+<a id="L173"></a> 173      Symbols = &quot;&quot;
+<a id="L174"></a> 174      SymbolsNote = &quot;&quot;
+<a id="L175"></a> 175      Access = &quot;&quot;
+<a id="L176"></a> 176      AccessNote = &quot;&quot;
+<a id="L177"></a> 177      HoldMs = notApplicable
+<a id="L178"></a> 178      Outcome = &quot;&quot;
+<a id="L179"></a> 179      Detail = &quot;&quot;
+<a id="L180"></a> 180      DurationMs = notMeasured }
+<a id="L181"></a> 181  
+<a id="L182"></a> 182  /// How long, in words.
+<a id="L183"></a> 183  let describeSpan (span: TimeSpan) : string =
+<a id="L184"></a> 184    match span.TotalSeconds &lt; 120.0 with
+<a id="L185"></a> 185    | true -&gt; sprintf &quot;%.0f seconds&quot; span.TotalSeconds
+<a id="L186"></a> 186    | false -&gt; sprintf &quot;%.0f minutes&quot; span.TotalMinutes
+<a id="L187"></a> 187  
+<a id="L188"></a> 188  /// What an answer from the worker, or the reason there was none, comes to.
+<a id="L189"></a> 189  [&lt;RequireQualifiedAccess&gt;]
+<a id="L190"></a> 190  type DebugAnswer =
+<a id="L191"></a> 191    | Begun of DebugBegin
+<a id="L192"></a> 192    | Progress of DebugProgress
+<a id="L193"></a> 193    | NotDiscovered
+<a id="L194"></a> 194    | NoTestMatched of selector: string
+<a id="L195"></a> 195    | AmbiguousTest of names: string list
+<a id="L196"></a> 196    | NoWorker of sessionId: string
+<a id="L197"></a> 197    /// No session could be chosen (none exist, or the choice is ambiguous); `message` says which and what to do.
+<a id="L198"></a> 198    | NoSession of message: string
+<a id="L199"></a> 199    /// The request did not say what it needs to; `message` says what to add.
+<a id="L200"></a> 200    | BadRequest of message: string
+<a id="L201"></a> 201    | WorkerFailed of message: string
+<a id="L202"></a> 202  
+<a id="L203"></a> 203  let private symbolsText (support: SymbolSupport) : string * string =
+<a id="L204"></a> 204    match support with
+<a id="L205"></a> 205    | SymbolSupport.CompiledWithSymbols -&gt; &quot;compiled&quot;, &quot;&quot;
+<a id="L206"></a> 206    | SymbolSupport.DefinedByEval -&gt;
+<a id="L207"></a> 207      &quot;eval&quot;,
+<a id="L208"></a> 208      &quot;You defined this test by evaluating code in the session. Evaluated code has no debug symbols, so a breakpoint inside it will not bind. Hard reset the session with a rebuild to debug the compiled copy.&quot;
+<a id="L209"></a> 209  
+<a id="L210"></a> 210  let private accessText (access: AttachAccess) : string * string =
+<a id="L211"></a> 211    match access with
+<a id="L212"></a> 212    | AttachAccess.Open -&gt; &quot;open&quot;, &quot;&quot;
+<a id="L213"></a> 213    | AttachAccess.Blocked reason -&gt; &quot;blocked&quot;, reason
+<a id="L214"></a> 214  
+<a id="L215"></a> 215  /// `text` as one finished sentence: whatever full stops it already ends with become one, so a reason that carries its own
+<a id="L216"></a> 216  /// does not read &quot;..&quot;.
+<a id="L217"></a> 217  let endSentence (text: string) : string = text.TrimEnd().TrimEnd(&#39;.&#39;) + &quot;.&quot;
+<a id="L218"></a> 218  
+<a id="L219"></a> 219  let private endWire (ended: DebugEnd) : DebugWire =
+<a id="L220"></a> 220    match ended with
+<a id="L221"></a> 221    | DebugEnd.Attached result -&gt;
+<a id="L222"></a> 222      let outcome, detail, durationMs = TestOutcome.describe result
+<a id="L223"></a> 223      { emptyWire DebugStatus.Attached &quot;The test ran under the debugger and finished.&quot; with
+<a id="L224"></a> 224          Outcome = TestOutcome.wire outcome
+<a id="L225"></a> 225          Detail = detail
+<a id="L226"></a> 226          DurationMs = durationMs }
+<a id="L227"></a> 227    | DebugEnd.NoDebuggerWithin bound -&gt;
+<a id="L228"></a> 228      emptyWire
+<a id="L229"></a> 229        DebugStatus.NoDebuggerWithin
+<a id="L230"></a> 230        (sprintf &quot;No debugger released the test within %s, so it did not run. Start debugging again.&quot; (describeSpan bound))
+<a id="L231"></a> 231    | DebugEnd.ReleasedWithoutDebugger -&gt;
+<a id="L232"></a> 232      emptyWire
+<a id="L233"></a> 233        DebugStatus.ReleasedWithoutDebugger
+<a id="L234"></a> 234        &quot;The test was released but no debugger was attached to the test host, so it did not run. Check the debug console for why the attach failed, then start debugging again.&quot;
+<a id="L235"></a> 235    | DebugEnd.NoSuchHold -&gt;
+<a id="L236"></a> 236      emptyWire DebugStatus.NoSuchHold &quot;The test host holds no test under that ticket. It restarted, or the hold ran out. Start debugging again.&quot;
+<a id="L237"></a> 237    | DebugEnd.HostLost reason -&gt;
+<a id="L238"></a> 238      emptyWire DebugStatus.HostLost (sprintf &quot;The test host ended while it held the test: %s Start debugging again once the session is Ready.&quot; (endSentence reason))
+<a id="L239"></a> 239  
+<a id="L240"></a> 240  /// The wire form of an answer, and the HTTP status to send it with.
+<a id="L241"></a> 241  let toWire (answer: DebugAnswer) : int * DebugWire =
+<a id="L242"></a> 242    match answer with
+<a id="L243"></a> 243    | DebugAnswer.Begun(DebugBegin.Held target) -&gt;
+<a id="L244"></a> 244      let symbols, symbolsNote = symbolsText target.Symbols
+<a id="L245"></a> 245      let access, accessNote = accessText target.Access
+<a id="L246"></a> 246      200,
+<a id="L247"></a> 247      { emptyWire
+<a id="L248"></a> 248          DebugStatus.Held
+<a id="L249"></a> 249          (sprintf &quot;Attach a .NET debugger to process %d, then continue to release the test.&quot; target.Pid) with
+<a id="L250"></a> 250          Pid = target.Pid
+<a id="L251"></a> 251          Ticket = (let (DebugTicket ticket) = target.Ticket in ticket)
+<a id="L252"></a> 252          TestId = TestId.value target.TestId
+<a id="L253"></a> 253          TestName = target.TestName
+<a id="L254"></a> 254          Symbols = symbols
+<a id="L255"></a> 255          SymbolsNote = symbolsNote
+<a id="L256"></a> 256          Access = access
+<a id="L257"></a> 257          AccessNote = accessNote
+<a id="L258"></a> 258          HoldMs = int target.HoldFor.TotalMilliseconds }
+<a id="L259"></a> 259    | DebugAnswer.Begun(DebugBegin.Unsupported(UnsupportedReason.HoldAlreadyOpen(DebugTicket ticket))) -&gt;
+<a id="L260"></a> 260      409,
+<a id="L261"></a> 261      emptyWire
+<a id="L262"></a> 262        DebugStatus.HoldAlreadyOpen
+<a id="L263"></a> 263        (sprintf &quot;Another test is already held for a debugger (ticket %s). The host holds one at a time, so finish that one or wait for it to time out.&quot; ticket)
+<a id="L264"></a> 264    | DebugAnswer.Begun(DebugBegin.Unsupported(UnsupportedReason.HostUnavailable reason)) -&gt;
+<a id="L265"></a> 265      503, emptyWire DebugStatus.HostUnavailable (sprintf &quot;The session&#39;s test host is not available: %s&quot; reason)
+<a id="L266"></a> 266    | DebugAnswer.Progress DebugProgress.StillRunning -&gt;
+<a id="L267"></a> 267      200, emptyWire DebugStatus.StillRunning &quot;The test is still running under the debugger.&quot;
+<a id="L268"></a> 268    | DebugAnswer.Progress(DebugProgress.HostSilent silence) -&gt;
+<a id="L269"></a> 269      // 504: the daemon asked the host and the host did not answer in time. The hold is intact, so this is not a dead end.
+<a id="L270"></a> 270      504, emptyWire DebugStatus.HostNotAnswering (SilentHost.describe silence)
+<a id="L271"></a> 271    | DebugAnswer.Progress(DebugProgress.Ended ended) -&gt;
+<a id="L272"></a> 272      let wire = endWire ended
+<a id="L273"></a> 273      let code =
+<a id="L274"></a> 274        match ended with
+<a id="L275"></a> 275        | DebugEnd.Attached _ -&gt; 200
+<a id="L276"></a> 276        | DebugEnd.NoDebuggerWithin _
+<a id="L277"></a> 277        | DebugEnd.ReleasedWithoutDebugger
+<a id="L278"></a> 278        | DebugEnd.NoSuchHold -&gt; 409
+<a id="L279"></a> 279        | DebugEnd.HostLost _ -&gt; 503
+<a id="L280"></a> 280      code, wire
+<a id="L281"></a> 281    | DebugAnswer.NotDiscovered -&gt;
+<a id="L282"></a> 282      409,
+<a id="L283"></a> 283      emptyWire
+<a id="L284"></a> 284        DebugStatus.NotDiscovered
+<a id="L285"></a> 285        &quot;No tests have been discovered in this session yet. Enable live testing and wait for discovery to finish.&quot;
+<a id="L286"></a> 286    | DebugAnswer.NoTestMatched selector -&gt;
+<a id="L287"></a> 287      404, emptyWire DebugStatus.NoTestMatched (sprintf &quot;No discovered test matches &#39;%s&#39;.&quot; selector)
+<a id="L288"></a> 288    | DebugAnswer.AmbiguousTest names -&gt;
+<a id="L289"></a> 289      let shown = names |&gt; List.truncate 5 |&gt; String.concat &quot;, &quot;
+<a id="L290"></a> 290      409,
+<a id="L291"></a> 291      emptyWire
+<a id="L292"></a> 292        DebugStatus.AmbiguousTest
+<a id="L293"></a> 293        (sprintf &quot;%d tests match. Pass the test id to pick one. Matches: %s&quot; names.Length shown)
+<a id="L294"></a> 294    | DebugAnswer.NoWorker sessionId -&gt;
+<a id="L295"></a> 295      404, emptyWire DebugStatus.NoWorker (sprintf &quot;Session %s has no running worker, so there is no test host to debug in.&quot; sessionId)
+<a id="L296"></a> 296    | DebugAnswer.NoSession message -&gt; 404, emptyWire DebugStatus.NoSession message
+<a id="L297"></a> 297    | DebugAnswer.BadRequest message -&gt; 400, emptyWire DebugStatus.BadRequest message
+<a id="L298"></a> 298    | DebugAnswer.WorkerFailed message -&gt;
+<a id="L299"></a> 299      502, emptyWire DebugStatus.WorkerFailed (sprintf &quot;The worker could not be reached: %s&quot; message)
+<a id="L300"></a> 300  
+<a id="L301"></a> 301  // ---- what the answer says about the host&#39;s voice ----------------------------------------------------
+<a id="L302"></a> 302  
+<a id="L303"></a> 303  /// What the daemon does with its note of a silent host once a request is answered.
+<a id="L304"></a> 304  [&lt;RequireQualifiedAccess&gt;]
+<a id="L305"></a> 305  type HostVoice =
+<a id="L306"></a> 306    /// The host did not answer: note it against the session.
+<a id="L307"></a> 307    | NoteSilent of HostSilence
+<a id="L308"></a> 308    /// The host answered, so whatever was noted is out of date.
+<a id="L309"></a> 309    | ClearNote
+<a id="L310"></a> 310    /// The answer says nothing about the host (the worker or the session failed, the request was malformed).
+<a id="L311"></a> 311    | KeepNote
+<a id="L312"></a> 312  
+<a id="L313"></a> 313  let hostVoiceOf (answer: DebugAnswer) : HostVoice =
+<a id="L314"></a> 314    match answer with
+<a id="L315"></a> 315    | DebugAnswer.Progress(DebugProgress.HostSilent silence) -&gt; HostVoice.NoteSilent silence
+<a id="L316"></a> 316    | DebugAnswer.Progress(DebugProgress.StillRunning | DebugProgress.Ended _)
+<a id="L317"></a> 317    | DebugAnswer.Begun(DebugBegin.Held _) -&gt; HostVoice.ClearNote
+<a id="L318"></a> 318    // A begin the host refused answered, so it spoke; one it could not be asked (HostUnavailable) did not.
+<a id="L319"></a> 319    | DebugAnswer.Begun(DebugBegin.Unsupported(UnsupportedReason.HoldAlreadyOpen _)) -&gt; HostVoice.ClearNote
+<a id="L320"></a> 320    | DebugAnswer.Begun(DebugBegin.Unsupported(UnsupportedReason.HostUnavailable _))
+<a id="L321"></a> 321    | DebugAnswer.NotDiscovered
+<a id="L322"></a> 322    | DebugAnswer.NoTestMatched _
+<a id="L323"></a> 323    | DebugAnswer.AmbiguousTest _
+<a id="L324"></a> 324    | DebugAnswer.NoWorker _
+<a id="L325"></a> 325    | DebugAnswer.NoSession _
+<a id="L326"></a> 326    | DebugAnswer.BadRequest _
+<a id="L327"></a> 327    | DebugAnswer.WorkerFailed _ -&gt; HostVoice.KeepNote
+<a id="L328"></a> 328  
+<a id="L329"></a> 329  // ---- recording the verdict --------------------------------------------------------------------------
+<a id="L330"></a> 330  
+<a id="L331"></a> 331  /// Where the test&#39;s code came from, as its row names it: a PDB means a build made it, an eval means no build has seen it.
+<a id="L332"></a> 332  let basisOf (symbols: SymbolSupport) : ResultProvenance =
+<a id="L333"></a> 333    match symbols with
+<a id="L334"></a> 334    | SymbolSupport.CompiledWithSymbols -&gt; ResultProvenance.Compiled
+<a id="L335"></a> 335    | SymbolSupport.DefinedByEval -&gt; ResultProvenance.Evaluated
+<a id="L336"></a> 336  
+<a id="L337"></a> 337  /// What a finished hold puts on the test&#39;s row. Only a test that ran under the debugger has a verdict: a hold nobody
+<a id="L338"></a> 338  /// released, one released without a debugger, one the host does not know and a host that ended each leave the row as it was.
+<a id="L339"></a> 339  let recordOf (session: string) (ticket: string) (target: DebugTarget) (ended: DebugEnd) (at: DateTimeOffset) : DebugRunRecord option =
+<a id="L340"></a> 340    match ended with
+<a id="L341"></a> 341    | DebugEnd.Attached result -&gt;
+<a id="L342"></a> 342      DebugRunRecord.create session ticket target.TestId target.TestName result (basisOf target.Symbols) at
+<a id="L343"></a> 343    | DebugEnd.NoDebuggerWithin _
+<a id="L344"></a> 344    | DebugEnd.ReleasedWithoutDebugger
+<a id="L345"></a> 345    | DebugEnd.NoSuchHold
+<a id="L346"></a> 346    | DebugEnd.HostLost _ -&gt; None
+<a id="L347"></a> 347  
+<a id="L348"></a> 348  /// What the daemon keeps between &quot;hold this test&quot; and the end of the hold: which test each ticket holds, because the host&#39;s
+<a id="L349"></a> 349  /// verdict names none. Keyed by session and ticket (two hosts can issue the same ticket text). Newest first, bounded like
+<a id="L350"></a> 350  /// the ticket log that records the verdicts, so nothing accumulates.
+<a id="L351"></a> 351  type HeldTable = private HeldTable of ((string * string) * DebugTarget) list
+<a id="L352"></a> 352  
+<a id="L353"></a> 353  module HeldTable =
+<a id="L354"></a> 354    let empty = HeldTable []
+<a id="L355"></a> 355  
+<a id="L356"></a> 356    let ticketText (target: DebugTarget) : string =
+<a id="L357"></a> 357      let (DebugTicket ticket) = target.Ticket
+<a id="L358"></a> 358      ticket
+<a id="L359"></a> 359  
+<a id="L360"></a> 360    /// The hold the host just granted for `session`.
+<a id="L361"></a> 361    let add (session: string) (target: DebugTarget) (HeldTable entries) : HeldTable =
+<a id="L362"></a> 362      HeldTable (((session, ticketText target), target) :: entries |&gt; List.truncate DebugTicketLog.capacity)
+<a id="L363"></a> 363  
+<a id="L364"></a> 364    /// The target of this session&#39;s ticket, and the table without it: a ticket answers once.
+<a id="L365"></a> 365    let take (session: string) (ticket: string) (HeldTable entries) : DebugTarget option * HeldTable =
+<a id="L366"></a> 366      match entries |&gt; List.tryFind (fun (key, _) -&gt; key = (session, ticket)) with
+<a id="L367"></a> 367      | Some (_, target) -&gt; Some target, HeldTable (entries |&gt; List.filter (fun (key, _) -&gt; key &lt;&gt; (session, ticket)))
+<a id="L368"></a> 368      | None -&gt; None, HeldTable entries
+<a id="L369"></a> 369  
+<a id="L370"></a> 370    let count (HeldTable entries) : int = entries.Length
+<a id="L371"></a> 371  
+<a id="L372"></a> 372  /// What the daemon does with the host&#39;s answer to a continue: the verdict to record (if the hold ended with one, for a hold
+<a id="L373"></a> 373  /// this daemon granted) and the table with that hold taken out.
+<a id="L374"></a> 374  let verdictFor (table: HeldTable) (session: string) (ticket: string) (ended: DebugEnd) (at: DateTimeOffset) : HeldTable * DebugRunRecord option =
+<a id="L375"></a> 375    match HeldTable.take session ticket table with
+<a id="L376"></a> 376    | Some target, rest -&gt; rest, recordOf session ticket target ended at
+<a id="L377"></a> 377    | None, rest -&gt; rest, None
+<a id="L378"></a> 378  
+<a id="L379"></a> 379  // ---- asking the worker ------------------------------------------------------------------------------
+<a id="L380"></a> 380  
+<a id="L381"></a> 381  let private newReplyId () = Guid.NewGuid().ToString(&quot;N&quot;).Substring(0, 8)
+<a id="L382"></a> 382  
+<a id="L383"></a> 383  /// Send one message to the session&#39;s worker and read the JSON payload of its `DebugTestAnswer`.
+<a id="L384"></a> 384  let private askWorker
+<a id="L385"></a> 385    (ops: SessionManagementOps)
+<a id="L386"></a> 386    (sessionId: SessionId)
+<a id="L387"></a> 387    (message: WorkerMessage)
+<a id="L388"></a> 388    (within: TimeSpan option)
+<a id="L389"></a> 389    (read: string -&gt; DebugAnswer)
+<a id="L390"></a> 390    : Task&lt;DebugAnswer&gt; =
+<a id="L391"></a> 391    task {
+<a id="L392"></a> 392      let sid = SessionId.value sessionId
+<a id="L393"></a> 393      match! ops.GetProxy sessionId with
+<a id="L394"></a> 394      | None -&gt; return DebugAnswer.NoWorker sid
+<a id="L395"></a> 395      | Some proxy -&gt;
+<a id="L396"></a> 396        // A worker that never answers is a defect, not a wait: with a ceiling, the call ends at it with a named answer.
+<a id="L397"></a> 397        let call =
+<a id="L398"></a> 398          match within with
+<a id="L399"></a> 399          | None -&gt; proxy message
+<a id="L400"></a> 400          | Some ceiling -&gt;
+<a id="L401"></a> 401            async {
+<a id="L402"></a> 402              let! started = Async.StartChild(proxy message, int ceiling.TotalMilliseconds)
+<a id="L403"></a> 403              return! started
+<a id="L404"></a> 404            }
+<a id="L405"></a> 405        try
+<a id="L406"></a> 406          match! call |&gt; Async.StartAsTask with
+<a id="L407"></a> 407          | WorkerResponse.DebugTestAnswer(_, payload) -&gt; return read payload
+<a id="L408"></a> 408          | WorkerResponse.WorkerError error -&gt; return DebugAnswer.WorkerFailed(SageFsError.describe error)
+<a id="L409"></a> 409          | other -&gt; return DebugAnswer.WorkerFailed(sprintf &quot;unexpected reply %A&quot; other)
+<a id="L410"></a> 410        with
+<a id="L411"></a> 411        | :? TimeoutException -&gt;
+<a id="L412"></a> 412          return
+<a id="L413"></a> 413            DebugAnswer.WorkerFailed(
+<a id="L414"></a> 414              sprintf &quot;the worker did not answer in %s. A silent test host is bounded inside the worker and answers on its own, so it is the worker that is stuck: check the session&#39;s status, and hard reset it if it stays silent&quot; (describeSpan within.Value)
+<a id="L415"></a> 415            )
+<a id="L416"></a> 416        | ex -&gt;
+<a id="L417"></a> 417          // The whole chain, not `ex.Message`: a wrapped HTTP failure&#39;s own message is &quot;An error occurred while sending the request&quot;,
+<a id="L418"></a> 418          // and the cause (reset by the peer, response ended early) is what says why.
+<a id="L419"></a> 419          return DebugAnswer.WorkerFailed (ExceptionChain.describe ex)
+<a id="L420"></a> 420    }
+<a id="L421"></a> 421  
+<a id="L422"></a> 422  /// Ask the session&#39;s worker to hold `test` for a debugger.
+<a id="L423"></a> 423  let beginDebug (ops: SessionManagementOps) (sessionId: SessionId) (test: TestCase) : Task&lt;DebugAnswer&gt; =
+<a id="L424"></a> 424    askWorker ops sessionId (WorkerMessage.DebugTestBegin(test, newReplyId ())) None (fun payload -&gt;
+<a id="L425"></a> 425      match Serialization.tryDeserialize&lt;DebugBegin&gt; payload with
+<a id="L426"></a> 426      | Result.Ok answer -&gt; DebugAnswer.Begun answer
+<a id="L427"></a> 427      | Result.Error error -&gt; DebugAnswer.WorkerFailed(SageFsError.describe error))
+<a id="L428"></a> 428  
+<a id="L429"></a> 429  /// Release the held test (the editor&#39;s debugger is attached) and wait for it to finish, up to `park`. The worker bounds its own
+<a id="L430"></a> 430  /// wait on the host (`park` and a grace), and the daemon&#39;s wait on the worker ends one grace after that.
+<a id="L431"></a> 431  let continueDebug (ops: SessionManagementOps) (sessionId: SessionId) (ticket: string) (park: TimeSpan) : Task&lt;DebugAnswer&gt; =
+<a id="L432"></a> 432    let ceiling = SilentHost.Wait.relayCeilingFor park Timeouts.debugHostAnswerGrace
+<a id="L433"></a> 433    askWorker ops sessionId (WorkerMessage.DebugTestContinue(ticket, park, newReplyId ())) (Some ceiling) (fun payload -&gt;
+<a id="L434"></a> 434      match Serialization.tryDeserialize&lt;DebugProgress&gt; payload with
+<a id="L435"></a> 435      | Result.Ok progress -&gt; DebugAnswer.Progress progress
+<a id="L436"></a> 436      | Result.Error error -&gt; DebugAnswer.WorkerFailed(SageFsError.describe error))
+<a id="L437"></a> 437  
+</pre></body></html>

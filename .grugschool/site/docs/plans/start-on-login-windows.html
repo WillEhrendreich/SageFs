@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Start on login for Windows</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="start-on-login-for-windows">Start on login for Windows</h1>
+<p>Roadmap item: <code>start-on-login-windows</code> (Later, Platform). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master 8975e898; line numbers below are from that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>A Windows user pastes one PowerShell block from the Readme, signs out and in, and <code>sagefs status</code> finds a daemon that a Task Scheduler logon task started, running from a folder SageFs will watch. The supervisor comes back after a crash; stopping and removing are one documented command each. Gate: on Linux, <code>FirstRunWindowsTests</code> parses the shipped task XML and launcher the way <code>FirstRunMacOSTests</code> parses the plist (file shape, settings, placeholders, Readme block equality, <code>--supervised</code> listed by <code>--help</code>). The behavioural half (the task starts the daemon, ends it, leaves nothing running, works for a standard user, hides its window) is unproven until the <code>windows-x64</code> leg of <code>hot-reload-on-windows-and-macos</code> exists, and two cells (the logon trigger firing, a non-admin account) can only ever be checked by hand on a real Windows machine. Say so in the XML comment and in <code>docs/progress.md</code>.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Linux and macOS are built: <code>contrib/systemd/sagefs.service</code>, <code>contrib/launchd/io.github.willehrendreich.sagefs.plist</code>. Tests: <code>SageFs.Tests/FirstRunLinuxTests.fs</code> (<code>testList &quot;first run on Linux&quot;</code>, :57) and <code>SageFs.Tests/FirstRunMacOSTests.fs</code> (:89-193), registered at <code>SageFs.Tests/SageFs.Tests.fsproj:540-541</code>. Both are listed in <code>SageFs.Tests/RatchetRegistryTests.fs:166-167</code> under <code>notRatchets</code> (&ldquo;locates the repo from the binary and swaps the global Console.Out&rdquo;); a third file of the same shape must be listed there too or the registry test fails.</li>
+<li>Readme: <code>### Run it as a service (Linux)</code> is <code>Readme.md:196</code>, <code>(macOS)</code> is <code>:215</code>, Get Started links only the Linux anchor at <code>:162</code>. <code>docs/progress.md:278</code> says login startup is Linux only. No <code>contrib/windows/</code> exists; <code>rg -i &quot;schtasks|ScheduledTask|shell:startup&quot;</code> over <code>*.fs</code>, <code>*.fsx</code>, <code>*.md</code>, <code>*.yml</code> finds only this plan.</li>
+<li>Supervisor: <code>SageFs/Program.fs:307</code> reads <code>--supervised</code>, strips it (:312), and calls <code>WatchdogRunner.run SageFs.Watchdog.defaultConfig daemonArgs Environment.CurrentDirectory cts.Token</code> (:328-333), then returns 0 (:335). <code>SageFs/WatchdogRunner.fs:35-44</code> builds the <code>ProcessStartInfo</code> from a <code>DaemonLaunch</code> record with <code>ArgumentList</code> (one element per argument), <code>UseShellExecute = false</code>, no redirection; <code>startDaemon</code> (:65-76) uses <code>Process.GetCurrentProcess().MainModule.FileName</code> and sets <code>SAGEFS_SUPERVISED</code> and <code>SAGEFS_RESTART_COUNT</code> in the child's environment. <code>SageFs.Core/Watchdog.fs:47-51</code> <code>defaultConfig</code>: <code>Timeouts.watchdogInterval</code> (5 s, <code>Timeouts.fs:772</code>), <code>Timeouts.watchdogGracePeriod</code> (30 s, <code>:773</code>), <code>RestartPolicy.defaultPolicy</code> (<code>MaxRestarts = 5</code>, <code>RestartPolicy.fs:55-56</code>). <code>Action.GiveUp</code> (<code>Watchdog.fs:45</code>) ends <code>run</code> and the process exits 0.</li>
+<li>Watch-root refusal: <code>FileWatcher.classifyWatchRoot</code> is <code>SageFs.Core/FileWatcher.fs:416</code>; it refuses a filesystem root and anything holding the home directory, nothing else. <code>Path.GetFullPath</code> on a <code>C:\</code> path on Linux treats it as relative, so the test cannot call it with a Windows path (the macOS test calls it with <code>/Users/someone</code>, <code>FirstRunMacOSTests.fs:128-131</code>).</li>
+<li>Data and log folders: <code>DataDirChoice.dataDirectory</code> (<code>SageFs.Core/DataDirChoice.fs:35</code>) is <code>~/.SageFs</code>; the user log folder is <code>LocalApplicationData\SageFs</code> (<code>SageFs.Core/DaemonState.fs:100</code>).</li>
+<li>Discovery the Windows CI case would use: <code>GET /api/daemon-info</code> (<code>EndpointContracts.fs:115</code>), <code>DaemonState.readOnPort</code> (<code>DaemonState.fs:338</code>) returning <code>DaemonPresence.Running</code> (<code>:35-37</code>).</li>
+<li>Supervisor simulations exist: <code>SageFs.Simulation/SupervisorSim.fs</code>, <code>SupervisorWatchdogSim.fs</code>. Nothing here changes <code>Watchdog.decide</code>, so none is added.</li>
+<li><code>[not verified]</code>: everything about Task Scheduler itself (variable expansion in <code>Command</code>/<code>WorkingDirectory</code>, <code>RestartOnFailure</code> semantics, non-admin <code>Register-ScheduledTask</code>, the console window, child survival on <code>Stop-ScheduledTask</code>). This machine is Linux.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>Steps 1-3 are Linux-green. Do not wait for the Windows measurement to start them: write the XML with <code>@</code>-placeholders for the home and data folders regardless (the macOS pattern), and let the Windows answer to &ldquo;does Task Scheduler expand <code>%LOCALAPPDATA%</code>&rdquo; only decide whether the install block can later shrink.</p>
+<ol>
+<li>RED, pure file test. New <code>SageFs.Tests/FirstRunWindowsTests.fs</code>, copied in shape from <code>FirstRunMacOSTests.fs</code>: <code>testList &quot;first run on Windows&quot; [ testSequenced &lt;| testList &quot;contrib/windows/sagefs-task.xml&quot; [...] ]</code>. First case: <code>&quot;exists and parses as a Task Scheduler definition in the http://schemas.microsoft.com/windows/2004/02/mit/task namespace&quot;</code>. Register it in <code>SageFs.Tests/SageFs.Tests.fsproj</code> directly after line 541, and add <code>&quot;FirstRunWindowsTests.fs&quot;, &quot;locates the repo from the binary and swaps the global Console.Out&quot;</code> to <code>notRatchets</code> in <code>RatchetRegistryTests.fs:166</code>. Commit red. Then the minimal <code>contrib/windows/sagefs-task.xml</code> (a <code>Task</code> root in that namespace) turns it green. Commit.</li>
+<li>Cases &ldquo;starts at logon and is not killed after 72 hours&rdquo; (<code>LogonTrigger</code>, <code>ExecutionTimeLimit = PT0S</code>, <code>DisallowStartIfOnBatteries</code> and <code>StopIfGoingOnBatteries</code> false, <code>RestartOnFailure</code> present with an interval of at least <code>PT1M</code>) and &ldquo;WorkingDirectory is a folder SageFs will watch, outside its data and log folders&rdquo; (string checks only: after substituting the placeholder, the path is not <code>System32</code>, not the profile root, not under <code>\SageFs</code> of the local app data folder, case-insensitive; a Linux runner cannot run <code>classifyWatchRoot</code> on it). Then the settings in the XML.</li>
+<li>The launcher text (<code>contrib/windows/launch.cmd</code> as a shipped template, or inline in the Readme block; DECISION below), the Readme section <code>### Run it as a service (Windows)</code> with a <code>powershell block, the XML's leading comment holding the same block, and the cases: &quot;every placeholder is one the README install fills in&quot; (regex `@[A-Z_]+@`, each appearing in a `-replace` in the block), &quot;the XML's comment carries the README's install block, line for line&quot; (the macOS regex with </code>powershell), and &ldquo;the launcher runs the installed tool with a flag the CLI help really lists&rdquo; (last line contains <code>--supervised</code>; <code>Program.main [| &quot;--help&quot; |]</code> output contains it, as <code>FirstRunMacOSTests.fs:180-190</code> does). Edit <code>Readme.md:162</code> to link all three anchors and <code>docs/progress.md:278</code>. Edge code is nil; this step is files and prose.</li>
+<li>Hand verification on Windows: the &ldquo;Measure first&rdquo; list below. Record each answer in the XML comment and in &ldquo;Surprises&rdquo;. If the console window cannot be hidden without a native shim, change the Readme to recommend the Startup-folder shortcut and keep the task as the option (the plan's stated fallback).</li>
+<li>Windows CI case, only after <code>hot-reload-on-windows-and-macos</code> step 5 exists: a case that exists only on Windows (the <code>match OperatingSystem.IsWindows() with</code> shape at <code>SageFs.Tests/FileWatcherTests.fs:365</code>, from commit 4609ff06), runs the Readme block extracted from <code>Readme.md</code>, waits on <code>DaemonState.readOnPort</code> reaching <code>DaemonPresence.Running</code> (ceiling from <code>TestTimeouts</code>, never a sleep), reads <code>/api/daemon-info</code>, <code>Stop-ScheduledTask</code>, asserts the daemon pid is gone, <code>Unregister-ScheduledTask</code>, fails if any <code>sagefs</code> process remains. Add a landmark for the item in <code>scripts/roadmap/RoadmapItems.fs:375-378</code> in the commit that ships step 3 (the macOS item's landmark at <code>:386</code> is the model).</li>
+</ol>
+<p>DECISION: launcher language. <code>cmd</code> with <code>set /p</code> from <code>path.txt</code>/<code>dotnet-root.txt</code> (plan) or a <code>.ps1</code> run with <code>-ExecutionPolicy Bypass -WindowStyle Hidden</code>. Recommendation: PowerShell. It reads the two files without the 8,191-character line limit or <code>%</code> expansion, and the hidden-window flag is built in; <code>cmd</code> needs a second process to hide it.</p>
+<p>DECISION: ship <code>launch.cmd</code>/<code>launch.ps1</code> as a file under <code>contrib/windows/</code> (testable on Linux, like the XML) or write it from the Readme block. Recommendation: a shipped file with placeholders, so the test can read it.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first (<code>Skill(skill: &quot;sagefs&quot;)</code>): the tests are pure file reads, so <code>#load</code> nothing; run them from the built test dll.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code></li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;first run on Windows&quot; --summary</code> (the token is in the <code>testList</code> name, so <code>--filter-test-list</code>, never <code>--filter-test-case</code>; read the <code>TRUST ... ran=N</code> line).</li>
+<li><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (the registry test lives in the lane).</li>
+<li>Acceptance: the unfiltered default suite, <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary</code>, with the new list's cases in its output. The Windows leg is the acceptance for step 5 and does not exist yet.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>RatchetRegistryTests.notRatchets</code> (<code>:157-181</code>): a test file that reads the tree and is not a ratchet must be listed with a reason, or the lane goes red.</li>
+<li>Commit <code>SageFs.Tests/SageFs.Tests.fsproj</code> whole, with a pathspec (<code>git commit -- &lt;paths&gt;</code>); other agents stage in the same index.</li>
+<li>No wire change, no <code>Plugin:</code> trailer. No new NuGet package: a Windows service host would need one, which is one reason the task was chosen.</li>
+<li>Keep the XML comment and the Readme block byte-identical after trimming; the equality test is the one that catches drift.</li>
+<li>Two spaces of indentation in the F# test file.</li>
+<li>This machine is Linux: every Windows behaviour claim stays <code>[not verified]</code> in the doc until step 4.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>S for steps 1-3 (one day). Step 4 is an afternoon with a Windows machine. Step 5 waits on another item. Steps 1-3 are sequential in one file set and one owner. First commit: the RED test file plus its two registrations (fsproj and <code>notRatchets</code>), red because <code>contrib/windows/sagefs-task.xml</code> does not exist.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>A <code>sagefs service install|status|stop|uninstall</code> subcommand for all three OSes (Decisions below): a separate item once all three install blocks exist.</li>
+<li>Teaching <code>Watchdog.decide</code> that &ldquo;a daemon already holds the port&rdquo; is not a crash (Risks below): it changes a simulated decision function and needs its own <code>SupervisorWatchdogSim</code> case and twin.</li>
+<li>A Windows service (session 0) is ruled out in Design.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S for files and tests, M with a Windows check</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the task definition parses. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A Windows user runs one PowerShell block from the Readme, signs out and in, and the SageFs daemon is up: <code>sagefs status</code> exits 0, the dashboard answers on 37750, and a session created without a working directory lands in a folder SageFs will watch, never <code>C:\Windows\System32</code>. Killing the supervisor brings it back. Running the block a second time picks up a changed <code>PATH</code> or a moved .NET folder. Stopping and removing the service each take one documented command.</p>
+<p>The outcome gate is a Windows CI leg (the <code>windows-x64</code> leg of <code>hot-reload-on-windows-and-macos</code>) that installs the task, starts it with <code>Start-ScheduledTask</code> (the same action a logon trigger runs), waits for the daemon to answer on a free port pair, reads the daemon's own <code>workingDirectory</code> from <code>/api/daemon-info</code>, ends the task, checks nothing is left running, and unregisters. Matrix: a global .NET install and a per-user one (<code>DOTNET_ROOT</code> set, not on the registry), a <code>PATH</code> with a space in it, a <code>PATH</code> of more than 8,191 characters, a <code>PATH</code> containing <code>%</code>. The logon trigger itself cannot fire on a hosted runner, and the standard-user case cannot be tested there because the hosted account is an administrator. Both are checked by hand once (see Measure first) and written down as untested by CI.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>The macOS item is built and is the template. I read:</p>
+<ul>
+<li><code>contrib/launchd/io.github.willehrendreich.sagefs.plist</code>. A user agent that runs <code>@HOME@/.dotnet/tools/sagefs --supervised</code>, with <code>RunAtLoad</code>, <code>KeepAlive { SuccessfulExit = false }</code>, <code>ThrottleInterval 5</code>, <code>WorkingDirectory</code> set to <code>@HOME@/Library/Application Support/sagefs-daemon</code>, <code>DOTNET_ROOT</code> and <code>PATH</code> set as placeholders (<code>@DOTNET_ROOT@</code>, <code>@PATH@</code>), and stdout and stderr sent to <code>~/Library/Logs/sagefs/</code>. Its header comment holds the install block, line for line the one in the Readme.</li>
+<li><code>contrib/systemd/sagefs.service</code>. <code>Restart=on-failure</code>, <code>RestartSec=5</code>, <code>StateDirectory=sagefs</code> with <code>WorkingDirectory=%S/sagefs</code>, <code>DOTNET_ROOT=%h/.dotnet</code>, and a drop-in <code>path.conf</code> the install writes from the install shell's <code>PATH</code>.</li>
+<li><code>SageFs.Tests/FirstRunMacOSTests.fs</code> (and <code>FirstRunLinuxTests.fs</code>). They parse the shipped file and assert: it exists and its label matches, it starts at login and restarts after a crash, <code>DOTNET_ROOT</code> and <code>PATH</code> are set, the working directory passes <code>FileWatcher.classifyWatchRoot</code> and sits outside the data folder, every placeholder has a matching <code>sed</code> in the Readme, the file's comment repeats the Readme block exactly, and the program arguments name a flag the CLI help lists.</li>
+<li><code>Readme.md</code> has <code>### Run it as a service (Linux)</code> (line 196 on 2026-11-11; 198 when this was written) and <code>### Run it as a service (macOS)</code> (line 215). The Get Started list links only the Linux anchor (line 162). Nothing mentions Windows. <code>docs/progress.md</code> line 278 says login startup is Linux only.</li>
+</ul>
+<p>What the pitfalls the Linux and macOS files already learned came from (their comments say so):</p>
+<table>
+<thead>
+<tr>
+<th>Pitfall</th>
+<th>Linux unit</th>
+<th>macOS agent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A service does not read the shell profile, so <code>PATH</code> is the OS default and an <code>init.fsx</code> that starts <code>npm</code> fails</td>
+<td>drop-in written from the install shell's <code>PATH</code></td>
+<td><code>@PATH@</code> filled by <code>sed</code>; the install stops on a <code>PATH</code> holding a pipe, ampersand, less-than, backslash or line break</td>
+</tr>
+<tr>
+<td>The tool's launcher finds the runtime through <code>DOTNET_ROOT</code></td>
+<td><code>Environment=DOTNET_ROOT=%h/.dotnet</code></td>
+<td><code>@DOTNET_ROOT@</code> from <code>realpath $(command -v dotnet)</code></td>
+</tr>
+<tr>
+<td>A daemon started in <code>$HOME</code> hands <code>$HOME</code> out as a session root and SageFs refuses to watch it</td>
+<td><code>StateDirectory</code> plus <code>WorkingDirectory</code></td>
+<td><code>mkdir</code> of a sibling of the data folder</td>
+</tr>
+<tr>
+<td>Rewriting the definition under a loaded one fails</td>
+<td><code>daemon-reload</code>, <code>restart</code></td>
+<td><code>bootout</code> first, then rewrite, then <code>bootstrap</code></td>
+</tr>
+<tr>
+<td>Output goes somewhere</td>
+<td>journal</td>
+<td><code>~/Library/Logs/sagefs/</code></td>
+</tr>
+</tbody>
+</table>
+<p>The supervisor is <code>SageFs/WatchdogRunner.fs</code>. <code>run</code> loops on <code>Watchdog.decide</code> (<code>SageFs.Core/Watchdog.fs</code>), starts the daemon as a child through <code>daemonStartInfo</code> (a <code>DaemonLaunch</code> record; the argv goes in <code>ArgumentList</code>, <code>UseShellExecute = false</code>, nothing redirected; <code>WatchdogRunner.fs:35-44</code> on 2026-11-11) where <code>exePath</code> is <code>Process.GetCurrentProcess().MainModule.FileName</code>, sets <code>SAGEFS_SUPERVISED=1</code> and <code>SAGEFS_RESTART_COUNT</code> for the child, and gives up (the process then exits 0) after repeated crashes. <code>Program.fs</code> line 307 (259 when this was written) reads <code>--supervised</code>; the watchdog is handed <code>Environment.CurrentDirectory</code>, so the daemon's cwd is the task's working directory.</p>
+<p>Windows facts I read in code, relevant here:</p>
+<ul>
+<li><code>FileWatcher.classifyWatchRoot</code> (<code>SageFs.Core/FileWatcher.fs</code> line 416 on 2026-11-11) refuses a filesystem root and the home directory or anything above it. It does not refuse <code>C:\Windows\System32</code>. A task with a blank &ldquo;Start in&rdquo; runs there, so on Windows a wrong working directory is silent, which is worse than Linux where the daemon at least logs a refusal.</li>
+<li>The data folder is <code>~/.SageFs</code> (<code>DataDirChoice.dataDirectory</code>, <code>SageFs.Core/DataDirChoice.fs:35</code>) and the daemon log sits in <code>%LOCALAPPDATA%\SageFs</code> (<code>userLogDirectory</code>, <code>SageFs.Core/DaemonState.fs:100</code>, <code>SpecialFolder.LocalApplicationData</code>). A working directory inside either would make the daemon watch its own writes, the reason the macOS agent uses a sibling.</li>
+<li><code>DaemonState.isProcessAlive</code> uses <code>Process.GetProcessById</code>, which is portable. I did not read the whole <code>sagefs stop</code> path on Windows.</li>
+<li>There is no Windows login startup anywhere in the tree: <code>rg -i &quot;schtasks|ScheduledTask|Startup folder|shell:startup&quot;</code> over <code>*.fs</code>, <code>*.fsx</code>, <code>*.md</code> and <code>*.yml</code> finds nothing outside this plan.</li>
+</ul>
+<h2 id="design">Design</h2>
+<h3 id="the-three-candidates">The three candidates</h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Task Scheduler (logon task)</th>
+<th>Startup folder shortcut</th>
+<th>Windows service</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Admin needed to install</td>
+<td>No for a task of your own (to confirm, see below)</td>
+<td>No</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Runs as the user, with their profile, their <code>dotnet</code> and their project folders</td>
+<td>Yes (interactive token)</td>
+<td>Yes</td>
+<td>Not by default. LocalSystem has another profile; a user account needs a stored password</td>
+</tr>
+<tr>
+<td>Restart after the supervisor crashes</td>
+<td><code>RestartOnFailure</code>, minimum interval one minute</td>
+<td>No</td>
+<td>Yes (recovery actions)</td>
+</tr>
+<tr>
+<td>Console window</td>
+<td>Shows unless hidden by the launcher</td>
+<td>Shows (can start minimized)</td>
+<td>None, session 0</td>
+</tr>
+<tr>
+<td>Needs SageFs to speak the service protocol</td>
+<td>No</td>
+<td>No</td>
+<td>Yes: the process must answer the Service Control Manager (error 1053 otherwise), which means a hosting package, and AGENTS.md says no new NuGet dependency without discussion</td>
+</tr>
+<tr>
+<td>Stop and remove</td>
+<td><code>Stop-ScheduledTask</code>, <code>Unregister-ScheduledTask</code></td>
+<td>delete the shortcut</td>
+<td><code>sc stop</code>, <code>sc delete</code>, admin</td>
+</tr>
+</tbody>
+</table>
+<p>A Windows service is out: it cannot reach the user's project folders and tools without a password, it needs admin, and it adds a dependency. A Startup shortcut is the zero-effort fallback but has no restart, and the supervisor already covers daemon crashes, so the only loss is a supervisor crash; I would still document it as the no-task option. The recommendation is a per-user logon task, installed from XML.</p>
+<h3 id="files">Files</h3>
+<ul>
+<li><code>contrib/windows/sagefs-task.xml</code>. A Task Scheduler 1.2 definition (<code>xmlns=&quot;http://schemas.microsoft.com/windows/2004/02/mit/task&quot;</code>): <code>LogonTrigger</code> for the current user; principal <code>InteractiveToken</code>, <code>LeastPrivilege</code>; settings <code>MultipleInstancesPolicy IgnoreNew</code>, <code>DisallowStartIfOnBatteries false</code>, <code>StopIfGoingOnBatteries false</code>, <code>ExecutionTimeLimit PT0S</code>, <code>RestartOnFailure</code> (one minute, many counts), <code>AllowStartOnDemand true</code>; one <code>Exec</code> whose command is the launcher and whose <code>WorkingDirectory</code> is the daemon folder. Two of those settings are Task Scheduler defaults that would silently break the service: the default execution time limit is 72 hours (the supervisor would be killed every three days), and a laptop on battery does not start the task.</li>
+<li>A launcher <code>%LOCALAPPDATA%\sagefs-daemon\launch.cmd</code>, written by the install, that reads the captured <code>PATH</code> and <code>DOTNET_ROOT</code> and runs <code>%USERPROFILE%\.dotnet\tools\sagefs.exe --supervised</code>. The captured values go in two small files (<code>path.txt</code>, <code>dotnet-root.txt</code>) read with <code>set /p</code>, so no quoting rule applies to them and the 8,191-character <code>cmd</code> line limit does not either. Task Scheduler's action has no environment block, which is why the launcher exists; the Linux drop-in and the macOS placeholders solve the same problem with what their service manager offers.</li>
+<li>A README section <code>### Run it as a service (Windows)</code> with a ```powershell block, and the same block in the XML's leading comment, so the existing test shape (&ldquo;the comment carries the README's install block, line for line&rdquo;) carries over. The Get Started line 162 links all three anchors.</li>
+</ul>
+<p>The install block, in order: stop if <code>$env:PATH</code> or the dotnet root cannot be captured and say why (the same fail-closed rule as the other two); <code>Stop-ScheduledTask</code> and <code>Unregister-ScheduledTask</code> any old task (the unload-before-rewrite lesson); create <code>%LOCALAPPDATA%\sagefs-daemon</code>; write <code>path.txt</code>, <code>dotnet-root.txt</code> and <code>launch.cmd</code>; read the XML, fill placeholders, <code>Register-ScheduledTask -Xml</code>; <code>Start-ScheduledTask</code>. Register from a string with <code>-Xml</code> so the file's encoding does not matter (<code>schtasks /Create /XML</code> is strict about UTF-16).</p>
+<h3 id="pure-core">Pure core</h3>
+<p>The task XML and the launcher text are static files with a few placeholders, as in the macOS item, so there is no logic to put in F#. If the placeholder approach grows, a pure <code>WindowsLoginTask.render : TaskSpec -&gt; string</code> in <code>SageFs.Core</code> with an XML-escaping test is the next step, and it would let one <code>sagefs service install</code> subcommand serve all three OSes. That is a bigger change (a CLI verb, tests, help text) and is left as a decision below.</p>
+<h3 id="wire-clients-format">Wire, clients, format</h3>
+<p>No daemon wire change, no client change, no persisted format change. No new MCP tool. The commit touches <code>Readme.md</code>, <code>docs/</code>, <code>contrib/windows/</code>, and tests; none is on the wire-surface list, so no <code>Plugin:</code> trailer is needed.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, all runnable on Linux because they parse files:</p>
+<ol>
+<li><code>FirstRunWindowsTests.fs</code>, modeled on <code>FirstRunMacOSTests.fs</code>. First case: &ldquo;WHY - contrib/windows/sagefs-task.xml exists and parses as a Task Scheduler definition&rdquo;. Fails today because the file does not exist.</li>
+<li>&ldquo;starts at logon and is not killed after 72 hours&rdquo;: asserts a <code>LogonTrigger</code>, <code>ExecutionTimeLimit</code> equal to <code>PT0S</code>, <code>DisallowStartIfOnBatteries</code> and <code>StopIfGoingOnBatteries</code> false, <code>RestartOnFailure</code> present.</li>
+<li>&ldquo;WorkingDirectory is a folder SageFs will watch, outside its data and log folders, and one the install creates&rdquo;: strips the placeholder, checks it is not <code>System32</code>, not the profile, not <code>%LOCALAPPDATA%\SageFs</code> (case-insensitively), and that the README block creates it. The real <code>classifyWatchRoot</code> call cannot take a <code>C:\</code> path on a Linux runner (<code>Path.GetFullPath</code> treats it as relative), so the Windows leg repeats this case against real paths.</li>
+<li>&ldquo;every placeholder is one the README install fills in&rdquo;, and &ldquo;the task's comment carries the README's install block, line for line&rdquo; (a regex on <code>powershell instead of </code>bash).</li>
+<li>&ldquo;the Exec runs the installed tool with a flag the CLI help lists&rdquo;: the launcher's last line holds <code>--supervised</code>, and <code>Program.main [| &quot;--help&quot; |]</code> lists it.</li>
+<li>&ldquo;the install stops, and says why, when <code>dotnet</code> or <code>PATH</code> cannot be captured&rdquo; is a text assertion on the README block (it has a failing branch with a message), the weakest test here. The real check is the Windows leg.</li>
+</ol>
+<p>Windows leg (needs the platform job from <code>hot-reload-on-windows-and-macos</code>): a case registered only on Windows (as <code>4609ff06</code> does for other tests: the case does not exist elsewhere, it does not skip) that runs the README block extracted from the file, so the doc and the test cannot drift. It ends its wait on a state change, not a sleep: it polls <code>DaemonState.readOnPort</code> and stops at <code>DaemonPresence.Running</code>. The only deadline is a ceiling that turns a dead start into a failure carrying the tail of the daemon log. Then it ends the task, checks the daemon's pid is gone, unregisters, and fails if any <code>sagefs</code> process remains.</p>
+<p>Simulation: the supervisor is already simulated (<code>SageFs.Simulation/SupervisorSim.fs</code>, <code>SupervisorWatchdogSim.fs</code>). The Windows item adds no new decision logic, so it adds no new simulation. If <code>Watchdog</code> changes to detect &ldquo;a daemon already holds the port&rdquo; (see Risks), that change gets a case in <code>SupervisorWatchdogSim</code> with a twin that restarts forever.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Test 1 plus the minimal <code>contrib/windows/sagefs-task.xml</code>. Green on Linux.</li>
+<li>Tests 2 and 3 with the full settings and the working directory placeholder.</li>
+<li>The launcher and the README block, tests 4 and 5. Add the Windows anchor to Get Started line 162 and fix <code>docs/progress.md</code> line 278. The roadmap item gets a landmark in <code>scripts/roadmap/RoadmapItems.fs</code>, as the macOS one has, in the commit that ships it.</li>
+<li>Hand verification on a real Windows machine for the Measure first questions. Results go into the XML's comment.</li>
+<li>The Windows CI case, after the platform job exists. Steps 1 to 3 touch only <code>contrib/windows/</code>, the Readme and the new test file, so one agent owns all of them; step 5 owns the test file's Windows section and the pipeline wiring and cannot start before the platform leg.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>These need a Windows machine; the first three decide the design:</p>
+<ul>
+<li>Does Task Scheduler expand <code>%USERPROFILE%</code> and <code>%LOCALAPPDATA%</code> in <code>Command</code>, <code>Arguments</code> and <code>WorkingDirectory</code>? Experiment: register a task whose working directory is <code>%LOCALAPPDATA%\sagefs-daemon</code> and read the process's cwd. If yes, the XML needs no placeholder and the install block shrinks. If no, copy the macOS <code>@HOME@</code> approach.</li>
+<li>Is the console window visible, and which launcher hides it? Try, on one machine: plain <code>cmd.exe</code>; <code>powershell -WindowStyle Hidden</code>; <code>conhost.exe --headless cmd.exe /c ...</code> (I recall this flag exists on current Windows 10 and 11; unverified); and <code>CreateNoWindow = true</code> for the child in <code>WatchdogRunner.startDaemon</code>. Pick the one with no window and no flash, and record the Windows builds tried.</li>
+<li>Does <code>Register-ScheduledTask</code> with a <code>LogonTrigger</code> work for a standard (non-admin) user for their own task? I believe yes, and I believe <code>schtasks /Create /SC ONLOGON</code> may demand elevation; I have not run either.</li>
+<li>What happens to the daemon child when the task is ended (<code>Stop-ScheduledTask</code>) or the user signs out? If the daemon survives its supervisor, the next logon starts a second supervisor, whose daemon fails to bind and backs off. Experiment: end the task and look for the child. If it survives, the launcher must put both processes in a job object or the watchdog must kill its child on exit.</li>
+<li>Does <code>RestartOnFailure</code> fire for a non-zero exit only? <code>WatchdogRunner</code> gives up by returning, and <code>Program.fs</code> then returns 0, so a given-up supervisor stays down, as in the launchd item. Confirm the same on Windows.</li>
+<li>How loud is the console output (bytes per hour while idle)? The launcher can redirect to a file or to <code>NUL</code>; unbounded growth in a log file the daemon does not roll is not acceptable.</li>
+<li>Does <code>Process.GetCurrentProcess().MainModule.FileName</code> name <code>sagefs.exe</code> when started through the tool shim? <code>startDaemon</code> depends on it.</li>
+</ul>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The 8,191-character <code>cmd</code> limit and the <code>%</code> handling in <code>PATH</code> are why the launcher reads files; if <code>set /p</code> mishandles a long line or a <code>%</code>, fall back to a PowerShell launcher with <code>-ExecutionPolicy Bypass</code>.</li>
+<li>A second <code>sagefs --supervised</code> while a daemon already holds the port: the child fails to bind, the watchdog backs off, then gives up with exit 0, and the task shows success. Check what the daemon logs and whether <code>sagefs status</code> tells the user why. A user who ran <code>sagefs mcp</code> first hits this.</li>
+<li>Depends on <code>hot-reload-on-windows-and-macos</code> for the Windows leg. Nothing depends on this item.</li>
+<li>Antivirus or Defender may flag a hidden console launcher. I cannot test that from here.</li>
+<li>What would change my mind: if hiding the window needs a native shim, the Startup shortcut plus documented manual restart becomes the honest answer, and the task is offered as an option.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S for the files, tests and Readme block (days). M with the hand verification on Windows and the CI case, because the Measure first questions need a real machine and the CI case waits on another item.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Task Scheduler, as recommended, or something simpler for the Advent audience (a Startup shortcut)? I recommend the task, with the shortcut documented as a one-line fallback.</li>
+<li>Keep copy-paste install blocks for a third OS, or build one <code>sagefs service install|status|stop|uninstall</code> subcommand for all three in F# with real tests? Your note on logic in projects and not scripts points at the subcommand, and it removes the quoting hazards that three shells give us. I recommend the Windows block first, matching the other two, and the subcommand as a separate item once all three exist.</li>
+<li>Is a given-up supervisor that exits 0 right on Windows too (the macOS file chose it deliberately)? I recommend yes, same behavior on all three.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

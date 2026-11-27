@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>The cohort spine, as code</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="the-cohort-spine-as-code">The cohort spine, as code</h1>
+<p>A one-page map of the code that lets several agents work in one repository at once: who may touch what, how their work lands on a
+shared branch, and what survives a daemon restart. Line numbers were read on 2026-11-11; they drift, the names do not.</p>
+<p>The strategy behind it (why this is the bet) is in <code>sagefs-spine.md</code> at the repository root, which is an untracked working note. This
+page only describes what the code does.</p>
+<h2 id="the-five-parts">The five parts</h2>
+<pre><code> MCP tool / dashboard / CLI
+        |  (who is calling: MemberTable.ConnectionIdentity.resolve)
+        v
+ CohortOwners.OwnerFor scope ----&gt; one CohortOwner per repository
+        |                               |  mailbox: one command at a time
+        |                               v
+        |                         Cohort.decide  (pure)  -&gt; state, events, effects
+        |                               |
+        |                 ledger.Append (SQLite row)  -&gt; reply to the caller
+        |                               |
+        |                         effects -&gt; LandingPerformer (git, sessions)
+        |                               |
+        |                completion command posted back to the same mailbox
+        v
+ get_cohort_status &lt;- CohortFrame (Cohort.project) &lt;- published state
+</code></pre>
+<h3 id="the-pure-core-sagefs.corecohort.fs">1. The pure core: <code>SageFs.Core/Cohort.fs</code></h3>
+<ul>
+<li><code>CohortCommand</code> (<code>Cohort.fs:644</code>) is every thing that can happen: join, depart, renew, tick, claims, the conductor seat, landings and
+their completions. Every command carries the scope of the cohort it is for.</li>
+<li><code>decide clock entropy state command</code> (<code>Cohort.fs:2134</code>, body <code>decideRaw</code> at <code>:1300</code>) returns the new <code>CohortState</code> (<code>:470</code>), the
+events to record, and the effects to perform (<code>CohortEffect</code>, <code>:825</code>: <code>Rebase</code>, <code>ComputeAffected</code>, <code>RunTests</code>, <code>FastForward</code>,
+<code>Notify</code>). It reads no clock and no random source; both are parameters, so any interleaving a test builds is reproducible.</li>
+<li>The scope gate is the first thing <code>decideRaw</code> checks: a command for another cohort is refused <code>WrongCohortScope</code>.</li>
+<li><code>Authority.present</code> (<code>:584</code>) says whether a member is the conductor, a member or nobody. The conductor seat is a <code>ConductorBinding</code>
+(<code>NeverBound</code>, <code>Bound</code>, <code>Vacant</code>); the first joiner of a never-bound cohort takes it, and a vacant seat is filled only by a person
+(<code>SeatConductor</code>, see <code>docs/decisions.md</code>, &ldquo;A conductor seat is filled by a person's yes&rdquo;).</li>
+<li>Claims are fenced: every change to a claim moves its fence, and a release or a landing that presents an old fence is refused
+<code>StaleClaimFence</code>.</li>
+<li>Landings form one serial queue. <code>advanceQueue</code> (<code>:1096</code>) starts the head; <code>blockAndPop</code> (<code>:1132</code>) is the one terminal move, so a
+blocked landing never holds up the ones behind it.</li>
+<li><code>Retention</code> (<code>:1162</code>) sweeps settled landings and released claims on <code>Tick</code> after <code>cohortSettledRetention</code>.</li>
+<li><code>replayAuditIn</code> (<code>:2202</code>) folds <code>decide</code> over recorded rows and reports rows it now refuses (<code>Dropped</code>) and rows whose events it no
+longer reproduces (<code>Diverged</code>). <code>project</code> (<code>:2377</code>) turns a ledger head into the flat <code>CohortFrame</code> that the status text and the
+dashboard read.</li>
+</ul>
+<h3 id="the-owner-actor-sagefs.corefeaturescohortowner.fs">2. The owner actor: <code>SageFs.Core/Features/CohortOwner.fs</code></h3>
+<ul>
+<li><code>startCoreWithCeiling</code> (<code>CohortOwner.fs:516</code>) reads the scope's rows, replays them, takes the next row number from the store
+(<code>LedgerPort.NextSeq</code>, which counts rows this build cannot read), and starts a <code>MailboxProcessor</code>. Before the first command it
+settles or re-drives a head landing that was in flight when the last owner stopped (<code>restartRecovery</code>).</li>
+<li><code>handle</code> (<code>:341</code>) runs one command: <code>decide</code>, project the frame, append the row, publish, answer the caller, then hand the effects
+to <code>dispatchLandingEffects</code> (<code>:242</code>). A step that throws answers <code>OwnerStepFailed</code> and the owner keeps its previous state
+(<code>ResilientActor.wrapLoopAnswering</code>).</li>
+<li><code>LandingPerformer</code> (<code>:84</code>) is the port for effects. Each one runs off the mailbox and posts its result back as a completion command
+(<code>RebaseCompleted</code>, <code>AffectedComputed</code>, <code>TestsCompleted</code>, <code>FastForwardCompleted</code>, and the failure cases).</li>
+<li><code>CohortOwners.OwnerFor</code> (<code>CohortOwners.fs:214</code>) keeps one owner per scope and starts it once (a lock around creation). A scope is one repository (<code>CohortScope.Repository</code>), so
+agents in two repositories share nothing.</li>
+</ul>
+<h3 id="the-ledger-sagefs.corefeaturescohortledger.fs-and-sagefscohortledger.fs">3. The ledger: <code>SageFs.Core/Features/CohortLedger.fs</code> and <code>SageFs/CohortLedger.fs</code></h3>
+<ul>
+<li><code>LedgerPort</code> is <code>Append</code>, <code>ReadAll scope</code>, <code>NextSeq scope</code> and <code>Scopes</code>. The ledger is append-only and is the only source of truth:
+<code>CohortState</code> is never stored, it is always a replay.</li>
+<li>The SQLite port keys rows by <code>(scope, seq)</code>. A row this build cannot decode is skipped on read and left on disk; its number stays
+taken, so the next append goes after it.</li>
+<li>Rows are serialized with the worker wire profile today, so a change to a <code>CohortCommand</code> case is a ledger format change. Every new
+case needs a recorded fixture in <code>SageFs.Tests/cohorts/*.ledger.jsonl</code> and a history in <code>CohortPropertyTests.fs</code>.</li>
+</ul>
+<h3 id="the-landing-gate">4. The landing gate</h3>
+<ul>
+<li><code>Rebase</code> runs <code>CohortGit.rebaseCommitsOnto</code> (<code>SageFs/CohortGit.fs:483</code>) in the integration worktree.</li>
+<li><code>ComputeAffected</code> and <code>RunTests</code> use the integration session; the set of tests is <code>AffectedTests.verificationTestSet</code>
+(<code>SageFs.Core/Features/AffectedTests.fs:72</code>), which never returns an empty set (a selection of nothing runs everything).</li>
+<li><code>FastForward</code> runs <code>CohortGit.fastForwardBranch</code> (<code>CohortGit.fs:494</code>), which refuses anything but a fast-forward.</li>
+<li>The daemon's performer is <code>cohortLandingPerformer</code> (<code>SageFs/DaemonMode.fs:3377</code>).</li>
+<li>An owner that starts over a ledger whose head landing was cut off re-runs a <code>Rebasing</code> head's rebase and records a <code>Verifying</code> head
+inconclusive, so the queue moves (<code>CohortOwner.restartRecovery</code>).</li>
+<li>Known gap, with a work order: the claim and head checks run at <code>FastForwardCompleted</code>, after git has moved
+(<code>docs/plans/cohort-landing-checks-before-git-moves.md</code>).</li>
+</ul>
+<h3 id="identity">5. Identity</h3>
+<ul>
+<li><code>MemberTable.MemberId</code> (<code>SageFs.Core/MemberTable.fs</code>) is <code>Browser</code>, <code>Mcp</code>, <code>Minted</code>, <code>Capability</code> or <code>Operator</code>. An MCP member id is a
+fingerprint of the connection's handle, never the handle, and <code>MemberId.display</code> fingerprints a raw handle a legacy row carries.</li>
+<li><code>ConnectionIdentity.resolve</code> (<code>MemberTable.fs:161</code>) picks the caller: a member token, then the bridge's client key, then the
+transport session, then the name the caller gave.</li>
+<li>Sub-agents on one MCP connection are one member. A sub-agent that calls <code>leave_cohort</code> departs its orchestrator, except that a conductor
+holding claims is refused (<code>ConductorHoldsClaims</code>), so the seat and the claims stay put. A member token per
+sub-agent (<code>SageFs.Core/Capability.fs</code>, <code>mint_member</code>) is the way to tell them apart.</li>
+<li>The reaper (<code>cohortReaperCallback</code>, <code>SageFs/DaemonMode.fs:4422</code>) renews a member that evaluated, called or holds a stream, and
+posts <code>Tick</code> to every scope's owner, which departs members whose lease lapsed.</li>
+</ul>
+<h2 id="where-it-is-tested">Where it is tested</h2>
+<ul>
+<li><code>SageFs.Tests/CohortPropertyTests.fs</code>: properties over generated histories, the corpus ledgers, and the live-owner-equals-replay check.</li>
+<li><code>SageFs.Simulation/CohortSpec.fs</code>, <code>CohortVacancySpec.fs</code>, <code>CohortVetoSpec.fs</code>, <code>CohortLandingSim.fs</code>: exhaustive and seeded models.</li>
+<li><code>SageFs.Tests/CohortOwnerTests.fs</code>, <code>CohortLedgerSqliteTests.fs</code>, <code>CohortLinearizabilityTests.fs</code>: the owner, the store and concurrency.</li>
+<li>The decisions behind the rules are in <code>docs/decisions.md</code> (member tokens, the bridge client key, seating, clearing a silent member's
+claims, and the open decision on how long a quiet holder keeps a claim).</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

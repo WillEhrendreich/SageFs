@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/pre-push.fsx</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>scripts/pre-push.fsx</h1>
+<pre>
+<a id="L1"></a>   1  // scripts/pre-push.fsx   the git pre-push hook: refuse a master push that is not shippable.
+<a id="L2"></a>   2  //
+<a id="L3"></a>   3  // Not run by hand. git runs it as the pre-push hook through the shim next to it, `scripts/pre-push`, which
+<a id="L4"></a>   4  // `scripts/install-hooks.fsx` links into .git/hooks. (`dotnet fsi` only runs files that end in .fsx, and git
+<a id="L5"></a>   5  // runs the hook under the name `pre-push`, so the shim is a one-line shebang that names this file.)
+<a id="L6"></a>   6  //
+<a id="L7"></a>   7  // Refuses to push master to a commit that has not passed scripts/local-gate.fsx on this machine. The check is
+<a id="L8"></a>   8  // only a file lookup, so pushing a gated commit is instant. To gate and push in one step, run
+<a id="L9"></a>   9  // `dotnet fsi scripts/ship.fsx`.
+<a id="L10"></a>  10  //
+<a id="L11"></a>  11  // A master push must also RAISE the version. Publishing is keyed on it, and NuGet&#39;s --skip-duplicate means a
+<a id="L12"></a>  12  // repeated version ships nothing at all while the pipeline stays green. Nothing bumps on commit any more
+<a id="L13"></a>  13  // (scripts/ship.fsx owns it), so this is where the rule is enforced.
+<a id="L14"></a>  14  //
+<a id="L15"></a>  15  // Emergency override (logged, never silent): SAGEFS_SKIP_GATE=1 git push ...
+<a id="L16"></a>  16  // The self-hosted &quot;main build&quot; job still runs the full gate on an ungated commit before promoting anything,
+<a id="L17"></a>  17  // so the override skips only the local wait.
+<a id="L18"></a>  18  //
+<a id="L19"></a>  19  // The decisions are ReleaseRules.judgePush, tested in SageFs.Tests; this file is the IO around it: stdin
+<a id="L20"></a>  20  // (the lines git feeds a pre-push hook), `git show`, the gate&#39;s pass records, stderr and the override log.
+<a id="L21"></a>  21  //
+<a id="L22"></a>  22  // Exit codes: 0 every pushed ref is fine; 1 at least one is refused.
+<a id="L23"></a>  23  #load &quot;ReleaseRules.fs&quot;
+<a id="L24"></a>  24  
+<a id="L25"></a>  25  open System
+<a id="L26"></a>  26  open System.Diagnostics
+<a id="L27"></a>  27  open System.IO
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  // ── named values ─────────────────────────────────────────────────────────────
+<a id="L30"></a>  30  
+<a id="L31"></a>  31  let gitTimeout = TimeSpan.FromSeconds 30.
+<a id="L32"></a>  32  let gateHome =
+<a id="L33"></a>  33    match Environment.GetEnvironmentVariable &quot;SAGEFS_GATE_HOME&quot; with
+<a id="L34"></a>  34    | null | &quot;&quot; -&gt; Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, &quot;.local&quot;, &quot;share&quot;, &quot;sagefs-gate&quot;)
+<a id="L35"></a>  35    | path -&gt; path
+<a id="L36"></a>  36  let overridesLog = Path.Combine(gateHome, &quot;overrides.log&quot;)
+<a id="L37"></a>  37  let skipGate = Environment.GetEnvironmentVariable &quot;SAGEFS_SKIP_GATE&quot; = &quot;1&quot;
+<a id="L38"></a>  38  
+<a id="L39"></a>  39  // ── facts about the world ────────────────────────────────────────────────────
+<a id="L40"></a>  40  
+<a id="L41"></a>  41  /// `git show &lt;sha&gt;:Directory.Build.props`, or None when git cannot show it (an object this clone lacks).
+<a id="L42"></a>  42  let propsAt (sha: string) : string option =
+<a id="L43"></a>  43    try
+<a id="L44"></a>  44      let psi = ProcessStartInfo(&quot;git&quot;)
+<a id="L45"></a>  45      [ &quot;show&quot;; sha + &quot;:Directory.Build.props&quot; ] |&gt; List.iter psi.ArgumentList.Add
+<a id="L46"></a>  46      psi.UseShellExecute &lt;- false
+<a id="L47"></a>  47      psi.RedirectStandardOutput &lt;- true
+<a id="L48"></a>  48      psi.RedirectStandardError &lt;- true
+<a id="L49"></a>  49      use p = Process.Start psi
+<a id="L50"></a>  50      let out = p.StandardOutput.ReadToEndAsync()
+<a id="L51"></a>  51      let err = p.StandardError.ReadToEndAsync()
+<a id="L52"></a>  52      match p.WaitForExit gitTimeout &amp;&amp; p.ExitCode = 0 with
+<a id="L53"></a>  53      | true -&gt; Some out.Result
+<a id="L54"></a>  54      | false -&gt; None
+<a id="L55"></a>  55    with _ -&gt; None
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  /// How many release commits the pushed range carries. One push to master is one release: the pipeline
+<a id="L58"></a>  58  /// publishes the version at the tip, so a range with two release commits in it loses the first one
+<a id="L59"></a>  59  /// silently. The marker is the commit subject `scripts/ship.fsx` writes (ReleaseRules.releaseSubject), and
+<a id="L60"></a>  60  /// ReleaseRules.releaseShasIn is the one reader of it, shared with ship&#39;s own bump plan.
+<a id="L61"></a>  61  /// A count of zero when git cannot answer means &quot;nothing to say about the range&quot;, not &quot;no releases&quot;:
+<a id="L62"></a>  62  /// the rule below refuses only on a count above one, so an unreadable range never blocks a push on its own.
+<a id="L63"></a>  63  let releaseCommitsInRange (fromSha: string) (toSha: string) : int =
+<a id="L64"></a>  64    try
+<a id="L65"></a>  65      let psi = ProcessStartInfo(&quot;git&quot;)
+<a id="L66"></a>  66      [ &quot;log&quot;; &quot;--format=%H %s&quot;; fromSha + &quot;..&quot; + toSha ] |&gt; List.iter psi.ArgumentList.Add
+<a id="L67"></a>  67      psi.UseShellExecute &lt;- false
+<a id="L68"></a>  68      psi.RedirectStandardOutput &lt;- true
+<a id="L69"></a>  69      psi.RedirectStandardError &lt;- true
+<a id="L70"></a>  70      use p = Process.Start psi
+<a id="L71"></a>  71      let out = p.StandardOutput.ReadToEndAsync()
+<a id="L72"></a>  72      let err = p.StandardError.ReadToEndAsync()
+<a id="L73"></a>  73      match p.WaitForExit gitTimeout &amp;&amp; p.ExitCode = 0 with
+<a id="L74"></a>  74      | true -&gt; out.Result |&gt; ReleaseRules.releaseShasIn |&gt; List.length
+<a id="L75"></a>  75      | false -&gt; 0
+<a id="L76"></a>  76    with _ -&gt; 0
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  let facts : ReleaseRules.PushFacts =
+<a id="L79"></a>  79    { VersionAt = fun sha -&gt; propsAt sha |&gt; Option.bind ReleaseRules.versionIn
+<a id="L80"></a>  80      HasPass = fun sha -&gt; File.Exists(Path.Combine(gateHome, &quot;passed&quot;, sha, &quot;ok&quot;))
+<a id="L81"></a>  81      SkipGate = skipGate
+<a id="L82"></a>  82      ReleaseCountInRange = releaseCommitsInRange }
+<a id="L83"></a>  83  
+<a id="L84"></a>  84  /// The override is logged, never silent: one line per ungated push, kept next to the gate&#39;s own state.
+<a id="L85"></a>  85  let recordOverride (sha: string) : unit =
+<a id="L86"></a>  86    try
+<a id="L87"></a>  87      Directory.CreateDirectory gateHome |&gt; ignore
+<a id="L88"></a>  88      File.AppendAllText(overridesLog, sprintf &quot;%s skip-gate %s\n&quot; (DateTimeOffset.Now.ToString &quot;yyyy-MM-dd&#39;T&#39;HH:mm:sszzz&quot;) sha)
+<a id="L89"></a>  89    with _ -&gt; ()
+<a id="L90"></a>  90  
+<a id="L91"></a>  91  // ── the hook ─────────────────────────────────────────────────────────────────
+<a id="L92"></a>  92  
+<a id="L93"></a>  93  let pushedRefs : ReleaseRules.PushedRef list =
+<a id="L94"></a>  94    Seq.initInfinite (fun _ -&gt; Console.In.ReadLine())
+<a id="L95"></a>  95    |&gt; Seq.takeWhile (fun line -&gt; not (isNull line))
+<a id="L96"></a>  96    |&gt; Seq.choose ReleaseRules.parsePushLine
+<a id="L97"></a>  97    |&gt; List.ofSeq
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  let verdicts = pushedRefs |&gt; List.map (ReleaseRules.judgePush facts)
+<a id="L100"></a> 100  
+<a id="L101"></a> 101  for verdict in verdicts do
+<a id="L102"></a> 102    ReleaseRules.messagesFor verdict |&gt; List.iter (eprintfn &quot;%s&quot;)
+<a id="L103"></a> 103    match verdict with
+<a id="L104"></a> 104    | ReleaseRules.SkippedGate sha -&gt; recordOverride sha
+<a id="L105"></a> 105    | _ -&gt; ()
+<a id="L106"></a> 106  
+<a id="L107"></a> 107  exit (if List.exists ReleaseRules.refuses verdicts then 1 else 0)
+<a id="L108"></a> 108  
+</pre></body></html>

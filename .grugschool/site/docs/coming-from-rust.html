@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>🦀 Coming from Rust?</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="coming-from-rust">🦀 Coming from Rust?</h1>
+<p>F# shares Rust's good instincts: <code>Option</code>, <code>Result</code>, pattern matching, discriminated unions, immutability by default, and no <code>null</code>. It runs on .NET instead of compiling to native, so there's no borrow checker. And it adds a REPL, <code>.fsx</code> scripting, and hot reload, which Rust doesn't really have an answer for.</p>
+<p>You leave behind borrow-checker fights over code that isn't actually doing anything unsafe, slow compiles on medium-sized projects, no REPL, and reaching for Python whenever you just want to poke at some data.</p>
+<p><strong>What you'll notice right away:</strong></p>
+<ul>
+<li><code>Option&lt;'T&gt;</code>, <code>Result&lt;'T, 'E&gt;</code>, and exhaustive pattern matching, same as Rust.</li>
+<li>Records and DUs get structural equality by default, no <code>#[derive(PartialEq)]</code> needed.</li>
+<li>Hot reload: SageFs watches your files and re-evaluates on save, refreshing running web apps in the browser.</li>
+<li><code>.fsx</code> scripts give you the interactive exploration Rust never gave you.</li>
+</ul>
+<p><strong>→ <a href="../samples/from-rust/hello.fsx">Start here: <code>samples/from-rust/hello.fsx</code></a></strong></p>
+<pre><code class="language-fsharp">// Rust: enum Shape { Circle { radius: f64 }, Rectangle { width: f64, height: f64 } }
+// F#:
+type Shape =
+  | Circle    of radius: float
+  | Rectangle of width: float * height: float
+
+// match is exhaustive just like Rust — add a case, get a warning everywhere it's not handled
+let area = function
+  | Circle r          -&gt; System.Math.PI * r * r
+  | Rectangle (w, h) -&gt; w * h
+</code></pre>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

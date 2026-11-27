@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>issue 141 needs a narrow rewrite on the shadow copy</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="fsharp-core-rewrite">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> issue 141 needs a narrow rewrite on the shadow copy</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> distinguished grug (level 6 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:161#BUILD</code></li>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:183#positive</code></li>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:191#hostLen</code></li>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:315#posture</code></li>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:350#Scoping</code></li>
+            <li><code>SageFs.Core/IsolatedFsiSession.fs:403#Set.contains</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="issue-141-needs-a-narrow-rewrite-on-the-shadow-copy">issue 141 needs a narrow rewrite on the shadow copy</h1>
+<p class="meta"><span class="tag">distinguished grug (level 6 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: same-version-mismatch, selective-member-rewrite, metadata-shape-traps, nested-closure-walk, inline-hint-removal, shadow-copy-libpath</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>two FSharp.Core files can carry the same version and still hold different members. the project's debug build can call a TaskBuilderBase.Using overload that the host's copy lacks, and the first core loaded in the process wins (SageFs.Core/IsolatedFsiSession.fs:161#BUILD). detectFSharpCoreMismatchWith uses file length as the cheap proof that two builds differ. an unreadable file or equal lengths returns None (SageFs.Core/IsolatedFsiSession.fs:183#positive).</p>
+<p>the decisive line is SageFs.Core/IsolatedFsiSession.fs:191#hostLen.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;191,198p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>  | Some hostLen, Some projLen when hostLen &lt;&gt; projLen -&gt;
+    Some
+      { HostCopy = hostFSharpCore
+        HostSizeBytes = hostLen
+        ProjectCopy = projectFSharpCore
+        ProjectSizeBytes = projLen }
+  | _ -&gt; None</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+<p>a file-size difference proves that the builds differ. it does not prove that the project calls a missing member. missingMethodKeys subtracts the host's public and family method keys from the project's keys (SageFs.Core/IsolatedFsiSession.fs:315#posture). rewriteReferenceWith redirects only call sites whose declaring type scopes to FSharp.Core and whose normalized signature belongs to that set (SageFs.Core/IsolatedFsiSession.fs:350#Scoping, SageFs.Core/IsolatedFsiSession.fs:403#Set.contains).</p>
+<p>the decisive line is SageFs.Core/IsolatedFsiSession.fs:403#Set.contains.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;403,414p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>        match scopesToOriginal mr.DeclaringType &amp;&amp; Set.contains (keyOf mr) missingFromHost with
+        | true -&gt;
+          mr.DeclaringType &lt;- retarget mr.DeclaringType
+          mr.ReturnType &lt;- retarget mr.ReturnType
+          for p in mr.Parameters do
+            p.ParameterType &lt;- retarget p.ParameterType
+          true
+        | false -&gt; false
+      // `modul.Types` lists TOP-LEVEL types only — Cecil does not recurse into `NestedTypes` on its own.
+      // Live-verified this is where the actual bug was: `task { use r = ... }`&#39;s `TaskBuilderBase.Using`
+      // call does not live on `Repro`&#39;s own top-level methods at all — it lives on the `Invoke` method of</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+<p>the metadata shape decides whether a call is found. Cecil renders a generic parameter by name in a MethodDefinition and by position in a MethodReference, so normalizeTypeName maps both to positional keys (SageFs.Core/IsolatedFsiSession.fs:282#POSITION). F# puts task { use ... } inside compiler-generated nested closure classes, so allTypes walks NestedTypes as well as top-level types (SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition).</p>
+<p>the decisive line is SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;420,431p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>      let rec allTypes (t: Mono.Cecil.TypeDefinition) : Mono.Cecil.TypeDefinition seq =
+        seq {
+          yield t
+          for nested in t.NestedTypes do
+            yield! allTypes nested
+        }
+      let mutable touchedAny = false
+      for t in modul.Types |&gt; Seq.collect allTypes do
+        for m in t.Methods do
+          match m.HasBody with
+          | false -&gt; ()</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+<p>a rewritten call can still be inlined by FCS against the caller's ambient core. when any call is retargeted, the rewrite removes FSharpOptimizationCompressedData resources and keeps the signature resources that type checking needs (SageFs.Core/IsolatedFsiSession.fs:450#List.exists). the renamed assembly then enters through a &ndash;lib search directory, which keeps it out of FCS's explicit references while the CLR resolves it at run time (SageFs.Core/IsolatedFsiSession.fs:234#avoids).</p>
+<p>the decisive line is SageFs.Core/IsolatedFsiSession.fs:450#List.exists.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;450,461p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>        |&gt; Seq.filter (fun res -&gt; optimizationResourcePrefixes |&gt; List.exists (fun prefix -&gt; res.Name.StartsWith(prefix, StringComparison.Ordinal)))
+        |&gt; Seq.toList // materialize before mutating the collection we&#39;re iterating
+        |&gt; List.iter (fun res -&gt; modul.Resources.Remove res |&gt; ignore)
+        use output = new MemoryStream()
+        assembly.Write output
+        Some(output.ToArray())
+  let private readAssemblyFromBytes (bytes: byte[]) : Mono.Cecil.AssemblyDefinition =
+    Mono.Cecil.AssemblyDefinition.ReadAssembly(new MemoryStream(bytes))
+  /// What rewriting one assembly&#39;s FSharp.Core reference came to.
+  [&lt;RequireQualifiedAccess&gt;]</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+<p>the rewrite runs on the shadow solution. ActorCreation copies the assemblies and instruments those shadow target paths, then calls prepareHost on that solution and folds its shadow directory into LibPaths (SageFs.Core/ActorCreation.fs:124#ShadowCopy.shadowCopySolution, SageFs.Core/ActorCreation.fs:148#IsolatedFsiSession.prepareHost, SageFs.Core/ActorCreation.fs:150#fixedShadowDir). rewriteProjectFSharpCoreReferences writes the changed bytes to the shadow target and places the renamed core beside them (SageFs.Core/IsolatedFsiSession.fs:538#ProjectFSharpCoreIdentity.RewriteResult.Rewritten).</p>
+<p>these windows prove the mismatch signal, the narrow retarget rule and the shadow-copy handoff. they do not swap the host's own FSharp.Core or claim that every third-party call shape is covered.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>comparing version strings misses issue 141 because both copies can report the same version. equal file lengths also return None, so that answer means no mismatch was proven (SageFs.Core/IsolatedFsiSession.fs:182#testable).</p>
+<p>renaming the whole AssemblyNameReference retargets shared Cecil TypeReferences. one FSharpFunc type can occur in a project closure and in Expecto's TestCaseBuilder.Run signature, so a blanket rewrite moves MissingMethodException to the third-party boundary (SageFs.Core/IsolatedFsiSession.fs:337#blanket, SageFs.Core/IsolatedFsiSession.fs:346#based).</p>
+<p>walking only modul.Types misses the nested resumable-code class that holds the Using call. comparing raw FullName strings misses generic methods because the two metadata forms spell parameters differently (SageFs.Core/IsolatedFsiSession.fs:412#recurse, SageFs.Core/IsolatedFsiSession.fs:272#Renders).</p>
+<p>keeping the optimization hints lets FCS inline a rewritten function into the caller and compile that body against the host core. exposing the renamed core through -r corrupts FCS unification, so the search path uses &ndash;lib (SageFs.Core/IsolatedFsiSession.fs:231#Exposing, SageFs.Core/IsolatedFsiSession.fs:234#avoids).</p>
+<p>a late patch on flattened fsiArgs loses to earlier readers of the project's original build output. the rewrite belongs on the shadow target paths that session startup consumes (SageFs.Core/IsolatedFsiSession.fs:480#REAL, SageFs.Core/ActorCreation.fs:139#Fixed).</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>read <a href="fsharp-core-variant.html">give a newer project core its own host folder</a> first for the SDK core and the FSharp.Core variant. then read the issue-141 comment above ProjectFSharpCoreIdentity before the code. <a href="session-seam.html">the worker asks a session port, not a compiler service</a> explains why the rewrite must happen before the remote session starts. <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> covers process failure after startup.</p>
+<h2 id="try-it">try it</h2>
+<ol>
+<li>follow a debug-built task { use ... } call into its nested closure.</li>
+<li>find the Using signature in missingMethodKeys, then retarget that call alone.</li>
+<li>strip the optimization hints, write the shadow assembly, and add its directory to LibPaths.</li>
+</ol>
+<p>the decisive line is SageFs.Core/ActorCreation.fs:148#IsolatedFsiSession.prepareHost.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;148,159p&#39; SageFs.Core/ActorCreation.fs</code></p>
+<p>It prints:</p><pre><code>      let prep = IsolatedFsiSession.prepareHost a.Logger a.LoadConfig.WorkingDir sln
+      match prep.ShadowLibDir with
+      | Some fixedShadowDir -&gt; { sln with LibPaths = fixedShadowDir :: sln.LibPaths }, prep
+      | None -&gt; sln, prep
+    | _ -&gt; sln, IsolatedFsiSession.noPreparation
+  AspireSetup.configureAspireIfNeeded a.Logger sln
+  let customData = a.InitFunctions |&gt; Seq.map (fun fn -&gt; fn sln) |&gt; Map.ofSeq
+  let tracedBuild: AppState.PipelineBuildFn =
+    fun middleware evalFn -&gt;
+      Tracing.buildTracedPipeline (Tracing.nameStages Tracing.namedCommonMiddleware middleware) &quot;CoreEval&quot; evalFn</code></pre>
+<p>The cited file <code>SageFs.Core/ActorCreation.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/ActorCreation.fs">open SageFs.Core/ActorCreation.fs</a>.</p>
+</div>
+<p>the decisive line is SageFs.Core/IsolatedFsiSession.fs:538#ProjectFSharpCoreIdentity.RewriteResult.Rewritten.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;538,549p&#39; SageFs.Core/IsolatedFsiSession.fs</code></p>
+<p>It prints:</p><pre><code>          | ProjectFSharpCoreIdentity.RewriteResult.Rewritten rewrittenBytes -&gt;
+            File.WriteAllBytes(po.TargetPath, rewrittenBytes)
+            let shadowDir = Path.GetDirectoryName(po.TargetPath: string)
+            let renamedPath = Path.Combine(shadowDir, ProjectFSharpCoreIdentity.RewrittenName + &quot;.dll&quot;)
+            match File.Exists renamedPath with
+            | true -&gt; ()
+            | false -&gt;
+              let renamedBytes = renameAssembly ProjectFSharpCoreIdentity.RewrittenName (File.ReadAllBytes mismatch.ProjectCopy)
+              File.WriteAllBytes(renamedPath, renamedBytes)
+            fixedShadowDir &lt;- Some shadowDir
+            logger.LogWarning(
+              sprintf</code></pre>
+<p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p><pre class="mermaid">
+flowchart LR
+  A0["cohort authority lives in state that can tell the truth"]
+  H["you are here: issue 141 needs a narrow rewrite on the shadow copy"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="fsharp-core-rewrite" data-total="6"><p class="grill-score"></p>
+          <div class="q" id="q-same-version-mismatch" data-q="fsharp-core-rewrite/q-same-version-mismatch" data-level="6" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q1 · </b>two FSharp.Core files report the same version. what proves they are different builds?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a loaded assembly path, because NuGet gives every build a unique folder</button></li><li><button type="button" class="opt" data-i="2">a file-length difference, while unreadable or equal lengths return no mismatch</button></li><li><button type="button" class="opt" data-i="3">a matching AssemblyVersion, because it includes the package build hash</button></li><li><button type="button" class="opt" data-i="4">a different project target framework, because FSharp.Core follows the runtime</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a file-length difference, while unreadable or equal lengths return no mismatch</p><div class="why-answer"><b>why</b><p>package versions describe compatibility, not the exact compiler output. length catches different builds cheaply, and None preserves the cases that prove nothing.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-selective-member-rewrite" data-q="fsharp-core-rewrite/q-selective-member-rewrite" data-level="6" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q2 · </b>why does the rewrite retarget only missing member call sites?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">unchanged FSharp.Core members are removed from the project's public surface</button></li><li><button type="button" class="opt" data-i="2">a shared Cecil TypeReference can also occur in third-party call signatures</button></li><li><button type="button" class="opt" data-i="3">Cecil cannot rename an AssemblyNameReference more than once per module</button></li><li><button type="button" class="opt" data-i="4">the host compiler service needs every project call to keep its original identity</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a shared Cecil TypeReference can also occur in third-party call signatures</p><div class="why-answer"><b>why</b><p>Cecil can share one type-reference row across unrelated signatures. widening the rename changes third-party calls that still expect the ambient identity.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-generic-signature-key" data-q="fsharp-core-rewrite/q-generic-signature-key" data-level="6" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q3 · </b>grug compares generic method signatures across assemblies. what makes the key stable?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the generic parameter names copied from the MethodDefinition</button></li><li><button type="button" class="opt" data-i="2">the source file path and line where the method was declared</button></li><li><button type="button" class="opt" data-i="3">generic parameter positions normalized across definitions and references</button></li><li><button type="button" class="opt" data-i="4">the declaring assembly version and the method metadata token</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. generic parameter positions normalized across definitions and references</p><div class="why-answer"><b>why</b><p>a definition carries parameter names, while an imported reference carries positions. positional normalization gives both sides one comparable method shape.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-nested-closure-walk" data-q="fsharp-core-rewrite/q-nested-closure-walk" data-level="6" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q4 · </b>where does the issue-141 call for task { use ... } live?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">in compiler-generated nested closure types reached by allTypes</button></li><li><button type="button" class="opt" data-i="2">in FSharpOptimizationCompressedData resources rather than IL</button></li><li><button type="button" class="opt" data-i="3">only in top-level module methods that Cecil lists directly</button></li><li><button type="button" class="opt" data-i="4">in the host's FSharp.Core assembly before the project is loaded</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. in compiler-generated nested closure types reached by allTypes</p><div class="why-answer"><b>why</b><p>resumable code moves each continuation into a generated nested class. a top-level-only walk never sees the method that performs the resource disposal.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-inline-hint-removal" data-q="fsharp-core-rewrite/q-inline-hint-removal" data-level="6" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q5 · </b>why does a touched assembly lose its FSharpOptimizationCompressedData resources?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so FCS calls the rewritten method instead of inlining its body against the ambient core</button></li><li><button type="button" class="opt" data-i="2">so the CLR can load two cores into the same default context</button></li><li><button type="button" class="opt" data-i="3">so generic parameter names survive the trip through a MethodReference</button></li><li><button type="button" class="opt" data-i="4">so Cecil can write a smaller assembly after it renames the core</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. so FCS calls the rewritten method instead of inlining its body against the ambient core</p><div class="why-answer"><b>why</b><p>optimization data lets the compiler copy a callee's body into its caller. that copy would bind against the caller's core, so the rewritten assembly keeps only its signature data.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-shadow-copy-libpath" data-q="fsharp-core-rewrite/q-shadow-copy-libpath" data-level="6" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv6">level 6 of 6</span><b>Q6 · </b>what keeps the renamed core out of FCS type checking while the CLR can still resolve it?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">an explicit -r reference that forces FCS to unify both identities</button></li><li><button type="button" class="opt" data-i="2">a --lib search directory added from the rewritten shadow copy</button></li><li><button type="button" class="opt" data-i="3">a second default-context load of FSharp.Core under its original name</button></li><li><button type="button" class="opt" data-i="4">a blanket assembly rename that retargets every TypeReference</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. a --lib search directory added from the rewritten shadow copy</p><div class="why-answer"><b>why</b><p>FCS treats explicit references as type-checking inputs. a search directory leaves resolution to the CLR, and the shadow copy gives every later reader the rewritten bytes.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="fsharp-core-rewrite"><span class="path-position">step 36 of 36</span> <span class="foot-before">before this: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></span> </div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

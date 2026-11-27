@@ -1,0 +1,362 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/DaemonState.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/DaemonState.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  open System.Text.Json
+<a id="L6"></a>   6  
+<a id="L7"></a>   7  type DaemonInfo = {
+<a id="L8"></a>   8    Pid: int
+<a id="L9"></a>   9    Port: int
+<a id="L10"></a>  10    DashboardPort: int
+<a id="L11"></a>  11    StartedAt: DateTime
+<a id="L12"></a>  12    WorkingDirectory: string
+<a id="L13"></a>  13    Version: string
+<a id="L14"></a>  14    ApiVersion: int option
+<a id="L15"></a>  15    SessionCount: int option
+<a id="L16"></a>  16    // Mirrors DaemonInfoContract.ComponentFailures (the field `/api/daemon-info`
+<a id="L17"></a>  17    // actually sends): non-empty means a component the daemon depends on
+<a id="L18"></a>  18    // (most commonly the MCP server itself) failed, even though this probe
+<a id="L19"></a>  19    // succeeded — see that type&#39;s doc comment for why the split matters.
+<a id="L20"></a>  20    // Defaults to `[]` for daemons predating this field.
+<a id="L21"></a>  21    ComponentFailures: string list
+<a id="L22"></a>  22  }
+<a id="L23"></a>  23  
+<a id="L24"></a>  24  /// The three states a port can be in, not two. An HTTP probe that gets no
+<a id="L25"></a>  25  /// answer used to mean &quot;no daemon running&quot; unconditionally — but a daemon
+<a id="L26"></a>  26  /// whose process is alive and holding the port, just not answering (stuck
+<a id="L27"></a>  27  /// warmup, a deadlocked request pipeline, whatever), reads identically over
+<a id="L28"></a>  28  /// HTTP to nobody being there at all. `sagefs stop` then printed &quot;No daemon
+<a id="L29"></a>  29  /// running&quot; while the old process kept the port, and starting a fresh
+<a id="L30"></a>  30  /// daemon failed to bind right after — the incident this type exists to
+<a id="L31"></a>  31  /// stop reading as a mystery. `Wedged` carries the pid because that pid is
+<a id="L32"></a>  32  /// the recovery: it is what `sagefs stop` kills directly once it can no
+<a id="L33"></a>  33  /// longer expect a graceful HTTP shutdown to work.
+<a id="L34"></a>  34  [&lt;RequireQualifiedAccess&gt;]
+<a id="L35"></a>  35  type DaemonPresence =
+<a id="L36"></a>  36    | NotRunning
+<a id="L37"></a>  37    | Running of DaemonInfo
+<a id="L38"></a>  38    | Wedged of pid: int
+<a id="L39"></a>  39  
+<a id="L40"></a>  40  module DaemonPresence =
+<a id="L41"></a>  41    /// A successful HTTP probe always wins. Otherwise, a locally-recorded pid
+<a id="L42"></a>  42    /// for this exact port (see `DaemonOwnership.DaemonInfoFile`) — valid only
+<a id="L43"></a>  43    /// while that process is still alive — means &quot;wedged&quot;, never &quot;not
+<a id="L44"></a>  44    /// running&quot;. No local pid at all means nobody is here.
+<a id="L45"></a>  45    let classify (httpProbe: DaemonInfo option) (wedgedPid: int option) : DaemonPresence =
+<a id="L46"></a>  46      match httpProbe, wedgedPid with
+<a id="L47"></a>  47      | Some info, _ -&gt; DaemonPresence.Running info
+<a id="L48"></a>  48      | None, Some pid -&gt; DaemonPresence.Wedged pid
+<a id="L49"></a>  49      | None, None -&gt; DaemonPresence.NotRunning
+<a id="L50"></a>  50  
+<a id="L51"></a>  51    /// What `sagefs status` says when there is no daemon to report on, one line each, and what any command that needs
+<a id="L52"></a>  52    /// the daemon (`sagefs call`) says in its place: the same words, so a person is told one thing. Empty for a daemon
+<a id="L53"></a>  53    /// that is running, which has nothing to say about itself being absent.
+<a id="L54"></a>  54    let unreachableLines (port: int) (presence: DaemonPresence) : string list =
+<a id="L55"></a>  55      match presence with
+<a id="L56"></a>  56      | DaemonPresence.Running _ -&gt; []
+<a id="L57"></a>  57      | DaemonPresence.Wedged pid -&gt;
+<a id="L58"></a>  58        [ &quot;SageFs daemon is wedged&quot;
+<a id="L59"></a>  59          sprintf &quot;  PID:        %d&quot; pid
+<a id="L60"></a>  60          sprintf &quot;  Port:       %d&quot; port
+<a id="L61"></a>  61          &quot;  It is holding the port but has not answered a request.&quot;
+<a id="L62"></a>  62          sprintf &quot;  Recover it with: sagefs stop --mcp-port %d&quot; port ]
+<a id="L63"></a>  63      | DaemonPresence.NotRunning -&gt;
+<a id="L64"></a>  64        [ &quot;No daemon running&quot;
+<a id="L65"></a>  65          &quot;&quot;
+<a id="L66"></a>  66          &quot;  To start one, run `sagefs` in a terminal and leave it there.&quot;
+<a id="L67"></a>  67          &quot;  Or register it with an agent and let the agent start it:&quot;
+<a id="L68"></a>  68          &quot;    claude mcp add sagefs -- sagefs mcp&quot;
+<a id="L69"></a>  69          &quot;  That is local scope (this project only). Add -s user to make it global.&quot;
+<a id="L70"></a>  70          &quot;  A daemon an agent starts exits when that agent does. More in docs/mcp-tools.md.&quot; ]
+<a id="L71"></a>  71  
+<a id="L72"></a>  72    let describe =
+<a id="L73"></a>  73      function
+<a id="L74"></a>  74      | DaemonPresence.NotRunning -&gt; &quot;no daemon running&quot;
+<a id="L75"></a>  75      | DaemonPresence.Running info -&gt; sprintf &quot;daemon running (PID %d, port %d)&quot; info.Pid info.Port
+<a id="L76"></a>  76      | DaemonPresence.Wedged pid -&gt; sprintf &quot;daemon process %d is holding the port but not answering — it is wedged&quot; pid
+<a id="L77"></a>  77  
+<a id="L78"></a>  78  /// How much log a daemon may keep. Finite by construction: a chatty day costs
+<a id="L79"></a>  79  /// at most `MaxFileBytes` per file and `RetainedFiles` files in total.
+<a id="L80"></a>  80  type LogBounds = { MaxFileBytes: int64; RetainedFiles: int }
+<a id="L81"></a>  81  
+<a id="L82"></a>  82  /// Where the daemon&#39;s log file lives, and what it is called. Pure: the sink
+<a id="L83"></a>  83  /// inserts the date before the extension, and `fileOn` says what that yields,
+<a id="L84"></a>  84  /// so the path we print is the file that exists.
+<a id="L85"></a>  85  module DaemonLog =
+<a id="L86"></a>  86    [&lt;Literal&gt;]
+<a id="L87"></a>  87    let private fileStem = &quot;mcp-server&quot;
+<a id="L88"></a>  88  
+<a id="L89"></a>  89    [&lt;Literal&gt;]
+<a id="L90"></a>  90    let private fileExtension = &quot;.log&quot;
+<a id="L91"></a>  91  
+<a id="L92"></a>  92    /// 50 MB a file, 7 files: at most 350 MB, where the library default was
+<a id="L93"></a>  93    /// 1 GiB a day for 31 days.
+<a id="L94"></a>  94    let defaultBounds : LogBounds =
+<a id="L95"></a>  95      { MaxFileBytes = 50L * 1024L * 1024L
+<a id="L96"></a>  96        RetainedFiles = 7 }
+<a id="L97"></a>  97  
+<a id="L98"></a>  98    /// Where a non-isolated daemon has always logged, kept so existing users&#39;
+<a id="L99"></a>  99    /// logs stay where they look for them.
+<a id="L100"></a> 100    let userLogDirectory () : string =
+<a id="L101"></a> 101      Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.LocalApplicationData, &quot;SageFs&quot;)
+<a id="L102"></a> 102  
+<a id="L103"></a> 103    /// An isolated daemon logs inside its own data dir, never the user&#39;s.
+<a id="L104"></a> 104    let directory (choice: DataDirChoice) (userLogDir: string) : string =
+<a id="L105"></a> 105      match choice with
+<a id="L106"></a> 106      | DataDirChoice.Isolated dir -&gt; dir
+<a id="L107"></a> 107      | DataDirChoice.UserDefault -&gt; userLogDir
+<a id="L108"></a> 108  
+<a id="L109"></a> 109    /// The path handed to the file sink.
+<a id="L110"></a> 110    let sinkPath (dir: string) : string =
+<a id="L111"></a> 111      Path.Combine(dir, fileStem + fileExtension)
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    /// The file the sink writes on `day`. A day that outgrows `MaxFileBytes`
+<a id="L114"></a> 114    /// rolls to `_001`, `_002`, ... beside it.
+<a id="L115"></a> 115    let fileOn (dir: string) (day: DateOnly) : string =
+<a id="L116"></a> 116      Path.Combine(dir, fileStem + day.ToString(&quot;yyyyMMdd&quot;) + fileExtension)
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    /// The roll sequence `name` has on `day`: 0 for the day&#39;s first file, N for
+<a id="L119"></a> 119    /// `_NNN`, and None for anything that is not one of that day&#39;s log files.
+<a id="L120"></a> 120    let private rollOf (day: DateOnly) (name: string) : int option =
+<a id="L121"></a> 121      let prefix = fileStem + day.ToString(&quot;yyyyMMdd&quot;)
+<a id="L122"></a> 122      match name = prefix + fileExtension with
+<a id="L123"></a> 123      | true -&gt; Some 0
+<a id="L124"></a> 124      | false -&gt;
+<a id="L125"></a> 125        match name.StartsWith(prefix + &quot;_&quot;, StringComparison.Ordinal) &amp;&amp; name.EndsWith(fileExtension, StringComparison.Ordinal) with
+<a id="L126"></a> 126        | false -&gt; None
+<a id="L127"></a> 127        | true -&gt;
+<a id="L128"></a> 128          let digits = name.Substring(prefix.Length + 1, name.Length - prefix.Length - 1 - fileExtension.Length)
+<a id="L129"></a> 129          match Int32.TryParse digits with
+<a id="L130"></a> 130          | true, n when digits.Length &gt; 0 &amp;&amp; Seq.forall Char.IsDigit digits -&gt; Some n
+<a id="L131"></a> 131          | _ -&gt; None
+<a id="L132"></a> 132  
+<a id="L133"></a> 133    /// The file the sink is writing on `day`, given the file names in `dir`: the
+<a id="L134"></a> 134    /// highest roll. A day whose first file is already over `MaxFileBytes` (an
+<a id="L135"></a> 135    /// upgrade from the unbounded logger leaves exactly that) rolls at startup,
+<a id="L136"></a> 136    /// so `fileOn` alone names a file nothing is writing to. With no file for the
+<a id="L137"></a> 137    /// day yet, the day&#39;s first, which is where the sink starts.
+<a id="L138"></a> 138    let activeFileOn (dir: string) (day: DateOnly) (existing: string list) : string =
+<a id="L139"></a> 139      match existing |&gt; List.choose (fun name -&gt; rollOf day name |&gt; Option.map (fun roll -&gt; roll, name)) with
+<a id="L140"></a> 140      | [] -&gt; fileOn dir day
+<a id="L141"></a> 141      | rolls -&gt; Path.Combine(dir, rolls |&gt; List.maxBy fst |&gt; snd)
+<a id="L142"></a> 142  
+<a id="L143"></a> 143    /// This process&#39;s log directory, from SAGEFS_DATA_DIR or the user default.
+<a id="L144"></a> 144    let currentDirectory () : string =
+<a id="L145"></a> 145      directory (DataDirChoice.current ()) (userLogDirectory ())
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    /// The file this process is writing today, as it is on disk right now.
+<a id="L148"></a> 148    let currentFile () : string =
+<a id="L149"></a> 149      let dir = currentDirectory ()
+<a id="L150"></a> 150      let names =
+<a id="L151"></a> 151        match Directory.Exists dir with
+<a id="L152"></a> 152        | true -&gt; Directory.GetFiles dir |&gt; Array.map Path.GetFileName |&gt; Array.toList
+<a id="L153"></a> 153        | false -&gt; []
+<a id="L154"></a> 154      activeFileOn dir (DateOnly.FromDateTime DateTime.Now) names
+<a id="L155"></a> 155  
+<a id="L156"></a> 156  module DaemonState =
+<a id="L157"></a> 157  
+<a id="L158"></a> 158    // SAGEFS_DATA_DIR isolates the daemon&#39;s persisted state (manifest, test
+<a id="L159"></a> 159    // cache, themes, friction store). Tests use it to avoid polluting and
+<a id="L160"></a> 160    // being polluted by the real ~/.SageFs state.
+<a id="L161"></a> 161    let SageFsDir = DataDirChoice.dataDirectory ()
+<a id="L162"></a> 162  
+<a id="L163"></a> 163    /// Ensure the data dir exists and is owner-only on Unix (roast-9 &#167;8: it held
+<a id="L164"></a> 164    /// manifests, the friction db, and cohort ledger under the default umask,
+<a id="L165"></a> 165    /// world-readable on a shared machine). Chmods an existing dir too, so a dir
+<a id="L166"></a> 166    /// created loosely by any writer is tightened. Best-effort: a failed chmod
+<a id="L167"></a> 167    /// never blocks startup.
+<a id="L168"></a> 168    let ensureDataDir () =
+<a id="L169"></a> 169      let dir = SageFsDir
+<a id="L170"></a> 170      Directory.CreateDirectory dir |&gt; ignore
+<a id="L171"></a> 171      if not (OperatingSystem.IsWindows()) then
+<a id="L172"></a> 172        try
+<a id="L173"></a> 173          File.SetUnixFileMode(dir, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+<a id="L174"></a> 174        with _ -&gt; ()
+<a id="L175"></a> 175  
+<a id="L176"></a> 176    let defaultMcpPort = 37749
+<a id="L177"></a> 177  
+<a id="L178"></a> 178    let isProcessAlive (pid: int) =
+<a id="L179"></a> 179      try
+<a id="L180"></a> 180        let p = System.Diagnostics.Process.GetProcessById(pid)
+<a id="L181"></a> 181        not p.HasExited
+<a id="L182"></a> 182      with
+<a id="L183"></a> 183      | :? ArgumentException -&gt; false
+<a id="L184"></a> 184      | :? InvalidOperationException -&gt; false
+<a id="L185"></a> 185  
+<a id="L186"></a> 186    let httpClient = new System.Net.Http.HttpClient(Timeout = Timeouts.healthCheck)
+<a id="L187"></a> 187  
+<a id="L188"></a> 188    let private tryGetIntProperty (name: string) (root: JsonElement) =
+<a id="L189"></a> 189      match root.TryGetProperty(name) with
+<a id="L190"></a> 190      | true, value when value.ValueKind = JsonValueKind.Number -&gt; Some (value.GetInt32())
+<a id="L191"></a> 191      | _ -&gt; None
+<a id="L192"></a> 192  
+<a id="L193"></a> 193    let private tryGetStringProperty (name: string) (root: JsonElement) =
+<a id="L194"></a> 194      match root.TryGetProperty(name) with
+<a id="L195"></a> 195      | true, value when value.ValueKind = JsonValueKind.String -&gt; Some (value.GetString())
+<a id="L196"></a> 196      | _ -&gt; None
+<a id="L197"></a> 197  
+<a id="L198"></a> 198    let private parseStartedAt (root: JsonElement) =
+<a id="L199"></a> 199      match tryGetStringProperty &quot;startedAt&quot; root with
+<a id="L200"></a> 200      | Some value -&gt;
+<a id="L201"></a> 201        match DateTime.TryParse value with
+<a id="L202"></a> 202        | true, dt -&gt; dt.ToUniversalTime()
+<a id="L203"></a> 203        | _ -&gt; DateTime.UtcNow
+<a id="L204"></a> 204      | None -&gt; DateTime.UtcNow
+<a id="L205"></a> 205  
+<a id="L206"></a> 206    let private fallbackInfo mcpPort dashboardPort =
+<a id="L207"></a> 207      { Pid = 0
+<a id="L208"></a> 208        Port = mcpPort
+<a id="L209"></a> 209        DashboardPort = dashboardPort
+<a id="L210"></a> 210        StartedAt = DateTime.UtcNow
+<a id="L211"></a> 211        WorkingDirectory = Environment.CurrentDirectory
+<a id="L212"></a> 212        Version = &quot;unknown&quot;
+<a id="L213"></a> 213        ApiVersion = None
+<a id="L214"></a> 214        SessionCount = None
+<a id="L215"></a> 215        ComponentFailures = [] }
+<a id="L216"></a> 216  
+<a id="L217"></a> 217    let private tryGetStringArrayProperty (name: string) (root: JsonElement) : string list =
+<a id="L218"></a> 218      match root.TryGetProperty(name) with
+<a id="L219"></a> 219      | true, value when value.ValueKind = JsonValueKind.Array -&gt;
+<a id="L220"></a> 220        value.EnumerateArray()
+<a id="L221"></a> 221        |&gt; Seq.choose (fun el -&gt; if el.ValueKind = JsonValueKind.String then Some (el.GetString()) else None)
+<a id="L222"></a> 222        |&gt; List.ofSeq
+<a id="L223"></a> 223      | _ -&gt; []
+<a id="L224"></a> 224  
+<a id="L225"></a> 225    let tryParseDaemonInfoJson (mcpPort: int) (json: string) : DaemonInfo option =
+<a id="L226"></a> 226      try
+<a id="L227"></a> 227        use doc = JsonDocument.Parse(json)
+<a id="L228"></a> 228        let root = doc.RootElement
+<a id="L229"></a> 229        let port =
+<a id="L230"></a> 230          tryGetIntProperty &quot;mcpPort&quot; root
+<a id="L231"></a> 231          |&gt; Option.orElseWith (fun () -&gt; tryGetIntProperty &quot;port&quot; root)
+<a id="L232"></a> 232          |&gt; Option.defaultValue mcpPort
+<a id="L233"></a> 233        let dashboardPort =
+<a id="L234"></a> 234          tryGetIntProperty &quot;dashboardPort&quot; root
+<a id="L235"></a> 235          |&gt; Option.defaultValue (port + 1)
+<a id="L236"></a> 236        Some {
+<a id="L237"></a> 237          Pid = tryGetIntProperty &quot;pid&quot; root |&gt; Option.defaultValue 0
+<a id="L238"></a> 238          Port = port
+<a id="L239"></a> 239          DashboardPort = dashboardPort
+<a id="L240"></a> 240          StartedAt = parseStartedAt root
+<a id="L241"></a> 241          WorkingDirectory = tryGetStringProperty &quot;workingDirectory&quot; root |&gt; Option.defaultValue Environment.CurrentDirectory
+<a id="L242"></a> 242          Version = tryGetStringProperty &quot;version&quot; root |&gt; Option.defaultValue &quot;unknown&quot;
+<a id="L243"></a> 243          ApiVersion = tryGetIntProperty &quot;apiVersion&quot; root
+<a id="L244"></a> 244          SessionCount = tryGetIntProperty &quot;sessionCount&quot; root
+<a id="L245"></a> 245          ComponentFailures = tryGetStringArrayProperty &quot;componentFailures&quot; root
+<a id="L246"></a> 246        }
+<a id="L247"></a> 247      with _ -&gt;
+<a id="L248"></a> 248        None
+<a id="L249"></a> 249  
+<a id="L250"></a> 250    /// Why a probe of the daemon&#39;s port threw. A refused connection is the
+<a id="L251"></a> 251    /// expected answer to &quot;is it running&quot; when it is not, so it is a case of its
+<a id="L252"></a> 252    /// own rather than a string to sniff.
+<a id="L253"></a> 253    [&lt;RequireQualifiedAccess&gt;]
+<a id="L254"></a> 254    type ProbeFailure =
+<a id="L255"></a> 255      | Refused
+<a id="L256"></a> 256      | Unexpected of message: string
+<a id="L257"></a> 257  
+<a id="L258"></a> 258    let classifyProbeFailure (ex: exn) : ProbeFailure =
+<a id="L259"></a> 259      let rec refused (e: exn) =
+<a id="L260"></a> 260        match isNull e with
+<a id="L261"></a> 261        | true -&gt; false
+<a id="L262"></a> 262        | false -&gt;
+<a id="L263"></a> 263          match e with
+<a id="L264"></a> 264          | :? System.Net.Sockets.SocketException as s -&gt;
+<a id="L265"></a> 265            s.SocketErrorCode = System.Net.Sockets.SocketError.ConnectionRefused
+<a id="L266"></a> 266          | :? AggregateException as a -&gt; a.InnerExceptions |&gt; Seq.exists refused
+<a id="L267"></a> 267          | _ -&gt; refused e.InnerException
+<a id="L268"></a> 268      match refused ex with
+<a id="L269"></a> 269      | true -&gt; ProbeFailure.Refused
+<a id="L270"></a> 270      | false -&gt; ProbeFailure.Unexpected ex.Message
+<a id="L271"></a> 271  
+<a id="L272"></a> 272    /// What one GET to the daemon said: whether the status was a success, and how to read the body (only the
+<a id="L273"></a> 273    /// daemon-info page&#39;s body is ever read).
+<a id="L274"></a> 274    type ProbeReply = { Success: bool; ReadBody: unit -&gt; Async&lt;string&gt; }
+<a id="L275"></a> 275  
+<a id="L276"></a> 276    /// The real transport: `httpClient`, whose deadline is `Timeouts.healthCheck`.
+<a id="L277"></a> 277    let httpGet (url: string) : Async&lt;ProbeReply&gt; = async {
+<a id="L278"></a> 278      let! resp = httpClient.GetAsync url |&gt; Async.AwaitTask
+<a id="L279"></a> 279      return { Success = resp.IsSuccessStatusCode; ReadBody = fun () -&gt; resp.Content.ReadAsStringAsync() |&gt; Async.AwaitTask }
+<a id="L280"></a> 280    }
+<a id="L281"></a> 281  
+<a id="L282"></a> 282    /// Probe the daemon&#39;s /api/daemon-info endpoint on the dashboard port.
+<a id="L283"></a> 283    /// Falls back to probing /dashboard if /api/daemon-info isn&#39;t available
+<a id="L284"></a> 284    /// (e.g. older daemon versions).
+<a id="L285"></a> 285    ///
+<a id="L286"></a> 286    /// The transport is an argument so the decisions below (which page to ask, when a failure is final, when to
+<a id="L287"></a> 287    /// fall back) can be proven without a socket. A test that stands up a listener and reads it back through
+<a id="L288"></a> 288    /// `httpClient` is racing `Timeouts.healthCheck` against whatever else its process is running.
+<a id="L289"></a> 289    let probeDaemonWith (get: string -&gt; Async&lt;ProbeReply&gt;) (mcpPort: int) : Async&lt;DaemonInfo option&gt; = async {
+<a id="L290"></a> 290      let dashboardPort = mcpPort + 1
+<a id="L291"></a> 291      try
+<a id="L292"></a> 292        let! resp = get (sprintf &quot;http://localhost:%d/api/daemon-info&quot; dashboardPort)
+<a id="L293"></a> 293        match resp.Success with
+<a id="L294"></a> 294        | true -&gt;
+<a id="L295"></a> 295          let! json = resp.ReadBody ()
+<a id="L296"></a> 296          return tryParseDaemonInfoJson mcpPort json
+<a id="L297"></a> 297        | false -&gt;
+<a id="L298"></a> 298          let! fallbackResp = get (sprintf &quot;http://localhost:%d/dashboard&quot; dashboardPort)
+<a id="L299"></a> 299          match fallbackResp.Success with
+<a id="L300"></a> 300          | true -&gt;
+<a id="L301"></a> 301            return Some (fallbackInfo mcpPort dashboardPort)
+<a id="L302"></a> 302          | false -&gt; return None
+<a id="L303"></a> 303      with ex -&gt;
+<a id="L304"></a> 304        match classifyProbeFailure ex with
+<a id="L305"></a> 305        | ProbeFailure.Refused -&gt;
+<a id="L306"></a> 306          // Nothing is listening. That is the answer, not a fault, and the
+<a id="L307"></a> 307          // fallback would knock on the same port and get the same answer.
+<a id="L308"></a> 308          return None
+<a id="L309"></a> 309        | ProbeFailure.Unexpected message -&gt;
+<a id="L310"></a> 310          Utils.Log.warn &quot;[DaemonState] MCP status probe failed on port %d: %s&quot; mcpPort message
+<a id="L311"></a> 311          try
+<a id="L312"></a> 312            let! fallbackResp = get (sprintf &quot;http://localhost:%d/dashboard&quot; dashboardPort)
+<a id="L313"></a> 313            match fallbackResp.Success with
+<a id="L314"></a> 314            | true -&gt;
+<a id="L315"></a> 315              return Some (fallbackInfo mcpPort dashboardPort)
+<a id="L316"></a> 316            | false -&gt; return None
+<a id="L317"></a> 317          with ex2 -&gt;
+<a id="L318"></a> 318            match classifyProbeFailure ex2 with
+<a id="L319"></a> 319            | ProbeFailure.Refused -&gt; return None
+<a id="L320"></a> 320            | ProbeFailure.Unexpected message2 -&gt;
+<a id="L321"></a> 321              Utils.Log.warn &quot;[DaemonState] Dashboard fallback also failed on port %d: %s&quot; dashboardPort message2
+<a id="L322"></a> 322              return None
+<a id="L323"></a> 323    }
+<a id="L324"></a> 324  
+<a id="L325"></a> 325    let probeDaemonHttpAsync (mcpPort: int) : Async&lt;DaemonInfo option&gt; = probeDaemonWith httpGet mcpPort
+<a id="L326"></a> 326  
+<a id="L327"></a> 327    /// Synchronous wrapper for the CLI commands, whose `main` has nothing else running on the pool to starve; the daemon
+<a id="L328"></a> 328    /// and every other async caller use `probeDaemonHttpAsync`.
+<a id="L329"></a> 329    let probeDaemonHttp (mcpPort: int) : DaemonInfo option =
+<a id="L330"></a> 330      probeDaemonHttpAsync mcpPort |&gt; Async.RunSynchronously
+<a id="L331"></a> 331  
+<a id="L332"></a> 332    /// Detect a running daemon by probing the default port via HTTP.
+<a id="L333"></a> 333    let readAsync () = probeDaemonHttpAsync defaultMcpPort
+<a id="L334"></a> 334    let read () = probeDaemonHttp defaultMcpPort
+<a id="L335"></a> 335  
+<a id="L336"></a> 336    /// Detect a running daemon on a specific MCP port.
+<a id="L337"></a> 337    let readOnPort (mcpPort: int) = probeDaemonHttp mcpPort
+<a id="L338"></a> 338  
+<a id="L339"></a> 339    /// Request graceful shutdown via the dashboard API.
+<a id="L340"></a> 340    let shutdownClient = new System.Net.Http.HttpClient(Timeout = Timeouts.shutdownHttpClient)
+<a id="L341"></a> 341  
+<a id="L342"></a> 342    let requestShutdownAsync (mcpPort: int) = async {
+<a id="L343"></a> 343      let dashboardPort = mcpPort + 1
+<a id="L344"></a> 344      try
+<a id="L345"></a> 345        let! resp =
+<a id="L346"></a> 346          shutdownClient.PostAsync(sprintf &quot;http://localhost:%d/api/shutdown&quot; dashboardPort, null)
+<a id="L347"></a> 347          |&gt; Async.AwaitTask
+<a id="L348"></a> 348        return resp.IsSuccessStatusCode
+<a id="L349"></a> 349      with ex -&gt;
+<a id="L350"></a> 350        Utils.Log.warn &quot;[DaemonState] Shutdown request to port %d failed: %s&quot; mcpPort ex.Message
+<a id="L351"></a> 351        return false
+<a id="L352"></a> 352    }
+<a id="L353"></a> 353  
+<a id="L354"></a> 354    /// Synchronous for `sagefs stop`, a CLI `main` with nothing else on the pool to starve.
+<a id="L355"></a> 355    let requestShutdown (mcpPort: int) =
+<a id="L356"></a> 356      requestShutdownAsync mcpPort |&gt; Async.RunSynchronously
+<a id="L357"></a> 357  
+</pre></body></html>

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Working in F# with SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><hr />
+<h2 id="name-sagefs-description-how-to-work-in-any-f-repo-when-sagefs-is-available-the-sagefs-repl-mcp-is-the-inner-loop-dotnet-buildtest-is-only-the-final-gate-and-every-change-is-proven-in-the-repl-before-it-is-written-to-a-file.also-the-house-code-design-standards-exhaustive-dus-over-optionbool-result-with-a-named-reason-over-string-refusals-parse-dont-validate-pure-functional-core-with-effects-at-the-edge-hexagonal-architecture-vertical-slices-immutability-small-composable-functions-tdd-red-green-refactor-and-no-private-anywhere-except-a-smart-constructor.use-at-the-start-of-every-f-task-when-designing-a-type-or-a-signature-whenever-you-are-about-to-run-dotnet-build-dotnet-test-dotnet-run-or-dotnet-fsi-whenever-you-are-about-to-edit-a-source-file-with-sedpythonbulk-regex-instead-of-an-exact-editor-call-when-a-sagefs-tool-errors-and-when-writing-a-brief-for-a-sub-agent-that-will-touch-f.license-mit">name: sagefs
+description: &ldquo;How to work in any F# repo when SageFs is available: the SageFs REPL (MCP) is the inner loop, dotnet build/test is only the final gate, and every change is proven in the REPL before it is written to a file. Also the house code-design standards: exhaustive DUs over option/bool, Result with a named reason over string refusals, parse-don't-validate, pure functional core with effects at the edge, hexagonal architecture, vertical slices, immutability, small composable functions, TDD red-green-refactor, and no <code>private</code> anywhere except a smart constructor. Use at the start of every F# task, when designing a type or a signature, whenever you are about to run dotnet build, dotnet test, dotnet run or dotnet fsi, whenever you are about to edit a source file with sed/python/bulk-regex instead of an exact editor call, when a SageFs tool errors, and when writing a brief for a sub-agent that will touch F#.&rdquo;
+license: MIT</h2>
+<h1 id="working-in-f-with-sagefs">Working in F# with SageFs</h1>
+<p>SageFs gives you a live F# REPL with the project already loaded. An eval takes
+milliseconds, a <code>dotnet build</code> minutes. So the REPL is the inner loop, and
+<code>dotnet build</code> / <code>test</code> / <code>run</code> is the final gate, never to probe what an API
+looks like.</p>
+<h2 id="before-you-design-anything">Before you design anything</h2>
+<p><strong>Read <code>design.md</code></strong> before designing a type, signature or module: the house
+standard for what the code should LOOK like, where a mechanically correct change
+can still be the wrong code.</p>
+<h2 id="first-minute">First minute</h2>
+<ol>
+<li>Call <code>get_daemon_status</code>. If the tools are missing, SageFs is not connected,
+so tell the user. If your client loads tool schemas on demand
+(Claude Code does), fetch the core ones in ONE call: get_daemon_status,
+list_sessions, get_available_projects, create_project_session,
+get_session_status, send_fsharp_code, hard_reset_fsi_session, stop_session.
+If the daemon's version is behind the code you are working on, tell the user. Do not restart
+it yourself: it is theirs and other agents may be on it.</li>
+<li>Call <code>list_sessions</code>. A session belongs to a working directory (a git
+worktree is its own boundary). Use yours, never create a duplicate.</li>
+<li>Call <code>get_available_projects</code>, then create one session with
+<code>create_project_session</code> (one <code>.fsproj</code>), <code>create_solution_session</code> (a
+<code>.sln</code> or <code>.slnx</code>) or <code>create_bare_session</code> (no project). SageFs builds
+missing generated state itself, so do not run a shell build first.</li>
+<li>Warmup takes seconds on a small project and minutes on a big repo
+(<code>docs/arcade-and-large-repos.md</code>). Call <code>get_session_status</code> with
+<code>wait_seconds=60</code>: it returns once <code>Ready</code>, so no sleeping or polling. On
+<code>TimedOut</code> the session is still warming, so call again. On <code>Faulted</code>, act on
+the reason it names.</li>
+</ol>
+<h2 id="the-loop">The loop</h2>
+<ol>
+<li>RED: <code>send_fsharp_code</code> with the smallest thing that shows the problem, and
+watch it fail.</li>
+<li>GREEN: redefine it in the session until it passes. Small blocks, each
+statement ending in <code>;;</code>.</li>
+<li>Persist the working code to the <code>.fs</code> file.</li>
+<li><code>hard_reset_fsi_session</code> with <code>rebuild=true</code>, so the session runs the real
+file. Only after persisting or an <code>.fsproj</code> change, not after every eval.</li>
+<li>Re-verify in the session, then commit.</li>
+<li>Final gate, once, at the end, in the background: the full build and the
+unfiltered suite, <code>dotnet run --project &lt;tests&gt;</code> (Expecto <code>Exe</code>), never
+<code>dotnet test</code>. From the session, <code>run_tests</code> returns a receipt; <code>Incomplete</code>
+is not green.</li>
+</ol>
+<h2 id="rules-that-bite-before-your-first-edit">Rules that bite before your first edit</h2>
+<ul>
+<li>Prove a change in the REPL before you write it to a file. Eval the new logic
+on real input and read the output first.</li>
+<li>Edit with exact editor calls: read the region, replace that exact text. Never
+<code>sed -i</code>, <code>python3 -c</code> or bulk regex edits: a silent no-op looks like success.</li>
+<li>Never <code>#load</code> or <code>#r</code> anything the session already loaded, two copies of
+every type, and the lock blocks rebuilds. <code>#load</code> only a pure file.</li>
+<li>To learn an API's or AST's shape, ask the session (reflect over the type, or
+parse a sample and print it). Never guess or start a <code>dotnet fsi</code> script.</li>
+<li>&ldquo;Operation could not be completed due to earlier error&rdquo; means an earlier
+statement failed. Fix that one. Do not reset the session.</li>
+<li>A bare <code>Error</code>/<code>Ok</code> resolving to the wrong type is a shadowing union case:
+write <code>Result.Error</code> / <code>Result.Ok</code>.</li>
+<li>A filtered test run is never the acceptance check. A filter matching nothing
+still prints <code>0 failed</code> and exits 0; only <code>ran=</code> proves coverage.</li>
+<li>Acquire the matching lease before a build/test/app run you start (leases.md).</li>
+<li>Clean up: <code>stop_session</code> on every session you created; kill only processes
+you started, by exact PID. The daemon also stops an abandoned agent session
+(connection gone, idle 12 hours); stop yours yourself.</li>
+</ul>
+<h2 id="orchestrator-hygiene">Orchestrator hygiene</h2>
+<p>Tidy up after sub-agents: <code>get_workspace_hygiene</code> before you spawn, <code>tidy_workspace</code> (<code>confirm=true</code> plus its
+plan id) once their work merges. Brief them: remove nothing you do not own, report your worktree path and branch.</p>
+<h2 id="read-more-only-when-you-need-it">Read more only when you need it</h2>
+<table>
+<thead>
+<tr>
+<th>Read</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>design.md</td>
+<td><strong>before designing a type, signature or module</strong></td>
+</tr>
+<tr>
+<td>testing-standards.md</td>
+<td><strong>before writing the tests for a change</strong></td>
+</tr>
+<tr>
+<td>dst-capabilities.md</td>
+<td>before writing a simulation or mutation test</td>
+</tr>
+<tr>
+<td>sessions.md</td>
+<td>choosing a session, a stale daemon, or one stuck warming</td>
+</tr>
+<tr>
+<td>loop.md</td>
+<td>the loop is unclear, or you are tempted to run <code>dotnet build</code> mid-task</td>
+</tr>
+<tr>
+<td>editing.md</td>
+<td>before your first edit, or on a <code>#load</code> error</td>
+</tr>
+<tr>
+<td>testing.md</td>
+<td>running tests from the session, or judging a green run</td>
+</tr>
+<tr>
+<td>leases.md</td>
+<td>starting a build/test/app run yourself, or a lease was denied</td>
+</tr>
+<tr>
+<td>troubleshooting.md</td>
+<td>a tool errors, or SageFs seems broken</td>
+</tr>
+<tr>
+<td>claude-code.md</td>
+<td>shell commands hit permission prompts</td>
+</tr>
+<tr>
+<td>agents.md</td>
+<td>writing a brief for a sub-agent</td>
+</tr>
+</tbody>
+</table>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

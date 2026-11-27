@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Redefine a value a handler renders</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="redefine-a-value-a-handler-renders">Redefine a value a handler renders</h1>
+<p>Roadmap item: <code>redefine-a-value-a-handler-renders</code> (Exploring, hot reload). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master <code>8975e898</code>; every <code>path:line</code> below was read on that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today, editing <code>let greeting = &quot;hello&quot;</code> to <code>&quot;howdy&quot;</code> while a page handler renders <code>greeting</code> on every request forces a restart, because <code>fateAt</code> stops following the value at the first call it is passed to (<code>String.Concat</code>) or at <code>ret</code>. Afterwards, that save is <code>Patched</code>, reported only once a response has carried <code>howdy</code>, and a handler that keeps the value (static, <code>Lazy</code>, closure built at startup) still restarts and names the holder. The outcome gate is new rows in <code>HotReloadStateOutcomeTests</code> (<code>SageFs.Tests/HotReloadStateOutcomeTests.fs:471</code>, <code>Integration.hostListConcurrent</code> per <code>HostRuntime</code>, so net10 and net11): <code>handlerRender</code> ends <code>Patched</code> after a request shows the new text; <code>handlerCache</code> and <code>handlerLazy</code> restart naming the holder; <code>handlerWrongSummary</code> (a fixture callee whose table entry lies) restarts because the response watch saw the old text. No cell is skipped (<code>RatchetBudgets.skipSites</code> holds that file at zero). Linux x64 is where the host tier runs; the IL analysis is platform-neutral and unproven elsewhere.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Classifier: <code>SageFs.Core/Middleware/ValueReads.fs:148</code> (<code>Escape</code>, with <code>PassedTo of methodName</code> <code>:152</code> and <code>Returned</code> <code>:154</code>), <code>:161</code> (<code>ReadFate</code>), <code>:263</code> (<code>maxLocalHops = 8</code>, the depth-bound pattern to copy), <code>:273</code> (<code>fateAt</code>), <code>:292</code> (<code>Returned</code> is a leaf), <code>:330</code> (<code>PassedTo callee.Name</code> is a leaf), <code>:353</code> (<code>sitesIn</code>), <code>:432-449</code> (<code>ValueRead</code>, <code>ValueEvidence</code>, <code>ValueVerdict = SafeToPatch | HeldBy | CannotTell</code>), <code>:453</code> (<code>verdictOf</code>), <code>:474</code> (<code>describeHolder</code>), <code>:819</code> (the <code>checkSave</code> rule: every verdict <code>SafeToPatch</code>). Tests: <code>SageFs.Tests/ValueReadsTests.fs</code> (has the <code>emit</code> IL helper).</li>
+<li><code>ValueReads.fs</code> is compiled into the FSI host: <code>SageFs.Core/SageFs.Core.fsproj:189</code> (EmbeddedResource) and <code>:211</code> (Compile), <code>SageFs.Core/FsiHostBuild.fs:57</code>, <code>SageFs.FsiHost/FsiHost.fsproj:88</code>. A new <code>ValueFollow.fs</code> needs all four entries, placed before <code>ValueReads.fs</code> in each, and may use only the BCL and FSharp.Core.</li>
+<li>Runtime half: <code>SageFs.Core/Middleware/ValueReadTracking.fs:1038</code> (<code>Tracker</code>), <code>:1473</code> (<code>Track</code>), <code>:1504</code> (<code>ScanEval</code>), <code>:1541</code> (<code>Evidence</code>), <code>:1610</code> (<code>Checkpoint</code>).</li>
+<li>The worker: <code>SageFs.Host/WorkerMain.fs:1511</code> (<code>redefinitionRefusals</code>), <code>:1537</code> (<code>ReloadChange.ValueCopied</code> with <code>describeHolder</code>), <code>:1539</code> (<code>ValueUntraceable</code>), <code>:1552</code> and <code>:1895</code> (<code>recheck</code>). The file is at its <code>RatchetBudgets.fileSize</code> budget (2503 lines).</li>
+<li>Confirmation: <code>SageFs.Core/Middleware/EntryProbes.fs</code> (the old plan put it under <code>Features/</code>), <code>SageFs.Core/Features/PatchConfirmation.fs:14-15</code> (<code>Patched</code>, <code>NeverEntered</code>), bound <code>SAGEFS_PATCH_CONFIRM_SECONDS</code> at <code>SageFs.Core/Timeouts.fs:605</code> (<code>patchConfirmation</code>).</li>
+<li>Restart reasons: <code>SageFs.Core/Features/ReloadOutcome.fs:37</code> (<code>RestartReason</code>), <code>:86</code> (<code>ValueCopiedByApp of binding * holder</code>), <code>:89</code> (<code>ValueUntraceable</code>), <code>:132</code> (<code>describe</code>). A new case goes here with its describe line.</li>
+<li>The response buffer: <code>SageFs.Host/DevReloadMiddleware.fs:68</code> (<code>maxBufferSize</code> from <code>DevReloadConfig.defaults.MaxBodyBufferSizeBytes</code>), <code>:71-73</code> (only <code>text/html</code> responses), <code>:142-150</code> (browser navigation only, compression stripped), <code>:165-177</code> (<code>MemoryStream</code>, read back with the response's encoding). A JSON or SSE response is never buffered, so a handler that answers those gets no layer 2.</li>
+<li>Fixture: <code>SageFs.Tests/fixtures/HotReloadStateFixture/State.fs:56</code> (<code>greeting</code>), <code>:59</code> (<code>greet ()</code>), <code>:64</code> (<code>banner</code>), <code>:68-73</code> (<code>motto</code>, <code>lazyMotto</code>), <code>:104-113</code> (<code>handlers</code>). No handler renders a value into an HTTP response yet. <code>SageFs.Tests/fixtures/WebAppFixture</code> exists for the corpus.</li>
+<li>Simulation: <code>SageFs.Simulation/ValueReadSim.fs:41</code> (<code>Shape</code>), <code>:69</code> (<code>canHold</code>); tests <code>SageFs.Tests/ValueReadSimTests.fs</code>. <code>SageFs.Simulation/ReflectionReadSim.fs</code> exists.</li>
+<li><code>docs/hot-reload.md:360-380</code> is the values table (row <code>:378</code> is <code>greeting</code>, row <code>:380</code> is <code>banner</code>).</li>
+<li><code>[not verified]</code>: that <code>fixtures/WebAppFixture</code> has a handler reading a module value; a Falco or Datastar demo under <code>samples/</code> to use as a second corpus; the <code>GenericReload.reach</code> 23 ms figure.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>Step 1 is the measurement and can end the item.</p>
+<ol>
+<li><strong>Corpus (half a day).</strong> In a session on <code>SageFs.Tests/fixtures/WebAppFixture</code>: build it, then <code>send_fsharp_code</code> that loads the fixture assembly, walks every method body, runs <code>ValueReads.sitesIn</code> with the real <code>Tokens</code>, and prints each <code>Escaped</code> site grouped by <code>PassedTo</code> callee. Question: how many distinct callees cover the handler-shaped reads. <strong>Stop condition:</strong> if 25 or fewer curated summaries would resolve at least 80 percent of those sites, go. If the list is long or mostly Falco internals that call into ASP.NET, write the counts into <code>docs/decisions.md</code>, Status <code>Stopped: layer 1 cannot reach the response</code>, and stop; layer 2 alone is not sound enough to ship (a cache would slip through).</li>
+<li><strong>RED test 1, <code>followFate</code> for straight-line concat.</strong> New <code>SageFs.Tests/ValueFollowTests.fs</code> (module <code>SageFs.Tests.ValueFollowTests</code>, <code>&lt;Compile Include=.../&gt;</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code> before <code>Program.fs</code>), hand-built IL with <code>ValueReadsTests.emit</code>, a <code>SummaryOf</code> that says <code>Concat: FlowsToResult</code>. Then <code>SageFs.Core/Middleware/ValueFollow.fs</code> with <code>ParamFate</code>, <code>Handoff</code>, <code>followFate</code>, and the four fsproj and embed entries. Pure.</li>
+<li><strong>RED tests 2 to 4</strong> (store two calls down is <code>StoredAt</code> naming the field; no summary is <code>LostAt</code>; recursion is <code>NotFollowed</code>). Depth bound as a named literal beside <code>maxLocalHops</code>. Pure, same files.</li>
+<li><strong>RED test 6, <code>LibrarySummaries</code>.</strong> New <code>SageFs.Core/Middleware/LibrarySummaries.fs</code> (same four entries) from step 1's list; <code>LibrarySummariesTests.fs</code> reflects over the real assembly for every entry and checks sort and uniqueness. Pure; parallel with 3.</li>
+<li><strong>Verdict case.</strong> RED in <code>ValueReadsTests.fs</code>: <code>checkSave</code> accepts <code>PatchIfServed sites</code> and returns the sites. Change <code>ValueVerdict</code> (<code>:446</code>), <code>verdictOf</code> (<code>:453</code>), <code>checkSave</code> (<code>:819</code>); <code>fateAt</code>'s <code>PassedTo</code>/<code>Returned</code> leaves call <code>followFate</code>. Update the <code>FsiProtocol</code> goldens (<code>SageFs.Tests/fixtures/FsiProtocol</code>). Pure; after 2.</li>
+<li><strong>RED test 5, <code>ServedWatch</code>.</strong> New <code>SageFs.Core/Features/ServedWatch.fs</code> (<code>ServedVerdict</code>, the substring rule), tests in <code>ServedWatchTests.fs</code>; the check in <code>DevReloadMiddleware.fs</code> where the body is read back (<code>:177</code>). <code>RestartReason.ValueServedStale of binding * route</code> in <code>ReloadOutcome.fs</code> with its describe line. Edge plus pure; parallel with 5.</li>
+<li><strong>Wiring.</strong> The tracker builds <code>SummaryOf</code> in <code>Track</code> (<code>ValueReadTracking.fs:1473</code>); the worker arms the watch after a <code>PatchIfServed</code> patch: new <code>SageFs.Host/ServedWatchArming.fs</code>, one call from <code>redefinitionRefusals</code> (<code>WorkerMain.fs:1511</code>). Trailer <code>Plugin: n/a, a new restart case name in an existing field; clients print it</code>. After 5 and 6.</li>
+<li><strong>Simulation.</strong> <code>ValueReadSim.Shape</code> gains <code>ToResponse of callee</code> and <code>ToResponseAndCache</code>, a <code>Serve</code> intent, the invariants and twins in Tests. After 7.</li>
+<li><strong>Host rows.</strong> Fixture handlers <code>handlerRender</code>, <code>handlerCache</code>, <code>handlerLazy</code>, <code>handlerWrongSummary</code> in <code>State.fs</code>; rows in <code>HotReloadStateOutcomeTests.fs</code>. After 7.</li>
+<li><strong>Docs</strong>: <code>docs/hot-reload.md:360-380</code> row and a paragraph, <code>docs/how-hot-reload-works.md</code>, from measured results.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Step 1 runs in a REPL session (<code>create_project_session</code> on the fixture, <code>send_fsharp_code</code>); <code>#load</code> nothing from Core, the session has it.</li>
+<li>Inner loop: <code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;ValueFollow&quot; --summary</code>, then <code>&quot;ServedWatch&quot;</code>, <code>&quot;LibrarySummaries&quot;</code>, <code>&quot;ValueReads&quot;</code>, <code>&quot;ValueReadSim&quot;</code> (read <code>ran=</code>).</li>
+<li><code>--ratchets</code> after every edit (file sizes, timeout literals, skip sites).</li>
+<li>Acceptance: unfiltered <code>--summary</code>; <code>--integration-host --summary</code> with <code>SAGEFS_HOST_SHARDS=5</code> for the rows (<code>--filter-test-list &quot;hot reload keeps live state&quot;</code> for the inner loop).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>Host-embedded files: four entries each, BCL and FSharp.Core only, compile order before <code>ValueReads.fs</code>. A missing embed entry shows up as a host build failure at session start, not at <code>dotnet build</code>.</li>
+<li><code>WorkerMain.fs</code> is at its line budget; the arming goes in a new file.</li>
+<li>SAGE-005: <code>ValueServedStale of binding: string * route: string</code> is a DU case and fine; <code>followFate</code> must not take two <code>int</code>s (index and depth) unwrapped.</li>
+<li>Soundness: an entry in <code>LibrarySummaries</code> cites the library method's source or a decompile line in its reason; <code>handlerWrongSummary</code> is the net under it.</li>
+<li>No timing: the watch ends on a response event or on <code>Timeouts.patchConfirmation</code>, never a literal; the host rows drive requests and read the report.</li>
+<li>Shares <code>ValueReads.fs</code>, <code>ValueReadSim</code> and <code>redefinitionRefusals</code> with <code>hot-reload-without-tiering-off</code>: do not land both in the same week.</li>
+<li>A new test file has a <code>skipSites</code> budget of zero; module names unique. Commit the three fsproj files whole, by pathspec. No new NuGet package. Linux-only machine.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Step 1: half a day. Steps 2 to 4: three days (3 and 4 parallel). Steps 5 and 6: two days, parallel. Steps 7 to 9: a week. M to L in total, and step 1 can shrink it to nothing. First commit: the RED <code>ValueFollowTests.fs</code> with its fsproj line.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Values that are records or lists rendered through a template: no text to look for; v1 is strings and primitive numbers.</li>
+<li>Streamed responses (Datastar SSE) and JSON: <code>DevReloadMiddleware</code> does not buffer them, so they stay <code>Applied</code>, unconfirmed.</li>
+<li>Computing library summaries from library IL: it reaches into ASP.NET and would not terminate usefully; the table is v1.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M to L</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Work order step 1: the corpus count over <code>WebAppFixture</code> in a REPL session, with its stop condition. If go, step 2: RED <code>ValueFollowTests.fs</code>, a concatenated read returned ends in the response.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>In an app the reload agent runs (started from FSI or an <code>.SageFs/init.fsx</code>), a page handler reads <code>greeting</code> on every request and renders it. The user loads the page, edits <code>let greeting = &quot;hello&quot;</code> to <code>&quot;howdy&quot;</code>, saves, reloads the page, and sees <code>howdy</code>, with the app's state intact and the save reported <code>Patched</code> only after a response carried the new value. A handler that keeps the value (a static cache, a <code>Lazy</code>, a closure built at startup) still restarts and names who kept it. When SageFs cannot tell, it restarts and says why, as it does now. The outcome gate is <code>HotReloadStateOutcomeTests</code> rows on .NET 10 and .NET 11 across the matrix: value kind (literal string, computed string, int) by handler shape (direct concat, builder-style render, cached in a static, cached in a <code>Lazy</code>, captured at startup, a callee with no summary) by what is served afterwards (new text, old text). Every cell has a stated verdict. None is skipped.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The classifier is <code>SageFs.Core/Middleware/ValueReads.fs</code>, which is also compiled into the FSI host (<code>SageFs.FsiHost/FsiHost.fsproj</code> includes it, so it may use only the BCL and FSharp.Core). <code>fateAt</code> simulates the IL stack forward from a read and returns <code>ReadFate = Discarded | Escaped of Escape</code>. <code>Escape</code> is <code>StoredInField | CapturedBy | PassedTo of methodName | Returned | AddressTaken | Untraced</code>. The handler case is <code>PassedTo &quot;System.String.Concat&quot;</code> or <code>Returned</code>, and <code>fateAt</code> stops there. <code>ValueReadsTests.fs</code> pins this (&ldquo;passing the value as an argument lets it escape into code SageFs doesn't follow&rdquo;, &quot;returning the value hands it to the caller, who might keep it (a lazy does)&quot;).</li>
+<li><code>ValueEvidence</code>/<code>ValueRead</code> (<code>ThrownAway | NotRunYet | Kept of site * ReadSeen</code>) and <code>verdictOf</code> give <code>ValueVerdict = SafeToPatch | HeldBy | CannotTell</code>. <code>checkSave</code> refuses a save unless every verdict is <code>SafeToPatch</code>. A read that escaped and ran after startup is <code>Kept</code>, which is why a handler that rendered <code>greeting</code> forces a restart (<code>docs/hot-reload.md</code>, values table, fourth row).</li>
+<li>The runtime half is <code>ValueReadTracking.Tracker</code> (<code>Track</code>, <code>ScanEval</code>, <code>Evidence</code>, <code>Checkpoint</code>), with one-shot probes on readers whose read escapes. <code>WorkerMain.redefinitionRefusals</code> (<code>SageFs.Host/WorkerMain.fs:1511</code> on 2026-11-11) asks the agent for evidence, runs <code>verdictOf</code> and <code>checkSave</code>, and turns refusals into <code>ReloadChange.ValueCopied</code> or <code>ValueUntraceable</code>. It is asked before the patch and again after (<code>recheck</code>).</li>
+<li>Confirmation of a patch is &ldquo;the new body ran&rdquo;: <code>SageFs.Core/Middleware/EntryProbes.fs</code>, <code>SageFs.Core/Features/PatchConfirmation.fs</code>, with <code>PatchPending -&gt; Patched | NeverEntered</code>. The simulation is <code>SageFs.Simulation/ValueReadSim.fs</code> (real <code>fateAt</code>, real ledger, real <code>checkSave</code>, ground truth kept apart) with its tests <code>ValueReadSimTests.fs</code>; twins put the naive rules back.</li>
+<li><code>SageFs.Host/DevReloadMiddleware.fs</code> already buffers an HTML response into a <code>MemoryStream</code>, reads it back with the response's encoding and rewrites it (<code>:142-215</code> on 2026-11-11; <code>text/html</code> only, <code>:71-73</code>), limited by <code>DevReload.DevReloadConfig.defaults.MaxBodyBufferSizeBytes</code> (<code>:68</code>). It runs in the app's process when SageFs injects it (<code>DevReloadInjector</code>). It sees response text; it does not look for any value in it today.</li>
+<li>Fixture: <code>SageFs.Tests/fixtures/HotReloadStateFixture/State.fs</code> has <code>greeting</code>, <code>greet ()</code>, <code>banner</code> (captured at startup into a closure), <code>motto</code>/<code>lazyMotto</code> (forced lazy), and a <code>handlers</code> list captured by value. There is no page handler that renders a value into a response, and no handler that caches one.</li>
+</ul>
+<p>What I could not find: any summary of what a library call does with its argument (<code>Falco.Markup</code>, <code>String.Concat</code>, <code>HttpResponse.WriteAsync</code>), anywhere in the tree. <code>Escape.PassedTo</code> carries only the callee's name.</p>
+<h2 id="design">Design</h2>
+<p>Two layers. The first rules out retention by reading code. The second watches the response. <code>Patched</code> needs both. The first alone yields <code>Applied</code>, never confirmed, in the same way a function patch with no caller yet ends as &ldquo;not confirmed&rdquo;.</p>
+<p>Layer 1, follow the value past the reader. New pure file <code>SageFs.Core/Middleware/ValueFollow.fs</code> (BCL and FSharp.Core only, compiled before <code>ValueReads.fs</code> is used by the host). It computes, per method and parameter, a summary by running the same forward stack simulation <code>fateAt</code> uses, starting at <code>ldarg i</code> instead of a getter call:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type ParamFate =
+  /// Flows nowhere: popped, or into a local nothing reads.
+  | Drops
+  /// The result is derived from it; the caller follows the call's result.
+  | FlowsToResult
+  /// Stored somewhere that outlives the call.
+  | Retains of Escape
+  /// The summary could not be computed, and says why. Counts as Retains.
+  | NotFollowed of why: string
+
+[&lt;RequireQualifiedAccess&gt;]
+type Handoff =
+  /// Every path from the read ends dropped or in the value returned to the framework, with no store on the way.
+  | ReachesResponseOnly of path: string list
+  | StoredAt of Escape
+  | LostAt of why: string
+</code></pre>
+<p><code>followFate : Tokens -&gt; SummaryOf -&gt; Instr[] -&gt; int -&gt; Handoff</code> replaces the leaf of <code>fateAt</code>'s <code>PassedTo</code> and <code>Returned</code> cases. <code>SummaryOf</code> is an injected function from a resolved callee to <code>ParamFate</code>, like <code>Tokens</code> is injected today, so the sim and the tests run it over hand-built IL. Rules: depth bound (the <code>maxLocalHops</code> pattern, a new literal in <code>ValueFollow.fs</code>, 6 call levels), recursion through a visited set returning <code>NotFollowed &quot;recursion&quot;</code>, a branch before use is <code>LostAt</code> as <code>fateAt</code> already treats it.</p>
+<p>Where summaries come from. For callees in the user's project assemblies, computed on demand from IL, memoised per session. For library callees, a curated closed table, <code>LibrarySummaries</code>, keyed by a resolved method identity (declaring type, name, parameter types) with one entry per method and a reason line. A test reflects over the real assembly for each entry to confirm the method exists and has that signature (contract test against the external source of truth). Not in the table means <code>NotFollowed</code>, so the save restarts as today. The table starts from what Experiment 1 finds.</p>
+<p>The new verdict: <code>ValueVerdict</code> gains <code>PatchIfServed of sites: ReadSite list</code>. <code>checkSave</code> treats it as acceptable for the patch and returns the list so the worker can arm layer 2. <code>describeHolder</code> is unchanged for <code>HeldBy</code>. This is a wire-adjacent type (it travels over <code>FsiProtocol</code>), so the protocol golden tests change with it. Both ends of that protocol ship in one package, so no compatibility shim.</p>
+<p>Layer 2, confirm by the response. After a patch whose verdicts were <code>PatchIfServed</code>, the worker arms a <code>ServedWatch</code> for each value: the old and new rendered text of the value (strings and primitive numbers only in v1; the new text must differ from the old). <code>DevReloadMiddleware</code> checks each buffered response body it already holds:</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type ServedVerdict =
+  | NewSeen of route: string
+  | OldSeen of route: string        // a copy exists: restart, naming the route
+  | NeitherSeen                     // keep waiting
+</code></pre>
+<p><code>NewSeen</code> makes the save <code>Patched</code> (mechanism <code>detour</code>, the existing wire value). <code>OldSeen</code> becomes a restart with a new <code>RestartReason.ValueServedStale of binding * route</code> (a wire <code>case</code>, additive; the <code>type</code> stays <code>restart</code>, so clients that read <code>type</code> are unaffected). When the old text is a substring of the new one, <code>OldSeen</code> cannot be told from <code>NewSeen</code>; the watch then reports <code>NewSeen</code> only and the report says the old text could not be excluded. The wait ends on a response event, never a deadline of its own; the existing <code>Timeouts</code> bound (<code>SAGEFS_PATCH_CONFIRM_SECONDS</code>) is what ends it as <code>NeverEntered</code>-style &ldquo;not confirmed&rdquo;, with the message &quot;no response carried the new value yet; load a page that renders <code>greeting</code>&quot;. Only HTML and text responses that DevReload buffers are watched; a streamed response (Datastar SSE) is not, and the value stays <code>Applied</code>. Apps with no response (console apps) have no layer 2, so layer 1 alone never produces <code>Patched</code> there and they restart as now.</p>
+<p>What this does not prove, and the report says: a route nobody has requested since the patch may still hold a copy that layer 1 could not see. Layer 1 rules out stores in code it followed, which is the guard against that.</p>
+<p>Files: new <code>ValueFollow.fs</code>; <code>ValueReads.fs</code> (verdict case, <code>checkSave</code>); <code>ValueReadTracking.fs</code> (the tracker builds the <code>SummaryOf</code> function from loaded assemblies in <code>Track</code>); <code>SageFs.Host/WorkerMain.fs</code> (one call from <code>redefinitionRefusals</code>; the arming itself in a new file, because <code>WorkerMain.fs</code> is at its line budget); <code>SageFs.Host/DevReloadMiddleware.fs</code> (the check); <code>SageFs.Core/Features/ReloadOutcome.fs</code> (<code>ValueServedStale</code>); <code>PatchConfirmation.fs</code> (a served-watch input beside entry probes).</p>
+<p>Wire and clients: <code>lastReload</code> gains a restart <code>case</code> and a <code>suggestedAction</code>; no new MCP tool, no new SSE <code>type</code>, no <code>apiVersion</code> move. Commit trailer <code>Plugin: n/a, a new restart case name in an existing field; clients print it</code>. The dashboard's Hot Reload panel text for the case comes from one describe function. Persistence: none.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, all in the default suite unless marked:</p>
+<ol>
+<li><code>ValueFollowTests</code>: &ldquo;WHY - a read concatenated and returned ends in the response, because String.Concat keeps nothing&rdquo; (hand-built IL with the <code>emit</code> helper from <code>ValueReadsTests.fs</code>, a <code>SummaryOf</code> that says <code>Concat: FlowsToResult</code>). RED: <code>followFate</code> does not exist.</li>
+<li>&ldquo;WHY - a read passed to a callee that stores it in a static two calls down is StoredAt, naming the field&rdquo;.</li>
+<li>&ldquo;WHY - a callee with no summary is LostAt, so the save restarts&rdquo;.</li>
+<li>&ldquo;WHY - a recursive callee is NotFollowed, not an infinite loop&rdquo;.</li>
+<li><code>ServedWatchTests</code>: &ldquo;WHY - a response with the old text after the patch is a restart naming the route&rdquo;, &ldquo;WHY - the new text seen is Patched&rdquo;, &ldquo;WHY - old text inside new text is not claimed as excluded&rdquo;.</li>
+<li><code>LibrarySummariesTests</code>: every table entry resolves by reflection and has a reason; the table is sorted and has no duplicate identity.</li>
+<li>Host tier (<code>--integration-host</code>, by reference in the <code>Integration</code> registry), <code>HotReloadStateOutcomeTests</code> new rows from the matrix above, fixtures added to <code>HotReloadStateFixture</code>: <code>handlerRender</code> (renders <code>greeting</code>, expect <code>Patched</code> after a request shows new text), <code>handlerCache</code> (stores the page in a static: expect restart naming the field), <code>handlerLazy</code> (expect restart), <code>handlerWrongSummary</code> (calls a fixture-only callee whose table entry deliberately says <code>Drops</code> but which keeps the value: the response watch must catch the stale text and restart; this proves layer 2 is a net under layer 1).</li>
+</ol>
+<p>Property tests (FsCheck): generate small call graphs of methods with random param flows; <code>followFate</code> agrees with a ground-truth interpreter on every graph, and never answers <code>ReachesResponseOnly</code> when the interpreter finds a store (the sound direction).</p>
+<p>Simulation: extend <code>ValueReadSim.Shape</code> with <code>ToResponse of callee</code> and <code>ToResponseAndCache</code>, and add a <code>Serve</code> intent that renders a route with the current or a stale copy. Real <code>fateAt</code>/<code>followFate</code>, real ledger, real <code>checkSave</code>; modelled server. Invariants: <code>Patched</code> is reported only after a served response carried the new value; a route that served old text after the patch ends in a restart verdict; no save is <code>Patched</code> over a copy <code>canHold</code> says exists unless a served response showed it (the old invariant, kept). Twins: report <code>Patched</code> on <code>PatchIfServed</code> without waiting for a response; layer 1 treats every <code>NotFollowed</code> as <code>Drops</code>. Both must be caught. Extend <code>ReflectionReadSim</code> only if Experiment 3 says the lapse interacts.</p>
+<p>Waiting: layer 2 waits on a response event from the middleware, nothing else. The host rows drive requests themselves and read the report; they do not sleep.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED test 1 and <code>ValueFollow.fs</code> with <code>followFate</code> for the straight-line concat case. Green on the hand-built IL. Owns <code>ValueFollow.fs</code>, its test file, fsproj lines.</li>
+<li>RED tests 2 to 4: interprocedural summaries, depth bound, recursion. Same files.</li>
+<li>RED test 6 and <code>LibrarySummaries</code> from Experiment 1's list. Owns <code>LibrarySummaries.fs</code> (parallel with 4 and 5, file-disjoint).</li>
+<li>Verdict case and <code>checkSave</code> change; update <code>FsiProtocol</code> goldens. Owns <code>ValueReads.fs</code>, <code>FsiProtocol</code> goldens. After 1.</li>
+<li>RED test 5, <code>ServedWatch</code> pure module and the <code>DevReloadMiddleware</code> check. Parallel with 4.</li>
+<li>Tracker builds <code>SummaryOf</code>; worker arms the watch; <code>ReloadOutcome.ValueServedStale</code>; docs strings. Collides with 4 on <code>ValueReads.fs</code>, so after it.</li>
+<li>Simulation extension and its twins. After 4 and 5.</li>
+<li>Host-tier rows and fixture changes (test 7). After 6.</li>
+<li>Docs: values table row and the &ldquo;Handlers that render a value&rdquo; paragraph in <code>docs/hot-reload.md</code>, and the matching lines in <code>docs/how-hot-reload-works.md</code>, from measured results.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>The corpus. In a SageFs session (not a raw script), run <code>sitesIn</code> over every module-value read in the assemblies of <code>fixtures/WebAppFixture</code> and the Falco and Datastar demo sample, and print <code>fateAt</code>'s <code>Escape</code> per site, grouped by <code>PassedTo</code> callee. Question: how many distinct callees cover the page-handler reads. If 25 or fewer curated summaries resolve at least 80 percent of handler-shaped sites, build layer 1. If the list is long or full of Falco internals that call further into ASP.NET, layer 1 cannot reach the response and the item stays Exploring; layer 2 alone is not sound enough to ship (a cache would slip through).</li>
+<li>Does the response watch see what a handler writes? Check <code>DevReloadMiddleware</code> for which content types and sizes it buffers and what it skips (compressed, streamed, over <code>MaxBodyBufferSizeBytes</code>). A handler whose response is never buffered gets no confirmation.</li>
+<li>Cost of summaries. Compute summaries on demand for callees reachable from <code>Escaped</code> sites only, on SageFs.Core (46,982 methods). Budget: no measurable change to <code>Tracker.Track</code>. The existing IL walks report 23 ms (<code>GenericReload.reach</code> on the parity fixture); I have no figure for this one.</li>
+<li>A deliberate adversary: a Falco handler that renders through <code>Response.ofHtml</code> while an <code>IMemoryCache</code> holds the page. Layer 1 must call it <code>StoredAt</code> or <code>LostAt</code>; if it calls it <code>ReachesResponseOnly</code>, the table has a wrong entry.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Soundness lives in <code>LibrarySummaries</code>. A wrong entry weakens layer 1 and leaves only layer 2. Mitigation: the reflection test, the <code>handlerWrongSummary</code> row, and a rule that an entry cites the library method's source or a decompile line in its reason.</li>
+<li><code>Patched</code> for a value now needs an observed response; an app nobody requests stays unconfirmed. That is honest and different from a function patch only in what the evidence is.</li>
+<li>Reflection reads and tiering: this item raises the number of patches that depend on the reflection watch being exact. <code>hot-reload-without-tiering-off</code> changes how that watch is kept reliable; do not land both in the same week.</li>
+<li>Shares <code>ValueReads.fs</code>, <code>ValueReadSim</code>, the state fixture and <code>WorkerMain.redefinitionRefusals</code> with that item.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>M to L. Layer 1's core is a small extension of <code>fateAt</code>, the table and the response watch are each a few days, and the host rows on two runtimes carry the rest. Experiment 1 can shrink it to nothing.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Is a <code>Patched</code> that rests on an observed response plus a code-level no-store proof acceptable, given the doc's line &ldquo;never says Patched when it can't prove it&rdquo;? Recommend yes, with the report naming the route that confirmed it and saying other routes were not checked.</li>
+<li>Should v1 stop at strings and numbers? Recommend yes; a record rendered through a template has no text to look for.</li>
+<li>Library summaries as a hand-kept table, or computed from library IL on demand? Recommend the table for v1: library IL reaches into ASP.NET and the analysis would not terminate usefully.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

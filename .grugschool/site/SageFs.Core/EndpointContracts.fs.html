@@ -1,0 +1,239 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/EndpointContracts.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/EndpointContracts.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Daemon endpoint contracts: machine-readable definitions of all HTTP endpoints
+<a id="L4"></a>   4  /// the daemon exposes, used for contract testing against editor plugins.
+<a id="L5"></a>   5  module EndpointContracts =
+<a id="L6"></a>   6  
+<a id="L7"></a>   7    /// HTTP method for an endpoint.
+<a id="L8"></a>   8    type HttpMethod = GET | POST
+<a id="L9"></a>   9  
+<a id="L10"></a>  10    /// An endpoint definition with method, path template, description, and who the edge lets call it.
+<a id="L11"></a>  11    type Endpoint = {
+<a id="L12"></a>  12      method: HttpMethod
+<a id="L13"></a>  13      path: string
+<a id="L14"></a>  14      description: string
+<a id="L15"></a>  15      category: string
+<a id="L16"></a>  16      access: EdgeCredential.EdgeAccess
+<a id="L17"></a>  17    }
+<a id="L18"></a>  18  
+<a id="L19"></a>  19    module Endpoint =
+<a id="L20"></a>  20      /// A route every caller may use, as every route was before the operator credential. A ratchet counts these.
+<a id="L21"></a>  21      let create method path category description = {
+<a id="L22"></a>  22        method = method
+<a id="L23"></a>  23        path = path
+<a id="L24"></a>  24        description = description
+<a id="L25"></a>  25        category = category
+<a id="L26"></a>  26        access = EdgeCredential.EdgeAccess.Open
+<a id="L27"></a>  27      }
+<a id="L28"></a>  28  
+<a id="L29"></a>  29      /// A route that needs the operator credential (`Authorization: Bearer sfo_...`).
+<a id="L30"></a>  30      let createOperatorOnly method path category description =
+<a id="L31"></a>  31        { create method path category description with access = EdgeCredential.EdgeAccess.OperatorOnly }
+<a id="L32"></a>  32  
+<a id="L33"></a>  33    /// API contract version. Increment when endpoints are added, removed, or
+<a id="L34"></a>  34    /// have breaking changes to request/response shapes. Plugins can check this
+<a id="L35"></a>  35    /// against their minimum required version to detect incompatibility.
+<a id="L36"></a>  36    /// 4: `GET /api/dependency-graph` answers for one session (a `session` parameter, a `State` in the reply, and a 400
+<a id="L37"></a>  37    /// when several sessions are open and none is named).
+<a id="L38"></a>  38    /// 5: `POST /exec` carries `writeBack` as a field, so an editor can say whether the file changed without
+<a id="L39"></a>  39    /// reading a verdict out of the result text. A `plan=true` request on the same route returns the
+<a id="L40"></a>  40    /// chunks a submission would write, for editor pickers, without evaluating or writing anything.
+<a id="L41"></a>  41    let apiVersion = 5
+<a id="L42"></a>  42  
+<a id="L43"></a>  43    /// All daemon endpoints grouped by category.
+<a id="L44"></a>  44    let coreEndpoints = [
+<a id="L45"></a>  45      Endpoint.create POST &quot;/exec&quot; &quot;Execution&quot; &quot;Execute F# code in session&quot;
+<a id="L46"></a>  46      Endpoint.create POST &quot;/reset&quot; &quot;Session&quot; &quot;Reset FSI session (soft)&quot;
+<a id="L47"></a>  47      Endpoint.create POST &quot;/hard-reset&quot; &quot;Session&quot; &quot;Hard reset FSI session&quot;
+<a id="L48"></a>  48      Endpoint.create POST &quot;/cancel&quot; &quot;Execution&quot; &quot;Cancel ongoing evaluation&quot;
+<a id="L49"></a>  49      Endpoint.create POST &quot;/load-script&quot; &quot;Execution&quot; &quot;Load an F# script file&quot;
+<a id="L50"></a>  50      Endpoint.create GET &quot;/health&quot; &quot;Health&quot; &quot;Health check&quot;
+<a id="L51"></a>  51      Endpoint.create GET &quot;/version&quot; &quot;Health&quot; &quot;Get daemon version&quot;
+<a id="L52"></a>  52      Endpoint.create GET &quot;/events&quot; &quot;SSE&quot; &quot;SSE stream for state changes&quot;
+<a id="L53"></a>  53    ]
+<a id="L54"></a>  54  
+<a id="L55"></a>  55    let sessionEndpoints = [
+<a id="L56"></a>  56      Endpoint.create GET &quot;/api/sessions&quot; &quot;Sessions&quot; &quot;List all sessions&quot;
+<a id="L57"></a>  57      Endpoint.create POST &quot;/api/sessions/create&quot; &quot;Sessions&quot; &quot;Create new session&quot;
+<a id="L58"></a>  58      Endpoint.create POST &quot;/api/sessions/switch&quot; &quot;Sessions&quot; &quot;Switch active session&quot;
+<a id="L59"></a>  59      Endpoint.create POST &quot;/api/sessions/stop&quot; &quot;Sessions&quot; &quot;Stop a session&quot;
+<a id="L60"></a>  60      Endpoint.create POST &quot;/api/sessions/{sid}/buffer-changed&quot; &quot;Sessions&quot; &quot;Submit unsaved editor buffer content&quot;
+<a id="L61"></a>  61      Endpoint.create GET &quot;/api/sessions/{sid}/export-fsx&quot; &quot;Sessions&quot; &quot;Export session as .fsx&quot;
+<a id="L62"></a>  62      Endpoint.create GET &quot;/api/sessions/{sid}/warmup-context&quot; &quot;Sessions&quot; &quot;Get warmup context&quot;
+<a id="L63"></a>  63      Endpoint.create POST &quot;/api/sessions/{sid}/run-app&quot; &quot;Sessions&quot; &quot;Run a session&#39;s app&quot;
+<a id="L64"></a>  64      Endpoint.create POST &quot;/api/sessions/{sid}/stop-app&quot; &quot;Sessions&quot; &quot;Stop a session&#39;s app&quot;
+<a id="L65"></a>  65      Endpoint.create POST &quot;/api/sessions/{sid}/live-values/evaluate&quot; &quot;Sessions&quot; &quot;Run one not-evaluated getter of the live bindings on a thread under a syscall filter&quot;
+<a id="L66"></a>  66      Endpoint.create POST &quot;/api/sessions/{sid}/live-values/mode&quot; &quot;Sessions&quot; &quot;Choose how much of a class the live bindings walk may run&quot;
+<a id="L67"></a>  67      Endpoint.create GET &quot;/api/sessions/{sid}/live-values/mode&quot; &quot;Sessions&quot; &quot;Read the live bindings walk mode and the last click&#39;s containment&quot;
+<a id="L68"></a>  68      Endpoint.create POST &quot;/api/sessions/{sid}/workflow&quot; &quot;Sessions&quot; &quot;Switch a session&#39;s workflow by replacing its worker&quot;
+<a id="L69"></a>  69    ]
+<a id="L70"></a>  70  
+<a id="L71"></a>  71    /// The expensive-work lease: ask before spending memory on a build, a test run or an app, and give it back.
+<a id="L72"></a>  72    let leaseEndpoints = [
+<a id="L73"></a>  73      Endpoint.create POST &quot;/api/lease/request&quot; &quot;Leases&quot; &quot;Ask for permission to run expensive work&quot;
+<a id="L74"></a>  74      Endpoint.create POST &quot;/api/lease/release&quot; &quot;Leases&quot; &quot;Give a lease back&quot;
+<a id="L75"></a>  75    ]
+<a id="L76"></a>  76  
+<a id="L77"></a>  77    /// What only the person who runs the daemon does, from outside an MCP connection: mint a member token (for a launcher
+<a id="L78"></a>  78    /// they trust) and look at or fill a cohort&#39;s conductor seat. No tool and no member token reaches either.
+<a id="L79"></a>  79    let memberEndpoints = [
+<a id="L80"></a>  80      Endpoint.createOperatorOnly POST &quot;/api/members/mint&quot; &quot;Members&quot; &quot;Mint a member token with the operator credential (sagefs member mint)&quot;
+<a id="L81"></a>  81      Endpoint.createOperatorOnly GET &quot;/api/cohort/seat&quot; &quot;Members&quot; &quot;Read a cohort&#39;s conductor seat and the members present (sagefs cohort seat)&quot;
+<a id="L82"></a>  82      Endpoint.createOperatorOnly POST &quot;/api/cohort/seat&quot; &quot;Members&quot; &quot;Seat a present member in an empty conductor seat (sagefs cohort seat &lt;member id&gt;)&quot;
+<a id="L83"></a>  83    ]
+<a id="L84"></a>  84  
+<a id="L85"></a>  85    /// The escape hatch&#39;s count: the agent hook reports each dotnet build, test, run or fsi it let through, and get_daemon_status reads the count.
+<a id="L86"></a>  86    let hatchEndpoints = [
+<a id="L87"></a>  87      Endpoint.create POST &quot;/api/hatch/record&quot; &quot;Hatch&quot; &quot;Count one use of the dotnet escape hatch, as the agent hook reports it&quot;
+<a id="L88"></a>  88    ]
+<a id="L89"></a>  89  
+<a id="L90"></a>  90    /// The daemon&#39;s own client API, kept for the retained legacy TUI source.
+<a id="L91"></a>  91    let clientStateEndpoints = [
+<a id="L92"></a>  92      Endpoint.create GET &quot;/api/state&quot; &quot;ClientState&quot; &quot;Read the daemon&#39;s model for a client&quot;
+<a id="L93"></a>  93      Endpoint.create POST &quot;/api/dispatch&quot; &quot;ClientState&quot; &quot;Dispatch a message into the daemon&#39;s update loop&quot;
+<a id="L94"></a>  94    ]
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    let liveTestingEndpoints = [
+<a id="L97"></a>  97      Endpoint.create POST &quot;/api/live-testing/enable&quot; &quot;Testing&quot; &quot;Enable live testing&quot;
+<a id="L98"></a>  98      Endpoint.create POST &quot;/api/live-testing/disable&quot; &quot;Testing&quot; &quot;Disable live testing&quot;
+<a id="L99"></a>  99      Endpoint.create POST &quot;/api/live-testing/policy&quot; &quot;Testing&quot; &quot;Set testing policy&quot;
+<a id="L100"></a> 100      Endpoint.create POST &quot;/api/live-testing/pause&quot; &quot;Testing&quot; &quot;Pause automatic test runs for a session&quot;
+<a id="L101"></a> 101      Endpoint.create POST &quot;/api/live-testing/resume&quot; &quot;Testing&quot; &quot;Resume automatic test runs for a session&quot;
+<a id="L102"></a> 102      Endpoint.create POST &quot;/api/live-testing/scope&quot; &quot;Testing&quot; &quot;Narrow which tests automatic runs may touch&quot;
+<a id="L103"></a> 103      Endpoint.create POST &quot;/api/live-testing/mark-all-stale&quot; &quot;Testing&quot; &quot;Mark every test stale so the next run re-runs them&quot;
+<a id="L104"></a> 104      Endpoint.create POST &quot;/api/live-testing/run&quot; &quot;Testing&quot; &quot;Run tests&quot;
+<a id="L105"></a> 105      Endpoint.create POST &quot;/api/live-testing/debug&quot; &quot;Testing&quot; &quot;Hold one test for a debugger; answers the process to attach to&quot;
+<a id="L106"></a> 106      Endpoint.create POST &quot;/api/live-testing/debug/continue&quot; &quot;Testing&quot; &quot;Release the held test once the debugger is attached, and wait for it to finish&quot;
+<a id="L107"></a> 107      Endpoint.create GET &quot;/api/live-testing/status&quot; &quot;Testing&quot; &quot;Get testing status&quot;
+<a id="L108"></a> 108      Endpoint.create GET &quot;/api/live-testing/entries&quot; &quot;Testing&quot; &quot;Get the test list a batch frame no longer carries&quot;
+<a id="L109"></a> 109      Endpoint.create GET &quot;/api/live-testing/file-annotations&quot; &quot;Testing&quot; &quot;Get gutter annotations&quot;
+<a id="L110"></a> 110      Endpoint.create GET &quot;/api/live-testing/test-trace&quot; &quot;Testing&quot; &quot;Get test execution trace&quot;
+<a id="L111"></a> 111    ]
+<a id="L112"></a> 112  
+<a id="L113"></a> 113    let diagnosticEndpoints = [
+<a id="L114"></a> 114      Endpoint.create GET &quot;/diagnostics&quot; &quot;Diagnostics&quot; &quot;Get diagnostics&quot;
+<a id="L115"></a> 115      Endpoint.create POST &quot;/diagnostics&quot; &quot;Diagnostics&quot; &quot;Submit code for a type check; the diagnostics arrive on the stream&quot;
+<a id="L116"></a> 116      Endpoint.create GET &quot;/api/status&quot; &quot;Diagnostics&quot; &quot;Get API status&quot;
+<a id="L117"></a> 117      Endpoint.create GET &quot;/api/system/status&quot; &quot;Diagnostics&quot; &quot;Daemon version, pid, uptime, whether it is supervised, and its ports&quot;
+<a id="L118"></a> 118      Endpoint.create GET &quot;/api/daemon-info&quot; &quot;Diagnostics&quot; &quot;Daemon identity for client discovery&quot;
+<a id="L119"></a> 119      Endpoint.create POST &quot;/api/shutdown&quot; &quot;Diagnostics&quot; &quot;Ask the daemon to shut down gracefully&quot;
+<a id="L120"></a> 120      Endpoint.create GET &quot;/api/recent-events&quot; &quot;Diagnostics&quot; &quot;Get recent events&quot;
+<a id="L121"></a> 121      Endpoint.create POST &quot;/api/cancel-eval&quot; &quot;Diagnostics&quot; &quot;Cancel current eval&quot;
+<a id="L122"></a> 122      Endpoint.create GET &quot;/diag/threadpool&quot; &quot;Diagnostics&quot; &quot;Thread pool diagnostics&quot;
+<a id="L123"></a> 123      Endpoint.create GET &quot;/api/local-data&quot; &quot;Diagnostics&quot; &quot;What SageFs stores locally, how big it is, and how long it is kept&quot;
+<a id="L124"></a> 124      Endpoint.createOperatorOnly POST &quot;/api/local-data/clear&quot; &quot;Diagnostics&quot; &quot;Clear locally stored friction data or a finished cohort ledger with the operator credential (sagefs data clear)&quot;
+<a id="L125"></a> 125    ]
+<a id="L126"></a> 126  
+<a id="L127"></a> 127    let hotReloadEndpoints = [
+<a id="L128"></a> 128      Endpoint.create GET &quot;/api/sessions/{sid}/hotreload&quot; &quot;HotReload&quot; &quot;Get hotreload state&quot;
+<a id="L129"></a> 129      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/toggle&quot; &quot;HotReload&quot; &quot;Toggle file watching&quot;
+<a id="L130"></a> 130      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/watch-all&quot; &quot;HotReload&quot; &quot;Watch all files&quot;
+<a id="L131"></a> 131      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/unwatch-all&quot; &quot;HotReload&quot; &quot;Unwatch all files&quot;
+<a id="L132"></a> 132      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/watch-project&quot; &quot;HotReload&quot; &quot;Watch one project&#39;s files&quot;
+<a id="L133"></a> 133      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/unwatch-project&quot; &quot;HotReload&quot; &quot;Unwatch one project&#39;s files&quot;
+<a id="L134"></a> 134      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/watch-directory&quot; &quot;HotReload&quot; &quot;Watch the files under a directory&quot;
+<a id="L135"></a> 135      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/unwatch-directory&quot; &quot;HotReload&quot; &quot;Unwatch the files under a directory&quot;
+<a id="L136"></a> 136      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/reset-state&quot; &quot;HotReload&quot; &quot;Run the new initializer of a value a save kept&quot;
+<a id="L137"></a> 137      Endpoint.create POST &quot;/api/sessions/{sid}/hotreload/reflection-mode&quot; &quot;HotReload&quot; &quot;Switch the running app&#39;s reflection read mode&quot;
+<a id="L138"></a> 138    ]
+<a id="L139"></a> 139  
+<a id="L140"></a> 140    let codeAnalysisEndpoints = [
+<a id="L141"></a> 141      Endpoint.create POST &quot;/api/explore&quot; &quot;Analysis&quot; &quot;Code exploration&quot;
+<a id="L142"></a> 142      Endpoint.create POST &quot;/api/completions&quot; &quot;Analysis&quot; &quot;Code completions&quot;
+<a id="L143"></a> 143      Endpoint.create GET &quot;/api/dependency-graph&quot; &quot;Analysis&quot; &quot;Tests covering a symbol, for one session&quot;
+<a id="L144"></a> 144    ]
+<a id="L145"></a> 145  
+<a id="L146"></a> 146    /// All daemon endpoints.
+<a id="L147"></a> 147    let all =
+<a id="L148"></a> 148      coreEndpoints
+<a id="L149"></a> 149      @ sessionEndpoints
+<a id="L150"></a> 150      @ leaseEndpoints
+<a id="L151"></a> 151      @ memberEndpoints
+<a id="L152"></a> 152      @ hatchEndpoints
+<a id="L153"></a> 153      @ clientStateEndpoints
+<a id="L154"></a> 154      @ liveTestingEndpoints
+<a id="L155"></a> 155      @ diagnosticEndpoints
+<a id="L156"></a> 156      @ hotReloadEndpoints
+<a id="L157"></a> 157      @ codeAnalysisEndpoints
+<a id="L158"></a> 158  
+<a id="L159"></a> 159    /// Endpoints expected by the Neovim plugin (sagefs.nvim).
+<a id="L160"></a> 160    /// This is the contract surface that must not break without updating the plugin.
+<a id="L161"></a> 161    let neovimContract = [
+<a id="L162"></a> 162      POST, &quot;/exec&quot;
+<a id="L163"></a> 163      GET, &quot;/health&quot;
+<a id="L164"></a> 164      GET, &quot;/events&quot;
+<a id="L165"></a> 165      GET, &quot;/api/sessions&quot;
+<a id="L166"></a> 166      POST, &quot;/api/sessions/create&quot;
+<a id="L167"></a> 167      POST, &quot;/api/sessions/switch&quot;
+<a id="L168"></a> 168      POST, &quot;/api/sessions/stop&quot;
+<a id="L169"></a> 169      GET, &quot;/api/sessions/{sid}/export-fsx&quot;
+<a id="L170"></a> 170      GET, &quot;/api/sessions/{sid}/warmup-context&quot;
+<a id="L171"></a> 171      POST, &quot;/api/live-testing/run&quot;
+<a id="L172"></a> 172      POST, &quot;/api/live-testing/enable&quot;
+<a id="L173"></a> 173      POST, &quot;/api/live-testing/disable&quot;
+<a id="L174"></a> 174      POST, &quot;/api/live-testing/policy&quot;
+<a id="L175"></a> 175      GET, &quot;/api/status&quot;
+<a id="L176"></a> 176      POST, &quot;/api/cancel-eval&quot;
+<a id="L177"></a> 177      GET, &quot;/api/sessions/{sid}/hotreload&quot;
+<a id="L178"></a> 178      POST, &quot;/api/sessions/{sid}/hotreload/toggle&quot;
+<a id="L179"></a> 179      POST, &quot;/api/sessions/{sid}/hotreload/watch-all&quot;
+<a id="L180"></a> 180      POST, &quot;/api/sessions/{sid}/hotreload/unwatch-all&quot;
+<a id="L181"></a> 181    ]
+<a id="L182"></a> 182  
+<a id="L183"></a> 183    /// Endpoints expected by the VS Code extension (sagefs-vscode).
+<a id="L184"></a> 184    let vscodeContract = [
+<a id="L185"></a> 185      POST, &quot;/exec&quot;
+<a id="L186"></a> 186      GET, &quot;/health&quot;
+<a id="L187"></a> 187      GET, &quot;/events&quot;
+<a id="L188"></a> 188      POST, &quot;/reset&quot;
+<a id="L189"></a> 189      POST, &quot;/hard-reset&quot;
+<a id="L190"></a> 190      POST, &quot;/load-script&quot;
+<a id="L191"></a> 191      GET, &quot;/api/sessions&quot;
+<a id="L192"></a> 192      POST, &quot;/api/sessions/create&quot;
+<a id="L193"></a> 193      POST, &quot;/api/sessions/switch&quot;
+<a id="L194"></a> 194      POST, &quot;/api/sessions/stop&quot;
+<a id="L195"></a> 195      POST, &quot;/api/sessions/{sid}/run-app&quot;
+<a id="L196"></a> 196      POST, &quot;/api/sessions/{sid}/stop-app&quot;
+<a id="L197"></a> 197      POST, &quot;/api/live-testing/enable&quot;
+<a id="L198"></a> 198      POST, &quot;/api/live-testing/disable&quot;
+<a id="L199"></a> 199      POST, &quot;/api/live-testing/debug&quot;
+<a id="L200"></a> 200      POST, &quot;/api/live-testing/debug/continue&quot;
+<a id="L201"></a> 201      POST, &quot;/api/completions&quot;
+<a id="L202"></a> 202    ]
+<a id="L203"></a> 203  
+<a id="L204"></a> 204    /// Normalize path template for comparison (strip {sid} placeholders).
+<a id="L205"></a> 205    let normalizePath (p: string) =
+<a id="L206"></a> 206      System.Text.RegularExpressions.Regex.Replace(p, @&quot;\{[^}]+\}&quot;, &quot;{id}&quot;)
+<a id="L207"></a> 207  
+<a id="L208"></a> 208    /// Check if a contract endpoint exists in the daemon&#39;s all-endpoints list.
+<a id="L209"></a> 209    let validateContract (contract: (HttpMethod * string) list) =
+<a id="L210"></a> 210      contract
+<a id="L211"></a> 211      |&gt; List.map (fun (m, p) -&gt;
+<a id="L212"></a> 212        let np = normalizePath p
+<a id="L213"></a> 213        let found =
+<a id="L214"></a> 214          all |&gt; List.exists (fun ep -&gt;
+<a id="L215"></a> 215            ep.method = m &amp;&amp; normalizePath ep.path = np)
+<a id="L216"></a> 216        (m, p, found))
+<a id="L217"></a> 217  
+<a id="L218"></a> 218    /// Get endpoints in the contract that are NOT in the daemon&#39;s endpoint list.
+<a id="L219"></a> 219    let missingEndpoints (contract: (HttpMethod * string) list) =
+<a id="L220"></a> 220      validateContract contract
+<a id="L221"></a> 221      |&gt; List.filter (fun (_, _, found) -&gt; not found)
+<a id="L222"></a> 222      |&gt; List.map (fun (m, p, _) -&gt; (m, p))
+<a id="L223"></a> 223  
+<a id="L224"></a> 224    /// Get daemon endpoints NOT covered by any contract.
+<a id="L225"></a> 225    let uncoveredEndpoints (contracts: (HttpMethod * string) list list) =
+<a id="L226"></a> 226      let allContracted =
+<a id="L227"></a> 227        contracts
+<a id="L228"></a> 228        |&gt; List.concat
+<a id="L229"></a> 229        |&gt; List.map (fun (m, p) -&gt; (m, normalizePath p))
+<a id="L230"></a> 230        |&gt; Set.ofList
+<a id="L231"></a> 231      all
+<a id="L232"></a> 232      |&gt; List.filter (fun ep -&gt;
+<a id="L233"></a> 233        Set.contains (ep.method, normalizePath ep.path) allContracted |&gt; not)
+<a id="L234"></a> 234  
+</pre></body></html>

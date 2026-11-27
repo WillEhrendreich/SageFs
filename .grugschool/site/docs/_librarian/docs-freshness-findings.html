@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Docs freshness and style findings</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="docs-freshness-and-style-findings">Docs freshness and style findings</h1>
+<p>Librarian pass over the docs, 2026-11-20. Each entry names the claim or phrase, the
+file and line it sits on, and the in-repo source that proves it wrong or out of voice.</p>
+<h2 id="stale-claims">Stale claims</h2>
+<h3 id="the-latest-release-is-v0.6.909-and-master-is-at-it">1. &ldquo;the latest release is v0.6.909, and master is at it&rdquo;</h3>
+<ul>
+<li>File: <code>docs/progress.md</code>, line 3.</li>
+<li>Claim: the latest release is v0.6.909 and master is at it.</li>
+<li>Proof it is stale: <code>Directory.Build.props</code> line 29 pins <code>&lt;Version&gt;0.6.957&lt;/Version&gt;</code>.
+<code>git log --oneline -1</code> shows <code>e5d19a12 chore: release v0.6.957</code>. The newest tag in the
+repo is <code>v0.6.950</code> (<code>git tag --sort=-v:refname</code>). Master is at 0.6.957, not 0.6.909.</li>
+<li>The same paragraph points readers at <code>git log v0.6.909 --oneline</code> for recent commits;
+the newest tag is now v0.6.950, so that example is stale too.</li>
+</ul>
+<h2 id="ai-slop-phrases-marketing-register">AI-slop phrases (marketing register)</h2>
+<p>The repo rule is <code>AGENTS.md</code> &ldquo;Writing: no slop&rdquo; (lines 206-213), which bans marketing
+register and points at the catalogue in <code>~/.claude/CLAUDE.md</code> (&ldquo;Writing: no slop&rdquo;).</p>
+<h3 id="a-supercharged-f-interactive-session">2. &ldquo;A supercharged F# Interactive session&rdquo;</h3>
+<ul>
+<li>File: <code>docs/workflow-modes.md</code>, line 52.</li>
+<li>Phrase: &ldquo;supercharged&rdquo;.</li>
+<li>Proof: <code>~/.claude/CLAUDE.md</code> lists &ldquo;supercharge&rdquo; under &ldquo;No marketing register&rdquo;.</li>
+</ul>
+<h3 id="crucially-the-cost-was-near-zero">3. &ldquo;Crucially, the cost was near zero&rdquo;</h3>
+<ul>
+<li>File: <code>docs/ecosystem-compatibility.md</code>, line 253.</li>
+<li>Phrase: &ldquo;Crucially&rdquo;.</li>
+<li>Proof: <code>~/.claude/CLAUDE.md</code> lists &ldquo;crucial&rdquo; under &ldquo;No marketing register&rdquo;.</li>
+</ul>
+<h3 id="the-short-version-is-that-in-vs-dotnet-watch.md">4. &ldquo;The short version is that&rdquo; in vs-dotnet-watch.md</h3>
+<ul>
+<li>File: <code>docs/vs-dotnet-watch.md</code>, line 3.</li>
+<li>Phrase: &ldquo;The short version is that&rdquo;.</li>
+<li>Proof: Will's revised voice removes staged &ldquo;short version&rdquo; openers. Fixed by stating the two behaviours directly.</li>
+</ul>
+<h2 id="broken-relative-links">Broken relative links</h2>
+<p>None found. The link checker resolved every relative Markdown link in <code>docs/</code> and the
+root Markdown files. <code>docs/warmup-design-next.md</code> links to <code>fsi%20warmup.md</code>, which
+resolves to the real file <code>docs/fsi warmup.md</code>; the <code>%20</code> is a URL-encoded space and the
+link is not broken.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

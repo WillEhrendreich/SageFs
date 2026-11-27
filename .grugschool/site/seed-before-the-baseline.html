@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>seed the task before the baseline</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="seed-before-the-baseline">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> seed the task before the baseline</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> senior grug (level 3 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></li>
+            <li><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></li>
+            <li><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></li>
+            <li><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></li>
+            <li><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></li>
+            <li><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="seed-the-task-before-the-baseline">seed the task before the baseline</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: seed-before-baseline, exact-seed, tagged-diff, build-noise</span><span class="tag">needs: oracle-verdict</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>A task needs a known starting state and a diff that belongs to the lemming. <code>setupFor</code> runs before the baseline commit, so the seeded bug becomes part of the starting state (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L80"><code><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></code></a>). The small-fix task changes one comparison in <code>RingBuffer.tryGet</code> on the disposable copy. <code>replaceExact</code> refuses a missing or ambiguous match (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L90"><code><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></code></a>).</p>
+<p>The repository then records that state as <code>lem-baseline</code> (<a href="scripts/lemmings/LemRun/Env.fs.html#L84"><code><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></code></a>). <code>cmdBaseline</code> excludes <code>bin/</code>, <code>obj/</code> and <code>.SageFs/</code> so build output does not become the lemming's work (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></code></a>). <code>changedFiles</code> combines the tracked diff from the tag with untracked files that git does not ignore (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L145"><code><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></code></a>).</p>
+<p>Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L101"><code><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></code></a>).</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>Seeding after the baseline puts the setup change in the lemming's diff. The exact-file oracle then refuses a correct fix. A broad replacement can silently alter several comparisons or miss the intended one. Build output in the diff creates stray changes and can hide the one source edit that matters. Unpinned git config lets the fixture influence how the harness reads its own repository.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <code>scripts/lemmings/LemRun/Workspace.fs</code> from <code>setupFor</code> through <code>changedFiles</code>. Then read <code>scripts/lemmings/LemRun/Env.fs</code> for the named baseline tag. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> consumes the resulting diff. <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> consumes the suite result. <a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> applies the same fixture discipline to a prebuilt integration worktree.</p>
+<h2 id="try-it">try it</h2>
+<p>The first proof opens task setup. The one-character seed happens before the repository baseline exists.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L82"><code><code>scripts/lemmings/LemRun/Workspace.fs:82#setupFor</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;82,93p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
+<p>It prints:</p><pre><code>let setupFor (task: string) : (string -&gt; unit) option =
+  match task with
+  | &quot;sagefs-small-fix&quot; -&gt;
+    // Seeds one off-by-one into RingBuffer.tryGet: the existing test &quot;age beyond count returns None&quot;
+    // then fails, and the fix is one character in the one named file. This only ever runs on the
+    // disposable copy; the checkout it came from is never touched.
+    Some (fun workdir -&gt;
+      let file = Path.Combine(workdir, &quot;SageFs.Core&quot;, &quot;RingBuffer.fs&quot;)
+      match replaceExact (File.ReadAllText file) &quot;match age &gt;= 0 &amp;&amp; age &lt; buf.Count with&quot; &quot;match age &gt;= 0 &amp;&amp; age &lt;= buf.Count with&quot; with
+      | Ok updated -&gt; File.WriteAllText(file, updated)
+      | Error why -&gt; fail (Refused (sprintf &quot;task setup refused: %s in %s&quot; why file)))
+  | _ -&gt; None</code></pre>
+<p>The cited file <code>scripts/lemmings/LemRun/Workspace.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Workspace.fs">open scripts/lemmings/LemRun/Workspace.fs</a>.</p>
+</div>
+<p>The second proof opens the baseline record. Its excludes and tag define what the later diff means.</p>
+<p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></code></a>.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;140,144p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
+<p>It prints:</p><pre><code>let cmdBaseline : Baseline =
+  { UserName = &quot;lemming&quot;; Message = &quot;lemming baseline&quot;; Excludes = [ &quot;bin/&quot;; &quot;obj/&quot;; &quot;.SageFs/&quot; ]; GitignoreIfAbsent = []; Tag = true }
+/// What changed relative to where the lemming started: tracked changes and untracked files that
+/// are not ignored, sorted and distinct.</code></pre>
+<p>The cited file <code>scripts/lemmings/LemRun/Workspace.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Workspace.fs">open scripts/lemmings/LemRun/Workspace.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
+flowchart LR
+  A0["measured evidence owns the verdict"]
+  H["you are here: seed the task before the baseline"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="seed-before-the-baseline" data-total="4"><p class="grill-score"></p>
+          <div class="q" id="q-seed-order" data-q="seed-before-the-baseline/q-seed-order" data-level="3" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>why does setupFor run before initRepository commits the baseline?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">so git can discard the seed after the run</button></li><li><button type="button" class="opt" data-i="2">so the oracle can score the setup change twice</button></li><li><button type="button" class="opt" data-i="3">so the diff contains the lemming's work rather than harness setup</button></li><li><button type="button" class="opt" data-i="4">so the seeded bug appears in the lemming's diff and the oracle scores harness setup as product work</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. so the diff contains the lemming's work rather than harness setup</p><div class="why-answer"><b>why</b><p>The baseline marks the state the learner received, so harness preparation belongs on the far side of that mark.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-exact-seed" data-q="seed-before-the-baseline/q-exact-seed" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>the intended RingBuffer comparison appears twice. what should replaceExact do?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">replace both matches so the fixture stays consistent</button></li><li><button type="button" class="opt" data-i="2">refuse the ambiguous seed instead of guessing</button></li><li><button type="button" class="opt" data-i="3">replace the first match and continue</button></li><li><button type="button" class="opt" data-i="4">skip setup and let the oracle seed later</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. refuse the ambiguous seed instead of guessing</p><div class="why-answer"><b>why</b><p>An ambiguous fixture can change behavior somewhere the task did not intend, and the refusal keeps that uncertainty out of the experiment.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-tagged-diff" data-q="seed-before-the-baseline/q-tagged-diff" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>why does changedFiles read both the baseline diff and untracked files?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the baseline tag ignores every tracked source edit and reports only files created after the run</button></li><li><button type="button" class="opt" data-i="2">untracked files prove that the test suite ran</button></li><li><button type="button" class="opt" data-i="3">git diff already includes all ignored build output</button></li><li><button type="button" class="opt" data-i="4">a lemming can add a source file without changing a tracked one</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. a lemming can add a source file without changing a tracked one</p><div class="why-answer"><b>why</b><p>Git tracks content changes to known paths, while a new source file appears only in the untracked listing.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-build-noise" data-q="seed-before-the-baseline/q-build-noise" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>why does cmdBaseline exclude bin, obj and .SageFs?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to keep generated output out of the change verdict</button></li><li><button type="button" class="opt" data-i="2">to hide source edits made during session warmup</button></li><li><button type="button" class="opt" data-i="3">to keep the lemming from building its project</button></li><li><button type="button" class="opt" data-i="4">to make every file in the repository untracked</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. to keep generated output out of the change verdict</p><div class="why-answer"><b>why</b><p>Compilation and session state change during ordinary work, so excluding them keeps the verdict focused on authored changes.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="seed-before-the-baseline"><span class="path-position">step 7 of 36</span> <span class="foot-before">before this: <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a></span> <span class="foot-next">next in the cave: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

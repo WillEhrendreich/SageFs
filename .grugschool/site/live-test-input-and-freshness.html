@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>live testing reads two kinds of truth</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="live-test-input-and-freshness">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" aria-label="search every topic"><ul id="results" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> live testing reads two kinds of truth</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><code>SageFs.Core/LiveTestWatcherCore.fs:89#happens</code></li>
+            <li><code>SageFs/DaemonMode.fs:1410#Impure</code></li>
+            <li><code>SageFs.Core/LiveTestWatcherCore.fs:118#owning</code></li>
+            <li><code>SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath</code></li>
+            <li><code>SageFs.Core/LiveTestWatcherCore.fs:119#wins</code></li>
+            <li><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="live-testing-reads-two-kinds-of-truth">live testing reads two kinds of truth</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: watcher-single-owner, directory-claim-attribution, unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads. <code>LiveTestWatcherCore.apply</code> makes the state decision without IO (SageFs.Core/LiveTestWatcherCore.fs:89#happens). The daemon's <code>MailboxProcessor</code> owns the watcher handles, pending paths and debounce timer, while callbacks only post messages (SageFs/DaemonMode.fs:1410#Impure). FIFO ordering puts a queued save behind the message that removed its directory claim.</p>
+<p>A watched directory can have several session claimants. <code>sessionsForPath</code> resolves the deepest claimed directory, and the daemon attributes a reload to every session that claims it (SageFs.Core/LiveTestWatcherCore.fs:118#owning, SageFs/DaemonMode.fs:1507#LiveTestWatcherCore.sessionsForPath). The fallback directory claims no session. It can dispatch <code>FileContentChanged</code>, but it cannot invent a <code>FileReloaded</code> owner (SageFs.Core/LiveTestWatcherCore.fs:119#wins).</p>
+<p>Editor text and disk state answer separate questions. <code>EvalLiveTestFile</code> carries the editor's content through the same file transform as an on-disk reload (SageFs.Core/WorkerProtocol.fs:391#EvalMode.File). It keeps the path for identity and leaves the disk untouched (SageFs.Core/WorkerProtocol.fs:396#identity). <code>SourceStateProbe.probe</code> reads source and output write times to judge whether the disk is ahead of the loaded build (SageFs/SourceStateProbe.fs:63#runs). A run can use fresh buffer text while its source verdict says the build is stale.</p>
+<p>A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:376#FAIL, SageFs.Host/WorkerMain.fs:427#slots). A broken intermediate keystroke cannot erase a useful test result.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A callback that mutates watcher state races the debounce drain. A save from a removed session can reach a new claimant or keep a dead watch alive.</p>
+<p>Attributing a path to one guessed session breaks isolation when two sessions share a directory. Attributing a fallback save to a fabricated session gives an unrelated worker credit for the edit.</p>
+<p>Reading the disk inside <code>EvalLiveTestFile</code> throws away unsaved text. Treating buffer success as disk freshness calls a stale build green.</p>
+<p>Committing discovery after a failed eval replaces a good test view with half a compile. The next run can call a disposed dynamic slot or lose a test that still works.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read SageFs.Core/LiveTestWatcherCore.fs first, then the actor shell in SageFs/DaemonMode.fs. Grug reads <a href="worktree-session-roots.html">a worktree is a session boundary</a> for the checkout rule that prunes foreign file events. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> shows how <code>run_tests</code> carries the separate source verdict in its receipt.</p>
+<h2 id="try-it">try it</h2>
+<p>Trace one source save through the actor. The callback posts <code>FileSaved</code>. The timer posts <code>DebounceElapsed</code>. The mailbox drains the path against its current watched directories and current claims. A removed claim drops the reload. A remaining claimant receives it.</p>
+<p>The decisive line is SageFs/DaemonMode.fs:1402#Guards.</p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1402,1413p&#39; SageFs/DaemonMode.fs</code></p>
+<p>It prints:</p><pre><code>  // 0 = not disposed, 1 = disposed. Guards against a second Dispose() call
+  // hanging forever on PostAndReply — the actor loop does not recurse after
+  // Shutdown, so nothing would ever answer a second reply channel.
+  let mutable disposedFlag = 0
+  let mailbox =
+    MailboxProcessor&lt;ActorMsg&gt;.Start(fun inbox -&gt;
+      // Impure edge: the live FileSystemWatcher handles and the debounce
+      // timer. Touched ONLY from inside this loop — the single owner of all
+      // watcher state. Rooted in the loop&#39;s own closure (not a class field),
+      // so nothing outside this actor can reach in and mutate it, and the</code></pre>
+<p>The cited file <code>SageFs/DaemonMode.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DaemonMode.fs">open SageFs/DaemonMode.fs</a>.</p>
+</div>
+<p>The build widens the line to the actor closure. Then open <code>EvalLiveTestFile</code> and <code>SourceStateProbe.probe</code>. One evaluates supplied text. The other reads disk stamps. Keep both answers on the run receipt.</p>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+flowchart LR
+  A0["a worktree is a session boundary"]
+  H["you are here: live testing reads two kinds of truth"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="live-test-input-and-freshness" data-total="5"><p class="grill-score"></p>
+          <div class="q" id="q-watcher-owner" data-q="live-test-input-and-freshness/q-watcher-owner" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>What race disappears when watcher callbacks only post to one mailbox?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">A timer can fire before the watcher handle is stored.</button></li><li><button type="button" class="opt" data-i="2">A source file can change while its content is read.</button></li><li><button type="button" class="opt" data-i="3">A save can outrun the message that removed its directory claim.</button></li><li><button type="button" class="opt" data-i="4">Two sessions can claim the same directory at once.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. Two sessions can claim the same directory at once.</p><div class="why-answer"><b>why</b><p>FIFO delivery makes teardown happen before any older queued save is drained, so the current claim set decides attribution.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-watcher-claims" data-q="live-test-input-and-freshness/q-watcher-claims" data-level="4" data-kind="choice" data-answer="3" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What happens when two sessions claim one watched directory?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The first claimant keeps the watcher and the second is ignored.</button></li><li><button type="button" class="opt" data-i="2">The watcher closes after one reload and waits for a new claim.</button></li><li><button type="button" class="opt" data-i="3">One watcher serves both and attributes the save to each claimant.</button></li><li><button type="button" class="opt" data-i="4">The fallback directory receives the reload without a session id.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. One watcher serves both and attributes the save to each claimant.</p><div class="why-answer"><b>why</b><p>One operating-system watch can serve several logical owners, but each reload still needs every claimant's session id.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-buffer-eval" data-q="live-test-input-and-freshness/q-buffer-eval" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>What does EvalLiveTestFile use the editor content for?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It compares the buffer with the newest build on disk.</button></li><li><button type="button" class="opt" data-i="2">It updates the source stamp used by the session list.</button></li><li><button type="button" class="opt" data-i="3">It evaluates that text without reading or writing the disk file.</button></li><li><button type="button" class="opt" data-i="4">It writes the buffer to disk before discovery so the worker sees one source.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It evaluates that text without reading or writing the disk file.</p><div class="why-answer"><b>why</b><p>The editor owns unsaved bytes, and the worker preserves test identity by applying the normal file transform to those bytes.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-disk-staleness" data-q="live-test-input-and-freshness/q-disk-staleness" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>What does SourceState compare that buffer evaluation does not?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It compares source and output write times with the loaded build.</button></li><li><button type="button" class="opt" data-i="2">It compares the editor cursor position with the test result and the watcher claim.</button></li><li><button type="button" class="opt" data-i="3">It compares two watcher claims for the same directory.</button></li><li><button type="button" class="opt" data-i="4">It compares the MCP request id with the run receipt.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It compares source and output write times with the loaded build.</p><div class="why-answer"><b>why</b><p>Write times answer whether the loaded assembly predates its inputs, which is independent of what the editor last sent.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-last-good-buffer" data-q="live-test-input-and-freshness/q-last-good-buffer" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>Why does a failed buffer eval leave dynamic discovery and run-test slots untouched?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The source stamp already proves the old results are current.</button></li><li><button type="button" class="opt" data-i="2">The watcher owns those slots and rejects all buffer writes.</button></li><li><button type="button" class="opt" data-i="3">The previous good live view remains usable until a good eval replaces it.</button></li><li><button type="button" class="opt" data-i="4">The daemon retries the same buffer until compilation succeeds.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. The previous good live view remains usable until a good eval replaces it.</p><div class="why-answer"><b>why</b><p>Publishing partial discovery after a compile error would replace working dynamic tests with state the host never accepted.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="live-test-input-and-freshness"><span class="path-position">step 9 of 27</span> <span class="foot-before">before this: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a></span> <span class="foot-next">next in the cave: <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

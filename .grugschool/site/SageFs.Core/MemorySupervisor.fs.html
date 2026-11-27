@@ -1,0 +1,217 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/MemorySupervisor.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/MemorySupervisor.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// A pure policy for shedding load before the daemon starves the machine.
+<a id="L6"></a>   6  /// Twice in one night the daemon&#39;s own RSS grew past 50GB of a 62GB box,
+<a id="L7"></a>   7  /// pinned a core, stopped answering HTTP, and starved every other process on
+<a id="L8"></a>   8  /// the machine until someone killed it by hand — while every session read
+<a id="L9"></a>   9  /// Ready and nothing in SageFs noticed. `HealthWatch`/`HealthAnomaly` are the
+<a id="L10"></a>  10  /// half that notices. This is the half that acts.
+<a id="L11"></a>  11  ///
+<a id="L12"></a>  12  /// Everything here is a pure function of a snapshot: the daemon&#39;s own RSS,
+<a id="L13"></a>  13  /// the machine&#39;s available memory, and what each session is doing right now.
+<a id="L14"></a>  14  /// The daemon (or a Simulation harness) supplies the snapshot and carries the
+<a id="L15"></a>  15  /// returned `MemoryPressure` forward as the next call&#39;s `current` — the only
+<a id="L16"></a>  16  /// state this module owns is that one enum, threaded by the caller exactly
+<a id="L17"></a>  17  /// like `HealthAnomaly.State` is. `MemoryPressure` is shared with job 5&#39;s
+<a id="L18"></a>  18  /// expensive-work lease (`ExpensiveWorkLease.fs`) — this module and that one
+<a id="L19"></a>  19  /// react to the identical reading, never two competing ones.
+<a id="L20"></a>  20  ///
+<a id="L21"></a>  21  /// THREE LEVELS, ESCALATING, WITH HYSTERESIS:
+<a id="L22"></a>  22  ///   - `Normal` — nothing to shed. Dead sessions are still reaped even here:
+<a id="L23"></a>  23  ///     freeing a session that is already gone has no downside at any
+<a id="L24"></a>  24  ///     pressure level, so reaping is not gated on `MemoryPressure` at all.
+<a id="L25"></a>  25  ///   - `Tight` — on top of reaping, idle (never active-viewed) sessions are
+<a id="L26"></a>  26  ///     stopped, oldest-idle first, until the level clears.
+<a id="L27"></a>  27  ///   - `Critical` — on top of both, new sessions are refused with a reason a
+<a id="L28"></a>  28  ///     caller can show a user or an agent.
+<a id="L29"></a>  29  /// Each tier&#39;s enter/exit thresholds are DIFFERENT (`ShedEnterFrac` &lt;
+<a id="L30"></a>  30  /// `ShedExitFrac`, `RefuseEnterFrac` &lt; `RefuseExitFrac`) — the same
+<a id="L31"></a>  31  /// breach/clear-with-a-dead-zone hysteresis `HealthAnomaly.fs` uses for its
+<a id="L32"></a>  32  /// CUSUM verdicts, for the same reason: a single threshold that available
+<a id="L33"></a>  33  /// memory happens to hover around would flap the level (and the actions it
+<a id="L34"></a>  34  /// drives) every sample. Two thresholds per tier mean a value has to
+<a id="L35"></a>  35  /// recover PAST the entry point, not just twitch above it, before the level
+<a id="L36"></a>  36  /// steps back down.
+<a id="L37"></a>  37  ///
+<a id="L38"></a>  38  /// WHAT THIS MODULE NEVER DOES: it never proposes stopping a session the
+<a id="L39"></a>  39  /// caller marks `IsUserActive` — the session currently being viewed or
+<a id="L40"></a>  40  /// evaluated. If every session is active, `Tight`/`Critical` still refuse
+<a id="L41"></a>  41  /// new work and still reap the dead, but idle-shedding contributes nothing;
+<a id="L42"></a>  42  /// the daemon degrades honestly (refusing new sessions, saying why) rather
+<a id="L43"></a>  43  /// than silently killing the one thing the user is looking at.
+<a id="L44"></a>  44  module MemorySupervisor =
+<a id="L45"></a>  45  
+<a id="L46"></a>  46    /// Every fraction here is `available / total` machine memory — scale-free,
+<a id="L47"></a>  47    /// so the same thresholds apply whether the box has 16GB or 512GB.
+<a id="L48"></a>  48    type Thresholds = {
+<a id="L49"></a>  49      /// At or below this fraction, start shedding idle sessions.
+<a id="L50"></a>  50      ShedEnterFrac: float
+<a id="L51"></a>  51      /// At or above this fraction, stop shedding — must exceed `ShedEnterFrac`.
+<a id="L52"></a>  52      ShedExitFrac: float
+<a id="L53"></a>  53      /// At or below this fraction, refuse new sessions outright.
+<a id="L54"></a>  54      RefuseEnterFrac: float
+<a id="L55"></a>  55      /// At or above this fraction, resume admitting — must exceed `RefuseEnterFrac`.
+<a id="L56"></a>  56      RefuseExitFrac: float
+<a id="L57"></a>  57      /// A session counts as idle-shedding-eligible once it has gone this long
+<a id="L58"></a>  58      /// without activity.
+<a id="L59"></a>  59      IdleAfter: TimeSpan
+<a id="L60"></a>  60    }
+<a id="L61"></a>  61  
+<a id="L62"></a>  62    /// 20%/30%/8%/15% available, 30 minutes idle. Conservative on the refusal
+<a id="L63"></a>  63    /// side deliberately: refusing a session is the most user-visible action
+<a id="L64"></a>  64    /// this policy takes, so it only fires once memory is genuinely tight
+<a id="L65"></a>  65    /// (under 8% available, and not resumed until back above 15%) — well
+<a id="L66"></a>  66    /// before a machine with real headroom would ever see it, but early
+<a id="L67"></a>  67    /// enough that the daemon degrades on its own terms instead of the OOM
+<a id="L68"></a>  68    /// killer choosing for it.
+<a id="L69"></a>  69    let defaultThresholds : Thresholds = {
+<a id="L70"></a>  70      ShedEnterFrac = 0.20
+<a id="L71"></a>  71      ShedExitFrac = 0.30
+<a id="L72"></a>  72      RefuseEnterFrac = 0.08
+<a id="L73"></a>  73      RefuseExitFrac = 0.15
+<a id="L74"></a>  74      IdleAfter = Timeouts.memoryIdleShedAfter
+<a id="L75"></a>  75    }
+<a id="L76"></a>  76  
+<a id="L77"></a>  77    /// Delegates to the shared `MemoryPressure.nextFromAvailableFrac` — the
+<a id="L78"></a>  78    /// SAME hysteresis job 5&#39;s expensive-work lease reads, just addressed by
+<a id="L79"></a>  79    /// this module&#39;s own field names (`ShedEnterFrac`/`RefuseEnterFrac`
+<a id="L80"></a>  80    /// instead of `TightEnterFrac`/`CriticalEnterFrac`) so this module&#39;s
+<a id="L81"></a>  81    /// already-tuned, already-tested `Thresholds` record didn&#39;t need to change
+<a id="L82"></a>  82    /// shape for the shared type underneath it to change name.
+<a id="L83"></a>  83    let nextLevel (t: Thresholds) (current: MemoryPressure) (availableFrac: float) : MemoryPressure =
+<a id="L84"></a>  84      MemoryPressure.nextFromAvailableFrac
+<a id="L85"></a>  85        { TightEnterFrac = t.ShedEnterFrac
+<a id="L86"></a>  86          TightExitFrac = t.ShedExitFrac
+<a id="L87"></a>  87          CriticalEnterFrac = t.RefuseEnterFrac
+<a id="L88"></a>  88          CriticalExitFrac = t.RefuseExitFrac }
+<a id="L89"></a>  89        current
+<a id="L90"></a>  90        availableFrac
+<a id="L91"></a>  91  
+<a id="L92"></a>  92    /// What a session is doing, for shedding purposes only — NOT the full
+<a id="L93"></a>  93    /// `SessionLifecycleStatus`. `Dead` covers both `Faulted` and `Stopped`
+<a id="L94"></a>  94    /// (see `WorkerProtocol.SessionLifecycleStatus.isDead`): no live worker,
+<a id="L95"></a>  95    /// nothing coming back on its own, safe to reap regardless of pressure.
+<a id="L96"></a>  96    [&lt;RequireQualifiedAccess&gt;]
+<a id="L97"></a>  97    type SessionMemoryStatus =
+<a id="L98"></a>  98      | Active
+<a id="L99"></a>  99      | Idle of idleFor: TimeSpan
+<a id="L100"></a> 100      | Dead
+<a id="L101"></a> 101  
+<a id="L102"></a> 102    type SessionSnapshot = {
+<a id="L103"></a> 103      Id: string
+<a id="L104"></a> 104      Status: SessionMemoryStatus
+<a id="L105"></a> 105      /// True for the session currently being viewed or evaluated — never a
+<a id="L106"></a> 106      /// shedding target, at any pressure level. See the module doc comment.
+<a id="L107"></a> 107      IsUserActive: bool
+<a id="L108"></a> 108    }
+<a id="L109"></a> 109  
+<a id="L110"></a> 110    type MachineStats = {
+<a id="L111"></a> 111      DaemonRssBytes: int64
+<a id="L112"></a> 112      MachineAvailableBytes: int64
+<a id="L113"></a> 113      MachineTotalBytes: int64
+<a id="L114"></a> 114    }
+<a id="L115"></a> 115  
+<a id="L116"></a> 116    /// One action this policy can prescribe. The caller executes these; this
+<a id="L117"></a> 117    /// module only ever decides, never touches a process or a session itself.
+<a id="L118"></a> 118    [&lt;RequireQualifiedAccess&gt;]
+<a id="L119"></a> 119    type ShedAction =
+<a id="L120"></a> 120      /// Release retained state for sessions that are already gone — always
+<a id="L121"></a> 121      /// safe, at any pressure level.
+<a id="L122"></a> 122      | ReapDeadSessions of ids: string list
+<a id="L123"></a> 123      /// Stop these sessions, oldest-idle first — only ever non-active ones.
+<a id="L124"></a> 124      | StopIdleSessions of ids: string list
+<a id="L125"></a> 125      /// Refuse a new session outright, with a reason fit to show a user or an
+<a id="L126"></a> 126      /// agent (this IS the &quot;clear reason&quot; every refusal must carry).
+<a id="L127"></a> 127      | RefuseNewSessions of reason: string
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    type Decision = {
+<a id="L130"></a> 130      Level: MemoryPressure
+<a id="L131"></a> 131      /// In application order: reap, then stop, then refuse. Empty when there
+<a id="L132"></a> 132      /// is nothing to do at all (no dead sessions, `Normal` level).
+<a id="L133"></a> 133      Actions: ShedAction list
+<a id="L134"></a> 134      /// Present exactly when `Actions` is non-empty — the evidence a health
+<a id="L135"></a> 135      /// payload or a log line should carry alongside any of them.
+<a id="L136"></a> 136      Reason: string option
+<a id="L137"></a> 137    }
+<a id="L138"></a> 138  
+<a id="L139"></a> 139    let private availableFracOf (m: MachineStats) : float =
+<a id="L140"></a> 140      match m.MachineTotalBytes with
+<a id="L141"></a> 141      | 0L -&gt; 1.0
+<a id="L142"></a> 142      | total -&gt; float m.MachineAvailableBytes / float total
+<a id="L143"></a> 143  
+<a id="L144"></a> 144    let private idleDurationOf =
+<a id="L145"></a> 145      function
+<a id="L146"></a> 146      | SessionMemoryStatus.Idle d -&gt; Some d
+<a id="L147"></a> 147      | SessionMemoryStatus.Active
+<a id="L148"></a> 148      | SessionMemoryStatus.Dead -&gt; None
+<a id="L149"></a> 149  
+<a id="L150"></a> 150    /// The one decision function. Pure: same `current`, `m`, `sessions` in,
+<a id="L151"></a> 151    /// same `Decision` out, every time — replayable and DST-able exactly like
+<a id="L152"></a> 152    /// `HealthAnomaly.step`.
+<a id="L153"></a> 153    /// `step` with a floor under the level: what the daemon&#39;s OWN footprint says (`MemoryPressure.ofFootprint`) and why.
+<a id="L154"></a> 154    /// The level is the worse of that and the machine&#39;s, so a daemon whose heap sits at the limit the GC may commit,
+<a id="L155"></a> 155    /// or whose heap is mostly swapped out, refuses new sessions with a reason while the machine still has room.
+<a id="L156"></a> 156    let stepWithFloor (t: Thresholds) (floor: MemoryPressure) (floorWhy: string) (current: MemoryPressure) (m: MachineStats) (sessions: SessionSnapshot list) : Decision =
+<a id="L157"></a> 157      let availableFrac = availableFracOf m
+<a id="L158"></a> 158      let machineLevel = nextLevel t current availableFrac
+<a id="L159"></a> 159      let level = MemoryPressure.worseOf machineLevel floor
+<a id="L160"></a> 160  
+<a id="L161"></a> 161      // Reaping is NOT gated on level: a dead session&#39;s retained state is
+<a id="L162"></a> 162      // never worth keeping, whether the box is starving or has 90% free.
+<a id="L163"></a> 163      let deadIds =
+<a id="L164"></a> 164        sessions
+<a id="L165"></a> 165        |&gt; List.filter (fun s -&gt; s.Status = SessionMemoryStatus.Dead)
+<a id="L166"></a> 166        |&gt; List.map (fun s -&gt; s.Id)
+<a id="L167"></a> 167      let reap =
+<a id="L168"></a> 168        match deadIds with
+<a id="L169"></a> 169        | [] -&gt; []
+<a id="L170"></a> 170        | ids -&gt; [ ShedAction.ReapDeadSessions ids ]
+<a id="L171"></a> 171  
+<a id="L172"></a> 172      // Oldest-idle-first, and never a session the caller marked active.
+<a id="L173"></a> 173      let idleOldestFirst =
+<a id="L174"></a> 174        sessions
+<a id="L175"></a> 175        |&gt; List.filter (fun s -&gt; not s.IsUserActive)
+<a id="L176"></a> 176        |&gt; List.choose (fun s -&gt;
+<a id="L177"></a> 177          idleDurationOf s.Status
+<a id="L178"></a> 178          |&gt; Option.filter (fun idleFor -&gt; idleFor &gt;= t.IdleAfter)
+<a id="L179"></a> 179          |&gt; Option.map (fun idleFor -&gt; s.Id, idleFor))
+<a id="L180"></a> 180        |&gt; List.sortByDescending snd
+<a id="L181"></a> 181        |&gt; List.map fst
+<a id="L182"></a> 182  
+<a id="L183"></a> 183      let stop =
+<a id="L184"></a> 184        match level with
+<a id="L185"></a> 185        | MemoryPressure.Tight
+<a id="L186"></a> 186        | MemoryPressure.Critical when not idleOldestFirst.IsEmpty -&gt; [ ShedAction.StopIdleSessions idleOldestFirst ]
+<a id="L187"></a> 187        | _ -&gt; []
+<a id="L188"></a> 188  
+<a id="L189"></a> 189      let refuse =
+<a id="L190"></a> 190        match level with
+<a id="L191"></a> 191        | MemoryPressure.Critical when machineLevel &lt;&gt; MemoryPressure.Critical -&gt;
+<a id="L192"></a> 192          [ ShedAction.RefuseNewSessions(sprintf &quot;%s — stop unused sessions, or restart the daemon once its work is saved, and retry&quot; floorWhy) ]
+<a id="L193"></a> 193        | MemoryPressure.Critical -&gt;
+<a id="L194"></a> 194          [ ShedAction.RefuseNewSessions(
+<a id="L195"></a> 195              sprintf
+<a id="L196"></a> 196                &quot;%.1f%% of machine memory available (at or below the %.0f%% floor) — wait for memory to free up or stop unused sessions and retry&quot;
+<a id="L197"></a> 197                (availableFrac * 100.0)
+<a id="L198"></a> 198                (t.RefuseEnterFrac * 100.0)
+<a id="L199"></a> 199            ) ]
+<a id="L200"></a> 200        | _ -&gt; []
+<a id="L201"></a> 201  
+<a id="L202"></a> 202      let actions = reap @ stop @ refuse
+<a id="L203"></a> 203      let reason =
+<a id="L204"></a> 204        match actions with
+<a id="L205"></a> 205        | [] -&gt; None
+<a id="L206"></a> 206        | _ -&gt; Some(sprintf &quot;memory pressure level=%A, %.1f%% of machine memory available&quot; level (availableFrac * 100.0))
+<a id="L207"></a> 207      { Level = level; Actions = actions; Reason = reason }
+<a id="L208"></a> 208  
+<a id="L209"></a> 209    /// The machine-only decision: no floor from the daemon&#39;s own footprint.
+<a id="L210"></a> 210    let step (t: Thresholds) (current: MemoryPressure) (m: MachineStats) (sessions: SessionSnapshot list) : Decision =
+<a id="L211"></a> 211      stepWithFloor t MemoryPressure.Normal &quot;&quot; current m sessions
+<a id="L212"></a> 212  
+</pre></body></html>

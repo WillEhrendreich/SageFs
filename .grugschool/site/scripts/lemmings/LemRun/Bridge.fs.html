@@ -1,0 +1,105 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemRun/Bridge.fs</title></head><body>
+<p><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Bridge.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// The SageFs the lemming gets: the `sagefs mcp` stdio bridge in its MCP registration, which attaches
+<a id="L2"></a>   2  /// to the shared daemon (the person running the harness owns that daemon, and the harness never
+<a id="L3"></a>   3  /// starts or stops it).
+<a id="L4"></a>   4  ///
+<a id="L5"></a>   5  ///   SAGEFS_LEMMING_BIN unset      &lt;main checkout&gt;/SageFs/bin/Release/net11.0/SageFs.dll
+<a id="L6"></a>   6  ///   SAGEFS_LEMMING_BIN=published  the global tool `sagefs`, a baseline
+<a id="L7"></a>   7  ///   SAGEFS_LEMMING_BIN=&lt;path&gt;     a SageFs.dll, or a directory holding one
+<a id="L8"></a>   8  ///
+<a id="L9"></a>   9  /// A dev build is copied ONCE into the store, keyed by its version (which names the commit) and
+<a id="L10"></a>  10  /// the hash of its dll, and mounted read-only into every sandbox that uses it. Not into each run:
+<a id="L11"></a>  11  /// that was hundreds of MB of tmpfs per run, never removed. A rebuild is a new key, so a trial in
+<a id="L12"></a>  12  /// progress still cannot change.
+<a id="L13"></a>  13  module LemRun.Bridge
+<a id="L14"></a>  14  
+<a id="L15"></a>  15  open System
+<a id="L16"></a>  16  open System.Diagnostics
+<a id="L17"></a>  17  open System.IO
+<a id="L18"></a>  18  open LemRun.Failure
+<a id="L19"></a>  19  open LemScore.Provenance
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// Which SageFs the bridge is.
+<a id="L22"></a>  22  type Source =
+<a id="L23"></a>  23    | Published
+<a id="L24"></a>  24    | DevBuild of dll: string
+<a id="L25"></a>  25  
+<a id="L26"></a>  26  let private defaultDll () = Path.Combine(Env.mainCheckout (), &quot;SageFs&quot;, &quot;bin&quot;, &quot;Release&quot;, &quot;net11.0&quot;, &quot;SageFs.dll&quot;)
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  let sourceFromEnv () : Source =
+<a id="L29"></a>  29    match Env.var &quot;SAGEFS_LEMMING_BIN&quot; with
+<a id="L30"></a>  30    | Some &quot;published&quot; -&gt; Published
+<a id="L31"></a>  31    | None -&gt; DevBuild (defaultDll ())
+<a id="L32"></a>  32    | Some p when Directory.Exists p -&gt; DevBuild (Path.Combine(p, &quot;SageFs.dll&quot;))
+<a id="L33"></a>  33    | Some p -&gt; DevBuild p
+<a id="L34"></a>  34  
+<a id="L35"></a>  35  /// How a run uses SageFs.
+<a id="L36"></a>  36  type Bridge =
+<a id="L37"></a>  37    { /// The command and arguments the MCP registration runs: `dotnet &lt;stored dll&gt; mcp`, or `sagefs mcp`.
+<a id="L38"></a>  38      Command: string list
+<a id="L39"></a>  39      Description: string
+<a id="L40"></a>  40      /// The bridge&#39;s own version, which may name a commit.
+<a id="L41"></a>  41      Version: string
+<a id="L42"></a>  42      /// The stored build the sandbox mounts read-only, when there is one.
+<a id="L43"></a>  43      Mount: string option
+<a id="L44"></a>  44      /// `daemon X; bridge &lt;description&gt;`, the line summary.json carries.
+<a id="L45"></a>  45      SagefsVersion: string }
+<a id="L46"></a>  46  
+<a id="L47"></a>  47  /// No bridge at all (an editor lemming has no MCP server): nothing to copy, nothing to compare.
+<a id="L48"></a>  48  let none (daemonVersion: string) : Bridge =
+<a id="L49"></a>  49    { Command = []; Description = &quot;&quot;; Version = &quot;unknown&quot;; Mount = None; SagefsVersion = sprintf &quot;daemon %s&quot; daemonVersion }
+<a id="L50"></a>  50  
+<a id="L51"></a>  51  /// The product version of a built dll, or &quot;unknown&quot;.
+<a id="L52"></a>  52  let dllVersion (dll: string) : string =
+<a id="L53"></a>  53    match FileVersionInfo.GetVersionInfo(dll).ProductVersion with
+<a id="L54"></a>  54    | null | &quot;&quot; -&gt; &quot;unknown&quot;
+<a id="L55"></a>  55    | v -&gt; v
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  /// Says it out loud when the bridge and the daemon are different commits: a protocol or tool-surface
+<a id="L58"></a>  58  /// difference would otherwise be blamed on the model or on SageFs. Refused when
+<a id="L59"></a>  59  /// LEM_REQUIRE_SAME_VERSION is set, a finding in summary.json otherwise.
+<a id="L60"></a>  60  let private checkSkew (daemonVersion: string) (bridgeVersion: string) : unit =
+<a id="L61"></a>  61    match compareBuilds daemonVersion bridgeVersion with
+<a id="L62"></a>  62    | SkewedBuild -&gt;
+<a id="L63"></a>  63      let bridge = versionOf bridgeVersion |&gt; Option.defaultValue &quot;unknown&quot;
+<a id="L64"></a>  64      say (sprintf &quot;VERSION SKEW: the lemming&#39;s bridge is %s but the shared daemon is %s.&quot; bridge daemonVersion)
+<a id="L65"></a>  65      say &quot;a difference in protocol or tools may be the skew, not the model. Rebuild master and restart the daemon, or point SAGEFS_LEMMING_BIN at the build the daemon runs.&quot;
+<a id="L66"></a>  66      match Env.isSet &quot;LEM_REQUIRE_SAME_VERSION&quot; with
+<a id="L67"></a>  67      | true -&gt; fail (ToolchainMissing &quot;refusing (LEM_REQUIRE_SAME_VERSION is set)&quot;)
+<a id="L68"></a>  68      | false -&gt; ()
+<a id="L69"></a>  69    | SameBuild | UnknownBuild -&gt; ()
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  /// Resolves the bridge, judges the skew BEFORE anything is copied (so a refusal leaves nothing
+<a id="L72"></a>  72  /// behind), then makes sure the build is in the store.
+<a id="L73"></a>  73  let prepare (source: Source) (daemonVersion: string) : Bridge =
+<a id="L74"></a>  74    match source with
+<a id="L75"></a>  75    | Published -&gt;
+<a id="L76"></a>  76      let first = (Proc.run (Proc.spec &quot;sagefs&quot; [ &quot;--version&quot; ]) None).Stdout.Split(&#39;\n&#39;) |&gt; Array.tryHead |&gt; Option.defaultValue &quot;&quot; |&gt; _.Trim()
+<a id="L77"></a>  77      let version = if first = &quot;&quot; then &quot;unknown&quot; else first
+<a id="L78"></a>  78      let description = sprintf &quot;published tool: %s&quot; version
+<a id="L79"></a>  79      checkSkew daemonVersion version
+<a id="L80"></a>  80      { Command = [ &quot;sagefs&quot;; &quot;mcp&quot; ]; Description = description; Version = (versionOf version |&gt; Option.defaultValue &quot;unknown&quot;)
+<a id="L81"></a>  81        Mount = None; SagefsVersion = sprintf &quot;daemon %s; bridge %s&quot; daemonVersion description }
+<a id="L82"></a>  82    | DevBuild dll -&gt;
+<a id="L83"></a>  83      match File.Exists dll with
+<a id="L84"></a>  84      | false -&gt; fail (ToolchainMissing (sprintf &quot;no SageFs.dll at %s (build master, or set SAGEFS_LEMMING_BIN)&quot; dll))
+<a id="L85"></a>  85      | true -&gt;
+<a id="L86"></a>  86        let version = dllVersion dll
+<a id="L87"></a>  87        checkSkew daemonVersion version
+<a id="L88"></a>  88        let key = Store.sanitize version + &quot;-&quot; + Store.hashFile dll 8
+<a id="L89"></a>  89        let sourceDir = Path.GetDirectoryName dll |&gt; Option.ofObj |&gt; Option.defaultValue &quot;.&quot;
+<a id="L90"></a>  90        match Store.ensure Env.storeRoot Store.Bridge key (fun dir -&gt; Store.copyTree sourceDir dir) with
+<a id="L91"></a>  91        | Error e -&gt; fail (ToolchainMissing e)
+<a id="L92"></a>  92        | Ok stored -&gt;
+<a id="L93"></a>  93          Store.collect Env.storeRoot Store.Bridge |&gt; List.iter (fun gone -&gt; say (sprintf &quot;removed an unused stored bridge: %s&quot; gone))
+<a id="L94"></a>  94          let description = sprintf &quot;dev build: %s&quot; version
+<a id="L95"></a>  95          { Command = [ &quot;dotnet&quot;; Path.Combine(stored, Path.GetFileName dll); &quot;mcp&quot; ]
+<a id="L96"></a>  96            Description = description
+<a id="L97"></a>  97            Version = (versionOf version |&gt; Option.defaultValue &quot;unknown&quot;)
+<a id="L98"></a>  98            Mount = Some stored
+<a id="L99"></a>  99            SagefsVersion = sprintf &quot;daemon %s; bridge %s&quot; daemonVersion description }
+<a id="L100"></a> 100  
+</pre></body></html>

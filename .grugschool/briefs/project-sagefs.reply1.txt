@@ -1,0 +1,628 @@
+=== sagefs-boot explains SageFs/Program.fs,SageFs/DaemonMode.fs ===
+---
+tier: 3
+concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
+covers: SageFs/Program.fs, SageFs/DaemonMode.fs
+---
+
+# boot settles the machine before any wait is read
+
+## why
+
+SageFs scales its waits to the machine it runs on. The tier is read once, by the module that owns every wait: `let machineTier : MachineTier = MachineTier.current ()` (SageFs.Core/Timeouts.fs:87#MachineTier.current). Each scaled wait then goes through `forMachine`, which multiplies a Fast baseline by that tier (SageFs.Core/Timeouts.fs:94#scaleWait). F# initialises a module value on first use and keeps it. The snapshot must exist before the first read, or the process keeps the default tier for its whole life.
+
+The boot puts the settings in place in a top-level `do` in the last file (SageFs/Program.fs:13#binding). A `do` there runs at entry, in order, ahead of every binding in the file and ahead of `main`. It reads the saved settings (SageFs/Program.fs:32#resolveSaved), works out the tier (SageFs/Program.fs:33#MachineTier), and installs the snapshot (SageFs/Program.fs:36#SettingsSnapshot). Help and version skip that work, because they wait for nothing (SageFs/Program.fs:18#touches).
+
+The order came from a failure. A first version did the work inside `main`, and the daemon's own log said the waits had been read first (SageFs/Program.fs:14#said). A `do` placed in an earlier file stayed uninitialised until something in that file was used (SageFs/Program.fs:15#established). Asking `DaemonState` for the data directory also read `Timeouts`, through that module's static values (SageFs/Program.fs:17#static). `DataDirChoice.dataDirectory` touches neither, so the boot calls that instead.
+
+The port has one owner for the same reason. `DaemonPort` exists because the watchdog and the stdio bridge must reach one answer (SageFs.Core/DaemonPort.fs:5#watchdog). `resolveMcpPort` calls it (SageFs/Program.fs:84#DaemonPort.resolve). A plain `sagefs`, and a flag naming the configured port, both get the daemon everyone shares (SageFs.Core/DaemonPort.fs:48#shares). Only a flag naming something else starts a daemon of the caller's own.
+
+The command line is a closed set. The union names the words `sagefs` knows, and anything else that is not a flag is refused (SageFs/Program.fs:159#Anything). The full list is read off the union by reflection (SageFs/Program.fs:205#GetUnionCases), so a new case cannot be left out of the refusal. A near miss gets a suggestion at a small edit radius (SageFs/Program.fs:215#character), and an unknown word is refused, because starting a daemon for a typo leaves a terminal hanging on a process that never returns (SageFs/Program.fs:153#leaves).
+
+Temp cleanup fails closed. A directory is removed only when its recorded owner pid is provably gone, and one whose liveness cannot be determined is left alone (SageFs/DaemonMode.fs:157#determined). The daemon records its own pid in its data directory (SageFs/DaemonMode.fs:266#writeOwnerPid). The sweep runs once at startup (SageFs/DaemonMode.fs:180#OrphanTempDirSweep.sweep) and again on a timer (SageFs/DaemonMode.fs:4394#orphanTempDirSweepTimerRef.Change), so a long-lived daemon does not sit beside a dead process's leak.
+
+## what breaks
+
+A module-level value that reads `Timeouts` in an earlier file fixes every wait at the default tier before the snapshot lands. The daemon reports what it resolved at startup (SageFs/DaemonMode.fs:2203#MachineStartup.current) and logs the mismatch only when the tier it read differs from that one, so a fast machine hides the mistake.
+
+Asking `DaemonState` for the data directory during boot reads `Timeouts` through its statics. A slow machine then runs with fast-machine waits for as long as the process lives.
+
+A second port resolver gives the watchdog and the stdio bridge different answers. A client reaches one daemon while the bridge watches another.
+
+A verb left out of the union-derived list drops out of the refusal and out of the suggestion, so a person reading the message sees a shorter command set than the binary has.
+
+A sweep that removes a directory with no marker deletes a live daemon's data. The fail-closed rule is the only thing between a stale name and a live process.
+
+This page does not claim the tier is measured correctly. `MachineProfile` decides the tier; this page covers where the decision has to land before anything reads it.
+
+## where it fits
+
+Read `.grugschool/start.md` first. Then take `SageFs/Program.fs` from the top-level `do` through `DaemonPort` and `CliCommand`, and `SageFs/DaemonMode.fs` from `sweepOrphanedTempDirs` through the timer that repeats it. This topic explains the process that owns the sessions, before any message exists. The loop topic starts at the model and the message, and the MCP topic starts at the tool call that routes into a session.
+
+## try it
+
+Follow the settings first. Print the two definitions the whole scheme rests on:
+
+```proof
+sed -n '84,94p' SageFs.Core/Timeouts.fs
+---
+  /// The tier in force for this process, read once from `SAGEFS_MACHINE_TIER` through `SettingsInForce`. Unset
+  /// means `Fast`, the values as written here. The daemon works the tier out (MachineProfile.fs) and puts it in
+  /// its snapshot before anything reads this, and hands the snapshot to every worker it starts.
+  let machineTier : MachineTier = MachineTier.current ()
+
+  /// No wait for the machine is scaled past this: beyond an hour a wait is a hang, not a slow machine. A
+  /// wait that is already longer as written is kept as written, never shortened.
+  let scaledWaitCeiling = TimeSpan.FromHours(1.0)
+
+  /// A wait for the machine whose value `baseline` is for a `Fast` machine.
+  let private forMachine (baseline: TimeSpan) : TimeSpan = MachineTier.scaleWait scaledWaitCeiling machineTier baseline
+```
+
+`machineTier` is one value for the process, so the snapshot has to win the race with the first read.
+
+Now print the check the daemon makes at startup:
+
+```proof
+sed -n '2206,2209p' SageFs/DaemonMode.fs
+---
+    match Timeouts.machineTier = resolution.Tier with
+    | true -> ()
+    | false ->
+      log.LogWarning("Timeouts were read before the machine tier was established, so they are scaled for {Read} and not for {Tier}.", MachineTier.toString Timeouts.machineTier, MachineTier.toString resolution.Tier)
+```
+
+The check logs only when the two tiers differ. A Fast machine that read the waits early reads Fast, resolves Fast, and stays quiet. The line appears when the snapshot names a tier the first read did not see: a machine whose profile rates it slower than Fast, or a tier a person saved on the Settings page (SageFs/Program.fs:29#choice). There the daemon prints the line in the window above, with both tiers named: the one the waits were scaled for, and the one the machine resolved.
+
+The port rule compares against the configured port, never against the flag alone:
+
+```proof
+sed -n '51,55p' SageFs.Core/DaemonPort.fs
+---
+  let hasOwnPortWith (configuredPort: int) (args: string list) : bool =
+    resolveWith configuredPort args <> configuredPort
+
+  /// `hasOwnPortWith`, with the configured port read for you.
+  let hasOwnPort (args: string list) : bool = hasOwnPortWith (configured ()) args
+```
+
+Change `<>` to `=` and every plain `sagefs` becomes a daemon of its own. That is the second-daemon bug the comparison exists to stop.
+
+The verb list is read off the union, so the refusal cannot go stale:
+
+```proof
+sed -n '203,209p' SageFs/Program.fs
+---
+  /// Every case, read off the union so a new verb cannot be left out of the refusal's list.
+  let all : Verb list =
+    Microsoft.FSharp.Reflection.FSharpType.GetUnionCases typeof<Verb>
+    |> Array.map (fun case -> Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(case, [||]) :?> Verb)
+    |> List.ofArray
+
+  let tryParse (word: string) : Verb option = all |> List.tryFind (fun verb -> text verb = word)
+```
+
+Add a case to the union and it appears in the refusal with no second edit.
+
+The sweep's rule is written where the sweep is defined:
+
+```proof
+sed -n '148,163p' SageFs/DaemonMode.fs
+---
+/// Reclaims temp-root directories any SageFs process may have leaked when it
+/// died before its own `finally`/`Exited` handler could run: private
+/// self-host launch roots (`sagefs-host-adopt-*`, ~680-835MB each) and
+/// isolated test data dirs (`sagefs-test/<guid>`, one per test-spawned
+/// daemon's `SAGEFS_DATA_DIR`) — the exact two families that took a machine
+/// down by filling a 32GB /tmp tmpfs (13 launch roots ≈ 9.5GB, plus 449
+/// stale test data dirs). Fail-closed like `ShadowCopy.cleanupStaleDirs`:
+/// only a directory whose recorded owner pid is provably gone is ever
+/// removed; a directory with no marker, a live owner, or an owner whose
+/// liveness cannot be determined is always left alone.
+///
+/// Run once at startup — so ANY daemon starting after a hard-killed one
+/// reclaims its mess, without depending on that daemon ever running code
+/// again — and re-run periodically, so a single long-lived daemon does not
+/// sit next to another dead process's leak for its whole uptime.
+let sweepOrphanedTempDirs (log: ILogger) : unit =
+```
+
+The pid that makes the rule decidable is written when the data directory is made, and the timer re-runs the sweep:
+
+```proof
+sed -n '261,266p' SageFs/DaemonMode.fs
+---
+      // Record this daemon as the owner of its own data dir — the ground
+      // truth a LATER daemon's sweepOrphanedTempDirs proves liveness
+      // against when `dir` is an isolated `sagefs-test/<guid>` throwaway
+      // (SAGEFS_DATA_DIR). Harmless (and never a sweep target) on a real
+      // ~/.SageFs.
+      OrphanTempDirSweep.writeOwnerPid dataDirOwnerMarkerFileName dir Environment.ProcessId
+```
+
+```proof
+sed -n '4394,4400p' SageFs/DaemonMode.fs
+---
+        try orphanTempDirSweepTimerRef.Change(orphanTempDirSweepIntervalMs, System.Threading.Timeout.Infinite) |> ignore
+        with :? System.ObjectDisposedException -> ()
+  let orphanTempDirSweepTimer =
+    let t = new System.Threading.Timer(
+      System.Threading.TimerCallback(orphanTempDirSweepCallback),
+      null, orphanTempDirSweepIntervalMs, System.Threading.Timeout.Infinite)
+    orphanTempDirSweepTimerRef <- t
+```
+
+Delete the marker write and every later sweep sees an owner it cannot identify, so it leaves the directory in place. The fail-closed rule keeps the live ones, and a missing marker also keeps the dead ones forever.
+
+=== sagefs-dashboard explains SageFs/DashboardTypes.fs,SageFs/DashboardFragments.fs,SageFs/Dashboard.fs,SageFs/dashboard.css ===
+---
+tier: 4
+concepts: one-morph, escape-once, name-the-session, theme-vars
+covers: SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs, SageFs/Dashboard.fs, SageFs/dashboard.css
+---
+
+# the page is a render of state, and every mutating route names its session
+
+## why
+
+The dashboard is rendered from state, whole, on every push (SageFs/Dashboard.fs:8#PRINCIPLE). One main region goes out, and Datastar diffs it (SageFs/Dashboard.fs:9#diffs). `pushState` builds the node once and sends that node once (SageFs/Dashboard.fs:25#calls). A complete render cannot leave a stale fragment, because no fragment survives a push. It also removes a class of bug: nobody has to decide which element changed.
+
+Computed text reaches the document through one encoder. `Encode.html` turns the five characters that can open a tag, close a quoted attribute or start an entity into entities (SageFs/DashboardSinks.fs:37#five). `htmlEscape` delegates to it (SageFs/DashboardFragments.fs:32#security), and `attrEnc` uses the same function for attribute values. A structural test pins every exception by file, prefix and exact count, so a second unescaped path fails the build (SageFs.Tests/DashboardEscapingTests.fs:157#exceptions). The pinned sinks are the `trustedSinks` list: one row per sink, with the exact text that follows `Text.raw`, a count and a reason. The theme variables are one row of it (SageFs.Tests/DashboardEscapingTests.fs:178#toCssVariables), and the inline script blocks are another. That list is a short register of reviewed sinks. It is not a general escape hatch.
+
+Session choice is a decision. A mutating, session-scoped route takes an explicit session id, and resolution is delegated to the shared pure function (SageFs/DashboardTypes.fs:31#Resolution). The ambiguous case refuses, because most-recently-active is the ambient guess that caused the bug (SageFs/DashboardTypes.fs:101#unambiguous). One session and no id still succeeds, which keeps the single-client case working. Several sessions and no id refuse, and the refusal carries the candidates (SageFs/DashboardTypes.fs:104#isEmpty). A condition the resolver cannot raise fails loudly instead of answering "act on a session" (SageFs/DashboardTypes.fs:137#invalidArg).
+
+Theme is data too. The stylesheet holds Kanagawa fallbacks that the `<style id="theme-vars">` element overrides once SSE arrives (SageFs/dashboard.css:11#overridden). Secondary text is set in a colour checked for AA contrast on all three surfaces it sits on (SageFs/dashboard.css:19#surfaces). The theme element is rendered from the preset table (SageFs/DashboardFragments.fs:140#toCssVariables), so one element repaints every surface that reads a variable.
+
+## what breaks
+
+A per-element patch reintroduces the question the whole design removes: which element changed. A missed target leaves the page inconsistent with the model, and the browser console fills with patch errors.
+
+A second escaping path lets one fragment ship an unescaped computed string. The safe path already exists, so the second path only adds a place to forget, and the sink test fails until the new sink is pinned by name.
+
+A mutating route that falls back to the active pointer lands on another client's session when two clients are connected. The refusal tells the caller which sessions exist, so the caller can name one.
+
+A colour written into a fragment bypasses the theme variables, so it keeps its old value when the theme changes. Put colours in the root variables.
+
+## where it fits
+
+Read `.grugschool/start.md` first. Then take `SageFs/DashboardTypes.fs` for the routing decision, `SageFs/DashboardFragments.fs` for the fragment builders, `SageFs/Dashboard.fs` for the shell and the push, and `SageFs/dashboard.css` for the variables. This topic sits between the Elm model and the browser: the model supplies the snapshot, the fragments render it, and the SSE morph replaces the main region. The loop topic explains the model the snapshot comes from.
+
+## try it
+
+Print the push: one render, one send.
+
+```proof
+sed -n '1779,1785p' SageFs/Dashboard.fs
+---
+          let mainNode = renderMainContentIn layoutView snap
+          let mainHtml = renderNode mainNode
+          match mainHtml = lastPushedMain with
+          | true -> () // no-change tick — nothing to send
+          | false ->
+            lastPushedMain <- mainHtml
+            do! ssePatchNode ctx mainNode
+```
+
+A second `ssePatchNode` call in this function is a per-element patch. Add one and the page can disagree with the model between two pushes.
+
+Print the encoder the whole dashboard shares:
+
+```proof
+sed -n '36,51p' SageFs/DashboardSinks.fs
+---
+module Encode =
+  /// Text for an HTML attribute value or a text node: the five characters HTML gives meaning to become entities.
+  let html (text: string) : string =
+    match String.IsNullOrEmpty text || text.IndexOfAny([| '&'; '<'; '>'; '"'; '\'' |]) < 0 with
+    | true -> (match isNull text with | true -> "" | false -> text)
+    | false ->
+      let sb = System.Text.StringBuilder(text.Length + 16)
+      for c in text do
+        match c with
+        | '&' -> sb.Append("&amp;") |> ignore
+        | '<' -> sb.Append("&lt;") |> ignore
+        | '>' -> sb.Append("&gt;") |> ignore
+        | '"' -> sb.Append("&quot;") |> ignore
+        | '\'' -> sb.Append("&#39;") |> ignore
+        | c -> sb.Append(c) |> ignore
+      sb.ToString()
+```
+
+Five characters, and every other character passes through unchanged. That is why an emoji, a middle dot or an accent survives the page byte for byte.
+
+Print the test that keeps the exception list exact:
+
+```proof
+sed -n '173,181p' SageFs.Tests/DashboardEscapingTests.fs
+---
+let private trustedSinks = [
+  { File = "Dashboard.fs"; Prefix = " (sprintf \"\"\""; Count = 3
+    Why = "inline <script> blocks; interpolate DomIds constants only (the old connectionMonitorScript fetch-monkeypatch block was removed for the SSE-heartbeat disconnect indicator, and the output auto-scroll MutationObserver went when the panel got Datastar-driven chat-style following)" }
+  { File = "Dashboard.fs"; Prefix = " fontFaceCss"; Count = 1
+    Why = "@font-face CSS built from constant weights and the embedded-font URLs only" }
+  { File = "DashboardFragments.fs"; Prefix = " (sprintf \":root { %s }\" (Theme.toCssVariables config))"; Count = 1
+    Why = "theme CSS variables built from ThemePresets" }
+  { File = "DashboardFragments.fs"; Prefix = " (htmlEscape s)"; Count = 1
+    Why = "textEnc — the single escaped-text constructor" }
+```
+
+The window prints the head of the list: four of its six rows. The test fails when any prefix is used a different number of times. A new computed `Text.raw` is a new row with a reason, or the build stops.
+
+Print the branch that refuses to guess a session:
+
+```proof
+sed -n '99,105p' SageFs/DashboardTypes.fs
+---
+    | None ->
+      match sessions with
+      // Single client, single session: unambiguous, so this must keep working.
+      | [ single ] -> Ok(SageFs.WorkerProtocol.SessionId.value single.Id)
+      // Several sessions: refuse rather than read the ambient pointer.
+      | _ when List.isEmpty sessions -> Error SageFsError.NoActiveSessions
+      | many -> Error (SageFsError.AmbiguousSessions (describe many))
+```
+
+Read the last arm as the rule: more than one session and no id is a refusal with the candidates in hand.
+
+Print the theme element:
+
+```proof
+sed -n '133,141p' SageFs/DashboardFragments.fs
+---
+let renderThemeVars (themeName: string) =
+  let config =
+    ThemePresets.all
+    |> List.tryFind (fun (n, _) -> n = themeName)
+    |> Option.map snd
+    |> Option.defaultValue Theme.defaults
+  Elem.style [ Attr.id DomIds.ThemeVars ] [
+    Text.raw (sprintf ":root { %s }" (Theme.toCssVariables config))
+  ]
+```
+
+This is one of the pinned sinks, and it is safe for one reason: the text comes from `ThemePresets` and `Theme.toCssVariables`, never from a session or a path.
+
+=== sagefs-loop explains SageFs/SageFsApp.fs,SageFs/SageFsEffectHandler.fs ===
+---
+tier: 4
+concepts: one-message, effect-edge, bounded-summary, source-bound
+covers: SageFs/SageFsApp.fs, SageFs/SageFsEffectHandler.fs
+---
+
+# one message in, one effect edge out
+
+## why
+
+SageFs runs a user interface, a file watcher, a test runner and a set of workers in one daemon. One rule keeps that manageable: every state change is a value. A keystroke, a worker reply and a debounce tick all arrive as the same message type (SageFs/SageFsApp.fs:155#unified). The same type carries user actions and system events. `update` takes the model and one message and returns a new model with a list of effects. A test calls it with plain values and reads the answer, so ordering becomes data a person can inspect.
+
+Impure work sits outside that function. The model returns effect values (SageFs/SageFsApp.fs:205#Side), and the effect handler is the impure edge of the loop (SageFs/SageFsEffectHandler.fs:12#interprets). The handler interprets each effect against dependencies it is given. Those dependencies arrive as a record the caller supplies (SageFs/SageFsEffectHandler.fs:94#Dependencies). The record's own comment names the seam (SageFs/SageFsEffectHandler.fs:95#between). Results come back as messages, so the loop closes with values on both ends.
+
+The same discipline applies to memory. `PendingRunSummary` exists for one consumer, the run-complete line, so it keeps counts (SageFs/SageFsApp.fs:62#outcomes). The old array of every result grew without bound when a completion event never arrived (SageFs/SageFsApp.fs:63#retaining). The aggregate caps the distinct reasons it keeps (SageFs/SageFsApp.fs:87#retained). The boundary matters: this claim covers the summary. The per-test truth lives in `LiveTesting.TestState`, keyed by test id and bounded by the number of tests (SageFs/SageFsApp.fs:69#authoritative). The summary was the unbounded copy, not the store.
+
+One hook carries the fact that a session holds a particular text. The blob id is computed over the text the session took (SageFs/SageFsEffectHandler.fs:54#computed). Reading the file would record a different fact for an unsaved buffer, which is why the file-hashing helper is the wrong tool here (SageFs/SageFsEffectHandler.fs:57#hashObject). The header counts bytes, because git hashes bytes (SageFs/SageFsEffectHandler.fs:62#chars). The hash is computed and lowered to match git's own spelling (SageFs/SageFsEffectHandler.fs:72#ComputeHash).
+
+## what breaks
+
+A view that writes model fields splits ordering across two places. Two events that arrived in one order can land in another, and a replay of the same messages gives a different screen.
+
+A worker callback that calls a model setter runs on a pool thread, so its write can land between two updates. The interleaving changes per run.
+
+Impure work inside `update` makes every test need a real directory or a real worker. The cheap test is gone at the first such call.
+
+Retaining results for a summary ties memory to run length. A run whose completion event goes missing has no drain, so the list keeps every result body. Keep counts, and cap the reason list.
+
+Hashing the file for a source-bound note records a fact the session never took. The editor buffer is often ahead of the disk, so the note points at text nobody evaluated. Hash the exact string that went into the session.
+
+## where it fits
+
+Read `.grugschool/start.md` first. Then read `SageFs/SageFsApp.fs` from the message type through `update`, and `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through the handler. This topic sits under the daemon: the dashboard renders the model, the MCP surface dispatches messages into it, and the boot topic explains how the process is set up before the first message arrives. The worker messages the handler turns into loop messages are defined in `SageFs.Core/WorkerProtocol.fs`.
+
+## try it
+
+Print the message type. Every arm is an event the loop can receive:
+
+```proof
+sed -n '167,173p' SageFs/SageFsApp.fs
+---
+[<RequireQualifiedAccess>]
+type SageFsMsg =
+  | Editor of EditorAction
+  | Event of TuiEvent
+  /// Internal only: queue buffering for several streamed TestResultsBatch payloads.
+  /// Lets one Elm drain pay one derived-state refresh while preserving every raw result.
+  | BufferedTestResults of BufferedTestResultsPayload
+```
+
+A new kind of event is a new arm here. A callback that mutates the model directly is a second path, and the replay property stops holding.
+
+Print the dependencies the handler takes, which are the whole impure edge:
+
+```proof
+sed -n '94,99p' SageFs/SageFsEffectHandler.fs
+---
+/// Dependencies the effect handler needs — injected, not hard-coded.
+/// This is the seam between pure Elm and impure infrastructure.
+type EffectDeps = {
+  /// Resolve which session to target
+  ResolveSession: SessionId option -> Result<SessionOperations.SessionResolution, SageFsError>
+  /// Get the proxy for a session
+```
+
+Add a worker call to `update` and the record loses its purpose: every test of the pure core now needs the thing the record was there to replace.
+
+Print the aggregate that keeps a long run flat:
+
+```proof
+sed -n '72,84p' SageFs/SageFsApp.fs
+---
+type PendingRunSummary = {
+  Passed: int
+  Failed: int
+  Skipped: int
+  /// Total results observed this run — the "N of M never reported" denominator.
+  Total: int
+  TotalDurationMs: float
+  /// Count of results that ended without reporting (NoResult).
+  NeverReportedCount: int
+  /// Distinct never-reported reasons for the summary text, capped so a run that
+  /// produces many distinct TransportFailed messages cannot grow this unbounded.
+  NeverReportedReasons: Features.LiveTesting.NoResultReason list
+}
+```
+
+Four integers and a capped list hold the whole summary. No field keeps a test result. Raise the cap to a very large number and a run with many distinct transport failures grows the list again.
+
+Print the hash that records what the session holds:
+
+```proof
+sed -n '57,74p' SageFs/SageFsEffectHandler.fs
+---
+  /// `CohortGit.hashObject` reads a FILE, which is the wrong tool here — the text
+  /// being BOUND into a session is an editor buffer, usually not yet saved, so
+  /// hashing the disk would record a fact the session never took. Hashing the text
+  /// is what makes the record say what the session holds.
+  ///
+  /// Bytes, not chars: git hashes bytes, and the two differ for anything non-ASCII.
+  let gitBlobIdOfText (text: string) : string =
+    let bytes = Text.Encoding.UTF8.GetBytes(text)
+    use sha = SHA1.Create()
+    // git hashes "blob <byte-length>" then a NUL, then the bytes. The separator MUST be
+    // the NUL character 0uy — `\0` inside a printf format string is a literal backslash
+    // and zero, which is a header no git has ever emitted and therefore yields a blob id
+    // that matches nothing. Compared against `git hash-object` on this exact text:
+    //   git:  1b099ca4263240dd6249e074dcecccae1517d19d
+    let header = Text.Encoding.ASCII.GetBytes(sprintf "blob %d%c" bytes.Length (char 0))
+    sha.ComputeHash(Array.append header bytes)
+    |> Convert.ToHexString
+    |> fun hex -> hex.ToLowerInvariant()
+```
+
+Swap the text for `File.ReadAllText` and the note starts describing the disk. A saved buffer hides that; an unsaved one makes the note point at text nobody evaluated.
+
+=== sagefs-live-tweaks explains SageFs/LiveBindingsTweakView.fs ===
+---
+tier: 4
+concepts: state-said-once, signal-not-morph, stale-refusal
+covers: SageFs/LiveBindingsTweakView.fs
+---
+
+# a row says what it knows, and the file has the last word
+
+## why
+
+A live binding row shows what it knows and offers the one control that can change it. The persistence state is said in words by one exhaustive function, so a state cannot be added without deciding how it reads (SageFs/LiveBindingsTweakView.fs:2#persistence). That function also decides the tone and the sentence of advice beside the label. A row that cannot be tweaked says why, instead of showing a control that does nothing (SageFs/LiveBindingsTweakView.fs:3#deciding). The reader gets a page where every control has a reason to be there.
+
+What the person is dragging lives in a client signal. The controls are Datastar's typed helpers and nothing else (SageFs/LiveBindingsTweakView.fs:5#helpers). The client counts steps in one signal per row, and the daemon turns the count into the literal with the same pure function the tests pin (SageFs/LiveBindingsTweakView.fs:8#literalAfter). Because the count lives in a signal, the one main morph never undoes it. What the file holds stays the server's, so the morph after a write shows the truth (SageFs/LiveBindingsTweakView.fs:9#truth).
+
+A write is checked against the address it was drawn from. A row remembers the text it showed, and a file that changed underneath it turns the write into a refusal that says nothing was written (SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text). The refusal names what the row showed and what the file holds now. The reader gets a page that never writes a value onto a line whose text it has not seen.
+
+## what breaks
+
+A new persistence state without a new saying makes the compiler stop, which is the point. A fallback that prints the case name turns that stop into a page that speaks in code.
+
+A drag value kept only on the server is overwritten by the next morph, so the knob jumps back mid-drag. Keep the in-flight value in the signal the morph leaves alone.
+
+A write at a remembered line number lands on different text when the file changed, and the person's value overwrites a line they never saw. The stale check is the only thing between the row and the wrong line.
+
+## where it fits
+
+Read `.grugschool/start.md` first. Then read `SageFs/LiveBindingsTweakView.fs` from the signals through `describe`, and keep the pure state types in `SageFs.Features.Tweak.BindingTweak` beside it: the view renders a state that another module decides. This topic sits in the dashboard: the same page shell and the same single morph carry these rows, and the dashboard topic explains that morph.
+
+## try it
+
+Print the one function that says every state:
+
+```proof
+sed -n '175,190p' SageFs/LiveBindingsTweakView.fs
+---
+/// The one exhaustive saying of a state: a short label for the chip, a tone, and a sentence that says what is true and what to do.
+let describe (state: PersistenceState) : Described =
+  match state with
+  | PersistenceState.InSource place ->
+    { Label = tagLabel StateTag.InSource
+      Tone = Tone.Good
+      Detail = sprintf "%s is %s in %s. A change here is written to that file." (SourceRef.addressText place) place.Text (whereOf place) }
+  | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt ->
+    { Label = tagLabel StateTag.NotInAFile
+      Tone = Tone.Quiet
+      Detail = "Bound in the REPL. No file of this session holds a literal, a record field or a formula by this name, so there is nothing to save it to." }
+  | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown reason) ->
+    { Label = tagLabel StateTag.FilesUnknown
+      Tone = Tone.Notice
+      Detail =
+        sprintf "The session's files could not all be read, so the pane cannot say whether one holds this. The problem: %s. This row has no control until the files read cleanly, so fix the file it names." reason }
+```
+
+Every arm returns a label, a tone and a sentence. Add a state and the match stops compiling.
+
+Print the signals the row stages before it posts:
+
+```proof
+sed -n '60,74p' SageFs/LiveBindingsTweakView.fs
+---
+  /// The initial value of every staging signal, for the page shell.
+  let initial : XmlAttribute list =
+    [ Ds.signal (Row, "")
+      Ds.signal (File, "")
+      Ds.signal (Address, "")
+      Ds.signal (Seen, "")
+      Ds.signal (SeenText, "")
+      Ds.signal (Verb, "")
+      Ds.signal (Value, "")
+      Ds.signal (LimLow, "")
+      Ds.signal (LimHigh, "")
+      Ds.signal (LimStep, "")
+      Ds.signal (Via, "")
+      Ds.signal (Batch, "")
+      Ds.signal (Adopt, "") ]
+```
+
+`Row` names the row and `Seen` carries the text the row showed, which is the fact the stale check compares later. Move the drag count out of a signal and into the model, and the morph has a value to overwrite.
+
+Print the refusal that keeps a write off a stale line:
+
+```proof
+sed -n '233,241p' SageFs/LiveBindingsTweakView.fs
+---
+  | PersistenceState.StaleAddress stale ->
+    let nowText =
+      match stale.Now with
+      | StaleNow.Edited(text, _) -> sprintf "the file now holds %s" text
+      | StaleNow.MovedTo candidate -> sprintf "the same expression is now at %s" (NudgeAddress.format candidate)
+      | StaleNow.Gone reason -> sprintf "that expression is gone: %s" reason
+    { Label = tagLabel StateTag.FileChanged
+      Tone = Tone.Bad
+      Detail = sprintf "The file changed after this row was drawn. The row showed %s, and %s. Nothing was written." stale.Seen.Text nowText }
+```
+
+The three `StaleNow` cases cover the ways a file moves: new text, the same expression somewhere else, or no expression at all. Each one refuses, and the sentence says so.
+
+=== sagefs-mcp explains SageFs/Mcp.fs,SageFs/McpTools.fs,SageFs/McpServer.fs ===
+---
+tier: 4
+concepts: worker-per-session, typed-refusal, connection-identity, fanout-ledger
+covers: SageFs/Mcp.fs, SageFs/McpTools.fs, SageFs/McpServer.fs
+---
+
+# a tool call is a routed worker call, and its refusal is typed
+
+## why
+
+SageFs keeps FSI out of the MCP layer. Every tool routes through the session manager (SageFs/Mcp.fs:22#implementations), and there is no local embedded session, so every session is a worker (SageFs/Mcp.fs:23#embedded). A session is a process the daemon supervises. That choice puts the project load, the compiler and the person's code in a process that can die without taking the daemon with it, and it means a tool call and the dashboard see the same state.
+
+Failures keep their type. `blockerKindOf` maps an error case to a friction blocker (SageFs/McpTools.fs:40#AffordanceMismatch), and nothing re-parses rendered text to decide the class (SageFs/McpTools.fs:110#re-parses). The mapping is exhaustive, so a new error case fails the build until it has an arm. The classifier it replaced scanned display text for keywords, and that scan had a precedence bug where a broad match beat the narrow one.
+
+Caller identity comes from the transport. The request filter binds who is calling on every call (SageFs/Mcp.fs:69#These), and the session map is keyed by that bound identity instead of the raw agent name (SageFs/Mcp.fs:88#MemberTable.MemberId.display). An agent that has not called a tool inside the staleness window is treated as gone, so a dead client stops claiming a session it no longer uses.
+
+Notifications use one fan-out path. A `FanoutLedger` remembers what was released (SageFs/McpServer.fs:48#FanoutLedger), and the standard policy uses the configured send timeout (SageFs/McpServer.fs:49#FanoutPolicy.standard). A failed send or a backlog past the policy drops that connection from the fan-out (SageFs/McpServer.fs:84#dead-connection-pruning). A slow reader is one target's problem, and the others keep receiving (SageFs/McpServer.fs:113#logging).
+
+## what breaks
+
+A local session inside the MCP layer gives the daemon two sources of truth. The tool result and the dashboard disagree, and a worker crash cannot be told apart from a tool bug.
+
+Failure text parsing makes the class depend on wording, so a message edit reclassifies the event. The typed mapping costs one arm per case and cannot drift.
+
+Keying the session map by a self-declared name lets two clients that picked the same name share one entry. One client's session id becomes the other's, and the second call lands in the wrong REPL.
+
+A blocking send to every subscriber lets one stalled tab stop the rest. The ledger and the policy exist so a dead connection leaves the set.
+
+## where it fits
+
+Read `.grugschool/start.md` first. Then take `SageFs/Mcp.fs` for routing and identity, `SageFs/McpTools.fs` for the error mapping, and `SageFs/McpServer.fs` for the notification fan-out. This topic sits above the loop: a tool call becomes a worker message, the worker answer becomes a loop message, and the dashboard and the agent see one session state. The loop topic explains what the handler does with the answer.
+
+## try it
+
+Print the routing rule and the function every tool call goes through:
+
+```proof
+sed -n '22,23p' SageFs/Mcp.fs
+---
+/// MCP tool implementations — all tools route through SessionManager.
+/// There is no "local embedded session" — every session is a worker.
+```
+
+```proof
+sed -n '243,252p' SageFs/Mcp.fs
+---
+  /// Route a WorkerMessage to a specific session via proxy, abandoning the
+  /// worker call when `cancellation` fires. A cancelled call is re-raised as an
+  /// OperationCanceledException and is never mapped to a transport failure, so
+  /// it cannot mark the session Faulted or tell the SessionManager the worker
+  /// died: abandoning a call says nothing about the worker.
+  let routeToSessionWithin
+    (ctx: McpContext)
+    (cancellation: System.Threading.CancellationToken)
+    (sessionId: string)
+    (msg: WorkerProtocol.SessionId -> WorkerProtocol.WorkerMessage)
+```
+
+A second call path that reaches a worker without `routeToSessionWithin` bypasses the cancellation rule, so an abandoned call can mark the worker dead.
+
+Print the mapping. One arm per error case, and the compiler counts them:
+
+```proof
+sed -n '39,58p' SageFs/McpTools.fs
+---
+let blockerKindOf : SageFs.SageFsError -> SageFs.Features.FrictionTelemetryTypes.BlockerKind = function
+  | SageFs.SageFsError.ToolNotAvailable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.AffordanceMismatch
+  | SageFs.SageFsError.SessionNotFound _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionMissing
+  | SageFs.SageFsError.NoActiveSessions -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionMissing
+  | SageFs.SageFsError.AmbiguousSessions _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionAmbiguous
+  | SageFs.SageFsError.SessionCreationFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+  | SageFs.SageFsError.NeedsRebuild _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+  | SageFs.SageFsError.DuplicateSession _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
+  | SageFs.SageFsError.UnsafeSessionPath _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
+  | SageFs.SageFsError.ProjectFrameworkNotHostable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
+  | SageFs.SageFsError.SessionStopFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+  | SageFs.SageFsError.SessionSwitchFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+  // SessionNotRoutable is the generic "not ready right now" case used while
+  // a session is starting/restarting/mid-transition — SessionWarming is its
+  // most common and most actionable meaning (see sessionRoutingError, which
+  // constructs it specifically for the WarmingUp/Unroutable resolutions).
+  | SageFs.SageFsError.SessionNotRoutable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionWarming
+  | SageFs.SageFsError.WorkerCommunicationFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
+  | SageFs.SageFsError.FsiHostCrashed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+  | SageFs.SageFsError.WorkerSpawnFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
+```
+
+Add a case to the error union and this function stops compiling. That is the check the design buys.
+
+Print the identity the session map is keyed by:
+
+```proof
+sed -n '81,88p' SageFs/Mcp.fs
+---
+  /// The BOUND identity for a self-declared agent name, never the name itself (`McpAmbientCaller.memberIdFor` says how).
+  let memberIdFor (agentName: string) : MemberTable.MemberId = McpAmbientCaller.memberIdFor agentName
+
+  /// The resolved routing/presence key for a self-declared agent name — see
+  /// `memberIdFor`. This is what SessionMap and ActivityTracker are keyed by,
+  /// NOT the raw agentName.
+  let resolvedKey (agentName: string) : string =
+    MemberTable.MemberId.display (memberIdFor agentName)
+```
+
+Key the map by `agentName` instead and two clients that chose the same name share one entry.
+
+Print the fan-out target: releasing one connection forgets it and disposes its server.
+
+```proof
+sed -n '45,58p' SageFs/McpServer.fs
+---
+  /// `key` as the notification fan-out sees it. Releasing it forgets the connection here and then disposes
+  /// the server, which closes the SDK transport and returns the SSE write buffer it holds. A connection that
+  /// is already gone from `servers` was released by an earlier failed send, so this releases it once.
+  let fanoutLedger = FanoutLedger()
+  let fanoutPolicy = FanoutPolicy.standard SageFs.Timeouts.mcpNotificationSend
+  let fanoutTargetOf (key: string) (server: McpServer) (bytes: int64) (send: CancellationToken -> Task) : FanoutTarget =
+    { Id = key
+      Bytes = bytes
+      Send = send
+      Release = fun () ->
+        resourceSubscriptions.TryRemove(key) |> ignore
+        match servers.TryRemove(key) with
+        | true, _ -> server.DisposeAsync().AsTask()
+        | false, _ -> Task.CompletedTask }
+```
+
+A send that waits for a stalled reader instead of taking the timeout turns one tab into a daemon-wide stall. The policy and the ledger are what keep that tab's problem local.

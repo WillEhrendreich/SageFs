@@ -1,0 +1,827 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.FsiHost/FsiProtocol.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.FsiHost/FsiProtocol.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Wire protocol between SageFs and an isolated FSI host process.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// BCL + FSharp.Core ONLY. This single file is compiled into BOTH SageFs.Core and the per-SDK
+<a id="L4"></a>   4  /// generated FSI host (see FsiHostBuild in SageFs.Core), and the host may reference nothing from
+<a id="L5"></a>   5  /// SageFs: that is what makes it impossible for a SageFs package or runtime to conflict with the
+<a id="L6"></a>   6  /// user&#39;s code.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// It cannot drift, by construction:
+<a id="L9"></a>   9  ///   * the message types below are the ONLY definition of the protocol, shared by source between
+<a id="L10"></a>  10  ///     both sides, so a sender and a receiver can never disagree about a shape;
+<a id="L11"></a>  11  ///   * the codec is generic over those types (F# reflection): case names and field names on the wire
+<a id="L12"></a>  12  ///     ARE the type&#39;s own names, there is not one hand-written wire string, and adding a case or a
+<a id="L13"></a>  13  ///     field changes encoding and decoding together;
+<a id="L14"></a>  14  ///   * consumers pattern-match on the DUs, so the compiler enforces exhaustiveness at every use;
+<a id="L15"></a>  15  ///   * `checkSupported` proves every type the protocol mentions is representable, and runs at host
+<a id="L16"></a>  16  ///     start (fail closed) and in the tests.
+<a id="L17"></a>  17  ///
+<a id="L18"></a>  18  /// Framing: one JSON object per line (JSON escapes newlines, so a message never contains a raw one).
+<a id="L19"></a>  19  module SageFs.FsiHost.FsiProtocol
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  open System
+<a id="L22"></a>  22  open System.IO
+<a id="L23"></a>  23  open System.Text
+<a id="L24"></a>  24  open System.Text.Json
+<a id="L25"></a>  25  open Microsoft.FSharp.Reflection
+<a id="L26"></a>  26  open SageFs
+<a id="L27"></a>  27  open SageFs.Features
+<a id="L28"></a>  28  
+<a id="L29"></a>  29  type DiagnosticSeverity =
+<a id="L30"></a>  30    | DiagHidden
+<a id="L31"></a>  31    | DiagInfo
+<a id="L32"></a>  32    | DiagWarning
+<a id="L33"></a>  33    | DiagError
+<a id="L34"></a>  34  
+<a id="L35"></a>  35  type FsiDiagnostic =
+<a id="L36"></a>  36    { Severity: DiagnosticSeverity
+<a id="L37"></a>  37      ErrorNumber: int
+<a id="L38"></a>  38      Subcategory: string
+<a id="L39"></a>  39      Message: string
+<a id="L40"></a>  40      StartLine: int
+<a id="L41"></a>  41      StartColumn: int
+<a id="L42"></a>  42      EndLine: int
+<a id="L43"></a>  43      EndColumn: int }
+<a id="L44"></a>  44  
+<a id="L45"></a>  45  /// How a submission ended. Compile errors arrive as `EvalFailed` plus diagnostics.
+<a id="L46"></a>  46  type EvalOutcome =
+<a id="L47"></a>  47    | EvalSucceeded
+<a id="L48"></a>  48    | EvalFailed of message: string
+<a id="L49"></a>  49    | EvalInterrupted
+<a id="L50"></a>  50    /// The eval was still queued behind another one when its caller cancelled it: it never ran, nothing was evaluated.
+<a id="L51"></a>  51    | EvalNeverRan
+<a id="L52"></a>  52  
+<a id="L53"></a>  53  type OutputStream =
+<a id="L54"></a>  54    | StdOut
+<a id="L55"></a>  55    | StdErr
+<a id="L56"></a>  56  
+<a id="L57"></a>  57  /// What a boolean feature gate (`_SageFsHotReload`, `_SageFsCompExpr`) holds in the session.
+<a id="L58"></a>  58  type FlagReading =
+<a id="L59"></a>  59    | FlagWasUnbound
+<a id="L60"></a>  60    | FlagWasBool of value: bool
+<a id="L61"></a>  61    | FlagWasNotBool of typeName: string
+<a id="L62"></a>  62  
+<a id="L63"></a>  63  /// What a bound name holds, as display text (a value itself cannot cross the process boundary).
+<a id="L64"></a>  64  type ValueReading =
+<a id="L65"></a>  65    | ValueUnbound
+<a id="L66"></a>  66    | ValueText of typeName: string * text: string
+<a id="L67"></a>  67  
+<a id="L68"></a>  68  /// How a symbol occurs in checked code (a DU, not a bool: a use is not merely &quot;not a definition&quot;).
+<a id="L69"></a>  69  type WireSymbolUse =
+<a id="L70"></a>  70    | WireDefinition
+<a id="L71"></a>  71    | WireUsage
+<a id="L72"></a>  72  
+<a id="L73"></a>  73  /// A resolved symbol occurrence, for the live-testing dependency graph.
+<a id="L74"></a>  74  type WireSymbolRef =
+<a id="L75"></a>  75    { SymbolFullName: string
+<a id="L76"></a>  76      Use: WireSymbolUse
+<a id="L77"></a>  77      FilePath: string
+<a id="L78"></a>  78      Line: int }
+<a id="L79"></a>  79  
+<a id="L80"></a>  80  /// One completion candidate. The glyph is FCS&#39;s own case name for it, mapped back by SageFs&#39;s exhaustive
+<a id="L81"></a>  81  /// `ofGlyph`; the (possibly expensive) description is fetched on demand with `Describe`.
+<a id="L82"></a>  82  type WireCompletion =
+<a id="L83"></a>  83    { DisplayText: string
+<a id="L84"></a>  84      ReplacementText: string
+<a id="L85"></a>  85      Glyph: string }
+<a id="L86"></a>  86  
+<a id="L87"></a>  87  /// Why the host could not list candidates at the caret. An empty list means there are none; these mean it could not look.
+<a id="L88"></a>  88  type CompletionFailure =
+<a id="L89"></a>  89    /// FCS recovered from an error and flagged the declaration list as an error (`IsError`).
+<a id="L90"></a>  90    | ListingFlaggedError
+<a id="L91"></a>  91    /// The check raised; the message is the exception&#39;s.
+<a id="L92"></a>  92    | CheckRaised of message: string
+<a id="L93"></a>  93  
+<a id="L94"></a>  94  /// Why a config.fsx expression did not produce a DirectoryConfig.
+<a id="L95"></a>  95  type ConfigFailure =
+<a id="L96"></a>  96    | ConfigDoesNotCompile of diagnostics: FsiDiagnostic list
+<a id="L97"></a>  97    | ConfigWrongType of typeName: string
+<a id="L98"></a>  98    | ConfigNoValue
+<a id="L99"></a>  99    | ConfigThrew of message: string
+<a id="L100"></a> 100  
+<a id="L101"></a> 101  type ConfigOutcome =
+<a id="L102"></a> 102    | ConfigEvaluated of config: DirectoryConfig
+<a id="L103"></a> 103    | ConfigRejected of failure: ConfigFailure
+<a id="L104"></a> 104  
+<a id="L105"></a> 105  /// How a clicked getter was kept from doing harm, said on the row so &quot;no I/O containment here&quot; always comes with its reason.
+<a id="L106"></a> 106  type Containment =
+<a id="L107"></a> 107    /// It ran on a thread under this syscall filter (and a deadline).
+<a id="L108"></a> 108    | ContainedBy of policy: SandboxPolicy
+<a id="L109"></a> 109    /// It ran on a thread under a deadline only: no syscall filter could be installed here, for this reason.
+<a id="L110"></a> 110    | NotContained of why: SandboxUnavailable
+<a id="L111"></a> 111  
+<a id="L112"></a> 112  /// Why a click on a &quot;not evaluated&quot; row was not run: the walk mode the session is in already settled it.
+<a id="L113"></a> 113  type MemberRefusal =
+<a id="L114"></a> 114    /// Everything mode ran every getter already, so there is nothing left to click.
+<a id="L115"></a> 115    | EveryGetterAlreadyRan
+<a id="L116"></a> 116    /// Off mode does not open class instances, so there is no row to click.
+<a id="L117"></a> 117    | ClassesAreCollapsed
+<a id="L118"></a> 118  
+<a id="L119"></a> 119  /// Why a click could not be asked of a session at all.
+<a id="L120"></a> 120  type MemberUnavailableReason =
+<a id="L121"></a> 121    /// The session&#39;s FSI lives in the worker&#39;s own process, where there is no host to contain a getter in.
+<a id="L122"></a> 122    | NoIsolatedHost
+<a id="L123"></a> 123    /// The session&#39;s host is gone, for this reason.
+<a id="L124"></a> 124    | HostNotRunning of reason: string
+<a id="L125"></a> 125  
+<a id="L126"></a> 126  /// What a click on a &quot;not evaluated&quot; row came to.
+<a id="L127"></a> 127  type MemberOutcome =
+<a id="L128"></a> 128    /// The binding walked again with the clicked member run (or the reason it was not).
+<a id="L129"></a> 129    | MemberShown of binding: LiveValueTree.LiveBindingValue * containment: Containment * guards: GuardOutcome
+<a id="L130"></a> 130    /// The session has no binding of that name any more (a reset or a rebind between the pane and the click).
+<a id="L131"></a> 131    | BindingNotFound of name: string
+<a id="L132"></a> 132    /// The session&#39;s walk mode makes the click meaningless, and says so.
+<a id="L133"></a> 133    | MemberRefused of refusal: MemberRefusal
+<a id="L134"></a> 134    /// The click could not be put to the session, and says why.
+<a id="L135"></a> 135    | MemberUnavailable of reason: MemberUnavailableReason
+<a id="L136"></a> 136  
+<a id="L137"></a> 137  type Request =
+<a id="L138"></a> 138    | Eval of id: int64 * code: string
+<a id="L139"></a> 139    /// Evaluate a config.fsx expression (in the host, never in the daemon) and answer with the DirectoryConfig it builds.
+<a id="L140"></a> 140    | EvalConfig of id: int64 * content: string
+<a id="L141"></a> 141    | ReadFlag of id: int64 * name: string
+<a id="L142"></a> 142    | ReadValue of id: int64 * name: string
+<a id="L143"></a> 143    /// The session&#39;s bound values as an expanded, bounded tree (the dashboard&#39;s watch window). The client picks the generation.
+<a id="L144"></a> 144    | ReadLiveValues of id: int64 * generation: int64
+<a id="L145"></a> 145    /// Run ONE getter the live-values walk listed as &quot;not evaluated&quot;, under containment, and answer with that binding walked
+<a id="L146"></a> 146    /// again. `path` is the labels from the binding down to the member. Answered beside the session thread: a getter that
+<a id="L147"></a> 147    /// never returns must never hold up an eval.
+<a id="L148"></a> 148    | EvaluateMember of id: int64 * binding: string * path: string list
+<a id="L149"></a> 149    /// Choose how much of a class the live-values walk may run, from now on. The host keeps it for the life of the session.
+<a id="L150"></a> 150    | SetWalkMode of id: int64 * mode: LiveValueTree.WalkMode
+<a id="L151"></a> 151    /// Parse + type-check a snippet against the session&#39;s current state and report diagnostics.
+<a id="L152"></a> 152    | Check of id: int64 * text: string
+<a id="L153"></a> 153    /// Like Check, plus the symbol references of error-free code (the live-testing cycle&#39;s type-check effect).
+<a id="L154"></a> 154    | CheckWithSymbols of id: int64 * filePath: string * text: string
+<a id="L155"></a> 155    /// Completion candidates for the caret position; unsorted (SageFs ranks them).
+<a id="L156"></a> 156    | Complete of id: int64 * text: string * caret: int
+<a id="L157"></a> 157    /// The description of one candidate from the most recent Complete (`completionsId` is that request&#39;s id).
+<a id="L158"></a> 158    | Describe of id: int64 * completionsId: int64 * index: int
+<a id="L159"></a> 159    /// Start the agent (hot reload + live testing) that lives beside the user&#39;s code: load the projects, register the
+<a id="L160"></a> 160    /// resolver. Answered with what could not be loaded. Every other agent request needs this first.
+<a id="L161"></a> 161    | AgentStart of id: int64 * init: HostAgent.AgentInit
+<a id="L162"></a> 162    /// The agent&#39;s work after an eval: register or detour the redefined methods, then look for tests.
+<a id="L163"></a> 163    | AgentAfterEval of id: int64 * request: HostAgent.AfterEval
+<a id="L164"></a> 164    /// Scan what the process has loaded for tests.
+<a id="L165"></a> 165    | AgentDiscoverLoaded of id: int64
+<a id="L166"></a> 166    /// The simple names of the assemblies the process has loaded.
+<a id="L167"></a> 167    | AgentLoadedAssemblies of id: int64
+<a id="L168"></a> 168    /// The coverage recorded since the last take (resets it).
+<a id="L169"></a> 169    | AgentTakeCoverage of id: int64
+<a id="L170"></a> 170    /// Run one test. Runs beside the session thread, so a long test never blocks evals or completions.
+<a id="L171"></a> 171    | AgentRunTest of id: int64 * test: LiveTesting.TestCase
+<a id="L172"></a> 172    /// Hold one test for a debugger. Answered at once with the process to attach to and the ticket that releases the test.
+<a id="L173"></a> 173    | AgentDebugBegin of id: int64 * test: LiveTesting.TestCase
+<a id="L174"></a> 174    /// Release a held test (the editor&#39;s debugger is attached), then wait up to `park` for it to finish. Runs beside the
+<a id="L175"></a> 175    /// session thread, like AgentRunTest: a test stopped on a breakpoint must not freeze evals.
+<a id="L176"></a> 176    | AgentDebugContinue of id: int64 * ticket: HostAgent.TestDebug.DebugTicket * park: TimeSpan
+<a id="L177"></a> 177    /// Where each named module value&#39;s reads went, and which readers ran (hot reload rule 2).
+<a id="L178"></a> 178    | AgentValueReads of id: int64 * values: string list
+<a id="L179"></a> 179    /// Where rule 2&#39;s reflection reads stand. Answered beside the session thread.
+<a id="L180"></a> 180    | AgentReflectionReads of id: int64
+<a id="L181"></a> 181    /// Switch the reflection read mode of the running app. Answered beside the session thread.
+<a id="L182"></a> 182    | AgentSetReflectionMode of id: int64 * mode: SageFs.Middleware.ValueReads.ReflectionReadMode
+<a id="L183"></a> 183    /// Wait until every probe has been sighted (the patched function&#39;s new body ran, or a newer save replaced it) or the
+<a id="L184"></a> 184    /// bound passes, then say what is known. Answered beside the session thread: a wait must never hold up a save.
+<a id="L185"></a> 185    | AgentAwaitEntries of id: int64 * probes: int64 list * bound: TimeSpan
+<a id="L186"></a> 186    /// Interrupt the eval of this request (the id its `Eval` carried), and no other: if it is the running one it is cancelled, if it
+<a id="L187"></a> 187    /// is still queued it is answered `EvalNeverRan` and skipped, and if it has answered already nothing happens.
+<a id="L188"></a> 188    | Interrupt of id: int64
+<a id="L189"></a> 189    | Shutdown
+<a id="L190"></a> 190  
+<a id="L191"></a> 191  type Response =
+<a id="L192"></a> 192    | Ready of runtime: string * fsharpCore: string
+<a id="L193"></a> 193    /// How a submission ended, with what it cost in the host: the time around the eval, the bytes allocated and the GC counts.
+<a id="L194"></a> 194    | EvalResult of id: int64 * outcome: EvalOutcome * diagnostics: FsiDiagnostic list * cost: EvalCost
+<a id="L195"></a> 195    | FlagResult of id: int64 * reading: FlagReading
+<a id="L196"></a> 196    | ValueResult of id: int64 * reading: ValueReading
+<a id="L197"></a> 197    | LiveValuesResult of id: int64 * snapshot: LiveValueTree.LiveValueSnapshot
+<a id="L198"></a> 198    | MemberResult of id: int64 * outcome: MemberOutcome
+<a id="L199"></a> 199    | WalkModeSet of id: int64 * mode: LiveValueTree.WalkMode
+<a id="L200"></a> 200    | CheckResult of id: int64 * diagnostics: FsiDiagnostic list
+<a id="L201"></a> 201    | SymbolsResult of id: int64 * diagnostics: FsiDiagnostic list * symbols: WireSymbolRef list
+<a id="L202"></a> 202    | CompletionsResult of id: int64 * items: WireCompletion list
+<a id="L203"></a> 203    | CompletionsFailed of id: int64 * failure: CompletionFailure
+<a id="L204"></a> 204    | DescriptionResult of id: int64 * text: string
+<a id="L205"></a> 205    | ConfigResult of id: int64 * outcome: ConfigOutcome
+<a id="L206"></a> 206    | AgentStartResult of id: int64 * started: HostAgent.AgentStarted
+<a id="L207"></a> 207    | AgentAfterEvalResult of id: int64 * report: HostAgent.AfterEvalReport
+<a id="L208"></a> 208    | AgentDiscoveryResult of id: int64 * discovery: HostAgent.Discovery
+<a id="L209"></a> 209    | AgentTestResult of id: int64 * result: LiveTesting.TestResult
+<a id="L210"></a> 210    | AgentDebugBeginResult of id: int64 * answer: HostAgent.TestDebug.DebugBegin
+<a id="L211"></a> 211    | AgentDebugContinueResult of id: int64 * progress: HostAgent.TestDebug.DebugProgress
+<a id="L212"></a> 212    | AgentLoadedAssembliesResult of id: int64 * names: string list
+<a id="L213"></a> 213    | AgentCoverageResult of id: int64 * coverage: HostAgent.CoverageReading
+<a id="L214"></a> 214    | AgentValueReadsResult of id: int64 * evidence: SageFs.Middleware.ValueReads.ValueEvidence list
+<a id="L215"></a> 215    | AgentReflectionReadsResult of id: int64 * report: SageFs.Middleware.ValueReads.ReflectionReadsReport
+<a id="L216"></a> 216    | AgentEntriesResult of id: int64 * reading: SageFs.Middleware.EntryProbes.EntryReading
+<a id="L217"></a> 217    /// An agent request the host cannot serve (it was not started, or the request failed): the reason, never a guess.
+<a id="L218"></a> 218    | AgentRefused of id: int64 * reason: string
+<a id="L219"></a> 219    | Output of stream: OutputStream * text: string
+<a id="L220"></a> 220  
+<a id="L221"></a> 221  /// Why a message could not be encoded/decoded. A typed union (never a bare string) so callers can match on the
+<a id="L222"></a> 222  /// reason; `describeError` is the one place that turns it into text.
+<a id="L223"></a> 223  type ProtocolError =
+<a id="L224"></a> 224    | NotJson of message: string
+<a id="L225"></a> 225    | MissingField of field: string
+<a id="L226"></a> 226    | WrongShape of expected: string * found: string
+<a id="L227"></a> 227    | UnknownCase of typeName: string * caseName: string
+<a id="L228"></a> 228    | NotRepresentable of typeName: string
+<a id="L229"></a> 229  
+<a id="L230"></a> 230  let describeError (error: ProtocolError) : string =
+<a id="L231"></a> 231    match error with
+<a id="L232"></a> 232    | NotJson message -&gt; sprintf &quot;not valid JSON: %s&quot; message
+<a id="L233"></a> 233    | MissingField field -&gt; sprintf &quot;missing field &#39;%s&#39;&quot; field
+<a id="L234"></a> 234    | WrongShape(expected, found) -&gt; sprintf &quot;expected %s but found %s&quot; expected found
+<a id="L235"></a> 235    | UnknownCase(typeName, caseName) -&gt; sprintf &quot;unknown case &#39;%s&#39; of %s&quot; caseName typeName
+<a id="L236"></a> 236    | NotRepresentable typeName -&gt; sprintf &quot;protocol type %s is not representable on the wire&quot; typeName
+<a id="L237"></a> 237  
+<a id="L238"></a> 238  // ---- generic codec -------------------------------------------------------------------------
+<a id="L239"></a> 239  
+<a id="L240"></a> 240  /// Builds an F# list or an array of a runtime-known element type from boxed items. Reached through a generic class
+<a id="L241"></a> 241  /// behind an interface (not a reflected method name), so there is no lookup-by-string to go stale. One instance per
+<a id="L242"></a> 242  /// element type, made once when the type&#39;s plan is made.
+<a id="L243"></a> 243  type private ICollectionBuilder =
+<a id="L244"></a> 244    abstract MakeList: ResizeArray&lt;obj&gt; -&gt; obj
+<a id="L245"></a> 245    abstract MakeArray: ResizeArray&lt;obj&gt; -&gt; obj
+<a id="L246"></a> 246  
+<a id="L247"></a> 247  type private CollectionBuilderOf&lt;&#39;T&gt;() =
+<a id="L248"></a> 248    interface ICollectionBuilder with
+<a id="L249"></a> 249      member _.MakeList(items: ResizeArray&lt;obj&gt;) : obj =
+<a id="L250"></a> 250        let mutable list: &#39;T list = []
+<a id="L251"></a> 251        for index = items.Count - 1 downto 0 do
+<a id="L252"></a> 252          list &lt;- (items.[index] :?&gt; &#39;T) :: list
+<a id="L253"></a> 253        box list
+<a id="L254"></a> 254  
+<a id="L255"></a> 255      member _.MakeArray(items: ResizeArray&lt;obj&gt;) : obj =
+<a id="L256"></a> 256        let array: &#39;T[] = Array.zeroCreate items.Count
+<a id="L257"></a> 257        for index = 0 to items.Count - 1 do
+<a id="L258"></a> 258          array.[index] &lt;- items.[index] :?&gt; &#39;T
+<a id="L259"></a> 259        box array
+<a id="L260"></a> 260  
+<a id="L261"></a> 261  let private isFSharpList (t: Type) = t.IsGenericType &amp;&amp; t.GetGenericTypeDefinition() = typedefof&lt;list&lt;_&gt;&gt;
+<a id="L262"></a> 262  
+<a id="L263"></a> 263  let rec private isSupported (seen: Set&lt;string&gt;) (t: Type) : Result&lt;unit, ProtocolError&gt; =
+<a id="L264"></a> 264    // System.Type is not comparable, so key the visited set by its display name.
+<a id="L265"></a> 265    match seen.Contains(string t) with
+<a id="L266"></a> 266    | true -&gt; Result.Ok()
+<a id="L267"></a> 267    | false -&gt;
+<a id="L268"></a> 268      let seen = seen.Add(string t)
+<a id="L269"></a> 269      let all (types: Type seq) =
+<a id="L270"></a> 270        types |&gt; Seq.fold (fun acc next -&gt; acc |&gt; Result.bind (fun () -&gt; isSupported seen next)) (Result.Ok())
+<a id="L271"></a> 271      if t = typeof&lt;string&gt; || t = typeof&lt;int&gt; || t = typeof&lt;int64&gt; || t = typeof&lt;bool&gt; || t = typeof&lt;DateTimeOffset&gt; || t = typeof&lt;TimeSpan&gt; then Result.Ok()
+<a id="L272"></a> 272      elif isFSharpList t then isSupported seen (t.GetGenericArguments().[0])
+<a id="L273"></a> 273      elif t.IsArray &amp;&amp; t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())
+<a id="L274"></a> 274      elif FSharpType.IsRecord t then FSharpType.GetRecordFields t |&gt; Seq.map (fun f -&gt; f.PropertyType) |&gt; all
+<a id="L275"></a> 275      elif FSharpType.IsUnion t then
+<a id="L276"></a> 276        FSharpType.GetUnionCases t
+<a id="L277"></a> 277        |&gt; Seq.collect (fun case -&gt; case.GetFields() |&gt; Seq.map (fun f -&gt; f.PropertyType))
+<a id="L278"></a> 278        |&gt; all
+<a id="L279"></a> 279      else Result.Error(NotRepresentable(string t))
+<a id="L280"></a> 280  
+<a id="L281"></a> 281  /// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.
+<a id="L282"></a> 282  let checkSupported () : Result&lt;unit, ProtocolError&gt; =
+<a id="L283"></a> 283    [ typeof&lt;Request&gt;; typeof&lt;Response&gt; ]
+<a id="L284"></a> 284    |&gt; List.fold (fun acc t -&gt; acc |&gt; Result.bind (fun () -&gt; isSupported Set.empty t)) (Result.Ok())
+<a id="L285"></a> 285  
+<a id="L286"></a> 286  // ---- the plan for a type: worked out ONCE, then read and written through ---------------------
+<a id="L287"></a> 287  //
+<a id="L288"></a> 288  // Reflection answers (is this a record? which fields? which union case has this name? how do I build one?) are the
+<a id="L289"></a> 289  // same for every value of a type, and a live-testing reply carries hundreds of thousands of values. So each type is
+<a id="L290"></a> 290  // examined exactly once into a `Plan`, cached by type, and every later value is read or written through the plan:
+<a id="L291"></a> 291  // no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.
+<a id="L292"></a> 292  
+<a id="L293"></a> 293  /// What the codec does for one type. The case order is the order the old per-value checks ran in, so a type is
+<a id="L294"></a> 294  /// the same kind of thing as before.
+<a id="L295"></a> 295  type private Plan =
+<a id="L296"></a> 296    | Text
+<a id="L297"></a> 297    | Int
+<a id="L298"></a> 298    | Long
+<a id="L299"></a> 299    | Flag
+<a id="L300"></a> 300    /// A DateTimeOffset, on the wire as its round-trip (&quot;O&quot;) text.
+<a id="L301"></a> 301    | Moment
+<a id="L302"></a> 302    /// A TimeSpan, on the wire as its tick count.
+<a id="L303"></a> 303    | Duration
+<a id="L304"></a> 304    | ListOf of element: PlanSlot * builder: ICollectionBuilder
+<a id="L305"></a> 305    | ArrayOf of element: PlanSlot * builder: ICollectionBuilder
+<a id="L306"></a> 306    | RecordOf of RecordPlan
+<a id="L307"></a> 307    | UnionOf of UnionPlan
+<a id="L308"></a> 308    /// A type the codec cannot carry (`checkSupported` names it). Reached only if a value of it is met.
+<a id="L309"></a> 309    | Unrepresentable of Type
+<a id="L310"></a> 310  
+<a id="L311"></a> 311  /// A plan that may not be finished yet: a recursive type (a node with child nodes) points back at its own slot, which
+<a id="L312"></a> 312  /// is filled in when the type&#39;s plan is complete. Every slot is complete before any plan is published.
+<a id="L313"></a> 313  and private PlanSlot() =
+<a id="L314"></a> 314    member val Plan: Plan = Text with get, set
+<a id="L315"></a> 315  
+<a id="L316"></a> 316  /// One field of a record or union case: its name in every form the codec needs it, and the plan of its type.
+<a id="L317"></a> 317  and private FieldPlan =
+<a id="L318"></a> 318    { FieldName: string
+<a id="L319"></a> 319      /// The name as UTF-8, for looking the property up in a parsed document without re-encoding it each time.
+<a id="L320"></a> 320      FieldUtf8: byte[]
+<a id="L321"></a> 321      /// The name already escaped for the writer.
+<a id="L322"></a> 322      FieldEncoded: JsonEncodedText
+<a id="L323"></a> 323      FieldSlot: PlanSlot }
+<a id="L324"></a> 324  
+<a id="L325"></a> 325  and private RecordPlan =
+<a id="L326"></a> 326    { RecordFields: FieldPlan[]
+<a id="L327"></a> 327      ReadFields: obj -&gt; obj[]
+<a id="L328"></a> 328      MakeRecord: obj[] -&gt; obj }
+<a id="L329"></a> 329  
+<a id="L330"></a> 330  and private CasePlan =
+<a id="L331"></a> 331    { CaseName: string
+<a id="L332"></a> 332      CaseEncoded: JsonEncodedText
+<a id="L333"></a> 333      CaseFields: FieldPlan[]
+<a id="L334"></a> 334      ReadCaseFields: obj -&gt; obj[]
+<a id="L335"></a> 335      MakeCase: obj[] -&gt; obj }
+<a id="L336"></a> 336  
+<a id="L337"></a> 337  and private UnionPlan =
+<a id="L338"></a> 338    { UnionTypeName: string
+<a id="L339"></a> 339      /// The case a value is, by its tag.
+<a id="L340"></a> 340      TagOf: obj -&gt; int
+<a id="L341"></a> 341      /// Indexed by tag.
+<a id="L342"></a> 342      CasesByTag: CasePlan[]
+<a id="L343"></a> 343      CasesByName: System.Collections.Generic.Dictionary&lt;string, CasePlan&gt; }
+<a id="L344"></a> 344  
+<a id="L345"></a> 345  let private planCache = System.Collections.Concurrent.ConcurrentDictionary&lt;Type, PlanSlot&gt;()
+<a id="L346"></a> 346  let private planBuildLock = obj ()
+<a id="L347"></a> 347  
+<a id="L348"></a> 348  let private caseProperty = JsonEncodedText.Encode &quot;case&quot;
+<a id="L349"></a> 349  let private fieldsProperty = JsonEncodedText.Encode &quot;fields&quot;
+<a id="L350"></a> 350  let private caseUtf8 = Encoding.UTF8.GetBytes &quot;case&quot;
+<a id="L351"></a> 351  let private fieldsUtf8 = Encoding.UTF8.GetBytes &quot;fields&quot;
+<a id="L352"></a> 352  let private noValues: obj[] = [||]
+<a id="L353"></a> 353  
+<a id="L354"></a> 354  let private collectionBuilderFor (elementType: Type) : ICollectionBuilder =
+<a id="L355"></a> 355    Activator.CreateInstance(typedefof&lt;CollectionBuilderOf&lt;_&gt;&gt;.MakeGenericType elementType) :?&gt; ICollectionBuilder
+<a id="L356"></a> 356  
+<a id="L357"></a> 357  let rec private slotWithin (building: System.Collections.Generic.Dictionary&lt;Type, PlanSlot&gt;) (t: Type) : PlanSlot =
+<a id="L358"></a> 358    match planCache.TryGetValue t with
+<a id="L359"></a> 359    | true, finished -&gt; finished
+<a id="L360"></a> 360    | false, _ -&gt;
+<a id="L361"></a> 361      match building.TryGetValue t with
+<a id="L362"></a> 362      | true, unfinished -&gt; unfinished
+<a id="L363"></a> 363      | false, _ -&gt;
+<a id="L364"></a> 364        let slot = PlanSlot()
+<a id="L365"></a> 365        building.[t] &lt;- slot
+<a id="L366"></a> 366        slot.Plan &lt;- planOf building t
+<a id="L367"></a> 367        slot
+<a id="L368"></a> 368  
+<a id="L369"></a> 369  and private fieldPlan (building: System.Collections.Generic.Dictionary&lt;Type, PlanSlot&gt;) (field: System.Reflection.PropertyInfo) : FieldPlan =
+<a id="L370"></a> 370    { FieldName = field.Name
+<a id="L371"></a> 371      FieldUtf8 = Encoding.UTF8.GetBytes field.Name
+<a id="L372"></a> 372      FieldEncoded = JsonEncodedText.Encode field.Name
+<a id="L373"></a> 373      FieldSlot = slotWithin building field.PropertyType }
+<a id="L374"></a> 374  
+<a id="L375"></a> 375  and private planOf (building: System.Collections.Generic.Dictionary&lt;Type, PlanSlot&gt;) (t: Type) : Plan =
+<a id="L376"></a> 376    if t = typeof&lt;string&gt; then Text
+<a id="L377"></a> 377    elif t = typeof&lt;int&gt; then Int
+<a id="L378"></a> 378    elif t = typeof&lt;int64&gt; then Long
+<a id="L379"></a> 379    elif t = typeof&lt;bool&gt; then Flag
+<a id="L380"></a> 380    elif t = typeof&lt;DateTimeOffset&gt; then Moment
+<a id="L381"></a> 381    elif t = typeof&lt;TimeSpan&gt; then Duration
+<a id="L382"></a> 382    elif isFSharpList t then
+<a id="L383"></a> 383      let elementType = t.GetGenericArguments().[0]
+<a id="L384"></a> 384      ListOf(slotWithin building elementType, collectionBuilderFor elementType)
+<a id="L385"></a> 385    elif t.IsArray &amp;&amp; t.GetArrayRank() = 1 then
+<a id="L386"></a> 386      let elementType = t.GetElementType()
+<a id="L387"></a> 387      ArrayOf(slotWithin building elementType, collectionBuilderFor elementType)
+<a id="L388"></a> 388    elif FSharpType.IsRecord t then
+<a id="L389"></a> 389      RecordOf
+<a id="L390"></a> 390        { RecordFields = FSharpType.GetRecordFields t |&gt; Array.map (fieldPlan building)
+<a id="L391"></a> 391          ReadFields = FSharpValue.PreComputeRecordReader t
+<a id="L392"></a> 392          MakeRecord = FSharpValue.PreComputeRecordConstructor t }
+<a id="L393"></a> 393    elif FSharpType.IsUnion t then
+<a id="L394"></a> 394      let cases =
+<a id="L395"></a> 395        FSharpType.GetUnionCases t
+<a id="L396"></a> 396        |&gt; Array.sortBy (fun case -&gt; case.Tag)
+<a id="L397"></a> 397        |&gt; Array.map (fun case -&gt;
+<a id="L398"></a> 398          let fields = case.GetFields()
+<a id="L399"></a> 399          { CaseName = case.Name
+<a id="L400"></a> 400            CaseEncoded = JsonEncodedText.Encode case.Name
+<a id="L401"></a> 401            CaseFields = fields |&gt; Array.map (fieldPlan building)
+<a id="L402"></a> 402            ReadCaseFields =
+<a id="L403"></a> 403              (match fields.Length with
+<a id="L404"></a> 404               | 0 -&gt; fun _ -&gt; noValues
+<a id="L405"></a> 405               | _ -&gt; FSharpValue.PreComputeUnionReader case)
+<a id="L406"></a> 406            MakeCase = FSharpValue.PreComputeUnionConstructor case })
+<a id="L407"></a> 407      let byName = System.Collections.Generic.Dictionary&lt;string, CasePlan&gt;(StringComparer.Ordinal)
+<a id="L408"></a> 408      // The first case of a name wins, as the old linear search did (case names are unique, so this only states it).
+<a id="L409"></a> 409      for case in cases do
+<a id="L410"></a> 410        byName.TryAdd(case.CaseName, case) |&gt; ignore
+<a id="L411"></a> 411      UnionOf
+<a id="L412"></a> 412        { UnionTypeName = t.Name
+<a id="L413"></a> 413          TagOf = FSharpValue.PreComputeUnionTagReader t
+<a id="L414"></a> 414          CasesByTag = cases
+<a id="L415"></a> 415          CasesByName = byName }
+<a id="L416"></a> 416    else
+<a id="L417"></a> 417      Unrepresentable t
+<a id="L418"></a> 418  
+<a id="L419"></a> 419  /// The finished plan of a type. A plan, once published, is never changed, so readers need no lock; building is
+<a id="L420"></a> 420  /// serialized so two threads never build (or half-publish) the same recursive type.
+<a id="L421"></a> 421  let private slotFor (t: Type) : PlanSlot =
+<a id="L422"></a> 422    match planCache.TryGetValue t with
+<a id="L423"></a> 423    | true, slot -&gt; slot
+<a id="L424"></a> 424    | false, _ -&gt;
+<a id="L425"></a> 425      lock planBuildLock (fun () -&gt;
+<a id="L426"></a> 426        let building = System.Collections.Generic.Dictionary&lt;Type, PlanSlot&gt;()
+<a id="L427"></a> 427        let slot = slotWithin building t
+<a id="L428"></a> 428        for entry in building do
+<a id="L429"></a> 429          planCache.[entry.Key] &lt;- entry.Value
+<a id="L430"></a> 430        slot)
+<a id="L431"></a> 431  
+<a id="L432"></a> 432  let rec private writePlan (writer: Utf8JsonWriter) (plan: Plan) (value: obj) : unit =
+<a id="L433"></a> 433    match plan with
+<a id="L434"></a> 434    | Text -&gt; writer.WriteStringValue(value :?&gt; string)
+<a id="L435"></a> 435    | Int -&gt; writer.WriteNumberValue(value :?&gt; int)
+<a id="L436"></a> 436    | Long -&gt; writer.WriteNumberValue(value :?&gt; int64)
+<a id="L437"></a> 437    | Flag -&gt; writer.WriteBooleanValue(value :?&gt; bool)
+<a id="L438"></a> 438    // The round-trip (&quot;O&quot;) format keeps every tick and the offset.
+<a id="L439"></a> 439    | Moment -&gt;
+<a id="L440"></a> 440      writer.WriteStringValue((value :?&gt; DateTimeOffset).ToString(&quot;O&quot;, System.Globalization.CultureInfo.InvariantCulture))
+<a id="L441"></a> 441    // A TimeSpan travels as its tick count: exact, and independent of culture.
+<a id="L442"></a> 442    | Duration -&gt; writer.WriteNumberValue((value :?&gt; TimeSpan).Ticks)
+<a id="L443"></a> 443    | ListOf(element, _)
+<a id="L444"></a> 444    | ArrayOf(element, _) -&gt;
+<a id="L445"></a> 445      let elementPlan = element.Plan
+<a id="L446"></a> 446      writer.WriteStartArray()
+<a id="L447"></a> 447      for item in (value :?&gt; System.Collections.IEnumerable) do
+<a id="L448"></a> 448        writePlan writer elementPlan item
+<a id="L449"></a> 449      writer.WriteEndArray()
+<a id="L450"></a> 450    | RecordOf record -&gt;
+<a id="L451"></a> 451      let values = record.ReadFields value
+<a id="L452"></a> 452      writer.WriteStartObject()
+<a id="L453"></a> 453      for index in 0 .. record.RecordFields.Length - 1 do
+<a id="L454"></a> 454        let field = record.RecordFields.[index]
+<a id="L455"></a> 455        writer.WritePropertyName field.FieldEncoded
+<a id="L456"></a> 456        writePlan writer field.FieldSlot.Plan values.[index]
+<a id="L457"></a> 457      writer.WriteEndObject()
+<a id="L458"></a> 458    | UnionOf union -&gt;
+<a id="L459"></a> 459      let case = union.CasesByTag.[union.TagOf value]
+<a id="L460"></a> 460      writer.WriteStartObject()
+<a id="L461"></a> 461      writer.WriteString(caseProperty, case.CaseEncoded)
+<a id="L462"></a> 462      if case.CaseFields.Length &gt; 0 then
+<a id="L463"></a> 463        let values = case.ReadCaseFields value
+<a id="L464"></a> 464        writer.WritePropertyName fieldsProperty
+<a id="L465"></a> 465        writer.WriteStartObject()
+<a id="L466"></a> 466        for index in 0 .. case.CaseFields.Length - 1 do
+<a id="L467"></a> 467          let field = case.CaseFields.[index]
+<a id="L468"></a> 468          writer.WritePropertyName field.FieldEncoded
+<a id="L469"></a> 469          writePlan writer field.FieldSlot.Plan values.[index]
+<a id="L470"></a> 470        writer.WriteEndObject()
+<a id="L471"></a> 471      writer.WriteEndObject()
+<a id="L472"></a> 472    | Unrepresentable t -&gt;
+<a id="L473"></a> 473      invalidOp (sprintf &quot;protocol type %s is not representable on the wire&quot; t.FullName)
+<a id="L474"></a> 474  
+<a id="L475"></a> 475  let private encode&lt;&#39;T&gt; (value: &#39;T) : string =
+<a id="L476"></a> 476    let buffer = System.Buffers.ArrayBufferWriter&lt;byte&gt;()
+<a id="L477"></a> 477    use writer = new Utf8JsonWriter(buffer)
+<a id="L478"></a> 478    writePlan writer (slotFor typeof&lt;&#39;T&gt;).Plan (box value)
+<a id="L479"></a> 479    writer.Flush()
+<a id="L480"></a> 480    Encoding.UTF8.GetString buffer.WrittenSpan
+<a id="L481"></a> 481  
+<a id="L482"></a> 482  /// Where a read records why it stopped. The first error is the only one: once it is set the readers return at once, so
+<a id="L483"></a> 483  /// the error reported is the first one in document order, as it was when every step returned a Result. A value read
+<a id="L484"></a> 484  /// after the error is set is never used. One per decoded message.
+<a id="L485"></a> 485  type private ReadOutcome() =
+<a id="L486"></a> 486    member val Verdict: Result&lt;unit, ProtocolError&gt; = Result.Ok() with get, set
+<a id="L487"></a> 487  
+<a id="L488"></a> 488  /// What a stopped read returns in place of a value. Nothing reads it: the caller sees the stopped outcome first.
+<a id="L489"></a> 489  let private nothing: obj = Unchecked.defaultof&lt;obj&gt;
+<a id="L490"></a> 490  
+<a id="L491"></a> 491  let private stop (outcome: ReadOutcome) (error: ProtocolError) : obj =
+<a id="L492"></a> 492    outcome.Verdict &lt;- Result.Error error
+<a id="L493"></a> 493    nothing
+<a id="L494"></a> 494  
+<a id="L495"></a> 495  let private wrongShape (outcome: ReadOutcome) (element: JsonElement) (expected: string) : obj =
+<a id="L496"></a> 496    stop outcome (WrongShape(expected, string element.ValueKind))
+<a id="L497"></a> 497  
+<a id="L498"></a> 498  /// Whether a read has stopped. The readers ask it between steps.
+<a id="L499"></a> 499  let inline private hasStopped (outcome: ReadOutcome) =
+<a id="L500"></a> 500    match outcome.Verdict with
+<a id="L501"></a> 501    | Result.Error _ -&gt; true
+<a id="L502"></a> 502    | Result.Ok _ -&gt; false
+<a id="L503"></a> 503  
+<a id="L504"></a> 504  /// The named property of an object, or a stopped read (and a default element) saying why.
+<a id="L505"></a> 505  let private propertyOf (outcome: ReadOutcome) (element: JsonElement) (utf8Name: byte[]) (name: string) : JsonElement =
+<a id="L506"></a> 506    match element.ValueKind with
+<a id="L507"></a> 507    | JsonValueKind.Object -&gt;
+<a id="L508"></a> 508      let mutable value = Unchecked.defaultof&lt;JsonElement&gt;
+<a id="L509"></a> 509      match element.TryGetProperty(ReadOnlySpan&lt;byte&gt;(utf8Name), &amp;value) with
+<a id="L510"></a> 510      | true -&gt; value
+<a id="L511"></a> 511      | false -&gt;
+<a id="L512"></a> 512        stop outcome (MissingField name) |&gt; ignore
+<a id="L513"></a> 513        value
+<a id="L514"></a> 514    | kind -&gt;
+<a id="L515"></a> 515      stop outcome (WrongShape(&quot;an object&quot;, string kind)) |&gt; ignore
+<a id="L516"></a> 516      Unchecked.defaultof&lt;JsonElement&gt;
+<a id="L517"></a> 517  
+<a id="L518"></a> 518  let rec private readPlan (outcome: ReadOutcome) (plan: Plan) (element: JsonElement) : obj =
+<a id="L519"></a> 519    match plan with
+<a id="L520"></a> 520    | Text -&gt;
+<a id="L521"></a> 521      match element.ValueKind with
+<a id="L522"></a> 522      | JsonValueKind.String -&gt;
+<a id="L523"></a> 523        match element.GetString() with
+<a id="L524"></a> 524        | null -&gt; wrongShape outcome element &quot;a string&quot;
+<a id="L525"></a> 525        | text -&gt; box text
+<a id="L526"></a> 526      | _ -&gt; wrongShape outcome element &quot;a string&quot;
+<a id="L527"></a> 527    | Int -&gt;
+<a id="L528"></a> 528      match element.ValueKind with
+<a id="L529"></a> 529      | JsonValueKind.Number -&gt;
+<a id="L530"></a> 530        match element.TryGetInt32() with
+<a id="L531"></a> 531        | true, n -&gt; box n
+<a id="L532"></a> 532        | false, _ -&gt; wrongShape outcome element &quot;an int&quot;
+<a id="L533"></a> 533      | _ -&gt; wrongShape outcome element &quot;an int&quot;
+<a id="L534"></a> 534    | Long -&gt;
+<a id="L535"></a> 535      match element.ValueKind with
+<a id="L536"></a> 536      | JsonValueKind.Number -&gt;
+<a id="L537"></a> 537        match element.TryGetInt64() with
+<a id="L538"></a> 538        | true, n -&gt; box n
+<a id="L539"></a> 539        | false, _ -&gt; wrongShape outcome element &quot;an int64&quot;
+<a id="L540"></a> 540      | _ -&gt; wrongShape outcome element &quot;an int64&quot;
+<a id="L541"></a> 541    | Flag -&gt;
+<a id="L542"></a> 542      match element.ValueKind with
+<a id="L543"></a> 543      | JsonValueKind.True -&gt; box true
+<a id="L544"></a> 544      | JsonValueKind.False -&gt; box false
+<a id="L545"></a> 545      | _ -&gt; wrongShape outcome element &quot;a bool&quot;
+<a id="L546"></a> 546    | Moment -&gt;
+<a id="L547"></a> 547      match element.ValueKind with
+<a id="L548"></a> 548      | JsonValueKind.String -&gt;
+<a id="L549"></a> 549        match element.TryGetDateTimeOffset() with
+<a id="L550"></a> 550        | true, moment -&gt; box moment
+<a id="L551"></a> 551        | false, _ -&gt; wrongShape outcome element &quot;an ISO 8601 date-time&quot;
+<a id="L552"></a> 552      | _ -&gt; wrongShape outcome element &quot;an ISO 8601 date-time&quot;
+<a id="L553"></a> 553    | Duration -&gt;
+<a id="L554"></a> 554      match element.ValueKind with
+<a id="L555"></a> 555      | JsonValueKind.Number -&gt;
+<a id="L556"></a> 556        match element.TryGetInt64() with
+<a id="L557"></a> 557        | true, ticks -&gt; box (TimeSpan.FromTicks ticks)
+<a id="L558"></a> 558        | false, _ -&gt; wrongShape outcome element &quot;a tick count&quot;
+<a id="L559"></a> 559      | _ -&gt; wrongShape outcome element &quot;a tick count&quot;
+<a id="L560"></a> 560    | ListOf(elementSlot, builder) -&gt;
+<a id="L561"></a> 561      match element.ValueKind with
+<a id="L562"></a> 562      | JsonValueKind.Array -&gt;
+<a id="L563"></a> 563        let items = readItems outcome elementSlot element
+<a id="L564"></a> 564        match hasStopped outcome with
+<a id="L565"></a> 565        | true -&gt; nothing
+<a id="L566"></a> 566        | false -&gt; builder.MakeList items
+<a id="L567"></a> 567      | _ -&gt; wrongShape outcome element &quot;an array&quot;
+<a id="L568"></a> 568    | ArrayOf(elementSlot, builder) -&gt;
+<a id="L569"></a> 569      match element.ValueKind with
+<a id="L570"></a> 570      | JsonValueKind.Array -&gt;
+<a id="L571"></a> 571        let items = readItems outcome elementSlot element
+<a id="L572"></a> 572        match hasStopped outcome with
+<a id="L573"></a> 573        | true -&gt; nothing
+<a id="L574"></a> 574        | false -&gt; builder.MakeArray items
+<a id="L575"></a> 575      | _ -&gt; wrongShape outcome element &quot;an array&quot;
+<a id="L576"></a> 576    | RecordOf record -&gt;
+<a id="L577"></a> 577      let values = readFields outcome record.RecordFields element
+<a id="L578"></a> 578      match hasStopped outcome with
+<a id="L579"></a> 579      | true -&gt; nothing
+<a id="L580"></a> 580      | false -&gt; record.MakeRecord values
+<a id="L581"></a> 581    | UnionOf union -&gt;
+<a id="L582"></a> 582      let caseElement = propertyOf outcome element caseUtf8 &quot;case&quot;
+<a id="L583"></a> 583      match hasStopped outcome with
+<a id="L584"></a> 584      | true -&gt; nothing
+<a id="L585"></a> 585      | false -&gt;
+<a id="L586"></a> 586        match caseElement.ValueKind with
+<a id="L587"></a> 587        | JsonValueKind.String -&gt;
+<a id="L588"></a> 588          match caseElement.GetString() with
+<a id="L589"></a> 589          | null -&gt; wrongShape outcome caseElement &quot;a string&quot;
+<a id="L590"></a> 590          | caseName -&gt;
+<a id="L591"></a> 591            match union.CasesByName.TryGetValue caseName with
+<a id="L592"></a> 592            | false, _ -&gt; stop outcome (UnknownCase(union.UnionTypeName, caseName))
+<a id="L593"></a> 593            | true, case -&gt;
+<a id="L594"></a> 594              match case.CaseFields.Length with
+<a id="L595"></a> 595              | 0 -&gt; case.MakeCase noValues
+<a id="L596"></a> 596              | _ -&gt;
+<a id="L597"></a> 597                let fieldsElement = propertyOf outcome element fieldsUtf8 &quot;fields&quot;
+<a id="L598"></a> 598                match hasStopped outcome with
+<a id="L599"></a> 599                | true -&gt; nothing
+<a id="L600"></a> 600                | false -&gt;
+<a id="L601"></a> 601                  let values = readFields outcome case.CaseFields fieldsElement
+<a id="L602"></a> 602                  match hasStopped outcome with
+<a id="L603"></a> 603                  | true -&gt; nothing
+<a id="L604"></a> 604                  | false -&gt; case.MakeCase values
+<a id="L605"></a> 605        | _ -&gt; wrongShape outcome caseElement &quot;a string&quot;
+<a id="L606"></a> 606    | Unrepresentable t -&gt; stop outcome (NotRepresentable(string t))
+<a id="L607"></a> 607  
+<a id="L608"></a> 608  /// The elements of a JSON array, read in order into one list of boxed items. If one cannot be read the outcome says
+<a id="L609"></a> 609  /// which, and the items so far are not to be used. The element plan is looked up once per array.
+<a id="L610"></a> 610  and private readItems (outcome: ReadOutcome) (elementSlot: PlanSlot) (array: JsonElement) : ResizeArray&lt;obj&gt; =
+<a id="L611"></a> 611    let elementPlan = elementSlot.Plan
+<a id="L612"></a> 612    let items = ResizeArray&lt;obj&gt;(array.GetArrayLength())
+<a id="L613"></a> 613    let mutable enumerator = array.EnumerateArray().GetEnumerator()
+<a id="L614"></a> 614    while not (hasStopped outcome) &amp;&amp; enumerator.MoveNext() do
+<a id="L615"></a> 615      let item = readPlan outcome elementPlan enumerator.Current
+<a id="L616"></a> 616      if not (hasStopped outcome) then
+<a id="L617"></a> 617        items.Add item
+<a id="L618"></a> 618    items
+<a id="L619"></a> 619  
+<a id="L620"></a> 620  /// Each field of `fields`, read from `parent` in order, into one array; stops at the first field that cannot be read.
+<a id="L621"></a> 621  and private readFields (outcome: ReadOutcome) (fields: FieldPlan[]) (parent: JsonElement) : obj[] =
+<a id="L622"></a> 622    let values: obj[] = Array.zeroCreate fields.Length
+<a id="L623"></a> 623    let mutable index = 0
+<a id="L624"></a> 624    while index &lt; fields.Length &amp;&amp; not (hasStopped outcome) do
+<a id="L625"></a> 625      let field = fields.[index]
+<a id="L626"></a> 626      let child = propertyOf outcome parent field.FieldUtf8 field.FieldName
+<a id="L627"></a> 627      if not (hasStopped outcome) then
+<a id="L628"></a> 628        values.[index] &lt;- readPlan outcome field.FieldSlot.Plan child
+<a id="L629"></a> 629      index &lt;- index + 1
+<a id="L630"></a> 630    values
+<a id="L631"></a> 631  
+<a id="L632"></a> 632  let private decode&lt;&#39;T&gt; (line: string) : Result&lt;&#39;T, ProtocolError&gt; =
+<a id="L633"></a> 633    try
+<a id="L634"></a> 634      use document = JsonDocument.Parse line
+<a id="L635"></a> 635      let outcome = ReadOutcome()
+<a id="L636"></a> 636      let value = readPlan outcome (slotFor typeof&lt;&#39;T&gt;).Plan document.RootElement
+<a id="L637"></a> 637      match outcome.Verdict with
+<a id="L638"></a> 638      | Result.Ok _ -&gt; Result.Ok(value :?&gt; &#39;T)
+<a id="L639"></a> 639      | Result.Error error -&gt; Result.Error error
+<a id="L640"></a> 640    with :? JsonException as ex -&gt;
+<a id="L641"></a> 641      Result.Error(NotJson ex.Message)
+<a id="L642"></a> 642  
+<a id="L643"></a> 643  let encodeRequest (request: Request) : string = encode request
+<a id="L644"></a> 644  
+<a id="L645"></a> 645  let decodeRequest (line: string) : Result&lt;Request, ProtocolError&gt; = decode line
+<a id="L646"></a> 646  
+<a id="L647"></a> 647  let encodeResponse (response: Response) : string = encode response
+<a id="L648"></a> 648  
+<a id="L649"></a> 649  let decodeResponse (line: string) : Result&lt;Response, ProtocolError&gt; = decode line
+<a id="L650"></a> 650  
+<a id="L651"></a> 651  /// What a click on a &quot;not evaluated&quot; row means in each walk mode. A click only has something to do in Safe mode: in Everything
+<a id="L652"></a> 652  /// the getters already ran, and in Off the class is not open. Pure, so the host&#39;s decision is testable without a host.
+<a id="L653"></a> 653  module MemberClick =
+<a id="L654"></a> 654    let judge (mode: LiveValueTree.WalkMode) : Result&lt;unit, MemberRefusal&gt; =
+<a id="L655"></a> 655      match mode with
+<a id="L656"></a> 656      | LiveValueTree.WalkMode.Safe -&gt; Result.Ok()
+<a id="L657"></a> 657      | LiveValueTree.WalkMode.Everything -&gt; Result.Error EveryGetterAlreadyRan
+<a id="L658"></a> 658      | LiveValueTree.WalkMode.Off -&gt; Result.Error ClassesAreCollapsed
+<a id="L659"></a> 659  
+<a id="L660"></a> 660    let describeRefusal (refusal: MemberRefusal) : string =
+<a id="L661"></a> 661      match refusal with
+<a id="L662"></a> 662      | EveryGetterAlreadyRan -&gt; &quot;every getter already ran, because the walk is in Everything mode&quot;
+<a id="L663"></a> 663      | ClassesAreCollapsed -&gt; &quot;class instances are not opened, because the walk is in Off mode&quot;
+<a id="L664"></a> 664  
+<a id="L665"></a> 665    let describeUnavailable (reason: MemberUnavailableReason) : string =
+<a id="L666"></a> 666      match reason with
+<a id="L667"></a> 667      | NoIsolatedHost -&gt; &quot;this session runs F# Interactive inside the worker, so a getter cannot be run under containment&quot;
+<a id="L668"></a> 668      | HostNotRunning why -&gt; sprintf &quot;the session&#39;s host is gone: %s&quot; why
+<a id="L669"></a> 669  
+<a id="L670"></a> 670  /// What the host process refuses, and how it says so. Pure decisions, plus the one file read at the edge
+<a id="L671"></a> 671  /// (`readArgsFile`). Lives here, not in Program.fs, because Program.fs needs the F# compiler service and
+<a id="L672"></a> 672  /// so cannot be linked into the test project; this file is already compiled into SageFs.Core.
+<a id="L673"></a> 673  module HostLimits =
+<a id="L674"></a> 674  
+<a id="L675"></a> 675    /// How many requests may wait for the session thread. The parent runs one request at a time per
+<a id="L676"></a> 676    /// caller, so a queue anywhere near this deep means the session thread is stuck behind a long
+<a id="L677"></a> 677    /// evaluation and the caller is piling up work. Past it, requests are refused with a reason
+<a id="L678"></a> 678    /// instead of growing memory without bound or silently blocking the reader thread.
+<a id="L679"></a> 679    [&lt;Literal&gt;]
+<a id="L680"></a> 680    let EvalQueueCapacity = 256
+<a id="L681"></a> 681  
+<a id="L682"></a> 682    /// The stack of the thread every eval runs on: 256 MB, the same as FsiMcp gives each eval. A thread&#39;s default is the
+<a id="L683"></a> 683    /// process limit (8 MB on Linux), which a plain non-tail recursion exhausts at about 520,000 frames, and the runtime ends
+<a id="L684"></a> 684    /// the whole process on a stack overflow. Only the pages a deep recursion touches are ever committed, so the size costs
+<a id="L685"></a> 685    /// address space and nothing else.
+<a id="L686"></a> 686    [&lt;Literal&gt;]
+<a id="L687"></a> 687    let EvalStackBytes = 268435456
+<a id="L688"></a> 688  
+<a id="L689"></a> 689    /// The numbers behind a refused request, so the message can say how full the queue was.
+<a id="L690"></a> 690    type QueueRefusal = { Capacity: int; Pending: int }
+<a id="L691"></a> 691  
+<a id="L692"></a> 692    type Admission =
+<a id="L693"></a> 693      | Admitted
+<a id="L694"></a> 694      | Refused of QueueRefusal
+<a id="L695"></a> 695  
+<a id="L696"></a> 696    /// Whether one more request fits. The reader thread is the only producer, so the pending count can
+<a id="L697"></a> 697    /// only fall between this decision and the add: an admitted request never blocks.
+<a id="L698"></a> 698    let admit (capacity: int) (pending: int) : Admission =
+<a id="L699"></a> 699      match pending &lt; capacity with
+<a id="L700"></a> 700      | true -&gt; Admitted
+<a id="L701"></a> 701      | false -&gt; Refused { Capacity = capacity; Pending = pending }
+<a id="L702"></a> 702  
+<a id="L703"></a> 703    /// Which kind of reply the refused caller is waiting for.
+<a id="L704"></a> 704    type Asked =
+<a id="L705"></a> 705      | AskedEval
+<a id="L706"></a> 706      | AskedOther
+<a id="L707"></a> 707  
+<a id="L708"></a> 708    let describeRefusal (refusal: QueueRefusal) : string =
+<a id="L709"></a> 709      sprintf
+<a id="L710"></a> 710        &quot;the FSI host&#39;s request queue is full (%d pending, capacity %d): the session thread is busy with earlier work. Retry when it finishes, or interrupt the running evaluation.&quot;
+<a id="L711"></a> 711        refusal.Pending
+<a id="L712"></a> 712        refusal.Capacity
+<a id="L713"></a> 713  
+<a id="L714"></a> 714    /// The reply for a refused request. An eval gets a failed EvalResult; every other request gets a
+<a id="L715"></a> 715    /// refusal carrying its id (the client turns it into a &quot;host gone&quot; reason). Either way the caller
+<a id="L716"></a> 716    /// is answered, never left waiting.
+<a id="L717"></a> 717    let refusalResponse (asked: Asked) (id: int64) (refusal: QueueRefusal) : Response =
+<a id="L718"></a> 718      match asked with
+<a id="L719"></a> 719      | AskedEval -&gt; EvalResult(id, EvalFailed(describeRefusal refusal), [], EvalCost.unmeasured)
+<a id="L720"></a> 720      | AskedOther -&gt; AgentRefused(id, describeRefusal refusal)
+<a id="L721"></a> 721  
+<a id="L722"></a> 722    /// Why one line of the args file is not a valid argument.
+<a id="L723"></a> 723    type BadLineReason =
+<a id="L724"></a> 724      | ControlCharacter
+<a id="L725"></a> 725      | BlankButNotEmpty
+<a id="L726"></a> 726      | OptionInProgramNameSlot
+<a id="L727"></a> 727      | NotAnOption
+<a id="L728"></a> 728  
+<a id="L729"></a> 729    /// Why the args file could not be turned into FSI arguments. Every case names the file.
+<a id="L730"></a> 730    type ArgsFileError =
+<a id="L731"></a> 731      | ArgsFileMissing of path: string
+<a id="L732"></a> 732      | ArgsFileUnreadable of path: string * reason: string
+<a id="L733"></a> 733      | ArgsFileEmpty of path: string
+<a id="L734"></a> 734      | ArgsFileBadLine of path: string * line: int * text: string * reason: BadLineReason
+<a id="L735"></a> 735  
+<a id="L736"></a> 736    let private describeBadLine (reason: BadLineReason) : string =
+<a id="L737"></a> 737      match reason with
+<a id="L738"></a> 738      | ControlCharacter -&gt; &quot;it contains a control character&quot;
+<a id="L739"></a> 739      | BlankButNotEmpty -&gt; &quot;it is blank but not empty&quot;
+<a id="L740"></a> 740      | OptionInProgramNameSlot -&gt; &quot;the first argument is the program name, but this is an option&quot;
+<a id="L741"></a> 741      | NotAnOption -&gt; &quot;an argument after the program name must be an option starting with &#39;-&#39;&quot;
+<a id="L742"></a> 742  
+<a id="L743"></a> 743    let describeArgsFileError (error: ArgsFileError) : string =
+<a id="L744"></a> 744      match error with
+<a id="L745"></a> 745      | ArgsFileMissing path -&gt; sprintf &quot;args file &#39;%s&#39; does not exist&quot; path
+<a id="L746"></a> 746      | ArgsFileUnreadable(path, reason) -&gt; sprintf &quot;args file &#39;%s&#39; could not be read: %s&quot; path reason
+<a id="L747"></a> 747      | ArgsFileEmpty path -&gt; sprintf &quot;args file &#39;%s&#39; has no arguments&quot; path
+<a id="L748"></a> 748      | ArgsFileBadLine(path, line, text, reason) -&gt;
+<a id="L749"></a> 749        sprintf &quot;args file &#39;%s&#39;, line %d: &#39;%s&#39; is not a valid argument: %s&quot; path line text (describeBadLine reason)
+<a id="L750"></a> 750  
+<a id="L751"></a> 751    let private hasControlCharacter (text: string) = text |&gt; Seq.exists Char.IsControl
+<a id="L752"></a> 752  
+<a id="L753"></a> 753    /// Check every line of an args file and return the arguments: blank lines are dropped, the first
+<a id="L754"></a> 754    /// argument is the program name, the rest are options. Line numbers are one-based and count blank
+<a id="L755"></a> 755    /// lines, so they match what an editor shows.
+<a id="L756"></a> 756    let validateArgs (path: string) (lines: string[]) : Result&lt;string list, ArgsFileError&gt; =
+<a id="L757"></a> 757      let judge (line: int, text: string) (accepted: Result&lt;string list, ArgsFileError&gt;) =
+<a id="L758"></a> 758        match accepted with
+<a id="L759"></a> 759        | Result.Error _ -&gt; accepted
+<a id="L760"></a> 760        | Result.Ok soFar -&gt;
+<a id="L761"></a> 761          let bad reason = Result.Error(ArgsFileBadLine(path, line, text, reason))
+<a id="L762"></a> 762          match text.Length = 0 with
+<a id="L763"></a> 763          | true -&gt; accepted
+<a id="L764"></a> 764          | false -&gt;
+<a id="L765"></a> 765            match hasControlCharacter text, String.IsNullOrWhiteSpace text, soFar.IsEmpty, text.StartsWith &#39;-&#39; with
+<a id="L766"></a> 766            | true, _, _, _ -&gt; bad ControlCharacter
+<a id="L767"></a> 767            | false, true, _, _ -&gt; bad BlankButNotEmpty
+<a id="L768"></a> 768            | false, false, true, true -&gt; bad OptionInProgramNameSlot
+<a id="L769"></a> 769            | false, false, false, false -&gt; bad NotAnOption
+<a id="L770"></a> 770            | false, false, _, _ -&gt; Result.Ok(soFar @ [ text ])
+<a id="L771"></a> 771      let judged =
+<a id="L772"></a> 772        lines
+<a id="L773"></a> 773        |&gt; Array.mapi (fun index text -&gt; (index + 1, text))
+<a id="L774"></a> 774        |&gt; Array.fold (fun accepted numbered -&gt; judge numbered accepted) (Result.Ok [])
+<a id="L775"></a> 775      match judged with
+<a id="L776"></a> 776      | Result.Ok [] -&gt; Result.Error(ArgsFileEmpty path)
+<a id="L777"></a> 777      | other -&gt; other
+<a id="L778"></a> 778  
+<a id="L779"></a> 779    /// Read and validate the args file. The one IO of this module: every way the read can fail comes
+<a id="L780"></a> 780    /// back as an error naming the file.
+<a id="L781"></a> 781    let readArgsFile (path: string) : Result&lt;string list, ArgsFileError&gt; =
+<a id="L782"></a> 782      match File.Exists path, Directory.Exists path with
+<a id="L783"></a> 783      | false, true -&gt; Result.Error(ArgsFileUnreadable(path, &quot;it is a directory&quot;))
+<a id="L784"></a> 784      | false, false -&gt; Result.Error(ArgsFileMissing path)
+<a id="L785"></a> 785      | true, _ -&gt;
+<a id="L786"></a> 786        match (try Result.Ok(File.ReadAllLines path) with ex -&gt; Result.Error(ArgsFileUnreadable(path, ex.Message))) with
+<a id="L787"></a> 787        | Result.Error error -&gt; Result.Error error
+<a id="L788"></a> 788        | Result.Ok lines -&gt; validateArgs path lines
+<a id="L789"></a> 789  
+<a id="L790"></a> 790  /// What an interrupt does, and when an interrupted host is killed: the decisions that make a cancel the business of the
+<a id="L791"></a> 791  /// request that asked for it. Pure, and compiled into both the host and SageFs.Core, so the host acts on them and the
+<a id="L792"></a> 792  /// simulation folds them.
+<a id="L793"></a> 793  module EvalInterrupts =
+<a id="L794"></a> 794  
+<a id="L795"></a> 795    /// What an interrupt naming a request does.
+<a id="L796"></a> 796    type Plan =
+<a id="L797"></a> 797      /// The request is the eval the host is running: cancel it and interrupt its thread.
+<a id="L798"></a> 798      | InterruptRunning
+<a id="L799"></a> 799      /// The request is still queued behind another eval: answer it at once and skip it when its turn comes.
+<a id="L800"></a> 800      | DropQueued
+<a id="L801"></a> 801      /// The request is not the running one and not queued (it already answered): nothing to do.
+<a id="L802"></a> 802      | NothingToInterrupt
+<a id="L803"></a> 803  
+<a id="L804"></a> 804    /// `running` is the id of the eval on the session thread, `queued` the ids waiting behind it, `target` the request the
+<a id="L805"></a> 805    /// interrupt names.
+<a id="L806"></a> 806    let planInterrupt (running: int64 voption) (queued: int64 list) (target: int64) : Plan =
+<a id="L807"></a> 807      match running, List.contains target queued with
+<a id="L808"></a> 808      | ValueSome current, _ when current = target -&gt; Plan.InterruptRunning
+<a id="L809"></a> 809      | _, true -&gt; Plan.DropQueued
+<a id="L810"></a> 810      | _, false -&gt; Plan.NothingToInterrupt
+<a id="L811"></a> 811  
+<a id="L812"></a> 812    /// What to do when an interrupted request&#39;s grace has run out.
+<a id="L813"></a> 813    type GraceVerdict =
+<a id="L814"></a> 814      | KeepHost
+<a id="L815"></a> 815      | KillHost
+<a id="L816"></a> 816  
+<a id="L817"></a> 817    /// `stillWaiting`: the request has not been answered.
+<a id="L818"></a> 818    let graceExpired (stillWaiting: bool) : GraceVerdict =
+<a id="L819"></a> 819      match stillWaiting with
+<a id="L820"></a> 820      | true -&gt; KillHost
+<a id="L821"></a> 821      | false -&gt; KeepHost
+<a id="L822"></a> 822  
+</pre></body></html>

@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A live bindings view you can switch and keep</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-live-bindings-view-you-can-switch-and-keep">A live bindings view you can switch and keep</h1>
+<p>Roadmap item: <code>live-bindings-watch-view</code> (Next, Dashboard). Plan written 2026-11-04 against master <code>7065203b</code>.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Steps 1 to 11 are built and proven in a real browser. This order is for what is left: step 12 (spies) and the chip's buffer-ahead form. One correction to the roadmap text (<code>docs/roadmap.md:35</code>, generated from <code>scripts/roadmap/RoadmapItems.fs</code>): it says following a call into the function that builds a value is &ldquo;a pure resolver and a test that do not exist yet&rdquo;. They exist: <code>SageFs.Core/Features/Tweak/CallFollow.fs</code> (fsproj <code>:638</code>), used by <code>BindingTweakRows.fs</code> and <code>SageFs/LiveBindingsTweakService.fs</code>, with eleven cases in <code>SageFs.Tests/CallResultTests.fs</code> (fsproj <code>:619</code>). What step 6 left open is in Resume here and is not a defect.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Spies: a Watch expression that runs code, marked as a spy, is re-evaluated by the daemon each time the test loop settles (green or red), and its row shows the previous value beside the new one, so <code>normalize &quot;  Foo &quot;</code> stays on screen while you edit <code>normalize</code>. Buffer-ahead chip: when the live buffer is ahead of the content the last evaluated run used, the bar's chip reads <code>as of the last eval, buffer ahead</code> instead of <code>current</code>.</p>
+<p>Gate: a Playwright case in <code>--integration-lt</code> beside <code>SageFs.Tests/LiveTestingBrowserTests.fs:148</code> (&ldquo;the bindings pane follows the loop&rdquo;): add a spy, break a test on disk, after the red settle the row shows the old and the new value; post a changed buffer without saving and the chip reads buffer ahead. Pure cases in the default suite, a browser case against the real shell in <code>--integration-browser</code>. Linux, headless Chromium.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>The settle event: <code>SageFs.Core/Features/Tweak/SinceGreen.fs:20</code> <code>SettleEvent = GreenSettled | RedSettled | NotSettled</code>, <code>:29</code> <code>settleEvent generation activity</code>, <code>:67</code> <code>settle</code>. The daemon hook: <code>SageFs/LiveBindingsSinceGreen.fs:47</code> <code>observeModel</code> runs on every model change for every session with a cycle, keyed by <code>TestState.LastGeneration</code>; installed at <code>SageFs/DaemonMode.fs:3989</code> (<code>sinceGreenHook</code>). It acts on a green settle only (<code>observe</code>, <code>:28-33</code>). This is where a spy's trigger belongs.</li>
+<li>The chip: <code>SageFs.Core/Features/Tweak/LoopFreshness.fs:10</code> <code>Freshness</code> (Updating, Current, HeldByErrors, HeldByRebuild), <code>:32</code> <code>ofActivity</code>, <code>:76</code> <code>chipOf</code>; tests <code>SageFs.Tests/LoopFreshnessTests.fs</code>, browser <code>LiveBindingsFreshnessBrowserTests.fs</code> (fsproj <code>:301</code>).</li>
+<li>Buffer-ahead facts: <code>SageFs.Core/Features/LiveTestingCycle.fs:645</code> <code>LatestAnalysisIdentity: AnalysisIdentity option</code>, <code>:662</code> <code>RunBasis: RunBasis</code>; <code>BuildConfirmation.fs:48</code> <code>RunBasis = Compiled | Evaluated of content: AnalysisIdentity * tests | ConfirmingBuild</code>. &ldquo;Buffer ahead&rdquo; is <code>RunBasis = Evaluated (content, _)</code> and <code>LatestAnalysisIdentity &lt;&gt; Some content</code>. <code>LiveTestActivity.fs:37</code> has no case for it, so <code>LoopFreshness.ofActivity</code> cannot say it today.</li>
+<li>Watch rows: <code>SageFs.Core/WatchExpression.fs:19</code> (smart constructor; <code>parse</code> <code>:63</code>, <code>reach</code> <code>:91</code> answers <code>NamesOnly | RunsCode</code>); <code>SageFs.Core/Features/Tweak/WatchRows.fs:12</code> <code>Reading = ReadFromWalk | HeldUntilClicked | RunsOnItsOwn</code>, <code>:22</code> <code>decide mode reach</code>, <code>:78</code> <code>answer mode walk lastRun expression</code>. <code>SageFs/LiveBindingsWatch.fs:32</code> <code>runs</code> (a <code>PageChoices&lt;RunOutcome option&gt;</code> of 512), <code>:36</code> <code>recordRun</code>, <code>:39</code> <code>lastRun</code>, <code>:46</code> <code>rowsFor</code>. The Run door: <code>SageFs/LiveBindingsWatchRoute.fs:79</code> <code>runOnList</code> evaluates <code>&quot;&lt;expr&gt;;;&quot;</code> through <code>dashboardActions.EvalCode</code>, wired at <code>DaemonMode.fs:5292-5294</code>. The list is the setting <code>bindings.watch.expressions</code> (<code>SageFs.Core/WatchSettings.fs:10</code>).</li>
+<li><code>Reading.RunsOnItsOwn</code> exists for Everything mode, and nothing runs it on its own: that is the spy's hole.</li>
+<li>Tabs: <code>WatchTabs.fs:12</code> <code>lists</code> over the five <code>WatchTab</code>s. Test registrations: fsproj <code>:624-629</code> (<code>WatchTabTests</code>, <code>WatchExpressionTests</code>, <code>LoopFreshnessTests</code>, <code>SinceGreenTests</code>, <code>SinceGreenRecorderTests</code>).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li>(pure, RED) <code>SageFs.Tests/SpyTests.fs</code> (new; <code>&lt;Compile Include=&quot;SpyTests.fs&quot; /&gt;</code> after <code>SinceGreenRecorderTests.fs</code>, fsproj <code>:629</code>) for a new <code>SageFs.Core/Features/Tweak/Spies.fs</code> (Core fsproj after <code>WatchRows.fs</code>): a <code>Spy = { Expression: WatchExpression; Previous: RunOutcome option; Current: RunOutcome option; SettledAt: int64 }</code> and <code>Spies.due (event: SettleEvent) (spies: Spy list) : WatchExpression list</code>: <code>GreenSettled g</code> or <code>RedSettled g</code> with <code>g</code> newer than <code>SettledAt</code> makes a spy due, <code>NotSettled</code> makes none, the same generation twice makes none. Then <code>Spies.record spy outcome generation</code> moves Current to Previous. Pure, no eval here.</li>
+<li>(pure) <code>WatchRows.Answer</code> gains <code>Spied of previous: string option * current: string</code>; <code>LiveBindingsWatch.rowNode</code> draws the previous dimmed with <code>was ...</code>, as Since green does. RED in <code>SpyTests.fs</code> for <code>answer</code> with a spy outcome.</li>
+<li>(edge) The trigger: a <code>SageFs/LiveBindingsSpies.fs</code> with <code>observeModel</code> installed next to <code>DaemonMode.fs:3989</code>, reading <code>SinceGreen.settleEvent</code> per session, asking <code>Spies.due</code>, running each due expression through <code>dashboardActions.EvalCode</code> off the Elm thread (<code>Started.andForget</code>), recording with the spy store, then pushing the pane. The store is per session in the daemon, like <code>LiveBindingsSinceGreen.Recorder</code>, never <code>PageChoices</code>. A spy is a pinned Watch expression (one gesture, the pin already exists) unless Will wants a separate mark (decision below).</li>
+<li>(pure, RED) <code>LoopFreshnessTests.fs</code>: <code>BufferStanding = AtLastEval | Ahead | Unknown</code> with <code>BufferStanding.ofCycle (cycle: LiveTestCycleState)</code> from the two fields above; <code>Freshness.BufferAhead</code>; <code>LoopFreshness.chip (activity) (buffer)</code> maps every pair to one word, detail and tone, exhaustively; <code>Settled</code> with <code>Ahead</code> reads <code>as of the last eval, buffer ahead</code>, tone Moving.</li>
+<li>(edge) The dashboard passes <code>BufferStanding</code> where it builds the chip today (grep <code>LoopFreshness.chipOf</code> in <code>SageFs/</code>), and <code>LiveBindingsFreshnessBrowserTests.fs</code> gains the chip with its tone and 4.5:1 text.</li>
+<li>(test) The <code>--integration-lt</code> case beside <code>LiveTestingBrowserTests.fs:148</code>: <code>POST /dashboard/watch/add</code> a spy, break a test on disk, wait for the red settle frame, read the row's previous and current; then <code>POST /api/sessions/{sid}/buffer-changed</code> with changed content and read the chip. Every wait is a frame (<code>LtStream.expectFrame</code>).</li>
+<li>(docs) Resume here; <code>docs/dashboard-ux-redesign.md</code> if it describes the pane <code>[not verified]</code>. The landmark in <code>RoadmapItems.fs</code> and Status Done at the end.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL: a session on <code>SageFs.Tests</code>; <code>SinceGreen.settleEvent</code> and <code>Spies.due</code> evaluate directly before anything is written.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (<code>DashboardTypeScaleTests</code>, <code>DashboardGlyphTests</code>, file sizes).</li>
+<li>Inner loop: <code>--summary --filter-test-list &quot;spy&quot;</code>, <code>--filter-test-list &quot;LoopFreshness&quot;</code>; browser: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-browser --summary --filter-test-list &quot;freshness&quot;</code>.</li>
+<li>Acceptance: <code>--integration-lt --summary</code> (the whole tier, <code>Trusted</code>) and <code>--integration-browser --summary</code>, both unfiltered.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A spy runs the person's code in their session on every settle. In Safe mode <code>WatchRows.decide</code> must still answer <code>HeldUntilClicked</code>; spies run in Everything mode only, and the row says so in words.</li>
+<li>The hook runs on the Elm loop for every model change: decide on that thread, run the eval off it, never block it.</li>
+<li>Theme tokens only: the previous value in <code>--fg-dim</code> (4.5:1, <code>DashboardAccessibilityTests</code>), red for failure only, state as a word beside a dot.</li>
+<li>Relative units only (<code>DashboardTypeScaleTests</code>); glyphs from the closed <code>Glyph</code> type (<code>DashboardGlyphTests</code>).</li>
+<li><code>PageChoices</code> is a per-page cache that may be absent; a spy's history is session truth and lives in the daemon.</li>
+<li><code>LiveBindingsDock.fs</code> and <code>DaemonMode.fs</code> sit at their <code>fileSize</code> budgets: new code in new files.</li>
+<li>No wire change unless the SSE payload gains a field; then <code>Plugin:</code>, plugin first.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>M: steps 1 to 3 two days, 4 to 5 one day, 6 one day. Steps 1 and 4 touch different files and can run in parallel. First commit: step 1's RED.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Failure context (failing tests and <code>explain_test_failure</code> text beside the bindings): waits on the two weeks of use the plan asks for.</li>
+<li>The text form of a per-row view (<code>value.hex()</code>).</li>
+<li>A team-shared layout file.</li>
+</ul>
+<p>DECISIONS: is a spy the same as a pinned Watch expression (recommendation: yes, no new setting, one gesture), or its own mark? In Safe mode, refuse spies or ask once (recommendation: refuse, as held getters are)?</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">In progress (steps 1 to 11 of 12 done, each proven by a journey in a real browser. Step 4 is whole: a value can be tried in the session without writing the file, and the walk and the files say whether a place can be assigned, so a row reads <code>tweaked</code> and <code>evolved</code>. Step 5 is whole: the Changes strip, &ldquo;Save 9.5 to Tuning.fs:3&rdquo;, Reset, and &ldquo;Use 1 as the initial value&rdquo; with its question. Step 7 is whole: the built-in tabs All, Pinned and Changes list the bindings they are for, and each has a view of its own that the server knows (the open tab is recorded for the page's stream), kept per app and workflow. Step 8 is whole: the Watch tab holds expressions the person adds, a name or a field reads from the session's values and runs nothing, an expression that runs code is held until its Run button is clicked, and the list is saved for the app. The dock layout round (Will, 2026-11-07) is done: the chrome is bounded, the tree has the rest and scrolls, the Display panel is a scrollable region, and nothing is cut off at any dock height the divider allows. Step 9 is whole (2026-11-07): a whole number carries a picker that moves it through As is, Hex, Binary and Colour (and a bar, for a number with a range of its own), the page's choice is kept per row for the page and a reload starts every row as it is, and a value a format cannot draw says why in words. Step 10 is built (2026-11-07): the pane's bar carries a chip, a square dot in the state's semantic colour and the state in a word (<code>updating</code>, <code>current</code>, <code>held back</code>, <code>rebuild failed</code>), with the loop's sentence as its tooltip, read from <code>LiveTestActivity</code> through <code>LoopFreshness</code>; red is the failed rebuild only, and a session with live testing off or no tests found has no chip. It is proven in a real browser against the real shell and stylesheet with each chip supplied (<code>LiveBindingsFreshnessBrowserTests</code>) and, on 2026-11-07, through a live-testing session (the <code>--integration-lt</code> case <code>the bindings pane follows the loop</code>, on the FromCSharp sample: the chip reads <code>current</code> once the 11 tests settle). A settle with a failing test also reads <code>current</code>, because <code>Settled</code> is the loop's own word for it and the values are the ones the last eval left; the failing count is on the Live Testing card. The &ldquo;as of eval N, buffer ahead&rdquo; form waits for the comparison <code>Measure first</code> question 1 describes. Step 11 is built (2026-11-07): a fifth tab, Since green, lists the bindings with a node that moved since the tests last settled with at least one pass and no failure (<code>SinceGreen</code>: the comparison point is replaced only by such a settle, so while the loop is red, running or held back it stays where the tests were last good, and right after a green settle nothing has moved). A moved row says what it was (<code>was 10</code>), a binding that is gone is named with its old value, the tab counts the bindings that moved, and before the first green settle it says there is nothing to compare with. The point is the daemon's record of a session (<code>LiveBindingsSinceGreen.Recorder</code>), taken where the loop settles: the daemon's model hook calls <code>observeModel</code> for every model the Elm runtime makes, a green settle takes the point once for its run's generation (an edge: <code>SinceGreen.settle</code>, with the closed <code>SettleEvent</code>), and the dashboard only reads it (<code>DashboardQueries.GetSinceGreen</code>, then <code>said</code>). A roast on 2026-11-08 found the first version took the point while drawing the tab, level-triggered, so it was wrong when no browser was open; the <code>--integration-lt</code> case now holds the browser on <code>about:blank</code> while the tests settle green and then red. The point is the settle's own walk, compared side by side with the walk now, so a push builds no map of every node, and the session's own <code>_SageFs*</code> flags are never a move. The tab is a fifth <code>WatchTab</code>, so there are 90 view settings (three workflows by five tabs by six axes, after the axes below went). It is proven in a real browser against the real shell with the moves supplied (<code>LiveBindingsSinceGreenBrowserTests</code>) and through a live-testing session (the same <code>--integration-lt</code> case: <code>marker</code> is 1 while the 11 tests pass, a test is broken on disk and goes red, <code>marker</code> becomes 2, and the tab lists <code>marker</code> with <code>was 1</code>; when the tests pass again the tab says nothing has moved). Step 12 is not started.)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L (five phases; phase 1 is M, phase 4 is L)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none; on master. The step 1 worktree (<code>view-settings</code>) is merged and can be reaped.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">The commit that carries this block (branch <code>worktree-agent-a63fcf11fa8522a8f</code>, <code>fix(dashboard): the live bindings pane gives its dock to the tree: bounded chrome, compaction by dock height, and a Display panel that is never clipped</code>). Unfiltered default tier <code>TRUST tier=default registered=15081 ran=15081 passed=15081 failed=0 verdict=Trusted</code>, ratchets 518 of 518 <code>Trusted</code>, and the dock journey (the divider dragged to 5, 8, 12, 16 and 24 rem at 1400, 900 and 400px, panel closed and open, computed layout measured) green. Before it, the step 8 commit (<code>feat(dashboard): the Watch tab keeps expressions, reads a name from the session, and holds code until Run</code>), and before that: Ratchets 518 of 518 <code>Trusted</code>. The default tier was run once unfiltered: 15,038 of 15,041 passed, and the three that failed (the wire golden, the shell snapshot, the rule that a hidden element has an id) were fixed in this commit and rerun filtered. Browser tier: the knob journey and the states journey together, then the states journey alone twice more, all green; filtered runs (<code>--filter-test-case</code>), the whole tier was not run. Before it, the step 4 model commit (<code>d77edffb</code>) and the step 3 commit (<code>d747b060</code>).</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Step 12 (spies: a pinned expression re-evaluated each time the loop settles, with the previous value beside the new; it needs the settle event, which <code>SinceGreen.isGreenSettle</code> and <code>LoopFreshness</code> already read from <code>LiveTestActivity</code>), then the buffer-ahead form of the chip (&ldquo;as of eval N, buffer ahead&rdquo;). What step 11 left: <code>SinceGreen</code> (Core, pure), <code>LiveBindingsSinceGreen</code> (the daemon's per-session point), <code>ViewControls.SinceGreen</code> (a <code>GreenSaid</code>), and <code>WatchTabs.lists</code> taking a fourth fact, <code>moved</code>. What the roast round left (2026-11-08): <code>PageState.PageStore</code>, the one owner of what a page chose (its tab and how it shows each row), with one lock. A per-page cache written from a request handler is legitimate only when every reader treats an absent entry as the default and nothing about domain truth depends on it, so a page with no id, an evicted page and a page that never chose all read <code>PageLook.onAll</code>; the Since green points are domain truth about a session and live in the daemon's recorder instead. <code>Dashboard.SnapshotInput</code> and <code>SnapshotBuilt</code> name what a snapshot build takes and makes (the stream keeps <code>built.Worker</code> whole). The picker says what a press does (<code>Show as Binary</code>, <code>Show as it is</code>) and its state in its own words (<code>shown as Hex</code>), and a changed value's highlight is an underline that fades, never a background fill. <code>ViewAxis</code> lost <code>GroupBy</code>, <code>PinnedStrip</code> and <code>Inspector</code> and the presets that only varied them; State and Source stay because the dock draws them (in the row of a narrow list under the Tuner preset), and a settings file that still holds the removed keys loads, with the keys left in it. What step 9 left in the tree: <code>RowFormatting</code> (Core, pure: <code>FormatChoice</code>, <code>RowFormat</code>, <code>Formatted</code>, the closed <code>FormatRefusal</code> with <code>describe</code>, <code>offered</code>, <code>resolve</code>, <code>format</code>, <code>unformat</code>), <code>LiveBindingsRowFormat</code> (the page's choices, <code>PageLook</code> = open tab + formats, the picker button and the value cells), <code>LiveBindingsRowFormatRoute</code> (<code>POST /dashboard/row-format?r=&lt;row&gt;&amp;f=&lt;token&gt;</code>, records the choice for the page's client id and pushes that page's stream), and <code>ViewControls.Formats</code>, which carries the page's choices to the tree. The picker is a 28px button that lies over the end of an as-is row while it is hovered or focused (so no row grows) and sits in the row, naming its format, once a format other than As is is chosen. The slider format draws only for a row that has both ends of a range (<code>NumberLimits</code>), which a person sets in the knob. What step 8 left in the tree: the Watch tab is <code>WatchTab.Watch</code>, its list is the setting <code>WatchSettings.descriptor</code> (<code>VExpressions</code>, one expression to a line, saved in the app's <code>.SageFs/settings.json</code>), an expression is a <code>WatchExpression</code> (only <code>WatchExpression.parse</code> makes one), <code>WatchRows.decide</code> and <code>answer</code> say what a row shows, <code>LiveBindingsWatch</code> draws the tab and remembers what a Run answered, and <code>LiveBindingsWatchRoute</code> adds, removes and runs. In Everything mode a row that runs code still waits for Run: running it by itself on each refresh belongs to step 12 (spies), which needs the loop's settle event. Start &ldquo;Measure first&rdquo; beside it, because it blocks only phase 5: questions 1 and 2 are answered below, 3 and 4 need one run against a live-testing session. What the earlier steps left in the tree: a value is tried with <code>Service.push</code> (<code>PushCode.plan</code> decides the statement, <code>PushVia</code> how it reaches the program), the walk marks record fields <code>mutable</code> (<code>LiveValueNode.Assign</code>), the files say which bindings are <code>let mutable</code> (<code>FileInspection.MutableBindings</code>), <code>Storage.derive</code> joins the two, <code>ViewAxis.ChangesStrip</code> is the ninth axis, the dashboard's <code>EvalCode</code> runs a submission statement by statement (<code>EvalSequence</code>), and the view settings are <code>ViewSettings.keyIn workflow tab axis</code> (81, the All tab keeping the keys it had). To regenerate the container-query block after a change to the column rules: print <code>LiveBindingsDock.columnCss</code> and replace the text between the two marker comments in <code>dashboard.css</code>. Still open from step 6 and not a defect: a refusal that names the callee's parameter (the door's listing carries no parameters), and following a call into a file the session does not own.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">2026-11-04, Will: a view is personal, and a change saves to &ldquo;This app&rdquo; by default. Expression rows and per-row views are wanted. &ldquo;Use the current value as the initial value&rdquo; is wanted. Following a call into its initializer is worth building. The kind of a value is a small glyph with the word on hover. The app-output strip collapses when no app is running. Earlier the same day, Will: colour follows the theme's semantic tokens and red means failure only. One configurable view with presets, a recommended preset for each mode, kept per app and mode. 2026-11-07, the agent on this item: each tab has its own view settings, and the SERVER knows the open tab. The tab bar posts to <code>/dashboard/live-tab</code>, which records the tab for the page's client id (<code>liveTabByClient</code>, a <code>PageChoices</code> like the &ldquo;Resume Previous&rdquo; sort and the friction opt-in) and draws the pane again; the stream reads it on every push, and the view panel's route reads it to know which tab's keys a choice belongs to. Chosen over a stream that reads the <code>liveTab</code> signal because the stream is a long-lived GET whose signals are those of the moment it connected, and a post per click already carries the signals. A reload is a new client id, so the page starts on All, which is the view the workflow gives. 2026-11-07, Will, on the dock: the chrome and spacing were too big and the tree must be resizable with nothing cut off. The pane's chrome (the title row, counts, filter, sentence, changes strip, tabs and the walked pane's own head) is one box, <code>.live-pane-chrome</code>, capped at 40% of the dock's height (40 is what one row of the title and its 28px buttons needs in the smallest dock the divider allows, 5rem) and scrolling on its own; the tree takes the rest and scrolls on its own, and the Watch tab's rows are inside the tree so they share that room. The dock is a size container while it holds a tree, and <code>DockCompaction</code> (pure, tested) says what each height shows: under 26rem the sentence is gone (its words are the title's tooltip and a note in the Display panel), under 20rem the counts and the filter join the title's row and the Display panel takes the tree's place while it is open, under 14rem the paddings shrink, under 9rem the three buttons are icons, still 28px, with their word as the accessible name. A test holds the stylesheet's container queries to those limits. The Display panel is a scrollable region of the pane, between the chrome and the tree, and no longer a popover: it takes at most 45% of the dock and shares it with the tree, and in a dock under 20rem it replaces the tree while it is open. Its heading and Done button stick to the top of the panel as it scrolls. A popover was clipped in a short dock (its room was a percentage of a few lines) and, once the dock became a size container (a stacking context), fell under the Output section on the stacked layout. The stacked layout under 48rem has no divider and a dock as tall as its rows, so it is not a size container there and the chrome is not capped. 2026-11-07, step 8: the Watch tab is a fourth <code>WatchTab</code> (so 108 view settings: three workflows by four tabs by nine axes) and its list is one setting, <code>bindings.watch.expressions</code>, in the same layers (saved for the app by default, or for everywhere when the session has no app folder). A click on Run evaluates the expression through the session's own eval, as the Evaluate box does, and not through <code>MemberEvaluation</code>: that containment is built for one getter on one object and has no entry for arbitrary text. What Safe mode guarantees is that nothing runs until the click. The route only runs an expression that is on the saved list. A tab's keys are <code>bindings.view.&lt;workflow&gt;.&lt;tab&gt;.&lt;axis&gt;</code> for Pinned, Changes and Watch, and the All tab keeps <code>bindings.view.&lt;workflow&gt;.&lt;axis&gt;</code>, so nothing already saved moves. Each tab is recommended a view: Pinned the watch window, Changes the Tuner (the state and the source are what a tweak needs beside it), All the workflow's own.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">Step 4 found two. The plan's <code>evolved</code> (&ldquo;the program changed it&rdquo;) cannot be read off a live value that differs from the file: a file edited with nothing reloading looks identical from the live side, so the simulation caught the first design blaming the program for a hand edit. The pane claims it only when the storage is assignable and the file is the same write it was when the live value last matched (<code>Baseline</code>). And a hash of the expression cannot say &ldquo;the file has not moved&rdquo;, because a file edited and edited back hashes the same, so the baseline is the file's write stamp (<code>FileRevision</code>), which the service already keeps. Writing the plan found five things the pane's history did not say. The repo already resolves settings through four layers, so persistence needs no new store. <code>PersistenceState.DiffersFromFile</code> stands for three different situations. <code>PathStep</code> has no step into a function body. The live walk carries no mutable-storage flag. And every built-in theme set <code>--fg-dim</code> below 4.5:1, which hid behind a test that read the stylesheet's fallback (fixed in <code>cfaebb0e</code>). Step 2a found two stylesheet traps that unit tests reading single rules could not see, because both showed only as computed style in a real browser: a rule that sets <code>display: none</code> loses to a later rule of equal specificity (<code>.live-tweak</code> after <code>.live-tweak-marker</code>), and any <code>position: absolute</code> on an element with an <code>aria-label</code> loses to the global <code>[aria-label]:not(input):not(textarea) { position: relative }</code> tooltip rule unless the selector is more specific. Together they made every row two lines tall. The browser journey now asserts computed <code>display</code> and <code>position</code>, and the row count. Step 1 added one more: the settings core already had everything persistence needs (<code>SettingsResolver</code>, <code>SettingsCatalog.edit</code> and <code>clear</code>), so <code>ViewSettings.fs</code> holds only what a view is, and the write rule is a pure function that decides between storing and clearing. Steps 4 and 5 found four. The worktree started from a fixed base and master moved under it, so the typed number box and the one button style were not in the tree until master was merged in; a journey run before that proves nothing about the pane as it is. The journey runner prebuilds its sample projects from the working tree, so a half-edited tree fails in the prebuild and reads like a journey failure. A page that starts a read of the session's values after every eval, without waiting, can end with the first eval's values: two pulls answer in either order and the last answer to arrive wins (<code>LiveBindingsPane.Feed.pull</code> now takes one pull at a time for each session; the test holds the first pull's answer back until the second has started and the store must end with what the second read). And the Evaluate box and every other path that handed the session text through the dashboard's <code>EvalCode</code> evaluated only the first <code>;;</code> interaction of it: the answer was Ok and the later statements never ran. <code>EvalCode</code> now splits at <code>;;</code> (<code>McpAdapter.splitStatements</code>, as the MCP tools do) and runs the statements in order through <code>EvalSequence.evalInOrder</code>; a failure says which statement it was, what it was and how many did not run. &ldquo;Revert all&rdquo; stays one interaction (<code>PushCode.oneInteraction</code>) so a batch is one evaluation and one read. The cache of a file's inspection was stamped after the file was read, so a write that landed during the read left old text under the new stamp until the next write (<code>inspectFile</code> takes the stamps from before the read; the test writes right after every read and the row must say what the file holds).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You open the Live Bindings pane in any workflow and it is a compact watch tree: one line per node, a small glyph for the kind with the word on hover, a pin that appears on hover, and no sentence repeated on every row. At the 252 px dock, ten collapsed bindings show at least eight rows, where the pane today shows two. The recommended view for each workflow is already on screen. You can switch to another preset, turn single settings on and off, and the choice is kept for that app and that workflow until you reset it. Colour follows the theme: the title is a panel heading, and red appears only for a failure.</p>
+<p>For tweaking, every row says in one word how its live value relates to the source: <code>source</code>, <code>tweaked</code>, <code>formula</code>, <code>evolved</code> or <code>live only</code>. Save says what it writes (&ldquo;Save 9.5 to Tuning.fs:5&rdquo;). A value the program has changed since it was created never offers a plain Save, and offers two explicit actions: reset it, or use the current value as the new initial value, after a confirmation that names the consequence. A value built by a call (<code>let mutable player = initPlayer ()</code>) points at the literal inside the function that builds it, and says how many callers that literal also feeds.</p>
+<p>Watch tabs hold expression rows and per-row views, behind the same containment as the held rows. While the test loop runs, the pane shows what the loop knows: whether the values are current with the last eval, what moved since the last green run, and the value of the expressions you pinned, re-evaluated each time the loop settles.</p>
+<p>The outcome gate for each phase is a Playwright journey in the <code>--integration-browser</code> tier plus the property tests and simulation named under &ldquo;Tests&rdquo;. None is skipped in any cell.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Everything below was checked against the tree on 2026-11-04.</p>
+<ul>
+<li><strong>The dock.</strong> <code>SageFs/LiveBindingsDock.fs</code> (495 lines) draws every field on every row: a kind badge, the type, a 28 px pin, and the sentence &ldquo;Bound in the REPL. No file of this session holds a literal, a record field or a formula by this name, so there is nothing to save it to.&rdquo; On daemon 0.6.937 at 1440 by 900 the dock is 252 px, the tree 159 px, each collapsed binding 65 px, and 2 of 10 bindings are in view. The sentence is on 10 of 10 rows. One opened record of 13 nodes has 13 kind badges and 13 type cells and is 302 px tall. The dock has no workflow logic; its only mention of hot reload is a comment about the tooling's own binding names.</li>
+<li><strong>Colour.</strong> <code>.live-pane-title</code> is <code>--fg-red</code> (<code>SageFs/dashboard.css:1320</code>), the title text carries a red circle emoji (<code>LiveBindingsDock.fs:202</code> and <code>:401</code>), and a pinned row is tinted yellow (<code>.live-pinned</code>, <code>.session-btn-on</code>), which is the warning colour. Panel headings elsewhere are <code>--fg-blue</code>. Every preset in <code>SageFs/ThemePresets.fs</code> has a syntax colour equal to a semantic one: strings equal pass in six themes and warn in two, keywords equal fail in Gruvbox and Monokai. State therefore needs a word beside its dot.</li>
+<li><strong>What a row knows.</strong> <code>SageFs.Core/Features/Tweak/BindingTweak.fs</code> has a closed <code>PersistenceState</code> (<code>InSource</code>, <code>NotInAFile</code>, <code>Held</code>, <code>Derived</code>, <code>Ambiguous</code>, <code>DiffersFromFile</code>, <code>StaleAddress</code>, <code>Refused</code>, <code>Writing</code>). <code>DiffersFromFile</code> is documented as &ldquo;a file declares it, and the REPL holds another value. Nothing here knows which came last&rdquo;, so it covers a tweak, a change by the program and a REPL rebind alike. The file's own note on stage 2 names the missing states: a tweak the file does not hold yet, a saved tweak, and a value the app copied at startup. A row is tied to source by NAME only (<code>SourceIndex</code>), and <code>SourceFacts.PartNotSpelled</code> is the answer for a record field filled by a call.</li>
+<li><strong>The address model.</strong> <code>SageFs.Core/Features/Tweak/TweakAddress.fs</code> has <code>PathStep</code> cases <code>RecordField</code>, <code>TupleItem</code>, <code>ListItem</code>, <code>AppArg</code>, <code>IfCond</code>, <code>IfThen</code>, <code>IfElse</code>, <code>BinOpLeft</code> and <code>BinOpRight</code>. There is no step into a function body, so a call cannot be followed today.</li>
+<li><strong>The walk.</strong> <code>SageFs.Core/Features/LiveValueTree.fs</code> has <code>NodeKind</code> cases for leaves, records, lists, maps, options, unions, tuples, arrays, classes, closures, cycles, truncation and not-evaluated. It carries no flag for mutable storage.</li>
+<li><strong>Kept values.</strong> <code>SageFs.Core/Features/ReloadOutcome.fs</code> has <code>KeptValue { Binding; KeptValue; NewInitializer }</code>. The Hot Reload sidebar panel lists them, apart from the binding's row.</li>
+<li><strong>Settings.</strong> <code>SageFs.Core/Settings.fs</code> has <code>ConfigLayer</code> (<code>LDefault</code>, <code>LGlobal</code>, <code>LRepo</code>, <code>LSession</code>), a per-setting <code>SettingScope</code> (<code>Global</code>, <code>RepoOverridable</code>, <code>SessionOnly</code>), <code>Provenance</code> (the effective value, its layer, and the value at each layer) and <code>SettingDescriptor</code>. <code>SettingValue</code> is a closed set: <code>VToggle</code>, <code>VPort</code>, <code>VTimeout</code>, <code>VBindHost</code>, <code>VEnum</code>, <code>VDir</code>. <code>SageFs.Core/SettingsStore.fs</code> reads a global <code>settings.json</code> and <code>&lt;repo&gt;/.SageFs/settings.json</code>. <code>.SageFs/</code> is git-ignored here (<code>.gitignore:55</code>). <code>SageFs/SettingsPanel.fs</code> renders the resolved rows. The dashboard keeps only the dock height and the sidebar width in the browser (<code>localStorage</code>).</li>
+<li><strong>Modes.</strong> <code>SageFs.Core/WorkflowTypes.fs</code> has <code>SessionWorkflow</code> (<code>Interactive</code>, <code>LiveTesting</code>, <code>HotReload</code>). <code>docs/workflow-modes.md</code> says Live testing adds nothing to the REPL itself, and the dashboard handles <code>WorkflowSwitching</code> and <code>WorkflowSwitched</code> events, so a session can change workflow while someone looks at it.</li>
+<li><strong>Live testing.</strong> <code>SageFs.Core/Features/LiveTestActivity.fs</code> has <code>LiveTestActivity</code>: <code>Off</code>, <code>Discovering</code>, <code>DiscoveryFailed</code>, <code>NoTestsFound</code>, <code>BlockedByCompileErrors</code> (file, error count, last results), <code>BlockedByFailedRebuild</code>, <code>Rebuilding</code>, <code>Running</code> and <code>Settled</code>. <code>POST /api/sessions/{sid}/buffer-changed</code> dispatches <code>BufferContentChanged (session, file, content)</code> to the daemon's update loop. <code>explain_test_failure</code> and <code>coverage_intel</code> exist as MCP tools; <code>coverage_intel</code> needs the instrumented runs. I did not read whether the update loop records &ldquo;the buffer is ahead of the last eval&rdquo;, which is why it is a measurement.</li>
+<li><strong>App output.</strong> <code>SageFs/AppOutputView.fs</code> draws a strip that is 35 px of the dock when no app is running.</li>
+<li><strong>Contrast.</strong> Fixed on master in <code>cfaebb0e</code>: all eight presets' <code>--fg-dim</code> reaches 4.5:1 on the page, the panel and the selection, held by <code>DashboardAccessibilityTests</code>.</li>
+<li><strong>RAD Debugger</strong> (the 0.9.16-alpha release notes, read on 2026-11-04). Rows are expressions with three default columns (expression, value, type). There are several Watch tabs with their own expressions and per-tab settings. Views are written like function calls, such as <code>dynamic_array.slice().hex()</code>. A <code>range1</code> view is a slider for a bounded scalar. Type views, such as <code>raddbg_type_view(DynamicArray&lt;?&gt;, slice($))</code>, are declared in source or in config. Config is text at user and project scope. The notes say nothing about splitting panels or layout files, so this plan claims neither.</li>
+</ul>
+<h2 id="design">Design</h2>
+<h3 id="the-view-is-a-handful-of-settings">The view is a handful of settings</h3>
+<p>The four layouts the roast produced differ along independent axes, so they are presets of one component.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Axis</th>
+<th style="text-align: left;">Values</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Type column</td>
+<td style="text-align: left;">on, off</td>
+</tr>
+<tr>
+<td style="text-align: left;">State column</td>
+<td style="text-align: left;">on, off</td>
+</tr>
+<tr>
+<td style="text-align: left;">Source column</td>
+<td style="text-align: left;">on, off</td>
+</tr>
+<tr>
+<td style="text-align: left;">Group by</td>
+<td style="text-align: left;">none, origin</td>
+</tr>
+<tr>
+<td style="text-align: left;">Pinned strip</td>
+<td style="text-align: left;">on, off</td>
+</tr>
+<tr>
+<td style="text-align: left;">Inspector</td>
+<td style="text-align: left;">on, off</td>
+</tr>
+<tr>
+<td style="text-align: left;">Values</td>
+<td style="text-align: left;">clipped, full</td>
+</tr>
+<tr>
+<td style="text-align: left;">Row height</td>
+<td style="text-align: left;">20 px, 26 px</td>
+</tr>
+</tbody>
+</table>
+<p>Presets set the first six and leave the last two alone, because value printing and row height are personal. The presets are Watch window (Type on, the rest off), Tree and inspector (Inspector on, the rest off), Pinned strip, Grouped by origin, and Tuner (Type, State, Source, strip and inspector on). The recommended preset for REPL and Live testing is the Watch window, and for Hot reload it is the Tuner.</p>
+<p>An axis is a setting. A <code>ViewAxis</code> DU and the <code>SessionWorkflow</code> DU generate 8 x 3 = 24 <code>SettingDescriptor</code>s from two closed sets, with one exhaustive key function (<code>bindings.view.&lt;workflow&gt;.&lt;axis&gt;</code>), as the house rule for closed sets of strings asks. Every axis is an <code>Enum</code> or a <code>Toggle</code>, so no new <code>SettingValue</code> kind is needed in phase 1. The scope is <code>RepoOverridable</code>. A change saves to &ldquo;This app&rdquo; (the repo layer) by default, with &ldquo;All apps&rdquo; (global) and &ldquo;This session only&rdquo; one click away. The existing resolver does the layering, so only overrides are stored, and an axis nobody touched follows the recommendation when it improves. &ldquo;Reset this setting&rdquo; removes the layer that supplies it, and &ldquo;Reset this app and mode&rdquo; removes the repo and session layers for that workflow.</p>
+<p>The pure core is a function from the resolved axes and a pane width to the columns shown. Columns give way before the value does: when the pane is too narrow, Type goes first, then Source, then State, and the view says which it hid. The Value column has a minimum of 140 px, or 320 px in Full mode, which makes columns give way sooner. The mockup found this by testing, because five columns and the inspector squeezed the value to nothing.</p>
+<h3 id="one-line-per-row-and-what-it-carries">One line per row, and what it carries</h3>
+<ul>
+<li>The kind is a glyph of about 11 px, with the word in the hover text and in the accessible name. The shape says what a node is, so the glyph takes no colour of its own.</li>
+<li>The pin is a 12 px icon that shows on hover and when pinned. A pinned row does not move. With the strip on, pins live in the strip.</li>
+<li>The REPL-only reason is one chip in the title bar, or a group header in the grouped preset. It is not repeated on rows.</li>
+<li>The title is a panel heading (<code>--fg-blue</code>) with no emoji. The pane's one state is a dot from the semantic tokens plus a word: current (<code>--color-pass</code>), stale, paused or kept (<code>--color-warn</code>), changed since the last eval (<code>--color-info</code>), a refused or failed write (<code>--color-fail</code>) with its reason and next step, idle (<code>--fg-dim</code>). Selected and pinned use <code>--bg-selection</code> and <code>--border-focus</code>, never yellow.</li>
+<li>The app-output strip collapses to nothing when no app is running, and returns when an app starts. The one exception this plan keeps, flagged under &ldquo;Decisions for Will&rdquo;, is a run that exited non-zero: its last output stays until dismissed.</li>
+</ul>
+<h3 id="tweaking-five-relations-and-what-save-writes">Tweaking: five relations and what Save writes</h3>
+<p>Add <code>Tweaked</code> and <code>Evolved</code> to <code>PersistenceState</code>, so the one exhaustive render stops compiling until it draws them. A row is exactly one of:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Relation</th>
+<th style="text-align: left;">Meaning</th>
+<th style="text-align: left;">What Save writes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>source</code></td>
+<td style="text-align: left;">Live equals the literal in the file.</td>
+<td style="text-align: left;">Nothing to save.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>tweaked</code></td>
+<td style="text-align: left;">Live equals the value last pushed, and the file still holds the old literal.</td>
+<td style="text-align: left;">That value, into exactly that literal.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>formula</code></td>
+<td style="text-align: left;">The file spells it as an expression such as <code>baseCoyote * 1.5</code>.</td>
+<td style="text-align: left;">Either the literal inside the formula (the link stays) or a plain number that replaces it (the link breaks, and the button says so).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>evolved</code></td>
+<td style="text-align: left;">The program changed it after it was created, so live is neither the literal nor anything pushed.</td>
+<td style="text-align: left;">No plain Save. Reset to the initial value, or use the current value as the initial value after a confirmation.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>live only</code></td>
+<td style="text-align: left;">No file expression stands for it.</td>
+<td style="text-align: left;">Nothing. Save is off and says why.</td>
+</tr>
+</tbody>
+</table>
+<p>This needs three things the daemon does not hold today: the value last pushed into each row (a field on <code>Memory</code> in <code>BindingTweakRows.fs</code>), a flag for mutable storage on the walk, and, for a value built by a call, the literals inside the callee (phase 3). With the pushed value, <code>tweaked</code> is exact, and a row whose live value later moves away from it becomes <code>evolved</code> with the note that the program overtook the tweak.</p>
+<p>&ldquo;Use the current value as the initial value&rdquo; writes the literal where the value was created. Its confirmation reads, for example, &quot;Write State.fs:14 in initPlayer so the program starts with Health = 62? The code that changed it still runs, so it can move again.&quot;, and when the literal is inside a function it adds the caller count (&ldquo;2 callers use this literal&rdquo;). The write goes through the nudge door (<code>Nudge.fs</code>), so it has the door's address check, its transaction and its undo trail.</p>
+<p>A strip on top shows the number of unsaved tweaks and the number of values the program changed, with the tweaks listed as before and after per file. Save all and Revert all act on tweaks only. A tweaked row has a warn-coloured bar and tint on its left edge, and an evolved row has an info-coloured bar with no tint.</p>
+<h3 id="following-a-call-into-its-initializer">Following a call into its initializer</h3>
+<p>Add one address step, <code>CallResult</code>: from an application in a binding's expression, follow the call to the callee's body and continue through the result expression. The link is the NAME, matched in the same <code>SourceIndex</code> the rows use, and it never guesses.</p>
+<ul>
+<li>Follow only when the callee is a top-level function declared exactly once in the session's own files. Zero declarations, two declarations and a file that cannot be read are three different answers, as <code>SourceFacts</code> already has.</li>
+<li>Follow only to a result expression that is a literal, a record, a tuple or a list of tweakable literals. A literal that depends on a parameter is refused and the refusal names the parameter. Until the follow works, <code>PartNotSpelled</code> stays the honest answer.</li>
+<li>Every caller of the callee feeds from the same literal, so a write changes all of them. The row counts the callers by scanning the parsed files for applications of that name, and the consequence line says so.</li>
+<li>The write is one literal in the callee, through the same door.</li>
+</ul>
+<h3 id="watch-tabs-expression-rows-and-per-row-views">Watch tabs, expression rows and per-row views</h3>
+<p>A watch tab is a list of rows and its own view settings, as in RAD Debugger. Built-in tabs are queries over the bindings: All, Pinned and Changes (the tweaks and the evolved values). A tab of your own holds expression rows.</p>
+<ul>
+<li>A new <code>SettingValue</code> kind carries a tab's expressions, built through a smart constructor that refuses an expression that does not parse, so an illegal expression cannot be stored. Tabs are personal, like views, and live in the same layers.</li>
+<li>An expression is evaluated by the worker under the containment the held rows use (<code>MemberEvaluation</code>, <code>GuardOutcome</code>). In Safe mode a row made only of names and field access reads values without running your code, and a row that calls a function is held until you click it, as a held getter is today. In Everything mode a row may re-evaluate by itself.</li>
+<li>Per-row views are a closed <code>RowView</code> DU with one exhaustive formatting function: Hex, Binary, Colour and <code>Slider of lo * hi</code> first, the slider being the tweak knob for a bounded value. The first version is a picker on the row. A text form like RAD's chained calls waits for a decision.</li>
+</ul>
+<h3 id="while-the-test-loop-runs">While the test loop runs</h3>
+<p>The loop already knows more than the pane shows. The plan has three parts, in the order they should be built, and a spike under &ldquo;Measure first&rdquo; that decides the fourth.</p>
+<ol>
+<li><strong>Freshness follows the loop.</strong> The pane's state chip mirrors <code>LiveTestActivity</code>: <code>Running</code> and <code>Rebuilding</code> read as in progress, <code>Settled</code> as current, and <code>BlockedByCompileErrors</code> as &ldquo;values from the last good eval, <code>File.fs</code> has 2 errors&rdquo; in the warn colour. If the update loop can tell that the live buffer is ahead of the last eval, the chip says &ldquo;as of eval 14, buffer ahead&rdquo;.</li>
+<li><strong>Since green.</strong> The daemon keeps a snapshot of the walk at each <code>Settled</code> with no failures. A tab, &ldquo;Since green&rdquo;, lists the bindings whose value differs from that snapshot, with the old value beside the new. This answers &quot;what moved when my test went red?&quot;, which is the question the loop raises.</li>
+<li><strong>Spies.</strong> An expression row, pinned, re-evaluates each time the loop settles, not on each keystroke, and shows the previous value beside the new one. This is the REPL inside the loop: <code>normalize &quot;  Foo &quot;</code> stays on screen while you edit <code>normalize</code>. It needs phase 4 and a known answer to which environment the expression runs in.</li>
+<li><strong>Failure context</strong> (decided by the spike). A group of the failing tests with their failure text from <code>explain_test_failure</code>, and the bindings in the files those tests cover, if <code>coverage_intel</code> data is available at a useful grain.</li>
+</ol>
+<h2 id="tests">Tests</h2>
+<p>RED first, each failing before its code exists, in the default suite unless it says otherwise.</p>
+<ol>
+<li><code>ViewSettingsTests.fs</code>: for any stack of layers, the highest layer that sets an axis wins, and a setting equal to the layer below is not stored. Every (workflow, axis) pair has exactly one descriptor and one distinct key. A property over widths and column sets: <code>fitColumns</code> never hides Value, hides Type, then Source, then State, and never shows a set whose minimums exceed the width.</li>
+<li><code>LiveBindingsViewBrowserTests.fs</code> (<code>--integration-browser</code>): ten bindings in a 252 px dock show at least eight rows in view. The title is not red in any of the eight presets (read from the computed colour against <code>--fg-blue</code>). A state dot always has a word beside it. A setting changed under &ldquo;This app&rdquo; survives a reload for that app and workflow and does not appear for another app. With no app running the output strip is absent.</li>
+<li><code>BindingRelationTests.fs</code>: for the five relations, a table of (live, file literal, last pushed, storage mutable) to the relation, with the property that <code>evolved</code> never offers a plain Save. A twin that derives <code>evolved</code> from <code>DiffersFromFile</code> alone must fail it.</li>
+<li><code>TweakerVersusProgramSim.fs</code> in <code>SageFs.Simulation</code>: a seeded run of a program changing mutable fields, a tweaker pushing, saving and reverting, and file edits, where a saved tweak always equals what the file holds and an evolved value is never written without a confirmation. It replays by seed, and a twin that lets the program's change count as a tweak must fail it.</li>
+<li><code>CallResultTests.fs</code>: golden F# files for a callee found, two callees of one name, a callee in an unreadable file, a literal that depends on a parameter, and a callee with three callers. The write changes exactly one literal and the caller count is right.</li>
+<li><code>WatchExpressionTests.fs</code>: in Safe mode an expression that calls a function is held and never runs; a property that an expression that does not parse cannot be constructed; <code>RowView</code> formatting round-trips for Hex and Binary over any integer.</li>
+<li><code>LoopFreshnessTests.fs</code>: each <code>LiveTestActivity</code> case maps to one chip text and one semantic colour, exhaustively. The &ldquo;Since green&rdquo; snapshot is replaced only by a settle with no failures.</li>
+<li>Mutation: <code>fitColumns</code> with the order of the hidden columns swapped, the precedence function with two layers swapped, and <code>evolved</code> derived from the wrong comparison.</li>
+</ol>
+<p>The simulation is item 4 and, for the settings stack, item 1 as a property, because the resolver is pure. The expression evaluation reuses the worker's own containment tests. No wall-clock waits: the browser journeys wait on frames and state changes, as the existing journeys do.</p>
+<h2 id="steps-1">Steps</h2>
+<p><strong>Phase 1: the view (M).</strong> Commit each test red with its step number, then the change that turns it green.</p>
+<ol>
+<li><code>SageFs.Core/ViewSettings.fs</code> (pure) with test 1, and the 24 descriptors in the settings catalog. Prove the resolver and <code>fitColumns</code> in a SageFs session before persisting.</li>
+<li>Rewrite <code>LiveBindingsDock.fs</code> to draw from the resolved view: one line per row, the glyph, the hover pin, the chip, the tokens, the collapsed app-output strip. Test 2. The two dock journeys (<code>DashboardLiveBindingsDockBrowserTests.fs</code>, <code>DashboardLiveBindingsTweakBrowserTests.fs</code>) change in the same commit.</li>
+<li>The view panel in the pane bar (a gear), writing through the existing settings handlers, with the scope menu defaulting to &ldquo;This app&rdquo;, per-axis reset and &ldquo;Reset this app and mode&rdquo;. Wire surface: none new if the settings handlers carry it; if a route or payload changes, the commit carries <code>Plugin:</code>.</li>
+</ol>
+<p><strong>Phase 2: the tweak states (M to L).</strong>
+4. <code>Tweaked</code> and <code>Evolved</code> in <code>PersistenceState</code>, the pushed-value record in <code>Memory</code>, the mutable flag on the walk. Tests 3 and 4. The walk's payload changes, so the commit carries a <code>Plugin:</code> trailer, and sagefs.nvim and the VS Code extension are checked for readers of the live-values payload first.
+5. The Changes strip, the State and Source columns, the Save labels, and &ldquo;use the current value as the initial value&rdquo; with its confirmation.</p>
+<p><strong>Phase 3: follow the call (M).</strong>
+6. <code>PathStep.CallResult</code> and its resolver, with test 5. The caller count. The consequence line.</p>
+<p><strong>Phase 4: watch tabs, expressions and row views (L).</strong>
+7. The built-in tabs (All, Pinned, Changes), each with its own view settings.
+8. The new setting kind for a tab's expressions, the evaluation under containment, and test 6.
+9. <code>RowView</code> and the picker. Then, after the decision below, a text form.</p>
+<p><strong>Phase 5: the test loop (M).</strong> Run the spike first.
+10. Freshness follows the loop, with test 7.
+11. &ldquo;Since green&rdquo;.
+12. Spies on top of phase 4, and failure context if the spike supports it.</p>
+<p>Phases 1 and 2 can overlap after step 1, because the view and the relation states touch different files. Phase 3 follows phase 2. Phase 5 steps 10 and 11 need only phase 1.</p>
+<h2 id="measure-first">Measure first</h2>
+<p>The spike answers four questions about the test loop. It takes a day, it changes no product code, and the answers go in this plan. It blocks phase 5 only.</p>
+<ol>
+<li>Does the update loop keep &ldquo;the buffer is ahead of the last eval&rdquo;? Read the handler of <code>BufferContentChanged</code> and what it stores. If it does not, step 10 says &ldquo;as of eval N&rdquo; and the buffer-ahead chip waits.</li>
+<li>Which environment does a test run against while the loop is live, and can an expression be evaluated there after a settle? If the loop runs the buffer's compiled form and the REPL holds the last eval, a spy would show values from the wrong one, and step 12 has to say which.</li>
+<li>What does <code>explain_test_failure</code> return for a test that went from passing to failing, and does it carry the expected and the actual value?</li>
+<li>At what grain does <code>coverage_intel</code> map a failing test to source, and can that be joined to the bindings of a file?</li>
+</ol>
+<p><strong>Spike findings so far (2026-11-05, from reading the code; no run yet).</strong></p>
+<ol>
+<li>Answered, yes. <code>LiveTestCycleState</code> (<code>LiveTestingCycle.fs:617</code>) keeps the buffer the loop last saw (<code>LatestContent</code>, <code>LatestAnalysisIdentity</code>), set on every keystroke that is not trivia-equivalent (<code>onKeystroke</code>, line 702). &ldquo;The buffer is ahead of the last eval&rdquo; is the comparison of <code>LatestAnalysisIdentity</code> with the identity of the content the last evaluated run used, which <code>RunBasis.Evaluated</code> carries (<code>BuildConfirmation.fs:48</code>). So step 10 can say &ldquo;as of the last eval, buffer ahead&rdquo; when the two differ, and needs no new store.</li>
+<li>Partly answered. A run is marked with its basis: <code>Compiled</code> (a build's binaries), <code>Evaluated of content * tests</code> (code evaluated in the live session from that content) or <code>ConfirmingBuild of generation</code>. So the loop does know which environment a result came from. What the code does not say is whether the REPL's bindings are the ones that run produced; reading it is not enough, and the answer needs one run against the daemon with live testing on. Step 12 must name the basis a spy ran against.</li>
+<li>and 4. Need a run: <code>explain_test_failure</code> on a test that went from pass to fail, and <code>coverage_intel</code> for a failing test.</li>
+</ol>
+<p>After the spike, use the &ldquo;Since green&rdquo; tab and the freshness chip ourselves for two weeks on real work, note which tab stays open, and let that decide whether spies and failure context are built.</p>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The live-values payload gains fields. Editors that read it need a reader first, and the plugin lands first.</li>
+<li>Following a call is only as good as the parse. A callee written with a pipeline or a computation expression is refused with a reason, which is the right default and may refuse more than people expect. The first real use will say.</li>
+<li>Expression rows run code. They stay behind the held-row containment, and the first version does not skip it.</li>
+<li>A view saved for &ldquo;This app&rdquo; is personal and git-ignored. A layout a whole team should share needs a committed file of its own, which is a later decision.</li>
+<li>Phase 2 touches the same files as <code>docs/plans/more-settings-editable.md</code> (the Settings panel). The view keys appear in that panel for free, and the two plans should not both rewrite <code>SettingsPanel.fs</code> at once.</li>
+<li><code>docs/plans/move-and-dock-dashboard-panes.md</code> is about where panes sit. This plan is about what is in one pane. They meet at the pane bar's gear and nowhere else.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>L overall. Phase 1 is about a week, phase 2 a week and a half, phase 3 a week, phase 4 two to three weeks, phase 5 a week after the spike. These are estimates, and only phase 1 has been looked at in enough detail to trust.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Answered 2026-11-04: a view is personal. A change saves to &ldquo;This app&rdquo; by default. Expression rows and per-row views are wanted. &ldquo;Use the current value as the initial value&rdquo; is wanted. Following a call into its initializer is worth building. The kind is a small glyph with the word on hover. The app-output strip collapses when no app is running.</li>
+<li>Open: a run that exits non-zero is the one time the app's output is useful after the app stops. The plan keeps that output until dismissed. If you want it gone anyway, say so.</li>
+<li>Open: the text form of a per-row view. A picker on the row ships first. RAD Debugger writes views as chained calls (<code>value.hex()</code>), and F# has its own pipeline, so the text form is a design question for after the picker has been used.</li>
+<li>Open: in Safe mode, an expression that calls a function is held until you click it, as a held getter is. The alternative is to refuse calls in Safe mode altogether. The plan takes the first.</li>
+<li>Open, for the Live testing loop: what you look at while the loop runs. The plan builds freshness and &ldquo;Since green&rdquo; because the loop's own data supports them, and decides on spies and failure context after two weeks of use.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

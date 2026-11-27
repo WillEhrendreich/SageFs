@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Refresh CSS and static files too</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="refresh-css-and-static-files-too">Refresh CSS and static files too</h1>
+<p>Roadmap item: <code>browser-refresh-beyond-pages</code> (Later, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every <code>path:line</code> below was read on that commit; the older numbers in the plan
+under &ldquo;Resume here&rdquo; have drifted (the two <code>WorkerMain.fs</code> matches are now at <code>:1968</code> and <code>:2358</code>).</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>Today only <code>.fs</code>, <code>.fsx</code> and <code>.fsproj</code> saves reach the page. Afterwards: a <code>wwwroot/*.css</code> save restyles the open page in
+place (typed input, scroll and JS state kept); a script, image, font or static HTML save reloads the page once; a <code>.cshtml</code>
+or <code>.razor</code> save shows an overlay message saying SageFs does not patch it and what to do; a file under <code>bin/</code>, <code>obj/</code>,
+<code>node_modules/</code> or <code>.git/</code> does nothing; an F# save plus a CSS save in one burst reloads at most once and never while the app
+restarts.</p>
+<p>Outcome gate: a Playwright journey in a new <code>SageFs.Tests/AssetReloadBrowserTests.fs</code>, registered with
+<code>Integration.register (Integration.Dedicated &quot;--integration-browser&quot;)</code> on each case (the pattern is
+<code>SageFs.Tests/DashboardNarrowLayoutBrowserTests.fs:147</code>). Matrix: app started by <code>run_app</code> (and by an FSI-started app if
+measurement 3 says the web root is the same) by file kind (css, js, png, html, razor, a file under <code>node_modules</code>) by page
+state (typed input plus a JS marker). The browser tier is net11 and Linux only; Windows and macOS watcher behavior is unproven
+and inherits whatever <code>hot-reload-on-windows-and-macos</code> finds.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li><code>SageFs.Core/FileWatcher.fs</code>: <code>WatchConfig.Extensions:32</code>, <code>excludedDirNames:104</code>, <code>defaultWatchConfig:224</code> with
+<code>Extensions = [&quot;.fs&quot;; &quot;.fsx&quot;; &quot;.fsproj&quot;]</code> at <code>:226</code>, <code>FileChangeAction:234</code> (<code>Reload | SoftReset | RecoverFromOverflow | Ignore</code>), <code>fileChangeAction:253</code> (the &ldquo;extension ... not watched&rdquo; debug line at <code>:266</code>), <code>shouldTriggerRebuild:317</code>,
+<code>startPrunedWatcherUnder:470</code> with <code>watcher.Filters.Add</code> at <code>:508</code>, <code>startPrunedWatcher:551</code>.</li>
+<li>Consumers of <code>FileChangeAction</code>: <code>SageFs.Host/WorkerMain.fs:1968</code> (<code>beginChange</code>) and <code>:2358</code> (<code>ApplySaves</code>, answering
+<code>TrunkFollow.FileOutcome.NotWatched</code>, <code>NeedsRebuild</code>, <code>NoVerdict</code>); <code>SageFs.Simulation/WatcherLifecycleSim.fs:208</code>;
+<code>WatcherLifecycleInvariants.fs:71,94</code>. A new DU case breaks all four at compile time.</li>
+<li><code>SageFs.Core/DevReload.fs</code>: <code>DevReloadEvent:280-301</code>, <code>refreshes:312</code> (true for <code>Applied</code>, <code>Restarted</code>), <code>payloadJson:387</code>,
+<code>LastReload.record:447</code>, the <code>broadcast*</code> functions <code>:558-601</code>. <code>Features/ReloadBroadcast.fs:205</code> <code>broadcastEvent</code>,
+<code>compilerBusy:278</code>, <code>watcherOverflow:294</code>.</li>
+<li><code>devreload.js</code>: two tracked copies, <code>SageFs.Host/Resources/devreload.js</code> and <code>SageFs/Resources/devreload.js</code>, byte-identical
+on 2026-11-11 (same md5). <code>safeReload</code> at <code>:38</code>, <code>RELOAD_GUARD_THRESHOLD</code> at <code>:40</code>, the <code>msg.type</code> switch at <code>:164-263</code>
+(<code>compiling</code>, <code>noeffect</code>, <code>restarted</code>, <code>pending</code>). No test pins the two copies.</li>
+<li><code>SageFs.Host/DevReloadMiddleware.fs:16</code> loads the embedded script; <code>:79</code> sets <code>Cache-Control: no-store</code> on rewritten HTML.</li>
+<li><code>SageFs.Core/SessionReload.fs:145</code> <code>ofPayloadJson</code>, <code>UnknownEventType:82</code> returned at <code>:193</code>; consumed at
+<code>SageFs/DaemonMode.fs:3777</code>.</li>
+<li><code>SageFs.Core/AppRun.fs:166</code> <code>contentRootVar = &quot;ASPNETCORE_CONTENTROOT&quot;</code>, <code>planLaunch:177</code>.</li>
+<li><code>Timeouts.fileWatchDebounce</code> at <code>SageFs.Core/Timeouts.fs:612</code> (200 ms).</li>
+<li><code>sagefs.nvim/lua/sagefs/reload_state.lua:229-243</code> (<code>M.parse</code>): an unknown <code>type</code> with no <code>outcome</code> and not <code>compiling</code>
+returns <code>nil</code>, so the plugin ignores an <code>asset</code> event. <code>Plugin: n/a</code> holds; measurement 4 is answered.</li>
+<li>Tests today: <code>SageFs.Tests/FileWatcherTests.fs:206</code> (<code>testList &quot;fileChangeAction&quot;</code>), <code>DevReloadTests.fs</code> (lists at <code>:77</code>,
+<code>:168</code>, <code>:297</code>, <code>:465</code>), <code>SessionReloadTests.fs:35</code> (<code>:77</code> checks <code>UnknownEventType &quot;mystery&quot;</code>),
+<code>HotReloadBrowserTests.fs</code> (registered <code>--integration-hr</code>, <code>:194</code>), <code>WatcherLifecycleSimTests.fs</code>.</li>
+<li>No fixture has a <code>wwwroot</code> (searched <code>SageFs.Tests/fixtures</code> and <code>samples</code>). <code>fixtures/WebAppFixture/</code> is the F# web app
+the hot-reload journeys use; it gets one.</li>
+<li><code>[not verified]</code>: how an FSI-started app resolves <code>WebRootPath</code>; whether a Chromium <code>location.reload()</code> serves a stale
+<code>wwwroot</code> script.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>One commit each. New test files are <code>&lt;Compile Include&gt;</code> lines in <code>SageFs.Tests/SageFs.Tests.fsproj</code> before <code>Program.fs</code>
+(<code>:1194</code>); <code>FileWatcherTests.fs</code> is at <code>:210</code>, <code>DevReloadTests.fs</code> at <code>:393</code>. Sim files go in
+<code>SageFs.Simulation/SageFs.Simulation.fsproj</code> beside <code>WatcherLifecycleSim.fs</code> (<code>:286</code>).</p>
+<ol>
+<li>Guard (green today): <code>SageFs.Tests/DevReloadScriptTests.fs</code>, &ldquo;WHY - the two committed devreload.js are byte-identical&rdquo;.
+Edge-free. Commit before touching either script.</li>
+<li>RED, domain: <code>FileWatcherTests.fs</code> &ldquo;fileChangeAction&rdquo; list: a css under <code>wwwroot</code> is <code>Asset (path, AssetKind.Stylesheet)</code>,
+a <code>.cshtml</code> is <code>Asset (_, CompiledView)</code>, a css under <code>node_modules</code> is <code>Ignore</code>. Compile-red.</li>
+<li><code>AssetKind</code> DU and <code>AssetKind.ofExtension</code>/<code>describe</code> in <code>DevReload.fs</code> (it is compiled into the FSI host, so no Core
+dependencies); <code>DevReloadEvent.AssetChanged</code>; <code>payloadJson</code> case; <code>LastReload.record</code> ignores it like <code>Compiling</code>.
+RED first in <code>DevReloadTests.fs</code> (&ldquo;payloadJson of AssetChanged has type, kind, path, sequence; record leaves the last
+verdict alone&rdquo;). Domain.</li>
+<li><code>FileChangeAction.Asset</code> in <code>FileWatcher.fs</code>; <code>defaultWatchConfig.Extensions</code> grows; fix the four consumers with a no-op
+arm (edge). Step 2 goes green.</li>
+<li>RED, domain: <code>SageFs.Tests/AssetReloadTests.fs</code> for <code>SageFs.Core/AssetReload.fs</code> <code>decide : Standing -&gt; Input -&gt; Standing * Action list</code> (states and rules under &ldquo;Design&rdquo;). Property: never a <code>ReloadPage</code> while <code>SaveInFlight</code>, at most one per burst.
+Then the sim <code>SageFs.Simulation/AssetReloadSim.fs</code> with invariants A1 to A5 and the three twins.</li>
+<li>RED, domain: <code>SessionReloadTests.fs</code> &quot;an asset payload is <code>NotASaveEvent</code>, a different case from <code>UnknownEventType</code>&quot;;
+add <code>ReloadPayloadError.NotASaveEvent</code>; <code>DaemonMode.fs:3777</code> logs it at debug.</li>
+<li>Edge: <code>devreload.js</code> <code>msg.type === 'asset'</code> branch in both copies (step 1 keeps them equal); fixture <code>wwwroot/site.css</code>
+and a route serving it in <code>fixtures/WebAppFixture</code>; the css row of the journey. Measurement 1 runs here.</li>
+<li>Edge: <code>WorkerMain.fs:1968</code> handles <code>Asset</code> before the compile lock and folds through <code>AssetReload.decide</code>;
+<code>:2358</code> answers a new <code>TrunkFollow.FileOutcome.AssetSignalled</code>; broadcast. css row green on <code>run_app</code>.</li>
+<li>Journey rows js, png, html, razor, ignored. Cache header branch in <code>DevReloadMiddleware.fs</code> only if measurement 1 says stale.</li>
+<li>Docs: <code>docs/hot-reload.md</code>, <code>docs/how-hot-reload-works.md</code> comparison row.</li>
+</ol>
+<p><code>DECISION:</code> Razor and Blazor: message only (recommend) or a C# edit-and-continue route. <code>DECISION:</code> images and fonts: full
+reload now (recommend), swap later. <code>DECISION:</code> treat a Tailwind watcher's output css like a hand save (recommend yes).</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: SageFs session on <code>SageFs.Tests</code>; eval <code>AssetReload.decide</code> folds and <code>FileWatcher.fileChangeAction</code> directly;
+<code>run_tests</code> filtered to <code>fileChangeAction</code>, <code>AssetReload</code>, <code>DevReload</code>.</li>
+<li>Lane: <code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Journey inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-browser --summary --filter-test-list &quot;asset reload&quot;</code>.</li>
+<li>Acceptance: unfiltered <code>--summary</code> and unfiltered <code>--integration-browser --summary</code>; read <code>ran=</code> on the <code>TRUST</code> line.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>DevReload.fs</code> is embedded into the FSI host build (<code>SageFs.Core.fsproj</code>, <code>FsiHostBuild.fs</code>): nothing from Core may be opened
+there.</li>
+<li>SAGE-005: <code>AssetChanged of kind * urlPath: string * sequence: int64</code> is fine; do not add a second string.</li>
+<li><code>Refresh</code> is a two-case DU, not a bool; <code>AssetKind.describe</code> is the one to-string.</li>
+<li>Wire: the browser SSE payload gains a <code>type</code>. <code>ReloadBroadcast.fs</code> and <code>DevReload.fs</code> changes carry <code>Plugin: n/a, reload_state.lua ignores an unknown type without an outcome</code>.</li>
+<li>No sleeps: the journey waits on computed style or <code>WaitForFunction</code>; the sim has no clock. Do not add a debounce constant until measured.</li>
+<li>Linux only; the watcher's per-extension filters have not been counted on a big <code>wwwroot/lib</code> (measurement 2).</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>S to M, four to seven days. Steps 1 to 4 first (a day), 5 and 7 in parallel, 8 after both, 9 and 10 last. First commit: step 1's
+guard test plus step 2's red test.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Razor and Blazor compilation (needs Roslyn EnC for a C# project SageFs does not build): a separate L item.</li>
+<li>In-place image and font swap: flicker is the only cost, revisit if it annoys.</li>
+<li>Reporting asset events through <code>/events</code> or MCP: nothing asked for it.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S to M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: the two copies of <code>devreload.js</code> are byte-identical. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You edit <code>wwwroot/site.css</code> while the page is open. The styles change in the open page within a fraction of a second, with no
+navigation: a half-typed form input, the scroll position and the page's JavaScript state stay. You edit a script, an
+image, a font or a static HTML file and the page reloads once. You edit a Razor or Blazor file and the overlay says what SageFs
+does and does not do for it, where today it says nothing. An edit in <code>bin/</code>, <code>obj/</code>, <code>node_modules/</code> or <code>.git/</code> does nothing.
+A burst of an F# save and a CSS save reloads the page at most once, and not while the app is restarting.</p>
+<p>The outcome gate is a Playwright.NET journey in the F# suite (house rule: browser tests live in Expecto, never in a separate
+JS project), in a new <code>SageFs.Tests/AssetReloadBrowserTests.fs</code> beside <code>HotReloadBrowserTests.fs</code>. Matrix: app started by
+(<code>run_app</code>, an FSI-started WebLive app) by file edited (css, js, png, html, razor, a file under <code>node_modules</code>) by page state
+(an input with typed text and a JS marker variable). Expected per row: css keeps the marker and the text and changes the
+computed style; js, png, html reload once and lose the marker; razor shows the named message; the ignored file changes
+nothing. The browser tier runs on net11 only, as the repo does for every browser test, so the runtime axis is not repeated.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The file watcher watches <code>.fs</code>, <code>.fsx</code> and <code>.fsproj</code> only: <code>FileWatcher.defaultWatchConfig</code> sets <code>Extensions</code>, and
+<code>fileChangeAction</code> answers <code>Ignore</code> for any other extension with a debug line (&ldquo;extension ... not watched&rdquo;).
+<code>FileWatcher.shouldTriggerRebuild</code> filters <code>bin/</code>, <code>obj/</code> and temp files; <code>excludedDirNames</code> prunes <code>bin obj .git .vs .idea node_modules .runs artifacts</code>.</li>
+<li>The consumers of <code>FileChangeAction</code> are the worker's <code>beginChange</code> and the landing path (<code>ApplySaves</code>) in
+<code>SageFs.Host/WorkerMain.fs</code> (the two matches at lines 1968 and 2358 on 2026-11-11), plus <code>SageFs.Simulation/WatcherLifecycleSim.fs</code> and
+<code>WatcherLifecycleInvariants.fs</code>. A new DU case breaks all four at compile time, which is the safety net.</li>
+<li>The browser is told through <code>SageFs.Core/DevReload.fs</code>: <code>DevReloadEvent</code> is <code>Compiling | Applied | Patched | NeverEntered | Restarted | NotApplied | CompilationFailed</code>. <code>DevReloadEvent.refreshes</code> answers true for <code>Applied</code> and <code>Restarted</code> only.
+<code>broadcast</code> calls <code>LastReload.record</code>, which keeps the last terminal event for <code>/hotreload/last-outcome</code>.</li>
+<li>The page script is <code>devreload.js</code>, injected by <code>SageFs.Host/DevReloadMiddleware.fs</code> into HTML responses. It reconnects to the
+worker's <code>/__sagefs__/reload</code> stream, switches on <code>msg.type</code>, and its only refresh is <code>safeReload</code>, which counts reloads
+against a guard (<code>RELOAD_GUARD_THRESHOLD</code>, 3) and saves and restores scroll and form state.</li>
+<li>Two byte-identical copies of the script are committed: <code>SageFs.Host/Resources/devreload.js</code> and
+<code>SageFs/Resources/devreload.js</code> (same blob hash). A third path embeds the Host copy into the FSI host build
+(<code>SageFs.Core.fsproj</code>, <code>FsiHostBuild.fs</code>). No test pins the two copies together.</li>
+<li>The daemon also reads that stream: <code>SageFs/WorkerReloadRelay.fs</code> feeds <code>SessionReload.ofPayloadJson</code>, which answers
+<code>UnknownEventType</code> for a type it does not know, and <code>DaemonMode.fs</code> logs a warning per event. A new event type would flood
+the log unless the daemon learns it.</li>
+<li>A <code>run_app</code> app has its content root at the project directory (<code>AppRun.planLaunch</code>, <code>ASPNETCORE_CONTENTROOT</code>), so
+<code>wwwroot</code> files are served from the source tree and an edit is visible on disk at once. The only missing piece is the page
+finding out.</li>
+<li><code>DevReloadMiddleware</code> sets <code>Cache-Control: no-store</code> on the HTML it rewrites. It sets nothing on a static file response.</li>
+<li>Razor and Blazor. F# projects cannot compile <code>.cshtml</code> or <code>.razor</code> files themselves (the Razor SDK is C# only), so such views
+live in a referenced C# project. I did not check how SageFs loads such a reference. No code in this tree touches either
+extension.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>A static asset change is not a save. It never takes the compile lock, never reaches the planner, and never changes the last
+save verdict. It is a separate event.</p>
+<p>Pure core, in two places because <code>DevReload.fs</code> is also compiled into the FSI host and must stay free of Core dependencies:</p>
+<pre><code class="language-fsharp">// SageFs.Core/DevReload.fs (embedded in the FSI host: no dependencies)
+type AssetKind =
+  | Stylesheet
+  | Script
+  | Image
+  | Font
+  | StaticDocument
+  | CompiledView          // .cshtml, .razor: compiled into an assembly, never served from disk
+
+type DevReloadEvent =     // one new case
+  | ...
+  | AssetChanged of kind: AssetKind * urlPath: string * sequence: int64
+
+// SageFs.Core/FileWatcher.fs
+type FileChangeAction =   // one new case
+  | ...
+  | Asset of path: string * kind: AssetKind
+</code></pre>
+<p><code>AssetKind.ofExtension</code> is one total function with one exhaustive <code>describe</code>. <code>FileWatcher.defaultWatchConfig.Extensions</code>
+grows by the asset set. <code>urlPath</code> is the file's path relative to the project's <code>wwwroot</code>, with forward slashes, or empty when
+the file is not under one.</p>
+<p>Coalescing, pure, in <code>SageFs.Core/AssetReload.fs</code>: <code>AssetReload.decide : Standing -&gt; Input -&gt; Standing * Action list</code> over
+<code>Standing = Quiet | SaveInFlight | ReloadOwed</code>, with inputs <code>AssetEdited of AssetKind</code>, <code>SaveStarted</code>, <code>SaveFinished of refreshes: Refresh</code>, and actions <code>SwapStylesheet</code>, <code>ReloadPage</code>, <code>SayCompiledView</code>. <code>Refresh</code> is a two-case DU
+(<code>PageRefreshed | PageUntouched</code>; no bool). Rules: a stylesheet edit always swaps and never reloads; any other kind during a
+save in flight sets <code>ReloadOwed</code>; when the save finishes, <code>ReloadOwed</code> with <code>PageRefreshed</code> emits nothing, and with
+<code>PageUntouched</code> emits one <code>ReloadPage</code>. That gives &ldquo;at most one reload per burst&rdquo; and &ldquo;no reload while the app restarts&rdquo; by
+construction, with the wait ending on the save's own terminal event, never on a timer.</p>
+<p>Worker: <code>beginChange</code> handles <code>FileChangeAction.Asset</code> before the compile lock (so a stuck compile never blocks a CSS swap),
+folds it through <code>AssetReload.decide</code>, and calls a new <code>DevReload.broadcastAssetChanged</code>. <code>LastReload.record</code> ignores the new
+case like it ignores <code>Compiling</code>. In the landing path (<code>ApplySaves</code>), an asset file answers a new
+<code>TrunkFollow.FileOutcome.AssetSignalled</code>, so a landed CSS file refreshes the pages of the trunk app and is reported.</p>
+<p>Browser: a new <code>msg.type === 'asset'</code> branch in <code>devreload.js</code>. For <code>stylesheet</code>, find each <code>link[rel=stylesheet]</code> whose
+pathname equals <code>urlPath</code> (or ends with its last two segments when <code>urlPath</code> is empty), insert a clone with <code>?sagefs=&lt;sequence&gt;</code>
+after it, remove the old link on the clone's <code>load</code>, keep the old one on <code>error</code>. If no link matches, call <code>safeReload</code>. All
+other kinds call <code>safeReload</code>. Both script copies change in the same commit. A new test pins them byte-equal.</p>
+<p><code>CompiledView</code>: the broadcast sends the event with kind <code>compiledview</code>, and the overlay says the file compiles into an
+assembly SageFs does not patch, and what to do (save the C# project or restart the session). The daemon's session state does
+not change. Real support needs Roslyn's edit-and-continue service for C#, which is out of scope here (decision below).</p>
+<p>Cache. If measurement 1 shows the browser serves a stale script after <code>location.reload()</code>, <code>DevReloadMiddleware</code> gets a second
+branch that sets <code>Cache-Control: no-cache</code> on static-content responses in development. Otherwise nothing changes.</p>
+<p>Daemon. <code>SessionReload.ofPayloadJson</code> gets a <code>ReloadPayloadError.NotASaveEvent of eventType</code> for <code>asset</code>, and
+<code>DaemonMode.ensureReloadRelay</code> logs it at debug level. The session's <code>Reload</code> field stays as it was.</p>
+<p>Wire and clients. The browser SSE payload gains <code>{&quot;type&quot;:&quot;asset&quot;,&quot;kind&quot;:..., &quot;path&quot;:..., &quot;sequence&quot;:...}</code> (additive, a new
+<code>type</code>). It is not on the MCP or <code>/events</code> surface. <code>sagefs.nvim</code> reads <code>/__sagefs__/reload</code> payloads in <code>reload_state.lua</code> for
+outcomes only; I did not read how it treats an unknown <code>type</code>, so the first commit checks it and carries a <code>Plugin:</code> trailer
+(<code>done</code> if it needs a branch, <code>n/a</code> otherwise). <code>sagefs-vscode</code> takes reload reports through the daemon's session field,
+which does not change. <code>apiVersion</code> does not move. Token cost: none.</p>
+<p>Config. A debounce for assets is <code>Timeouts.fileWatchDebounce</code> (200 ms), the same as saves. An asset editor writes a CSS file in
+one event, so a shorter value is plausible, and the existing roadmap note about the 200 ms debounce being longer than needed
+applies. Do not add a new constant until that is measured.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, in this order:</p>
+<ol>
+<li><code>FileWatcherTests</code> (the existing home of <code>fileChangeAction</code> tests): &ldquo;a css file under wwwroot is an Asset of kind Stylesheet,
+a cshtml is a CompiledView, a css file under node_modules is Ignore&rdquo;. Compile-red today.</li>
+<li><code>SageFs.Tests/DevReloadScriptTests.fs</code> (new): &ldquo;the two committed copies of devreload.js are byte-identical&rdquo;. Green today,
+so it is a guard committed first, before any edit to either copy.</li>
+<li><code>AssetReloadTests</code>: table and property tests of <code>AssetReload.decide</code>. Property: for any sequence of inputs, the number of
+<code>ReloadPage</code> actions is at most one per <code>SaveFinished</code>/quiet period, and none is emitted while <code>SaveInFlight</code>.</li>
+<li><code>SageFs.Tests/DevReloadTests.fs</code>: &ldquo;<code>payloadJson</code> of <code>AssetChanged</code> is valid JSON with the type, kind, path and sequence, and
+<code>LastReload.record</code> leaves the last save verdict alone&rdquo;.</li>
+<li><code>SessionReloadTests.fs</code>: &quot;<code>ofPayloadJson</code> on an asset payload answers <code>NotASaveEvent</code>, which is a different case from <code>UnknownEventType</code>&quot;.</li>
+<li>The browser gate above.</li>
+</ol>
+<p>Simulation. New <code>SageFs.Simulation/AssetReloadSim.fs</code> with generators and invariants. Pool of ops: <code>AssetEdit kind</code> over the six
+kinds and an ignored path, <code>SaveStarts</code>, <code>SaveEnds Applied|Restarted|NoEffect|Failed</code>, <code>ClientConnects</code>, <code>ClientDrops</code>. It folds
+the real <code>FileWatcher.fileChangeAction</code> and the real <code>AssetReload.decide</code>. Invariants:</p>
+<ul>
+<li>A1: a stylesheet edit never causes a page reload while a matching link exists in the model page.</li>
+<li>A2: at most one reload per burst between two quiet moments.</li>
+<li>A3: no reload is sent between <code>SaveStarts</code> and its terminal event.</li>
+<li>A4: an ignored path produces no event.</li>
+<li>A5: a client that connects after an event does not receive it (events are not replayed).</li>
+</ul>
+<p>Twins: <code>runReloadOnEveryAsset</code> breaks A1 and A2; <code>runReloadWhileCompiling</code> breaks A3; <code>runWatchEverything</code> (no pruning) breaks
+A4. <code>WatcherLifecycleSim.fs</code> gets the new <code>Asset</code> case in its match so its existing twins stay meaningful.</p>
+<p>Tiers: 1 to 5 and the sim in the default suite. The journey in <code>--integration-browser</code>, which already provisions Chromium.
+No sleeps: the journey waits on a Playwright condition (computed style, <code>page.WaitForFunction</code> on the marker, a navigation
+event), and the sim has no clock.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Guard test 2 and RED test 1. Files: <code>SageFs.Tests/DevReloadScriptTests.fs</code> (new), <code>FileWatcherTests.fs</code>.</li>
+<li><code>AssetKind</code>, <code>DevReloadEvent.AssetChanged</code>, <code>payloadJson</code>, <code>LastReload.record</code> rule; tests 4. Files: <code>DevReload.fs</code>,
+<code>DevReloadTests.fs</code>.</li>
+<li><code>FileWatcher.fs</code> classification and the new <code>FileChangeAction.Asset</code>; fix the four consumers so they compile
+(worker, landing path, two sim files), each with a no-op arm. Test 1 green. Files: <code>FileWatcher.fs</code>, <code>WorkerMain.fs</code>,
+<code>SageFs.Simulation/WatcherLifecycle*.fs</code>.</li>
+<li><code>AssetReload.fs</code>, its tests and <code>AssetReloadSim.fs</code> with twins. File-disjoint from step 5, so they run in parallel.</li>
+<li><code>devreload.js</code> in both copies, browser journey for css first. Files: the two scripts, <code>AssetReloadBrowserTests.fs</code>, a
+fixture with a <code>wwwroot</code> (none is tracked today; <code>SageFs.Tests/fixtures/</code> gets one).</li>
+<li>Worker wiring of <code>AssetReload</code> into <code>beginChange</code> and <code>ApplySaves</code>, the broadcast, daemon <code>NotASaveEvent</code>. After 3 and 4.</li>
+<li>Journey rows for js, png, html, razor, ignored. Cache measurement result applied.</li>
+<li>Docs: <code>hot-reload.md</code> and <code>how-hot-reload-works.md</code> (the comparison table says Microsoft covers CSS and static files; the row
+changes), and the dashboard hot-reload panel if it lists watched extensions.</li>
+</ol>
+<p>First week: steps 1 to 5, ending with the CSS row green on <code>run_app</code>. The first commit is step 1.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Does a plain <code>location.reload()</code> pick up a changed script or image? Experiment in the browser tier: serve <code>/app.js</code> from
+<code>wwwroot</code> through the fixture, edit it, reload, read the script's marker. Repeat in Chromium and Firefox if the tier runs
+both. A stale result adds the <code>no-cache</code> branch to the middleware.</li>
+<li>Do the watcher's per-extension filters (<code>watcher.Filters.Add &quot;*.css&quot;</code> in <code>startPrunedWatcher</code>) add noticeable event noise on a
+project with a large <code>wwwroot/lib</code>? Count events while <code>npm install</code> writes into a watched <code>wwwroot</code> on the fixture. If it is
+large, ignore <code>wwwroot/lib</code> by default.</li>
+<li>Where Falco and plain ASP.NET apps started from FSI get their web root. Start the WebLive sample and print
+<code>app.Environment.WebRootPath</code>. If it is not the project's <code>wwwroot</code>, <code>urlPath</code> mapping needs the app's own value, which the
+worker can ask the agent for.</li>
+<li>How <code>sagefs.nvim</code> treats an unknown <code>type</code> on the reload stream. Answered 2026-11-11: <code>lua/sagefs/reload_state.lua:229-243</code>
+returns <code>nil</code> for a payload whose <code>type</code> is unknown and carries no <code>outcome</code>, so an <code>asset</code> event is ignored. <code>Plugin: n/a</code>.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>Link matching is a heuristic: a stylesheet reached through <code>@import</code>, a CSS-in-JS bundle or a hashed filename will not match
+and falls back to a full reload. That is the correct fail-closed direction, and the overlay says why.</li>
+<li>Two copies of the script is a standing hazard; step 1's guard test is the mitigation.</li>
+<li>Depends on nothing. Nothing depends on it. It shares the watcher with <code>hot-reload-on-windows-and-macos</code>, whose
+<code>FileSystemWatcher</code> behavior differs by OS; the asset extensions inherit whatever that item finds.</li>
+<li>Razor and Blazor are named in the roadmap and are not delivered here. The item's own title, &ldquo;CSS and static files&rdquo;, is what
+this plan delivers; the Razor sentence is answered with an honest message.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>S to M. The pure core, the event and the script are days, and the browser journey fixture is the longest part. Razor support
+would be a separate L item.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Razor and Blazor: message only (this plan), or a real route through a C# edit-and-continue service? Recommend message only.
+F# projects cannot hold the views, so the audience is small. Revisit when someone asks with a real project.</li>
+<li>Full reload for images and fonts, or swap them in place? Recommend full reload now, swap later if the flicker annoys.</li>
+<li>Should a CSS change from another tool (a Tailwind watcher writing <code>wwwroot/css/out.css</code>) be treated the same? Recommend yes,
+since the watcher cannot tell and the swap is cheap. The cost is more events during a Tailwind rebuild, which the
+200 ms debounce already folds.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

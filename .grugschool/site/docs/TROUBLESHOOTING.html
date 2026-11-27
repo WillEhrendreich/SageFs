@@ -1,0 +1,1124 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Troubleshooting SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="troubleshooting-sagefs">Troubleshooting SageFs</h1>
+<p>Quick fixes for common issues. If your problem isn't listed here, check the
+<a href="https://github.com/WillEhrendreich/SageFs/issues">GitHub Issues</a> or run the
+health check in your editor. If it's broken, file it. I'd
+rather hear about it than have you quietly work around it.</p>
+<h2 id="editor-health-checks-start-here">Editor Health Checks (Start Here)</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Editor</th>
+<th style="text-align: left;">Command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>VS Code</strong></td>
+<td style="text-align: left;"><code>Ctrl+Shift+P</code> → &ldquo;SageFs: Check Health&rdquo;</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Neovim</strong></td>
+<td style="text-align: left;"><code>:checkhealth sagefs</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>CLI / dashboard</strong></td>
+<td style="text-align: left;"><code>sagefs status</code> and <code>http://localhost:37750/dashboard</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="common-first-run-issues">Common First-Run Issues</h2>
+<h3 id="sagefs-daemon-not-found-cli-not-installed">&ldquo;SageFs daemon not found&rdquo; / CLI not installed</h3>
+<pre><code class="language-bash">dotnet tool install --global SageFs
+</code></pre>
+<p>Verify: <code>sagefs --version</code> should print the version. If the command isn't
+found, make sure <code>~/.dotnet/tools</code> is on your <code>PATH</code>.</p>
+<p><strong>Requires</strong>: the .NET 10 SDK or the .NET 11 SDK to install SageFs itself (the
+package carries a build for each, and <code>dotnet</code> picks the one that matches your
+SDK). Check with <code>dotnet --version</code>. Sessions can be on .NET 10 or .NET 11. Each
+session's host builds with whichever SDK <code>dotnet --version</code> reports in your
+project's folder, and runs on that SDK's runtime. That's your <code>global.json</code>
+pin if you have one, otherwise the newest SDK installed. So if a .NET 11 SDK
+is installed and you want a project on 10, pin it.</p>
+<h3 id="daemon-wont-start-times-out">Daemon won't start / times out</h3>
+<ol>
+<li><strong>Check if another instance is running</strong>: <code>sagefs status</code>. If it shows a
+running daemon, stop it with <code>sagefs stop</code> or use the existing one.</li>
+<li><strong>Port in use</strong>: Default is 37749 (the dashboard is the next port up). To
+pick a different port for the daemon you want to keep, set
+<code>SAGEFS_MCP_PORT=8080</code> in its environment. <code>--mcp-port 8080</code> on its own is
+refused, because a daemon off the default port has to say who owns it
+(<code>--owner-pid &lt;pid&gt;</code>) or when to give up (<code>--ttl 30m</code>). In VS Code, set
+<code>sagefs.mcpPort</code> in settings.</li>
+<li><strong>Check the SageFs console window</strong>: it logs startup errors to its
+own terminal window. Look for .NET SDK errors, missing project files, or
+compilation failures. The daemon also writes a log file
+(<a href="#where-the-logs-are">Where the logs are</a>).</li>
+<li><strong>First-time JIT warmup</strong>: The very first launch after install takes longer
+(NuGet restore + JIT compilation). Give it 30–60 seconds. On an older machine the
+first start also builds the FSI host once, and can take a few minutes. See
+<a href="#slow-machines">Slow machines</a>.</li>
+</ol>
+<h3 id="no.fsproj-or.sln-found">&ldquo;No .fsproj or .sln found&rdquo;</h3>
+<p>SageFs needs a project file. Either:</p>
+<ul>
+<li>Open a folder containing a <code>.fsproj</code> or <code>.sln</code> / <code>.slnx</code> file</li>
+<li>Set the project path explicitly:
+<ul>
+<li><strong>VS Code</strong>: <code>sagefs.projectPath</code> in settings, or use &ldquo;SageFs: Switch Project&rdquo;</li>
+<li><strong>Neovim</strong>: <code>:SageFsSwitchProject</code> or set <code>vim.g.sagefs_project_path</code></li>
+<li><strong>CLI / dashboard</strong>: start <code>sagefs</code>, then create or switch to a session for <code>path/to/MyApp.fsproj</code></li>
+</ul>
+</li>
+</ul>
+<h3 id="wrong-project-selected-multi-project-workspace">Wrong project selected (multi-project workspace)</h3>
+<p>When a workspace has multiple <code>.fsproj</code> files, SageFs picks one. If it chose
+the wrong one:</p>
+<ul>
+<li><strong>VS Code</strong>: Run &ldquo;SageFs: Switch Project&rdquo; from the command palette</li>
+<li><strong>Neovim</strong>: <code>:SageFsSwitchProject</code></li>
+<li><strong>CLI / dashboard</strong>: create or switch to a session for <code>path/to/CorrectProject.fsproj</code></li>
+</ul>
+<p>The active project is shown in the status bar.</p>
+<hr />
+<h2 id="runtime-issues">Runtime Issues</h2>
+<h3 id="evaluation-hangs-no-result-appears">Evaluation hangs / no result appears</h3>
+<ul>
+<li><strong>Check the daemon is alive</strong>: Look for the SageFs console window. If it
+crashed, restart via your editor's &ldquo;Start Daemon&rdquo; command.</li>
+<li><strong>SSE connection dropped</strong>: The status bar shows connection state. If
+disconnected, most editors auto-reconnect. You can also trigger reconnect
+manually (VS Code: Command Palette → <code>SageFs: Reconnect to Daemon</code>, Neovim:
+<code>:SageFsReconnect</code>).</li>
+<li><strong>Long-running eval</strong>: Some evaluations genuinely take time (large
+compilations, network calls). <code>send_fsharp_code</code> waits 120 seconds by default
+and then cancels the eval and says so. Pass <code>timeout_seconds</code> (at most 600)
+for work that should take longer.</li>
+<li><strong>An eval that will not stop</strong>: <code>cancel_eval</code> stops a wait (a sleep, a lock, an
+event) within a second. A tight loop does not stop, and most native calls do not
+either (a loop that calls the runtime may or may not), so the FSI host is
+killed 10 seconds after the cancel and the session reports that its state and
+definitions are gone. Call <code>hard_reset_fsi_session</code> and run your definitions
+again.</li>
+<li><strong>A stack overflow</strong>: every eval runs on a thread with 256 MB of stack. Code
+that recurses past that ends the host, and the session says <code>stack overflow</code>
+with the function that recursed and how many frames deep it went. Make the
+recursion tail-recursive or loop, then call <code>hard_reset_fsi_session</code>.</li>
+</ul>
+<h3 id="stale-repl-after-code-changes">Stale REPL after code changes</h3>
+<p>Use hard reset to pick up source file changes:</p>
+<ul>
+<li><strong>VS Code</strong>: &ldquo;SageFs: Hard Reset&rdquo; from command palette</li>
+<li><strong>Neovim</strong>: <code>:SageFsHardReset</code></li>
+<li><strong>MCP</strong>: <code>hard_reset_fsi_session</code> tool with <code>rebuild=true</code></li>
+</ul>
+<p><strong>If a hard reset doesn't fix it, read the next section.</strong> A hard reset reloads
+the session. It cannot help when the stale thing is the daemon itself.</p>
+<h3 id="stale-daemon-the-one-that-wastes-the-most-time">Stale daemon: the one that wastes the most time</h3>
+<p>A daemon that has been running since before your code changed keeps serving the
+assemblies it started with. Nothing warns you, and it does not look like a
+version problem. It looks like SageFs is broken.</p>
+<p>Three ways it shows up:</p>
+<ul>
+<li><code>type not found, Version=...</code>, or a <code>SageFs.Core</code> version mismatch.</li>
+<li><code>Could not load file or assembly 'System.Runtime, Version=N.0.0.0'</code> in worker
+stderr, on a project that builds perfectly on its own. This one means the
+daemon's worker is running an older .NET than your project targets: it starts
+fine, then fails the moment it loads your DLLs.</li>
+<li>No error at all. Evals just quietly disagree with the code in front of you.</li>
+</ul>
+<p><strong>Check the daemon before you believe any other diagnosis:</strong></p>
+<pre><code class="language-bash">sagefs status
+</code></pre>
+<p>It prints both <code>Version</code> and <code>Started</code>. <code>Started</code> is usually the faster tell:
+if the daemon has been up since before your last build, it is serving code
+older than what you're looking at, whatever the version says.</p>
+<p>If it's behind the code you're working on, restarting the <em>session</em> won't help,
+restart the <em>daemon</em>:</p>
+<pre><code class="language-bash">sagefs stop
+dotnet tool update --global SageFs
+sagefs
+</code></pre>
+<p>Under the systemd service the watchdog starts the old binary again five seconds
+after <code>sagefs stop</code> (which says so and exits 3), so stop the unit instead:</p>
+<pre><code class="language-bash">systemctl --user stop sagefs
+dotnet tool update --global SageFs
+systemctl --user start sagefs
+</code></pre>
+<p>On macOS with the launchd agent, <code>launchctl bootout gui/$(id -u)/io.github.willehrendreich.sagefs</code>
+before the update and <code>launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.willehrendreich.sagefs.plist</code>
+after it. An agent's <code>sagefs mcp</code> bridge also starts a new daemon on its next
+request; <code>sagefs stop</code> names any it finds.</p>
+<h3 id="a-net11.0-project-is-refused-no-global.json-can-fix-this">A net11.0 project is refused: &ldquo;no global.json can fix this&rdquo;</h3>
+<p>The package carries a net10.0 and a net11.0 build of SageFs, and <code>dotnet tool install</code> picks one by the SDK it runs under. A tool installed before SDK 11 was
+on the machine is the net10.0 build, it stays that build through <code>dotnet tool update</code>, and it cannot load a project that targets net11.0. <code>sagefs --version</code>
+says which build you have: <code>SageFs version 0.6.945.0 (net10.0, .NET 11.0.0)</code>.
+To move to the net11.0 build, install the .NET 11 SDK, then:</p>
+<pre><code class="language-bash">sagefs stop                               # or: systemctl --user stop sagefs
+dotnet tool uninstall --global SageFs
+cd ~                                      # a folder where `dotnet --version` prints 11.x
+dotnet tool install --global SageFs
+sagefs --version                          # now says net11.0
+</code></pre>
+<p>Run the install outside any folder whose <code>global.json</code> pins an older SDK: the
+install runs under the pinned SDK, which picks the older build, or, for SDK 8 or
+9, refuses the package.</p>
+<p>If <code>dotnet tool update</code> reports &ldquo;already installed&rdquo; when you know a newer
+version is published, pass the version explicitly:</p>
+<pre><code class="language-bash">dotnet tool update --global SageFs --version X.Y.Z
+</code></pre>
+<p><code>dotnet tool update</code> resolves through NuGet's search/registration index, which
+lags the package store by a few minutes after a release. The package can be on
+NuGet while the CLI still can't see it.</p>
+<h3 id="on-windows-the-update-or-the-uninstall-fails-with-the-file-exists">On Windows, the update or the uninstall fails with &ldquo;The file exists&rdquo;</h3>
+<p><code>dotnet tool update --global SageFs</code> (or <code>uninstall</code>) ends with <code>Unhandled exception: The file exists.</code>, or the install says
+<code>Failed to create shell shim for tool 'sagefs': Command 'sagefs' conflicts with an existing command from another tool.</code></p>
+<p>A running daemon holds <code>sagefs.exe</code> in your tools folder, and Windows will not replace or delete a file a process is
+running. An update that was interrupted can also leave a stale <code>sagefs.exe</code> and a <code>.store\sagefs\&lt;version&gt;</code> folder behind, which
+the next install reports as a conflict. Stop the daemon first, then retry:</p>
+<pre><code class="language-powershell">sagefs stop
+dotnet tool update --global SageFs
+</code></pre>
+<p>If it still fails, remove what is left and install again. The tools folder is <code>%USERPROFILE%\.dotnet\tools</code>, and a user name
+with a space in it (<code>C:\Users\Windows 8\.dotnet\tools</code>) needs the quotes shown here:</p>
+<pre><code class="language-powershell">Get-Process sagefs -ErrorAction SilentlyContinue | Stop-Process -Force
+dotnet tool uninstall --global SageFs
+Remove-Item -LiteralPath &quot;$env:USERPROFILE\.dotnet\tools\sagefs.exe&quot; -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath &quot;$env:USERPROFILE\.dotnet\tools\.store\sagefs&quot; -Recurse -Force -ErrorAction SilentlyContinue
+dotnet tool install --global SageFs
+</code></pre>
+<p>In Git Bash the same cleanup is <code>rm -f &quot;$USERPROFILE/.dotnet/tools/sagefs.exe&quot;</code> and <code>rm -rf &quot;$USERPROFILE/.dotnet/tools/.store/sagefs&quot;</code>.
+If it fails after that, open an issue with the exact output and the result of <code>dir &quot;%USERPROFILE%\.dotnet\tools&quot;</code>.</p>
+<h3 id="a-session-on-a-checkout-of-sagefs-itself-answers-500-to-everything">A session on a checkout of SageFs itself answers 500 to everything</h3>
+<p>Opening a project session on <code>SageFs.Tests.fsproj</code> or <code>SageFs.Host.fsproj</code> in a worktree of this repository used to
+fault with <code>Session transport closed - Response status code does not indicate success: 500</code>. The worker log showed
+<code>Project assembly loaded only partially ... Could not load file or assembly 'Expecto'</code>, and that line was a red herring.</p>
+<p>What happened: a worktree's <code>SageFs.Core.dll</code> has the same assembly version as the daemon's (the version moves on a
+release push, not on a commit) and a different public shape. The daemon used to put that Core into the worker's host
+directory, next to the daemon's own <code>SageFs.Host.dll</code>, which was compiled against the other shape. A union whose cases
+moved has new tags, so the host's <code>match</code> cast a message to the wrong case and every route answered 500. The worker
+had no log line for a route that threw, so nothing said so.</p>
+<p>What SageFs does now:</p>
+<ul>
+<li>Before it adopts a project's own <code>SageFs.Core</code>, it compares the public shape of that build with the one in the
+daemon's host directory (<code>CoreSurface</code>). The same shape is adopted, as before. A different shape is not adopted: the
+worker runs the daemon's own Core, your REPL still loads the project's build, and the daemon log says
+<code>did not adopt ... &lt;type&gt; has a different public shape</code>.</li>
+<li>A route in the worker that throws now logs the exception to the worker's log (<code>[WorkerHttp]</code>) and answers 500 with
+the route, the exception type and its message. The daemon's error carries that text.</li>
+</ul>
+<p>If you want the worker itself to run your Core (to develop the worker), install the build as the daemon:
+<code>dotnet fsi scripts/install-local.fsx -- --build --force</code>.</p>
+<p>The partial-load line is a separate, smaller fault, and it is fixed as well: the warm-up scan loaded your assemblies
+from the shadow copy without looking in the directory your build wrote their dependencies to, so every type that
+extends something a package brings was skipped when it opened namespaces.</p>
+<h3 id="where-the-logs-are">Where the logs are</h3>
+<p>There are three places, and which one you want depends on what broke. Paths
+below are what the code builds
+(<a href="../SageFs.Core/DaemonState.fs"><code>DaemonState.fs</code></a>,
+<a href="../SageFs.Core/WorkerLogFile.fs"><code>WorkerLogFile.fs</code></a>).</p>
+<p><strong>The daemon log.</strong> The daemon writes <code>mcp-server&lt;yyyyMMdd&gt;.log</code>, for example
+<code>mcp-server20260930.log</code>, in its log directory. That is the <code>SageFs</code> folder under
+your local application data directory (<code>~/.local/share/SageFs</code> on Linux,
+<code>%LOCALAPPDATA%\SageFs</code> on Windows), or the data dir itself when
+<code>SAGEFS_DATA_DIR</code> is set. You don't have to work the path out. The dashboard
+port serves it:</p>
+<pre><code class="language-bash">curl -s http://localhost:37750/api/daemon-info
+</code></pre>
+<p>The <code>logPath</code> field is the file being written right now. A day that outgrows the
+size cap rolls to <code>_001</code>, <code>_002</code> beside it, so the name can differ from the one
+you'd guess. The daemon logs Information and above, rolls a file at 50 MB and
+keeps 7 of them, so the daemon log never costs more than 350 MB. (<code>37750</code> is the
+MCP port plus one. If you moved the MCP port, so did the dashboard.)</p>
+<p><strong>The worker log.</strong> Each session's worker writes
+<code>&lt;data dir&gt;/workers/&lt;sessionId&gt;.log</code>, where the data dir is <code>~/.SageFs</code> unless
+<code>SAGEFS_DATA_DIR</code> says otherwise. This is where project loading, warmup and hot
+reload messages from inside the worker end up, one line each, as
+<code>&lt;UTC time&gt; [INF|DBG|WRN|ERR] message</code>. The session id is in <code>list_sessions</code> and
+on the dashboard. Each file is capped at 4 MiB. When the next line would pass
+that, the file moves to <code>&lt;sessionId&gt;.log.1</code>, replacing the previous one, so a
+session costs at most 8 MiB. The daemon doesn't delete a log by itself. Workspace
+hygiene (<code>get_workspace_hygiene</code>, <code>sagefs hygiene</code>) lists a worker log as
+expired once it has gone 14 days without a write and its session is gone
+(<code>SAGEFS_WORKER_LOG_MAX_AGE_DAYS</code> changes that), and <code>tidy_workspace</code> or
+<code>sagefs hygiene --tidy</code> removes it when you confirm the plan. A log for a session
+that no longer exists is also just a file you can delete. If a worker can't open
+its log it says so on stderr and carries on without one.</p>
+<p><strong>The stderr tail.</strong> While a worker is starting, the daemon keeps the last 200
+lines of its stderr. If the worker exits before it reports its port, goes quiet
+past the inactivity limit, passes the warmup ceiling, or can't be connected to,
+the last 20 of those lines are added to the failure reason under a <code>stderr:</code>
+heading. That reason is the session's fault reason, and the daemon log has it too
+(<code>Worker spawn failed for session ...</code>). The buffer is not read after startup, so
+a worker that dies later leaves its story in its worker log and nowhere else.</p>
+<h3 id="uninstall-and-where-sagefs-keeps-things">Uninstall, and where SageFs keeps things</h3>
+<p><code>sagefs uninstall</code> finds what is on this machine and prints the command that
+removes each piece, in the order that works (the service first, since it would
+start the daemon again; the tool last). With no flags it changes nothing.
+<code>--remove-service</code> removes the systemd unit and its drop-in or the launchd agent,
+<code>--stop</code> stops the daemon and its FSI workers, and <code>--purge-data --yes</code> deletes
+the skill and the data folders. <code>--purge-data</code> without <code>--yes</code> deletes nothing.</p>
+<p>What it looks for:</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State: sessions, settings, <code>operator.token</code>, worker logs, friction and cohort stores</td>
+<td><code>~/.SageFs</code> (or <code>SAGEFS_DATA_DIR</code>)</td>
+</tr>
+<tr>
+<td>Daemon log</td>
+<td><code>~/.local/share/SageFs</code> on Linux, <code>~/Library/Application Support/SageFs</code> on macOS, <code>%LOCALAPPDATA%\SageFs</code> on Windows</td>
+</tr>
+<tr>
+<td>Config</td>
+<td><code>~/.config/SageFs</code> (<code>%APPDATA%\SageFs</code> on Windows)</td>
+</tr>
+<tr>
+<td>Agent skill</td>
+<td><code>~/.claude/skills/sagefs</code></td>
+</tr>
+<tr>
+<td>systemd unit and drop-in, its working directory</td>
+<td><code>~/.config/systemd/user/sagefs.service</code>, <code>sagefs.service.d/</code>, <code>~/.local/state/sagefs</code></td>
+</tr>
+<tr>
+<td>launchd agent, its logs and working directory</td>
+<td><code>~/Library/LaunchAgents/io.github.willehrendreich.sagefs.plist</code>, <code>~/Library/Logs/sagefs</code>, <code>~/Library/Application Support/sagefs-daemon</code></td>
+</tr>
+<tr>
+<td>Building SageFs from source only</td>
+<td><code>~/.local/state/sagefs-install</code>, <code>~/.local/share/sagefs-gate</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each project you opened keeps a <code>.SageFs</code> folder with a warmup cache and its
+<code>.gitignore</code>. Uninstall leaves those alone; delete them by hand if you want them
+gone.</p>
+<h3 id="when-health-says-degraded">When health says Degraded</h3>
+<p>&ldquo;Degraded&rdquo; is said in three places and means something different in each. All
+three are on <code>/health</code> (the MCP port, <code>37749</code>), and the dashboard shows the
+reason in full.</p>
+<p><strong>A session is Degraded.</strong> The session works, but something you'd expect to work
+won't, and the reason says what to do. <code>/health</code> and <code>/api/sessions</code> carry it as
+<code>health: { status, reason }</code> per session
+(<a href="../SageFs.Core/SessionHealth.fs"><code>SessionHealth.fs</code></a>). Today there are four
+causes, and the first can have several reasons:</p>
+<ul>
+<li>A project was evaluated by MSBuild, but the host couldn't make everything
+right for it (<a href="../SageFs.Core/ProjectLoading.fs"><code>HostConcern</code></a>). The reason
+says which: the project's <code>runtimeconfig.json</code> couldn't be read so the host's
+default runtime was a guess, its target framework isn't one SageFs recognises,
+the project's FSharp.Core call sites couldn't be redirected to its own build
+(code calling a member the host's FSharp.Core lacks will throw), or the project
+carries its own FSharp.Compiler.Service, which the host can't replace with it.
+Each reason names what to do. <a href="how-isolation-works.md">How SageFs opens projects plain FSI can't</a>
+has the rest.</li>
+<li>A project was loaded by hand-parsing the <code>.fsproj</code> instead of MSBuild
+evaluation. Code evaluates, but there is no build output, so <code>run_app</code> and hot
+reload won't work. The reason names why MSBuild failed (it threw, it returned
+nothing, or the project's SDK is newer than the .NET SageFs itself runs on).
+Run <code>dotnet build</code> on the project and read the first MSBuild error.</li>
+<li>A project's assembly was built with optimizations. A hot-reload patch to one of
+its functions can be bypassed by inlining, and a live value it holds can go
+untracked, and nothing else would tell you. This happens when you build Release
+by hand and SageFs finds that build up to date. Run <code>hard_reset_fsi_session</code>
+with <code>rebuild=true</code>: SageFs builds sessions with <code>-p:Optimize=false</code>
+(<a href="../SageFs.Core/BuildOptimization.fs"><code>BuildOptimization.fs</code></a>).</li>
+<li>The session is Ready but warmup loaded nothing: zero assemblies and zero
+namespaces opened, though a project was resolved. The project has most likely
+never been built. Build it, then <code>hard_reset_fsi_session</code> with <code>rebuild=true</code>.
+If warmup recorded failed opens, the reason quotes them instead.</li>
+</ul>
+<p>A session that is Faulted or Stopped is <code>Failed</code>, with the reason. One that is
+still starting, building or restarting is <code>Starting</code>.</p>
+<p><strong>The daemon is Degraded.</strong> <code>/health</code> has an <code>overall</code> field that is <code>Healthy</code>,
+<code>Degraded</code> or <code>Unhealthy</code>
+(<a href="../SageFs.Core/Features/DaemonHealth.fs"><code>DaemonHealth.fs</code></a>). It is Degraded
+when any session is Faulted, when the machine's available memory is down to the
+point SageFs calls tight (it enters at 20% available and leaves at 30%, and
+while tight, expensive work runs one at a time), or when the session manager is
+in trouble. It is Unhealthy when memory is critical (8% available, easing back to tight at
+15%) or one of the daemon's own telemetry signals has broken from its normal.
+<code>memoryPressure</code> and <code>anomalies</code> in the same response say which.</p>
+<p><strong>The session manager is in trouble.</strong> The supervisor watches the loop that
+handles session commands (create, stop, restart) and reports one of three
+things (<a href="../SageFs.Core/SupervisorWatchdog.fs"><code>SupervisorWatchdog.fs</code></a>,
+<a href="../SageFs.Core/SupervisorHealth.fs"><code>SupervisorHealth.fs</code></a>):</p>
+<ul>
+<li>The loop threw and was restarted from its last good state. Look in the daemon
+log for <code>Mailbox loop threw unexpectedly</code>.</li>
+<li>One command's handler threw and the loop carried on without it. The reason
+names the command. Check the daemon log.</li>
+<li>One command has held the loop for longer than <code>SAGEFS_SUPERVISOR_WEDGE_SECONDS</code>
+(30 by default). Session commands then hang while reads, like a status check,
+still answer, which is why every session can look Ready on a daemon that can't
+act on them. Restart the daemon if it doesn't clear.</li>
+</ul>
+<p>The supervisor goes back to healthy the next time a command finishes without
+throwing, so a one-off failure clears itself and a stuck command clears when it
+finally completes.</p>
+<p>Separately, hot reload has its own health for the app it patches, and
+<code>enable_hot_reload</code> reports it as <code>Degraded: &lt;reason&gt;</code>. The reasons in the code
+today: a detour was applied but the native code did not change (the patch may be
+ineffective); MonoMod could not patch on this runtime
+(<code>PlatformNotSupportedException</code>); one accessor of a mutable binding was
+re-pointed and its partner was not (restart the app); the dev-reload middleware
+had to be appended instead of inserted first, so other middleware may answer
+before it; and a hot-reload compile held the compiler past
+<code>SAGEFS_HOT_RELOAD_COMPILE_QUEUE_SECONDS</code>.</p>
+<h3 id="hot-reload-not-working">Hot reload not working</h3>
+<ul>
+<li>Hot reload isn't on in every session. A session in the default REPL workflow
+starts with it off, and nothing is watched for patching until you opt in.
+Switch with <code>switch_workflow(target='live')</code>; see
+<a href="workflow-modes.md">Workflow Modes</a>.</li>
+<li>Check the <code>SAGEFS_DEVRELOAD</code> environment variable isn't set to <code>0</code> or <code>false</code></li>
+<li>Look for <code>[DevReload]</code> messages in the session's worker log (see
+<a href="#where-the-logs-are">Where the logs are</a>)</li>
+<li>Ensure the file is part of the active project (listed in <code>.fsproj</code>)</li>
+<li>Check the session's health. A project built with optimizations is reported as
+Degraded (see <a href="#when-health-says-degraded">When health says Degraded</a>)</li>
+<li>A session whose directory is your home directory or a filesystem root is not
+watched at all. See <a href="hot-reload.html#file-watching">Hot reload and file watching</a>.
+A daemon started with your home directory as its working directory hits this
+for every request that names no directory, so start it from a project or a
+neutral directory. The systemd unit in <code>contrib/systemd</code> runs it from
+<code>~/.local/state/sagefs</code>, and the launchd agent in <code>contrib/launchd</code> runs it
+from <code>~/Library/Application Support/sagefs-daemon</code>, for that reason</li>
+</ul>
+<h3 id="live-testing-not-running">Live testing not running</h3>
+<ul>
+<li>Verify live testing is enabled: check your editor's test status indicator</li>
+<li>Check run policies: some test categories (integration, browser) default to
+<code>demand</code> (manual trigger only)</li>
+<li>Check live-test status in your editor: <code>:SageFsTests</code> (Neovim), the Testing view under SageFs Live Tests (VS Code), or the Live Testing panel in the web dashboard</li>
+</ul>
+<h3 id="sse-connections-dropping">SSE connections dropping</h3>
+<ul>
+<li>Set proxy/reverse-proxy timeout ≥ 60 seconds</li>
+<li>The dashboard's SSE stream patches a heartbeat signal at least every 5
+seconds by default (<code>SAGEFS_DASHBOARD_HEARTBEAT_SECONDS</code>), even when nothing
+else changed, and the page shows the disconnect banner if none arrives within
+<code>SAGEFS_DASHBOARD_STALE_AFTER_SECONDS</code> (15 by default)</li>
+<li>Corporate proxies may need explicit WebSocket/SSE passthrough configuration</li>
+</ul>
+<h3 id="eval-watchdog-detecting-daemon-crash-during-eval">Eval watchdog: detecting daemon crash during eval</h3>
+<p>Supported editor integrations include an <strong>eval watchdog</strong>. If the daemon becomes unresponsive during an evaluation:</p>
+<ol>
+<li>A timer starts when you send an eval command</li>
+<li>If no response arrives within the timeout, the editor shows a notification:
+<em>&ldquo;Evaluation interrupted — daemon may have crashed&rdquo;</em></li>
+<li>The notification offers <strong>Restart Daemon</strong> and <strong>Show Output</strong> actions</li>
+</ol>
+<p>The watchdog uses a monotonic generation ID to prevent race conditions. If you
+start a new eval before the watchdog fires, the old timer is silently cancelled.</p>
+<p><strong>If you see phantom &ldquo;interrupted&rdquo; dialogs</strong>, update to v0.6.50+, which
+included the monotonic ID fix. If you're on anything newer than that and
+still seeing it, that's a regression. File it.</p>
+<hr />
+<h2 id="slow-machines">Slow machines</h2>
+<p>SageFs used to give every start the same fixed waits, and the numbers in them were tuned on a fast desktop. On an
+older machine a session could not start at all: the daemon's 30 second inactivity limit killed the worker while it
+was still building the FSI host (the first start on any machine builds it once, and that took 40 seconds on a
+2009 four core), started it again with the same 30 seconds, five times, and then said
+<code>Worker process exited with code 137 (abandoned after max retries)</code>. It named neither what it was waiting for nor
+how long. Raising the limit by hand fixed it, and finding that out took reading logs.</p>
+<p>What it does now, in the order it happens:</p>
+<ol>
+<li>The daemon works out what kind of machine it is on (a <strong>tier</strong>, below), before anything reads a timeout. It
+uses <code>SAGEFS_MACHINE_TIER</code> if you set it, else the profile it saved last time, else a probe of about a fifth of
+a second. It writes <code>machine-profile.json</code> in the data directory and logs one line saying which tier and why.</li>
+<li>Every wait that is for the machine (a start, a build, a warm-up, an exit) is multiplied by the tier's factor.
+Waits that are for a person, a network or a protocol are not. <a href="configuration.html#machine-tier">Configuration</a>
+lists which is which.</li>
+<li>A worker that goes silent for longer than its allowance is not killed and started again with the same
+allowance. The next attempt gets twice the silence, up to four attempts and never past the absolute bound. The
+first attempt is as patient as the tier allows or the machine's own recorded starts say it needs, whichever is
+longer.</li>
+<li>When it does give up it says what it waited for, how long, how many times, what tier this machine counts as, and
+what a start here usually takes, and it says what to do. A slow tier is told up front that the first start can
+take a minute or more and that this is normal there.</li>
+</ol>
+<h3 id="what-you-will-see">What you will see</h3>
+<p><code>sagefs check</code> and the daemon log both say the tier and where it came from. <code>get_session_status</code> carries
+<code>machineTier</code>, and a starting session's progress text carries the slow-start notice. A start that could not finish
+reads like this (a real one, with the allowance forced down to 1 second to make it fail quickly):</p>
+<pre><code>The session could not start: it gave up after 4 attempts (19 s in all) waiting for the worker to load the project
+and start the FSI host. Each attempt was allowed more silence than the one before (1 s, 2 s, 4 s, 8 s). Its last
+report was '2/2 Instrumenting assemblies for IL coverage'. This machine counts as Fast and has not finished a start
+yet, so SageFs has no history to compare with. What to do: close whatever is using the CPU or the disk and run
+hard_reset_fsi_session with rebuild=true. To wait longer, set SAGEFS_WARMUP_INACTIVITY_SECONDS, or tell SageFs this
+is a slower machine with SAGEFS_MACHINE_TIER=Standard. The worker's log (daemon log directory,
+workers/&lt;session id&gt;.log) says where it stopped.
+</code></pre>
+<h3 id="tiers">Tiers</h3>
+<p>A machine counts as the slowest tier any one of these puts it in. &ldquo;Reference&rdquo; is a Ryzen 7 5800XT, where the
+calibration in <code>MachineCalibration.fs</code> (a fixed single-thread workload, timed in the thread's own CPU time) reads
+22 to 24 ms.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tier</th>
+<th style="text-align: left;">Chosen when</th>
+<th style="text-align: left;">Waits for the machine</th>
+<th style="text-align: left;">A first start there, measured (ready, p50)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>Fast</code></td>
+<td style="text-align: left;">calibration under 1.75 times the reference (under 38 ms); 4 or more cores; 2 GB or more available; the disk does not spin</td>
+<td style="text-align: left;">x1</td>
+<td style="text-align: left;">Ryzen 7 5800XT: 5.3 s warm and 14.4 s cold on 16 threads, 5.3 s and 13.9 s on 8, 5.9 s and 15.8 s on 4</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Standard</code></td>
+<td style="text-align: left;">1.75 to 3.5 times slower; 1 to 4 cores; 1.5 to 2 GB</td>
+<td style="text-align: left;">x2</td>
+<td style="text-align: left;">2 cores: 6.6 s and 22.5 s. One core: 7.9 s and 24.3 s (both emulated with a cgroup quota on the 5800XT)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Constrained</code></td>
+<td style="text-align: left;">3.5 to 8 times slower; half a core to one; 1 to 1.5 GB; a spinning disk</td>
+<td style="text-align: left;">x5</td>
+<td style="text-align: left;">AMD Phenom II X4 B50, 4 cores, 5400 rpm disk: 16.8 s and 56.9 s (0.6.875 with its waits raised so it could finish; this change at its defaults: 17.1 s and 65.3 s). Half a core (quota 50% of one core, this change): 12.6 s and 83.4 s</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Minimal</code></td>
+<td style="text-align: left;">8 or more times slower; under half a core; under 1 GB</td>
+<td style="text-align: left;">x12</td>
+<td style="text-align: left;">not measured, see below</td>
+</tr>
+</tbody>
+</table>
+<p>&ldquo;Warm&rdquo; is a start with the FSI host already built. &ldquo;Cold&rdquo; is the first start on a machine: it builds the host once
+per SDK and SageFs version. Every number is the median of 5 warm and 3 cold runs, except the Phenom's (3 and 2).</p>
+<p>Where the factors come from. The wait that fails first is the inactivity limit, 30 s on <code>Fast</code>, and what it times is the
+silent stretch between spawning a worker and its first progress report: boot, the project load, the host build on a
+cold start, and the host start. Measured cold, that stretch is 12.6 s on the 5800XT (n=3), 52.5 s on the Phenom
+(n=2) and 80.2 s on half a core (n=3). For the two and one core runs I did not take that figure out, but a whole cold
+start to Ready took 22.5 s and 24.3 s, and the stretch is part of that. The allowance on <code>Constrained</code> is 150 s: 2.9
+times the Phenom's stretch and 1.9 times the half core's. On <code>Standard</code> it is 60 s, 2.5 times the longest whole cold
+start measured there. Escalation covers what a factor misjudges: a start that needs more is retried with twice the
+allowance, up to four attempts.</p>
+<p>What I could not measure, so the numbers are a guess: <code>Minimal</code>. Nothing I had access to is slower than half a core
+or the Phenom, so x12 is an extrapolation (a 360 s allowance, about 4.5 times the half core's silent stretch), not a fitted number. The
+boundaries between tiers other than the ones above come from the same data and should be treated as the best fit to
+four points, not as a law.</p>
+<h3 id="what-was-measured">What was measured</h3>
+<p>Two machines, and one of them pretending to be several.</p>
+<ul>
+<li><strong>The fast one:</strong> AMD Ryzen 7 5800XT, 8 cores and 16 threads, 64 GB, NVMe, .NET SDK 11 running the net10 tool. Single
+thread PassMark 3533. The calibration reads 22 to 24 ms on it.</li>
+<li><strong>The old one (&ldquo;orvus&rdquo;):</strong> AMD Phenom II X4 B50, 4 cores at 3.2 GHz, 7.9 GB, 5400 rpm disk, Arch, .NET SDK 10.0.401.
+Single thread PassMark 1289, 2.7 times slower than the 5800XT. The calibration reads 122 to 133 ms (wall clock; it
+reads thread CPU time now, which is lower on a busy machine and the same on a quiet one). Quiet when measured, one run
+at a time, <code>nice 19</code>, its own port pair and data directory.</li>
+<li><strong>The pretend ones:</strong> the 5800XT confined with <code>systemd-run --user --scope</code> (<code>taskset</code> to a core count, <code>CPUQuota</code>
+to a share of a core, <code>MemoryMax</code> with swap off). <code>t4</code> is 4 cores, <code>t2q50</code> is 2 cores at half a quota, so one
+core's worth, <code>t1q50</code> is half a core. What it cannot pretend is a slower clock or a slower disk (that needs root).</li>
+</ul>
+<p>Every row is from a throwaway daemon in its own data directory on its own port, driving a two project fixture
+(a library and an Expecto test project), 5 warm runs and 3 cold runs, medians, seconds, in the shipped 0.6.875 with the
+shipped defaults. The Phenom's numbers are 3 warm and 2 cold runs, with the waits raised so a slow start could finish
+and be measured. The last column is the build in this change, which could finish where 0.6.875 could not.
+Reproduce with <code>dotnet fsi scripts/machine-bench.fsx --sagefs &lt;dir&gt;</code>.</p>
+<p><strong>Warm</strong> (the FSI host is already built):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">stage (s)</th>
+<th style="text-align: right;">5800XT, 16 threads</th>
+<th style="text-align: right;">4 cores</th>
+<th style="text-align: right;">1 core</th>
+<th style="text-align: right;">Phenom II X4</th>
+<th style="text-align: right;">half a core, this change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">daemon up to /health</td>
+<td style="text-align: right;">0.60</td>
+<td style="text-align: right;">0.72</td>
+<td style="text-align: right;">0.70</td>
+<td style="text-align: right;">4.78</td>
+<td style="text-align: right;">1.90</td>
+</tr>
+<tr>
+<td style="text-align: left;">project load</td>
+<td style="text-align: right;">1.16</td>
+<td style="text-align: right;">1.18</td>
+<td style="text-align: right;">1.55</td>
+<td style="text-align: right;">4.46</td>
+<td style="text-align: right;">3.10</td>
+</tr>
+<tr>
+<td style="text-align: left;">host prepare</td>
+<td style="text-align: right;">0.60</td>
+<td style="text-align: right;">0.67</td>
+<td style="text-align: right;">0.63</td>
+<td style="text-align: right;">2.03</td>
+<td style="text-align: right;">1.38</td>
+</tr>
+<tr>
+<td style="text-align: left;">FSI session create</td>
+<td style="text-align: right;">1.53</td>
+<td style="text-align: right;">1.87</td>
+<td style="text-align: right;">2.51</td>
+<td style="text-align: right;">5.56</td>
+<td style="text-align: right;">4.49</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>ready (create to Ready)</strong></td>
+<td style="text-align: right;"><strong>5.3</strong></td>
+<td style="text-align: right;"><strong>5.9</strong></td>
+<td style="text-align: right;"><strong>7.9</strong></td>
+<td style="text-align: right;"><strong>16.8</strong></td>
+<td style="text-align: right;"><strong>12.6</strong></td>
+</tr>
+<tr>
+<td style="text-align: left;">first eval</td>
+<td style="text-align: right;">0.40</td>
+<td style="text-align: right;">0.53</td>
+<td style="text-align: right;">0.41</td>
+<td style="text-align: right;">1.88</td>
+<td style="text-align: right;">0.90</td>
+</tr>
+<tr>
+<td style="text-align: left;">hard reset</td>
+<td style="text-align: right;">4.4</td>
+<td style="text-align: right;">5.1</td>
+<td style="text-align: right;">7.1</td>
+<td style="text-align: right;">16.4</td>
+<td style="text-align: right;">12.2</td>
+</tr>
+<tr>
+<td style="text-align: left;">hard reset, rebuild</td>
+<td style="text-align: right;">7.2</td>
+<td style="text-align: right;">9.4</td>
+<td style="text-align: right;">12.1</td>
+<td style="text-align: right;">28.9 (15.0 to 30.1)</td>
+<td style="text-align: right;">28.3</td>
+</tr>
+<tr>
+<td style="text-align: left;">stop session</td>
+<td style="text-align: right;">5.1</td>
+<td style="text-align: right;">5.2</td>
+<td style="text-align: right;">5.2</td>
+<td style="text-align: right;">5.2</td>
+<td style="text-align: right;">5.5</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Cold</strong> (the first start on a machine, which builds the FSI host):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">stage (s)</th>
+<th style="text-align: right;">5800XT, 16 threads</th>
+<th style="text-align: right;">4 cores</th>
+<th style="text-align: right;">1 core</th>
+<th style="text-align: right;">Phenom II X4</th>
+<th style="text-align: right;">half a core, this change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">daemon up to /health</td>
+<td style="text-align: right;">0.60</td>
+<td style="text-align: right;">0.62</td>
+<td style="text-align: right;">0.72</td>
+<td style="text-align: right;">4.82</td>
+<td style="text-align: right;">2.01</td>
+</tr>
+<tr>
+<td style="text-align: left;">project load</td>
+<td style="text-align: right;">1.09</td>
+<td style="text-align: right;">1.08</td>
+<td style="text-align: right;">1.61</td>
+<td style="text-align: right;">4.95</td>
+<td style="text-align: right;">3.19</td>
+</tr>
+<tr>
+<td style="text-align: left;">host prepare (the build)</td>
+<td style="text-align: right;">9.80</td>
+<td style="text-align: right;">10.80</td>
+<td style="text-align: right;">16.66</td>
+<td style="text-align: right;">40.62</td>
+<td style="text-align: right;">71.58</td>
+</tr>
+<tr>
+<td style="text-align: left;">FSI session create</td>
+<td style="text-align: right;">1.54</td>
+<td style="text-align: right;">1.57</td>
+<td style="text-align: right;">2.79</td>
+<td style="text-align: right;">6.22</td>
+<td style="text-align: right;">4.60</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>ready (create to Ready)</strong></td>
+<td style="text-align: right;"><strong>14.4</strong></td>
+<td style="text-align: right;"><strong>15.8</strong></td>
+<td style="text-align: right;"><strong>24.3</strong></td>
+<td style="text-align: right;"><strong>56.9</strong></td>
+<td style="text-align: right;"><strong>83.4</strong></td>
+</tr>
+</tbody>
+</table>
+<p>What the numbers say:</p>
+<ul>
+<li><strong>Speed of one thread decides nearly everything.</strong> The Phenom is 2.7 times slower per thread by PassMark (5.5 times
+by the calibration) and 3 to 5 times slower in most stages (8 times for the daemon starting). Cores barely matter: 16 threads against 4 is 0.6 s warm and 1.4 s cold. They matter
+when work is parallel (the host build: 9.8 s on 16 threads, 15.7 s on 2) and when there are fewer than one
+(half a core never reached Ready under 0.6.875; every one of its 8 runs failed).</li>
+<li><strong>Memory is not the limit it looks like.</strong> 8, 4 and 2 GB caps behaved like 32 GB (ready 5.7 to 6.1 s warm, 15.0 to
+15.7 s cold), and a worker, FSI host and daemon together peak at about 720 MB (173, 317 and 231 MB). Below 2 GB see
+&ldquo;Where memory runs out&rdquo; below.</li>
+<li><strong>The disk is the suspected rest.</strong> The Phenom's daemon takes 4.8 s to answer /health against 0.6 s, 8 times for a
+2.7 times slower thread. A cold page cache and a spinning disk are the likely difference, and I could not
+emulate either, so the disk rule (a spinning disk counts as <code>Constrained</code>) rests on one machine.</li>
+<li><strong>A stop costs 5.1 to 5.7 s everywhere.</strong> The worker never answers the shutdown request inside its 2 s and
+never leaves inside the 3 s after, so the full 5 s is always spent. That is a separate bug, and it is why those
+waits are fixed and do not scale (they are bounds before a kill, and scaling them would make every stop on a slow
+machine take a minute).</li>
+<li><strong>First start probe.</strong> Taking the probe costs 0.2 to 0.27 s once per data directory, which shows in &ldquo;daemon up&rdquo; between the 0.6.875 rows and this change's on the same machine.</li>
+</ul>
+<h4 id="which-waits-bind-where">Which waits bind where</h4>
+<p>The default (a <code>Fast</code> machine) waits, against the longest stretch each one has to cover:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">wait (default)</th>
+<th style="text-align: left;">what it times</th>
+<th style="text-align: left;">binds on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">warm-up inactivity, 30 s</td>
+<td style="text-align: left;">the silent stretch from spawning a worker to its first progress report</td>
+<td style="text-align: left;">cold start on the Phenom (52.5 s) and on half a core (80.2 s). It killed the worker and started it again with the same 30 s, to the end of the attempts. Never binds on the 5800XT (12.6 s)</td>
+</tr>
+<tr>
+<td style="text-align: left;">rebuild ready, 30 s</td>
+<td style="text-align: left;">a hard reset with rebuild, to Ready</td>
+<td style="text-align: left;">the Phenom's rebuild reset reaches 30.1 s, at the edge, and the half core's 28 s. Not hit on the 5800XT (7 s)</td>
+</tr>
+<tr>
+<td style="text-align: left;">everything else I measured</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">nothing, on any machine here. The host start, the SDK query, the HTTP read, a stop and the supervisor's wedge detection all finished well inside their limits</td>
+</tr>
+</tbody>
+</table>
+<p>Every wait for the machine scales together, so a tier covers the ones I did not see bind as well.</p>
+<h4 id="what-it-did-on-the-2009-machine">What it did on the 2009 machine</h4>
+<p>The same Phenom II X4 B50, shared with whatever else was running on it (its load average was 4 to 5 during all of
+these), one run at a time at <code>nice 19</code>, in its own data directory on its own port. Seconds, to Ready.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">build and setting</th>
+<th style="text-align: right;">cold start</th>
+<th style="text-align: right;">warm start</th>
+<th style="text-align: left;">what happened</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">0.6.875, shipped defaults</td>
+<td style="text-align: right;">never</td>
+<td style="text-align: right;">never</td>
+<td style="text-align: left;">233 s (cold) and 237 s (warm), then <code>Worker process exited with code 137 (abandoned after max retries)</code>, both runs</td>
+</tr>
+<tr>
+<td style="text-align: left;">this change, defaults</td>
+<td style="text-align: right;">65.3 (63.1 to 67.5, n=2)</td>
+<td style="text-align: right;">17.1 (17.1 to 18.0, n=3)</td>
+<td style="text-align: left;">Ready every time, one FSI creation each, no retry. The log's first line says <code>Machine tier Constrained, from a probe just taken (4.0 cores, 7.7 GB memory (4.2 GB available), calibration 154 ms, 7.0 times the reference, a spinning disk)</code>, with no warning that a wait was read early</td>
+</tr>
+<tr>
+<td style="text-align: left;">this change, defaults, one more cold start</td>
+<td style="text-align: right;">82.4 (n=1)</td>
+<td style="text-align: right;"></td>
+<td style="text-align: left;">the same, a minute and a half with the machine busy</td>
+</tr>
+<tr>
+<td style="text-align: left;">this change, forced <code>SAGEFS_MACHINE_TIER=Fast</code></td>
+<td style="text-align: right;">176.4 (n=1)</td>
+<td style="text-align: right;"></td>
+<td style="text-align: left;">the old 30 s allowance, so it was silent 30 s and was started again with 60 s, silent 60 s and started again with 120 s, and the third attempt finished. Escalation alone rescued a start the tier would have covered</td>
+</tr>
+<tr>
+<td style="text-align: left;">this change, forced <code>Fast</code> and <code>SAGEFS_WARMUP_INACTIVITY_SECONDS=2</code></td>
+<td style="text-align: right;">fails after 42 s</td>
+<td style="text-align: right;"></td>
+<td style="text-align: left;">2 s, 4 s, 8 s, 16 s, then the message under &ldquo;What you will see&rdquo; with these numbers in it</td>
+</tr>
+</tbody>
+</table>
+<p>The first build that ran there had the tier settled too late (the daemon's own log said so, and the fast desktop
+could not show it, because <code>Fast</code> was right there either way). It ran with <code>Fast</code> waits on a machine it knew was
+<code>Constrained</code>, and escalation alone took it to Ready in 75.9 s cold (58.2 to 93.5, n=2) and 17.3 s warm (n=3). That is
+what the retry is for, and also why the tier is settled before a wait is read now (<code>DataDirChoice.fs</code>).</p>
+<p>The profile that run left in the data directory, which the next daemon starts from:</p>
+<pre><code>&quot;Tier&quot;: &quot;Constrained&quot;, &quot;Storage&quot;: &quot;Rotational&quot;, &quot;Calibration&quot;: 154.5 ms
+&quot;Stages&quot;: [ WorkerReady: smoothed 82.1 s, deviation 41.0 s, samples 1 ;  WorkerPort: smoothed 80.9 s, ... ]
+</code></pre>
+<h4 id="what-it-does-on-a-fast-machine">What it does on a fast machine</h4>
+<p>Nothing it did not do before, within what a shared machine can show. The 5800XT was not quiet while this was
+measured (other test runs on it, load average 6 to 14), so the old build (0.6.875) and this one were run
+interleaved, old, new, old, new, each with 3 warm and 2 cold runs, shipped defaults, and the profile carried from run
+to run. Medians, seconds, to Ready:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">build</th>
+<th style="text-align: right;">cold, first pair</th>
+<th style="text-align: right;">cold, second pair</th>
+<th style="text-align: right;">warm, first pair</th>
+<th style="text-align: right;">warm, second pair</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">0.6.875</td>
+<td style="text-align: right;">16.9</td>
+<td style="text-align: right;">15.5</td>
+<td style="text-align: right;">7.1</td>
+<td style="text-align: right;">5.6</td>
+</tr>
+<tr>
+<td style="text-align: left;">this change</td>
+<td style="text-align: right;">18.7</td>
+<td style="text-align: right;">16.3</td>
+<td style="text-align: right;">5.8</td>
+<td style="text-align: right;">5.5</td>
+</tr>
+</tbody>
+</table>
+<p>No failures and one FSI creation each. The tier was <code>Fast</code> and the waits the ones it had. The only cost is the probe the
+first time a data directory is used (about 0.1 to 0.27 s, in &ldquo;daemon up&rdquo;); after that the profile is read.</p>
+<h4 id="where-memory-runs-out">Where memory runs out</h4>
+<p>Capped on the daemon and everything it starts (<code>MemoryMax</code>, swap off, 0.6.875, shipped defaults, 5800XT, 4 cores):</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">cap</th>
+<th style="text-align: right;">cold ready</th>
+<th style="text-align: right;">warm ready</th>
+<th style="text-align: left;">rebuild reset</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">8, 4, 2 GB</td>
+<td style="text-align: right;">15.0 to 15.7 s</td>
+<td style="text-align: right;">5.7 to 6.1 s</td>
+<td style="text-align: left;">7.9 to 10.0 s</td>
+</tr>
+<tr>
+<td style="text-align: left;">1.5 GB</td>
+<td style="text-align: right;">14.2 s (n=1)</td>
+<td style="text-align: right;">6.3 s (n=2)</td>
+<td style="text-align: left;">8.3 s</td>
+</tr>
+<tr>
+<td style="text-align: left;">1 GB</td>
+<td style="text-align: right;">15.5 s</td>
+<td style="text-align: right;">5.8 s (n=2)</td>
+<td style="text-align: left;">never returned: everything was killed</td>
+</tr>
+<tr>
+<td style="text-align: left;">768 MB</td>
+<td style="text-align: right;">did not finish in 300 s</td>
+<td style="text-align: right;">not run</td>
+<td style="text-align: left;">not run</td>
+</tr>
+</tbody>
+</table>
+<p>Down to 1.5 GB nothing is slower. At 1 GB a start finishes and a plain hard reset too, but a hard reset with a rebuild
+never came back: the build beside a live worker and FSI host went over the cap and the kernel killed all of it.
+No wait helps with that, so the tier table puts the lines at 2 GB (<code>Fast</code>), 1.5 GB (<code>Standard</code>) and 1 GB
+(<code>Constrained</code>), and a machine under 1 GB is <code>Minimal</code>.</p>
+<h3 id="what-to-do">What to do</h3>
+<p>If a first start takes long and then works, that is the host build: it happens once per SDK and SageFs version, and
+the second start on the same machine does not pay it. If it fails, read the message, then:</p>
+<ul>
+<li>Force a slower tier for this machine: <code>export SAGEFS_MACHINE_TIER=Constrained</code>, then restart the daemon.</li>
+<li>Or raise the one wait the message names (it names the variable).</li>
+<li>Delete <code>machine-profile.json</code> in the data directory to make SageFs probe again, for instance after a hardware
+change.</li>
+<li>To get your own numbers, run <code>dotnet fsi scripts/machine-bench.fsx --sagefs &lt;dir that holds SageFs.dll&gt;</code>. It runs
+a throwaway daemon in its own directory on its own ports, writes a small two project fixture, and prints the
+machine profile and one row per stage. <code>scripts/machine-bench-tiers.fsx</code> wraps it in systemd scopes to emulate
+smaller machines on one box. If you send me a table from a machine that is slower than anything in the tables
+above, I will fit the tiers to it.</li>
+</ul>
+<h3 id="where-the-numbers-come-from">Where the numbers come from</h3>
+<ul>
+<li>The estimator that learns how long a start takes on a machine is TCP's retransmission timer: a smoothed mean plus
+four deviations, with the first deviation half the first observation. RFC 6298,
+<a href="https://www.rfc-editor.org/rfc/rfc6298">rfc-editor.org/rfc/rfc6298</a>.</li>
+<li>Why the first start is the slow one and a later one is not: .NET compiles code to machine code as it first runs it,
+and ReadyToRun images and tiered compilation trade start-up time for steady speed.
+<a href="https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation">learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation</a>.</li>
+<li>Single thread scores that put the two machines in order:
+<a href="https://www.cpubenchmark.net/cpu.php?cpu=AMD+Ryzen+7+5800XT">Ryzen 7 5800XT, 3533</a>,
+<a href="https://www.cpubenchmark.net/cpu.php?cpu=AMD+Phenom+II+X4+B50">Phenom II X4 B50, 1289</a>.</li>
+<li>Other tools: Gradle's daemon documentation
+(<a href="https://docs.gradle.org/current/userguide/gradle_daemon.html">docs.gradle.org</a>) and OmniSharp's configuration
+(<a href="https://github.com/OmniSharp/omnisharp-roslyn/wiki/Configuration-Options">OmniSharp wiki</a>, a fixed 30 s
+<code>documentAnalysisTimeoutMs</code>) document fixed limits and no adaptation to the machine, which is the gap this closes.</li>
+</ul>
+<hr />
+<h2 id="environment-variable-overrides">Environment Variable Overrides</h2>
+<p>The waits and intervals can be overridden through environment variables. Set
+them before starting SageFs (or in your shell profile). Every one, with its
+default and what it is for, is on the
+<a href="configuration.md">configuration page</a>, which is generated from the code. The
+ones people usually reach for:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Variable</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MACHINE_TIER</code></td>
+<td style="text-align: left;">worked out</td>
+<td style="text-align: left;">Forces the machine tier (<code>Fast</code>, <code>Standard</code>, <code>Constrained</code>, <code>Minimal</code>), which scales every wait for the machine. See <a href="#slow-machines">Slow machines</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code></td>
+<td style="text-align: left;"><code>30</code></td>
+<td style="text-align: left;">How long a starting worker may go without progress before it is declared stuck. 30 is the <code>Fast</code> value; a slower tier multiplies it, and a value you set is used as written</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_WARMUP_MAX_MINUTES</code></td>
+<td style="text-align: left;"><code>10</code></td>
+<td style="text-align: left;">The hard ceiling on warmup (the <code>Fast</code> value)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_PER_TEST_TIMEOUT_SECONDS</code></td>
+<td style="text-align: left;"><code>5</code></td>
+<td style="text-align: left;">The starting per-test timeout for live testing (the <code>Fast</code> value)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_BUILD_TIMEOUT_MINUTES</code></td>
+<td style="text-align: left;"><code>10</code></td>
+<td style="text-align: left;">How long a <code>dotnet build</code> run by a session start or rebuild may take (the <code>Fast</code> value)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_BIND_HOST</code></td>
+<td style="text-align: left;"><code>localhost</code></td>
+<td style="text-align: left;">Loopback bind address: <code>localhost</code>, <code>127.0.0.1</code> or <code>::1</code>. Any other value stops the daemon at startup (see <a href="#docker--remote-containers">Docker / Remote Containers</a>)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SAGEFS_MCP_PORT</code></td>
+<td style="text-align: left;"><code>37749</code></td>
+<td style="text-align: left;">MCP server port</td>
+</tr>
+</tbody>
+</table>
+<p><code>SAGEFS_WORKER_STARTUP_TIMEOUT_MS</code> used to be on this list. Nothing reads it any
+more, so setting it does nothing. The two warmup variables above replaced it.</p>
+<p><strong>Example</strong>: slow CI machine with large project:</p>
+<pre><code class="language-bash">export SAGEFS_WARMUP_MAX_MINUTES=20
+export SAGEFS_BUILD_TIMEOUT_MINUTES=15
+export SAGEFS_PER_TEST_TIMEOUT_SECONDS=15
+sagefs
+</code></pre>
+<p>Then create a session for <code>MyBigProject.Tests/MyBigProject.Tests.fsproj</code>.</p>
+<p>A value that isn't a number, or is zero or negative, is silently ignored and the
+default is used. There is no upper limit on these variables.</p>
+<hr />
+<h2 id="warmup-progress-phases">Warmup Progress Phases</h2>
+<p>During session warmup, SageFs emits <code>warmup_progress</code> SSE events. Your editor's
+status bar shows which phase is active:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Phase</th>
+<th style="text-align: left;">Status Bar Text</th>
+<th style="text-align: left;">What's happening</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>creating_fsi</code></td>
+<td style="text-align: left;">Creating FSI&hellip;</td>
+<td style="text-align: left;">Spawning the F# Interactive process</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>scanning_sources</code></td>
+<td style="text-align: left;">Scanning sources&hellip;</td>
+<td style="text-align: left;">Reading project source files</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>loading_assemblies</code></td>
+<td style="text-align: left;">Loading assemblies&hellip;</td>
+<td style="text-align: left;">Loading referenced NuGet/project assemblies</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>opening_namespaces</code></td>
+<td style="text-align: left;">Opening namespaces (N/M)&hellip;</td>
+<td style="text-align: left;">Auto-opening project namespaces in FSI</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>finalizing</code></td>
+<td style="text-align: left;">Finalizing&hellip;</td>
+<td style="text-align: left;">Final validation, session ready</td>
+</tr>
+</tbody>
+</table>
+<p>Each event includes <code>{Step, Total, Progress, Phase, Message}</code>. The <code>Progress</code>
+field is a 0.0–1.0 float for progress bars.</p>
+<p><strong>If warmup stalls</strong>: Check the daemon console window for compilation errors or
+missing packages. Increase <code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code> if your project
+has slow NuGet restores.</p>
+<p><strong>Large repos: name one project or solution.</strong> The create tools have no
+auto-discovery path. Use <code>create_project_session</code> for one <code>.fsproj</code>,
+<code>create_solution_session</code> for one <code>.sln</code>/<code>.slnx</code>, or <code>create_bare_session</code> when
+you truly want a project-free REPL. <code>get_available_projects</code> lists candidates.
+If generated build state is missing, SageFs rebuilds it under a lease before it
+creates the session.</p>
+<p><strong>A session that never reaches Ready is bounded, not silent.</strong> Warmup is
+governed by two limits: <code>SAGEFS_WARMUP_INACTIVITY_SECONDS</code> (30 on a <code>Fast</code>
+machine, scaled on a slower one) is how long the worker can go with no progress
+before it's declared stuck, and a worker that goes silent is started again with
+more patience before the session is given up on (<a href="#slow-machines">Slow machines</a>);
+<code>SAGEFS_WARMUP_MAX_MINUTES</code> (10 on a <code>Fast</code> machine) is the hard ceiling
+regardless of progress. A session that's genuinely still working (a big repo resolving many
+projects) keeps that inactivity clock reset by its own progress and can run up
+to the absolute ceiling; a session that's gone quiet is faulted within the
+inactivity window, with a stated reason, never left reading &ldquo;Starting&rdquo; with
+nothing to show for it. <code>get_session_status</code> on a warming session reports the
+structured <code>WarmingUp</code> state, lifecycle, target, loaded projects, and worker
+facts. Use the daemon or worker logs for detailed warmup timing. <code>stop_session</code>
+returns promptly in every case, including on an already-faulted or still-warming
+session, it does not wait for warmup to finish or fail first.</p>
+<hr />
+<h2 id="platform-specific-issues">Platform-Specific Issues</h2>
+<h3 id="macos-vs-code-cannot-read-properties-of-undefined">macOS: VS Code &ldquo;cannot read properties of undefined&rdquo;</h3>
+<p>Fixed in v0.5.414+. Update the extension. The extension now degrades gracefully
+if the daemon can't start.
+See <a href="https://github.com/WillEhrendreich/SageFs/issues/18">#18</a>.</p>
+<h3 id="docker-remote-containers">Docker / Remote Containers</h3>
+<p>SageFs only listens on loopback. Its HTTP ports evaluate F# as your user and
+have no authentication, so binding all interfaces (<code>SAGEFS_BIND_HOST=0.0.0.0</code>)
+would hand code execution to anyone on the network. The daemon refuses to
+start with a non-loopback <code>SAGEFS_BIND_HOST</code>, and <code>sagefs check</code> reports it.
+I'm not going to make this configurable just so someone can trade an
+afternoon of convenience for handing out remote code execution. Forward the
+ports instead.</p>
+<p>To reach a daemon in a container, forward ports 37749 and 37750 to the
+container's loopback instead:</p>
+<ul>
+<li><strong>VS Code Dev Containers</strong>: add <code>&quot;forwardPorts&quot;: [37749, 37750]</code> to
+<code>devcontainer.json</code>. VS Code tunnels to the container's loopback.</li>
+<li><strong>Docker on Linux</strong>: <code>docker run --network host ...</code></li>
+<li><strong>Anything with SSH</strong>: <code>ssh -L 37749:localhost:37749 -L 37750:localhost:37750 &lt;host&gt;</code></li>
+</ul>
+<p>Browser requests must come from the dashboard itself. A page served from any
+other origin, including another <code>localhost</code> port, is refused. Request bodies
+must be sent as <code>Content-Type: application/json</code>.</p>
+<hr />
+<h2 id="diagnostic-tools">Diagnostic Tools</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Tool</th>
+<th style="text-align: left;">What it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>sagefs status</code></td>
+<td style="text-align: left;">Running daemon info, port, sessions</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>sagefs stop</code></td>
+<td style="text-align: left;">Gracefully stop the daemon</td>
+</tr>
+<tr>
+<td style="text-align: left;">Daemon console window</td>
+<td style="text-align: left;">Real-time logs, compilation output, test results</td>
+</tr>
+<tr>
+<td style="text-align: left;">Log files</td>
+<td style="text-align: left;">The daemon log and one log per session worker. See <a href="#where-the-logs-are">Where the logs are</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>GET /health</code> on the MCP port</td>
+<td style="text-align: left;">Per-session <code>health</code>, the daemon's <code>overall</code> verdict, and any component failures. See <a href="#when-health-says-degraded">When health says Degraded</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">OpenTelemetry export</td>
+<td style="text-align: left;">Structured traces and metrics (set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Editor output channel</td>
+<td style="text-align: left;">Extension-side logs (VS Code: &ldquo;SageFs&rdquo; in Output panel)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="fsi-quirks-rewrites">FSI Quirks &amp; Rewrites</h2>
+<ul>
+<li><strong><code>;;</code> is required</strong>: every FSI transaction must end with <code>;;</code></li>
+<li><strong>&ldquo;Operation could not be completed due to earlier error&rdquo;</strong>: a <em>previous</em>
+submission had a compile error. Fix that code and resubmit it. The session
+is fine, do NOT reset.</li>
+<li><strong>Type changes need hard reset</strong>: if you change a type definition (DU, record),
+the old version is cached in FSI. Use hard reset to pick up the new types.</li>
+<li><strong>Order matters</strong>: FSI evaluates in submission order. Define types before
+functions that use them.</li>
+</ul>
+<hr />
+<h2 id="still-stuck">Still Stuck?</h2>
+<ol>
+<li>Check <a href="https://github.com/WillEhrendreich/SageFs/issues">GitHub Issues</a> for
+known problems</li>
+<li>Run the health check for your editor (see table at top)</li>
+<li>File a new issue with: editor name + version, SageFs version (<code>sagefs --version</code>),
+OS, and the error message or behavior you're seeing. The more specific,
+the faster I can actually do something about it.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

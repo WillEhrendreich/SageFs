@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Live testing without an agent</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="live-testing-without-an-agent">Live testing without an agent</h1>
+<p>You edit a function, and the tests that touch it run again while you sit there. Red and green show up in your editor. No agent, no MCP, nothing to prompt. This page takes you from &ldquo;I have an F# project and an editor&rdquo; to that, and it should take about ten minutes.</p>
+<p>I wrote it because someone trying SageFs for plain watch mode told me the docs only explained the agent route. They were right. Everything here I checked against the source, and the worked example near the end I ran against a real daemon on 2026-10-25, on a build reporting 0.6.929. What I could not do from where I ran it is drive VS Code itself, so the editor parts come from reading the extension's source. I say so where it matters.</p>
+<h2 id="install-it-and-start-the-daemon">1. Install it and start the daemon</h2>
+<p>You need the .NET 10 SDK or the .NET 11 SDK, and nothing else (<a href="../Readme.html#get-started">Get Started</a>).</p>
+<pre><code class="language-bash">dotnet tool install --global SageFs
+sagefs check
+</code></pre>
+<p><code>sagefs check</code> tells you what is missing and what to do about it. Then build your project once with <code>dotnet build</code>. A session loads your compiled output, and the <a href="TROUBLESHOOTING.html#when-health-says-degraded">Troubleshooting page</a> names a never-built project as the likely reason a session comes up with nothing loaded.</p>
+<p>Now start the daemon from your project folder, in a terminal you leave open:</p>
+<pre><code class="language-bash">cd path/to/your/project
+sagefs
+</code></pre>
+<p>Start it in the project folder and keep it out of your home directory. SageFs refuses to watch a home directory, and a daemon started there gives you sessions with no live testing (<a href="../Readme.html#run-it-as-a-service-linux">Readme</a>, <a href="../SageFs.Core/FileWatcher.fs"><code>classifyWatchRoot</code></a>).</p>
+<p>It listens on two ports. 37749 is the HTTP and MCP API. 37750 is the web dashboard, at <code>http://localhost:37750/dashboard</code>. <code>sagefs status</code> says whether it is up, and exits 1 if it is not.</p>
+<p>In VS Code you can skip this step. The extension starts the daemon for you when it finds none (setting <code>sagefs.autoStart</code>, on by default). It starts it with <code>--ttl 4h</code>, so that daemon gives up after four hours with no sessions and no clients (<a href="../sagefs-vscode/src/DaemonDiscovery.fs"><code>DaemonDiscovery.fs</code></a>, <a href="../SageFs/Program.fs"><code>Program.fs</code> help text</a>). Run <code>sagefs</code> yourself if you want one that stays.</p>
+<h2 id="get-the-editor-extension">2. Get the editor extension</h2>
+<p><strong>VS Code.</strong> The extension is <code>willehrendreich.sagefs</code>. Search for SageFs in the Extensions sidebar, or:</p>
+<pre><code class="language-bash">code --install-extension willehrendreich.sagefs
+</code></pre>
+<p>CI publishes it to the <a href="https://marketplace.visualstudio.com/items?itemName=willehrendreich.sagefs">VS Code Marketplace</a> and to <a href="https://open-vsx.org/extension/willehrendreich/sagefs">Open VSX</a>, and attaches the <code>.vsix</code> to each <a href="https://github.com/WillEhrendreich/SageFs/releases">GitHub Release</a> (<a href="../.github/workflows/publish.yml"><code>publish.yml</code></a>). It needs an editor built on VS Code 1.85 or newer. The extension does not declare Ionide as a dependency, and the two get along (<a href="../Readme.md">Readme</a>).</p>
+<p><strong>Cursor.</strong> Nothing in this repo mentions Cursor as a place the extension runs. What I know is narrower. The extension is on Open VSX, and the Open VSX publish step in CI is allowed to fail without failing the release, so that listing can lag the Marketplace one. I checked today and it carried 0.6.928. I have not run SageFs in Cursor. If Cursor's extension search does not find it, the <code>.vsix</code> from Releases is the fallback (Extensions menu, Install from VSIX). Debugging a failing test needs an extension that provides the <code>coreclr</code> debug type, and Microsoft's C# debugger is licensed for Microsoft's own build of VS Code, so in a fork you would need another provider (<a href="LIVE_TESTING_GUIDE.html#debugging-a-failing-test">LIVE_TESTING_GUIDE.md</a>). If you get it going in Cursor, tell me and I will write it down properly.</p>
+<p><strong>Neovim.</strong> <code>&quot;WillEhrendreich/sagefs.nvim&quot;</code> in your plugin manager, with Neovim 0.10 or newer and <code>curl</code> on your PATH (<a href="https://github.com/WillEhrendreich/sagefs.nvim#requirements">sagefs.nvim README</a>). <code>:SageFsStart</code> starts the daemon from inside Neovim.</p>
+<h2 id="open-a-project-and-get-a-session">3. Open a project and get a session</h2>
+<p>A session is your project loaded into an F# Interactive process. Live testing runs against a session, so you need one.</p>
+<p>In VS Code, open the folder that holds your <code>.fsproj</code>, <code>.sln</code> or <code>.slnx</code>. The extension wakes up for an F# file or for any of those files in the workspace. What it does by itself:</p>
+<ul>
+<li>It connects to the daemon, or starts one. While it starts, the status bar says <code>SageFs starting... (3s)</code> and counts up.</li>
+<li>If the daemon has no session, about two seconds after connecting it asks &ldquo;SageFs is running but has no session. Create one for your project?&rdquo; with two buttons, <strong>Create Session</strong> and <strong>Not Now</strong>.</li>
+</ul>
+<p>What it does not do is create a session without being told to. Click the button, or run <strong>SageFs: Create Session</strong> from the Command Palette, or click <strong>Create Session</strong> in the SageFs view in the activity bar (the one with the flame icon), which shows that link when there is no session.</p>
+<p>The status bar item on the left then tells you where you are:</p>
+<table>
+<thead>
+<tr>
+<th>Status bar</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SageFs: ready (no session)</code></td>
+<td>Daemon is up, you have no session.</td>
+</tr>
+<tr>
+<td>spinning icon, <code>SageFs: MyProject [REPL]</code></td>
+<td>The session is Starting.</td>
+</tr>
+<tr>
+<td>bolt icon, <code>SageFs: MyProject [REPL]</code></td>
+<td>Ready. The text in brackets is the workflow.</td>
+</tr>
+</tbody>
+</table>
+<p>I ran the session creation twice. On a daemon that had already been running it was Ready in about ten seconds. On a brand new daemon it took 62 seconds, on a machine that was busy with other work. The first session on a new daemon is the slow one.</p>
+<p>In Neovim it is <code>:SageFsCreateSession</code>, and <code>:SageFsStatus</code> shows daemon, session and test state in one float. In the dashboard it is the <strong>+</strong> in the Sessions panel.</p>
+<h2 id="turn-live-testing-on">4. Turn live testing on</h2>
+<p>A session you just created is in the REPL workflow, and live testing is off. The status bar item for tests says so (<code>Live testing off</code>). Turning it on is one step.</p>
+<p><strong>VS Code.</strong> Run <strong>SageFs: Enable Live Testing</strong> from the Command Palette. It only shows up when a session exists and live testing is off, and it flips to <strong>SageFs: Disable Live Testing</strong> once on. You can also click the test item in the status bar, the one with the beaker. While live testing is off its tooltip tells you to click to enable it, and the click runs the same command (<a href="../sagefs-vscode/src/Extension.fs"><code>Extension.fs</code></a>).</p>
+<p>There is a second route. <strong>SageFs: Switch Workflow</strong>, then Live Testing, turns it on for you once the session is ready, and the tests re-run on debounced keystrokes. It restarts the session in place, so REPL bindings you had are gone. If you came for the test loop and nothing else, that is a fine way to start.</p>
+<p><strong>Neovim.</strong> <code>:SageFsEnableTesting</code>, or <code>&lt;leader&gt;rte</code> in an F# buffer (<a href="https://github.com/WillEhrendreich/sagefs.nvim#commands">sagefs.nvim README</a>). <code>:SageFsWorkflow livetesting</code> is the other route.</p>
+<p><strong>Web dashboard.</strong> Open <code>http://localhost:37750/dashboard</code>. The Live Testing panel in the sidebar has an <strong>Enable</strong> button, and while it is off it says &ldquo;Enable to run tests on every keystroke and file save.&rdquo; Once on, the header reads <code>Live Testing: ON</code>, the button becomes <strong>Disable</strong>, and the pass and fail counts sit beside it (<a href="../SageFs/DashboardFragments.fs"><code>DashboardFragments.fs</code></a>).</p>
+<p><strong>Plain HTTP, as a last resort.</strong> Find your session id, then enable it:</p>
+<pre><code class="language-bash">curl -s http://localhost:37749/api/sessions
+curl -s -X POST http://localhost:37749/api/live-testing/enable \
+  -H 'content-type: application/json' -d '{&quot;sessionId&quot;:&quot;&lt;id&gt;&quot;}'
+curl -s &quot;http://localhost:37749/api/live-testing/status?session=&lt;id&gt;&quot;
+</code></pre>
+<p>Pass the id. On a daemon with several sessions, a status call without one is refused and lists the ids it knows.</p>
+<h2 id="what-you-see-and-where">5. What you see, and where</h2>
+<p>The daemon works out one state for live testing and every client shows it in the same words (<a href="../SageFs.Core/Features/LiveTestActivity.fs"><code>LiveTestActivity.fs</code></a>). In VS Code the test item in the status bar carries it, with the full sentence in the tooltip.</p>
+<table>
+<thead>
+<tr>
+<th>Status bar says</th>
+<th>What is going on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Live testing off</code></td>
+<td>You have not turned it on, or you turned it off.</td>
+</tr>
+<tr>
+<td><code>Looking for tests…</code></td>
+<td>Discovery is running. Wait.</td>
+</tr>
+<tr>
+<td><code>No tests found</code></td>
+<td>The session is up and found no test framework.</td>
+</tr>
+<tr>
+<td><code>Running 3 of N</code></td>
+<td>Those tests are executing now.</td>
+</tr>
+<tr>
+<td><code>All N passed</code></td>
+<td>Everything that ran, passed.</td>
+</tr>
+<tr>
+<td><code>1 failed · N passed</code></td>
+<td>At least one red. The item turns red too.</td>
+</tr>
+<tr>
+<td><code>Hello.fs: 2 errors</code></td>
+<td>Blocked by compile errors. The tooltip says &ldquo;Waiting for Hello.fs to compile (2 errors)&rdquo; and shows the last good results. Nothing re-runs until the file type-checks.</td>
+</tr>
+<tr>
+<td><code>Rebuilding N tests</code></td>
+<td>A real build is running. The last results stay up.</td>
+</tr>
+<tr>
+<td><code>Tests could not re-run</code></td>
+<td>That build failed. The tooltip has the first compiler error.</td>
+</tr>
+<tr>
+<td>a warning icon with a stale count</td>
+<td>Those tests are out of date because you edited the code since they last ran.</td>
+</tr>
+</tbody>
+</table>
+<p>Below the headline the tooltip gives two more lines. <code>Last run:</code> says how SageFs picked the tests, in one of these phrasings: <code>exact dependency match (3 selected)</code>, <code>coverage widened the rerun (3 selected)</code>, <code>conservative fallback rebuild (3 selected)</code>, <code>no impacted tests were identified</code>, or <code>run policy deferred 3 test(s)</code>. <code>Why:</code> is the daemon's full sentence for that choice (<a href="../sagefs-vscode/src/LiveTestingTypes.fs"><code>LiveTestingTypes.fs</code></a>). When a failing test makes you ask &ldquo;why did that one run&rdquo;, read these.</p>
+<p>In the editor itself, VS Code shows:</p>
+<ul>
+<li>A mark at the end of each test's line: a green <code>✓</code>, a red <code>✗</code> with a faint red line background, or a <code>●</code> while it runs. Hover it for the detail. A failure reads <code>✗ add infers int: &lt;message&gt;</code>. A stale one gets a <code>◌</code> and says that your code changed since the test last ran.</li>
+<li>A lens above each test: <code>✓ Passed (12ms)</code>, <code>✗ Failed: ...</code>, <code>● Running…</code>, <code>◌ Stale</code>, <code>◆ Not yet run</code>. A failing test gets a <code>Debug</code> lens next to it. Clicking the result lens runs that test.</li>
+<li>Coverage marks before covered lines: <code>▸</code> in green when the covering tests pass, in red when one fails, and <code>○</code> in grey for lines no test reaches.</li>
+<li>The Testing view in the activity bar, with a controller named <strong>SageFs Live Tests</strong>. VS Code's own gutter icons for run and debug come from there.</li>
+</ul>
+<p>The marks at the end of the line and the coverage marks are drawn by the extension, so the setting <code>sagefs.density</code> (<code>full</code>, <code>normal</code>, <code>minimal</code>) decides how many of them you get. <strong>SageFs: Cycle Density</strong> steps through the three. <strong>SageFs: Next Failing Test</strong> is <code>Alt+Shift+]</code>, and the previous one is <code>Alt+Shift+[</code>.</p>
+<p>In Neovim you get signs in the sign column and a test panel (<code>:SageFsTestPanel</code>, <code>&lt;leader&gt;rt</code>) where <code>&lt;CR&gt;</code> jumps to the source.</p>
+<p>The dashboard shows it too. This is its Live Testing panel once the sample's tests have all passed:</p>
+<p><img src="images/live-testing-panel-green.png" alt="The dashboard's Live Testing panel: &ldquo;Live Testing: ON&rdquo;, a green count of 11, a Disable button, and &ldquo;All 11 tests passed&rdquo;." /></p>
+<p>And this is the same session after I broke a test on purpose:</p>
+<p><img src="images/live-testing-panel-red.png" alt="The same panel with one failing test: a green 10 and a red 1, and the line &ldquo;1 failed · 10 passed&rdquo;." /></p>
+<p>While a save's confirming build runs, the session card above that panel also carries an amber &ldquo;Rebuilding&rdquo; note, and the status badge in the header reads &ldquo;Ready, rebuilding&rdquo;.</p>
+<h2 id="a-worked-example">6. A worked example</h2>
+<p>I used the C# bridge sample, because its tests sit in the same file as the code they test. That makes it short, and it also decides how SageFs picks tests, as you will see.</p>
+<pre><code class="language-bash">cd samples/from-csharp/SageFs.Samples.FromCSharp
+dotnet build
+</code></pre>
+<p>Create a session for <code>SageFs.Samples.FromCSharp.fsproj</code> (VS Code: <strong>SageFs: Create Session</strong>) and turn live testing on. I did it over HTTP so I could time it:</p>
+<pre><code class="language-bash">curl -s -X POST http://localhost:37749/api/sessions/create \
+  -H 'content-type: application/json' \
+  -d '{&quot;workingDirectory&quot;:&quot;/abs/path/samples/from-csharp/SageFs.Samples.FromCSharp&quot;,&quot;projects&quot;:[&quot;/abs/path/samples/from-csharp/SageFs.Samples.FromCSharp/SageFs.Samples.FromCSharp.fsproj&quot;]}'
+</code></pre>
+<p>It answered <code>{&quot;message&quot;:&quot;14569033&quot;,&quot;success&quot;:true}</code>, which is the session id. Once the session was Ready I enabled live testing. It answered in 25 milliseconds, and two seconds later every test had passed: <code>Summary</code> in the status call read <code>Passed</code> equal to <code>Total</code>, <code>Failed</code> 0, <code>DiscoveryState</code> <code>ready_with_tests</code>. The dashboard output logged a <code>Test run complete</code> line with nothing failed.</p>
+<p><strong>Make a test go red.</strong> Open <code>Hello.fs</code> and change line 49, then save:</p>
+<pre><code class="language-fsharp">let add a b = a - b
+</code></pre>
+<p>Four point nine seconds later the status call showed one failure, and the failing test was <code>add infers int</code>:</p>
+<pre><code>3 + 4 = 7.
+expected: 7
+  actual: -1
+</code></pre>
+<p>The daemon's reason for picking tests was: &ldquo;Coverage evidence widened the impacted set because the symbol graph alone could not explain this file change.&rdquo; Every test in the file ran. The sample keeps its tests next to its code, so every test reaches a symbol in the file that changed, and SageFs reruns them all when it cannot do better. In a project where the tests live in their own file you get a smaller set. The long version is in <a href="how-live-testing-works.md">How SageFs runs your tests as you type</a>.</p>
+<p><strong>Make it green.</strong> Change it back to <code>a + b</code> and save. The status call showed all tests passing 6.2 seconds later.</p>
+<p>Those times are slow. The load average on the machine was around 45 on 8 cores, with other agents building on it. <a href="how-live-testing-works.md">how-live-testing-works.md</a> reports about 0.7 seconds from an edit to a verdict, measured on one quiet 16-thread machine. I have no number for a calm laptop.</p>
+<p>After a save there is a second step. About two seconds after your edits go quiet, SageFs starts a real build of the saved text and runs the tests again against it, to confirm or contradict the first answer. It took about 35 seconds on that loaded machine. While it runs, the dashboard session card shows an amber &ldquo;Rebuilding&rdquo; note and the status call says <code>&quot;Confirmation&quot;:&quot;building&quot;</code>. It restarts the worker, so the output pane shows a fresh <code>Loaded ... FSI session created</code> block. The verdict stays on screen the whole time.</p>
+<p>The whole thing, from creating the session to seeing green again, took under three minutes, and most of that was the cold start and me typing.</p>
+<p>I drove saves, and the daemon half. I did not watch the keystroke path in a real VS Code window, which posts your unsaved buffer to the daemon 300 milliseconds after you stop typing. The marks and lenses described in section 5 come from the extension source.</p>
+<h2 id="when-nothing-happens">7. When nothing happens</h2>
+<p>Three causes cover most of it. Check them in this order.</p>
+<p><strong>The session is not Ready.</strong> The status bar says <code>SageFs: ready (no session)</code>, or shows the spinner. Live testing needs a session that has finished warmup. A fresh daemon's first session took me a minute. <code>GET /api/sessions</code> shows <code>status</code>, and the dashboard shows <code>Ready</code> in the header. If it never gets there, the log has why (<a href="TROUBLESHOOTING.html#where-the-logs-are">Where the logs are</a>), and the VS Code command <strong>SageFs: Check Health</strong> is the first thing to run (<a href="TROUBLESHOOTING.html#editor-health-checks-start-here">Troubleshooting</a>).</p>
+<p><strong>Live testing is off.</strong> A new session starts in the REPL workflow with it off. Go back to section 4. The status bar says <code>Live testing off</code> when this is the problem. Also check the run policy. Unit and property tests re-run on every change, but integration and browser tests default to on demand, so a test in one of those categories will not move when you edit. <strong>SageFs: Set Test Run Policy</strong> changes it (<a href="TROUBLESHOOTING.html#live-testing-not-running">Troubleshooting</a>).</p>
+<p><strong>The session loaded nothing, or nothing is watching.</strong> The session is Ready and the tests never appear, or they appear and never react to a save. Two usual reasons. Your project was never built, so warmup opened zero namespaces. Run <code>dotnet build</code> and rebuild the session (<strong>SageFs: Hard Reset (Rebuild)</strong> in VS Code, <code>:SageFsHardReset</code> in Neovim). Or the daemon was started in your home directory, where the file watcher refuses to run. The daemon log says <code>Not watching &lt;dir&gt;</code> and why, and the fix is to restart it from the project folder (<a href="../SageFs.Core/FileWatcher.fs"><code>FileWatcher.fs</code></a>).</p>
+<p>One more, which I hit and which is fixed. On a daemon shared with several other sessions, I turned live testing on for mine, saved an edit, and nothing moved. I sent the buffer to the daemon the way the editor does and nothing moved either. A fresh daemon with one session reacted each time. The cause was in <a href="../SageFs/SageFsApp.fs"><code>SageFsApp.fs</code></a>: the handlers for a saved file and for an unsaved buffer first asked whether the daemon's primary session had live testing on, and dropped the change when it did not. The primary was one of the other sessions, with it off, so my session's change never arrived. Now a change goes to the sessions whose folder contains the file, and reaches each one that has live testing on, whichever session is primary (<a href="../SageFs.Core/LiveTestFileRouting.fs"><code>LiveTestFileRouting.fs</code></a>). A daemon built before that fix still drops the change, so if one session out of several goes quiet, check <code>sagefs --version</code> first and update.</p>
+<p>A type error in the file you are editing is not a hang. The status bar shows the file name and the error count, and the last good results stay up until the file compiles.</p>
+<h2 id="debug-a-failing-test-from-the-editor">8. Debug a failing test from the editor</h2>
+<p>In VS Code, click <code>Debug</code> in the lens above a red test, or the Debug link in its hover, or <strong>Debug Test</strong> in the Testing view. The extension attaches a .NET debugger to the process that runs your tests. Breakpoints bind in your compiled project code and do not bind in code you evaluated in the session. The rest, including the Neovim route (<code>:SageFsDebugTest</code>), is in <a href="LIVE_TESTING_GUIDE.html#debugging-a-failing-test">LIVE_TESTING_GUIDE.md</a>.</p>
+<h2 id="where-to-go-next">Where to go next</h2>
+<ul>
+<li><a href="how-live-testing-works.md">How SageFs runs your tests as you type</a> for how the tests get chosen and what the confirming build is.</li>
+<li><a href="workflow-modes.md">Workflow Modes</a> for how the Live Testing workflow differs from the toggle.</li>
+<li><a href="../sagefs-vscode/README.md">The VS Code extension README</a> for every command and setting.</li>
+<li><a href="TROUBLESHOOTING.md">Troubleshooting</a> when something above did not match what you saw. If it did not, file it.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

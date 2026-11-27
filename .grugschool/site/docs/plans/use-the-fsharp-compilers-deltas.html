@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Use the F# compiler's own deltas</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="use-the-f-compilers-own-deltas">Use the F# compiler's own deltas</h1>
+<p>Roadmap item: <code>use-the-fsharp-compilers-deltas</code> (Exploring, hot reload). Plan written 2026-10-26 against master 59a8692c. Work order added 2026-11-11 against master <code>8975e898</code>; every <code>path:line</code> below was read on that tree, and the upstream states were read with <code>gh</code> the same day.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>Nothing here changes what a user can do until the F# compiler ships its delta emitter in an SDK. What ships now is a tripwire that turns red the day the pinned SDK's <code>fsc</code> accepts <code>--test:HotReloadDeltas</code>, so the signal cannot be missed, plus a doc line that names the signals. Stage 2, after the signal: a save to a <code>run_app</code> app can take its delta from the compiler instead of SageFs's emitter, and the outcome gate is the existing <code>RunAppDeltaTests</code> rows (<code>SageFs.Tests/RunAppDeltaTests.fs:285</code>, <code>Integration.hostListConcurrent</code> per runtime) run once per delta source on net10 and net11, every row ending <code>Patched</code> with the new body served or in a restart naming the same cause. Linux x64 is where the host tier runs; the delta route on Windows and macOS is the <code>hot-reload-on-windows-and-macos</code> item's business.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Upstream, read 2026-11-11 with <code>gh pr view</code>: dotnet/fsharp #19941, #20025, #20027, #20030 and #20031 are all OPEN, last updated 2026-10-30/31; dotnet/sdk#55464 is OPEN. So S1, S2 and S3 below are all false today and stage 2 stays gated. <code>docs/how-hot-reload-works.md:19</code> and <code>:133</code> already carry the 2026-11-10 note on the <code>fsharp-watch</code> preview (<code>0.2.0-preview.20261027.*</code>), which needs an SDK that carries the compiler API and so is a fifth signal: a stock SDK it works on.</li>
+<li>Our emitter: <code>SageFs.Core/Features/MetadataDelta/</code> (<code>PeImage.fs</code>, <code>IlCanon.fs</code>, <code>MethodDiff.fs</code>, <code>DeltaWriter.fs</code>, <code>DeltaApply.fs</code>, <code>DeltaSession.fs</code>, <code>RudeCause.fs</code>, <code>MetadataDeltaFlag.fs</code>). <code>DeltaPayload</code> is <code>DeltaWriter.fs:49</code>, <code>PrepareOutcome</code> <code>:417</code>, <code>DeltaChain.PrepareProbing</code> <code>:455</code>, <code>Commit</code> <code>:477</code>. <code>MetadataUpdater.ApplyUpdate</code> with an empty PDB delta: <code>DeltaApply.fs:272</code>. <code>Preparation</code>, <code>Refusal</code> (with <code>Unavailable of why</code>), <code>SaveDecision</code>: <code>DeltaSession.fs:28</code>, <code>:38</code>, <code>:46</code>. <code>RudeCause</code> is <code>RudeCause.fs:44</code>.</li>
+<li>The caller: <code>SageFs.Host/RunAppDelta.fs:79</code> (<code>Session.Start</code>), <code>:97</code> (<code>Save</code>), <code>:109</code> (<code>SessionBuild.runBuildAsync</code>), <code>:125</code> (<code>current.PrepareProbing</code>).</li>
+<li>The baseline is the Cecil-instrumented shadow copy: <code>CoverageInstrumenter.instrumentShadowSolution</code> (<code>SageFs.Core/Features/CoverageInstrumenter.fs:383</code>) called from <code>SageFs.Core/ActorCreation.fs:130</code> and <code>SageFs.Core/AppState.fs:1567</code>.</li>
+<li>FSI runs <code>--multiemit-</code>: <code>SageFs.Core/ProjectLoading.fs:1542</code> (the old plan said 1462).</li>
+<li>Wire: <code>ReloadOutcome.ByMetadataDelta</code> <code>SageFs.Core/Features/ReloadOutcome.fs:392</code>, <code>PatchMechanism</code> <code>:246</code>, <code>wireName</code> <code>:256</code>; the daemon reads <code>mechanism</code> at <code>SageFs.Core/SessionReload.fs:177</code> and writes it <code>:212</code>.</li>
+<li>Simulation: <code>SageFs.Simulation/DeltaRouteSim.fs</code>; the twin &ldquo;the chain advances before the runtime has answered&rdquo; is <code>:142</code>, reproduced by <code>SageFs.Tests/DeltaRouteSimTests.fs:114</code>.</li>
+<li>Fixture for the tripwire: <code>SageFs.Tests/fixtures/RunAppDeltaFixture</code>. Pinned SDK: <code>global.json</code> <code>11.0.100-rc.1.26425.128</code>, <code>rollForward: latestFeature</code>.</li>
+<li>The compiler checkout <code>~/Work/fsharp-compiler-services</code> exists only on Will's machine; a clone has to fetch dotnet/fsharp itself.</li>
+<li><code>[not verified]</code>: that stock <code>fsc</code> warns FS1063 on <code>--test:HotReloadDeltas</code>. The plan takes that from dotnet/sdk#55464's text; the tripwire's first run proves or corrects it.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol>
+<li><strong>Check the signals (ten minutes, repeat monthly and on every SDK bump).</strong> <code>gh pr view 20030 --repo dotnet/fsharp --json state,mergedAt</code> and the same for 20031 and 19941; <code>gh issue view 55464 --repo dotnet/sdk --json state</code>. Write the date and states into &ldquo;Measure first&rdquo;. All open: do steps 2 and 3 only.</li>
+<li><strong>RED <code>CompilerDeltaTripwireTests.fs</code></strong> (new file, module <code>SageFs.Tests.CompilerDeltaTripwireTests</code>, <code>&lt;Compile Include=...&gt;</code> in <code>SageFs.Tests/SageFs.Tests.fsproj</code> before <code>Program.fs</code>), registered with <code>Integration.hostList</code> so <code>--integration-host</code> runs it with no name filter. It runs <code>dotnet build SageFs.Tests/fixtures/RunAppDeltaFixture -p:OtherFlags=--test:HotReloadDeltas</code> under the pinned SDK (child process through <code>SpawnEnvironment.apply</code>) and asserts the build output carries the flag's warning (FS1063 is the expected id; the first run tells you the real one, and the assertion names it). Its failure message says &ldquo;the pinned SDK accepts &ndash;test:HotReloadDeltas; read docs/plans/use-the-fsharp-compilers-deltas.md stage 2&rdquo;. No skip cell: a machine without the SDK fails and says so. Edge code; green on day one.</li>
+<li><strong>Doc commit.</strong> In <code>docs/how-hot-reload-works.md</code>, after the #19941 paragraph (<code>:19</code>), one sentence that names the tripwire test and this plan's signal table. Parallel with 2.</li>
+<li><strong>The seam, gated on <code>DECISION:</code> 1.</strong> RED <code>DeltaSourceTests.fs</code>: <code>OurEmitterSource.Prepare</code> on a Cecil-built before/after pair (generators in <code>SageFs.Tests/DeltaProgram.fs</code>) equals the mapped <code>PrepareOutcome</code> for every case. New <code>SageFs.Core/Features/MetadataDelta/DeltaSource.fs</code> compiled before <code>DeltaSession.fs</code>, <code>IDeltaSource</code> as in Design, <code>RunAppDelta.Session.Save</code> calls it at <code>:125</code>. Green when every <code>RunAppDeltaTests</code> and <code>DeltaRouteSimTests</code> case is unchanged. Pure type plus one edge call.</li>
+<li><strong>Sim extension.</strong> <code>DeltaRouteSim</code> takes a modelled source (unavailable, stale generation, discards after prepare) with the invariants and the twin in Tests; cases in <code>DeltaRouteSimTests.fs</code>. After 4.</li>
+<li><strong>Stage 2 (gated on S3).</strong> <code>CompilerSessionSource</code>, <code>deltaOrigin</code> additive on <code>lastReload</code> and <code>ReloadReported</code> with <code>DeltaOriginWireTests</code> golden on net10 and net11, the parameterised <code>RunAppDeltaTests</code> matrix, experiments 2 to 4. <code>Plugin: n/a, additive field neither client reads</code>.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>Inner loop: <code>dotnet build SageFs.Tests -c Release</code>; <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary --filter-test-list &quot;tripwire&quot;</code> (read <code>ran=</code>); for the seam, <code>--filter-test-list &quot;DeltaSource&quot;</code> on the default run and <code>--filter-test-list &quot;run_app metadata delta&quot;</code> on the host tier.</li>
+<li><code>--ratchets</code> after each edit.</li>
+<li>Acceptance: unfiltered <code>--summary</code> and <code>--integration-host --summary</code> (<code>SAGEFS_HOST_SHARDS=5</code>).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>A child-process test uses <code>SpawnEnvironment.apply</code>, or the daemon's environment leaks into the build.</li>
+<li>No timing: the tripwire waits on process exit, nothing else; its bound is a <code>Timeouts</code> or <code>TestTimeouts</code> value, never a literal.</li>
+<li>A seam with one implementation is speculative; budgets only go down, so do not add the seam unless decision 1 says so.</li>
+<li><code>RudeCause</code> is a closed set with one describe; a compiler diagnostic with no case becomes a new case, never a string.</li>
+<li>Pinning <code>FSharp.Compiler.Service</code> to an SDK version would be a new dependency: discussion first.</li>
+<li>Commit <code>SageFs.Tests.fsproj</code> whole, by pathspec. Linux-only machine.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<p>Steps 1 to 3: one day. Step 4 and 5: two to three days, only on decision 1. Stage 2: unsized until #20030 can be read. First commit: the tripwire test file with its fsproj line (step 2). Steps 2 and 3 are file-disjoint and parallel.</p>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Building the compiler checkout to try the session API before #20030 merges: the signatures are still moving.</li>
+<li>The REPL host as a delta target: it reads coverage from the instrumented module and <code>--multiemit-</code> assemblies are reflection-emit (<code>DeltaApply.moduleGaps</code>, <code>CapabilityGap.ModuleIsDynamic</code>).</li>
+<li>Rewriting the comparison table for <code>fsharp-watch</code>: that happens when a stock SDK carries the API, which is S3.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">S for the seam, M to L for the adapter</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Work order step 1 (check the five signals with <code>gh</code>; all were open on 2026-11-11), then step 2, the tripwire test, and step 3, the doc line. The seam waits on decision 1.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>Nothing ships on a date for this item. It is done in two stages. Stage 1 (now): SageFs has a tripwire that goes red the day the pinned SDK's <code>fsc</code> accepts the compiler's delta flag, a written list of signals that say go, and a seam in the delta route so the emitter is one of two sources behind one interface. Stage 2 (only after the signals): a save to a <code>run_app</code> app can take its delta from the compiler, and the outcome gate is the existing <code>RunAppDeltaTests</code> rows run once per source (ours, the compiler's) on .NET 10 and .NET 11, every row ending in the same process, the new body served, and <code>Patched</code>, or in a restart naming the same cause. A row that one source carries and the other refuses is listed in the doc, not skipped.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>Verified in this tree (master 59a8692c):</p>
+<ul>
+<li>The emitter is ours. <code>SageFs.Core/Features/MetadataDelta/</code> holds <code>PeImage.fs</code>, <code>IlCanon.fs</code>, <code>MethodDiff.fs</code>, <code>DeltaWriter.fs</code>, <code>DeltaApply.fs</code>, <code>DeltaSession.fs</code>, <code>RudeCause.fs</code>, <code>MetadataDeltaFlag.fs</code>. It reads two finished assemblies and writes the delta. No code was taken from #19941.</li>
+<li>The seam candidates already exist. <code>DeltaChain.PrepareProbing(encId, next: PeImage, probing)</code> returns <code>PrepareOutcome</code> (<code>NothingChanged | Ready of PreparedDelta | Refused of RudeCause list</code>); <code>DeltaChain.Commit(prepared)</code> advances the chain; <code>PreparedDelta.Payload : DeltaPayload</code> carries <code>Metadata</code>, <code>Il</code>, <code>Updated</code>, <code>AddedMethods</code>, <code>MethodTokens</code>, <code>Probes</code>, <code>Requires</code>. <code>DeltaApply.check</code> and <code>DeltaApply.apply</code> hand a payload to <code>MetadataUpdater.ApplyUpdate</code> (with an empty PDB delta, <code>DeltaApply.fs</code> line 272). <code>DeltaSession</code> (pure) decides <code>Unchanged | Apply | Restart</code>, and <code>DeltaRouteSim</code> folds it.</li>
+<li>The caller is <code>SageFs.Host/RunAppDelta.fs</code> (<code>Session.Start</code>, <code>Session.Save</code>). <code>Save</code> builds with <code>SageFs.SessionBuild.runBuildAsync</code>, wraps the new DLL as a <code>PeImage</code>, calls <code>PrepareProbing</code>, decides, applies, commits.</li>
+<li>The baseline is the Cecil-instrumented shadow copy, not the compiler's output (<code>docs/decisions.md</code>, &ldquo;A metadata delta is computed against the module the worker actually loaded&rdquo;). <code>CoverageInstrumenter.instrumentShadowSolution</code> runs in <code>ActorCreation.fs</code> (line 141) and <code>AppState.fs</code> (line 1601). This matters below.</li>
+<li>The REPL host cannot take a delta today, for the reason in <code>docs/decisions.md</code> (&ldquo;The REPL is behind the app after a delta&rdquo;): the host reads coverage and a patched method runs without its probes; FSI's own <code>--multiemit-</code> assemblies are reflection-emit and <code>DeltaApply.moduleGaps</code> refuses them (<code>CapabilityGap.ModuleIsDynamic</code>).</li>
+</ul>
+<p>What I read in the F# compiler checkout at <code>~/Work/fsharp-compiler-services</code> (main at cdb9dc5e5, 2026-09-19):</p>
+<ul>
+<li>Foundations of #19941 have merged as internal infrastructure with no in-tree caller: #20017 (<code>ResetCompilerGeneratedNameState</code>), #20018 (Roslyn-format EnC custom debug info, <code>AbstractIL/EncMethodDebugInformation.fs</code>), #20019 (ECMA-335 delta writer, <code>AbstractIL/FSharpDeltaMetadataWriter.fs</code>, 992 lines), #20024 (synthesized-name replay), #20026 (<code>CodeGen/HotReloadBaseline.fs</code>, <code>FSharpEmitBaseline</code>). The merged files are only referenced from <code>FSharp.Compiler.Service.fsproj</code>.</li>
+<li>I found no <code>HotReloadDeltas</code> switch and no <code>CreateHotReloadSession</code> or <code>FSharpHotReloadSession</code> anywhere in <code>src</code>. The user-visible part is not in main.</li>
+<li>FSI multiemit: <code>docs/fsi-emit.md</code> says Reflection.Emit on .NET Core cannot write debug symbols, so FSI moved to multiple in-memory assemblies (<code>--multiemit+</code>, default on .NET Core). <code>fsi.fs</code> loads each with <code>Assembly.Load(bytes, pdbBytes)</code>. SageFs runs <code>--multiemit-</code> for hot reload (<code>SageFs.Core/ProjectLoading.fs:1542</code> on 2026-11-11).</li>
+</ul>
+<p>What GitHub says (read 2026-10-26): #19941 is open, <code>mergeable_state</code> dirty, now an umbrella for four open slices: #20025 (typed-tree differ and edit classification), #20027 (delta emitter and symbol matcher), #20030 (session and FCS service surface), #20031 (experimental flag-gated in-process compile). Its description: opt-in <code>--test:HotReloadDeltas</code>, metadata, IL and portable PDB deltas, <code>FSharpChecker.CreateHotReloadSession</code>, unsupported edits require a rebuild. dotnet/sdk#55464 (open, assigned) says the session API (<code>AddProject</code>, <code>EmitDelta</code>, <code>Commit</code>, <code>Discard</code>, <code>UpdateCapabilities</code>, <code>SetActiveStatements</code>, <code>Dispose</code>) is the cross-repo contract, that watch waits for its new architecture, and that stock <code>fsc</code> warns FS1063 on the flag today. I did not read that API's source; it is not in the checkout.</p>
+<h2 id="design">Design</h2>
+<p>The seam is one value-level interface in a new file <code>SageFs.Core/Features/MetadataDelta/DeltaSource.fs</code>, compiled before <code>DeltaSession.fs</code>. Both sources answer the same question: given the build the worker holds and the build on disk now, what is the next delta.</p>
+<pre><code class="language-fsharp">[&lt;RequireQualifiedAccess&gt;]
+type DeltaOrigin =
+  | OurEmitter
+  | CompilerSession of compilerVersion: string
+
+/// What a source needs from the caller to prepare one save.
+type DeltaRequest =
+  { Next: PeImage
+    EncId: Guid
+    Probing: EntryProbing }
+
+[&lt;RequireQualifiedAccess&gt;]
+type SourceOutcome =
+  | NothingChanged
+  | Ready of origin: DeltaOrigin * payload: DeltaPayload * fromGeneration: int
+  | Refused of origin: DeltaOrigin * causes: RudeCause list
+  /// The source cannot answer for this module at all, and says why (no session API, baseline from another compile).
+  | SourceUnavailable of origin: DeltaOrigin * why: string
+
+type IDeltaSource =
+  abstract Prepare: DeltaRequest -&gt; SourceOutcome
+  abstract Commit: fromGeneration: int -&gt; unit
+  abstract Discard: unit -&gt; unit
+</code></pre>
+<p>Stage 1 wraps <code>DeltaChain</code> as <code>OurEmitterSource</code> and changes nothing observable. <code>Preparation</code> in <code>DeltaSession.fs</code> gains no new case; <code>SourceUnavailable</code> maps to <code>Refusal.Unavailable</code>. <code>Session.Save</code> in <code>RunAppDelta.fs</code> calls the interface where it now calls <code>current.PrepareProbing</code>. <code>ReloadOutcome.ByMetadataDelta</code> and the wire <code>mechanism</code> stay <code>metadata-delta</code>. If both sources ship, <code>mechanism</code> stays one value and the report gains <code>deltaOrigin</code> (additive), because a client has to know which emitter refused an edit.</p>
+<p>Stage 2 adapter (<code>CompilerSessionSource</code>) is written only after the signals. It maps the compiler's <code>RudeEdit</code> diagnostics (FSHRDL ids, per the SDK issue) onto <code>RudeCause</code>; a diagnostic with no matching case becomes a new <code>RudeCause</code> case, never a string. <code>RudeCause</code> is a closed set with one describe function, so it grows by case.</p>
+<p>The unsolved design problem is the baseline. A delta from the compiler is numbered against the compiler's own output. The worker loads a Cecil-rewritten copy whose rows, heaps and method bodies differ (that is why our emitter re-expresses every token). A compiler delta applied to a Cecil-written module will not line up. Three ways out, in order of preference:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Do not instrument the module of a <code>run_app</code> app that runs the delta route. Coverage is read only in the FSI host (<code>HostAgent.TakeCoverage</code>), so nothing in the worker loses a number.</td>
+<td>Needs a check that nothing in the worker reads coverage, and a change to the instrumenter's target list. Cheapest.</td>
+</tr>
+<tr>
+<td>Keep our emitter as the applier and take the compiler only as the differ and refuser.</td>
+<td>Keeps our token remapping. Gains the compiler's closure and state-machine matching.</td>
+</tr>
+<tr>
+<td>Instrument after applying.</td>
+<td>Not possible; probe slots are fixed at load.</td>
+</tr>
+</tbody>
+</table>
+<p>The REPL host stays out of scope for stage 2. It reads coverage, so the first row's answer does not carry over.</p>
+<p>Wire and client impact: stage 1 none. Stage 2 adds <code>deltaOrigin</code> to <code>lastReload</code> and <code>ReloadReported</code> (additive, no <code>apiVersion</code> move). <code>sagefs.nvim</code> and <code>sagefs-vscode</code> need nothing unless they choose to show it; the commit carries <code>Plugin: n/a, additive field neither client reads</code>. Persistence: none. Token cost: none (no tool added).</p>
+<h2 id="tests">Tests</h2>
+<p>RED tests first (stage 1):</p>
+<ol>
+<li><code>DeltaSourceTests</code>: &ldquo;WHY - the emitter wrapped as a source gives the answer <code>DeltaChain</code> gave, for every <code>PrepareOutcome</code> case&rdquo;. Asserts <code>OurEmitterSource.Prepare</code> on a Cecil-built before/after pair (reuse <code>SageFs.Tests/DeltaProgram.fs</code> generators) equals the mapped <code>PrepareOutcome</code>. RED because the type does not exist (compile-red, per the repo's proof-of-broken habit).</li>
+<li><code>CompilerDeltaTripwireTests</code> in the host tier (<code>--integration-host</code>, registered by reference in the <code>Integration</code> registry, not by name): builds <code>SageFs.Tests/fixtures/RunAppDeltaFixture</code> with <code>--test:HotReloadDeltas</code> under the pinned SDK (<code>global.json</code>, 11.0.100-rc.1.26425.128) and asserts the build reports FS1063 for the flag. Green today. It goes red the day an SDK accepts the flag, and its failure message names this plan. No skip cell: on a machine without the SDK it fails and says so.</li>
+<li><code>DeltaOriginWireTests</code> (stage 2 only): <code>lastReload</code> round-trips <code>deltaOrigin</code> through <code>SageFs.Json</code>, golden text on net10 and net11.</li>
+</ol>
+<p>Outcome gate (stage 2): <code>RunAppDeltaTests</code> parameterised by <code>DeltaOrigin</code> x runtime (net10, net11) x row (every existing row). The matrix is generated from <code>DeltaOrigin</code> cases so a third source adds cells. Each cell must end <code>Patched</code> or in a restart with the expected <code>RudeCause</code>; a cell where the sources differ is asserted explicitly in a table, not skipped.</p>
+<p>Simulation: <code>DeltaRouteSim</code> already folds <code>DeltaSession</code> over seeded events. Add the source as a modelled input: a source that answers <code>SourceUnavailable</code> at any generation, a source whose <code>Prepare</code> returns a generation other than the chain's (stale), a source that <code>Discard</code>s after a prepare. Invariants: a refused or unavailable source never advances the chain; a <code>Ready</code> from generation g applies only when the process is at g; after <code>Discard</code> the next prepare starts at the same generation. Twin: a source adapter that commits on <code>Prepare</code> instead of on landing; the existing &ldquo;advance the chain before the runtime answers&rdquo; twin shows the pattern, and the new one must be caught the same way.</p>
+<p>All tests wait on events already in use (<code>AppRunState</code>, the reload report), none on a deadline.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>(Waits on decision 1; the default is to wait for S1.) RED <code>DeltaSourceTests</code> (compile-red). Add <code>DeltaSource.fs</code>, <code>OurEmitterSource</code>, route <code>RunAppDelta.Session.Save</code> through it. Files: new <code>DeltaSource.fs</code>, <code>SageFs.Core.fsproj</code>, <code>RunAppDelta.fs</code>. Green when the whole <code>RunAppDeltaTests</code> and <code>DeltaRouteSimTests</code> rows are unchanged.</li>
+<li>Add <code>CompilerDeltaTripwireTests</code> (host tier). Parallel with 1; owns only the new test file and its fsproj line.</li>
+<li>Link the tripwire and the signal table below from the #19941 paragraph of <code>docs/how-hot-reload-works.md</code>, and say in it that the foundations (#20017, #20018, #20019, #20024, #20026) have merged and the user-facing slices have not. Doc-only commit; parallel with 1 and 2.</li>
+<li>Extend <code>DeltaRouteSim</code> with the source inputs and the new twin. After step 1.</li>
+<li>(Stage 2, gated) <code>CompilerSessionSource</code>, <code>deltaOrigin</code> on the wire, the parameterised outcome gate. Not started until the go signals in &ldquo;Measure first&rdquo; hold.</li>
+</ol>
+<h2 id="measure-first">Measure first</h2>
+<p>Signals, checked on the first of each month and on every SDK bump (the tripwire does the second):</p>
+<table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>Source</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>S1</td>
+<td>#20030 merged into dotnet/fsharp main</td>
+<td>The session API exists to read. Read its source, then write down the real signatures here.</td>
+</tr>
+<tr>
+<td>S2</td>
+<td>#20031 merged</td>
+<td>A session can produce baseline and deltas from one compile, which removes the on-disk build as the floor.</td>
+</tr>
+<tr>
+<td>S3</td>
+<td>Tripwire red under a newer pinned SDK</td>
+<td>A shipped <code>fsc</code> takes the flag. Go for stage 2.</td>
+</tr>
+<tr>
+<td>S4</td>
+<td>dotnet/sdk watch ships an F# provider</td>
+<td>Microsoft's tools hot reload F#. The doc comparison table must be rewritten that day.</td>
+</tr>
+<tr>
+<td>S5</td>
+<td><code>fsharp-watch</code> (NuGet, Nat Elkins) works on a stock SDK</td>
+<td>Same meaning as S3 from the other side; <code>docs/how-hot-reload-works.md:19</code> tracks it.</td>
+</tr>
+</tbody>
+</table>
+<p>Checked 2026-11-11 with <code>gh</code>: #19941, #20025, #20027, #20030, #20031 all OPEN (updated 2026-10-30/31); dotnet/sdk#55464 OPEN. S1 to S5 false.</p>
+<p>Experiments, cheapest first, none needing a shipped SDK:</p>
+<ol>
+<li>Build the compiler checkout from <code>~/Work/fsharp-compiler-services</code> only when S1 is true. Not before: no build now (a release gate is running).</li>
+<li>Does a compiler delta apply to an uninstrumented module in the worker? With S3 true, take the <code>RunAppDeltaFixture</code> rows, skip instrumentation for the worker's shadow copy, apply the compiler's delta with <code>DeltaApply.apply</code>. Applies: stage 2 uses option 1 in the table. Refused: keep our emitter as the applier (option 2).</li>
+<li>Does the compiler carry the rows ours restarts on (a field added, a new closure class, a lambda that starts capturing)? The PR text says it supports closures and member additions. Run the same three edits through both sources and compare. This is the gain; if it is small, stage 2 is not worth its adapter.</li>
+<li>Build time. A compiler session removes the <code>dotnet build</code> floor (1.6 to 2.4 s of a 1.8 to 2.6 s save). Measure save-to-served with S2's in-process path on the same fixture and the same machine as the existing <code>DELTA-COST</code> numbers.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The session API is experimental and the SDK issue says exact identity at runtime is required. Pinning <code>FSharp.Compiler.Service</code> to the SDK's version is a dependency SageFs does not take today.</li>
+<li>A second emitter doubles the places a delta bug can live. The parameterised gate is the guard.</li>
+<li>Debugger edits (<code>breakpoints-in-patched-code</code>) need the compiler's PDB delta; this item's S3 is that item's precondition for its delta track.</li>
+<li>Nothing depends on this item shipping. <code>redefine-a-value-a-handler-renders</code> and <code>hot-reload-without-tiering-off</code> run on the detour route.</li>
+</ul>
+<h2 id="size">Size</h2>
+<p>Stage 1 is S (days): a seam, a wrapper, a tripwire, one sim extension. Stage 2 is M to L and cannot be sized until S1 is read; the baseline problem decides it.</p>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Stage 1 now, or only the tripwire? I recommend steps 2 and 3 now and step 1 (the seam) when S1 flips, because an interface with one implementation is speculative. The cost of waiting is one refactor day.</li>
+<li>May the worker's shadow copy skip coverage instrumentation for delta-route apps? It decides stage 2's cheapest path. I recommend yes after experiment 2.</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

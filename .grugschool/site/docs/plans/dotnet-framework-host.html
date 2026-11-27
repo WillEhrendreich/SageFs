@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A .NET Framework host for Framework projects</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a.net-framework-host-for-framework-projects">A .NET Framework host for Framework projects</h1>
+<p>Roadmap item: <code>dotnet-framework-host</code> (Later, Platform). Plan written 2026-11-01 against master bf73d159. Requested in <a href="https://github.com/WillEhrendreich/SageFs/issues/135">issue #135</a>. Work order added 2026-11-11 against master 8975e898; line numbers below are from that tree.</p>
+<h2 id="work-order">Work order</h2>
+<h3 id="outcome">1. Outcome</h3>
+<p>On Windows, a session on a <code>net48</code>-only project reaches Ready, and in it <code>System.Environment.Version</code> and <code>RuntimeInformation.FrameworkDescription</code> say .NET Framework, a <code>#r</code> of a Framework-only assembly loads, and the project's own Framework-API code evaluates. On Linux and macOS the same project is still refused, and the refusal says the Framework host runs on Windows only (today it says only that the host &ldquo;cannot load .NET Framework assemblies&rdquo;, <code>SageFs.Core/ProjectCompatibility.fs:39-40</code>). Gate: a Windows CI leg that opens a <code>net48</code> fixture, evaluates a Framework API, saves an edit and sees it land; there is no Windows leg today (<code>.github/workflows/main.yml:32-38</code>), no <code>net48</code> fixture in the tree (<code>rg -l &quot;net48|net472&quot; --glob '*.fsproj' --glob '*.csproj'</code> finds nothing), and this machine is Linux. Everything about running on the Framework CLR is unproven; the first measurement below can end the item.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Classification is pure and tested. <code>UnsupportedTfmReason.NetFramework</code> (<code>ProjectCompatibility.fs:35</code>), <code>TfmVerdict</code> (<code>:51</code>), <code>ProjectHostability = Hostable | NotHostable | Indeterminate</code> (<code>:84-93</code>), <code>classifyTfm</code> (<code>:117</code>, <code>net\d{2,3}</code> is Framework, <code>:101</code>), <code>classifyTfms</code> (<code>:165</code>), <code>classify</code> (<code>:198</code>), <code>describeUnhostable</code> (<code>:286-292</code>), <code>trackingIssue</code> (<code>:45-47</code>), <code>findUnhostableEvaluated</code> (<code>:368</code>, asks MSBuild when the file names no TFM). Tests: <code>SageFs.Tests/ProjectCompatibilityTests.fs</code> (<code>SageFs.Tests.fsproj:706</code>); cases <code>:49</code>, <code>:53</code>, <code>:66</code> assert <code>net48</code>, <code>net472</code> and <code>net47;net48</code> are NOT hostable, and they have no OS parameter.</li>
+<li>The refusal: <code>SageFs/DaemonMode.fs:553</code> calls <code>findUnhostableEvaluated</code> before any build and returns <code>SageFsError.ProjectFrameworkNotHostable</code> (<code>SageFs.Core/SageFsError.fs:208</code>; text <code>:347</code>, HTTP 400 <code>:487</code>, suggested action <code>:614</code> &ldquo;Point SageFs at a .NET (Core) project&rdquo;). Two more readers of <code>classifyTfm</code>: <code>SageFs.Core/SdkChoice.fs:439</code> (which SDK major to build the host with; <code>Unsupported</code> contributes nothing) and <code>SageFs.Core/HostAdaptation.fs:205</code> (<code>Refusal.FrameworkNotHostable</code>). A third verdict has to be decided at all three.</li>
+<li>The host is one project built at run time with the target project's SDK. <code>SageFs.FsiHost/FsiHost.fsproj:9</code> <code>TargetFramework = net$(BundledNETCoreAppTargetFrameworkVersion)</code>; <code>:11</code> <code>DisableImplicitFSharpCoreReference</code>; <code>:32</code> <code>FrameworkReference Microsoft.AspNetCore.App</code> (does not exist for <code>net48</code>); <code>:49-51</code> <code>FSharp.Core</code>, <code>FSharp.Compiler.Service</code> and <code>FSharp.DependencyManager.Nuget</code> referenced by <code>HintPath</code> out of the SDK's <code>FSharp/</code> folder (<code>:27</code>), no <code>PackageReference</code> at all; <code>:53</code> <code>SageFs.HostHarmony.dll</code> by <code>HintPath</code>. <code>SageFs.Core/FsiHostBuild.fs</code>: <code>hostSourceNames</code> (<code>:20-69</code>, 49 entries, mirrored by <code>FsiHost.fsproj</code> and the <code>EmbeddedResource</code> list in <code>SageFs.Core.fsproj</code>), <code>HostHarmonyName</code> (<code>:140</code>), <code>renameAssembly</code> with Mono.Cecil (<code>:144</code>), <code>hostHarmony</code> (<code>:154</code>, reads <code>typeof&lt;HarmonyLib.Harmony&gt;.Assembly.Location</code>, so it renames the asset the DAEMON loaded, a <code>net10.0</code>/<code>net11.0</code> one), <code>SdkSelection = { Version; DotnetRoot }</code> (<code>:227</code>), <code>ensureBuiltWith</code> (<code>:330-375</code>: writes sources, the renamed Harmony and a <code>global.json</code>, runs <code>dotnet build FsiHost.fsproj -c Release -o bin</code>, caches under <code>cacheKey</code>). Callers: <code>SageFs.Core/IsolatedFsiSession.fs:619</code>, <code>:721</code>; <code>SageFs.Core/ConfigHost.fs:43</code>. Tests: <code>SageFs.Tests/FsiHostBuildTests.fs</code> (<code>fsproj:424</code>; <code>cacheKey</code>, <code>globalJson</code>, <code>hostBuildRuntimeEnvironment</code>).</li>
+<li>The session side: <code>IFsiSession</code> implemented by <code>InProcessFsiSession</code> (<code>SageFs.Core/FsiSession.fs</code>) and <code>RemoteFsiSession</code> (<code>SageFs.Core/RemoteFsiSession.fs</code>), driven from <code>IsolatedFsiSession.fs</code> over <code>FsiHostClient.fs</code>; <code>FsiProtocol.fs</code> is compiled into Core (<code>SageFs.Core.fsproj:628</code>) and the host.</li>
+<li>Package assets, read from the local caches on 2026-11-11: <code>SageFs.Harmony 2.4.2-sagefs.1</code> (<code>harmony-nupkg/</code>, <code>Directory.Packages.props:54</code>) packs <code>lib/netstandard2.0</code>, <code>lib/net8.0</code>, <code>lib/net10.0</code>; <code>FSharp.Compiler.Service 43.13.101-preview7.26381.103</code> (<code>:39</code>) packs <code>lib/netstandard2.0</code> only; <code>FSharp.Core 11.0.101-preview7.26359.118</code> (<code>:127</code>) packs <code>lib/netstandard2.0</code> and <code>netstandard2.1</code>. So the closure the issue names has a Framework-loadable asset for each, at the asset level. Whether they RUN on the Framework CLR is the measurement. <code>Microsoft.NETFramework.ReferenceAssemblies</code> is not pinned anywhere (<code>grep</code> of <code>Directory.Packages.props</code>), and <code>System.Text.Json</code> and <code>System.Memory</code> (<code>FsiProtocol.fs:509</code> uses <code>ReadOnlySpan&lt;byte&gt;</code>) are packages on <code>net48</code>, not framework assemblies.</li>
+<li>Docs that say Framework is unsupported: <code>docs/ecosystem-compatibility.md:56</code> (table row) and <code>:235-243</code> (section); <code>docs/how-isolation-works.md:64</code>, <code>:85</code>.</li>
+<li><code>[not verified]</code>: that the SDK's <code>FSharp/</code> folder FCS is the same <code>netstandard2.0</code> build as the package's; the Harmony fork's behaviour on the Framework CLR; what in <code>SageFs.FsiHost/Program.fs</code> and the 49 compiled files reaches a modern-only API (compiles for <code>netstandard2.0</code>, throws on <code>net48</code>).</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<p>Step 0 is the measurement and runs before any code. It needs a Windows machine with the .NET Framework 4.8 runtime and a .NET SDK. There is no useful Linux-only first commit; a Linux build of a <code>net48</code> host through reference assemblies proves nothing about loading.</p>
+<ol start="0">
+<li>Measure (hand run, not committed as code). Copy <code>SageFs.FsiHost/</code> to a scratch folder; change <code>:9</code> to <code>&lt;TargetFramework&gt;net48&lt;/TargetFramework&gt;</code>; drop <code>:32</code>; replace the three <code>HintPath</code> references with <code>PackageReference</code>s to <code>FSharp.Core</code>, <code>FSharp.Compiler.Service</code> (the pins above), plus <code>System.Text.Json</code> and <code>System.Memory</code>; add <code>Microsoft.NETFramework.ReferenceAssemblies</code> if the machine has no targeting pack; take the Harmony <code>netstandard2.0</code> asset out of <code>harmony-nupkg/SageFs.Harmony.2.4.2-sagefs.1.nupkg</code> and rename it with <code>FsiHostBuild.renameAssembly</code> in a SageFs session (<code>send_fsharp_code</code>, it is pure over bytes); build; start the exe; drive one handshake (<code>FsiProtocol.Request</code> on stdin, expect <code>Response.Ready</code>, <code>FsiProtocol.fs:192</code>); evaluate <code>System.Environment.Version</code>; <code>#r</code> a Framework assembly; apply one Harmony patch through <code>HostAgent</code>. Record every answer, including compile errors, in &ldquo;Surprises&rdquo;. If FCS or FSharp.Core will not bind, the item ends: the only route left is driving <code>fsianycpu.exe</code>, which the plan rejects.</li>
+<li>RED, pure: <code>ProjectCompatibilityTests</code> gains &ldquo;WHY - net48 on Windows is hostable by the Framework host, and on any other OS is refused with the Windows-only reason&rdquo;. Give <code>classifyTfms</code> and <code>classify</code> an explicit host-OS argument (a closed DU, <code>HostOs = Windows | Linux | MacOS | Other of string</code>, in <code>ProjectCompatibility.fs</code>; never <code>OperatingSystem.IsWindows()</code> inside the pure function) and a third <code>ProjectHostability</code> case, <code>HostableByFrameworkHost of tfm</code>. The three readers (<code>DaemonMode.fs:553</code>, <code>SdkChoice.fs:439</code>, <code>HostAdaptation.fs:205</code>) break and decide. The existing cases at <code>:49</code>, <code>:53</code>, <code>:66</code> pass the non-Windows OS. <code>describeUnsupportedReason</code> (<code>:39</code>) says &ldquo;runs on Windows only&rdquo; for the refusal. Commit red, then green. REPL-provable, so prove it in a session first.</li>
+<li><code>FsiHostBuild</code> gains a <code>HostFlavour = Modern | Framework</code> on <code>SdkSelection</code> (or beside it) that selects a second embedded fsproj text, <code>FsiHost.net48.fsproj</code>, carrying the step-0 differences, and a Harmony asset path per flavour (the <code>netstandard2.0</code> asset has to be carried in the daemon, since <code>hostHarmony</code> today renames the loaded one). <code>cacheKey</code> takes the flavour. RED in <code>FsiHostBuildTests</code>: &ldquo;the cache key differs by flavour&rdquo; and &ldquo;the Framework fsproj names no AspNetCore framework reference and no SDK HintPath&rdquo;. Register nothing new; the test file exists. Edge code: <code>ensureBuiltWith</code>.</li>
+<li>Session start picks the flavour from step 1's verdict (<code>IsolatedFsiSession.fs:619</code>, <code>:721</code>) and the Framework host is run directly (<code>FsiHost.exe</code>, no <code>dotnet</code> muxer). A simulation twin for a host that dies during the handshake belongs in the existing host-start sims (<code>SageFs.Simulation/StartEscalationSim.fs</code>) if the handshake path changes; if it does not, say so in the commit.</li>
+<li>Windows CI leg, after <code>hot-reload-on-windows-and-macos</code> step 5: a <code>net48</code> fixture under <code>SageFs.Tests/fixtures/</code> (new), a host-tier case (<code>Integration.hostCaseTask</code>, <code>TestInfrastructure.fs:520</code>) that creates a session on it, evaluates <code>RuntimeInformation.FrameworkDescription</code>, saves an edit, sees it land.</li>
+<li>Docs: <code>ecosystem-compatibility.md:56</code>, <code>:235-243</code>; <code>how-isolation-works.md:64</code>, <code>:85</code>; <code>SageFsError.fs:614</code> suggested action. Commit trailer <code>Plugin: n/a</code> unless the verdict reaches the wire (a new <code>targetFramework</code>-style field on session status would need <code>Plugin: done</code> and the plugin first).</li>
+</ol>
+<p>DECISION: FCS pinned by SageFs in the Framework host (differs from the SDK's FSI) or none at all. Recommendation: pinned, and <code>get_session_status</code> says which FCS the session runs.
+DECISION: who runs step 0 and on what machine. Nothing starts without it.</p>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first (<code>Skill(skill: &quot;sagefs&quot;)</code>): step 1 is pure, prove <code>classifyTfms</code> in a session on <code>SageFs.Core</code> before editing.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code></li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list &quot;ProjectCompatibility&quot; --summary</code> and <code>--filter-test-list &quot;FsiHostBuild&quot;</code> (both tokens are <code>testList</code> names).</li>
+<li><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code></li>
+<li>Acceptance: the unfiltered default suite on Linux for steps 1-3; the Windows leg for step 4, which does not exist yet.</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li>New NuGet packages (<code>Microsoft.NETFramework.ReferenceAssemblies</code>, <code>System.Text.Json</code>, <code>System.Memory</code> for the host build) need discussion before they go in <code>Directory.Packages.props</code>; the host's own restore happens at run time against the project's SDK, so decide where those versions are pinned.</li>
+<li><code>hostSourceNames</code> (<code>FsiHostBuild.fs:20-69</code>), <code>FsiHost.fsproj</code> and the <code>EmbeddedResource</code> list in <code>SageFs.Core.fsproj</code> must agree; a second fsproj text is a new embedded resource in all three places.</li>
+<li>SAGE-005: <code>classifyTfms (tfms: string list) (hostOs: HostOs)</code> is fine; do not add a second <code>string</code> for the OS.</li>
+<li>Budgets only go down: <code>RatchetBudgets.fs:341</code> <code>DaemonMode.fs</code> is at 5528 of 5529 lines, so the verdict match at <code>:553</code> gains at most one line there; put any new logic in <code>ProjectCompatibility.fs</code>.</li>
+<li>No timing-sensitive tests: the handshake wait in step 3 is on <code>Response.Ready</code>, with a <code>TestTimeouts</code> ceiling.</li>
+<li>Linux-only machine: steps 0, 2's run, 3's run and 4 are unverifiable here.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="12">
+<li>Step 0 is a day on Windows and can end it. Steps 1 (half a day, Linux) and 2 (two days) are sequential; 3 is a day; 4 waits on the Windows leg; 5 is an hour. One owner. First commit: none before step 0's answers are in &ldquo;Surprises&rdquo;; then the RED test of step 1.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Driving <code>fsianycpu.exe</code> over stdin/stdout: a session in name only, rejected in Design.</li>
+<li>Hot reload, live testing and coverage on the Framework CLR: each is its own measurement after the host answers; the first slice ships eval only and says so in <code>get_session_status</code>.</li>
+<li>A Windows leg as a scheduled job: that is <code>hot-reload-on-windows-and-macos</code> step 5.</li>
+</ul>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">L, and the first measurement can end it</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run &ldquo;Measure first&rdquo; on a Windows machine. Nothing else starts before the host answers its handshake on the Framework CLR.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">The issue says <code>publish.yml</code> has a <code>windows-latest</code> runner. It does not: the Windows leg was removed, see the comment at <code>.github/workflows/main.yml</code> line 32.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>A Windows user opens a <code>net48</code> library, creates a session for it, and the FSI behind that session runs on the .NET Framework CLR. <code>System.Environment.Version</code> and <code>RuntimeInformation.FrameworkDescription</code> in the session say so, a <code>#r</code> of a Framework-only assembly works, and the project's own code that calls Framework APIs evaluates. Hot reload and live testing work on it the way they do on the modern host, or the page says which of them do not.</p>
+<p>On Linux and macOS a Framework project is still refused, and the message says the Framework host runs on Windows only. The refusal today says the host cannot load Framework code and does not say that is a gap.</p>
+<p>The outcome gate is a Windows CI leg that opens a <code>net48</code> fixture, evaluates a Framework API, saves an edit and sees it land. That leg does not exist yet (see Measure first).</p>
+<h2 id="what-exists-today">What exists today</h2>
+<p>I read these on 2026-11-01.</p>
+<ul>
+<li><code>ProjectCompatibility.classify</code> and <code>findUnhostableEvaluated</code> (<code>SageFs.Core/ProjectCompatibility.fs</code>) return <code>NotHostable</code> for a project whose every target is Framework. <code>SageFs/DaemonMode.fs</code> calls <code>findUnhostableEvaluated</code> before any build and answers <code>SageFsError.ProjectFrameworkNotHostable</code>, so the refusal happens at session creation, with the project's real target framework asked of MSBuild when the project file does not name one.</li>
+<li>The FSI session sits behind a port. <code>IFsiSession</code> is used by <code>SageFs.Core/SessionAgent.fs</code> and <code>IsolatedFsiSession.fs</code>, with <code>InProcessFsiSession</code> (<code>FsiSession.fs</code>) and <code>RemoteFsiSession</code> (<code>RemoteFsiSession.fs</code>) as implementations.</li>
+<li>The remote host is the <code>SageFs.FsiHost/</code> project (<code>FsiHost.fsproj</code>, <code>Program.fs</code>, <code>FsiProtocol.fs</code>), generated and built by <code>FsiHostBuild</code> (<code>SageFs.Core/ConfigHost.fs</code>, <code>IsolatedFsiSession.fs</code>, <code>FsiHostClient.fs</code>) with the target project's own SDK.</li>
+<li>Docs that say Framework is unsupported: <code>docs/ecosystem-compatibility.md</code> (the table row and the &ldquo;.NET Framework&rdquo; section) and <code>docs/how-isolation-works.md</code>.</li>
+<li>CI has no Windows leg. <code>.github/workflows/main.yml</code> says the former one is gone and to add a scheduled Windows smoke back if a real Windows runtime issue surfaces.</li>
+</ul>
+<p>The issue also claims the host's dependency closure (FSharp.Compiler.Service, FSharp.Core, Lib.Harmony 2.4.2, System.Text.Json) has Framework-compatible targets. Checked on 2026-11-11 against the local package caches (see the Work order): the SageFs Harmony fork, FCS and FSharp.Core at the current pins each pack a <code>netstandard2.0</code> asset. Whether they run on the Framework CLR is still the measurement.</p>
+<h2 id="design">Design</h2>
+<h3 id="the-two-ways-to-get-fsi-on-the-framework-clr">The two ways to get &ldquo;FSI on the Framework CLR&rdquo;</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">A Framework variant of the SageFs host</th>
+<th style="text-align: left;">Drive <code>fsianycpu.exe</code> over stdin and stdout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">What runs</td>
+<td style="text-align: left;">the same host program, built for <code>net48</code>, speaking the same protocol</td>
+<td style="text-align: left;">the FSI that ships with Visual Studio or the SDK</td>
+</tr>
+<tr>
+<td style="text-align: left;">Hot reload, live testing, coverage, value tree</td>
+<td style="text-align: left;">the host's own agent can carry them</td>
+<td style="text-align: left;">none: FSI's console protocol has no structured diagnostics, no completions, no inspection and no place to host an agent</td>
+</tr>
+<tr>
+<td style="text-align: left;">FCS version</td>
+<td style="text-align: left;">the SageFs pin, from NuGet (<code>netstandard2.0</code>)</td>
+<td style="text-align: left;">whatever the installed FSI is</td>
+</tr>
+<tr>
+<td style="text-align: left;">Effort</td>
+<td style="text-align: left;">a second build of one project, plus selection logic</td>
+<td style="text-align: left;">small, and a session in name only</td>
+</tr>
+<tr>
+<td style="text-align: left;">Verdict</td>
+<td style="text-align: left;">the plan</td>
+<td style="text-align: left;">only if someone needs the exact <code>fsianycpu</code> binary, for a toolchain with no SDK or for documented parity</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-shape">The shape</h3>
+<p>The host is a variant of an existing artifact, so the work is three small things and one large check.</p>
+<ol>
+<li>Classification gains a third answer. A Framework-only project on Windows is hostable by the Framework host. On any other OS it stays refused, with the Windows-only message.</li>
+<li><code>FsiHostBuild</code> builds the host for <code>net48</code> when that answer comes back. The known differences from the modern host: no <code>Microsoft.AspNetCore.App</code> framework reference (<code>FsiHost.fsproj:32</code>), FCS and FSharp.Core come from NuGet instead of the SDK's <code>FSharp/</code> folder <code>HintPath</code>s the modern host uses (<code>FsiHost.fsproj:27</code>, <code>:49-51</code>), and the Cecil rename of Harmony to <code>SageFs.HostHarmony</code> has to work against the package's <code>netstandard2.0</code> asset, where today <code>hostHarmony</code> (<code>FsiHostBuild.fs:154</code>) renames the assembly the daemon itself loaded.</li>
+<li>Session start picks the host by the verdict, and <code>RemoteFsiSession</code> talks to it unchanged.</li>
+<li>A Windows run proves it. Building on Linux works through <code>Microsoft.NETFramework.ReferenceAssemblies</code>, and running does not.</li>
+</ol>
+<h3 id="risks-i-can-name">Risks I can name</h3>
+<ul>
+<li>Harmony on the Framework CLR is its oldest path, but the rename and the shipped patches have only ever run on modern .NET here. A hot reload that fails on Framework should refuse with a reason and not degrade silently.</li>
+<li>A different FCS from the one the SDK ships can change what the REPL accepts. The session status should say which FCS it runs.</li>
+<li>Anything in the host that reaches for a modern-only API will compile for <code>net48</code> and fail at run time. The measurement below finds those before any design depends on them.</li>
+</ul>
+<h2 id="measure-first">Measure first</h2>
+<p>These can end the item, so they run before any code. They need a Windows machine with the .NET Framework 4.8 runtime.</p>
+<ol>
+<li>Hand-build <code>SageFs.FsiHost</code> for <code>net48</code> and start it. Does it answer the protocol handshake? If FCS or FSharp.Core will not bind on the Framework CLR, the host variant is dead and the fallback in the table is the only route.</li>
+<li>With the host up, evaluate <code>System.Environment.Version</code>, a <code>#r</code> of a Framework-only assembly, and one Framework API call. Record the FCS version it reports.</li>
+<li>Apply one Harmony patch under it, through the renamed assembly. Record whether it takes.</li>
+<li>Re-check the closure: for each package the host needs, list the Framework-compatible target it resolves to under the current pins.</li>
+</ol>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>RED: <code>ProjectCompatibility.classify</code> for <code>net48</code> returns a verdict that names the Framework host on Windows and the Windows-only refusal elsewhere. Pure, so it runs in the REPL.</li>
+<li>The <code>net48</code> build of the host project, with the differences above, proven by the Measure first handshake.</li>
+<li>Session start chooses the host from the verdict. A simulation twin covers a host that dies during the handshake.</li>
+<li>The Windows CI leg: open the <code>net48</code> fixture, evaluate a Framework API, save an edit, see it land. It shares the Windows runner that <code>hot-reload-on-windows-and-macos</code> also needs.</li>
+<li>Docs: the table row and section in <code>docs/ecosystem-compatibility.md</code>, and the refusal message.</li>
+<li>Plugin: <code>Plugin: n/a</code> unless the verdict reaches the wire as a new field, in which case <code>Plugin: done</code> with the change.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ol>
+<li>Is a SageFs-pinned FCS in the Framework host acceptable, given the REPL then differs from the SDK's FSI?</li>
+<li>Is <code>fsianycpu.exe</code> worth building at all, or does the fallback stay a sentence in the docs until someone asks for the exact binary?</li>
+<li>Which machine runs the Windows measurement, and does the Windows CI leg come back as a scheduled job, as the comment in <code>main.yml</code> suggests?</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

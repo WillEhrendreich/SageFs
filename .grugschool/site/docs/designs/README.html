@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Dashboard: Redesign Directions</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-dashboard-redesign-directions">SageFs Dashboard: Redesign Directions</h1>
+<p>Four full redesigns of the SageFs web dashboard. Each is a complete,
+opinionated commitment to a different aesthetic and a different
+relationship between the user and the work. Pick the one whose
+commitment matches your own, and we'll iterate from there.</p>
+<p>The screenshots above this document show each direction rendered at
+1600×1000. The HTML files are in this directory; the live server is the
+SageFs daemon itself.</p>
+<h2 id="a-note-on-light-vs.dark-aug-2026">A note on light vs. dark (Aug 2026)</h2>
+<p>The first pass rendered all four directions in light palettes (paper,
+bone, warm paper). After review the three light directions were
+rejected: a working REPL lives in the dark, and the rest of SageFs is
+dark, so the dashboard has to read as a dark surface even when the
+aesthetic commitments are editorial or paper-like.</p>
+<p>The first dark direction (Terminal Noir) was already dark and
+remained unchanged. The other three were rebuilt as <strong>dark
+variants</strong> that preserve the original structural commitment but
+re-cast the palette in dark keys. The same layouts, the same
+typography, the same signatures, just the right room for the work.</p>
+<ul>
+<li><strong>2 · Ink &amp; Paper → Dark Editorial</strong>: the same masthead and italic
+captions, but on a deep ink background with a dimmed copper accent.</li>
+<li><strong>3 · Architectural Grid → Dark Blueprint</strong>: the same corner marks
+and § sections, but on charcoal with a single signal-green accent
+that glows the way traces glow on a CRT.</li>
+<li><strong>4 · Studio Oblique → Dark Studio</strong>: the same hand-script
+labels and asymmetric layout, but on charcoal with a deep
+oxblood slab. Terracotta survives the dark pivot because it
+works against dark too.</li>
+</ul>
+<p>Screenshots in this README and at the repo root show the dark
+variants. The HTML files in this directory are the dark variants.</p>
+<h2 id="what-i-found-in-the-current-code">What I found in the current code</h2>
+<p>Two things matter for the redesign:</p>
+<ol>
+<li><p>The sidebar resize is <strong>slow because of three compounding bugs</strong> in
+<code>SageFs/Dashboard.fs:175-184</code>:</p>
+<ul>
+<li><code>document.documentElement.style.setProperty('--sidebar-width', w + 'px')</code>
+on <strong>every</strong> <code>mousemove</code> event (no rAF batching).</li>
+<li>The CSS rule <code>.sidebar { transition: width 0.2s, padding 0.2s; }</code> in
+<code>dashboard.css:103</code>, every mouse-move spawns a new 200ms tween
+that gets immediately replaced, so the sidebar chases the cursor.</li>
+<li>The CSS var lives on <code>&lt;html&gt;</code>, so <em>every</em> <code>mousemove</code> reflows the
+whole document, not just the sidebar.</li>
+</ul>
+<p>Fix: drop the transition (or set it to 0ms), batch via
+<code>requestAnimationFrame</code>, write to the sidebar's own <code>style.width</code>,
+not the document root.</p>
+</li>
+<li><p>The page's categorical job is unclear. Today it's a control panel
+(sessions sidebar, action buttons), a transcript (output stream), a
+notepad (eval textarea), and a status bar (health, memory, uptime)
+all at once, with no commitment to which is primary. The four
+redesigns each pick a primary thing.</p>
+</li>
+</ol>
+<h2 id="the-four-directions">The four directions</h2>
+<h3 id="terminal-noir">1. Terminal Noir</h3>
+<p><strong>Palette</strong>: <code>#0A0A0F</code> bg · <code>#14141F</code> panel · <code>#1E1E2E</code> raised · <code>#00D4AA</code>
+mint accent · <code>#FF6B6B</code> error red · <code>#8BE9FD</code> blue · <code>#6B6B80</code> dim.</p>
+<p><strong>Type</strong>: JetBrains Mono everywhere. Display, body, utility, one
+family. The terminal is the type signature.</p>
+<p><strong>Layout</strong>: Title bar with session tabs (one per REPL), a thin
+health bar, a main split (output on the left, sessions sidebar on the
+right), and a one-line status strip at the bottom. The output is the
+primary mass; the eval input is a band along the bottom; sessions are
+listed in the sidebar as compact rows.</p>
+<p><strong>Signature</strong>: a blinking block cursor in the eval input + an &ldquo;awaiting
+input&rdquo; cursor in the status bar. The signature is the cursor; the
+whole page reads as a terminal.</p>
+<p><strong>Risk</strong>: monospace everywhere. If you ever want a non-code string to
+feel hand-set (a heading, a status), you don't get to. The terminal
+aesthetic is total, not partial.</p>
+<p><strong>File</strong>: <code>01-terminal-noir.html</code> · <code>design-01-terminal-noir.png</code></p>
+<p><strong>Animation philosophy (resize)</strong>: snappy. No transition on
+<code>.sidebar</code>, direct width write on <code>mousemove</code> rAF-batched. Feels
+like a real terminal window dragging.</p>
+<hr />
+<h3 id="dark-editorial">2. Dark Editorial</h3>
+<p><strong>Palette</strong>: <code>#0C0C10</code> bg · <code>#14141B</code> surface · <code>#E8E2D0</code> text · <code>#C8A951</code>
+brass/copper accent · <code>#7A7466</code> dim · <code>#2A2A35</code> rule.</p>
+<p><strong>Type</strong>: Playfair Display 700 for display (headings, masthead).
+Source Serif 4 for body. JetBrains Mono for code/output. Inter for
+small utility text. Four faces, all doing distinct work, now on dark.</p>
+<p><strong>Layout</strong>: Editorial masthead at the top with a serif wordmark and a
+small caps subtitle, a vertical hairline rule, then a two-column
+layout: a wide left column for the output stream, and a narrower
+right column for the &ldquo;Session Ledger&rdquo;, sessions rendered as
+research-notebook rows separated by hairlines, not cards. § section
+markers (§ I. Sessions, § II. Controls) in italic brass.</p>
+<p><strong>Signature</strong>: the brass rule under each session row, the italic
+caption (&ldquo;A session ledger, typeset on dark&rdquo;) that closes the
+sidebar. The page reads as a midnight notebook, not a paper one.</p>
+<p><strong>Risk</strong>: the serif-on-dark aesthetic for a developer tool. On paper it
+reads as a newspaper; on dark it reads as a midnight notebook. The
+bet is that the people who choose SageFs over a Jupyter notebook
+already value precision over decoration, and precision is what
+editorial typography <em>is</em>, even at night.</p>
+<p><strong>File</strong>: <code>02-ink-paper.html</code> · <code>design-02-dark-editorial.png</code></p>
+<p><strong>Animation philosophy (resize)</strong>: soft. A 120ms ease-out on the
+sidebar's width. The sidebar feels like a page being revealed, not a
+panel being dragged. The serif body asks for grace.</p>
+<hr />
+<h3 id="dark-blueprint">3. Dark Blueprint</h3>
+<p><strong>Palette</strong>: <code>#0A0E12</code> bg · <code>#0E1318</code> surface · <code>#D6DEE5</code> text · <code>#7FD1A0</code>
+signal-green accent · <code>#6AB7C8</code> cyan · <code>#D68A5C</code> warm · <code>#1F2A36</code> rule.
+Hairline rules everywhere, now on a dark grid.</p>
+<p><strong>Type</strong>: Space Grotesk 600 for display (section heads, buttons).
+JetBrains Mono for code/output and all data rows. Two faces, both
+geometric.</p>
+<p><strong>Layout</strong>: Strict 8pt grid. Three-column top bar (brand, session
+info, status), each column with its own hairline. Main area split into
+three columns: left sidebar (Build/Layers/Telemetry with § A/B/C
+marks), center output (§ numbered lines with a faint 80px grid behind
+the transcript), right sidebar (§ 1–4 Sessions/Hot Reload/Live
+Testing/Context). Corner marks on every panel, registration ticks
+like a blueprint.</p>
+<p><strong>Signature</strong>: the § numbered sections + the corner marks on panels</p>
+<ul>
+<li>the faint grid behind the transcript. Every region is labeled and
+indexed; nothing is decoration. The page reads as a technical drawing
+on a dark surface, the way traces glow on a CRT.</li>
+</ul>
+<p><strong>Risk</strong>: this is the &ldquo;engineer's dashboard&rdquo; reading. If your sessions
+ever deserve warmth, this design has no place to put it. The numbered
+sections also imply a sequence, which is honest (you do go Output →
+Evaluate → Result, in that order) but it could read as rigid.</p>
+<p><strong>File</strong>: <code>03-architectural-grid.html</code> · <code>design-03-dark-blueprint.png</code></p>
+<p><strong>Animation philosophy (resize)</strong>: binary. No transition. The sidebar
+is either at width 0 or at width N. Snap to the new size with
+zero animation. Matches the engineering aesthetic.</p>
+<hr />
+<h3 id="dark-studio">4. Dark Studio</h3>
+<p><strong>Palette</strong>: <code>#0F0D10</code> bg · <code>#181518</code> surface · <code>#EFE6DF</code> text · <code>#D97757</code>
+terracotta accent · <code>#6E1F24</code> oxblood slab · <code>#C4A96B</code> warm signal ·
+<code>#2E2528</code> rule.</p>
+<p><strong>Type</strong>: DM Serif Display for the wordmark. Inter for body. JetBrains
+Mono for code. <strong>Caveat</strong> (a hand-drawn cursive) for accent labels,
+the session cards each have a one-line italic caption (&quot;★&quot; on the
+active card), and the output area is labeled with hand-set section
+labels (&ldquo;today, on the fsi&rdquo;, &ldquo;an entry&rdquo; over the eval band).</p>
+<p><strong>Layout</strong>: Asymmetric two-column (320px rail / 1fr work). The left
+column is a &ldquo;notebook&rdquo; rail with session cards and toggle switches;
+the right is the work. The rail has a tilted oxblood slab at the top
+(clip-path triangle), and the main column has a tilted terracotta bar
+floating off the right edge. Controls are physical switches, not
+buttons. The eval band has a terracotta left-border and a hand-script
+label floating above it.</p>
+<p><strong>Signature</strong>: the hand-set Caveat labels. Every section has a caption
+written as if by a person, &ldquo;notes&rdquo;, &ldquo;an entry&rdquo;, &ldquo;today, on the fsi&rdquo;.
+The tilted oxblood slab and the floating terracotta bar are the
+asymmetry that breaks the grid. This is the only design that
+explicitly puts a human voice into the UI.</p>
+<p><strong>Risk</strong>: Caveat is a <em>script</em> font, and it's a strong choice. If the
+audience is allergic to &ldquo;cute&rdquo; UI, the whole thing reads as performative
+warmth. The hand-written labels are not decorative, they encode the
+session's intent, but they will be misread as decoration by some.</p>
+<p><strong>File</strong>: <code>04-studio-oblique.html</code> · <code>design-04-dark-studio.png</code></p>
+<p><strong>Animation philosophy (resize)</strong>: spring. A 200ms cubic-bezier with
+a slight overshoot, the sidebar &ldquo;lands&rdquo; rather than arrives. Matches
+the soft, hand-made feel.</p>
+<hr />
+<h2 id="comparison">Comparison</h2>
+<p>All four are dark. The question is what kind of dark.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Terminal Noir</th>
+<th>Dark Editorial</th>
+<th>Dark Blueprint</th>
+<th>Dark Studio</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Surface</td>
+<td>Pure black</td>
+<td>Deep ink</td>
+<td>Charcoal</td>
+<td>Warm charcoal</td>
+</tr>
+<tr>
+<td>Type system</td>
+<td>1 face (mono)</td>
+<td>4 faces (display serif, body serif, mono, utility)</td>
+<td>2 faces (display, mono)</td>
+<td>4 faces (+ hand script)</td>
+</tr>
+<tr>
+<td>Sidebar</td>
+<td>Compact, monospace rows</td>
+<td>Editorial &ldquo;ledger&rdquo; rows</td>
+<td>Numbered section with corner-marked lists</td>
+<td>Asymmetric, oxblood-slabbed cards with hand labels</td>
+</tr>
+<tr>
+<td>Signature</td>
+<td>Blinking block cursor</td>
+<td>Brass rule + italic captions</td>
+<td>§ numbered sections + corner marks + grid</td>
+<td>Caveat script captions + tilted oxblood slab</td>
+</tr>
+<tr>
+<td>Aesthetic risk</td>
+<td>Monospace <em>everywhere</em></td>
+<td>Serif for a developer tool</td>
+<td>Pure engineering drawing</td>
+<td>Hand-written script in a REPL</td>
+</tr>
+<tr>
+<td>Resize anim</td>
+<td>Snappy (0ms)</td>
+<td>Soft (120ms ease)</td>
+<td>Binary (snap)</td>
+<td>Spring (overshoot)</td>
+</tr>
+<tr>
+<td>Best for</td>
+<td>&ldquo;I want a terminal&rdquo;</td>
+<td>&ldquo;I want a notebook&rdquo;</td>
+<td>&ldquo;I want a control panel&rdquo;</td>
+<td>&ldquo;I want a studio&rdquo;</td>
+</tr>
+<tr>
+<td>Accent color</td>
+<td>Mint green</td>
+<td>Brass/copper</td>
+<td>Signal green</td>
+<td>Terracotta + oxblood</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-id-ask-you-next">What I'd ask you next</h2>
+<p>Three things, in order of how much they shape the design:</p>
+<ol>
+<li><p><strong>Which direction feels right for the work you do most in SageFs?</strong>
+Writing a quick function and seeing the result is <em>Terminal Noir</em> or
+<em>Dark Blueprint</em>. Iterating on a domain over hours is <em>Dark
+Editorial</em> or <em>Dark Studio</em>.</p>
+</li>
+<li><p><strong>Do you keep the right-hand sidebar at all?</strong> All four mocks keep
+it (it's the &ldquo;resize the sessions panel&rdquo; performance problem you
+flagged). But honestly, sessions belong in the top tab strip with
+the active one expanded inline. That's a different design entirely
+, let me know if you want to see it.</p>
+</li>
+<li><p><strong>What does the eval input want to be?</strong> A textarea is the default
+everywhere on the web, but for a REPL it might be wrong. Possibilities:
+a Vim-mode textbox (Helix-like), a structured form (each <code>let</code>/<code>type</code>
+is a row), or a terminal-style prompt that grows into a multi-line
+block. Tell me which is closest to how you actually work.</p>
+</li>
+</ol>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

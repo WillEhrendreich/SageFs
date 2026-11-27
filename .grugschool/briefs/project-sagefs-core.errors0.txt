@@ -1,0 +1,1515 @@
+
+> plan · deepseek-v4.1-flash
+→ Skill "grug" 
+$ ls -la .grugschool 2>/dev/null; echo "---"; cat .grugschool/manifest.tsv 2>/dev/null; echo "---"; ls .grugschool/topics .grugschool/quizzes 2>/dev/null
+total 60
+drwxr-xr-x 1 will will   240 Nov 27 00:39 .
+drwxr-xr-x 1 will will  8510 Nov 25 16:42 ..
+drwxr-xr-x 1 will will  3038 Nov 27 01:50 briefs
+-rw-r--r-- 1 will will   273 Nov 27 00:24 engine.tsv
+drwxr-xr-x 1 will will    40 Nov  2 21:54 exercises
+drwxr-xr-x 1 will will     0 Nov  2 21:54 koans
+-rw-r--r-- 1 will will   100 Nov  2 21:54 levels.tsv
+-rw-r--r-- 1 will will    97 Nov 27 01:50 manifest.tsv
+drwxr-xr-x 1 will will    24 Nov 27 01:35 proof-cache
+drwxr-xr-x 1 will will    18 Nov  2 21:54 proofs
+drwxr-xr-x 1 will will   374 Nov 27 00:40 quizzes
+-rw-r--r-- 1 will will    21 Nov 27 01:50 reviews.tsv
+-rw-r--r-- 1 will will 40157 Nov 26 23:32 risks.md
+drwxr-xr-x 1 will will  2102 Nov  2 22:36 site
+-rw-r--r-- 1 will will  1723 Nov 26 22:17 start.md
+drwxr-xr-x 1 will will     0 Nov 27 01:41 topics
+drwxr-xr-x 1 will will     0 Nov  2 21:54 wording
+---
+# One row per page a topic has landed: the page path, and the topic that explains it.
+page	topic
+---
+.grugschool/quizzes:
+sagefs-boot.tsv
+sagefs-boot.why.md
+sagefs-dashboard.tsv
+sagefs-dashboard.why.md
+sagefs-live-tweaks.tsv
+sagefs-live-tweaks.why.md
+sagefs-loop.tsv
+sagefs-loop.why.md
+sagefs-mcp.tsv
+sagefs-mcp.why.md
+
+.grugschool/topics:
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/engine.tsv .grugschool/levels.tsv .grugschool/reviews.tsv; echo "=== briefs ==="; ls -la .grugschool/briefs | head -40
+minimum	32b2285e8c3077058a159569e052b818d15b3c63
+# Written by grugschool new: the engine this content needs. A build records what actually ran.
+# A dirty build is still identified by its source SHA: the pin drops the -dirty suffix so a clean build of that source meets it.
+tier	name
+1	junior grug
+2	mid grug
+3	senior grug
+4	staff grug
+5	principal grug
+6	distinguished grug
+# page	state	by	note
+=== briefs ===
+total 5064
+drwxr-xr-x 1 will will   3038 Nov 27 01:50 .
+drwxr-xr-x 1 will will    240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will     90 Nov  3 10:51 ping.brief.txt
+-rw-r--r-- 1 will will  35912 Nov 27 00:28 project-friction-receiver.brief.txt
+-rw-r--r-- 1 will will 238969 Nov 27 00:28 project-sagefs.brief.txt
+-rw-r--r-- 1 will will 234901 Nov 27 00:28 project-sagefs-core.brief.txt
+-rw-r--r-- 1 will will 240098 Nov 27 01:50 project-sagefs-core.critic-repair.txt
+-rw-r--r-- 1 will will  38486 Nov 27 01:35 project-sagefs-core.errors0.txt
+-rw-r--r-- 1 will will 153959 Nov 27 01:41 project-sagefs-core.errors1.txt
+-rw-r--r-- 1 will will 257206 Nov 27 01:35 project-sagefs-core.repair1.txt
+-rw-r--r-- 1 will will  19092 Nov 27 01:35 project-sagefs-core.reply0.txt
+-rw-r--r-- 1 will will  18668 Nov 27 01:41 project-sagefs-core.reply1.txt
+-rw-r--r-- 1 will will 241955 Nov 27 00:52 project-sagefs.critic-repair.txt
+-rw-r--r-- 1 will will 249396 Nov 27 00:28 project-sagefs-demos.brief.txt
+-rw-r--r-- 1 will will 245975 Nov 27 01:01 project-sagefs.errors0.txt
+-rw-r--r-- 1 will will 230158 Nov 27 01:11 project-sagefs.errors1.txt
+-rw-r--r-- 1 will will 147906 Nov 27 01:31 project-sagefs.errors2.txt
+-rw-r--r-- 1 will will  77613 Nov 27 00:28 project-sagefs-fsihost.brief.txt
+-rw-r--r-- 1 will will  26520 Nov  3 10:51 project-sagefs-gui.brief.txt
+-rw-r--r-- 1 will will 161785 Nov 27 00:28 project-sagefs-host.brief.txt
+drwxr-xr-x 1 will will    186 Nov 27 01:31 project-sagefs.rejected
+-rw-r--r-- 1 will will 282028 Nov 27 01:01 project-sagefs.repair1.txt
+-rw-r--r-- 1 will will 248982 Nov 27 01:11 project-sagefs.repair2.txt
+-rw-r--r-- 1 will will  38340 Nov 27 01:01 project-sagefs.reply0.txt
+-rw-r--r-- 1 will will  40007 Nov 27 01:11 project-sagefs.reply1.txt
+-rw-r--r-- 1 will will   6072 Nov 27 01:31 project-sagefs.reply2.txt
+-rw-r--r-- 1 will will 223963 Nov 27 00:28 project-sagefs-simulation.brief.txt
+-rw-r--r-- 1 will will  24339 Nov 27 00:28 project-sagefs-vscode.brief.txt
+-rw-r--r-- 1 will will 213285 Nov 27 00:28 project-sagefs-vscode-src.brief.txt
+-rw-r--r-- 1 will will 114664 Nov  3 10:51 project-sagefs-vs-sagefs-visualstudio.brief.txt
+-rw-r--r-- 1 will will  94782 Nov  3 10:51 project-sagefs-vs-sagefs-visualstudio-core.brief.txt
+-rw-r--r-- 1 will will 114514 Nov  3 10:51 project-sagefs-vs-sagefs-visualstudio-editor.brief.txt
+-rw-r--r-- 1 will will  18211 Nov  3 10:51 project-scripts-demos-cohort-orchestrator.brief.txt
+-rw-r--r-- 1 will will  56171 Nov 27 00:28 project-scripts-lemmings-lemmatrix.brief.txt
+-rw-r--r-- 1 will will 201787 Nov 27 00:28 project-scripts-lemmings-lemrun.brief.txt
+-rw-r--r-- 1 will will 139152 Nov 27 00:28 project-scripts-lemmings-lemscore.brief.txt
+-rw-r--r-- 1 will will  24393 Nov 27 00:28 project-scripts-lemmings-oracles-ringbufferoracle.brief.txt
+-rw-r--r-- 1 will will 200602 Nov 27 00:28 project-scripts-lemmings-ui-lemdrive.brief.txt
+-rw-r--r-- 1 will will 108316 Nov 27 00:28 project-scripts-lemmings-ui-nvim.brief.txt
+$ cat .grugschool/quizzes/sagefs-boot.tsv; echo "=== why ==="; cat .grugschool/quizzes/sagefs-boot.why.md
+id	difficulty	concept	kind	prompt	options	answer
+q-settings-before-timeouts	3	settings-before-timeouts	choice	grug adds a module-level value that reads Timeouts in an early file. what goes wrong?	help and version start the machine probe before they print the version banner|the wait is fixed before the machine tier is in the snapshot|workers inherit the value through the environment|the daemon refuses to start because no port is known	2
+q-one-port	3	one-port	choice	a machine sets SAGEFS_MCP_PORT and a person runs plain sagefs. what should happen?	a second daemon starts beside the running one on another port|the command fails because the flag and the variable disagree|it reaches the shared daemon on the configured port|it picks a random free port and prints the number	3
+q-closed-verbs	3	closed-verbs	choice	grug adds a new CLI verb and forgets the refusal's list. what catches it?	the union cases are read by reflection, so the list includes it|a test compares the help text with the parser's source text in the same file|the build fails because the verb has no matching string|nothing, and the new verb is refused as unknown	1
+q-fail-closed-sweeps	3	fail-closed-sweeps	choice	a temp directory has no owner marker. what does the startup sweep do?	it removes the directory because no owner can be found|it asks the next daemon to decide when that daemon starts its own sweep|it moves the directory under the daemon's own data dir|it leaves the directory alone because ownership is unknown	4
+=== why ===
+## q-settings-before-timeouts
+
+Scaled waits are fixed at first read, so the snapshot must exist before any module touches them.
+
+## q-one-port
+
+Three surfaces must agree on one number, so one resolver owns the order and the others call it.
+
+## q-closed-verbs
+
+Reflection reads the union at runtime, so a forgotten case still appears in the refusal list.
+
+## q-fail-closed-sweeps
+
+Deleting a live directory is worse than leaving a dead one, so an unknown owner means keep.
+> plan · deepseek-v4.1-flash
+$ cat .grugschool/briefs/project-sagefs-core.reply1.txt
+Three fixes landed, and the sandbox run of `check` on this exact revision leaves only the two informational review rows for these pages. One thing sits outside the reply format and is named first.
+
+`.grugschool/quizzes/sagefs-boot.tsv` has no `.grugschool/topics/sagefs-boot.md`, so the quiz half refuses at `sagefs-boot.why.md:1` and judges no concept question. The nine concepts these two topics declare still owe a quiz row, a why heading and a cold row each. Paste these when the files are written:
+
+```
+# .grugschool/quizzes/decide-do-read.tsv
+id	difficulty	concept	kind	prompt	options	answer
+q-decide-returns-data	3	decision-is-data	choice	a command reaches Cohort.decide. what leaves the function?	a new state, the events that describe the move, and the effects it would need|a changed state object, and the caller runs any work the command implies|the event list only, because the state is folded back from the ledger|a task the caller awaits, which performs the work before it returns	1
+q-plan-is-a-value	3	plan-is-not-doing	choice	grug asks workspace hygiene for a tidy plan. what does plan return?	it deletes what it judges safe and reports the bytes it reclaimed|it returns steps with a risk class and a size, and runs none of them|it writes a script, and prints the path where the script waits|it walks the disk itself, then removes the directories it can judge	2
+q-single-writer	3	one-writer	choice	two callers create and stop sessions in the same instant. what keeps the session map consistent?	a lock file that each caller takes around the sessions directory|a version stamp on each record, rechecked just before the write|one mailbox that handles a single command at a time|the session store transaction, which rolls back one of the calls	3
+q-snapshot-read	3	reads-from-snapshot	choice	the dashboard redraws while a worker runs a thirty second build. where does the read go?	into the session mailbox, queued behind the build like a command|to the worker, which answers with its own copy of the state|to the snapshot the manager published after the last command|to the log file the manager appends after each command finishes	3
+q-phase-over-pair	3	phase-not-pair	choice	why does a session hold SessionPhase instead of a state option beside a status enum?	the pair could hold a live state with a faulted status, and the phase cannot|the phase packs both fields into one flat object, so the published snapshot stays smaller on the wire|the phase serializes faster, because it avoids a nested option value|the pair needed a validation call from every reader, and the phase needs one	1
+
+# .grugschool/quizzes/same-name-two-copies.tsv
+id	difficulty	concept	kind	prompt	options	answer
+q-wrapper-spelling	4	dynamic-segment	choice	a namespace-declared file is evaluated in FSI. how does the container appear in a reflected type name?	as a prefix segment with a dot after it, FSI_0042.Foo.Bar.Greeting|as a suffix on the type name, Greeting.FSI_0042, with a dot between them|as a leading plus segment, FSI_0042+Greeting, the way a module-declared file does|absent, because the compiler strips the container before reflection runs	1
+q-test-id	4	compiled-name-key	choice	an FSI test keeps its wrapper in the full name. what goes wrong during discovery?	the merge drops the FSI copy because its id collides with the compiled one|the id differs from the compiled twin's, so the merge appends a second test|the id stays the same, and the runner picks the compiled method instead|the framework parse fails on the wrapper, so the test is skipped as unknown	2
+q-reader-key	4	reader-origin	choice	why is a value read filed under the module version id and metadata token?	so a re-evaluated copy of the reader counts as a different reader|so two methods with the same name in one module share a single entry|so the file path of the reader can be found without a symbol lookup|so the reader survives a rebuild that keeps the same method name	1
+q-host-copy	4	one-copy-per-process	choice	a project references its own FSharp.Compiler.Service, and so does the FSI host. what does the session do?	it loads both copies side by side and picks one per call site|it replaces the host copy with the project copy before warmup begins|it pins the SDK that ships the matching version, and reports the clash|it refuses the project until the reference is removed from the file	3
+
+# .grugschool/quizzes/decide-do-read.why.md
+## q-decide-returns-data
+Passing the clock and the id bytes in lets a test build one race twice and shrink the failing case.
+## q-plan-is-a-value
+The confirmation carries the shown plan id, so a description cannot outlive the state it described.
+## q-single-writer
+One loop per manager means a create and a stop take turns, so neither can read a half-updated map.
+## q-snapshot-read
+A published value is already computed, so a page draw takes it without waiting for the build in flight.
+## q-phase-over-pair
+One value with three cases makes a live app with a faulted status unbuildable, and every reader gets that for free.
+
+# .grugschool/quizzes/same-name-two-copies.why.md
+## q-wrapper-spelling
+That file is a namespace, so its container is a namespace prefix and a plus-sign test looks past it.
+## q-test-id
+The hash reads the whole normalized name, so one leftover wrapper segment moves the test to another id.
+## q-reader-key
+A new eval compiles its own method body, and the token pair points at that body rather than at the source text.
+## q-host-copy
+A single compiler service lives in the process, and the host's code is compiled against the copy the SDK ships.
+
+# rows for .grugschool/exercises/cold.tsv
+3	decision-is-data	q-decide-returns-data
+3	plan-is-not-doing	q-plan-is-a-value
+3	one-writer	q-single-writer
+3	reads-from-snapshot	q-snapshot-read
+3	phase-not-pair	q-phase-over-pair
+4	dynamic-segment	q-wrapper-spelling
+4	compiled-name-key	q-test-id
+4	reader-origin	q-reader-key
+4	one-copy-per-process	q-host-copy
+```
+
+=== decide-do-read explains SageFs.Core/Cohort.fs, SageFs.Core/WorkspaceHygiene.fs, SageFs.Core/Features/LiveTestingCycle.fs, SageFs.Core/SessionManager.fs, SageFs.Core/AppState.fs ===
+---
+tier: 3
+concepts: decision-is-data, plan-is-not-doing, one-writer, reads-from-snapshot, phase-not-pair
+covers: SageFs.Core/Cohort.fs, SageFs.Core/WorkspaceHygiene.fs, SageFs.Core/Features/LiveTestingCycle.fs, SageFs.Core/SessionManager.fs, SageFs.Core/AppState.fs
+---
+
+# a state change is a value, and one mailbox writes it
+
+## why
+
+A change to a running session splits into three jobs: decide what the change means, describe what carrying it out would take, and write the result down once. This core gives each job its own place, and the split is why a race between two callers becomes a test case instead of a support ticket.
+
+Cohort is the plainest form. `decide` takes the clock and the bytes for minting ids as arguments. It returns a new state, the events that describe the move, and the effects the change would need. Because the module reads no clock and mints no guid, every interleaving a caller can build is a test input that shrinks (SageFs.Core/Cohort.fs:13#reproducible).
+
+WorkspaceHygiene puts the same split on the deletion side. `plan` turns leftovers into a description of steps, and `Confirmation.safeOnly` builds the only value `run` accepts, from the id of the plan the caller was shown. The module says it in one line: a plan is a description, and nothing in the file touches the disk (SageFs.Core/WorkspaceHygiene.fs:10#description). The facts a plan needs, git status, process tables, directory sizes, arrive from gatherers in another file that tests replace with fakes (SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather).
+
+The write side has one owner. SessionManager keeps every session mutation behind a `MailboxProcessor` (SageFs.Core/SessionManager.fs:11#Erlang), so a create and a stop cannot interleave on the session map. The header gives the reason the fence exists: actor serialization keeps FSI worker threading bugs out (SageFs.Core/SessionManager.fs:14#Chesterton).
+
+Reads take the other road. The manager publishes a snapshot after each command, and reads come from there, never from the mailbox, so a page draw does not wait behind a build (SageFs.Core/SessionManager.fs:230#Published). Inside a session, AppState publishes a snapshot too, and every field of it is derivable from the session phase (SageFs.Core/AppState.fs:175#derivable).
+
+The phase is the part that closes a hole. `SessionPhase` replaced a pair of an app state option and a session state enum, which could disagree (SageFs.Core/AppState.fs:104#Replaces). A live app and a faulted status are two cases of one value, so nothing holds both at once.
+
+## what breaks
+
+Put a read inside the mailbox and a page draw waits behind a slow write. The snapshot bypass exists because dashboard and SSE reads were blocking there (SageFs.Core/SessionManager.fs:16#bypass).
+
+Attach a value walk to the eval reply and every eval pays for it. `GetLiveValues` is pulled on demand after the reply for that reason (SageFs.Core/AppState.fs:151#Pulled).
+
+Spawn a worker from outside the mailbox loop and two callers race on the session map, which the header lists as a danger (SageFs.Core/SessionManager.fs:21#Spawning).
+
+Trust the facts handed to a pure decision and a wrong one reaches the verdict unchallenged. The live-testing cycle conflated the changed-symbol set with the symbols a file contains. A body rewrite moved no names, so the delta was empty, nothing was selected, and the status stayed green through a real regression (SageFs.Core/Features/LiveTestingCycle.fs:78#conflating). The name delta cannot see inside a body, so an empty selection has to widen to the floor instead of reading as success (SageFs.Core/Features/LiveTestingCycle.fs:187#landing).
+
+Run a plan without the id pin and a stale description tidies a worktree that changed since the caller looked. Fail closed is the standing rule: an unreadable git, a symlink leaving its root, an owner whose liveness cannot be decided all become `Unknown`, and an `Unknown` is never removed (SageFs.Core/WorkspaceHygiene.fs:14#liveness).
+
+## where it fits
+
+Start with SageFs.Core/Cohort.fs, from the module comment down to `decide`. It states the rule in its own words, and the other four files repeat it in theirs. Then read SageFs.Core/WorkspaceHygiene.fs from `Standing` to `Confirmation`, which shows the rule applied to deletion. Then the header of SageFs.Core/SessionManager.fs, and `SessionPhase` in SageFs.Core/AppState.fs. The live-testing page the school will add later picks up the effect list that `decide` returns and the floor that widens an empty selection to every discovered test.
+
+## try it
+
+Run both commands from the repository root. The first prints the decision and its return type.
+
+```proof
+grep -A3 'let decide (clock: Clock)' SageFs.Core/Cohort.fs
+---
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+```
+
+Three results leave the function as data. The state goes into the ledger, the events are the record, and the effects are part of the answer, so the caller decides what to hand them to.
+
+The second prints the pin between a preview and a commit.
+
+```proof
+grep -A3 'let safeOnly (current: Plan)' SageFs.Core/WorkspaceHygiene.fs
+---
+  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
+    match current.Id = shown with
+    | true -> Result.Ok(ConfirmedSafe shown)
+    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+```
+
+`Confirmation` is a private case, so `Executor.run` cannot start from a plan nobody showed. When the current plan id differs from the shown one, the caller gets `PlanChanged` with both ids.
+
+=== same-name-two-copies explains SageFs.Core/Middleware/HotReloadCore.fs, SageFs.Core/Middleware/ValueReadTracking.fs, SageFs.Core/Features/LiveTestingExecutors.fs, SageFs.Core/Features/LiveTestingTypes.fs, SageFs.Core/ProjectLoading.fs ===
+---
+tier: 4
+concepts: dynamic-segment, compiled-name-key, reader-origin, one-copy-per-process
+covers: SageFs.Core/Middleware/HotReloadCore.fs, SageFs.Core/Middleware/ValueReadTracking.fs, SageFs.Core/Features/LiveTestingExecutors.fs, SageFs.Core/Features/LiveTestingTypes.fs, SageFs.Core/ProjectLoading.fs
+---
+
+# which copy a name points at
+
+## why
+
+An FSI eval compiles a fresh copy of the code and leaves the source name on it. Two evals of module `Greeting` are two assemblies with one name between them. Each join in this core has to pick a copy, and a wrong pick stays quiet: a detour that never fires, a test counted twice, a session using one compiler service while the project asked for another.
+
+The first join is the type name. FSI wraps an eval in a container type and spells it two ways: a module-declared file gives `FSI_0005+A+B+C`, a namespace-declared file gives `FSI_0042.Foo.Bar.Greeting` (SageFs.Core/Features/LiveTestingExecutors.fs:149#FSI_0042). HotReloadCore builds a method's detour name from the type name and refuses to put a wrapper segment in the path at any depth (SageFs.Core/Middleware/HotReloadCore.fs:65#descending). The strip rule belongs to the compiler: the segment starts with the prefix and the rest are digits (SageFs.Core/Middleware/HotReloadCore.fs:80#TryStripPrefixPath). A broader `Contains "FSI_"` also eats a user type named `MyFSI_Helpers` (SageFs.Core/Middleware/HotReloadCore.fs:76#MyFSI_Helpers), and hot reload then stops for that module with no diagnostic (SageFs.Core/Middleware/HotReloadCore.fs:79#diagnostic).
+
+The second join is the namespace. FSI represents a `namespace Foo.Bar` type as `FSI_0042.Foo.Bar.Greeting`, so a path built from the short type name registers `Greeting.greeting` while a re-eval produces `Foo.Bar.Greeting.greeting`. The longer name never EndsWith-matches the shorter one, and no detour fires (SageFs.Core/Middleware/HotReloadCore.fs:169#shorter). Seeding the path from the namespace, with the wrapper segment dropped, makes both sides agree (SageFs.Core/Middleware/HotReloadCore.fs:171#minus).
+
+The third join is a test's id. The id is a hash of the normalized full name and the framework (SageFs.Core/Features/LiveTestingTypes.fs:73#probability). Normalization is therefore identity: an FSI copy that keeps its wrapper has a different id from its compiled twin (SageFs.Core/Features/LiveTestingExecutors.fs:151#different), the discovery merge appends it as a dynamic-only test, and the same test is counted twice (SageFs.Core/Features/LiveTestingExecutors.fs:153#overriding). Delegating to `FsiNaming` instead of the regex that was there before is a fence the file names out loud (SageFs.Core/Features/LiveTestingExecutors.fs:145#Chesterton).
+
+A value read joins the other way. It is filed under the module version id and metadata token of the method that read it (SageFs.Core/Middleware/ValueReadTracking.fs:94#ModuleVersionId), so a re-eval'd copy of that reader is a different key. The value itself is spelled the way the source spells it, with the wrappers filtered out, so a compiled copy and an FSI copy name one value (SageFs.Core/Middleware/ValueReadTracking.fs:65#namespace).
+
+The last join is in the host. One process holds one FSharp.Compiler.Service, and it is the host's, so a project that references its own copy cannot be given it. The session pins the SDK that ships the matching version (SageFs.Core/ProjectLoading.fs:80#TypeLoadException). The same file redirects a project's FSharp.Core call sites to the project's own build, or reports that code calling a member the host lacks will throw (SageFs.Core/ProjectLoading.fs:41#redirected).
+
+## what breaks
+
+Replace the strip rule with a substring check and every type whose name contains those four characters loses its detour, with nothing printed (SageFs.Core/Middleware/HotReloadCore.fs:181#disables).
+
+Skip the namespace seed and a loaded module registers under a shorter name than the one its re-eval produces, so the save lands in a new assembly while the running app keeps the old closure (SageFs.Core/Middleware/HotReloadCore.fs:169#shorter).
+
+Normalize with the old regex and every test in a namespace-declared file gets a second id, which the merge cannot recognize as a duplicate (SageFs.Core/Features/LiveTestingExecutors.fs:153#overriding).
+
+Adopt the project's compiler service because the project asked for it, and the host's own code breaks: one process holds one, and the host is compiled against the SDK's copy (SageFs.Core/ProjectLoading.fs:80#TypeLoadException).
+
+Leave a concern in a log line and a session sits Ready while the thing that will fail later has already happened. Each concern exists so the user hears it at the time (SageFs.Core/ProjectLoading.fs:30#Something).
+
+## where it fits
+
+Read the page that teaches the decide and read split first if the pure core and its owner are new. This page assumes you know that a save becomes a plan and a plan becomes an effect. Then start at SageFs.Core/Middleware/HotReloadCore.fs in `getAllMethods`, where the comments record three separate bugs caused by one wrong path segment. Follow it to SageFs.Core/FsiNaming.fs, which owns the strip rule the other files call. Then read SageFs.Core/Features/LiveTestingExecutors.fs from `normalizeTypeFullName` to `toTestCase`, and SageFs.Core/Middleware/ValueReadTracking.fs from `pathOf` to `readerIdOf`. SageFs.Core/ProjectLoading.fs is the host side of the same question.
+
+## try it
+
+Run this from the repository root. It prints the wrapper test that names a method for the detour.
+
+```proof
+grep -A3 'let pathForChildren' SageFs.Core/Middleware/HotReloadCore.fs
+---
+      let pathForChildren =
+        match SageFs.FsiNaming.isDynamicModuleSegment t.Name with
+        | true -> currentPath
+        | false -> t.Name :: currentPath
+```
+
+A wrapper segment adds nothing to the path, and every other segment does. That one rule is why `FSI_0007+WebAppFixture+Greeting+greeting` and the loaded `WebAppFixture.Greeting.greeting` meet.
+
+The second command prints how a read gets its key.
+
+```proof
+grep -A1 'let private readerIdOf' SageFs.Core/Middleware/ValueReadTracking.fs
+---
+let private readerIdOf (m: MethodBase) : ReaderId =
+  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken
+```
+
+The module version id changes with each compile, so a re-evaluated copy files its reads under a new key while the value key keeps the source spelling. The reader is code, and the value is a name.
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+echo "=== AppState 100-125 ==="; sed -n '100,125p' SageFs.Core/AppState.fs | cat -n | sed 's/^/  /'
+echo "=== AppState 170,182 ==="; sed -n '170,182p' SageFs.Core/AppState.fs
+echo "=== SessionManager 445,470 ==="; sed -n '445,470p' SageFs.Core/SessionManager.fs
+echo "=== SessionManager 1560,1575 ==="; sed -n '1560,1575p' SageFs.Core/SessionManager.fs
+=== AppState 100-125 ===
+       1	
+       2	/// Rich session lifecycle phase — the source of truth for QuerySnapshot.
+       3	/// Carries domain data only in states where it's meaningful, making
+       4	/// impossible states (e.g., "Faulted with a valid AppState") unrepresentable.
+       5	/// Replaces the old (AppState option × SessionState) pair which could desync.
+       6	type SessionPhase =
+       7	  | Initializing of statusMessage: string option
+       8	  | Active of AppState * SessionActivity
+       9	  | Faulted of reason: string
+      10	
+      11	module SessionPhase =
+      12	  /// What the phase has to say about itself: warmup progress, or why it faulted.
+      13	  let statusMessage = function
+      14	    | Initializing msg -> msg
+      15	    | Faulted reason -> Some reason
+      16	    | Active (_, HostCrashed crash) -> Some (HostCrash.describe crash)
+      17	    | Active _ -> None
+      18	
+      19	  /// Derive the legacy SessionState for external consumers. Cancelling->Faulted keeps hard_reset reachable via Affordances's gate (see SessionActivity.Cancelling doc).
+      20	  let toSessionState = function
+      21	    | Initializing _ -> SessionState.WarmingUp
+      22	    | Active (_, Idle) -> SessionState.Ready
+      23	    | Active (_, Evaluating) -> SessionState.Evaluating
+      24	    | Active (_, Cancelling) -> SessionState.Faulted
+      25	    | Active (_, HostCrashed _) -> SessionState.Faulted
+      26	    | Faulted _ -> SessionState.Faulted
+=== AppState 170,182 ===
+
+type AppActor = MailboxProcessor<Command>
+
+/// Immutable snapshot published from eval actor to query actor.
+/// Query actor serves reads from this — no shared mutable state.
+/// All fields are derivable from Phase; EvalStats is kept separate
+/// because it's always meaningful (even as empty during Initializing).
+type QuerySnapshot = {
+  Phase: SessionPhase
+  EvalStats: Affordances.EvalStats
+}
+
+/// Internal command for the query actor
+=== SessionManager 445,470 ===
+        let tombstone = faultedTombstone reason session
+        let newState = ManagerState.addSession id tombstone state
+        onSessionReady id
+        onSessionFaulted id reason
+        Instrumentation.failSpan span (sprintf "%A" err)
+        (newState, Error err)
+    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->
+      let publishSnapshot (state: ManagerState) =
+        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
+        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
+      // Hand `workers` to the reaper (a dedicated thread each) and note their pids in the book. Nothing here waits for a
+      // worker: the loop returns as soon as the threads are started, and each worker's fate comes back as WorkerReaped.
+      let reapAside (id: SessionId) (workers: ManagedSession list) (state: ManagerState) : ManagerState =
+        let targets = workers |> List.map (fun w -> WorkerReaper.targetOf w.Process (runtime.StopWorker w))
+        WorkerReaper.reapOnDedicatedThreads id (fun pid fate -> inbox.Post(SessionCommand.WorkerReaped(id, pid, fate))) targets
+        { state with Reaping = WorkerReaper.start id (targets |> List.map (fun t -> t.Pid)) state.Reaping }
+      let workerExited (id: SessionId) workerPid exitCode = inbox.Post(SessionCommand.WorkerExited(id, workerPid, exitCode))
+
+      /// Single dispatch step of the mailbox loop, wrapped in the supervise step.
+      /// Keeps the giant existing match; callers must end with `return state` for
+      /// the untouched case and `return nextState` after a transition.
+      // Spawn-first restart: start the replacement worker (with `workflow`)
+      // BEFORE stopping the old one, so the old worker keeps serving while the
+      // new one warms up, and a spawn failure leaves the session untouched —
+      // still Ready, old worker serving, its true workflow still recorded. The
+      // old worker is parked in PendingSwap and retired when the new worker
+=== SessionManager 1560,1575 ===
+          beat.LoopRestarted()
+          return! supervise ()
+      }
+      beat.Run ct
+      supervise ()
+    ), cancellationToken = ct)
+    (mailbox, fun () -> snapshotRef.Value)
+
+  let internal createWith
+    (runtime: SessionManagerRuntime)
+    (ct: CancellationToken)
+    (onSessionProgressChanged: unit -> unit)
+    (onTestDiscovery: SessionId -> TestDiscoveryReport -> unit)
+    (onInstrumentationMaps: SessionId -> Features.LiveTesting.InstrumentationMap array -> unit)
+    (onSessionReady: SessionId -> unit)
+    (onWarmupProgress: SessionId -> string -> unit)
+$ cd /home/will/Work/SageFs
+echo "=== WorkspaceHygiene 380,400 ==="; sed -n '380,400p' SageFs.Core/WorkspaceHygiene.fs
+echo "=== WorkspaceHygiene 1150,1180 ==="; sed -n '1150,1180p' SageFs.Core/WorkspaceHygiene.fs
+echo "=== QualNameMatch ==="; sed -n '1,40p' SageFs.Core/QualifiedNameMatch.fs 2>/dev/null || find . -name QualifiedNameMatch.fs
+=== WorkspaceHygiene 380,400 ===
+    Perform: Operation -> Outcome }
+
+/// The same hands for a caller whose looking and doing wait on something outside the process (git, another process):
+/// each is a Task, so the run awaits it and no thread is held while it waits. `Resolve` only reads the file system.
+type AsyncEffects =
+  { Recheck: Target -> System.Threading.Tasks.Task<Rechecked>
+    Resolve: string -> Result<string, ResolveFailure>
+    Perform: Operation -> System.Threading.Tasks.Task<Outcome> }
+
+/// What a confirmation is for. Built from the id of the plan the caller was shown.
+type Confirmation = private ConfirmedSafe of PlanId
+
+[<RequireQualifiedAccess>]
+type SkipReason =
+  | StandingChanged of Standing
+  | IdentityChanged
+  | Refused of Refusal
+  | LookFailed of why: string
+
+[<RequireQualifiedAccess>]
+type StepResult =
+=== WorkspaceHygiene 1150,1180 ===
+
+  /// The report for the steps that were run: what each did, and how much was given back.
+  let reportOf (steps: Executed list) : Report =
+    let reclaimed =
+      steps
+      |> List.sumBy (fun e ->
+        match e.Result with
+        | StepResult.Ran(Outcome.Done bytes) -> bytes
+        | _ -> 0L)
+    { Executed = steps; ReclaimedBytes = reclaimed }
+
+  /// Run the plan's Safe steps, each after looking at its target again. A confirmation made for another
+  /// plan runs nothing.
+  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
+    let (ConfirmedSafe confirmed) = confirmation
+    match confirmed = plan.Id with
+    | true -> plan.Steps |> List.map (fun step -> { Step = step; Result = runStep effects roots step }) |> reportOf
+    | false -> plan.Steps |> List.map (fun step -> { Step = step; Result = StepResult.Presented }) |> reportOf
+
+  let performAsync (effects: AsyncEffects) (operations: Operation list) : System.Threading.Tasks.Task<Outcome> =
+    task {
+      let mutable outcome = Outcome.Done 0L
+      for op in operations do
+        match outcome with
+        | Outcome.Failed _ -> ()
+        | Outcome.Done _ ->
+          let! result = effects.Perform op
+          outcome <- afterOperation outcome (fun () -> result)
+      return outcome
+    }
+
+=== QualNameMatch ===
+./SageFs.Core/Middleware/QualifiedNameMatch.fs
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+echo "=== QualifiedNameMatch 1-40 ==="; sed -n '1,40p' SageFs.Core/Middleware/QualifiedNameMatch.fs
+echo "=== ProjectLoading 40-50 ==="; sed -n '40,50p' SageFs.Core/ProjectLoading.fs
+echo "=== IsolatedFsiSession 496-525 ==="; sed -n '496,525p' SageFs.Core/IsolatedFsiSession.fs
+=== QualifiedNameMatch 1-40 ===
+/// When one qualified name stands for another, and when a name stands for more than one.
+///
+/// A detour pairs an older copy of a function with the new definition by qualified name. The copies do not
+/// always carry the same prefix: FSI evaluates a namespace-less copy (`Util.helper`) of a function the project
+/// compiled as `App.Util.helper`, and those two are the same function. But `MyUtil.helper` is NOT `Util.helper`
+/// just because the letters match at the end, so a name only stands for a longer one when the longer one
+/// ends at a dot: `App.Util.helper` ends at `.Util.helper`.
+///
+/// That still leaves the case where two different modules both end in the new name (`A.Util.helper` and
+/// `B.Util.helper`, new `Util.helper`). Nothing in the name says which one the user edited, so neither is
+/// re-pointed and both are named.
+///
+/// Pure and BCL only: it is compiled into the isolated FSI host with HotReloadCore.
+module SageFs.Middleware.QualifiedNameMatch
+
+open System
+
+/// True when `longer` is `shorter`, or `longer` ends with a dot and `shorter`.
+let endsAtSegment (longer: string) (shorter: string) : bool =
+  String.Equals(longer, shorter, StringComparison.Ordinal)
+  || (longer.Length > shorter.Length
+      && longer.EndsWith("." + shorter, StringComparison.Ordinal))
+
+/// A new definition that more than one differently-named older definition would be re-pointed onto.
+type Ambiguity = {
+  /// The qualified name of the new definition.
+  NewName: string
+  /// The qualified names of the older definitions that all end at a segment boundary in it, sorted.
+  OlderNames: string list
+}
+
+/// Splits planned (older, newer) pairs into the pairs that are safe and the new definitions whose pairing is
+/// ambiguous. A new definition is ambiguous when two or more DIFFERENT older names, each longer than the new
+/// name, are paired with it. Older copies with the new definition's own name never count: an earlier FSI copy
+/// and the compiled copy are one function, so both still move. Every pair of an ambiguous new definition is
+/// dropped, so the answer fails closed.
+let separateAmbiguous
+  (fullName: 'm -> string)
+  (identity: 'm -> 'id)
+  (pairs: ('m * 'm) list)
+=== ProjectLoading 40-50 ===
+  | TargetFrameworkUnrecognised of tfm: string * reason: string
+  /// The project's FSharp.Core call sites could not be redirected to the project's own build, so code
+  /// that calls a member the host's FSharp.Core lacks will throw MissingMethodException.
+  | FSharpCoreRewriteFailed of assembly: string * detail: string
+  /// The project references a FSharp.Compiler.Service that is not the one the host runs on. One process
+  /// holds one, and the host's own code is compiled against the SDK's, so the project's copy cannot
+  /// replace it.
+  | CompilerServiceShadowed of projectVersion: string * hostVersion: string * hostSdk: string
+
+/// How a project's options reached the session.
+[<RequireQualifiedAccess>]
+=== IsolatedFsiSession 496-525 ===
+/// — the renamed FSharp.Core needs to be on FSI's search path for the CLR to resolve it at runtime), so the
+/// caller can fold it into `sln.LibPaths` before `solutionToFsiArgs` ever runs, and every rewrite that did
+/// NOT work, as a concern on the project it is about: a rewrite that fails leaves the project running
+/// against the host's FSharp.Core, and the session has to say so.
+type FSharpCoreRewrites =
+  { LibDir: string option
+    Concerns: (string * ProjectLoading.HostConcern) list }
+
+let rewriteProjectFSharpCoreReferences
+    (logger: ILogger)
+    (hostFSharpCore: string)
+    (sln: SageFs.ProjectLoading.Solution)
+    : FSharpCoreRewrites =
+  let projectFSharpCoreOf (po: Ionide.ProjInfo.Types.ProjectOptions) : string option =
+    po.PackageReferences
+    |> List.tryFind (fun pr -> String.Equals(Path.GetFileNameWithoutExtension(pr.FullPath: string), "FSharp.Core", StringComparison.OrdinalIgnoreCase))
+    |> Option.map (fun pr -> pr.FullPath)
+  let mutable fixedShadowDir = None
+  let concerns = ResizeArray<string * ProjectLoading.HostConcern>()
+  let failed (po: Ionide.ProjInfo.Types.ProjectOptions) (detail: string) =
+    let assembly = Path.GetFileName(po.TargetPath: string)
+    logger.LogWarning(
+      sprintf "  Could not rewrite %s's FSharp.Core reference (%s) — it runs against the host's FSharp.Core" assembly detail)
+    concerns.Add(po.ProjectFileName, ProjectLoading.HostConcern.FSharpCoreRewriteFailed(assembly, detail))
+  for po in sln.Projects do
+    match projectFSharpCoreOf po with
+    | None -> ()
+    | Some projectFSharpCore ->
+      match detectFSharpCoreMismatchWith fileLengthOrNone hostFSharpCore projectFSharpCore with
+      | None -> ()
+$ cd /home/will/Work/SageFs
+echo "=== LiveTestingCycle 193-210 ==="; sed -n '193,210p' SageFs.Core/Features/LiveTestingCycle.fs
+echo "=== Cohort decide area ==="; grep -n "let decide\b\|let decide (\|let decideRaw" SageFs.Core/Cohort.fs | head
+echo "=== Cohort 1270-1290 ==="; sed -n '1270,1292p' SageFs.Core/Cohort.fs
+echo "=== Cohort 2110,2130 ==="; sed -n '2110,2130p' SageFs.Core/Cohort.fs
+=== LiveTestingCycle 193-210 ===
+      // are evaluated, not compiled: no floor.
+      let symbolsChanged = not (List.isEmpty changedSymbols)
+      let shouldFallback = Array.isEmpty affected && isCompiledFile
+      let wideAffected,
+          widePrecision,
+          wideReason =
+        match shouldFallback with
+        | true ->
+          state.DiscoveredTests |> Array.map (fun tc -> tc.Id),
+          SelectionPrecision.ConservativeFallback,
+          // Mechanism-neutral (Brief 4): redirectToEvalBuffer may retarget
+          // this into an FSI eval, not always a rebuild.
+          match symbolsChanged with
+          | true -> "The dependency graph could not narrow this compiled-file change, so SageFs conservatively queued all discovered tests for a fresh run."
+          | false -> "No test the dependency graph knows reaches this compiled file, and it may not have seen the test that does, so SageFs queued all discovered tests rather than read an empty selection as green."
+        | false when usedFileScope ->
+          affected,
+          SelectionPrecision.ConservativeFallback,
+=== Cohort decide area ===
+2119:  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+=== Cohort 1270-1290 ===
+    /// only departed silent members and never removed anything. NOT wired
+    /// into any product path; `CohortRetentionTests` proves the bounded
+    /// invariant FAILS under it on the live scene (43 orphans, departed
+    /// members, blocked landings, hours old).
+    let neverPrunesTwin (_now: DateTime) (state: CohortState<'m>) : CohortState<'m> * CohortEvent<'m> list =
+      state, []
+
+  /// Keep `LandingRequest.Settlement` in lock-step with `LandingState` — the
+  /// single place it is written, applied to every command's result.
+  let private stampSettlement (now: DateTime) (state: CohortState<'m>) : CohortState<'m> =
+    let restamp (l: LandingRequest<'m>) : LandingRequest<'m> =
+      match l.State, l.Settlement with
+      | (LandingState.Blocked _ | LandingState.Landed _ | LandingState.Withdrawn), LandingSettlement.Unsettled ->
+        { l with Settlement = LandingSettlement.SettledAt now }
+      | (LandingState.Queued | LandingState.Rebasing _ | LandingState.Verifying _), LandingSettlement.SettledAt _ ->
+        { l with Settlement = LandingSettlement.Unsettled }
+      | (LandingState.Blocked _ | LandingState.Landed _ | LandingState.Withdrawn), LandingSettlement.SettledAt _
+      | (LandingState.Queued | LandingState.Rebasing _ | LandingState.Verifying _), LandingSettlement.Unsettled -> l
+    { state with Landings = state.Landings |> Map.map (fun _ l -> restamp l) }
+
+  // ── decide (§7.1) ───────────────────────────────────────────────────────
+
+  /// The one pure decision function. No IO, no `DateTime.UtcNow`, no
+=== Cohort 2110,2130 ===
+      // SetIntegrationHead/ReassignClaim/DelegateConductor above; an empty
+      // seat is `ConductorVacant` (nobody can clear the veto, so `AwaitConductor`
+      // needs a conductor appointed — that is the honest answer, not "ask the
+      // conductor" when there is none).
+      | _ -> Error(refuseConductorOnly clock by state)
+
+  /// Every command's result passes through `stampSettlement`, so a landing's
+  /// `Settlement` is derived from its `LandingState` in exactly one place and
+  /// no terminal arm above has to stamp (or remember to un-stamp on re-queue).
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+
+  // ── The ledger IS the event store (§5.2) ───────────────────────────────
+
+  type LedgerEntry<'m> = {
+    /// Dense, cohort-monotonic; also the `CohortFrame.Version` (§5.2, §5.7 — the
+    /// separate frame-version counter earlier revisions had is deleted, §1.6 #10).
+    Seq: int64<ledgerSeq>
+    Clock: Clock
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+sed -n '69,82p' SageFs.Core/Features/LiveTestingTypes.fs
+echo "=== grugschool ==="; which grugschool; grugschool --version 2>&1 | head -3
+[<Struct; RequireQualifiedAccess>]
+type TestId = TestId of string
+
+module TestId =
+  /// 16 hex chars = 64 bits of entropy from SHA256. Collision probability
+  /// is negligible for projects with < 10^9 tests (birthday bound ~2^32).
+  let create (fullName: string) (framework: TestFramework) =
+    let input = sprintf "%s|%s" fullName (TestFramework.toString framework)
+    let bytes = Encoding.UTF8.GetBytes(input)
+    let hash = SHA256.HashData(bytes)
+    TestId.TestId(Convert.ToHexString(hash).Substring(0, 16))
+
+  let value (TestId.TestId id) = id
+
+=== grugschool ===
+which: no grugschool in (/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.local/share/mise/installs/bun/latest/bin:/home/will/.local/share/mise/installs/go/1.27.4/bin:/home/will/.local/share/mise/installs/uv/latest/.mise-bins:/home/will/.local/share/mise/installs/claude/latest:/home/will/.local/share/mise/installs/codex/latest/bin:/home/will/.local/share/mise/installs/gh/latest/gh_2.104.0_linux_amd64/bin:/home/will/.local/share/mise/installs/node/latest/bin:/home/will/.local/share/mise/installs/opencode/latest/node_modules/.bin:/home/will/.local/share/mise/installs/playwright/latest/node_modules/.bin:/home/will/.local/share/mise/shims:/home/will/.local/share/mise/command-wrappers/bin:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnetup:/home/will/.local/share/dotnetup/dotnet:/home/will/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/bin:/home/will/.local/bin:/opt/cuda/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/home/will/.local/share/bob/nvim-bin:/home/will/.aspire/bin)
+/usr/bin/bash: line 3: grugschool: command not found
+$ cd /home/will/Work/SageFs; grugschool check . 2>&1 | tail -40
+/usr/bin/bash: line 1: grugschool: command not found
+> plan · deepseek-v4.1-flash
+$ ls /tmp/gscheck 2>/dev/null | head; echo "---"; find / -maxdepth 6 -name "grugschool*" -type f 2>/dev/null | grep -v proc | head -20; echo "--- cargo/bin ---"; ls ~/.cargo/bin 2>/dev/null | head -20; ls ~/.local/bin 2>/dev/null | grep -i grug
+SageFs.Core
+---
+/tmp/grugschool_tracked_docs.txt
+/tmp/grugschool-check-after.out
+/tmp/grugschool-check.out
+/tmp/grugschool-check-librarian.out
+/tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/stand-in-cli/grugschool.dll
+/tmp/engine-probe4-b03dc00bef6e4756bc72e879e0811b2b/grugschool.dll
+/tmp/relay-probe-dcdd6d02db46492d864ba97e7b2cd0c4/grugschool.dll
+/tmp/engine-probe3-67a3a03226f0443ba023784e3a350476/grugschool.dll
+/tmp/engine-probe2-4b74bbc43fb2432296f61a83d1f08e60/grugschool.dll
+/tmp/engine-probe-b6e0b0e93c48465abaf32280cded4ac4/grugschool.dll
+/tmp/grug-daemon-69c314b500f043e4b33f866d1128b7cc/stand-in-cli/grugschool.dll
+/tmp/grug-daemon-54f370f269a8443c8545cb0773c62b69/stand-in-cli/grugschool.dll
+/tmp/grugschool-librarian-msg
+/tmp/grugschool-check.err
+/tmp/grugschool-check.json
+/tmp/grugschool-win.out
+/tmp/grugschool-local5.out
+/tmp/grugschool-local4.out
+/tmp/grugschool-local3.out
+/tmp/grugschool-local2.out
+--- cargo/bin ---
+grug-local
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; ~/.cargo/bin/grug-local --help 2>&1 | head -30; echo "=== version ==="; ~/.cargo/bin/grug-local --version 2>&1
+/usr/bin/bash: line 1: /home/will/.cargo/bin/grug-local: No such file or directory
+=== version ===
+/usr/bin/bash: line 1: /home/will/.cargo/bin/grug-local: No such file or directory
+> plan · deepseek-v4.1-flash
+$ ls -la ~/.cargo/bin/ 2>/dev/null; echo "---"; ls -la ~/.cargo 2>/dev/null | head; echo "--- which grug ---"; which grug 2>/dev/null; find /home/will -maxdepth 4 -name "grug-local*" 2>/dev/null | head
+---
+--- which grug ---
+/home/will/.local/bin/grug-local
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; grug-local --help 2>&1 | head -40; echo "=== version ==="; grug-local --version 2>&1
+=== version ===
+> plan · deepseek-v4.1-flash
+$ ls /tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/ 2>/dev/null; echo "---"; ls /tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/stand-in-cli 2>/dev/null | head -20
+alpha
+stand-in-cli
+---
+grugschool.dll
+$ file /home/will/.local/bin/grug-local; head -c 200 /home/will/.local/bin/grug-local | od -c | head -5
+/home/will/.local/bin/grug-local: Bourne-Again shell script, ASCII text executable
+0000000   #   !   /   u   s   r   /   b   i   n   /   e   n   v       b
+0000020   a   s   h  \n   #       g   r   u   g   -   l   o   c   a   l
+0000040   :       t   h   e       t   o   o   l       `   g   r   u   g
+0000060   s   c   h   o   o   l       d   r   a   f   t       -   -   h
+0000100   a   r   n   e   s   s       .   .   .   `       s   t   a   r
+> plan · deepseek-v4.1-flash
+$ cat /home/will/.local/bin/grug-local
+#!/usr/bin/env bash
+# grug-local: the tool `grugschool draft --harness ...` starts.
+#
+# Reads a brief on standard input, sends it to the local Ollama server, and
+# prints the model's reply and nothing else. Four fixes over a bare
+# `ollama run`, each measured against real runs on molina:
+#
+# 1. `ollama run` writes spinner escapes, a "Thinking..." line and cursor codes
+#    to stdout, all of which would land in the topic file. So: HTTP API,
+#    `.response` only, thinking off.
+# 2. A system prompt carrying the rules the failures actually came from:
+#    12 of 59 chapters died on an invalid file name, and the gate rejections
+#    were proof blocks that did not print what they claimed, broken fences,
+#    declared concepts with no quiz behind them, hedges and absence claims.
+# 3. A repair round runs hotter than the first attempt. The first run returned
+#    byte-identical output three times in a row, so two of every three calls
+#    per chapter bought nothing.
+# 4. Mechanical repair of two things the prose parser refuses before it reads a
+#    word: an invalid file name, and a fence or frontmatter left open at the end
+#    of a file (`Prose.extract` ends InFence/InFrontmatter and reports
+#    `unclosed-block` at the opening line). State is tracked per file, reset at
+#    each `=== ... explains ... ===` header, because the engine parses each
+#    file on its own. The body is the model's and still meets every gate.
+#
+#   grugschool draft --harness /home/will/.local/bin/grug-local
+#   GRUGSCHOOL_MODEL=qwen3.5:9b grugschool draft --harness ...
+#
+# Edit this file by writing a sibling and `mv`-ing it over this path. The draft
+# run invokes this script thousands of times; an in-place rewrite can be read
+# half-written and fail a chapter.
+set -euo pipefail
+
+model="${GRUGSCHOOL_MODEL:-gemma4:12b}"
+host="${OLLAMA_HOST:-127.0.0.1:11434}"
+
+prompt="$(cat)"
+
+# A repair brief carries the gate's own findings. Answering it with the same
+# temperature as a fresh attempt is what made the replies identical.
+if printf '%s' "$prompt" | grep -q 'WHAT THE GATE FOUND'; then
+  temperature="1.1"
+else
+  temperature="0.7"
+fi
+
+system_prompt='You write topic files for a grug school: a learning site that teaches one codebase and holds every claim it makes to the code.
+
+FRONTMATTER
+- Keys are only tier, concepts, requires and covers. Any other key is refused.
+- Values are `key: value` on one line. No sentence goes inside frontmatter. Two --- lines, both closed.
+- `tier:` is required, a whole number from 1 to 6.
+- Leave `concepts:` OUT entirely. The gate wants a quiz question behind every concept you list, and this run writes no quizzes, so any listed concept fails the gate.
+- `covers:` names the source files this topic explains, copied exactly as the brief lists them.
+
+FILES
+- Every file starts with exactly: === <name> explains <path> ===
+- <name> is lowercase letters, digits and dashes only: read-exact, not readExact, not read_exact, not a file path. It never starts with project-
+- <path> is a source file named in the brief.
+- Leave one blank line after the closing --- of the frontmatter, before the heading.
+
+EVIDENCE
+- The brief numbers the source of its largest files. A line number you did not read in the brief does not exist for you. Before writing any proof, find those exact lines in the brief numbered source. If you cannot see them there, write no proof and make no claim about that file
+- A proof block holds a command, a line of three hyphens, then those exact lines. Command and output must match the brief character for character, indent included
+- Every claim needs its check: settle it with a proof, or leave the claim out
+- Every code fence copies lines from a repository file exactly, or marks itself invented with the word illustration after the language, as in ```fsharp illustration
+- Every fence is closed before the next block starts. Opened and closed fences must balance
+
+VOICE
+- These words are refused: honest, honestly, genuinely, truly
+- No hedging words: not sure, unsure, probably, likely, maybe, perhaps, i think, could not verify, unverified, not tested, did not run. Say it plainly or leave it out
+- Never claim an absence either. Banned shapes: "Grug find no X", "there is no X", "no evidence", "no record", "nothing shows". An absence is a search nobody kept, so the gate rejects it the same way. Describe what the code does do
+- No bold label at the head of a paragraph. The paragraph can say it
+- Short plain sentences. No marketing words, no stock openers, no closing beat
+
+Reply with the files only, each introduced by === <name> explains <path> ===, and nothing before the first header'
+
+# -d @- is required: without it curl sends a GET and Ollama answers 405.
+reply="$(
+  jq -n \
+    --arg m "$model" \
+    --arg p "$prompt" \
+    --arg s "$system_prompt" \
+    --argjson t "$temperature" \
+    '{model: $m, prompt: $p, system: $s, stream: false, think: false,
+      options: {temperature: $t, top_p: 0.95, repeat_penalty: 1.1, repeat_last_n: 256}}' |
+    curl -sS --max-time 1800 -d @- "http://$host/api/generate"
+)"
+
+if ! printf '%s' "$reply" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  printf 'grug-local: reply was not JSON: %s\n' "$reply" >&2
+  exit 1
+fi
+
+error="$(printf '%s' "$reply" | jq -r '.error // empty')"
+if [ -n "$error" ]; then
+  printf 'grug-local: %s\n' "$error" >&2
+  exit 1
+fi
+
+printf '%s' "$reply" | jq -r '.response' |
+  perl -ne '
+    chomp;
+    $ln++;
+
+    my $line = $_;
+    my $is_header = 0;
+
+    if (/^(===\s*)(\S+)(\s+explains\s+\S+\s*===\s*)$/) {
+      my ($pre, $name, $tail) = ($1, $2, $3);
+      $tail =~ s/\s+$//;
+      my $s = $name;
+      $s =~ s/([a-z0-9])([A-Z])/$1-$2/g;
+      $s =~ s/([A-Z]+)([A-Z][a-z])/$1-$2/g;
+      $s =~ tr/A-Z_/a-z-/;
+      $s =~ s/[^a-z0-9-]+/-/g;
+      $s =~ s/-+/-/g;
+      $s =~ s/^-+//;
+      $s =~ s/-+$//;
+      if ($s =~ /^[a-z0-9]+(?:-[a-z0-9]+)*$/ && $s !~ /^project-/) {
+        $line = "$pre$s$tail";
+      }
+      $is_header = 1;
+    }
+
+    # A new file starts here, so anything the previous file left open closes
+    # first, and the counters reset: the engine gives each file its own parse.
+    if ($is_header) {
+      print "```\n" if $in_f;
+      print "---\n" if $in_fm;
+      $in_f = 0;
+      $in_fm = 0;
+      $ln = 0;
+      print "$line\n";
+      next;
+    }
+
+    my $t0 = $line;
+    $t0 =~ s/^\s+//;
+
+    if ($in_fm) {
+      $in_fm = 0 if $t0 eq "---";
+    } elsif ($in_f) {
+      $in_f = 0 if index($t0, "```") == 0;
+    } else {
+      if ($ln == 1 && $t0 eq "---") { $in_fm = 1; }
+      elsif (index($t0, "```") == 0) { $in_f = 1; }
+    }
+
+    print "$line\n";
+
+    END {
+      print "```\n" if $in_f;
+      print "---\n" if $in_fm;
+    }'
+> plan · deepseek-v4.1-flash
+$ ls /tmp/grugschool-* 2>/dev/null | head -20; echo "=== check.out tail ==="; tail -50 /tmp/grugschool-check.out 2>/dev/null
+/tmp/grugschool-check-after.out
+/tmp/grugschool-check.err
+/tmp/grugschool-check.json
+/tmp/grugschool-check-librarian.out
+/tmp/grugschool-check.out
+/tmp/grugschool-librarian-msg
+/tmp/grugschool-local2.out
+/tmp/grugschool-local3.out
+/tmp/grugschool-local4.out
+/tmp/grugschool-local5.out
+/tmp/grugschool-local.out
+/tmp/grugschool-win.out
+
+/tmp/grugschool-host-docs-cf7957684fd94799b1423acd375ee510:
+
+/tmp/grugschool-host-school-1a73c7cc7c444fc6b2d820c7e7c3013e:
+src
+
+/tmp/grugschool-host-school-4048bb86610c42138f0fefe086ae0acd:
+src
+=== check.out tail ===
+check manifest topics: no .grugschool/manifest.tsv under ., so no row names a topic
+check substance: 6 chapter(s), 0 page row(s), 0 topic(s), 0 quiz question(s)
+check review: 0 drafted page(s), 0 review row(s), 0 finding(s), informational
+check concepts: no .grugschool/topics here, so there is no ladder to hold
+check pedagogy: no .grugschool/topics here, so there are no pages to read
+check page-kinds: no .grugschool/topics here, so there are no pages to read
+check quizzes: no .grugschool/quizzes here, so there are no lists to hold
+check quiz small-sample: 0 quiz(zes) below 5 choice questions over the written 40 percent slot or 50 percent length thresholds (measurement, never red)
+check quiz-whys: no .grugschool/quizzes here, so there are no answers to explain
+check wording: no .grugschool/wording here, so there is nothing to hold
+check exercises: no .grugschool/exercises here, so there are no forms registered
+check citations: no school text under .grugschool/, so there is nothing to hold
+check fences: no school text under .grugschool/, so there is nothing to hold
+check proofs: sandbox: bubblewrap, with no network, an empty home apart from the toolchains, and a writable repository
+check proofs: 0 proof(s) run, 0 held, 0 failed
+check snippets: 0 runnable snippet(s) run, 0 held, 0 failed
+check risks: no .grugschool/topics here, so there is no school to hold
+check levels: no .grugschool/levels.tsv, so pages print the rank alone (informational)
+  write the file to name the six levels, or run grugschool new in a fresh school for a starting one
+check proof depth: every page with a proof ships a body, not just a label
+check analyzers: src/GrugSchool.Cli: 37 finding(s) (SAGE-005 x 23, SAGE-007 x 14)
+check analyzers: src/GrugSchool.Core: 88 finding(s) (SAGE-004 x 2, SAGE-005 x 84, SAGE-007 x 2)
+check analyzers: src/GrugSchool.Daemon: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Host: 6 finding(s) (SAGE-005 x 6)
+check analyzers: src/GrugSchool.Mcp: 0 finding(s) (0)
+check analyzers: src/GrugSchool.Store: 6 finding(s) (SAGE-004 x 3, SAGE-005 x 3)
+check coverage: no .grugschool/coverage/scaffold.tsv and no .grugschool/coverage/arrivals.tsv, so there is nothing the cap bounds
+check engine: no .grugschool/engine.tsv, so no engine is required (informational)
+check storyboards: no .grugschool/storyboards here, so there is no script to hold
+check battles: no .grugschool/battles.txt here, so no battle is declared
+check landing: no .grugschool/landing.md here, so there is no landing to hold
+check roll-in: no .grugschool/manifest.tsv under ., so there is nothing to roll in
+check start page: no .grugschool/start.md, so the first page carries only the engine's welcome (informational)
+  write the entrance: what the repo does, the decisions worth knowing before reading any code, and a diagram or two
+check lay of the land: 7 project(s), 1 language(s): F# (src/GrugSchool.Cli, src/GrugSchool.Core, src/GrugSchool.Daemon, src/GrugSchool.Host, src/GrugSchool.Mcp, src/GrugSchool.Store)
+  contract: .config/dotnet-tools.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: .github/workflows/ci.yml, named by src/GrugSchool.Core, tests/GrugSchool.Tests
+  contract: global.json, named by src/GrugSchool.Cli, src/GrugSchool.Core, tests/GrugSchool.Tests
+check dependencies: 2 hub(s), 0 cycle(s) among the projects (informational, never red)
+  src/GrugSchool.Core is referenced by 5 projects, so a change there reaches all of them
+  src/GrugSchool.Store is referenced by 4 projects, so a change there reaches all of them
+check demon watch: no .grugschool/manifest.tsv, so there are no pages to measure
+check history: 435 commit(s) read (informational, never red)
+  changes most: src/GrugSchool.Core/Render.fs (118 commit(s))
+  changes most: src/GrugSchool.Cli/Program.fs (108 commit(s))
+  changes most: tests/GrugSchool.Tests/RenderTests.fs (108 commit(s))
+  changes together: src/GrugSchool.Core/Render.fs and tests/GrugSchool.Tests/RenderTests.fs (79 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and src/GrugSchool.Core/Render.fs (39 commit(s))
+  changes together: src/GrugSchool.Cli/BuildDoor.fs and tests/GrugSchool.Tests/RenderTests.fs (37 commit(s))
+check no-swallow: 28 site(s) held against 28 debt entry(ies), 0 finding(s)
+> plan · deepseek-v4.1-flash
+$ dotnet tool list -g 2>/dev/null | head -20; echo "=== local tools ==="; cd /home/will/Work/SageFs && dotnet tool list 2>/dev/null | head -20; echo "=== find exe ==="; find /home/will/.dotnet/tools -maxdepth 1 2>/dev/null | head -30
+Package Id        Version                                 Commands         
+---------------------------------------------------------------------------
+aspire.cli        13.6.5                                  aspire           
+dotnet-trace      10.0.750501                             dotnet-trace     
+easydotnet        3.4.38                                  dotnet-easydotnet
+sagefs            0.6.1006-local.1795720903.90e741be      sagefs           
+=== local tools ===
+Package Id            Version      Commands              Manifest                                
+-------------------------------------------------------------------------------------------------
+fsharp-analyzers      0.41.0       fsharp-analyzers      /home/will/Work/SageFs/dotnet-tools.json
+=== find exe ===
+/home/will/.dotnet/tools
+/home/will/.dotnet/tools/.store
+/home/will/.dotnet/tools/dotnet-easydotnet
+/home/will/.dotnet/tools/aspire
+/home/will/.dotnet/tools/dotnet-trace
+/home/will/.dotnet/tools/sagefs
+> plan · deepseek-v4.1-flash
+$ ls -d /home/will/Work/*grug* /home/will/*grug* 2>/dev/null; echo "---"; ls /tmp/grug-daemon-2c00c6646dcb43698da4583ed9939cd1/stand-in-cli/; echo "--- probe dir ---"; ls /tmp/engine-probe-b6e0b0e93c48465abaf32280cded4ac4/ 2>/dev/null | head
+/home/will/Work/grugschool
+/home/will/Work/grugschool-wt
+---
+grugschool.dll
+--- probe dir ---
+grugschool.dll
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/grugschool && ls; echo "=== bin ==="; find . -maxdepth 4 -name "grugschool.dll" 2>/dev/null | head; echo "=== git log ==="; git log --oneline -3 2>/dev/null
+AGENTS.md
+analyzers
+CLAUDE.md
+debt
+demo
+Directory.Build.props
+Directory.Packages.props
+docs
+front-door.png
+front-door-scrolled.png
+front.png
+global.json
+grug-index.png
+grug-lab.png
+GrugSchool.slnx
+lab.png
+LICENSE
+mapline.png
+mapview2.png
+mapview.png
+ops
+README.md
+src
+tests
+=== bin ===
+=== git log ===
+d8b8738 fix(build): remove stale lab model when a school drops its lab
+32b2285 fix(render): omit undeclared lab model and explain unsurved repositories
+cc01cb2 docs(librarian): drop shipped chapter vignettes claim after art fix
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; ls -la .grugschool/exercises .grugschool/koans .grugschool/wording .grugschool/site 2>/dev/null | head -40; echo "=== cold ==="; cat .grugschool/exercises/*.tsv 2>/dev/null
+.grugschool/exercises:
+total 8
+drwxr-xr-x 1 will will  40 Nov  2 21:54 .
+drwxr-xr-x 1 will will 240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will 756 Nov 27 00:40 cold.tsv
+-rw-r--r-- 1 will will 209 Nov  2 21:54 registry.tsv
+
+.grugschool/koans:
+total 0
+drwxr-xr-x 1 will will   0 Nov  2 21:54 .
+drwxr-xr-x 1 will will 240 Nov 27 00:39 ..
+
+.grugschool/site:
+total 4336
+drwxr-xr-x 1 will will    2102 Nov  2 22:36 .
+drwxr-xr-x 1 will will     240 Nov 27 00:39 ..
+-rw-r--r-- 1 will will    4270 Nov  3 09:21 fsharp.min.js
+-rw-r--r-- 1 will will   30041 Nov  3 09:21 grug.css
+-rw-r--r-- 1 will will   17479 Nov  3 09:21 grug.js
+-rw-r--r-- 1 will will  129254 Nov  3 09:21 highlight.min.js
+-rw-r--r-- 1 will will   21578 Nov  3 09:21 index.html
+-rw-r--r-- 1 will will   29394 Nov  3 09:21 lay-of-the-land.html
+-rw-r--r-- 1 will will    1256 Nov  3 09:21 LICENSE-mermaid.txt
+-rw-r--r-- 1 will will    4503 Nov  3 09:21 LICENSE-public-sans.txt
+-rw-r--r-- 1 will will    4314 Nov  3 09:21 LICENSE-source-serif-4.txt
+-rw-r--r-- 1 will will 3572661 Nov  3 09:21 mermaid.min.js
+-rw-r--r-- 1 will will    8500 Nov  3 09:21 project-friction-receiver.html
+-rw-r--r-- 1 will will   93809 Nov  3 09:21 project-sagefs-core.html
+-rw-r--r-- 1 will will   25270 Nov  3 09:21 project-sagefs-demos.html
+-rw-r--r-- 1 will will   10186 Nov  3 09:21 project-sagefs-fsihost.html
+-rw-r--r-- 1 will will    9533 Nov  3 09:21 project-sagefs-gui.html
+-rw-r--r-- 1 will will   11905 Nov  3 09:21 project-sagefs-host.html
+-rw-r--r-- 1 will will   40581 Nov  3 09:21 project-sagefs.html
+-rw-r--r-- 1 will will   43425 Nov  3 09:21 project-sagefs-simulation.html
+-rw-r--r-- 1 will will    8037 Nov  3 09:21 project-sagefs-vscode.html
+-rw-r--r-- 1 will will   22631 Nov  3 09:21 project-sagefs-vscode-src.html
+-rw-r--r-- 1 will will   12910 Nov  3 09:21 project-sagefs-vs-sagefs-visualstudio-core.html
+-rw-r--r-- 1 will will   16904 Nov  3 09:21 project-sagefs-vs-sagefs-visualstudio-editor.html
+-rw-r--r-- 1 will will   22214 Nov  3 09:21 project-sagefs-vs-sagefs-visualstudio.html
+-rw-r--r-- 1 will will    8846 Nov  3 09:21 project-scripts-demos-cohort-orchestrator.html
+=== cold ===
+# One row per cold item: the tier it gates, the concept it proves, and the item that proves it.
+tier	concept	item
+4	one-message	q-one-message
+4	effect-edge	q-effect-edge
+4	bounded-summary	q-bounded-summary
+4	source-bound	q-source-bound
+4	one-morph	q-one-morph
+4	escape-once	q-escape-once
+4	name-the-session	q-name-the-session
+4	theme-vars	q-theme-vars
+4	state-said-once	q-state-said-once
+4	signal-not-morph	q-signal-not-morph
+4	stale-refusal	q-stale-refusal
+4	worker-per-session	q-worker-per-session
+4	typed-refusal	q-typed-refusal
+4	connection-identity	q-connection-identity
+4	fanout-ledger	q-fanout-ledger
+3	settings-before-timeouts	q-settings-before-timeouts
+3	one-port	q-one-port
+3	closed-verbs	q-closed-verbs
+3	fail-closed-sweeps	q-fail-closed-sweeps
+# One row per form this school uses. The engine implements quizzes, koans and boss-battles; a fourth row
+# waits until the owner names a fourth form (docs/plans/exercise-system.md, open decision 1).
+form	what
+$ cd /home/will/Work/SageFs; sed -n '1274,1282p' SageFs.Core/Cohort.fs; echo "=== 2116,2123 ==="; sed -n '2116,2123p' SageFs.Core/Cohort.fs
+let neverPrunesTwin (_now: DateTime) (state: CohortState<'m>) : CohortState<'m> * CohortEvent<'m> list =
+      state, []
+
+  /// Keep `LandingRequest.Settlement` in lock-step with `LandingState` — the
+  /// single place it is written, applied to every command's result.
+  let private stampSettlement (now: DateTime) (state: CohortState<'m>) : CohortState<'m> =
+    let restamp (l: LandingRequest<'m>) : LandingRequest<'m> =
+      match l.State, l.Settlement with
+      | (LandingState.Blocked _ | LandingState.Landed _ | LandingState.Withdrawn), LandingSettlement.Unsettled ->
+=== 2116,2123 ===
+  /// Every command's result passes through `stampSettlement`, so a landing's
+  /// `Settlement` is derived from its `LandingState` in exactly one place and
+  /// no terminal arm above has to stamp (or remember to un-stamp on re-queue).
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+grep -n 'let rewriteProjectFSharpCoreReferences' SageFs.Core/IsolatedFsiSession.fs
+grep -n 'let endsAtSegment' SageFs.Core/Middleware/QualifiedNameMatch.fs
+grep -n 'let create (fullName' SageFs.Core/Features/LiveTestingTypes.fs
+grep -n 'let private readerIdOf' SageFs.Core/Middleware/ValueReadTracking.fs
+grep -n 'let private pathOf' SageFs.Core/Middleware/ValueReadTracking.fs
+grep -n 'let pathForChildren' SageFs.Core/Middleware/HotReloadCore.fs
+grep -n 'let seedPath' SageFs.Core/Middleware/HotReloadCore.fs
+grep -n 'let shouldFallback' SageFs.Core/Features/LiveTestingCycle.fs
+echo "=== PG 44,47 ==="; sed -n '44,47p' SageFs.Core/ProjectLoading.fs
+504:let rewriteProjectFSharpCoreReferences
+19:let endsAtSegment (longer: string) (shorter: string) : bool =
+75:  let create (fullName: string) (framework: TestFramework) =
+93:let private readerIdOf (m: MethodBase) : ReaderId =
+68:let private pathOf (t: Type) : string list =
+83:      let pathForChildren =
+174:  let seedPath (t: Type) : string list =
+195:      let shouldFallback = Array.isEmpty affected && isCompiledFile
+=== PG 44,47 ===
+  /// The project references a FSharp.Compiler.Service that is not the one the host runs on. One process
+  /// holds one, and the host's own code is compiled against the SDK's, so the project's copy cannot
+  /// replace it.
+  | CompilerServiceShadowed of projectVersion: string * hostVersion: string * hostSdk: string
+$ cd /home/will/Work/SageFs
+p() { echo "### $1"; sed -n "$2" "$3" | cat -A | sed 's/\$$//' >/dev/null; sed -n "$2" "$3"; echo "---end---"; }
+p "Cohort 2119,2122" "2119,2122" SageFs.Core/Cohort.fs
+p "WH 390" "390" SageFs.Core/WorkspaceHygiene.fs
+p "WH safeOnly" "$(grep -n 'let safeOnly (current: Plan)' SageFs.Core/WorkspaceHygiene.fs | cut -d: -f1),+4" SageFs.Core/WorkspaceHygiene.fs
+p "WH 1163" "1163,1165" SageFs.Core/WorkspaceHygiene.fs
+p "SM 451,454" "451,454" SageFs.Core/SessionManager.fs
+p "SM 1566" "1566" SageFs.Core/SessionManager.fs
+p "AS 105,108" "105,108" SageFs.Core/AppState.fs
+p "AS 123,124" "123,124" SageFs.Core/AppState.fs
+p "AS 177,180" "177,180" SageFs.Core/AppState.fs
+### Cohort 2119,2122
+sed: -e expression #1, char 9: missing command
+sed: -e expression #1, char 9: missing command
+---end---
+### WH 390
+sed: -e expression #1, char 3: missing command
+sed: -e expression #1, char 3: missing command
+---end---
+### WH safeOnly
+sed: -e expression #1, char 7: missing command
+sed: -e expression #1, char 7: missing command
+---end---
+### WH 1163
+sed: -e expression #1, char 9: missing command
+sed: -e expression #1, char 9: missing command
+---end---
+### SM 451,454
+sed: -e expression #1, char 7: missing command
+sed: -e expression #1, char 7: missing command
+---end---
+### SM 1566
+sed: -e expression #1, char 4: missing command
+sed: -e expression #1, char 4: missing command
+---end---
+### AS 105,108
+sed: -e expression #1, char 7: missing command
+sed: -e expression #1, char 7: missing command
+---end---
+### AS 123,124
+sed: -e expression #1, char 7: missing command
+sed: -e expression #1, char 7: missing command
+---end---
+### AS 177,180
+sed: -e expression #1, char 7: missing command
+sed: -e expression #1, char 7: missing command
+---end---
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+echo "### Cohort 2119,2122"; sed -n '2119,2122p' SageFs.Core/Cohort.fs
+echo "### WH 390"; sed -n '390p' SageFs.Core/WorkspaceHygiene.fs
+echo "### WH safeOnly"; sed -n '1075,1082p' SageFs.Core/WorkspaceHygiene.fs
+echo "### WH 1163,1165"; sed -n '1163,1165p' SageFs.Core/WorkspaceHygiene.fs
+### Cohort 2119,2122
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+### WH 390
+type Confirmation = private ConfirmedSafe of PlanId
+### WH safeOnly
+        match accept roots resolve (pathOf entry.Target) with
+        | Result.Error skip -> Result.Error skip
+        | Result.Ok a ->
+          let removeWorktree = Operation.RemoveWorktree(a, repo, force)
+          match step.Action, mergeOf entry.Standing with
+          | Action.RemoveBranchToo name, Some how -> Result.Ok [ removeWorktree; Operation.DeleteBranch(repo, name, deletion how) ]
+          | _ -> Result.Ok [ removeWorktree ]
+    | Leftover.GateCheckout(_, Registration.WorktreeOf repo) ->
+### WH 1163,1165
+  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
+    let (ConfirmedSafe confirmed) = confirmation
+    match confirmed = plan.Id with
+$ cd /home/will/Work/SageFs
+echo "### SM 451,454"; sed -n '451,454p' SageFs.Core/SessionManager.fs
+echo "### SM 1566"; sed -n '1566p' SageFs.Core/SessionManager.fs
+echo "### AS 105,108"; sed -n '105,108p' SageFs.Core/AppState.fs
+echo "### AS 123,124"; sed -n '123,124p' SageFs.Core/AppState.fs
+echo "### AS 177,180"; sed -n '177,180p' SageFs.Core/AppState.fs
+echo "### LTC 195,203"; sed -n '195,203p' SageFs.Core/Features/LiveTestingCycle.fs
+### SM 451,454
+    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->
+      let publishSnapshot (state: ManagerState) =
+        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
+        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
+### SM 1566
+    (mailbox, fun () -> snapshotRef.Value)
+### AS 105,108
+type SessionPhase =
+  | Initializing of statusMessage: string option
+  | Active of AppState * SessionActivity
+  | Faulted of reason: string
+### AS 123,124
+    | Active (_, Cancelling) -> SessionState.Faulted
+    | Active (_, HostCrashed _) -> SessionState.Faulted
+### AS 177,180
+type QuerySnapshot = {
+  Phase: SessionPhase
+  EvalStats: Affordances.EvalStats
+}
+### LTC 195,203
+      let shouldFallback = Array.isEmpty affected && isCompiledFile
+      let wideAffected,
+          widePrecision,
+          wideReason =
+        match shouldFallback with
+        | true ->
+          state.DiscoveredTests |> Array.map (fun tc -> tc.Id),
+          SelectionPrecision.ConservativeFallback,
+          // Mechanism-neutral (Brief 4): redirectToEvalBuffer may retarget
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+echo "### QNM 19,22"; sed -n '19,22p' SageFs.Core/Middleware/QualifiedNameMatch.fs
+echo "### LTT 75,79"; sed -n '75,79p' SageFs.Core/Features/LiveTestingTypes.fs
+echo "### VRT 93,94"; sed -n '93,94p' SageFs.Core/Middleware/ValueReadTracking.fs
+echo "### VRT 85,86"; sed -n '85,86p' SageFs.Core/Middleware/ValueReadTracking.fs
+echo "### HRC 83,86"; sed -n '83,86p' SageFs.Core/Middleware/HotReloadCore.fs
+echo "### HRC 174,184"; sed -n '174,184p' SageFs.Core/Middleware/HotReloadCore.fs
+echo "### IFI 504,508"; sed -n '504,508p' SageFs.Core/IsolatedFsiSession.fs
+### QNM 19,22
+let endsAtSegment (longer: string) (shorter: string) : bool =
+  String.Equals(longer, shorter, StringComparison.Ordinal)
+  || (longer.Length > shorter.Length
+      && longer.EndsWith("." + shorter, StringComparison.Ordinal))
+### LTT 75,79
+  let create (fullName: string) (framework: TestFramework) =
+    let input = sprintf "%s|%s" fullName (TestFramework.toString framework)
+    let bytes = Encoding.UTF8.GetBytes(input)
+    let hash = SHA256.HashData(bytes)
+    TestId.TestId(Convert.ToHexString(hash).Substring(0, 16))
+### VRT 93,94
+let private readerIdOf (m: MethodBase) : ReaderId =
+  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken
+### VRT 85,86
+let valueKeyOf (getter: MethodInfo) : string =
+  String.concat "." (pathOf getter.DeclaringType @ [ getter.Name.Substring "get_".Length ])
+### HRC 83,86
+      let pathForChildren =
+        match SageFs.FsiNaming.isDynamicModuleSegment t.Name with
+        | true -> currentPath
+        | false -> t.Name :: currentPath
+### HRC 174,184
+  let seedPath (t: Type) : string list =
+    match t.Namespace with
+    | null | "" -> []
+    | ns ->
+      ns.Split('.')
+      // Same rule, same reason as `pathForChildren` above: a `Contains` here
+      // drops a user namespace segment like `Acme.FSI_Adapters` from the
+      // qualified name and silently disables hot reload for everything in it.
+      |> Array.filter (fun seg -> not (SageFs.FsiNaming.isDynamicModuleSegment seg))
+      |> Array.rev
+      |> Array.toList
+### IFI 504,508
+let rewriteProjectFSharpCoreReferences
+    (logger: ILogger)
+    (hostFSharpCore: string)
+    (sln: SageFs.ProjectLoading.Solution)
+    : FSharpCoreRewrites =
+$ cd /home/will/Work/SageFs; grep -n "safeOnly" SageFs.Core/WorkspaceHygiene.fs | head; echo "---"; sed -n '1096,1102p' SageFs.Core/WorkspaceHygiene.fs
+1025:  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
+---
+    | Leftover.StaleBranch(_, repo) ->
+      match entry.Target, mergeOf entry.Standing with
+      | Target.GitBranch(_, name), Some how -> Result.Ok [ Operation.DeleteBranch(repo, name, deletion how) ]
+      | _ -> Result.Error(SkipReason.LookFailed "no merge evidence for the branch")
+
+  /// What a step comes to once its target has been looked at again: settled without touching anything, or a list of
+  /// operations to carry out. The decision is the same for a run that waits on its effects and one that awaits them,
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; grep -n "let isDynamicModuleSegment" -A8 SageFs.Core/FsiNaming.fs
+66:let isDynamicModuleSegment (segment: string) : bool =
+67-  match isNull segment with
+68-  | true -> false
+69-  | false ->
+70-    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)
+71-    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+72-
+73-/// The path segment FSI gives submission `fragmentId`.
+74-///
+$ cd /home/will/Work/SageFs; sed -n '1025,1029p' SageFs.Core/WorkspaceHygiene.fs
+let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
+    match current.Id = shown with
+    | true -> Result.Ok(ConfirmedSafe shown)
+    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+chk() { printf "%-42s %-30s " "$1" "$2"; c=$(grep -cF -- "$2" "$1"); echo "count=$c"; }
+chk SageFs.Core/Cohort.fs "entropy: Entropy) (state"
+chk SageFs.Core/Cohort.fs "let decide (clock: Clock)"
+chk SageFs.Core/WorkspaceHygiene.fs "of PlanId"
+chk SageFs.Core/SessionManager.fs "MailboxProcessor<SessionCommand>.Start"
+chk SageFs.Core/SessionManager.fs "snapshotRef.Value"
+chk SageFs.Core/AppState.fs "type QuerySnapshot = {"
+chk SageFs.Core/AppState.fs "EvalStats: Affordances.EvalStats"
+chk SageFs.Core/AppState.fs "Active (_, Cancelling) -> SessionState.Faulted"
+chk SageFs.Core/Features/LiveTestingCycle.fs "shouldFallback = Array.isEmpty affected"
+chk SageFs.Core/Features/LiveTestingCycle.fs "SelectionPrecision.ConservativeFallback,"
+chk SageFs.Core/ProjectLoading.fs "CompilerServiceShadowed"
+chk SageFs.Core/ProjectLoading.fs "one the host runs on"
+chk SageFs.Core/Middleware/QualifiedNameMatch.fs "endsAtSegment"
+chk SageFs.Core/Middleware/QualifiedNameMatch.fs 'longer.EndsWith("." + shorter'
+chk SageFs.Core/IsolatedFsiSession.fs "rewriteProjectFSharpCoreReferences"
+chk SageFs.Core/FsiNaming.fs "isDynamicModuleSegment"
+SageFs.Core/Cohort.fs                      entropy: Entropy) (state       count=2
+SageFs.Core/Cohort.fs                      let decide (clock: Clock)      count=1
+SageFs.Core/WorkspaceHygiene.fs            of PlanId                      count=1
+SageFs.Core/SessionManager.fs              MailboxProcessor<SessionCommand>.Start count=1
+SageFs.Core/SessionManager.fs              snapshotRef.Value              count=3
+SageFs.Core/AppState.fs                    type QuerySnapshot = {         count=1
+SageFs.Core/AppState.fs                    EvalStats: Affordances.EvalStats count=1
+SageFs.Core/AppState.fs                    Active (_, Cancelling) -> SessionState.Faulted count=1
+SageFs.Core/Features/LiveTestingCycle.fs   shouldFallback = Array.isEmpty affected count=1
+SageFs.Core/Features/LiveTestingCycle.fs   SelectionPrecision.ConservativeFallback, count=2
+SageFs.Core/ProjectLoading.fs              CompilerServiceShadowed        count=2
+SageFs.Core/ProjectLoading.fs              one the host runs on           count=1
+SageFs.Core/Middleware/QualifiedNameMatch.fs endsAtSegment                  count=1
+SageFs.Core/Middleware/QualifiedNameMatch.fs longer.EndsWith("." + shorter  count=1
+SageFs.Core/IsolatedFsiSession.fs          rewriteProjectFSharpCoreReferences count=3
+SageFs.Core/FsiNaming.fs                   isDynamicModuleSegment         count=5
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+chk() { printf "%-46s " "$2"; grep -cF -- "$2" "$1"; }
+chk SageFs.Core/SessionManager.fs "fun () -> snapshotRef.Value)="
+chk SageFs.Core/SessionManager.fs "fun () -> snapshotRef.Value)"
+chk SageFs.Core/ProjectLoading.fs "| CompilerServiceShadowed of projectVersion:"
+chk SageFs.Core/IsolatedFsiSession.fs "let rewriteProjectFSharpCoreReferences"
+chk SageFs.Core/FsiNaming.fs "let isDynamicModuleSegment"
+echo "--- contexts ---"
+grep -n "snapshotRef.Value" SageFs.Core/SessionManager.fs
+grep -n "rewriteProjectFSharpCoreReferences" SageFs.Core/IsolatedFsiSession.fs
+grep -n "isDynamicModuleSegment" SageFs.Core/FsiNaming.fs
+fun () -> snapshotRef.Value)=                  0
+fun () -> snapshotRef.Value)                   1
+| CompilerServiceShadowed of projectVersion:   1
+let rewriteProjectFSharpCoreReferences         1
+let isDynamicModuleSegment                     1
+--- contexts ---
+380:        let current = snapshotRef.Value
+1363:              (fun () -> Map.tryFind id snapshotRef.Value.Sessions |> Option.map (fun info -> info.Status))
+1566:    (mailbox, fun () -> snapshotRef.Value)
+504:let rewriteProjectFSharpCoreReferences
+693:/// here for the same reason (see `rewriteProjectFSharpCoreReferences`).
+699:    let rewrites = rewriteProjectFSharpCoreReferences logger fsharpCore sln
+66:let isDynamicModuleSegment (segment: string) : bool =
+79:/// `isDynamicModuleSegment` tests "all digits" rather than "four digits".
+105:  | head :: rest when not rest.IsEmpty && isDynamicModuleSegment head -> rest
+133:  | head :: _ -> isDynamicModuleSegment head
+143:/// module does not mirror upstream exactly: `isDynamicModuleSegment` gets its
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; sed -n '10,13p' SageFs.Core/Cohort.fs; echo "..."; sed -n '2140,2150p' SageFs.Core/Cohort.fs; echo "=== ledger type ==="; grep -n "type LedgerEntry" -A6 SageFs.Core/Cohort.fs | head -12
+/// state; `project` turns a ledger head plus session snapshots into the flat,
+/// index-aligned `CohortFrame` read model. No IO, no `DateTime.UtcNow`, no
+/// `Guid.NewGuid()` anywhere in this file — time and randomness are parameters, so
+/// every race a caller can construct is a reproducible, shrinkable test input.
+...
+
+  /// A recorded entry `decide` now REFUSES, so replay skipped it. Carries which row and why, because a skipped row
+  /// is state the live owner once held that this replay does not.
+  type DroppedEntry<'m> = {
+    DroppedSeq: int64<ledgerSeq>
+    DroppedCommand: CohortCommand<'m>
+    Refusal: CohortError<'m>
+  }
+
+  /// A recorded entry `decide` still accepts but now answers with DIFFERENT events than the ledger recorded. This is
+  /// how a change to a policy the ledger does not store shows up: `Tick` derives who has gone silent from
+=== ledger type ===
+2126:  type LedgerEntry<'m> = {
+2127-    /// Dense, cohort-monotonic; also the `CohortFrame.Version` (§5.2, §5.7 — the
+2128-    /// separate frame-version counter earlier revisions had is deleted, §1.6 #10).
+2129-    Seq: int64<ledgerSeq>
+2130-    Clock: Clock
+2131-    Entropy: Entropy
+2132-    Command: CohortCommand<'m>
+$ cd /home/will/Work/SageFs; grep -n "let replay\|let project\b\|let project (" SageFs.Core/Cohort.fs | head; echo "---"; grep -rn "decide.*reproducible\|CohortPropertiesTests\|shrink" SageFs.Tests --include=*.fs -l | head -5
+2187:  let replayAuditIn (scope: CohortScope) (entries: LedgerEntry<'m> list) : ReplayAudit<'m> =
+2207:  let replayIn (scope: CohortScope) (entries: LedgerEntry<'m> list) : CohortState<'m> =
+2215:  let replay (entries: LedgerEntry<'m> list) : CohortState<'m> = replayIn CohortScope.Machine entries
+2219:  let replayHeadIn (scope: CohortScope) (entries: LedgerEntry<'m> list) : LedgerHead<'m> =
+2222:  let replayHead (entries: LedgerEntry<'m> list) : LedgerHead<'m> = replayHeadIn CohortScope.Machine entries
+2362:  let project (head: LedgerHead<'m>) (snapshots: SessionSnapshot<'m>[]) : CohortFrame<'m> =
+---
+SageFs.Tests/ArchitectureTests.fs
+SageFs.Tests/CellGridTests.fs
+SageFs.Tests/CompilationContextPropertyTests.fs
+SageFs.Tests/DaemonResumeOutcomeTests.fs
+SageFs.Tests/DashboardTestStatusGridTests.fs
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+for spec in "2119,2122:SageFs.Core/Cohort.fs" "2215,2215:SageFs.Core/Cohort.fs" "2126,2132:SageFs.Core/Cohort.fs"; do
+  r="${spec%%:*}"; f="${spec#*:}"; echo "### $f $r"
+  sed -n "${r}p" "$f" | sed -e 's/[[:space:]]*$/|/' 
+done
+### SageFs.Core/Cohort.fs 2119,2122
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)|
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =|
+    decideRaw clock entropy state command|
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)|
+### SageFs.Core/Cohort.fs 2215,2215
+  let replay (entries: LedgerEntry<'m> list) : CohortState<'m> = replayIn CohortScope.Machine entries|
+### SageFs.Core/Cohort.fs 2126,2132
+  type LedgerEntry<'m> = {|
+    /// Dense, cohort-monotonic; also the `CohortFrame.Version` (§5.2, §5.7 — the|
+    /// separate frame-version counter earlier revisions had is deleted, §1.6 #10).|
+    Seq: int64<ledgerSeq>|
+    Clock: Clock|
+    Entropy: Entropy|
+    Command: CohortCommand<'m>|
+$ cd /home/will/Work/SageFs
+for spec in "390,390:SageFs.Core/WorkspaceHygiene.fs" "1025,1028:SageFs.Core/WorkspaceHygiene.fs" "1163,1165:SageFs.Core/WorkspaceHygiene.fs" "451,454:SageFs.Core/SessionManager.fs" "1566,1566:SageFs.Core/SessionManager.fs" "177,180:SageFs.Core/AppState.fs" "105,108:SageFs.Core/AppState.fs" "123,124:SageFs.Core/AppState.fs" "195,203:SageFs.Core/Features/LiveTestingCycle.fs"; do
+  r="${spec%%:*}"; f="${spec#*:}"; echo "### $f $r"
+  sed -n "${r}p" "$f" | sed -e 's/[[:space:]]*$/|/'
+done
+### SageFs.Core/WorkspaceHygiene.fs 390,390
+type Confirmation = private ConfirmedSafe of PlanId|
+### SageFs.Core/WorkspaceHygiene.fs 1025,1028
+  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =|
+    match current.Id = shown with|
+    | true -> Result.Ok(ConfirmedSafe shown)|
+    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))|
+### SageFs.Core/WorkspaceHygiene.fs 1163,1165
+  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =|
+    let (ConfirmedSafe confirmed) = confirmation|
+    match confirmed = plan.Id with|
+### SageFs.Core/SessionManager.fs 451,454
+    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->|
+      let publishSnapshot (state: ManagerState) =|
+        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }|
+        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions|
+### SageFs.Core/SessionManager.fs 1566,1566
+    (mailbox, fun () -> snapshotRef.Value)|
+### SageFs.Core/AppState.fs 177,180
+type QuerySnapshot = {|
+  Phase: SessionPhase|
+  EvalStats: Affordances.EvalStats|
+}|
+### SageFs.Core/AppState.fs 105,108
+type SessionPhase =|
+  | Initializing of statusMessage: string option|
+  | Active of AppState * SessionActivity|
+  | Faulted of reason: string|
+### SageFs.Core/AppState.fs 123,124
+    | Active (_, Cancelling) -> SessionState.Faulted|
+    | Active (_, HostCrashed _) -> SessionState.Faulted|
+### SageFs.Core/Features/LiveTestingCycle.fs 195,203
+      let shouldFallback = Array.isEmpty affected && isCompiledFile|
+      let wideAffected,|
+          widePrecision,|
+          wideReason =|
+        match shouldFallback with|
+        | true ->|
+          state.DiscoveredTests |> Array.map (fun tc -> tc.Id),|
+          SelectionPrecision.ConservativeFallback,|
+          // Mechanism-neutral (Brief 4): redirectToEvalBuffer may retarget|
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs
+for spec in "2129,2132:SageFs.Core/Cohort.fs" "83,86:SageFs.Core/Middleware/HotReloadCore.fs" "19,22:SageFs.Core/Middleware/QualifiedNameMatch.fs" "174,184:SageFs.Core/Middleware/HotReloadCore.fs" "75,79:SageFs.Core/Features/LiveTestingTypes.fs" "93,94:SageFs.Core/Middleware/ValueReadTracking.fs" "85,86:SageFs.Core/Middleware/ValueReadTracking.fs" "44,47:SageFs.Core/ProjectLoading.fs" "504,508:SageFs.Core/IsolatedFsiSession.fs"; do
+  r="${spec%%:*}"; f="${spec#*:}"; echo "### $f $r"
+  sed -n "${r}p" "$f" | sed -e 's/[[:space:]]*$/|/'
+done
+### SageFs.Core/Cohort.fs 2129,2132
+    Seq: int64<ledgerSeq>|
+    Clock: Clock|
+    Entropy: Entropy|
+    Command: CohortCommand<'m>|
+### SageFs.Core/Middleware/HotReloadCore.fs 83,86
+      let pathForChildren =|
+        match SageFs.FsiNaming.isDynamicModuleSegment t.Name with|
+        | true -> currentPath|
+        | false -> t.Name :: currentPath|
+### SageFs.Core/Middleware/QualifiedNameMatch.fs 19,22
+let endsAtSegment (longer: string) (shorter: string) : bool =|
+  String.Equals(longer, shorter, StringComparison.Ordinal)|
+  || (longer.Length > shorter.Length|
+      && longer.EndsWith("." + shorter, StringComparison.Ordinal))|
+### SageFs.Core/Middleware/HotReloadCore.fs 174,184
+  let seedPath (t: Type) : string list =|
+    match t.Namespace with|
+    | null | "" -> []|
+    | ns ->|
+      ns.Split('.')|
+      // Same rule, same reason as `pathForChildren` above: a `Contains` here|
+      // drops a user namespace segment like `Acme.FSI_Adapters` from the|
+      // qualified name and silently disables hot reload for everything in it.|
+      |> Array.filter (fun seg -> not (SageFs.FsiNaming.isDynamicModuleSegment seg))|
+      |> Array.rev|
+      |> Array.toList|
+### SageFs.Core/Features/LiveTestingTypes.fs 75,79
+  let create (fullName: string) (framework: TestFramework) =|
+    let input = sprintf "%s|%s" fullName (TestFramework.toString framework)|
+    let bytes = Encoding.UTF8.GetBytes(input)|
+    let hash = SHA256.HashData(bytes)|
+    TestId.TestId(Convert.ToHexString(hash).Substring(0, 16))|
+### SageFs.Core/Middleware/ValueReadTracking.fs 93,94
+let private readerIdOf (m: MethodBase) : ReaderId =|
+  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken|
+### SageFs.Core/Middleware/ValueReadTracking.fs 85,86
+let valueKeyOf (getter: MethodInfo) : string =|
+  String.concat "." (pathOf getter.DeclaringType @ [ getter.Name.Substring "get_".Length ])|
+### SageFs.Core/ProjectLoading.fs 44,47
+  /// The project references a FSharp.Compiler.Service that is not the one the host runs on. One process|
+  /// holds one, and the host's own code is compiled against the SDK's, so the project's copy cannot|
+  /// replace it.|
+  | CompilerServiceShadowed of projectVersion: string * hostVersion: string * hostSdk: string|
+### SageFs.Core/IsolatedFsiSession.fs 504,508
+let rewriteProjectFSharpCoreReferences|
+    (logger: ILogger)|
+    (hostFSharpCore: string)|
+    (sln: SageFs.ProjectLoading.Solution)|
+    : FSharpCoreRewrites =|
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; sed -n '156,157p' SageFs.Core/Features/LiveTestingExecutors.fs | sed -e 's/[[:space:]]*$/|/'; echo "=== 170,172 ==="; sed -n '170,172p' SageFs.Core/Features/LiveTestingExecutors.fs | sed -e 's/[[:space:]]*$/|/'; echo "=== normalizer ==="; grep -n "normalizeReflectionFullName" SageFs.Core/FsiNaming.fs | head
+let normalizeTypeFullName (name: string) : string =|
+    SageFs.FsiNaming.normalizeReflectionFullName name|
+=== 170,172 ===
+    : TestCase =|
+    let fullName = sprintf "%s.%s" (normalizeTypeFullName declaringTypeFullName) methodName|
+    { Id = TestId.create fullName framework|
+=== normalizer ===
+115:let normalizeReflectionFullName (fullName: string) : string =
+> plan · deepseek-v4.1-flash
+$ cd /home/will/Work/SageFs; sed -n '66,71p' SageFs.Core/FsiNaming.fs | sed -e 's/[[:space:]]*$/|/'
+let isDynamicModuleSegment (segment: string) : bool =|
+  match isNull segment with|
+  | true -> false|
+  | false ->|
+    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)|
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit|
+> plan · deepseek-v4.1-flash

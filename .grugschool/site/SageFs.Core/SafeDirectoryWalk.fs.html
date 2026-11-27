@@ -1,0 +1,173 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/SafeDirectoryWalk.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/SafeDirectoryWalk.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  open System.IO
+<a id="L5"></a>   5  
+<a id="L6"></a>   6  /// A bounded, symlink-cycle-proof directory walk — the primitive
+<a id="L7"></a>   7  /// `.fsproj`/`.fs` discovery should have been built on from the start.
+<a id="L8"></a>   8  ///
+<a id="L9"></a>   9  /// The incident this exists for: the daemon&#39;s own RSS climbing ~2GB/minute
+<a id="L10"></a>  10  /// with zero sessions, project-independent, worst when started from $HOME.
+<a id="L11"></a>  11  /// The live process dump found the cause — a `System.String` 3,000+
+<a id="L12"></a>  12  /// characters long and growing, its `gcroot` a live thread inside
+<a id="L13"></a>  13  /// `List.collect`, walking `~/.local/share/Steam/steamapps/compatdata/.../
+<a id="L14"></a>  14  /// dosdevices/z:` — Wine maps that `z:` entry to `/`, so the walk goes
+<a id="L15"></a>  15  /// Steam -&gt; dosdevices/z: -&gt; / -&gt; home -&gt; .local -&gt; share -&gt; Steam -&gt;
+<a id="L16"></a>  16  /// forever, manufacturing an ever-longer path string on every lap.
+<a id="L17"></a>  17  /// `Directory.EnumerateFiles(_, _, SearchOption.AllDirectories)` follows
+<a id="L18"></a>  18  /// directory symlinks with no cycle detection at all, and the three call
+<a id="L19"></a>  19  /// sites that used it (`DashboardTypes.discoverProjects`,
+<a id="L20"></a>  20  /// `Mcp.fs`&#39;s private `discoverProjects`, `DaemonMode.fs`&#39;s tree-sitter
+<a id="L21"></a>  21  /// file scan) all filtered noise (bin/obj/.git/...) AFTER the walk
+<a id="L22"></a>  22  /// finished, which discards unwanted results but never stops the walk
+<a id="L23"></a>  23  /// itself from reaching them.
+<a id="L24"></a>  24  module SafeDirectoryWalk =
+<a id="L25"></a>  25  
+<a id="L26"></a>  26    /// Caps for one walk: this repo&#39;s own worktree-laden checkout is ~1,300
+<a id="L27"></a>  27    /// entries, 15 levels deep, so these are generous for any real project
+<a id="L28"></a>  28    /// tree while still bounding a walk that starts somewhere unbounded (a
+<a id="L29"></a>  29    /// user&#39;s $HOME is not a project tree) or that somehow still reaches a
+<a id="L30"></a>  30    /// cycle these defenses didn&#39;t catch.
+<a id="L31"></a>  31    type Bounds = {
+<a id="L32"></a>  32      /// Refuse to descend more than this many directory levels below the root.
+<a id="L33"></a>  33      MaxDepth: int
+<a id="L34"></a>  34      /// Refuse to examine more than this many directory entries in total
+<a id="L35"></a>  35      /// (directories and files together, summed across the whole walk).
+<a id="L36"></a>  36      MaxEntries: int
+<a id="L37"></a>  37    }
+<a id="L38"></a>  38  
+<a id="L39"></a>  39    module Bounds =
+<a id="L40"></a>  40      let standard : Bounds = { MaxDepth = 64; MaxEntries = 50000 }
+<a id="L41"></a>  41  
+<a id="L42"></a>  42    /// What a walk actually saw. `Truncated` must be surfaced to the caller,
+<a id="L43"></a>  43    /// never swallowed — trusting a truncated `Files` list as if it were
+<a id="L44"></a>  44    /// complete is the same failure mode as having no bound at all, just a
+<a id="L45"></a>  45    /// quieter one. A caller that cares should say so (a log line, a status
+<a id="L46"></a>  46    /// field), not silently ship a partial answer as gospel.
+<a id="L47"></a>  47    type Result = {
+<a id="L48"></a>  48      Files: string list
+<a id="L49"></a>  49      Truncated: bool
+<a id="L50"></a>  50    }
+<a id="L51"></a>  51  
+<a id="L52"></a>  52    /// Whether `dir` is itself a symlink (a directory reparse point) — never
+<a id="L53"></a>  53    /// descended into, full stop. This alone stops the Steam/Wine case: `z:`
+<a id="L54"></a>  54    /// is a symlink to `/`, so the walk simply never follows it. Checked
+<a id="L55"></a>  55    /// against `DirectoryInfo.LinkTarget`, which is `null` for an ordinary
+<a id="L56"></a>  56    /// directory and non-null for a symlink regardless of whether its target
+<a id="L57"></a>  57    /// exists or is itself a loop. Public: `FileWatcher.watchableDirs` walks
+<a id="L58"></a>  58    /// directories (not files) for a different reason (seeding a watch, not
+<a id="L59"></a>  59    /// finding projects) but has the exact same symlink-cycle exposure, so it
+<a id="L60"></a>  60    /// reuses this same one-line defense rather than a second copy of it.
+<a id="L61"></a>  61    let isSymlinkDir (dir: string) : bool =
+<a id="L62"></a>  62      try
+<a id="L63"></a>  63        not (isNull (DirectoryInfo(dir).LinkTarget))
+<a id="L64"></a>  64      with _ -&gt;
+<a id="L65"></a>  65        // Can&#39;t tell — refuse to descend rather than risk it. A directory we
+<a id="L66"></a>  66        // can&#39;t even stat is not one we can safely walk into.
+<a id="L67"></a>  67        true
+<a id="L68"></a>  68  
+<a id="L69"></a>  69    /// Walk `root` for files matching `isWanted` (given the file&#39;s full
+<a id="L70"></a>  70    /// path), pruning a subtree BEFORE descending into it via `prune` (given
+<a id="L71"></a>  71    /// a candidate subdirectory&#39;s full path) rather than filtering results
+<a id="L72"></a>  72    /// after a full recursive enumeration — the whole point: an excluded
+<a id="L73"></a>  73    /// subtree costs one `Directory.GetDirectories` call, not however many
+<a id="L74"></a>  74    /// files live under it, and a symlink cycle a caller would otherwise
+<a id="L75"></a>  75    /// wander into is never entered at all.
+<a id="L76"></a>  76    ///
+<a id="L77"></a>  77    /// Two independent defenses against cycles, because either one alone has
+<a id="L78"></a>  78    /// a gap the other closes: `isSymlinkDir` refuses to follow ANY
+<a id="L79"></a>  79    /// directory symlink (covers Wine&#39;s `z:` and every ordinary symlink
+<a id="L80"></a>  80    /// loop), and `visited` tracks every directory&#39;s own canonical
+<a id="L81"></a>  81    /// (`Path.GetFullPath`, case-insensitive) path across the WHOLE walk —
+<a id="L82"></a>  82    /// so two different logical paths that resolve to the same real
+<a id="L83"></a>  83    /// directory (a bind mount, `..`-shaped traversal) are only ever entered
+<a id="L84"></a>  84    /// once, even if neither one is itself a symlink.
+<a id="L85"></a>  85    ///
+<a id="L86"></a>  86    /// `bounds` caps depth and total entries examined so a walk that starts
+<a id="L87"></a>  87    /// somewhere genuinely unbounded, or reaches a cycle neither defense
+<a id="L88"></a>  88    /// above catches, terminates on its own and says so via `Truncated`
+<a id="L89"></a>  89    /// rather than running until something else (the process&#39;s own memory)
+<a id="L90"></a>  90    /// stops it.
+<a id="L91"></a>  91    let walkFiles
+<a id="L92"></a>  92      (root: string)
+<a id="L93"></a>  93      (isWanted: string -&gt; bool)
+<a id="L94"></a>  94      (prune: string -&gt; bool)
+<a id="L95"></a>  95      (bounds: Bounds)
+<a id="L96"></a>  96      : Result =
+<a id="L97"></a>  97      let visited = Collections.Generic.HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase)
+<a id="L98"></a>  98      let matched = ResizeArray&lt;string&gt;()
+<a id="L99"></a>  99      let mutable examined = 0
+<a id="L100"></a> 100      let mutable truncated = false
+<a id="L101"></a> 101  
+<a id="L102"></a> 102      let rec walk (dir: string) (depth: int) =
+<a id="L103"></a> 103        if truncated then
+<a id="L104"></a> 104          ()
+<a id="L105"></a> 105        elif depth &gt; bounds.MaxDepth then
+<a id="L106"></a> 106          truncated &lt;- true
+<a id="L107"></a> 107        elif examined &gt;= bounds.MaxEntries then
+<a id="L108"></a> 108          truncated &lt;- true
+<a id="L109"></a> 109        else
+<a id="L110"></a> 110          let full = try Path.GetFullPath dir with _ -&gt; dir
+<a id="L111"></a> 111          match visited.Add full with
+<a id="L112"></a> 112          | false -&gt;
+<a id="L113"></a> 113            // Already walked this real directory via some other path —
+<a id="L114"></a> 114            // a cycle, or two logical paths landing on the same place.
+<a id="L115"></a> 115            // Either way, walking it again cannot find anything new.
+<a id="L116"></a> 116            ()
+<a id="L117"></a> 117          | true -&gt;
+<a id="L118"></a> 118            let entries =
+<a id="L119"></a> 119              try Directory.GetFileSystemEntries dir
+<a id="L120"></a> 120              with _ -&gt; [||]
+<a id="L121"></a> 121            let mutable i = 0
+<a id="L122"></a> 122            while not truncated &amp;&amp; i &lt; entries.Length do
+<a id="L123"></a> 123              let entry = entries.[i]
+<a id="L124"></a> 124              i &lt;- i + 1
+<a id="L125"></a> 125              examined &lt;- examined + 1
+<a id="L126"></a> 126              if examined &gt; bounds.MaxEntries then
+<a id="L127"></a> 127                truncated &lt;- true
+<a id="L128"></a> 128              else
+<a id="L129"></a> 129                let isDir = try Directory.Exists entry with _ -&gt; false
+<a id="L130"></a> 130                match isDir with
+<a id="L131"></a> 131                | true -&gt;
+<a id="L132"></a> 132                  match isSymlinkDir entry || prune entry with
+<a id="L133"></a> 133                  | true -&gt; ()
+<a id="L134"></a> 134                  | false -&gt; walk entry (depth + 1)
+<a id="L135"></a> 135                | false -&gt;
+<a id="L136"></a> 136                  if isWanted entry then matched.Add entry
+<a id="L137"></a> 137  
+<a id="L138"></a> 138      walk root 0
+<a id="L139"></a> 139      { Files = matched |&gt; List.ofSeq
+<a id="L140"></a> 140        Truncated = truncated }
+<a id="L141"></a> 141  
+<a id="L142"></a> 142    /// Directory names no source walk enters: build output, version control and package caches. A
+<a id="L143"></a> 143    /// subtree under one of these is never listed, because `obj/` alone can hold more files than the
+<a id="L144"></a> 144    /// project it belongs to, and a symlinked `node_modules` can lead out of the tree.
+<a id="L145"></a> 145    let buildAndVcsDirNames : Set&lt;string&gt; = Set.ofList [ &quot;bin&quot;; &quot;obj&quot;; &quot;.git&quot;; &quot;node_modules&quot; ]
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    /// A `prune` for `walkFiles` that refuses the directories in `buildAndVcsDirNames`, judged on the
+<a id="L148"></a> 148    /// candidate&#39;s own name so the answer does not depend on where the root sits.
+<a id="L149"></a> 149    let isBuildOrVcsDir (dir: string) : bool =
+<a id="L150"></a> 150      let name = Path.GetFileName(dir.TrimEnd(&#39;/&#39;, &#39;\\&#39;))
+<a id="L151"></a> 151      buildAndVcsDirNames |&gt; Set.exists (fun noise -&gt; String.Equals(noise, name, StringComparison.OrdinalIgnoreCase))
+<a id="L152"></a> 152  
+<a id="L153"></a> 153    /// The files under `root` whose name ends in one of `extensions` (for example `&quot;.fs&quot;`), found by a
+<a id="L154"></a> 154    /// `walkFiles` that prunes with `prune` before it descends. The standard bounds apply; a caller
+<a id="L155"></a> 155    /// reads `Truncated` and says so.
+<a id="L156"></a> 156    let sourceFiles (extensions: string list) (prune: string -&gt; bool) (root: string) : Result =
+<a id="L157"></a> 157      let isSource (path: string) =
+<a id="L158"></a> 158        extensions |&gt; List.exists (fun extension -&gt; path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+<a id="L159"></a> 159      walkFiles root isSource prune Bounds.standard
+<a id="L160"></a> 160  
+<a id="L161"></a> 161    /// `sourceFiles`, for a caller that only wants the list: a walk that hit its bound says so in the
+<a id="L162"></a> 162    /// log and answers with what it found, so a partial answer is never presented as a whole one.
+<a id="L163"></a> 163    let sourceFileList (extensions: string list) (prune: string -&gt; bool) (root: string) : string list =
+<a id="L164"></a> 164      let result = sourceFiles extensions prune root
+<a id="L165"></a> 165      if result.Truncated then
+<a id="L166"></a> 166        Utils.Log.warn &quot;[SafeDirectoryWalk] The source walk in %s hit its depth/entry bound, so some files may be missing. %s is probably not a project tree.&quot; root root
+<a id="L167"></a> 167      result.Files
+<a id="L168"></a> 168  
+</pre></body></html>

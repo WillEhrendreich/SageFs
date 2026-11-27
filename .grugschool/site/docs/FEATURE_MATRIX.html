@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs Feature Matrix</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-feature-matrix">SageFs Feature Matrix</h1>
+<p>The product surfaces are the web dashboard, editor integrations (VS Code and Neovim), and MCP.</p>
+<p>Raylib application and game projects are supported too. The demos in <code>samples/demos/</code> show SageFs
+providing live development for Raylib projects.</p>
+<blockquote>
+<p><strong>Legend</strong>: Supported = dedicated client experience | Shared = available through the daemon or MCP | Partial = client support is incomplete | N/A = not meaningful for that client</p>
+</blockquote>
+<h2 id="core-evaluation">Core Evaluation</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Evaluate code, blocks, or files</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Display evaluation results</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Cancel a running evaluation</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Evaluation history</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Session-scoped diagnostics</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+</tbody>
+</table>
+<h2 id="session-management">Session Management</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Create and switch sessions</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Soft reset</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Hard reset and rebuild</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Multi-session selection</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Per-client active session</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+</tbody>
+</table>
+<h2 id="live-testing">Live Testing</h2>
+<p>Live testing is the capability I've put the most proof behind: a CI integration test boots a real daemon and a
+real session, edits a source file on disk, and asserts the affected test flips to failing without anyone asking
+for a rerun. That's not a claim in a README, it's a test that runs on every push. Rough edges remain around
+session switching and test discovery timing. I'm not going to pretend those are solved yet. Expecto has the
+best coverage and is the only framework driven end to end. xUnit (including v3), NUnit, MSTest, and TUnit share one
+attribute path that is tested only with made-up attributes, so for those four discovery and runs are expected to work
+and unproven.</p>
+<p>Live testing is also a workflow, not only a toggle. See <a href="workflow-modes.md">Workflow Modes</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Test discovery and execution</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Run affected tests on save</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Shared</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test result panel</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">N/A</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test marks (VS Code: end of line and overview ruler, Neovim: sign column)</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">N/A</td>
+<td style="text-align: center;">N/A</td>
+</tr>
+<tr>
+<td style="text-align: left;">Coverage marks (VS Code: text before the code, Neovim: sign column)</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">N/A</td>
+<td style="text-align: center;">N/A</td>
+</tr>
+<tr>
+<td style="text-align: left;">Failure narratives</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Explain test failures and causal changes</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+</tbody>
+</table>
+<h2 id="code-intelligence">Code Intelligence</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Completions</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">N/A</td>
+<td style="text-align: center;">N/A</td>
+</tr>
+<tr>
+<td style="text-align: left;">CodeLens</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">N/A</td>
+<td style="text-align: center;">N/A</td>
+</tr>
+<tr>
+<td style="text-align: left;">Dependency and coverage queries</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Domain model and pipeline analysis</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Shared</td>
+<td style="text-align: center;">Partial</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+</tbody>
+</table>
+<p>Completions and CodeLens are editor features backed by FSharp.Compiler.Service; they are not MCP tools. Neither
+is the tests covering a symbol, the test-run policy control, or the test trace. Those are HTTP endpoints
+the editors and the dashboard call (<code>GET /api/dependency-graph</code>, <code>POST /api/live-testing/policy</code>,
+<code>GET /api/live-testing/test-trace</code>). Completions have a route (<code>POST /api/completions</code>) and no MCP tool; I deleted
+the unregistered <code>get_completions</code> and <code>explore_type</code> members that used to suggest otherwise. The type explorer
+is a tool now: <code>list_members</code> lists what a namespace, module or type holds, one level per call, and the editors
+keep their own route (<code>POST /api/explore</code>). There is neither a tool nor an HTTP route for a domain-model diagram. In the
+domain model and pipeline row, the MCP cell is <code>decompose_pipeline</code>. I checked, this table isn't guessing. <a href="LIVE_TESTING_GUIDE.md"><code>LIVE_TESTING_GUIDE.md</code></a> is the
+authoritative list of what is and isn't an MCP tool.</p>
+<h2 id="hot-reload-and-health">Hot Reload and Health</h2>
+<p>Hot reload watches <code>.fs</code> files, emits the functions that changed, and uses Harmony to re-point those methods in
+the already-running process, including apps whose route table was built once at startup (the
+<code>module App.Program</code> + <code>let routes = [...]</code> pattern). Browser auto-refresh works. An app you start with <code>run_app</code>
+runs in the worker, out of the reload agent's reach. In v0.6.875 a save to one restarts it. From v0.6.882
+(merged on 2026-10-01 after v0.6.875, tagged on 2026-10-02) the save is patched into the running process as a
+metadata delta instead, and generic functions patch in every instantiation. <a href="hot-reload.md">Hot Reload</a> says which is which.</p>
+<p>Because it re-points <strong>methods</strong>, a handler that is <em>called</em> per request reloads, and a handler whose output
+was <em>computed once</em> at startup cannot. Prefer <code>let getHome (ctx: HttpContext) = ...</code> over
+<code>let getHome : HttpHandler = Response.ofHtml (pageLayout [])</code>. A <code>let mutable</code> you didn't touch keeps its live
+value across a save, and a changed signature is patched too (callers saved in the same save move onto the new
+method). What restarts the app is a type whose fields, cases or members changed, startup code, a value the running
+app kept a copy of, and a <code>let mutable</code> whose type changed. SageFs says which one it was rather than silently
+serving stale code. <a href="hot-reload.md">Hot Reload</a> carries the full what-reloads / what-restarts table, each row
+pinned by an executable test; this page deliberately doesn't duplicate it.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Feature</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">File watching and reload state</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Browser refresh status</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Health and connection state</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Warmup progress</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+<tr>
+<td style="text-align: left;">Typed errors and recovery guidance</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+<td style="text-align: center;">Supported</td>
+</tr>
+</tbody>
+</table>
+<h2 id="client-roles">Client Roles</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Client</th>
+<th style="text-align: left;">Primary Role</th>
+<th style="text-align: left;">Transport</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>VS Code</strong></td>
+<td style="text-align: left;">Full editor workflow: inline results, testing, coverage, and navigation</td>
+<td style="text-align: left;">HTTP commands + SSE</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Neovim</strong></td>
+<td style="text-align: left;">Full editor workflow: inline results, testing, coverage, and navigation</td>
+<td style="text-align: left;">HTTP commands + SSE</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Web Dashboard</strong></td>
+<td style="text-align: left;">Browser-based session operations, output, test state, diagnostics, and observability</td>
+<td style="text-align: left;">Falco.Datastar + SSE</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>MCP</strong></td>
+<td style="text-align: left;">Agent and programmatic access to FSI, sessions, tests, and diagnostics</td>
+<td style="text-align: left;">Streamable HTTP at <code>/</code>; legacy SSE at <code>/sse</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="common-editor-commands">Common Editor Commands</h2>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Action</th>
+<th style="text-align: left;">VS Code</th>
+<th style="text-align: left;">Neovim</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Evaluate selection/cell</td>
+<td style="text-align: left;"><code>Alt+Enter</code></td>
+<td style="text-align: left;"><code>&lt;Alt-Enter&gt;</code> (or <code>&lt;leader&gt;re</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Evaluate file</td>
+<td style="text-align: left;"><code>Alt+Shift+Enter</code></td>
+<td style="text-align: left;"><code>&lt;leader&gt;rf</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Cancel evaluation</td>
+<td style="text-align: left;"><code>Ctrl+Shift+C</code></td>
+<td style="text-align: left;"><code>&lt;leader&gt;rx</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Reset session</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsReset</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Hard reset</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsHardReset</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Switch project</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsSwitchProject</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Enable / disable live testing</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsEnableTesting</code> / <code>:SageFsDisableTesting</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Switch workflow</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsWorkflow [name]</code> (<code>interactive</code>, <code>livetesting</code>, <code>hotreload</code>; no name opens a picker)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Open dashboard</td>
+<td style="text-align: left;">Command palette</td>
+<td style="text-align: left;"><code>:SageFsDashboard</code></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>The Neovim column is a copy of the plugin's own keymaps, which live in the separate <a href="https://github.com/WillEhrendreich/sagefs.nvim#keymaps"><code>sagefs.nvim</code></a> repository. That README is authoritative, and nothing in this repo verifies it. This table used to list <code>&lt;leader&gt;se</code> / <code>&lt;leader&gt;sf</code> / <code>&lt;leader&gt;sc</code>, which the plugin doesn't bind: it puts everything under <code>&lt;leader&gt;r</code> precisely because LazyVim reserves <code>&lt;leader&gt;s</code> for Search. It also listed <code>:SageFsResetSession</code> and <code>:SageFsToggleLiveTesting</code>, neither of which exists. Both were my mistakes, now fixed.</p>
+</blockquote>
+<h2 id="mcp">MCP</h2>
+<p>MCP gives programmatic access for session-aware F# evaluation, test discovery and execution, failure
+explanation, targeted verification, and diagnostics. The daemon advertises every tool regardless of session
+state (a member token is shown only what its role allows); calling one that doesn't apply yet is rejected with a structured error instead of the tool being hidden.
+Call <code>get_session_status</code> to see which tools currently apply.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

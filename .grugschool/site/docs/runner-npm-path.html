@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Runner environment: `npm` is not on the self-hosted runner's PATH</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="runner-environment-npm-is-not-on-the-self-hosted-runners-path">Runner environment: <code>npm</code> is not on the self-hosted runner's PATH</h1>
+<blockquote>
+<p><strong>Status on 2026-10-01: fixed, and kept as a record.</strong> The &ldquo;What is needed&rdquo; section below asked for a fix on the runner. It landed in <code>.github/workflows/main.yml</code> on 2026-09-29 instead (commits <code>110cd4b4</code>, <code>2716bde0</code>, <code>82c258d8</code>): a step finds a node install that has npm, from <code>NUGET_NODE_BIN</code> or the machine's mise install tree, and puts it on the path for the extension stages, printing what it searched when it finds none. Nothing in this page is a user problem. It is a note about my own CI machine, and it does not belong in the public docs.</p>
+</blockquote>
+<p>The <code>0.6.838</code> push failed the CI gate at <strong>stage 5, <code>vscode extension compile</code></strong>,
+not in a test tier:</p>
+<pre><code>System.ComponentModel.Win32Exception: An error occurred trying to start process
+── STAGE #5 vscode extension compile finished. 162ms. ──
+</code></pre>
+<p>162 ms is a process that never started, not a compile that failed. Stages 0-4 all
+passed, including <code>build samples for integration suites</code>, the stage the
+clean-checkout build fix repaired.</p>
+<h2 id="measured">Measured</h2>
+<pre><code>$ env -i /bin/sh -c 'which node npm'
+  node/npm NOT on a bare PATH
+
+/usr/bin/node            v22.23.2     (present)
+/usr/bin/npm             MISSING
+/usr/local/bin/npm       MISSING
+mise node 26.7.0/bin/npm present      (NOT on the runner's PATH)
+</code></pre>
+<p>So <code>npm run compile</code> cannot spawn anything: the runner resolves <code>node</code> to an old
+<code>/usr/bin/node</code> that has no <code>npm</code> beside it, while the <code>npm</code> that does exist lives
+under <code>mise</code>, which the runner's PATH does not include.</p>
+<h2 id="this-is-a-machine-regression-not-a-code-change">This is a machine regression, not a code change</h2>
+<ul>
+<li>The last <strong>successful</strong> gate was <code>0.6.834</code> on 2026-09-26.</li>
+<li><code>/usr/bin/node</code> dates from 07-29; the <code>mise</code> node tree from 09-14.</li>
+<li>Nothing in this release touches <code>sagefs-vscode</code>, <code>ci-pipeline.fsx</code> stage 5, or
+the runner's PATH.</li>
+</ul>
+<h2 id="verified-locally-that-the-stage-itself-is-fine">Verified locally that the stage itself is fine</h2>
+<pre><code>$ cd sagefs-vscode
+$ dotnet tool restore   -&gt; Restore was successful.
+$ npm run compile       -&gt; Fable compilation finished in 4337ms
+                            ✅ esbuild: dist/Extension.js
+</code></pre>
+<h2 id="what-is-needed">What is needed</h2>
+<p>A fix on the runner, not in the repo: add the <code>mise</code> node bin to the PATH the
+runner uses (or set it in the runner's <code>.env</code> alongside <code>DOTNET_ROOT</code>). The
+existing <code>main.yml</code> step already does this for <code>DOTNET_ROOT</code> and emits a clear
+error when it is missing; <code>npm</code> needs the same treatment, and the stage should
+fail with &ldquo;npm not found&rdquo; rather than a bare <code>Win32Exception</code>.</p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

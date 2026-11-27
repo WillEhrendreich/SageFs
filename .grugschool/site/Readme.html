@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SageFs</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><div align="center">
+<h1 id="sagefs">SageFs</h1>
+<h3 id="you-save.the-affected-tests-re-run.the-running-app-serves-the-new-code">You save. The affected tests re-run. The running app serves the new code.</h3>
+<p>Your F# project, loaded once and kept running. Ask it whether a snippet type-checks against your loaded project and it answers in about 20 milliseconds, on a 300-line sample or an 86,000-line engine. (Checking the whole project without a build is not a tool yet.) Tests re-run on edits you haven't saved. A save reaches the app that's already running, with its state. VS Code, Neovim, a browser dashboard and your AI agent all work in that one live session. Free, MIT.</p>
+<p><a href="https://www.nuget.org/packages/SageFs/"><img src="https://img.shields.io/nuget/v/SageFs?style=flat-square&amp;logo=nuget&amp;color=004880" alt="NuGet" /></a>
+<a href="https://dotnet.microsoft.com"><img src="https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4?style=flat-square&amp;logo=dotnet" alt=".NET 10 and 11" /></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="License: MIT" /></a>
+<a href=""><img src="https://img.shields.io/badge/tests-13067+-22c55e?style=flat-square" alt="Tests" /></a>
+<a href=""><img src="https://img.shields.io/badge/live%20testing-edit%20%E2%86%92%20affected%20tests%20rerun-f59e0b?style=flat-square" alt="Live testing" /></a></p>
+</div>
+<h2 id="what-is-sagefs">What is SageFs?</h2>
+<p>Hey, I'm Will. Every .NET workflow I've used has the same shape. You change a file, something rebuilds, something restarts, and then you find out whether you were right. On this repo's engine that is about fifty seconds of build before a single test starts. SageFs is what I built so I'd stop waiting to find out.</p>
+<p>The idea is small. Your project is loaded into one live F# session and stays there, warm and running. Anything that wants to know something about your code asks that session, instead of rebuilding the code to find out.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">You want to know</th>
+<th style="text-align: left;">Rebuilding</th>
+<th style="text-align: left;">Asking the live session</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Does this snippet type-check against my project?</td>
+<td style="text-align: left;"><code>dotnet build</code> of the whole project: 2 s on a 300-line sample, 49 to 52 s on projects of 22,000 and 86,000 lines</td>
+<td style="text-align: left;"><code>check_fsharp_code</code> on one snippet in a warm session: 21 to 25 ms on all three, because the work is the snippet and not the project. It is a smaller question than a build answers, and a snippet that passes here can still fail <code>dotnet build</code>. A whole-project check without a build is not a tool yet (<a href="docs/repl-loop-benchmarks.md">the numbers</a>, <a href="docs/roadmap.md">what is missing</a>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Did I break a test?</td>
+<td style="text-align: left;">Build, then run the tests</td>
+<td style="text-align: left;">The tests the edit can reach re-run on the edit, saved or not: 0.7 s from keystroke to verdict on the 11-test sample I measured (<a href="docs/how-live-testing-works.md">how live testing works</a>)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Does my running app do the new thing?</td>
+<td style="text-align: left;">Stop, build, start, click back to where you were</td>
+<td style="text-align: left;">Save. The changed methods are re-pointed in the process that's already running and its state stays. A save was served in 1.8 to 2.6 s on the test fixture, against 6 to 8.5 s for the restart it replaced (<a href="docs/how-hot-reload-works.md">how hot reload works</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>Those were measured on one machine with other work running, and each page says where its number stops being true.</p>
+<p>Because it is one session, the rest follows. VS Code, Neovim and the browser dashboard all look at the same live program at once, each with its own view. An AI agent stops shelling out to <code>dotnet build</code> and guessing: it type-checks, evals and runs your tests in the session you are looking at, and every test run comes back with a receipt that says what source it ran on, so a pass on stale code never counts as green. When several agents work in one repo they join a cohort, with claims on files and landings that are verified before they reach the trunk, and the rules of that coordination are checked by deterministic simulation.</p>
+<p>None of the pieces is new on its own. Visual Studio has Live Unit Testing, C# has hot reload, and Smalltalk and Clojure people have lived inside running programs for decades. What I couldn't find was F# getting any of it, or all of it hanging off one session that you and your agents share. Where Microsoft's version is ahead I say so on the pages that compare them.</p>
+<p>The pages keep themselves honest. Nothing on <a href="docs/roadmap.md">the roadmap</a> is marked done by hand: an item moves to Built when its code shows up in the tree, and a test fails if the page and the code disagree. The tool counts you read here are held to the same rule.</p>
+<h3 id="f-interactive-is-amazing.heres-what-i-wanted-on-top-of-it">F# Interactive is amazing. Here's what I wanted on top of it.</h3>
+<p>Type an expression, get the answer, no build step. FSI is one of the best things about F# and I use it all day. I'm not trying to replace it, SageFs <em>is</em> FSI underneath. But everybody who's used <code>dotnet fsi</code> on a real project has run into the same things:</p>
+<ul>
+<li><strong>It starts empty.</strong> Your project, your packages and your <code>open</code>s are all on you, through <code>#r</code> and <code>#load</code>, every time.</li>
+<li><strong>It's one process in one terminal.</strong> A bad eval or a hang takes the session with it, and nothing else can use it while you do.</li>
+<li><strong>It knows nothing about your tests.</strong> Change a function, run <code>dotnet test</code>, wait.</li>
+<li><strong>It can't touch a running app.</strong> Edit a handler in a web app and it's stop, build, start, click back to where you were.</li>
+<li><strong>Values scroll away.</strong> You see <code>val x : int = 3</code> once, then it's gone off the top of the terminal.</li>
+<li><strong>Only you can drive it.</strong> An AI agent can't sit in your REPL, so it shells out to <code>dotnet build</code> like it's 2015.</li>
+</ul>
+<h3 id="what-sagefs-does-about-it">What SageFs does about it</h3>
+<p>Start <code>sagefs</code> once. Then:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">On a real project, FSI</th>
+<th style="text-align: left;">With SageFs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">It starts empty</td>
+<td style="text-align: left;">A session loads your real project, built by the SDK <code>dotnet</code> picks in that folder, in its own host process. Your package versions never fight mine. No config files, and it works on half-written code.</td>
+</tr>
+<tr>
+<td style="text-align: left;">One process, one terminal</td>
+<td style="text-align: left;">One daemon, any number of isolated session workers. VS Code, Neovim, the dashboard and agents all talk to the same live session at the same time, and each keeps its own view.</td>
+</tr>
+<tr>
+<td style="text-align: left;">It knows nothing about your tests</td>
+<td style="text-align: left;">Edit a function, saved or not, and the <em>affected</em> tests re-run against it. The failing one goes red in your editor and green again when you fix it, without touching the file on disk. Each line lists the tests that run it, each result says whether it ran against evaluated code or a real build, you can pause it or scope it to some tests, and in VS Code you can debug the failing test. When it can't tell what an edit affects it runs everything, it never reads an empty selection as green. See <a href="docs/live-testing-as-you-type.md">live testing</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">It can't touch a running app</td>
+<td style="text-align: left;">Save a <code>.fs</code> file and SageFs re-points the changed methods in the process that's already running, including inline lambdas in a route list, instance members, and code you added, removed or gave a new signature. Your state stays where it was. A new member on an existing type restarts the app, and so does anything else it can't patch, and it says why. See <a href="docs/hot-reload.md">hot reload</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Values scroll away</td>
+<td style="text-align: left;">Every binding in your session is shown live in the dashboard, top-down, and updates after each eval.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Only you can drive it</td>
+<td style="text-align: left;">An MCP server with <a href="docs/mcp-tools.md">76 tools</a>. An agent evals, type-checks and runs your tests in the same session you're looking at, and <code>run_tests</code> hands back a receipt so a stale pass never counts as green.</td>
+</tr>
+</tbody>
+</table>
+<p>Those rows are what the code does today. Which release each piece first shipped in is the progress page's job, not this one's: <a href="docs/progress.md">what SageFs has become, stretch by stretch</a>.</p>
+<p>For the curious, there are three short write-ups on how it's done, each with the tools I learned from, what F# and .NET don't hand you, how SageFs gets it done, and where Microsoft's version is ahead: <a href="docs/how-hot-reload-works.md">how hot reload works</a>, <a href="docs/how-live-testing-works.md">how live testing works</a>, and <a href="docs/how-isolation-works.md">how SageFs opens projects plain FSI can't</a>.</p>
+<p>If you want to see where it's going, <a href="docs/roadmap.md">the roadmap</a> lists what I'm building now, what's next, and the ideas further out. It updates itself: an item moves to Built when its code lands.</p>
+<p>I'm not going to pretend all of that is finished. <a href="docs/live-testing-as-you-type.md">Live testing</a> and hot reload each have documented limits, written down next to the tests that pin them. But all of it runs today, and none of it is a mockup.</p>
+<p><strong>How's it different from Ionide?</strong> Ionide gives you the editor smarts (IntelliSense, diagnostics, project support) through the F# Compiler Service, and it's great. SageFs adds live <em>execution</em>: eval any expression and see the result inline, continuous test feedback on every save (or keystroke, if you want it), and hot reload that patches your running app. Use both together: Ionide for editing, SageFs for running. They get along fine.</p>
+<p><strong>How's it different from <code>dotnet watch</code>?</strong> <code>dotnet watch</code> rebuilds when you save. SageFs keeps your project loaded, so it re-runs only the tests an edit can reach, before you save if you like, and it patches a running F# app where <code>dotnet watch</code> restarts it. <code>dotnet watch</code> is the better pick for a small app or a C# project, and it needs nothing installed. <a href="docs/vs-dotnet-watch.md">The comparison, row by row</a>.</p>
+<p>My CI runs on Linux only, so nothing automated covers Windows or macOS. The tool is a .NET global tool and the package is built to install on both. Windows is untested here, so tell me what breaks. On macOS, one contributor has run SageFs on an Apple Silicon Mac, and four issues from that work are open. Five hot reload detour tests fail there (<code>GenericReloadTests</code>, &ldquo;the real detours&rdquo;) and nobody knows why yet (<a href="https://github.com/WillEhrendreich/SageFs/issues/149">#149</a>); nobody has tried an Intel Mac. Live testing did not react to a saved file in 9 of 9 saves in the reporter's repro, which passes on Linux (<a href="https://github.com/WillEhrendreich/SageFs/issues/174">#174</a>). A <code>net10.0</code> project with no <code>global.json</code> faulted in warmup on a Mac with SDK 11 installed, and the error named no cause (<a href="https://github.com/WillEhrendreich/SageFs/issues/183">#183</a>). Twelve hygiene tests threw <code>KeyNotFoundException</code>; the fix shipped in 0.6.914 and the issue stays open until that Mac user confirms it (<a href="https://github.com/WillEhrendreich/SageFs/issues/148">#148</a>). So treat live testing and hot reload on macOS as unproven, and expect the same of everything else there, because nothing automated runs on a Mac. Pin the SDK with a <code>global.json</code> to avoid #183. SageFs itself installs with the .NET 10 SDK or the .NET 11 SDK. Your <em>projects</em> aren't stuck on that version though. Each session's host gets built with whichever SDK <code>dotnet</code> picks in your project's folder, and runs on that SDK's runtime. So a <code>global.json</code> pin is honored, and without one you get the newest SDK you have installed. If you want a project on .NET 10 while an 11 preview is also installed, pin it with <code>global.json</code>.</p>
+<p>This started as an experiment in how far agentic development could go, and it's grown into the tool I use every day. It's moving fast, it's got rough edges, and you WILL find things you wish worked differently. That's exactly the feedback I want. Feel free to submit issues or PRs, and if you really need to get ahold of me, Discord is the most reliable way, same name there too.</p>
+<h2 id="table-of-contents">Table of Contents</h2>
+<ul>
+<li><a href="#key-features">Key Features</a></li>
+<li><a href="#get-started">Get Started</a></li>
+<li><a href="#three-workflows-repl-live-testing-and-hot-reload">Three Workflows: REPL, Live Testing, and Hot Reload</a></li>
+<li><a href="#how-sagefs-works">How SageFs Works</a></li>
+<li><a href="#what-you-get-in-each-editor">What You Get in Each Editor</a></li>
+<li><a href="#%EF%B8%8F-keybindings-across-editors">Keybindings</a></li>
+<li><a href="#-test-and-coverage-marks">Test and coverage marks</a></li>
+<li><a href="#live-testing-cost-comparison">Live Testing Cost Comparison</a></li>
+<li><a href="#under-the-hood">Under the Hood</a></li>
+<li><a href="#repository-map-where-things-live">Repository Map</a></li>
+<li><a href="#coming-from-another-language">Coming from Another Language?</a></li>
+<li><a href="#-visual-demos">Visual Demos</a></li>
+<li><a href="#contributing">Contributing</a></li>
+<li><a href="#license">License</a></li>
+</ul>
+<blockquote>
+<h3 id="never-written-f-youre-in-the-right-place">🆕 Never written F#? You're in the right place.</h3>
+<p>Pick your language. Each guide maps familiar concepts to F#, with runnable examples that show results as soon as you press Alt+Enter.</p>
+<p>🐍 <a href="docs/coming-from-python.md">Python</a> · 📓 <a href="docs/coming-from-jupyter.md">Jupyter</a> · 🔷 <a href="docs/coming-from-csharp.md">C#</a> · ☕ <a href="docs/coming-from-java.md">Java</a> · 🟨 <a href="docs/coming-from-javascript.md">JS/TS</a> · 🦀 <a href="docs/coming-from-rust.md">Rust</a> · 🧘 <a href="docs/coming-from-koans.md">F# Koans</a></p>
+<p>Or just dive in: <code>dotnet tool install --global SageFs &amp;&amp; sagefs</code>, then open any <code>.fsx</code> file and hit Alt+Enter.</p>
+</blockquote>
+<hr />
+<h2 id="key-features">Key Features</h2>
+<h3 id="hot-reload">⚡ Hot Reload</h3>
+<p>Save a <code>.fs</code> file and SageFs figures out which functions changed and uses <a href="https://github.com/pardeike/Harmony">Harmony</a> to re-point those methods in the process that's already running. No rebuild, no restart, and yes, that includes apps whose route table was only ever built once at startup. Connected browsers refresh automatically over SSE.</p>
+<p>Because it re-points <strong>methods</strong>, not everything is patchable: a handler that's <em>called</em> per request reloads, a handler whose output was <em>computed once</em> at startup can't. Prefer <code>let getHome (ctx: HttpContext) = ...</code> over <code>let getHome : HttpHandler = Response.ofHtml (pageLayout [])</code>. Lambdas in your route list, instance members, added or removed functions, a changed signature, and generic functions in every instantiation all patch in place. Reshaping a type, adding a member to an existing type, and a <code>let mutable</code> whose type changed restart the app and say why instead of pretending to reload.</p>
+<p>Apps started by a <code>.SageFs/init.fsx</code> that <code>#load</code>s your sources patch in place too, on .NET 10 and .NET 11. SageFs tracks which copy of a function the app is actually holding and patches that one.</p>
+<p>How you start the app matters, and I'd rather tell you than have you find out. An app started from FSI or an <code>init.fsx</code> lives in the same process as the reload agent, so a save patches it in place and its state stays put. An app started with <code>run_app</code> runs in the worker, out of the agent's reach. SageFs patches it in place with a metadata delta, so the app keeps its state and a save comes back in a couple of seconds instead of a full restart. A save the delta can't take (a field added, a new lambda that adds a closure class, a signature change) still restarts and names the declaration, and <code>SAGEFS_METADATA_DELTA=off</code> turns the route off. The table and the source links are in <a href="docs/hot-reload.html#how-you-start-the-app-decides-which-of-two-things-happens">docs/hot-reload.md</a>.</p>
+<p>A detour landing isn't reported as live. A patched function stays <code>PatchPending</code> (the browser still refreshes, because the change may well be live) until its new body has been seen running, and then it becomes <code>Patched</code>. If ten seconds go by and it never ran, it's <code>NeverEntered</code>, and the message says to exercise it. An app nobody has clicked on yet looks exactly like that, so the wording stays at &ldquo;unconfirmed&rdquo;. So does a function the JIT inlined into its caller, but only in a project built with optimizations. SageFs builds a session with <code>-p:Optimize=false</code>, where an F# <code>inline</code> call stays a call and the assembly is marked so the JIT does not inline either. If it finds an optimized build (a Release you built by hand), it marks the session Degraded and says so, because a patch can be bypassed there and nothing else would tell you. Nothing is claimed that wasn't observed.</p>
+<p>Your app's live state survives a save. A <code>let mutable</code> you didn't touch keeps its value, private ones included. Edit a mutable's initializer and the app keeps its live value, SageFs tells you what it kept, and the dashboard's Hot Reload panel (or the <code>reset_hot_reload_state</code> MCP tool) has a Reset for when you want the new initializer to run. Redefine a plain <code>let</code> value and it gets its new value, as long as nothing in the running app kept a copy of the old one. The app tells SageFs where every read of it went, so if startup put it in a closure, or a <code>lazy</code> cached it, or a handler that hands it on already ran, it's a restart that names who kept it, never a fake Patched. The details, and where that falls short, are in <a href="docs/hot-reload.html#values">docs/hot-reload.md</a>.</p>
+<blockquote>
+<p><strong>Curious how this is possible on F#?</strong> <a href="docs/how-hot-reload-works.md">How hot reload works</a> covers the Erlang, Clojure and Smalltalk ideas it borrows, what .NET doesn't give F# by default, and how it compares with .NET's own hot reload.</p>
+</blockquote>
+<blockquote>
+<p><strong><a href="docs/hot-reload.md">docs/hot-reload.md</a> is the authority.</strong> It carries the full what-reloads / what-restarts table, each row pinned by an executable test, plus <a href="docs/how-hot-reload-works.html#how-long-a-save-takes">the measured timings</a> with the machine and run count stated on the page. This README deliberately doesn't duplicate it, so the two can't drift apart.</p>
+</blockquote>
+<h3 id="ai-agent-support">🤖 AI Agent Support</h3>
+<p>SageFs exposes a <a href="https://modelcontextprotocol.io/">Model Context Protocol</a> server with an affordance-driven state machine: the full tool catalog is always listed, but calling a tool that doesn't apply to the current session state gets rejected with a structured error instead of a raw failure. <code>get_daemon_status</code> reports daemon health, and <code>get_session_status</code> reports the selected session and its available tools. The core MCP path is session trust, F# evaluation, running tests, and failure explanation. <code>run_tests</code> asks the same live-testing engine the dashboard and the editors use and hands back a receipt: a pass left over from an earlier run never counts, and <code>Incomplete</code> is not green. Copilot, Claude, and any MCP client can execute F# code, type-check it, verify a changed behavior, and run tests against your real project.</p>
+<p>Agents left alone will happily pile on complexity. Give one a fast, type-checked REPL with tests re-running on every change and it gets caught the same way I do, right away.</p>
+<blockquote>
+<p><strong>If you're using an agent, read <a href="docs/agents.md">docs/agents.md</a> first and install the <a href="skills/sagefs/SKILL.md">SageFs skill</a>.</strong> An agent that doesn't know the rules goes straight back to <code>dotnet build</code>, wait, <code>dotnet test</code>, wait, and you lose the whole point. The skill makes the REPL its inner loop. The page also shows how to pull an agent back when it drifts: a <code>back_to_the_repl</code> prompt, and a Claude Code hook that stops mid-task builds.</p>
+</blockquote>
+<h3 id="one-daemon-every-client">🖥️ One Daemon, Every Client</h3>
+<p>Start SageFs once, then connect from VS Code, Neovim, the web dashboard, or an MCP client. Open several at once and they share a live session, with each client keeping its own selection. Pair with your agent, watch it work in the dashboard, keep typing in Neovim, all at the same time.</p>
+<pre class="mermaid">flowchart TB
+    D[SageFs Daemon]
+
+    D --- VS[VS Code]
+    D --- NV[Neovim]
+    D --- WB[Web Dashboard]
+    D --- AI[MCP Clients]
+    D --- JP[Jupyter Kernel]
+
+    style D fill:#1a1b26,stroke:#7aa2f7,stroke-width:2px,color:#c0caf5
+    style VS fill:#1a1b26,stroke:#9ece6a,color:#c0caf5
+    style NV fill:#1a1b26,stroke:#9ece6a,color:#c0caf5
+    style WB fill:#1a1b26,stroke:#7dcfff,color:#c0caf5
+    style AI fill:#1a1b26,stroke:#e0af68,color:#c0caf5
+    style JP fill:#1a1b26,stroke:#bb9af7,color:#c0caf5
+</pre>
+<hr />
+<h2 id="get-started">Get Started</h2>
+<p>Get running in five steps:</p>
+<ol>
+<li><code>dotnet tool install --global SageFs</code>, then make sure <code>~/.dotnet/tools</code> is on your <code>PATH</code>.</li>
+<li><code>sagefs check</code> tells you what's missing, with a fix next to each failure.</li>
+<li>Run <code>sagefs</code> in a terminal and leave it there, or run it as a <a href="#run-it-as-a-service-linux">service</a>.</li>
+<li>Open <code>http://localhost:37750/dashboard</code>, or point your editor or agent at it (step 4 below).</li>
+<li><code>sagefs status</code> says whether the daemon is up. Exit code 0 means up and healthy, 1 not running, 3 up with a failed component (it names which), 4 wedged (a process holds the port and never answers).</li>
+</ol>
+<h3 id="install-sagefs-30-seconds">1. Install SageFs (30 seconds)</h3>
+<p>You need the <a href="https://dotnet.microsoft.com/download/dotnet/10.0">.NET 10 SDK</a> or the .NET 11 SDK. The tool ships a build for each and <code>dotnet</code> picks the one that matches yours. Nothing else.</p>
+<pre><code class="language-bash">dotnet tool install --global SageFs
+</code></pre>
+<p>Run the install from a folder whose <code>dotnet --version</code> is the SDK you want SageFs on, such as your home directory. Inside a project whose <code>global.json</code> pins an older SDK (8 or 9), the install runs under that SDK and NuGet refuses the package. The build you get is fixed at install time: with only SDK 10 installed you get the net10.0 build, which cannot load a net11.0 project, and <code>dotnet tool update</code> keeps that build. <code>sagefs --version</code> says which one you have (<code>SageFs version 0.6.945.0 (net10.0, .NET 11.0.0)</code>). To move to the net11.0 build after installing SDK 11: <code>sagefs stop</code>, <code>dotnet tool uninstall --global SageFs</code>, then <code>dotnet tool install --global SageFs</code> from a folder where <code>dotnet --version</code> prints 11.x.</p>
+<p>To update later: run <code>sagefs stop</code> first (with the <a href="#run-it-as-a-service-linux">service</a>, <code>systemctl --user stop sagefs</code>), then <code>dotnet tool update --global SageFs</code>. A running daemon holds the installed executable, and on Windows the update then fails with &ldquo;The file exists&rdquo; (see <a href="docs/TROUBLESHOOTING.md">Troubleshooting</a>). If the update says &ldquo;already installed&rdquo; when you know a newer version is out, add <code>--version X.Y.Z</code> because <code>dotnet tool update</code> resolves through NuGet's search index, which lags the package store by a few minutes.</p>
+<h3 id="check-your-environment-optional">2. Check your environment (optional)</h3>
+<pre><code class="language-bash">sagefs check
+</code></pre>
+<p>Validates .NET SDK, FSI, project files, port availability, and daemon state. Actionable hints on every failure. Skip this if you've used SageFs before.</p>
+<h3 id="start-the-daemon">3. Start the daemon</h3>
+<pre><code class="language-bash">sagefs
+</code></pre>
+<p>SageFs runs in the foreground, streaming daemon logs to that terminal. It's not an F# REPL by itself. Leave it running, then create a session for <code>YourProject.fsproj</code> from your editor, MCP client, or the dashboard.</p>
+<blockquote>
+<p>No project? Just run <code>sagefs</code> with no arguments. The daemon starts bare and waits for clients. Your editor will create sessions on demand.</p>
+</blockquote>
+<p>SageFs writes <code>&lt;project&gt;/.SageFs/warmup-replay-cache.json</code> the first time it warms a project up, and a <code>.gitignore</code> right beside it. That cache is machine-generated, and the <code>.gitignore</code> ignores the cache, its temp file and itself, so your <code>git status</code> stays clean. If that folder already has a <code>.gitignore</code>, SageFs adds the cache to it and leaves the rest of the file alone. The exception is one that holds exactly what earlier versions of SageFs wrote (the cache entry alone): SageFs rewrites that file so it ignores itself too. <code>config.fsx</code> and <code>init.fsx</code> are yours. Those two you commit.</p>
+<h3 id="run-it-as-a-service-linux">Run it as a service (Linux)</h3>
+<p>The daemon that <code>sagefs mcp</code> starts for an agent is owned by that agent (see <a href="docs/mcp-tools.html#how-long-the-daemon-lives">how long the daemon lives</a>). When the agent exits, the daemon, its sessions and the dashboard go with it. If you'd rather have one that's just there, let systemd babysit it:</p>
+<pre><code class="language-bash">if [ &quot;$(printf '%s' &quot;$PATH&quot; | tr -d '&quot;%\\\n')&quot; != &quot;$PATH&quot; ]; then
+  echo &quot;Your PATH holds a \&quot;, %, \\ or line break, which the install cannot copy into the unit, so nothing was installed.&quot; &gt;&amp;2
+else
+  mkdir -p ~/.config/systemd/user/sagefs.service.d
+  cp contrib/systemd/sagefs.service ~/.config/systemd/user/
+  printf '[Service]\nEnvironment=&quot;PATH=%s&quot;\n' &quot;$PATH&quot; &gt; ~/.config/systemd/user/sagefs.service.d/path.conf
+  systemctl --user daemon-reload
+  systemctl --user enable sagefs
+  systemctl --user restart sagefs
+fi
+</code></pre>
+<p><a href="contrib/systemd/sagefs.service"><code>contrib/systemd/sagefs.service</code></a> is a user unit. It runs <code>~/.dotnet/tools/sagefs --supervised</code>, restarts it on failure, and starts it at login (<code>loginctl enable-linger $USER</code> if you want it at boot). <code>systemctl --user status sagefs</code> shows it, <code>journalctl --user -u sagefs</code> has its logs. A user unit doesn't read your shell profile, so without help the daemon and everything it starts get systemd's default <code>PATH</code>, and an <code>init.fsx</code> that runs <code>npm</code> (or a script that calls <code>dotnet</code>) can't find it. So the install writes the <code>PATH</code> of the shell you run it in to a drop-in, <code>~/.config/systemd/user/sagefs.service.d/path.conf</code>, beside the unit. The unit itself stays the same for everyone, so it holds no <code>PATH</code> of its own. A <code>PATH</code> with a <code>&quot;</code>, <code>%</code>, <code>\</code> or line break in it would come out of the drop-in changed, so the install stops instead. To make the daemon see a <code>PATH</code> change, such as a new tool or another node version from nvm, run the install again: it rewrites the drop-in and restarts the service. The unit runs the daemon from <code>~/.local/state/sagefs</code>, which systemd creates (<code>StateDirectory=</code>), and not from your home directory: a request that names no directory falls back to the daemon's cwd, and SageFs refuses to watch a home directory, so a daemon started in <code>$HOME</code> would give you sessions with no hot reload and no live testing (<a href="SageFs.Core/FileWatcher.fs"><code>FileWatcher.fs</code></a>, <code>classifyWatchRoot</code>). When an agent then runs <code>sagefs mcp</code>, it finds your daemon already up and just bridges to it, so nothing it does can take the daemon down.</p>
+<p>The supervisor starts a new daemon whenever the old one is gone, so <code>sagefs stop</code> gets you a fresh one, and it says so (exit code 3). To stop the service, run <code>systemctl --user stop sagefs</code>; <code>systemctl --user disable sagefs</code> keeps it from starting at login. To restart it, say after <code>dotnet tool update --global SageFs</code>, run <code>systemctl --user restart sagefs</code>. If the daemon crashes over and over, the watchdog gives up and exits 1, and after three give-ups in ten minutes systemd marks the unit failed; fix the cause (<code>journalctl --user -u sagefs</code>), then <code>systemctl --user reset-failed sagefs</code> and <code>systemctl --user restart sagefs</code>.</p>
+<h3 id="run-it-as-a-service-macos">Run it as a service (macOS)</h3>
+<p>On a Mac, launchd does the babysitting. launchd expands no variables in a plist, <code>~</code> included, so the install fills in your home directory, your .NET folder and your <code>PATH</code> as it copies the file. Run it from the repo root:</p>
+<pre><code class="language-bash">dotnet_root=&quot;$(dirname &quot;$(realpath &quot;$(command -v dotnet)&quot;)&quot;)&quot;
+if [ ! -x &quot;$dotnet_root/dotnet&quot; ]; then
+  echo &quot;No dotnet found through PATH, so nothing was installed. realpath needs macOS 12.3 or later.&quot; &gt;&amp;2
+elif [ &quot;$(printf '%s' &quot;$PATH&quot; | tr -d '|&amp;&lt;\\\n')&quot; != &quot;$PATH&quot; ]; then
+  echo &quot;Your PATH holds a |, &amp;, &lt;, \\ or line break, which the install cannot copy into the plist, so nothing was installed.&quot; &gt;&amp;2
+else
+  launchctl bootout gui/$(id -u)/io.github.willehrendreich.sagefs 2&gt;/dev/null
+  mkdir -p ~/Library/LaunchAgents ~/Library/Logs/sagefs &quot;$HOME/Library/Application Support/sagefs-daemon&quot;
+  sed -e &quot;s|@HOME@|$HOME|g&quot; -e &quot;s|@DOTNET_ROOT@|$dotnet_root|g&quot; -e &quot;s|@PATH@|$PATH|g&quot; \
+    contrib/launchd/io.github.willehrendreich.sagefs.plist \
+    &gt; ~/Library/LaunchAgents/io.github.willehrendreich.sagefs.plist
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.willehrendreich.sagefs.plist
+fi
+</code></pre>
+<p><a href="contrib/launchd/io.github.willehrendreich.sagefs.plist"><code>contrib/launchd/io.github.willehrendreich.sagefs.plist</code></a> is a user agent, the macOS counterpart of the systemd unit. It runs <code>~/.dotnet/tools/sagefs --supervised</code>, starts it at login, and launchd restarts the supervisor if it crashes. <code>sagefs status</code> shows it, and its console output goes to <code>~/Library/Logs/sagefs/</code>. It sets <code>DOTNET_ROOT</code> to the folder that holds the real <code>dotnet</code> on your PATH, because launchd doesn't read your shell profile. If <code>dotnet</code> isn't on your PATH, or your macOS is older than 12.3 and has no <code>realpath</code>, the install stops and says so instead of writing a plist that can't start. It also sets <code>PATH</code> to the <code>PATH</code> of the shell you run the install in. Otherwise the daemon and everything it starts get launchd's default, <code>/usr/bin:/bin:/usr/sbin:/sbin</code>, and an <code>init.fsx</code> that runs <code>npm</code> (or a script that calls <code>dotnet</code>) can't find it. A <code>PATH</code> with a <code>|</code>, <code>&amp;</code>, <code>&lt;</code>, <code>\</code> or line break in it can't be copied into the plist, so the install stops instead. If you move or upgrade .NET to a different folder, or want the daemon to see a <code>PATH</code> change, such as a new tool or another node version from nvm, run the install again. <code>launchctl kickstart -k</code> doesn't reread the plist. The install unloads the old agent before it writes the new plist, because launchd keeps a loaded agent's settings until it is unloaded. The agent runs the daemon from <code>~/Library/Application Support/sagefs-daemon</code> for the same reason the Linux unit stays out of your home directory. launchd doesn't create a working directory, which is what the <code>mkdir</code> is for.</p>
+<p>The supervisor starts a new daemon whenever the old one is gone, so <code>sagefs stop</code> gets you a fresh one, and it says so (exit code 3). To stop the service, run <code>launchctl bootout gui/$(id -u)/io.github.willehrendreich.sagefs</code>. To restart it, say after <code>dotnet tool update --global SageFs</code>, run <code>launchctl kickstart -k gui/$(id -u)/io.github.willehrendreich.sagefs</code>.</p>
+<h3 id="uninstall">Uninstall</h3>
+<p><code>sagefs uninstall</code> lists what SageFs left on this machine (a running daemon, the systemd unit and its drop-in or the launchd agent, the agent skill, the data and log folders) and prints the command that removes each, ending with <code>dotnet tool uninstall --global SageFs</code>. It changes nothing unless asked: <code>--remove-service</code> removes the unit or agent, <code>--stop</code> stops the daemon and its FSI workers, and <code>--purge-data --yes</code> (both flags) deletes the skill and the data folders. The full list of folders is in <a href="docs/TROUBLESHOOTING.html#uninstall-and-where-sagefs-keeps-things">Troubleshooting</a>.</p>
+<h3 id="connect-your-editor">4. Connect your editor</h3>
+<p><strong>VS Code</strong>: Install <strong>SageFs</strong> from the <a href="https://marketplace.visualstudio.com/items?itemName=willehrendreich.sagefs">Marketplace</a> or <a href="https://open-vsx.org/extension/willehrendreich/sagefs">Open VSX</a> (or the <code>.vsix</code> from <a href="https://github.com/WillEhrendreich/SageFs/releases">Releases</a>), open an F# file, and press <code>Alt+Enter</code> on any expression. The result appears inline.</p>
+<p><strong>Neovim</strong>: Add <code>&quot;WillEhrendreich/sagefs.nvim&quot;</code> to your plugin manager. Press <code>Alt+Enter</code> to evaluate. See <a href="https://github.com/WillEhrendreich/sagefs.nvim">Neovim setup</a>.</p>
+<p><strong>Web dashboard</strong>: Open <code>http://localhost:37750/dashboard</code> for session management, evaluation, output, test state, and diagnostics without an editor extension.</p>
+<p><strong>AI agent</strong> (Claude Code, Copilot, Codex, Cursor, anything that speaks MCP): <code>claude mcp add sagefs -- sagefs mcp</code> (or your client's equivalent for a stdio server). It starts the daemon for you if one isn't already running, so there's no ordering to get wrong. A daemon started that way lives as long as that agent session does. Start <code>sagefs</code> yourself first (or run it as a <a href="#run-it-as-a-service-linux">service</a>) if you want it to stick around. <code>claude mcp add</code> defaults to local scope, meaning this project only. <code>--scope user</code> (<code>-s user</code>) gets it everywhere: <code>claude mcp add --scope user sagefs -- sagefs mcp</code>. <code>sagefs setup</code> prints the registration for each client it finds (Claude Code, VS Code, Cursor, Claude Desktop), and <code>sagefs setup --write</code> merges it into the client's config; the snippets and why an HTTP registration loses its tools are in <a href="docs/client-setup.md">docs/client-setup.md</a>. <strong>Then install the <a href="skills/sagefs/SKILL.md">SageFs skill</a></strong>. Without the skill your agent will iterate with <code>dotnet build</code> and never touch the REPL. <a href="docs/agents.md">docs/agents.md</a> has the one-line install, an <code>AGENTS.md</code> snippet for other agents, and what to do when an agent drifts. Clients that only speak HTTP can still point at <code>http://localhost:37749/</code>, see <a href="docs/mcp-tools.html#connect">docs/mcp-tools.md</a>.</p>
+<h3 id="enable-live-testing">5. Enable live testing</h3>
+<blockquote>
+<p><strong>Live testing runs as you type.</strong> SageFs evals your edited buffer into the session and re-runs only the <em>affected</em> tests against the new code. An unsaved edit flips a failing test red and back to green when you fix it, without ever touching the file on disk. Results stream inline with source-mapped test marks and coverage. Expecto is the framework that has been driven end to end: the repo has Expecto samples, and host-tier tests call <code>run_tests</code> against Expecto projects through a real MCP client. xUnit v2 and v3, NUnit, MSTest and TUnit are supported by one attribute-based path that finds a test by its attribute name and runs it by reflection. That path is tested against made-up attributes and a made-up test class, and the catalogue of attribute names and package markers for each framework is tested as data (<code>TestProviderCatalogTests</code>, <code>LiveTestingCoreTests</code>). No test or sample runs a real xUnit, NUnit, MSTest or TUnit assembly yet, so for those four, treat &ldquo;discover, run and report&rdquo; as expected to work and unproven.</p>
+</blockquote>
+<p>When live testing is enabled and a project is loaded, edits (saved or unsaved) re-run the affected tests automatically and update the marks. The engine, SSE events, coverage, and editor integrations work today across VS Code and Neovim. <a href="docs/live-testing-without-an-agent.md">Live testing without an agent</a> takes you from a fresh install to red and green in your editor, and says how to turn it on in VS Code, Neovim, the dashboard and over HTTP.</p>
+<h3 id="what-youll-see">6. What you'll see</h3>
+<ul>
+<li><strong>Test marks</strong>: ✓ green (passing), ✗ red (failing), ● while it runs. In VS Code the mark sits at the end of the test's line and in the scrollbar's overview ruler, there is no icon in the gutter. In Neovim it is a sign in the sign column.</li>
+<li><strong>Inline results</strong>: Expression values appear to the right of your code</li>
+<li><strong>Coverage marks</strong>: In VS Code a small colored <code>│</code> (or <code>▸</code> and <code>○</code> for the per-test view) is drawn as text in front of the code, green for covered by passing tests, red when a covering test fails, gray for no coverage. Neovim puts coverage in the sign column.</li>
+<li><strong>Failure details</strong>: Hover over red markers to see Expected vs Actual diffs</li>
+</ul>
+<blockquote>
+<p>💡 <strong>Tip</strong>: Use the <strong>SageFs: Run All Tests</strong> command (Command Palette) to re-run everything.</p>
+</blockquote>
+<pre><code>MCP (streamable HTTP):  http://localhost:37749/       ← recommended for new MCP clients
+MCP (legacy SSE):       http://localhost:37749/sse    ← older MCP clients
+Dashboard:              http://localhost:37750/dashboard
+</code></pre>
+<blockquote>
+<p><strong>New to F#?</strong> You don't need any F# knowledge to start. Jump to the <a href="#coming-from-another-language">migration guide for your language</a>: each one maps concepts you already know to F#, with runnable examples.</p>
+</blockquote>
+<details>
+<summary>Build from source</summary>
+<pre><code class="language-bash">git clone https://github.com/WillEhrendreich/SageFs.git
+cd SageFs
+dotnet build &amp;&amp; dotnet pack SageFs -o nupkg
+dotnet tool install --global SageFs --add-source ./nupkg --no-cache
+</code></pre>
+</details>
+<p>📚 <strong><a href="https://sagetech.dev/sagefs">Documentation</a></strong> at sagetech.dev/sagefs.</p>
+<p>📁 <strong><a href="docs/README.md">Docs in this repo</a></strong>: the same guides and technical reference, alongside the code.</p>
+<hr />
+<h2 id="three-workflows-repl-live-testing-and-hot-reload">Three Workflows: REPL, Live Testing, and Hot Reload</h2>
+<blockquote>
+<p>📖 <strong><a href="docs/workflow-modes.md">Full guide: Understanding Workflow Modes</a></strong>: decision tree, diagrams, real-world scenarios, troubleshooting, and how the Live Testing <em>workflow</em> differs from the live-testing <em>toggle</em>.</p>
+</blockquote>
+<p>A session runs in exactly one workflow, and the set is closed: <a href="SageFs.Core/WorkflowTypes.fs"><code>SessionWorkflow</code></a> is <code>Interactive | LiveTesting | HotReload</code>. The tradeoff between the first two and the third comes from a physical constraint of the .NET runtime. I didn't build it that way just to be difficult.</p>
+<p><strong>REPL</strong> (<code>Interactive</code>, the default) gives you a full interactive F# session. You can redefine types, experiment freely, and iterate on designs. This is what you want when you're prototyping domain types, exploring APIs, or working through a problem interactively.</p>
+<p><strong>Live Testing</strong> (<code>LiveTesting</code>) is the same full REPL, plus SageFs turns live testing on for you the moment the session is ready, and affected tests re-run on debounced keystrokes rather than on save. Pick it when you're doing TDD and want the test loop running without arming it by hand.</p>
+<p><strong>Hot Reload</strong> (<code>HotReload</code>, also spelled <code>live</code> / <code>weblive</code> / <code>web</code> on the command line) enables browser hot reload. Save a <code>.fs</code> file and connected browsers update via SSE, with no manual refresh. To make this work, SageFs uses runtime patching to inject code changes into the running app. That patching requires a single-assembly FSI mode, which means you <strong>cannot redefine types</strong> (you'll get FS0037 errors). Expressions, function bodies, and let bindings work fine.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">REPL (default)</th>
+<th style="text-align: left;">Live Testing</th>
+<th style="text-align: left;">Hot Reload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>Type redefinition</strong></td>
+<td style="text-align: left;">Full, redefine types freely</td>
+<td style="text-align: left;">Full</td>
+<td style="text-align: left;">FS0037, expression-level changes only</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Browser hot reload</strong></td>
+<td style="text-align: left;">Manual refresh required</td>
+<td style="text-align: left;">Manual refresh required</td>
+<td style="text-align: left;">Yes, see <a href="docs/hot-reload.md">docs/hot-reload.md</a> for which code shapes patch and which need a restart</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Live testing</strong></td>
+<td style="text-align: left;">Available, you turn it on</td>
+<td style="text-align: left;">On automatically when the session is ready</td>
+<td style="text-align: left;">Available, you turn it on</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Best for</strong></td>
+<td style="text-align: left;">Prototyping, domain modeling, exploration</td>
+<td style="text-align: left;">TDD, red-green loops</td>
+<td style="text-align: left;">Web apps with Falco, Datastar, ASP.NET</td>
+</tr>
+</tbody>
+</table>
+<p>Live testing is <em>also</em> a per-session toggle that works in any of the three workflows (<code>POST /api/live-testing/enable</code>, or your editor's Enable Live Testing command). The <code>LiveTesting</code> workflow is the shortcut that arms it for you and drives it from keystrokes instead of saves. So &ldquo;which workflow&rdquo; and &ldquo;is live testing on&rdquo; are two different questions.</p>
+<h3 id="choosing-the-right-workflow">Choosing the right workflow</h3>
+<ul>
+<li><strong>Building a web app</strong> with Falco.Datastar, Giraffe, or any ASP.NET pipeline? Use <strong>Hot Reload</strong>. You want save-and-see-it feedback in the browser.</li>
+<li><strong>Writing tests first?</strong> Use <strong>Live Testing</strong>. The loop is armed for you and runs as you type.</li>
+<li><strong>Exploring types</strong>, designing domain models, or working in <code>.fsx</code> scripts? Use <strong>REPL</strong>. You need the freedom to reshape types as you go.</li>
+<li><strong>Not sure?</strong> Start with REPL. Switch when you need the browser or the test loop.</li>
+</ul>
+<h3 id="switching-workflows">Switching workflows</h3>
+<p>Use your editor's command to switch workflows:</p>
+<ul>
+<li><strong>Neovim</strong>: <code>:SageFsWorkflow [name]</code> with <code>interactive</code>, <code>livetesting</code> or <code>hotreload</code>. With no name it opens a picker. It restarts the same session id in place, like VS Code and the dashboard.</li>
+<li><strong>VS Code</strong>: Command Palette → <code>SageFs: Switch Workflow</code>. This hits <code>POST /api/sessions/{sid}/workflow</code> directly, which restarts the same session id in place.</li>
+<li><strong>MCP</strong>: <code>switch_workflow</code> with <code>target</code> = <code>repl</code> | <code>livetesting</code> | <code>live</code> (⚠️ <code>live</code> means Hot Reload, not live testing; the alias predates the third workflow). This one creates a <em>new</em> session in the target workflow and stops the old one.</li>
+<li><strong>Web dashboard</strong>: a real dropdown next to your session, not a read-only badge. Pick a workflow and it switches, restarting the same session id in place, same as VS Code.</li>
+</ul>
+<p>VS Code and the dashboard swap the worker under your existing session id (spawn-first, so there's no dead window while it happens); the MCP tool spins up a fresh session and retires the old one. Either way, REPL-defined bindings are lost on the switch. Persisted files are unaffected.</p>
+<h3 id="auto-detection">Auto-detection</h3>
+<p>When SageFs detects web-oriented packages in your project (Falco.Datastar, Giraffe, Saturn, etc.), it suggests switching to the Hot Reload workflow. It's a suggestion in the tool's response text. SageFs never switches on its own.</p>
+<hr />
+<h2 id="how-sagefs-works">How SageFs Works</h2>
+<p>SageFs has exactly <strong>three concepts</strong>: a daemon, sessions, and clients.</p>
+<pre class="mermaid">flowchart TB
+    subgraph D[SageFs Daemon - one per machine]
+        S1[Session Worker 1 - MyApp]
+        S2[Session Worker 2 - Tests]
+        S3[Session Worker 3 - Bare FSI]
+        SVC[MCP / Dashboard / File Watcher / Hot Reload]
+    end
+
+    D --- VS[VS Code]
+    D --- NV[Neovim]
+    D --- WB[Web Dashboard]
+    D --- AI[AI Agent - MCP]
+
+    style D fill:#1a1b26,stroke:#7aa2f7,stroke-width:2px,color:#c0caf5
+    style S1 fill:#1a1b26,stroke:#9ece6a,color:#c0caf5
+    style S2 fill:#1a1b26,stroke:#9ece6a,color:#c0caf5
+    style S3 fill:#1a1b26,stroke:#9ece6a,color:#c0caf5
+    style SVC fill:#1a1b26,stroke:#e0af68,color:#c0caf5
+    style VS fill:#1a1b26,stroke:#bb9af7,color:#c0caf5
+    style NV fill:#1a1b26,stroke:#bb9af7,color:#c0caf5
+    style WB fill:#1a1b26,stroke:#bb9af7,color:#c0caf5
+    style AI fill:#1a1b26,stroke:#bb9af7,color:#c0caf5
+</pre>
+<p><strong>The daemon is a service.</strong> It starts with no project and no session. It just listens, and clients tell it what to do.</p>
+<p><strong>Sessions are isolated workers.</strong> Each session is a separate OS process with its own FSI instance, project, and file watcher, so they can't interfere with each other. Create as many as you need. The watcher is rooted at the session's working directory, and a session opened in your home directory or a filesystem root is refused a watcher and says so in <code>/health</code> (<a href="docs/multi-session.html#a-sessions-working-directory-is-its-file-watchers-root">details</a>). Open the session in the project directory.</p>
+<p><strong>Clients are thin.</strong> Editor integrations, dashboard tabs, the Jupyter bridge, and MCP clients all connect to the same daemon. They create sessions, send code, and read results. Multiple clients can share the same session or each use their own.</p>
+<p>The workflow:</p>
+<ol>
+<li>Start the daemon: <code>sagefs</code></li>
+<li>A client (editor, Jupyter, dashboard, AI) creates a session: <code>POST /api/sessions/create</code> with a project path</li>
+<li>The daemon spawns a worker, loads the project, starts watching files</li>
+<li>The client sends code, reads diagnostics, runs tests, all through the daemon</li>
+<li>Other clients can connect to the same session simultaneously</li>
+</ol>
+<p>This means <strong>the daemon doesn't need to know your project at startup</strong>. It starts bare and waits for clients to create or attach to sessions.</p>
+<hr />
+<h2 id="what-you-get-in-each-editor">What You Get in Each Editor</h2>
+<p>Every frontend connects to the same daemon. Open several at once and they all see the same state.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Capability</th>
+<th style="text-align: center;">VS Code</th>
+<th style="text-align: center;">Neovim</th>
+<th style="text-align: center;">Web Dashboard</th>
+<th style="text-align: center;">MCP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Eval code / file / block</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Inline results</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Live diagnostics (SSE)</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Hot reload controls</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Session management</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Code completion</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">HTTP</td>
+</tr>
+<tr>
+<td style="text-align: left;">CodeLens</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">no</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Live test marks</strong></td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">no</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Coverage marks</strong></td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">no</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Failure narratives</strong></td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Test source-jump</strong></td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">no</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Debug a failing test</strong></td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">no</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test panel</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test policy controls</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">HTTP</td>
+</tr>
+<tr>
+<td style="text-align: left;">Type explorer</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Tests covering a symbol</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+<td style="text-align: center;">HTTP</td>
+</tr>
+<tr>
+<td style="text-align: left;">History browser</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+</tr>
+<tr>
+<td style="text-align: left;">Test trace</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">✅</td>
+<td style="text-align: center;">no</td>
+</tr>
+</tbody>
+</table>
+<p>A ✅ in the MCP column means a tool in the <a href="docs/mcp-tools.md">76-tool surface</a> does it. <code>HTTP</code> means the editors reach it through a daemon route and no tool does, and <code>no</code> means nothing does. Four of the rows are not MCP tools at all, and I'd rather the table said so than claimed a tool that isn't there: completions are an FSharp.Compiler.Service feature the editors call over HTTP (<code>POST /api/completions</code>); the call graph is <code>GET /api/dependency-graph</code>, since the <code>plan_ripple</code> / <code>get_cell_dependencies</code> tools graph FSI <em>cells</em> rather than source symbols; run policy is <code>POST /api/live-testing/policy</code> only; and there is no test-trace tool. The type explorer used to be on that list. <code>list_members</code> now walks the same tree for an agent, one level per call, and the editors keep using their HTTP route. <a href="docs/LIVE_TESTING_GUIDE.md"><code>docs/LIVE_TESTING_GUIDE.md</code></a> says so in as many words. The columns other than MCP say what's wired, not what's tested: most of the editor-side rendering (gutters, CodeLens, decorations, tree views) currently has no automated coverage in either client.</p>
+<details>
+<summary><strong>Editor setup guides</strong></summary>
+<h4 id="vs-code">VS Code</h4>
+<p>Install <strong>SageFs</strong> from the <a href="https://marketplace.visualstudio.com/items?itemName=willehrendreich.sagefs">VS Code Marketplace</a> or <a href="https://open-vsx.org/extension/willehrendreich/sagefs">Open VSX</a>, or the <code>.vsix</code> in <a href="https://github.com/WillEhrendreich/SageFs/releases">Releases</a>. Written in F# via <a href="https://fable.io/">Fable</a>, not TypeScript.</p>
+<p>Current wiring includes Alt+Enter eval, CodeLens, live test decorations, native Test Explorer integration, hot reload sidebar, session context, type explorer, tests covering a symbol, event history, dashboard webview, status bar, auto-start, Ionide command hijacking, coverage marks, inline failure decorations, failure narrative enrichment, and test source-jump.</p>
+<h4 id="neovim">Neovim</h4>
+<p><a href="https://github.com/WillEhrendreich/sagefs.nvim"><strong>sagefs.nvim</strong></a> lives in its own repository, and its README has the current command and keymap lists. I took the module, command and test counts out of this page because nothing in this repo checks them.</p>
+<pre><code class="language-lua">-- lazy.nvim
+{ &quot;WillEhrendreich/sagefs.nvim&quot;, ft = { &quot;fsharp&quot; }, opts = { port = 37749, auto_connect = true } }
+</code></pre>
+<p>Features: Cell eval, inline results, gutter signs, SSE live updates, live test panel, coverage panel with per-file breakdown, type explorer, tests covering a symbol, history browser, session export to <code>.fsx</code>, code completion, branch coverage gutters, filterable test panel, display density presets, combined statusline component, Telescope source-jump (<code>&lt;CR&gt;</code>), failure narrative floating window (<code>&lt;C-d&gt;</code>), and SSE-driven test state caching.</p>
+<h4 id="ai-agent-mcp">AI Agent (MCP)</h4>
+<p>SageFs exposes 76 MCP tools, from <code>send_fsharp_code</code> to <code>write_back</code> to <code>list_tests</code>. All of them are listed all the time (a member token is shown only what its role allows); calling one that doesn't apply to the current session state gets rejected with a structured error rather than being hidden. <code>get_daemon_status</code> reports daemon health, and <code>get_session_status</code> reports the selected session and its available tools. Any MCP client can connect. See the <a href="docs/mcp-tools.md">full MCP Tools Reference</a> for the complete list and per-client configuration examples.</p>
+<p><strong>Streamable HTTP</strong> (recommended: auto-reconnects, no session drops):</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;streamable-http&quot;, &quot;url&quot;: &quot;http://localhost:37749/&quot; } } }
+</code></pre>
+<p><strong>SSE</strong> (legacy clients that don't support Streamable HTTP yet):</p>
+<pre><code class="language-json">{ &quot;mcpServers&quot;: { &quot;sagefs&quot;: { &quot;type&quot;: &quot;sse&quot;, &quot;url&quot;: &quot;http://localhost:37749/sse&quot; } } }
+</code></pre>
+<p><strong>OpenCode</strong>: Add to <code>~/.opencode.json</code>:</p>
+<pre><code class="language-json">{
+  &quot;mcp&quot;: {
+    &quot;sagefs&quot;: {
+      &quot;type&quot;: &quot;remote&quot;,
+      &quot;url&quot;: &quot;http://localhost:37749/sse&quot;,
+      &quot;enabled&quot;: true
+    }
+  }
+}
+</code></pre>
+<h4 id="web-dashboard-jupyter">Web Dashboard / Jupyter</h4>
+<pre><code class="language-bash">sagefs --jupyter conn.json  # Run as a Jupyter kernel (experimental)
+# Dashboard auto-starts at http://localhost:37750/dashboard
+</code></pre>
+<blockquote>
+<p><strong>The Jupyter kernel is experimental.</strong> Its wire-protocol message shapes and HMAC signing are unit-tested, but nothing in the suite opens a ZMQ socket or launches <code>sagefs --jupyter</code>, so the transport (<code>SageFs/JupyterTransport.fs</code>, NetMQ) is unproven end to end. The dashboard isn't experimental: it has real browser journeys in CI.</p>
+</blockquote>
+</details>
+<hr />
+<h2 id="keybindings-across-editors">⌨️ Keybindings Across Editors</h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>VS Code</th>
+<th>Neovim</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Evaluate selection/cell</td>
+<td><code>Alt+Enter</code></td>
+<td><code>&lt;M-CR&gt;</code> (or <code>&lt;leader&gt;re</code>)</td>
+</tr>
+<tr>
+<td>Evaluate entire file</td>
+<td><code>Alt+Shift+Enter</code></td>
+<td><code>&lt;leader&gt;rf</code></td>
+</tr>
+<tr>
+<td>Cancel evaluation</td>
+<td><code>Ctrl+Shift+C</code></td>
+<td><code>&lt;leader&gt;rx</code></td>
+</tr>
+<tr>
+<td>Clear inline results</td>
+<td>Command Palette</td>
+<td><code>&lt;leader&gt;rc</code></td>
+</tr>
+<tr>
+<td>Run all tests</td>
+<td>Command Palette</td>
+<td><code>&lt;leader&gt;rT</code></td>
+</tr>
+<tr>
+<td>Toggle test panel</td>
+<td>Command Palette</td>
+<td><code>:SageFsTestPanel</code></td>
+</tr>
+<tr>
+<td>Jump to test source</td>
+<td>Click test in explorer</td>
+<td><code>&lt;CR&gt;</code> in telescope</td>
+</tr>
+<tr>
+<td>Show failure narrative</td>
+<td>Hover on red marker</td>
+<td><code>&lt;C-d&gt;</code> in test panel</td>
+</tr>
+<tr>
+<td>Session picker</td>
+<td>Command Palette</td>
+<td><code>&lt;leader&gt;rs</code></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>Full keybinding references</strong>: <a href="sagefs-vscode/README.md">VS Code</a> · <a href="https://github.com/WillEhrendreich/sagefs.nvim#keymaps">Neovim</a>. The Neovim plugin lives in its own repository, so this table is a copy. Its keymaps are authoritative there, and nothing in this repo verifies them. (Neovim maps everything under <code>&lt;leader&gt;r</code>, not <code>&lt;leader&gt;s</code>, which LazyVim reserves for Search.)</p>
+</blockquote>
+<hr />
+<h2 id="test-and-coverage-marks">🎨 Test and coverage marks</h2>
+<p>Neovim draws these as signs in the sign column. VS Code draws the test marks (✓ ✗ ●) at the end of the test's line and in the scrollbar's overview ruler, and the coverage marks as text in front of the code. The only icon VS Code puts in the gutter itself is its own Test Explorer run and debug glyph, which comes from the <strong>SageFs Live Tests</strong> controller.</p>
+<table>
+<thead>
+<tr>
+<th>Mark</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>✓ (green)</td>
+<td>Test passing, this code is covered by at least one passing test</td>
+</tr>
+<tr>
+<td>✗ (red)</td>
+<td>Test failing, a test covering this code has failed</td>
+</tr>
+<tr>
+<td>○ (gray)</td>
+<td>No coverage, no test exercises this line</td>
+</tr>
+<tr>
+<td>│ (green bar)</td>
+<td>Coverage healthy, all tests covering this line pass</td>
+</tr>
+<tr>
+<td>│ (red bar)</td>
+<td>Coverage degraded, some tests covering this line are failing</td>
+</tr>
+<tr>
+<td>│ (gray bar)</td>
+<td>Not covered, no test reaches this line</td>
+</tr>
+<tr>
+<td>⊘</td>
+<td>Inline failure, shows the test name and Expected/Actual diff</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>💡 <strong>Hover</strong> over a mark for details. In Neovim, press <code>&lt;C-d&gt;</code> on a failing test for the full failure narrative.</p>
+<p>🐛 <strong>In VS Code, a failing test has a Debug lens and a Debug link in its hover</strong>, and the Test Explorer has Debug Test. It attaches the C# extension's .NET debugger to the process that runs your tests, so breakpoints bind in your compiled project code. Code you evaluated in the session has no debug symbols, so breakpoints in it will not bind. <a href="docs/LIVE_TESTING_GUIDE.html#debugging-a-failing-test">How it works and what it needs</a>.</p>
+</blockquote>
+<hr />
+<h2 id="live-testing-cost-comparison">Live Testing Cost Comparison</h2>
+<p>Visual Studio Enterprise has Live Unit Testing for C#. It costs about $250/month per seat, it only works in Visual Studio on Windows, and it supports xUnit, NUnit and MSTest. It copies your repo to a private workspace and runs MSBuild on it for every change (<a href="https://learn.microsoft.com/en-us/visualstudio/test/live-unit-testing?view=vs-2022">Microsoft's description</a>). Its pages don't mention F#.</p>
+<p>SageFs delivers that loop with a REPL-centered architecture, and goes past it: an unsaved edit evals into the session and re-runs only the <em>affected</em> tests against your new code. No save, no copy of your repo, no MSBuild rebuild in the loop. Editors post the live buffer to <code>POST /api/sessions/{sid}/buffer-changed</code>; that endpoint has an integration test of its own, and the actual &ldquo;an unsaved edit overrides the test a saved build already registered&rdquo; behavior is proven at the worker level too (<code>WorkerLiveTestEvalTests.fs</code>), so the unsaved path is wired and covered. SageFs is F#-first and works across VS Code and Neovim. Client polish still varies, but the engine, SSE, and coverage are solid.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">VS Enterprise Live Testing</th>
+<th style="text-align: left;"><strong>SageFs</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>How an edit is checked</strong></td>
+<td style="text-align: left;">A private copy of the repo, built with MSBuild</td>
+<td style="text-align: left;"><strong>Your unsaved buffer is type-checked and evaluated in the FSI session that already has your project loaded.</strong> No copy, no MSBuild rebuild. Measured through the real daemon on the small F# sample: a verdict on the edited function's test arrives about 0.7 s after the edit leaves the client (p50 712 ms, p95 783 ms over 20 edits), and a save is back to all green in about 0.5 s (p50 542 ms, p95 631 ms over 20 saves of a fresh session), on a 16-thread Ryzen 7 5800XT running Linux. That is one machine and one small project, see the pipeline note below</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Which tests cover a line</strong></td>
+<td style="text-align: left;">Per-line glyphs. Hover for how many tests hit the line, select the glyph for the tests by name (<a href="https://learn.microsoft.com/en-us/visualstudio/test/live-unit-testing?view=vs-2022">Microsoft</a>)</td>
+<td style="text-align: left;"><strong>Per-line, with the exact tests whose own recorded coverage reaches it.</strong> Tests of an instrumented project run one at a time to make that true. Visual Studio runs the tests in each assembly one after another too, per the same page</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>What a result ran against</strong></td>
+<td style="text-align: left;">A real build of your solution</td>
+<td style="text-align: left;"><strong>Each row says: evaluated code, a real build, a real build that agreed, or a real build that disagreed and why.</strong> A real build of the saved text confirms the eval once editing goes quiet; an unsaved buffer stays evaluated</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Debugging a failure</strong></td>
+<td style="text-align: left;">The glyph's tooltip debugs the set of tests, or only the ones you select</td>
+<td style="text-align: left;"><strong>VS Code: a failing test's Debug lens, hover link and Test Explorer profile attach a .NET debugger. Neovim: <code>:SageFsDebugTest</code> does the same through nvim-dap and netcoredbg.</strong> One test at a time, and breakpoints don't bind in code the session evaluated. Still open (<a href="docs/roadmap.md">roadmap</a>): a full attach run in our own tests, and a debug run doesn't update the gutter</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Pause and scope</strong></td>
+<td style="text-align: left;">Pause, also on build, debug and low battery. A playlist edited from the tool window or a right-click. A memory cap</td>
+<td style="text-align: left;"><strong>Pause, and an include or exclude set by name pattern.</strong> No battery or debugger detection, no memory cap, no right-click include. <a href="docs/decisions.html#pause-and-an-include-or-exclude-set-are-enough-memory-caps-and-battery-detection-are-not-copied">Why</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Code that doesn't compile</strong></td>
+<td style="text-align: left;">Build errors go to the Output window</td>
+<td style="text-align: left;"><strong>Nothing is evaluated or run and your last results stay, marked as blocked, with the file and error count.</strong> Tree-sitter still finds where your tests are in broken code</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Why those tests ran</strong></td>
+<td style="text-align: left;">Impacted tests are detected, the mechanism isn't documented</td>
+<td style="text-align: left;"><strong>Every selection says why</strong> (exact dependency match, coverage approximation, fallback) and a failure says how long ago it last passed and what changed</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Editors</strong></td>
+<td style="text-align: left;">Visual Studio only</td>
+<td style="text-align: left;"><strong>VS Code · Neovim · Web dashboard · MCP clients</strong></td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Frameworks</strong></td>
+<td style="text-align: left;">MSTest · xUnit · NUnit</td>
+<td style="text-align: left;"><strong>Expecto</strong> is driven end to end. xUnit v2 and v3, NUnit, MSTest and TUnit share one attribute path that no real assembly has exercised yet (<a href="#5-enable-live-testing">details</a>) · extensible</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>Price</strong></td>
+<td style="text-align: left;">~$250/month</td>
+<td style="text-align: left;"><strong>Free, MIT licensed</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Where Visual Studio is still ahead: it debugs several tests at once, it runs every result against a real build (mine confirms after two quiet seconds, and never for an unsaved buffer), it pauses on battery and while you debug, it has a memory cap and a right-click playlist, and it has been shipping since 2017. The plan for each, or the reason I didn't copy it, is in <a href="docs/how-live-testing-works.html#compared-with-visual-studio-live-unit-testing">how live testing works</a>, and what's queued is on the <a href="docs/roadmap.md">roadmap</a>.</p>
+<details>
+<summary><strong>Three-speed feedback pipeline: how the sub-second path works</strong></summary>
+<br />
+<ol>
+<li><strong>Tree-sitter</strong> detects test attributes in broken/incomplete code → immediate gutter markers</li>
+<li><strong>F# Compiler Service</strong> type-checks → dependency graph, reachability annotations</li>
+<li><strong>Affected-test execution</strong> via hot-eval → ✓/✗ results inline</li>
+</ol>
+<p>Each stage is progressively slower and progressively more certain, so you get a marker before you get a verdict.</p>
+<p>What's measured is the end-to-end path rather than the individual stages. The <code>--integration-lt</code> tier starts a daemon, opens the FromCSharp sample, and times keystroke-to-verdict and save-to-green over 20 edits each after 2 warm-up edits (the figures are in the table above, with the machine they came from), and it fails if the 95th percentile passes 3 s. Those figures say nothing about a large solution. There is one real, currently-enforced millisecond budget on pure logic: <code>CoverageViewTests.fs</code>'s &ldquo;hot path is tight&rdquo; test asserts 100 coverage-view projections over 200 tests complete in under 100ms, and it runs in the default suite, not gated behind anything. <code>LiveTestingCycleTests.fs</code> has a second one (<code>cycleBenchmarkTests</code>, <code>[Benchmark]</code>-tagged) that the default suite filters out and no CI stage runs. Both measure pure decision functions (no FSI, no compiler, no real test execution in the loop), so treat them as a floor on the domain logic, not a promise about wall-clock save-to-green latency. Any <em>end-to-end</em> speed number you see about SageFs is an anecdote until something gates it.</p>
+<p>Tests are automatically categorized (Unit, Integration, Browser, Property, Benchmark, Architecture), each with its own run policy: unit and property tests run automatically by default, integration/browser/architecture run on demand by default, and benchmarks stay disabled until you turn them on. All of this is configurable. SageFs's own suite leans hard on property-based testing: 1422 property-based tests exercise the binary format, state machines, and event folds against generated inputs (<code>grep -rho -E &quot;\b[pf]?testProperty(WithConfig)?\b&quot; SageFs.Tests</code> across all <code>*.fs</code> files, the same regex <code>SageFs.Tests/TestCountBadge.fs</code> uses to restamp this line; restamp with <code>dotnet run --project SageFs.Tests -- --update-badge</code> rather than hand-editing it). That figure counts property declarations in the source, not test cases, and the grep gave 1422 on 2026-11-10. The <code>13067+</code> badge at the top counts runnable cases in the default suite. It was last stamped on 2026-10-05 (<code>6e91ecd2</code>), 946 commits ago, and nothing re-derives it on its own, so it is out of date until someone runs the restamp.</p>
+</details>
+<hr />
+<h2 id="under-the-hood">Under the Hood</h2>
+<p><strong>Hot Reload</strong>: File changes are detected, the changed functions are re-emitted into FSI, and <a href="https://github.com/pardeike/Harmony">Harmony</a> re-points those method pointers at runtime. Connected browsers auto-refresh via SSE. <a href="docs/hot-reload.md">Which shapes patch, and which need a restart →</a></p>
+<p><strong>Multi-Session</strong>: Run multiple isolated F# sessions simultaneously, each in its own worker sub-process with independent FSI, project, and file watcher. <a href="docs/multi-session.md">Full details →</a></p>
+<p><strong>MCP Tools</strong>: 76 tools for session trust, code execution, running and listing tests, verification, failure explanation, analysis, local friction reporting, leases for expensive work, workspace hygiene, and coordinating several agents on one repo. They're affordance-gated at call time: the list is complete unless you start the daemon with <code>SAGEFS_TOOL_LIST=Starter</code> (nine tools for a first session, every other tool still callable by name), and a call to a tool that doesn't apply to the current session state is rejected with a structured error. <a href="docs/mcp-tools.md">Full reference →</a></p>
+<p><strong>SSE Events</strong>: All editors receive <code>test_source_locations</code>, <code>file_annotations</code>, and <code>failure_narratives</code> events tagged with <code>SessionId</code>. <a href="docs/sse-events.md">Full reference →</a></p>
+<p><strong>Architecture</strong>: Daemon-first design with isolated worker sub-processes, a web dashboard, editor integrations, and an affordance-driven MCP surface. <a href="docs/architecture.md">Full details →</a></p>
+<h3 id="repository-map-where-things-live">Repository Map: where things live</h3>
+<ul>
+<li><code>SageFs.Core/</code>, the shared engine and runtime logic: session management, MCP/session operations, live testing, persistence, and shared rendering primitives</li>
+<li><code>SageFs/</code>, the CLI entrypoint, daemon host, MCP server, dashboard, and worker HTTP transport</li>
+<li><code>SageFs.Host/</code>, the worker process the daemon spawns per session: it loads your project with MSBuild, shadow-copies and instruments the outputs for coverage, and runs the worker HTTP transport the daemon talks to. It never runs your code</li>
+<li><code>SageFs.FsiHost/</code>, the isolated FSI host, built and launched per session by <code>SageFs.Core/IsolatedFsiSession.fs</code>. Sessions run in it by default. It holds the FSI session and your running code, the hot-reload detours and the live-testing agent. Its dependency closure is deliberately tiny (the SDK's own FSharp.Core and F# compiler, a renamed copy of Harmony, and about thirty of our own source files compiled in), and it references none of SageFs's assemblies, so a project's own dependency versions never collide with the daemon's. <a href="docs/how-isolation-works.md">How that works</a></li>
+<li><code>SageFs.Simulation/</code>, deterministic simulation (DST) models that fold the real cores: file-reload routing, worker lifecycle, supervision, the manifest</li>
+<li><code>SageFs.Tests/</code>, the Expecto suite: unit tests, property tests, snapshot tests, the DST drivers, and every real-daemon integration and browser journey</li>
+<li><code>sagefs-vscode/</code>, VS Code extension (F# via Fable → JavaScript)</li>
+<li><code>docs/</code>, user docs, architecture notes, troubleshooting, and feature references</li>
+<li><code>quality/</code>, the release Definition-of-Done matrix the publish workflow gates on</li>
+<li><code>samples/</code>, runnable sample apps and language-onramp projects</li>
+<li><code>scripts/</code>, repo helper scripts and smoke/integration utilities</li>
+<li><code>ci-pipeline.fsx</code>, CI is one Partas.Build pipeline; the GitHub workflows just invoke it</li>
+</ul>
+<p><code>SageFs.slnx</code> has <code>SageFs.Core</code>, <code>SageFs.Simulation</code>, <code>SageFs</code>, <code>SageFs.Host</code>, <code>SageFs.Tests</code> and the samples. It has no legacy projects, and <code>SageFs.FsiHost/</code> is built per session by the tool, not by the solution. The VS Code integration lives alongside it in <code>sagefs-vscode/</code> because it uses its own packaging toolchain and release flow.</p>
+<p>The Neovim plugin isn't in this repo. It lives in the separate <a href="https://github.com/WillEhrendreich/sagefs.nvim"><code>sagefs.nvim</code></a> repository.</p>
+<p>If you're tracing the live testing / &ldquo;test as you type&rdquo; stack, start here:</p>
+<ul>
+<li>Engine, discovery, dependency graph, and coverage: <code>SageFs.Core/Features/LiveTestingExecutors.fs</code>, <code>LiveTestingTypes.fs</code>, <code>CoverageInstrumenter.fs</code>, <code>TestDiscovery.fs</code>, <code>TestTreeSitter.fs</code></li>
+<li>Daemon routes, watchers, and SSE emission: <code>SageFs/DaemonMode.fs</code>, <code>SageFs/McpServer.fs</code>, <code>SageFs/McpTools.fs</code></li>
+<li>VS Code client wiring: <code>sagefs-vscode/src/Extension.fs</code>, <code>LiveTestingListener.fs</code>, <code>TestControllerAdapter.fs</code>, <code>FileAnnotationsListener.fs</code></li>
+<li>Neovim client wiring: the separate <code>sagefs.nvim</code> repo</li>
+</ul>
+<details>
+<summary><strong>🛡️ Supervised Mode: restart automatically on crash</strong></summary>
+<br />
+<pre><code class="language-bash">sagefs --supervised
+</code></pre>
+<p>Erlang-style supervisor with exponential backoff (1s → 2s → 4s → max 30s, each delay shortened by a random amount of up to half so several daemons don't retry in step). After 5 restarts inside 5 minutes it gives up and reports the failure. A crash within 10 seconds of the last restart is treated as a startup crash: it backs off four times as long and the ceiling drops to 3, because a daemon that can't come up is almost always a config problem. Watchdog state exposed via <code>/api/system/status</code> and shown in the VS Code status bar. Use this when leaving SageFs running all day.</p>
+</details>
+<details>
+<summary><strong>⚡ Spawn-First Restart: no dead window on hard reset</strong></summary>
+<br />
+<p>A hard reset spawns the replacement worker <em>first</em> and only retires the old one once the new one is ready, so the session is never left without a live worker mid-swap. (<code>rebuild=true</code> still runs a <code>dotnet build</code> before the swap; <code>rebuild=false</code> reuses the current build.)</p>
+<p>One case goes the other way round. A session with a startup profile (<code>.SageFs/init.fsx</code>, or a <code>.SageFsrc</code>) may start an app on a fixed port at load, and the old worker still holds that port while the replacement loads the profile. So for those sessions the old worker leaves first, and the replacement starts once it is gone. The session shows <code>Restarting</code> for that stretch, and <code>get_session_status</code> with <code>wait_seconds</code> waits it out. The profile is looked for where the worker looks: the folder of the first project it loaded (for a solution, the first project of the solution, as the worker reports it), then the working directory.</p>
+</details>
+<details>
+<summary><strong>💾 Binary Persistence: instant resume</strong></summary>
+<br />
+<p>SageFs persists the daemon's session registry and per-session test caches to compact binary files for near-instant cold starts. The files are raw binary with CRC-32C integrity checking, no JSON parsing and no database.</p>
+<ul>
+<li><strong>Daemon manifest</strong> (<code>.sagefm</code>, v1): the durable session registry (which sessions existed, their projects, and working directories, plus which was active), replayed on startup to rebuild your sessions.</li>
+<li><strong>Test cache files</strong> (<code>.sagetc</code>, written as format version 3): test outcomes and durations, each test's coverage bitmap, and the flaky-detection history. <a href="docs/binary-format-spec.html#sagetc.test-cache-format">The format</a> is written down next to the code that reads it.</li>
+</ul>
+<p>Design: length-prefixed strings, section headers with byte-count envelopes, version negotiation, and field-level bounds checking prevent OOM from crafted inputs. The formats are verified by property-based tests covering format corruption, round-trips, and write isolation.</p>
+</details>
+<details>
+<summary><strong>📋 CLI Reference</strong></summary>
+<br />
+<pre><code>Usage: sagefs [options]                Start daemon (bare by default)
+       sagefs --supervised [options]   Start with watchdog auto-restart
+       sagefs --jupyter &lt;conn.json&gt;    Run as Jupyter kernel
+       sagefs mcp                      Speak MCP over stdio (spawns the daemon if needed)
+       sagefs check                    Check environment before first run
+       sagefs stop                     Stop running daemon
+       sagefs status                   Show daemon info
+       sagefs sweep [--kill]           Reap daemons whose owner process is gone
+       sagefs hygiene [--tidy]         Show what agents left behind (worktrees, gate checkouts, caches, temp dirs) as a dry-run plan; --tidy runs only the safe part
+                                       (--repo PATH names a repository you are not standing in)
+       sagefs play &lt;ledger.jsonl&gt;      Replay a portable cohort ledger file offline
+       sagefs cohort-export [--scope &lt;path&gt;] [--data-dir &lt;dir&gt;] &lt;out.jsonl&gt;
+                                       Write the daemon's cohort ledger to a file `play` can replay (offline, no daemon needed)
+
+Daemon options:
+  --no-resume            Skip restoring previous sessions on startup
+  --prune                Mark all stale sessions as stopped, then exit
+  --supervised           Auto-restart on crash (exponential backoff)
+  --mcp-port PORT        Custom MCP port (default: 37749). The dashboard runs on this port + 1.
+                         A port other than the default needs --owner-pid or --ttl.
+  --owner-pid PID        Exit when the process at PID exits. For a daemon an agent,
+                         test or demo spawns. (--owner-start TICKS closes the pid-reuse race.)
+  --ttl DURATION         Self-terminate after DURATION (e.g. 30m, 1h, 90s) with no
+                         live sessions and no MCP/SSE clients.
+                         A value that is not valid (--ttl 30min) stops the daemon at
+                         start with exit code 2; it never starts unowned.
+</code></pre>
+<p>The daemon starts bare and waits for clients to create or connect to sessions.</p>
+<p>Full options: <code>sagefs --help</code></p>
+</details>
+<details>
+<summary><strong>🔧 Configuration</strong></summary>
+<br />
+<p><strong>Per-directory config</strong>: <code>.SageFs/config.fsx</code>, evaluated as real F# by an isolated FSI host, never by the daemon itself (<a href="SageFs.Core/ConfigHost.fs"><code>SageFs.Core/ConfigHost.fs</code></a>):</p>
+<pre><code class="language-fsharp">{ DirectoryConfig.empty with
+    Load = Projects [&quot;src/MyApp.fsproj&quot;; &quot;tests/MyApp.Tests.fsproj&quot;]
+    AutoOpenNamespaces = false }
+</code></pre>
+<p>The <code>DirectoryConfig</code> record has seven fields (<a href="SageFs.Core/DirectoryConfigTypes.fs"><code>SageFs.Core/DirectoryConfigTypes.fs</code></a>): <code>Load</code>, <code>AutoOpenNamespaces</code>, <code>ValueWalk</code>, <code>DefaultArgs</code>, <code>Gc</code>, <code>SessionEnv</code> and <code>Artifacts</code>. Each one is read by something. <code>InitScript</code>, <code>IsRoot</code> and <code>SessionName</code> were removed on 2026-11-07 because nothing read them: a config that set one was accepted and ignored, which is worse than an error. A config file that still names one now fails to evaluate, and the daemon log says which field.</p>
+<ul>
+<li><code>AutoOpenNamespaces = false</code> skips warmup auto-opening of namespaces and modules. Both places the daemon creates a session read it (<a href="SageFs/DaemonMode.fs"><code>SageFs/DaemonMode.fs</code></a>), so it holds whichever client made the session.</li>
+<li><code>Load</code> picks which projects or solution a session loads, but <strong>only the web dashboard's own Create-session flow reads it</strong> (<a href="SageFs/DashboardTypes.fs"><code>SageFs/DashboardTypes.fs</code></a>). MCP and the editor HTTP API take an explicit project, solution, or bare target and never consult this file, so <code>Load</code> has no effect on sessions created from an editor or an agent.</li>
+<li><code>ValueWalk = WalkSafe | WalkEverything | WalkOff</code> sets how much of a value the live-bindings pane may run to show it, for new sessions. It defaults to <code>WalkSafe</code>, and the daemon reads it when it starts a session's pane (<a href="SageFs/DaemonMode.fs"><code>SageFs/DaemonMode.fs</code></a>). <a href="docs/sse-events.md"><code>docs/sse-events.md</code></a> says what each mode does.</li>
+<li><code>DefaultArgs</code> are extra arguments for the session's FSI host (<code>DefaultArgs = [&quot;--no-warn:1182&quot;]</code>), added after the ones SageFs builds. Every client's sessions get them: the daemon reads the config when the session is created and hands the result to the worker, so reading a config for any other reason (a page, a status) changes nothing a session uses.</li>
+<li><code>Gc = ServerGc</code> starts the session's FSI host under Server GC (<code>DOTNET_gcServer=1</code>), so code you time in the REPL runs under the collector it will really run with. <code>WorkstationGc</code> is the default. Server GC commits a heap per core, so it stays opt-in.</li>
+<li><code>Artifacts = ArtifactsIn &quot;/abs/dir&quot;</code> moves <code>bin</code> and <code>obj</code> of the session's own builds there (MSBuild's <code>ArtifactsPath</code>), so nothing is written under the project. The daemon's builds, the worker's rebuilds and the project loader all use it. The path must be absolute; an empty one, a relative one or one under <code>/proc</code> is refused with the reason and the project builds where it always did. A project that sets <code>ArtifactsPath</code> in its own build files keeps its choice, and the session's request is refused with a message naming both folders (<a href="docs/configuration.html#session-options-garbage-collector-environment-and-artifacts-folder">who wins, and why</a>).</li>
+<li><code>SessionEnv = [ EnvEntry(&quot;NAME&quot;, &quot;value&quot;) ]</code> sets environment variables for that session's host and nothing else. A name SageFs removes from every process it starts (<code>DOTNET_ROOT</code>, <code>MSBUILD_EXE_PATH</code> and the others in <a href="SageFs.Core/ProcessEnvironment.fs"><code>ProcessEnvironment.poisonedVariables</code></a>) is refused with the reason, and a name SageFs sets itself keeps SageFs's value and is reported in the log.</li>
+</ul>
+<p><code>Gc</code>, <code>SessionEnv</code> and <code>Artifacts</code> also have rows in the dashboard's Settings page (the &ldquo;Session&rdquo; group), saved per directory, and a field in <code>config.fsx</code> wins over its row. A session keeps the options it started with: creating another session in the same directory later does not change it. <a href="docs/configuration.html#session-options-garbage-collector-environment-and-artifacts-folder"><code>docs/configuration.md</code></a> has the details.</p>
+<p>Built-in ways to create or edit the auto-open setting:</p>
+<ul>
+<li><strong>Dashboard</strong>: the small circle icon on a session card (green <code>◎</code> is on, red <code>◌</code> is off). Click it to flip the setting for that session's directory; the tooltip says which way it will go.</li>
+<li><strong>VS Code</strong>: run <strong>SageFs: Configure Warmup Auto-Open</strong></li>
+<li><strong>Neovim</strong>: run <code>:SageFsConfig</code></li>
+</ul>
+<p>If <code>.SageFs/config.fsx</code> doesn't exist, these affordances create it with:</p>
+<pre><code class="language-fsharp">{ DirectoryConfig.empty with
+  AutoOpenNamespaces = false
+}
+</code></pre>
+<p>If the config already exists, SageFs opens or points you at the file instead of overwriting your existing settings.</p>
+<p><strong>Startup profile</strong>: the prelude. It is a file SageFs finds by name, and no config field names it. It is not global. At the end of a session's warmup, SageFs looks for <code>.SageFs/init.fsx</code> or <code>.SageFsrc</code> in the folder of the first project the session loads, then <strong>in that session's own working directory</strong>, the folder its <code>.SageFs/config.fsx</code> is read from. It evaluates the first one it finds (<a href="SageFs.Core/StartupProfile.fs"><code>SageFs.Core/StartupProfile.fs</code></a>). So a session opened in <code>site/</code> with <code>Dev/Dev.fsproj</code> reads <code>site/Dev/.SageFs/init.fsx</code> if it exists, and <code>site/.SageFs/init.fsx</code> if not. Only one script runs. Relative <code>#load</code> and <code>#r</code> paths in it resolve against the project's folder (<code>site/Dev/</code>). A script found in the working directory can also use paths relative to that folder (<code>site/</code>); FSI tries the project's folder first. There is no <code>~/.SageFs/init.fsx</code> home-directory startup profile; no code path looks there.</p>
+<p><strong>Precedence:</strong> Inside the dashboard's Create-session flow only: an explicit project list you type wins, then <code>.SageFs/config.fsx</code>'s <code>Load</code>, then auto-discovery from the working directory. MCP and the HTTP API (VS Code, Neovim) don't read the config file on session creation at all, so there's no precedence to speak of there. Whatever project list the client sends is used as-is.</p>
+</details>
+<h3 id="troubleshooting">❓ Troubleshooting</h3>
+<p><strong>Quick start:</strong> Run your editor's health check first (VS Code: <code>Ctrl+Shift+P</code> → &ldquo;SageFs: Check Health&rdquo; · Neovim: <code>:checkhealth sagefs</code>).</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Problem</th>
+<th style="text-align: left;">Quick Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">&ldquo;SageFs daemon not found&rdquo;</td>
+<td style="text-align: left;"><code>dotnet tool install --global SageFs</code>, then <code>sagefs status</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Results don't match the code you just wrote, or a &ldquo;type not found, Version=…&rdquo; / &ldquo;Could not load file or assembly 'System.Runtime, Version=…'&rdquo; error</td>
+<td style="text-align: left;">Your daemon is older than your code and is still serving what it started with. <code>sagefs status</code> to see its version, then <code>dotnet tool update --global SageFs</code> and restart it.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Port already in use</td>
+<td style="text-align: left;"><code>sagefs stop</code>, or set <code>SAGEFS_MCP_PORT=8080</code> for the daemon you want to keep. <code>--mcp-port 8080</code> alone is refused: a daemon off the default port has to say who owns it with <code>--owner-pid</code> or when to give up with <code>--ttl</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Wrong project selected</td>
+<td style="text-align: left;">&ldquo;SageFs: Switch Project&rdquo; in command palette</td>
+</tr>
+<tr>
+<td style="text-align: left;">Stale REPL after code changes</td>
+<td style="text-align: left;">Save the file first, source edits auto-reload. Use hard reset only for <code>.fsproj</code> / package changes.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Session stuck warming up on a big repo</td>
+<td style="text-align: left;">Name one project or solution, or choose a bare session explicitly. SageFs builds missing generated state itself. See <a href="docs/TROUBLESHOOTING.html#warmup-progress-phases">Large repos</a></td>
+</tr>
+</tbody>
+</table>
+<p>📖 <strong><a href="docs/TROUBLESHOOTING.md">Full Troubleshooting Guide →</a></strong>: covers first-run issues, runtime problems, where the logs are, what a Degraded health reading means, platform-specific fixes, and diagnostic tools.</p>
+<p>⚙️ <strong><a href="docs/configuration.md">Configuration →</a></strong>: every <code>SAGEFS_*</code> environment variable, with its default and what it is for.</p>
+<p>📊 <strong><a href="docs/FEATURE_MATRIX.md">Feature Matrix →</a></strong>: compare features across VS Code, Neovim, the web dashboard, and MCP.</p>
+<hr />
+<h2 id="coming-from-another-language">Coming from Another Language?</h2>
+<p>You don't need to know F# already. Find your background below for a guide that maps concepts you know to F#, with runnable examples.</p>
+<blockquote>
+<p><strong>Quick orientation:</strong> Every sample in <a href="samples/"><code>/samples</code></a> is a runnable <code>.fsx</code> script.
+Open it in a supported editor with SageFs connected, hit <strong>Alt+Enter</strong> on any expression, and results appear inline instantly.</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Background</th>
+<th style="text-align: left;">One-liner</th>
+<th style="text-align: left;">Guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">🐍 <strong>Python</strong></td>
+<td style="text-align: left;">Same REPL energy, plus a compiler that catches bugs before you run</td>
+<td style="text-align: left;"><a href="docs/coming-from-python.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">📓 <strong>Jupyter</strong></td>
+<td style="text-align: left;">Everything you love about notebooks, minus kernel crashes and JSON diffs</td>
+<td style="text-align: left;"><a href="docs/coming-from-jupyter.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">🔷 <strong>C#</strong></td>
+<td style="text-align: left;">Same .NET, same NuGet, stop writing <code>AbstractRepositoryFactoryImpl</code></td>
+<td style="text-align: left;"><a href="docs/coming-from-csharp.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">☕ <strong>Java</strong></td>
+<td style="text-align: left;">Expressive, type-safe, concise, what Java always wished it could be</td>
+<td style="text-align: left;"><a href="docs/coming-from-java.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">🟨 <strong>JS/TS</strong></td>
+<td style="text-align: left;">No <code>undefined</code>, no <code>this</code> bugs, no <code>node_modules</code>, just functions</td>
+<td style="text-align: left;"><a href="docs/coming-from-javascript.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">🦀 <strong>Rust</strong></td>
+<td style="text-align: left;"><code>Option</code>, <code>Result</code>, pattern matching, without the borrow checker</td>
+<td style="text-align: left;"><a href="docs/coming-from-rust.md">Guide →</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">🧘 <strong>F# Koans</strong></td>
+<td style="text-align: left;">You already know F#, now get instant feedback instead of <code>dotnet run</code></td>
+<td style="text-align: left;"><a href="docs/coming-from-koans.md">Guide →</a></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="visual-demos">🎯 Visual Demos</h3>
+<p>See what SageFs makes possible beyond the REPL:</p>
+<h4 id="reactive-web-app-falco-datastar-zero-javascript">🌐 Reactive Web App: Falco + Datastar, zero JavaScript</h4>
+<p>A full CRUD todo app in about 100 lines of F#. Edit a handler and save, and the browser updates immediately: no webpack, no bundler, no framework setup.</p>
+<p><strong>→ <a href="samples/demos/webapp-datastar.fsx"><code>samples/demos/webapp-datastar.fsx</code></a></strong></p>
+<blockquote>
+<p><strong>The two Raylib demos below are unverified for hot reload.</strong> Hot reload itself works (see <a href="docs/hot-reload.md">docs/hot-reload.md</a>), but no automated test of any kind drives a Raylib window through a save, so the &ldquo;updates live&rdquo; claims here rest on nothing executable. I built them to show the shape of the thing, not as a proven guarantee. Treat them accordingly. The reload rules still apply, and one of them matters here: <code>starMaxSpeed</code>, <code>playerWidth</code> and <code>starColors</code> are plain <code>let</code> values, and a redefined value only takes effect when nothing in the running app kept a copy of the old one. A function that hands the value on (a frame loop passing it to Raylib, say) makes that save a restart, and the save says who kept it. See <a href="docs/hot-reload.html#values">Values</a>. I haven't run these demos through a save, so I don't know which of those two things you'll see.</p>
+</blockquote>
+<h4 id="gpu-window-raylib-hello-world-with-hot-reload">🎨 GPU Window: Raylib Hello World with hot reload</h4>
+<p>A Raylib window intended to hot-patch on save: change the color, the text, or the animation, save, and it should update in the running window, no restart, no flicker.</p>
+<p><strong>→ <a href="samples/demos/raylib-hello.fsx"><code>samples/demos/raylib-hello.fsx</code></a></strong></p>
+<h4 id="interactive-game-live-tweakable-physics">🕹️ Interactive Game: live-tweakable physics</h4>
+<p>A playable star-catcher game. Editing <code>starMaxSpeed</code>, <code>playerWidth</code>, and <code>starColors</code> in the source file and saving is meant to apply to the running game without interrupting play.</p>
+<p><strong>→ <a href="samples/demos/raylib-game.fsx"><code>samples/demos/raylib-game.fsx</code></a></strong></p>
+<hr />
+<h2 id="contributing">Contributing</h2>
+<p>SageFs is open source, and contributions are welcome: bug fixes, documentation improvements, new tests, or whole features. PRs are encouraged.</p>
+<p><strong>→ <a href="CONTRIBUTING.md">Read the Contributing Guide</a></strong> for setup instructions, debugging workflow, coding standards, and how to make your first PR.</p>
+<p>New to the codebase? Check the <strong>Good First Contributions</strong> section in the contributing guide for places where help is especially welcome.</p>
+<h2 id="license">License</h2>
+<p><a href="LICENSE">MIT</a></p>
+<h2 id="acknowledgments">Acknowledgments</h2>
+<p>SageFs exists because of Jo Van Eyck's <a href="https://github.com/jovaneyck/fsi-mcp-server">fsi-mcp-server</a>, a minimal F# Interactive MCP server that proved the concept of connecting FSI to editors via MCP. That project made everything here possible.</p>
+<p><a href="https://github.com/soweli-p/FsiX">FsiX</a> · <a href="https://github.com/WillEhrendreich/sagefs.nvim">sagefs.nvim</a> · <a href="https://github.com/pimbrouwers/Falco">Falco</a> &amp; <a href="https://github.com/spiraloss/Falco.Datastar">Falco.Datastar</a> · <a href="https://github.com/pardeike/Harmony">Harmony</a> · <a href="https://github.com/ionide/proj-info/">Ionide.ProjInfo</a> · <a href="https://github.com/ChrisDill/Raylib-cs">Raylib-cs</a> · <a href="https://fable.io/">Fable</a> · <a href="https://modelcontextprotocol.io/">ModelContextProtocol</a></p>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

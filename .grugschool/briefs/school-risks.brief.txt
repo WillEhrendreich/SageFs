@@ -1,0 +1,69 @@
+GRUG SCHOOL BRIEF: the school's risk ledger
+
+A grug school says what goes wrong for the kind of app it teaches. Its ledger, .grugschool/risks.md, holds one section
+per failure mode with a verdict under it. A fresh scaffold marks every one unreviewed, and the gate counts each
+unreviewed verdict as a finding: a failure mode nobody looked at. You answer them from the code.
+
+Write the whole ledger to .grugschool/risks.md. Keep the classes line and every section id below. Under each id write a
+verdict line: handled, partial, missing or not-applicable. Support handled and partial with a citation (path:line) or a
+proof block that shows the code doing it. Support missing with a proof block that searches the code and prints what it
+found. Support not-applicable with a sentence saying why this app cannot meet that failure mode and a citation or
+proof under the same section. A verdict with no evidence is a finding the gate names with its line and its next action.
+
+For a verdict of not-applicable, write the sentence saying why the failure mode cannot happen to this app and a citation (path:line) or a proof under that section. A sentence with no citation and no proof is red.
+
+THE QUESTIONS TO ANSWER
+
+WHAT BLIND READERS KEPT ASKING FOR, AND WHAT TO DO ABOUT IT
+1. Show the mechanism on the page: print the decisive lines of code or the saved figures, never only a file name.
+2. When prose says 'here is the body' or 'the arithmetic is the claim', the next block must be that body or arithmetic.
+3. A proof window prints several real source lines, never a signature, a label or a bare grep hit.
+4. Open a proof window on the cited definition, not on a call site or a comment beside it.
+5. State the boundary at the claim: the denominator, the excluded cases and the current standing in the same paragraph.
+6. Back each headline claim with the saved output that shows it, linked from the sentence that makes the claim.
+7. Never cite a run that ended in an exception or printed no verdict.
+8. Show a check failing as well as passing: plant a named defect and print the check that went red.
+9. The front door is one screen with one decision and one route; put the inventory, path graph and chapter list on another page.
+10. Ask judgement questions: what does this establish, what breaks if this changes. Never grade exact output strings.
+11. Rotate correct options off the first slot and keep option lengths similar, so neither position nor length gives the answer away.
+12. Write short grammatical sentences. The grug voice stays, but every sentence parses and each caveat is said once per page.
+13. Every citation resolves to a shipped file at the cited line; no dead link and no stale row named current.
+14. A dirty tree is not a claim. Say so wherever rows are given a standing.
+15. Name what the page does not claim beside what it does.
+16. Grade the lab by the shipped gate's own rules and show a real saved output beside the figures a reader changes.
+17. Generated scripts must parse. A dead button is worse than no button.
+18. Every path page says where the reader is, as step N of M.
+19. Group evidence by claim and standing, and collapse reruns that share an output digest.
+20. A Markdown source and its rendered HTML twin are one page, in listings and in claim maps alike.
+21. Strip machine tells: no em or en dash, no rejected-framing reveal, no hedge, no stock opener or closer, no marketing word and no template residue; a page that passes that list can still read generated, so judge whether a person chose the words.
+22. Give the prose a human pass: vary sentence rhythm, keep one clear point of view, and add personality only where the thought calls for it; name the line that reads machine-made.
+23. Apply the interface tests to any rendered page: first-run self-explanation, honest state, preview equals commit, no dead controls, actionable errors, native conventions, no overflow, keyboard and screen-reader parity.
+24. Judge the rendered result at the sizes it ships at, and fix what one look shows before asking for another.
+SKILLS FOR WRITING THIS SCHOOL
+If your harness has the grug, plain-english, stop-slop or humanizer skills, load them before you write. Grug sets the voice; the others are catalogues of tells, not a style to perform.
+Keep every fact, number, command, path and code block exactly. Use short sentences and plain words. Distrust complexity and say no to it. Do not add humor, contractions or fragments because a rule says to.
+
+  network-loss: What does a screen do when it cannot reach the server, and is the person told?
+  retries-and-backoff: When a request or a stream fails, how is it retried, how many times, and what shows when the retries run out?
+  duplicate-submits: If the same action arrives twice (a double tap, a retry after a timeout), is it applied twice?
+  partial-failure: If a write that has several steps stops halfway, what state is left behind?
+  concurrent-writers: When two people change the same thing at the same moment, who wins, and does the loser find out?
+  clocks-and-time-zones: Where does "now" come from, whose time zone is "today", and can a test fix the clock?
+  money-and-rounding: How are amounts stored, rounded and printed, and what stops a fraction of a cent from existing?
+  input-at-the-boundary: What happens to a request whose body is missing, the wrong type, too large or hostile?
+  authentication: Who can call each action, and how does the app know who is asking?
+  authorization: Can a person do things their role should not allow, and where is that decided?
+  secrets-and-config: Where do passwords and connection strings live, and can they reach a log or the browser?
+  schema-changes: How does stored data change shape when the code does, and what happens to data written by older code?
+  backup-and-restore: Can the data be restored, and has anyone shown that it works?
+  observability: When something goes wrong at night, what tells anyone, and what do the logs hold?
+  limits-and-load: What happens with many users, a large payload, a slow dependency or a full disk?
+  dependency-outage: What happens when the database or another service the app calls is down or slow?
+  data-retention-and-privacy: What personal data is kept, for how long, and who can read it?
+  deployment-and-rollback: How does a new version reach users, and how does it go back?
+  security-basics: Injection, cross-site scripting, request forgery and transport encryption: which are handled, where?
+  accessibility: Can the screen be used with a keyboard and a screen reader, at the sizes people actually use?
+  tests-of-the-risky-parts: Which of the failure modes above has a test that fails if it breaks?
+
+Reply with the whole ledger as Markdown, starting at its # heading. One section per id, each with a verdict and code
+evidence. The gate runs after you answer and sends back every finding that names .grugschool/risks.md.

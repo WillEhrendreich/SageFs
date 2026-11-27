@@ -1,0 +1,361 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/LiveTestWatcherCore.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/LiveTestWatcherCore.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  /// Pure single-owner decision core for the live-test file watcher (roast-9
+<a id="L4"></a>   4  /// #10). This module contains no IO: it only decides, given the current
+<a id="L5"></a>   5  /// state and an incoming message, what the new state is and which effects
+<a id="L6"></a>   6  /// the impure shell (LiveTestWatcherManager in SageFs/DaemonMode.fs) must
+<a id="L7"></a>   7  /// carry out. One MailboxProcessor owns the state and runs the effects, so
+<a id="L8"></a>   8  /// every message is processed FIFO by a single owner — no lock, no
+<a id="L9"></a>   9  /// ConcurrentDictionary, no epoch/generation counter.
+<a id="L10"></a>  10  ///
+<a id="L11"></a>  11  /// Why the old epoch/stale-event guard (LiveTestWatcherStaleGuard) is gone:
+<a id="L12"></a>  12  /// with a single-owner mailbox, a FileSaved message posted by a watcher that
+<a id="L13"></a>  13  /// is later torn down always sits BEHIND the RemoveDirectory/StopWatch
+<a id="L14"></a>  14  /// message that tore it down (FIFO on one owner). By the time DebounceElapsed
+<a id="L15"></a>  15  /// drains that path, `sessionsForPath` is evaluated against the CURRENT
+<a id="L16"></a>  16  /// DirSessions, which no longer has a claim for it — so the stale reload is
+<a id="L17"></a>  17  /// dropped by construction, not by a race-prone epoch comparison.
+<a id="L18"></a>  18  ///
+<a id="L19"></a>  19  /// Top-level module (not nested) so FSI / REPL consumers can resolve
+<a id="L20"></a>  20  /// `LiveTestWatcherCore.apply` etc. by name.
+<a id="L21"></a>  21  module LiveTestWatcherCore =
+<a id="L22"></a>  22  
+<a id="L23"></a>  23    open WorkerProtocol
+<a id="L24"></a>  24  
+<a id="L25"></a>  25    /// Everything that can change watcher state arrives as one of these.
+<a id="L26"></a>  26    type Msg =
+<a id="L27"></a>  27      /// A session claims a directory should be watched.
+<a id="L28"></a>  28      | AddDirectory of dir: string * sessionId: SessionId
+<a id="L29"></a>  29      /// A session drops its claim on a directory.
+<a id="L30"></a>  30      | RemoveDirectory of dir: string * sessionId: SessionId
+<a id="L31"></a>  31      /// Replace all session claims with exactly this (sessionId, dir) list —
+<a id="L32"></a>  32      /// used on a daemon tick to reconcile watched dirs to the live session set.
+<a id="L33"></a>  33      | SyncToSessions of sessions: (SessionId * string) list
+<a id="L34"></a>  34      /// A watched file changed (posted by a FileSystemWatcher callback, already
+<a id="L35"></a>  35      /// filtered by the shell for watched-extension / not-nested-checkout).
+<a id="L36"></a>  36      | FileSaved of path: string
+<a id="L37"></a>  37      /// The debounce window elapsed — drain whatever paths are pending.
+<a id="L38"></a>  38      | DebounceElapsed
+<a id="L39"></a>  39  
+<a id="L40"></a>  40    /// What the shell must actually do as a result of applying a message.
+<a id="L41"></a>  41    /// StartWatch/StopWatch are directory-level (create/dispose a
+<a id="L42"></a>  42    /// FileSystemWatcher); ArmDebounce (re)starts the debounce timer;
+<a id="L43"></a>  43    /// DrainPending hands the shell the coalesced path set to resolve and read.
+<a id="L44"></a>  44    type Effect =
+<a id="L45"></a>  45      | StartWatch of dir: string
+<a id="L46"></a>  46      | StopWatch of dir: string
+<a id="L47"></a>  47      | ArmDebounce
+<a id="L48"></a>  48      | DrainPending of paths: string list
+<a id="L49"></a>  49  
+<a id="L50"></a>  50    /// DirSessions: dir -&gt; the session IDs that claim it (empty/absent = no
+<a id="L51"></a>  51    /// claim). Pending: paths saved since the last debounce drain. Watched: the
+<a id="L52"></a>  52    /// dirs the core currently believes are (or should be) watched — this is
+<a id="L53"></a>  53    /// recomputed by `reconcile` and always equals `neededDirs fallback DirSessions`
+<a id="L54"></a>  54    /// after any message is applied.
+<a id="L55"></a>  55    type State =
+<a id="L56"></a>  56      { DirSessions: Map&lt;string, SessionId list&gt;
+<a id="L57"></a>  57        Pending: Set&lt;string&gt;
+<a id="L58"></a>  58        Watched: Set&lt;string&gt; }
+<a id="L59"></a>  59  
+<a id="L60"></a>  60    let empty: State =
+<a id="L61"></a>  61      { DirSessions = Map.empty
+<a id="L62"></a>  62        Pending = Set.empty
+<a id="L63"></a>  63        Watched = Set.empty }
+<a id="L64"></a>  64  
+<a id="L65"></a>  65    /// The set of directories that must be watched: the fallback dir (if any)
+<a id="L66"></a>  66    /// plus every dir with at least one real session claim.
+<a id="L67"></a>  67    let neededDirs (fallbackDir: string option) (dirSessions: Map&lt;string, SessionId list&gt;) : Set&lt;string&gt; =
+<a id="L68"></a>  68      let claimed =
+<a id="L69"></a>  69        dirSessions
+<a id="L70"></a>  70        |&gt; Map.toSeq
+<a id="L71"></a>  71        |&gt; Seq.filter (fun (_, claims) -&gt; not (List.isEmpty claims))
+<a id="L72"></a>  72        |&gt; Seq.map fst
+<a id="L73"></a>  73        |&gt; Set.ofSeq
+<a id="L74"></a>  74      match fallbackDir with
+<a id="L75"></a>  75      | Some f -&gt; Set.add f claimed
+<a id="L76"></a>  76      | None -&gt; claimed
+<a id="L77"></a>  77  
+<a id="L78"></a>  78    /// Recompute Watched from DirSessions and emit Start/Stop effects for the
+<a id="L79"></a>  79    /// diff against the previous Watched set. Called after every message that
+<a id="L80"></a>  80    /// can change which dirs are needed.
+<a id="L81"></a>  81    let reconcile (fallbackDir: string option) (state: State) : State * Effect list =
+<a id="L82"></a>  82      let needed = neededDirs fallbackDir state.DirSessions
+<a id="L83"></a>  83      let effects =
+<a id="L84"></a>  84        [ for d in Set.difference needed state.Watched -&gt; StartWatch d ]
+<a id="L85"></a>  85        @ [ for d in Set.difference state.Watched needed -&gt; StopWatch d ]
+<a id="L86"></a>  86      { state with Watched = needed }, effects
+<a id="L87"></a>  87  
+<a id="L88"></a>  88    /// The pure decision: (fallbackDir, state, msg) -&gt; (newState, effects).
+<a id="L89"></a>  89    /// No IO happens here — the shell runs the returned effects.
+<a id="L90"></a>  90    let apply (fallbackDir: string option) (state: State) (msg: Msg) : State * Effect list =
+<a id="L91"></a>  91      match msg with
+<a id="L92"></a>  92      | AddDirectory(dir, sessionId) -&gt;
+<a id="L93"></a>  93        let existing = Map.tryFind dir state.DirSessions |&gt; Option.defaultValue []
+<a id="L94"></a>  94        let claims = if List.contains sessionId existing then existing else sessionId :: existing
+<a id="L95"></a>  95        reconcile fallbackDir { state with DirSessions = Map.add dir claims state.DirSessions }
+<a id="L96"></a>  96      | RemoveDirectory(dir, sessionId) -&gt;
+<a id="L97"></a>  97        let existing = Map.tryFind dir state.DirSessions |&gt; Option.defaultValue []
+<a id="L98"></a>  98        let dirSessions =
+<a id="L99"></a>  99          match existing |&gt; List.filter (fun s -&gt; s &lt;&gt; sessionId) with
+<a id="L100"></a> 100          | [] -&gt; Map.remove dir state.DirSessions
+<a id="L101"></a> 101          | remaining -&gt; Map.add dir remaining state.DirSessions
+<a id="L102"></a> 102        reconcile fallbackDir { state with DirSessions = dirSessions }
+<a id="L103"></a> 103      | SyncToSessions sessions -&gt;
+<a id="L104"></a> 104        let desired = sessions |&gt; List.map snd |&gt; Set.ofList
+<a id="L105"></a> 105        let added =
+<a id="L106"></a> 106          sessions
+<a id="L107"></a> 107          |&gt; List.fold
+<a id="L108"></a> 108            (fun m (sessionId, dir) -&gt;
+<a id="L109"></a> 109              let existing = Map.tryFind dir m |&gt; Option.defaultValue []
+<a id="L110"></a> 110              let claims = if List.contains sessionId existing then existing else sessionId :: existing
+<a id="L111"></a> 111              Map.add dir claims m)
+<a id="L112"></a> 112            state.DirSessions
+<a id="L113"></a> 113        let kept = added |&gt; Map.filter (fun dir _ -&gt; desired.Contains dir)
+<a id="L114"></a> 114        reconcile fallbackDir { state with DirSessions = kept }
+<a id="L115"></a> 115      | FileSaved path -&gt; { state with Pending = Set.add path state.Pending }, [ ArmDebounce ]
+<a id="L116"></a> 116      | DebounceElapsed -&gt; { state with Pending = Set.empty }, [ DrainPending(Set.toList state.Pending) ]
+<a id="L117"></a> 117  
+<a id="L118"></a> 118    /// Session ID(s) owning the dir that contains `path` (the deepest containing
+<a id="L119"></a> 119    /// dir wins; the fallback dir claims no session and is not in DirSessions,
+<a id="L120"></a> 120    /// so a path under only the fallback dir resolves to []).
+<a id="L121"></a> 121    /// &quot;Contains&quot; is `PathContainment.isWithin`, the one definition: whole path
+<a id="L122"></a> 122    /// segments after the platform resolves `.`, `..` and a trailing separator,
+<a id="L123"></a> 123    /// compared with the platform&#39;s case rule. `/a/repo2/x.fs` is not inside
+<a id="L124"></a> 124    /// `/a/repo`; a text prefix test said it was.
+<a id="L125"></a> 125    ///
+<a id="L126"></a> 126    /// Every save in a watched tree asks this. The path is split once and each directory once, and the walk keeps the
+<a id="L127"></a> 127    /// deepest match as it goes: it used to split the path again for every directory, split each match again to sort by
+<a id="L128"></a> 128    /// depth, and build a sequence. Two spellings of one directory are the same depth, and the first in the map&#39;s order
+<a id="L129"></a> 129    /// keeps the path (the sort was stable).
+<a id="L130"></a> 130    let sessionsForPath (dirSessions: Map&lt;string, SessionId list&gt;) (path: string) : SessionId list =
+<a id="L131"></a> 131      let pathCase = PathContainment.PathCase.ofCurrentOs ()
+<a id="L132"></a> 132      let pathSegments = PathContainment.fullSegments path
+<a id="L133"></a> 133      let struct (_, owners) =
+<a id="L134"></a> 134        dirSessions
+<a id="L135"></a> 135        |&gt; Map.fold
+<a id="L136"></a> 136          (fun (struct (deepest, _) as best) dir sessions -&gt;
+<a id="L137"></a> 137            let rootSegments = PathContainment.fullSegments dir
+<a id="L138"></a> 138            let depth = List.length rootSegments
+<a id="L139"></a> 139            match depth &gt; deepest &amp;&amp; PathContainment.segmentsWithin pathCase rootSegments pathSegments with
+<a id="L140"></a> 140            | true -&gt; struct (depth, sessions)
+<a id="L141"></a> 141            | false -&gt; best)
+<a id="L142"></a> 142          (struct (-1, []))
+<a id="L143"></a> 143      owners
+<a id="L144"></a> 144  
+<a id="L145"></a> 145    /// Whether `path` is under a directory that is CURRENTLY watched (a claimed
+<a id="L146"></a> 146    /// session dir OR the session-less fallback dir). The shell uses this, not
+<a id="L147"></a> 147    /// `sessionsForPath`, to decide whether to fire FileContentChanged on a drain:
+<a id="L148"></a> 148    /// a file under the fallback dir fires FileContentChanged with no session
+<a id="L149"></a> 149    /// (the fallback contract), while a save queued before its dir was removed
+<a id="L150"></a> 150    /// resolves to a dir no longer in `Watched` and is dropped (the stale case).
+<a id="L151"></a> 151    let isUnderWatchedDir (watched: Set&lt;string&gt;) (path: string) : bool =
+<a id="L152"></a> 152      let pathCase = PathContainment.PathCase.ofCurrentOs ()
+<a id="L153"></a> 153      watched |&gt; Set.exists (fun dir -&gt; PathContainment.isWithin pathCase dir path)
+<a id="L154"></a> 154  
+<a id="L155"></a> 155  /// What the live-test watcher does with a file that is not F# source: a project file, props, targets, a lock file, the
+<a id="L156"></a> 156  /// SDK pin, or a data file in the project&#39;s folder. The watcher used to see `.fs` and `.fsx` only, so a changed package
+<a id="L157"></a> 157  /// version or fixture never reached live testing and the status stayed green over a build that no longer matched it.
+<a id="L158"></a> 158  ///
+<a id="L159"></a> 159  /// The rule is the landing gate&#39;s (`ProjectFileChange.select`, see docs/decisions.md): an edit that only changes a
+<a id="L160"></a> 160  /// project&#39;s compile list runs the tests that cover the files at and after the first difference, and any other change to a
+<a id="L161"></a> 161  /// build input runs the whole suite. Either way the session is rebuilt first, since only a build reads these files.
+<a id="L162"></a> 162  module LiveTestBuildInput =
+<a id="L163"></a> 163  
+<a id="L164"></a> 164    open SageFs.Features
+<a id="L165"></a> 165    open SageFs.Features.LiveTesting
+<a id="L166"></a> 166  
+<a id="L167"></a> 167    [&lt;RequireQualifiedAccess&gt;]
+<a id="L168"></a> 168    type BuildInputKind =
+<a id="L169"></a> 169      /// A `.fsproj`, `.csproj` or `.vbproj`: its text is diffed against the text the watcher saw last.
+<a id="L170"></a> 170      | ProjectFile
+<a id="L171"></a> 171      /// Anything else a build reads: props, targets, a lock file, the SDK pin, a resource or data file. Any change to its
+<a id="L172"></a> 172      /// content can reach any test.
+<a id="L173"></a> 173      | OtherInput
+<a id="L174"></a> 174  
+<a id="L175"></a> 175    /// What a changed file under a watched directory is to live testing.
+<a id="L176"></a> 176    [&lt;RequireQualifiedAccess&gt;]
+<a id="L177"></a> 177    type WatchedFile =
+<a id="L178"></a> 178      /// `.fs` or `.fsx`: the source save path, unchanged.
+<a id="L179"></a> 179      | Source
+<a id="L180"></a> 180      | BuildInput of BuildInputKind
+<a id="L181"></a> 181      /// Nothing to run: an editor&#39;s scratch file, a test run&#39;s own output, or a file no build reads.
+<a id="L182"></a> 182      | Ignored of SageFs.FileWatcher.WatchDrop
+<a id="L183"></a> 183  
+<a id="L184"></a> 184    /// File names an editor or a test run writes next to real files while saving or failing: vim&#39;s `name~`, `.name.swp` and
+<a id="L185"></a> 185    /// its `4913` write probe, Emacs&#39; `.#name`, `~name` and `name.tmp`, and Verify&#39;s `name.received.ext`. A run that wrote
+<a id="L186"></a> 186    /// a received file and was then woken by it would never stop.
+<a id="L187"></a> 187    let isScratchName (fileName: string) : bool =
+<a id="L188"></a> 188      let lower = fileName.ToLowerInvariant()
+<a id="L189"></a> 189      lower.StartsWith &quot;~&quot;
+<a id="L190"></a> 190      || lower.StartsWith &quot;.#&quot;
+<a id="L191"></a> 191      || lower.EndsWith &quot;~&quot;
+<a id="L192"></a> 192      || lower.EndsWith &quot;.tmp&quot;
+<a id="L193"></a> 193      || lower.EndsWith &quot;.swp&quot;
+<a id="L194"></a> 194      || lower.EndsWith &quot;.swo&quot;
+<a id="L195"></a> 195      || lower.EndsWith &quot;.swx&quot;
+<a id="L196"></a> 196      || lower = &quot;4913&quot;
+<a id="L197"></a> 197      || lower.Contains &quot;.received.&quot;
+<a id="L198"></a> 198  
+<a id="L199"></a> 199    let classify (path: string) : WatchedFile =
+<a id="L200"></a> 200      let normalized = path.Replace(&#39;\\&#39;, &#39;/&#39;)
+<a id="L201"></a> 201      let fileName = System.IO.Path.GetFileName normalized
+<a id="L202"></a> 202      let lower = fileName.ToLowerInvariant()
+<a id="L203"></a> 203      // The daemon writes its own state under &lt;session&gt;/.SageFs (warmup replay cache, manifests, friction DB).
+<a id="L204"></a> 204      // Reading that as a build input makes every state write rebuild the session that wrote it, which writes
+<a id="L205"></a> 205      // state again — a loop that leaves every row Stale/BuildDisagrees and never settles.
+<a id="L206"></a> 206      match normalized.Split(&#39;/&#39;) |&gt; Array.exists (fun part -&gt; part = &quot;.SageFs&quot;) with
+<a id="L207"></a> 207      | true -&gt; WatchedFile.Ignored SageFs.FileWatcher.WatchDrop.UnwatchedExtension
+<a id="L208"></a> 208      | false -&gt;
+<a id="L209"></a> 209        match isScratchName fileName with
+<a id="L210"></a> 210        | true -&gt; WatchedFile.Ignored SageFs.FileWatcher.WatchDrop.TemporaryFile
+<a id="L211"></a> 211        | false -&gt;
+<a id="L212"></a> 212          match lower.EndsWith &quot;.fs&quot; || lower.EndsWith &quot;.fsx&quot; with
+<a id="L213"></a> 213          | true -&gt; WatchedFile.Source
+<a id="L214"></a> 214          | false -&gt;
+<a id="L215"></a> 215            match CohortLandingPlan.kindByName path with
+<a id="L216"></a> 216            | CohortLandingPlan.FileByName.ProjectFile -&gt; WatchedFile.BuildInput BuildInputKind.ProjectFile
+<a id="L217"></a> 217            | CohortLandingPlan.FileByName.BuildInputByName
+<a id="L218"></a> 218            | CohortLandingPlan.FileByName.CompiledSource -&gt; WatchedFile.BuildInput BuildInputKind.OtherInput
+<a id="L219"></a> 219            | CohortLandingPlan.FileByName.Inert -&gt; WatchedFile.Ignored SageFs.FileWatcher.WatchDrop.UnwatchedExtension
+<a id="L220"></a> 220            | CohortLandingPlan.FileByName.Content -&gt;
+<a id="L221"></a> 221              // A dotfile (.editorconfig, .DS_Store, .gitattributes) is tooling state, not something a test reads.
+<a id="L222"></a> 222              match fileName.StartsWith &quot;.&quot; with
+<a id="L223"></a> 223              | true -&gt; WatchedFile.Ignored SageFs.FileWatcher.WatchDrop.UnwatchedExtension
+<a id="L224"></a> 224              | false -&gt; WatchedFile.BuildInput BuildInputKind.OtherInput
+<a id="L225"></a> 225  
+<a id="L226"></a> 226    /// Why the live-test watcher drops an event, or `None` when it queues it. Source keeps the `.fs`/`.fsx` filter it
+<a id="L227"></a> 227    /// always had; a build input passes the same bin/obj and pattern checks with its own extension; a scratch file or a
+<a id="L228"></a> 228    /// document is dropped by name. `config.Extensions` is ignored: the kind of file decides it.
+<a id="L229"></a> 229    let dropReason (config: SageFs.FileWatcher.WatchConfig) (path: string) : SageFs.FileWatcher.WatchDrop option =
+<a id="L230"></a> 230      let watchedAs (extensions: string list) = SageFs.FileWatcher.dropReason { config with Extensions = extensions } path
+<a id="L231"></a> 231      match classify path with
+<a id="L232"></a> 232      | WatchedFile.Ignored reason -&gt; Some reason
+<a id="L233"></a> 233      | WatchedFile.Source -&gt; watchedAs [ &quot;.fs&quot;; &quot;.fsx&quot; ]
+<a id="L234"></a> 234      | WatchedFile.BuildInput _ -&gt; watchedAs [ System.IO.Path.GetExtension(path).ToLowerInvariant() ]
+<a id="L235"></a> 235  
+<a id="L236"></a> 236    /// What a change to a build input asks of live testing.
+<a id="L237"></a> 237    [&lt;RequireQualifiedAccess&gt;]
+<a id="L238"></a> 238    type Action =
+<a id="L239"></a> 239      /// The file states what it stated before (a save with no change, whitespace or a comment in a project file).
+<a id="L240"></a> 240      | Unchanged
+<a id="L241"></a> 241      /// Rebuild, then run this selection.
+<a id="L242"></a> 242      | Run of ProjectFileChange.Selection
+<a id="L243"></a> 243  
+<a id="L244"></a> 244    /// The decision for one changed build input. `relativePath` is the file&#39;s path under the session&#39;s directory, so the
+<a id="L245"></a> 245    /// compile list resolves the way the landing gate resolves it; `readText` reads a source file by that same kind of path.
+<a id="L246"></a> 246    /// For a project file `before` and `after` are its texts (`None` for a side that did not exist). For any other input
+<a id="L247"></a> 247    /// they are fingerprints of its content.
+<a id="L248"></a> 248    let decide
+<a id="L249"></a> 249      (readText: string -&gt; string option)
+<a id="L250"></a> 250      (relativePath: string)
+<a id="L251"></a> 251      (kind: BuildInputKind)
+<a id="L252"></a> 252      (before: string option)
+<a id="L253"></a> 253      (after: string option)
+<a id="L254"></a> 254      : Action =
+<a id="L255"></a> 255      match kind with
+<a id="L256"></a> 256      | BuildInputKind.ProjectFile -&gt;
+<a id="L257"></a> 257        match ProjectFileChange.diff relativePath before after with
+<a id="L258"></a> 258        | [] -&gt; Action.Unchanged
+<a id="L259"></a> 259        | changes -&gt; Action.Run (ProjectFileChange.select readText changes)
+<a id="L260"></a> 260      | BuildInputKind.OtherInput -&gt;
+<a id="L261"></a> 261        match before = after with
+<a id="L262"></a> 262        | true -&gt; Action.Unchanged
+<a id="L263"></a> 263        | false -&gt; Action.Run (ProjectFileChange.Selection.WholeSuite [ ProjectFileChange.Change.OtherBuildInput relativePath ])
+<a id="L264"></a> 264  
+<a id="L265"></a> 265    /// Each test&#39;s covered files from the session&#39;s coverage, the way the landing gate reads them: `None` for a test whose
+<a id="L266"></a> 266    /// coverage cannot be trusted (no instrumentation, or a bitmap of another size), so the selection keeps it.
+<a id="L267"></a> 267    let coveredFilesOf
+<a id="L268"></a> 268      (blind: string list)
+<a id="L269"></a> 269      (maps: InstrumentationMap array)
+<a id="L270"></a> 270      (bitmaps: Map&lt;TestId, CoverageBitmap&gt;)
+<a id="L271"></a> 271      : TestId -&gt; string list option =
+<a id="L272"></a> 272      let merged = InstrumentationMap.merge maps
+<a id="L273"></a> 273      fun testId -&gt;
+<a id="L274"></a> 274        match merged.Slots.Length with
+<a id="L275"></a> 275        | 0 -&gt; None
+<a id="L276"></a> 276        | _ -&gt;
+<a id="L277"></a> 277          match Map.tryFind testId bitmaps with
+<a id="L278"></a> 278          | Some bitmap when bitmap.Count = merged.TotalProbes &amp;&amp; bitmap.Count &gt; 0 -&gt;
+<a id="L279"></a> 279            Some (InputHashCoverage.selectionFiles blind merged bitmap)
+<a id="L280"></a> 280          | _ -&gt; None
+<a id="L281"></a> 281  
+<a id="L282"></a> 282    /// The tests a selection runs. A narrow that selects nothing runs the whole suite, the landing gate&#39;s floor: a build
+<a id="L283"></a> 283    /// input changed, and a run of nothing would leave every result standing over a build it no longer describes.
+<a id="L284"></a> 284    let testsFor
+<a id="L285"></a> 285      (selection: ProjectFileChange.Selection)
+<a id="L286"></a> 286      (coveredFilesOf: TestId -&gt; string list option)
+<a id="L287"></a> 287      (tests: TestCase array)
+<a id="L288"></a> 288      : TestCase array =
+<a id="L289"></a> 289      match selection with
+<a id="L290"></a> 290      | ProjectFileChange.Selection.WholeSuite _ -&gt; tests
+<a id="L291"></a> 291      | ProjectFileChange.Selection.NarrowToFiles files -&gt;
+<a id="L292"></a> 292        let chosen =
+<a id="L293"></a> 293          AffectedTests.affected files coveredFilesOf (tests |&gt; Array.map (fun test -&gt; test.Id) |&gt; Array.toList) |&gt; Set.ofList
+<a id="L294"></a> 294        match Set.isEmpty chosen with
+<a id="L295"></a> 295        | true -&gt; tests
+<a id="L296"></a> 296        | false -&gt; tests |&gt; Array.filter (fun test -&gt; chosen.Contains test.Id)
+<a id="L297"></a> 297  
+<a id="L298"></a> 298    /// A build input&#39;s content as the watcher compares it: a project file&#39;s text, any other input&#39;s SHA-256. `None` when
+<a id="L299"></a> 299    /// the file is gone or cannot be read.
+<a id="L300"></a> 300    let read (kind: BuildInputKind) (path: string) : string option =
+<a id="L301"></a> 301      try
+<a id="L302"></a> 302        match System.IO.File.Exists path, kind with
+<a id="L303"></a> 303        | false, _ -&gt; None
+<a id="L304"></a> 304        | true, BuildInputKind.ProjectFile -&gt; Some (System.IO.File.ReadAllText path)
+<a id="L305"></a> 305        | true, BuildInputKind.OtherInput -&gt;
+<a id="L306"></a> 306          use stream = System.IO.File.OpenRead path
+<a id="L307"></a> 307          Some (System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData stream))
+<a id="L308"></a> 308      with
+<a id="L309"></a> 309      | :? System.IO.IOException
+<a id="L310"></a> 310      | :? System.UnauthorizedAccessException -&gt; None
+<a id="L311"></a> 311  
+<a id="L312"></a> 312    /// What each build input under the watched directories said when the watcher last read it, and the decision for the
+<a id="L313"></a> 313    /// next change against it. The impure edge of `decide`: it reads files. Owned by the watcher&#39;s mailbox loop, the
+<a id="L314"></a> 314    /// only caller, so it takes no lock.
+<a id="L315"></a> 315    type Store() =
+<a id="L316"></a> 316      let lastSeen = System.Collections.Generic.Dictionary&lt;string, string&gt;()
+<a id="L317"></a> 317  
+<a id="L318"></a> 318      /// Read every project file under `dir` (pruned the way the watcher prunes), so the first edit to one is diffed
+<a id="L319"></a> 319      /// against the text it had and a compile-list edit narrows from the start. Other inputs are not read ahead: their
+<a id="L320"></a> 320      /// first change runs the whole suite, which is what any change to them does.
+<a id="L321"></a> 321      member _.Seed(dir: string) =
+<a id="L322"></a> 322        for watched in SageFs.FileWatcher.watchableDirs dir SageFs.FileWatcher.hasCheckoutMarker do
+<a id="L323"></a> 323          try
+<a id="L324"></a> 324            for file in System.IO.Directory.EnumerateFiles watched do
+<a id="L325"></a> 325              match classify file with
+<a id="L326"></a> 326              | WatchedFile.BuildInput BuildInputKind.ProjectFile -&gt;
+<a id="L327"></a> 327                read BuildInputKind.ProjectFile file |&gt; Option.iter (fun text -&gt; lastSeen[file] &lt;- text)
+<a id="L328"></a> 328              | WatchedFile.BuildInput BuildInputKind.OtherInput
+<a id="L329"></a> 329              | WatchedFile.Source
+<a id="L330"></a> 330              | WatchedFile.Ignored _ -&gt; ()
+<a id="L331"></a> 331          with
+<a id="L332"></a> 332          | :? System.IO.IOException
+<a id="L333"></a> 333          | :? System.UnauthorizedAccessException -&gt; ()
+<a id="L334"></a> 334  
+<a id="L335"></a> 335      /// Decide a change to `path`, a build input under one of `watched`, and remember what it says now. The compile list
+<a id="L336"></a> 336      /// resolves against the deepest watched directory holding the file, the way the landing gate resolves it against
+<a id="L337"></a> 337      /// the repository root.
+<a id="L338"></a> 338      member _.Decide(watched: Set&lt;string&gt;, path: string, kind: BuildInputKind) : Action =
+<a id="L339"></a> 339        let pathCase = PathContainment.PathCase.ofCurrentOs ()
+<a id="L340"></a> 340        let root =
+<a id="L341"></a> 341          watched
+<a id="L342"></a> 342          |&gt; Seq.filter (fun dir -&gt; PathContainment.isWithin pathCase dir path)
+<a id="L343"></a> 343          |&gt; Seq.fold (fun (best: string) dir -&gt; match dir.Length &gt; best.Length with | true -&gt; dir | false -&gt; best) &quot;&quot;
+<a id="L344"></a> 344        let relative = System.IO.Path.GetRelativePath(root, path).Replace(&#39;\\&#39;, &#39;/&#39;)
+<a id="L345"></a> 345        let readText (file: string) =
+<a id="L346"></a> 346          try Some (System.IO.File.ReadAllText(System.IO.Path.Combine(root, file)))
+<a id="L347"></a> 347          with
+<a id="L348"></a> 348          | :? System.IO.IOException
+<a id="L349"></a> 349          | :? System.UnauthorizedAccessException -&gt; None
+<a id="L350"></a> 350        let before = match lastSeen.TryGetValue path with | true, seen -&gt; Some seen | false, _ -&gt; None
+<a id="L351"></a> 351        let after = read kind path
+<a id="L352"></a> 352        match after with
+<a id="L353"></a> 353        | Some now -&gt; lastSeen[path] &lt;- now
+<a id="L354"></a> 354        | None -&gt; lastSeen.Remove path |&gt; ignore
+<a id="L355"></a> 355        decide readText relative kind before after
+<a id="L356"></a> 356  
+</pre></body></html>

@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>A REPL eval changes the running app</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="a-repl-eval-changes-the-running-app">A REPL eval changes the running app</h1>
+<p>Roadmap item: <code>repl-eval-reaches-the-running-app</code> (Next, hot reload). Plan written 2026-10-26 against master 59a8692c.</p>
+<h2 id="work-order">Work order</h2>
+<p>Written 2026-11-11 against master 8975e898. Every symbol the plan below names was found in the tree today; the file and line references here are the current ones. <code>SageFs/Mcp.fs</code> had uncommitted edits in the working tree, so grep its symbols rather than trusting a line.</p>
+<h3 id="outcome">1. Outcome</h3>
+<p>An eval that names its file and line, in a session whose app <code>run_app</code> started, is served by the app within a few hundred milliseconds, with the process and its state untouched, and the source file holds what the app runs. Today the same eval reaches the app in about 5.6 s (four runs: 5642, 5619, 5611, 5731 ms), nearly all of it the <code>dotnet build</code> the write-back route waits for.</p>
+<p>Outcome gate: <code>SageFs.Tests/EvalReachesRunningAppTests.fs</code> (<code>--integration-host</code>) gains a case that waits for the <code>Patched</code> frame with origin <code>graft</code> before the <code>Patched</code> frame with origin <code>build</code>, and prints the milliseconds. Then the matrix: six declaration kinds (function body, value, instance member, task body, held closure, added helper) by runtime (net10, net11) by fast landing (on, off). No cell skips; a kind the graft refuses falls back to the build route and the cell asserts the named refusal. Linux only here; Windows and macOS are the <code>hot-reload-on-windows-and-macos</code> item.</p>
+<h3 id="where-the-code-is-today">2. Where the code is today</h3>
+<ul>
+<li>Write-back: <code>SageFs.Core/Features/Tweak/EvalWriteBack.fs:17</code> <code>WriteBack = Written | NotPersisted</code>, <code>:91</code> <code>applySplice</code>, <code>:127</code> <code>decide</code>. <code>SageFs/EvalWriteBackWire.fs</code> writes through the nudge door's locks and journal. <code>SageFs/Mcp.fs</code> <code>evalFSharpCodeWithOutcome</code> (about <code>:1087</code>) calls <code>EvalWriteBackWire.persist</code> (about <code>:1186-1190</code>) and appends <code>WriteBack.describe</code> to the text.</li>
+<li>The build route in the worker: <code>SageFs.Host/RunAppDelta.fs:79</code> <code>Session.Start</code>, <code>:97</code> <code>Session.Save</code>: <code>SessionBuild.runBuildAsync</code> (<code>:109</code>), <code>PeImage.OfFile</code> (<code>:114</code>), <code>current.PrepareProbing</code> (<code>:122</code>), <code>DeltaApply.apply</code> (<code>:147</code>), then <code>current.Commit</code>. <code>SageFs.Host/WorkerMain.fs:1038</code> <code>deltaRoute</code>, started at <code>:2265-2270</code>.</li>
+<li>The chain: <code>SageFs.Core/Features/MetadataDelta/DeltaWriter.fs:452</code> <code>Prepare</code>, <code>:455</code> <code>PrepareProbing</code> (calls <code>MethodDiff.diff</code>, <code>MethodDiff.fs:182</code>), <code>:582</code> <code>let rec map</code> (token renumbering; raises <code>RudeCause.TypeAdded</code> and <code>MethodRemoved</code>). There is no <code>PrepareGraft</code> and no <code>TokenSource</code> (grep is empty).</li>
+<li>The IL source: <code>SageFs.Core/HostAgent.fs:109</code> <code>AssemblySources { Dynamic; Loaded }</code>. Core already decodes method bodies with <code>GetILAsByteArray</code> (<code>LiveValueTree.fs:331</code>, <code>Middleware/ValueReads.fs:69</code>).</li>
+<li>Protocol: <code>SageFs.FsiHost/FsiProtocol.fs:137</code> <code>Request</code> (<code>AgentDebugBegin</code> <code>:173</code>, <code>AgentValueReads</code> <code>:178</code> are the shape to copy), results from <code>:206</code>; dispatch in <code>SageFs.FsiHost/Program.fs:399,447</code>. <code>SageFs.Core/WorkerProtocol.fs:351</code> <code>WorkerMessage</code> (<code>ApplySaves</code> at <code>:408</code> is the nearest shape), responses <code>:532-537</code>.</li>
+<li>Freshness: <code>SageFs.Core/SessionReload.fs:261</code> <code>ReplFreshness.BehindApp</code>, <code>:299</code> <code>observe</code>.</li>
+<li>Sim: <code>SageFs.Simulation/DeltaRouteSim.fs:36</code> <code>Op</code> (Edit, Prepare, Apply, ArmFault, ReplaceProcess, Respawn, AttachDebugger, DetachDebugger, RequestStarts, RequestEnds, BoundElapses), <code>:130</code> <code>Policy</code> with its twins; <code>DeltaRouteInvariants.fs:107</code> <code>all</code> (six invariants). No graft op yet.</li>
+<li>Gate test: <code>EvalReachesRunningAppTests.fs:138</code> <code>Integration.hostList</code>, one case; the clock at <code>:189</code> is printed and never judged. Chain fixtures: <code>SageFs.Tests/DeltaProgram.fs</code> (<code>interpret</code> is the oracle), <code>DeltaChild.fs</code>, <code>DeltaRouteTests.fs</code>, <code>DeltaRouteSimTests.fs</code>.</li>
+<li>A setting to copy: <code>SageFs.Core/SettingsCatalog.fs:396</code> <code>starterToolList</code>, a <code>VToggle</code> descriptor.</li>
+<li>The spike's notes are <code>live-loop-plan-2026-10-02.md</code> at the repo root, untracked. Its 4 to 18 ms figures are a lead; no spike code is in the tree or in <code>git log</code>.</li>
+</ul>
+<h3 id="steps">3. Steps</h3>
+<ol start="0">
+<li>(measure, nothing lands) Measurements 1 to 4 below, in a throwaway <code>--integration-host</code> case on the ConsoleTicker fixture: eval <code>let renderLine ...</code>, add a temporary host request that returns <code>GetILAsByteArray()</code> and every token resolved with <code>Module.ResolveMember</code>, <code>ResolveType</code>, <code>ResolveString</code>, count unresolved tokens, and compare the FSI name (<code>FSI_NNNN.Ticker.renderLine</code>) with the compiled <code>MethodId</code> (<code>MethodDiff.fs:28</code>). Time <code>MetadataUpdater.ApplyUpdate</code> for an instance member. Write the numbers under &ldquo;Measure first&rdquo;. An unresolved token class or a name that cannot be mapped shrinks the item, and the plan says so before any code.</li>
+<li>(pure) RED <code>SageFs.Tests/GraftedDeltaTests.fs</code> (new; <code>&lt;Compile Include=&quot;GraftedDeltaTests.fs&quot; /&gt;</code> beside <code>DeltaRouteTests.fs</code>, fsproj line 690 area): &ldquo;a grafted method is sent again by the next save even when the build holds the original body&rdquo; and &ldquo;a graft moves no other method's generation&rdquo;. Compile-red: <code>DeltaChain.PrepareGraft</code> does not exist.</li>
+<li>(pure) <code>DeltaWriter.fs</code>: <code>GraftedBody</code>, the closed <code>GraftRefusal</code> with one <code>describe</code>, a <code>TokenSource</code> seam under <code>map</code> (<code>:582</code>), <code>PrepareGraft</code>; <code>MethodDiff.fs</code>: the grafted-set rule. Green for step 1.</li>
+<li>(pure, sim) <code>DeltaRouteSim.fs</code>: ops <code>Graft</code>, <code>WriteBackLands</code>, <code>BuildLands</code>, <code>SourceReverts</code>; invariants G1 to G3 in <code>DeltaRouteInvariants.fs</code>; twins <code>runForgetsGrafted</code> and <code>runGraftAcrossReplace</code> in <code>Policy</code>. <code>DeltaRouteSimTests.fs</code> has the &ldquo;every twin is caught&rdquo; shape to copy.</li>
+<li>(edge, host) <code>FsiProtocol.Request.AgentExportBodies</code>, the export in <code>HostAgent.fs</code>, dispatch in <code>FsiHost/Program.fs</code>. File-disjoint from step 2, so parallel.</li>
+<li>(edge, worker) <code>RunAppDelta.Session.Graft</code> (the stages of <code>Save</code> minus the build), one new <code>WorkerMessage</code>, its handler in <code>WorkerMain.fs</code>. After 2 and 4.</li>
+<li>(edge, daemon) <code>Mcp.fs</code>: on <code>Written</code>, ask the worker to graft and put the answer in the <code>writeBack</code> line (&quot;applied to the running app (graft, N ms)&quot;, &ldquo;will apply when the save lands&rdquo;, &quot;not applied: <refusal>&quot;); <code>SessionReload</code> gains <code>origin</code> (<code>graft</code> or <code>build</code>); a <code>VToggle</code> setting in <code>SettingsCatalog.fs</code>, off by default. Wire files change, so the commit carries a <code>Plugin:</code> trailer. <code>sagefs.nvim</code> posts <code>file_path</code> and <code>block_start_line</code> and quotes none of the reply text (checked at 42efc44c); re-check, then <code>Plugin: n/a</code>.</li>
+<li>(test) The host case, the matrix, and the setting on for the host tier. Docs <code>how-hot-reload-works.md</code> and <code>mcp-tools.md</code>.</li>
+</ol>
+<h3 id="how-to-check-it">4. How to check it</h3>
+<ul>
+<li>REPL first: a session on <code>SageFs.Tests</code>; <code>DeltaProgram</code> images and <code>DeltaChain</code> can be driven with <code>send_fsharp_code</code> before anything is written.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code>.</li>
+<li>Inner loop: <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --summary --filter-test-list &quot;grafted&quot;</code>, and <code>--filter-test-list &quot;DeltaRoute&quot;</code> for the sim.</li>
+<li>Acceptance: unfiltered <code>--summary</code>, then <code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --integration-host --summary</code> (it builds the ticker sample cold through <code>SessionBuild.runBuildAsync</code>).</li>
+</ul>
+<h3 id="traps-in-this-repo">5. Traps in this repo</h3>
+<ul>
+<li><code>DeltaWriter.fs</code> and <code>WorkerMain.fs</code> are large: check <code>RatchetBudgets.fileSize</code> before adding; a new file costs nothing, a budget raise is refused.</li>
+<li>SAGE-005: a <code>PrepareGraft(encId: Guid, body: GraftedBody)</code> is fine; never two positional <code>byte array</code>s.</li>
+<li>Child-process cases (<code>DeltaChild</code>) go through <code>SpawnEnvironment.apply</code> and need <code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code>.</li>
+<li>No stopwatch assertion: the order of the two <code>Patched</code> frames is the pass condition; milliseconds are printed.</li>
+<li>Step 6 is a wire change: <code>Plugin:</code> trailer, plugin first.</li>
+<li>A graft on a session that follows a trunk races <code>ApplySaves</code>: refuse it with a named reason.</li>
+</ul>
+<h3 id="size-and-order">6. Size and order</h3>
+<ol type="A" start="13">
+<li>Step 0 is a day and decides the shape. Steps 1 to 3 are two to three days of pure work. Steps 4 and 5 are the unknown, two to four days. First commit: step 1's RED, after step 0's numbers are in this file.</li>
+</ol>
+<h3 id="not-now">7. Not now</h3>
+<ul>
+<li>Type declarations in the write-back: the undo journal cannot address a type.</li>
+<li>New closure classes and new types (<code>TypeAdded</code> in both routes) wait on <code>delta-adds-fields-and-types</code>.</li>
+<li>Windows and macOS.</li>
+</ul>
+<p>DECISIONS: the three under &ldquo;Decisions for Will&rdquo; below stand (graft only after <code>Written</code>, setting off for the first release, no type declarations). One more: whether the additive <code>origin</code> field moves <code>apiVersion</code> (4, <code>SageFs.Core/EndpointContracts.fs</code>). Recommendation: no; the comment there names endpoints and breaking shape changes only.</p>
+<h2 id="resume-here">Resume here</h2>
+<p>This block is the item's own handoff. Whoever works on the item updates it in the same commit as the work, so a different person, session or tool can pick up from here without anyone retelling it. The rules that apply to every item are in <a href="README.html#picking-up-an-item-in-any-harness">Picking up an item</a>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Field</th>
+<th style="text-align: left;">Now</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Status</td>
+<td style="text-align: left;">Not started</td>
+</tr>
+<tr>
+<td style="text-align: left;">Size</td>
+<td style="text-align: left;">M</td>
+</tr>
+<tr>
+<td style="text-align: left;">Branch and worktree</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Last green commit</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">Next action</td>
+<td style="text-align: left;">Run what &ldquo;Measure first&rdquo; asks for (it can end the item), then write the first failing test: a grafted method is sent again by the next save. Then take the steps below in order.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Decisions made</td>
+<td style="text-align: left;">none yet (the open ones are under &ldquo;Decisions for Will&rdquo;)</td>
+</tr>
+<tr>
+<td style="text-align: left;">Surprises</td>
+<td style="text-align: left;">none yet</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-done-looks-like">What done looks like</h2>
+<p>You eval a function or value declaration in a session whose app was started with <code>run_app</code>, naming the file and line. The
+app serves the new body within a few hundred milliseconds of the eval returning, with its process, counters and caches
+untouched. Today the same eval reaches the app after about 5.6 seconds, because the write-back route waits for a <code>dotnet build</code>.
+The declaration is in the source file before the app runs it, so the source, the app and the REPL cannot disagree about
+what the app is running.</p>
+<p>The outcome gate extends <code>SageFs.Tests/EvalReachesRunningAppTests.fs</code>. Its matrix is runtime (net10, net11) by landing route
+(fast landing on, fast landing off) by declaration kind (function body, value, instance member, task body, held closure,
+added helper). Every cell ends with the app serving the new text and the verdict <code>Patched</code>, and the cell prints the
+milliseconds from eval to served. Negative cells: an eval with no <code>file_path</code> leaves the app untouched and the result says
+&ldquo;not persisted&rdquo;; an eval whose write-back is refused leaves the app untouched; a declaration the graft cannot carry (a
+new closure class, a new type) falls back to the build route and names why. No cell may skip.</p>
+<h2 id="what-exists-today">What exists today</h2>
+<ul>
+<li>The write-back route is in. <code>SageFs.Core/Features/Tweak/EvalWriteBack.fs</code> decides (<code>decide</code>, <code>applySplice</code>, the <code>WriteBack</code>
+verdict <code>Written | NotPersisted</code>). <code>SageFs/EvalWriteBackWire.fs</code> writes through the nudge door's file lock and journal, so
+<code>nudge_value action=undo</code> reverts it. <code>SageFs/Mcp.fs</code> <code>evalFSharpCodeWithOutcome</code> returns the verdict beside the eval result.</li>
+<li>The write-back accepts one declaration whose kind is a value or function binding. A type is refused by name, because the undo
+journal cannot address it (<code>addressable</code> in <code>decide</code>).</li>
+<li>After the write, the worker's file watcher takes the save. <code>RunAppDelta.Session.Save</code> (<code>SageFs.Host/RunAppDelta.fs</code>) runs
+<code>SessionBuild.runBuildAsync</code>, reads the build with <code>PeImage.OfFile</code>, asks <code>DeltaChain.PrepareProbing</code>
+(<code>SageFs.Core/Features/MetadataDelta/DeltaWriter.fs</code>) for a delta and hands it to <code>DeltaApply.apply</code>.</li>
+<li><code>EvalReachesRunningAppTests.fs</code> drives that route end to end. Commit 57a8f866 records four runs of 5642, 5619, 5611 and
+5731 ms from eval to the app printing the new value. The build is nearly all of it.</li>
+<li>The IL of an eval lives in the FSI host process (<code>HostAgent.Agent</code>, with <code>AssemblySources.Dynamic</code> reading its dynamic
+assemblies). The delta chain lives in the worker (<code>deltaRoute</code> in <code>SageFs.Host/WorkerMain.fs</code>, started with
+<code>RunAppDelta.Session.Start</code>). The two talk through <code>SageFs.FsiHost/FsiProtocol.fs</code> (<code>Request</code>, <code>Response</code>).</li>
+<li>A 2026-10-01 spike grafted FSI-emitted IL through the chain and the app served the result 4 to 18 ms after the eval returned
+(an instance member took 126 to 386 ms in the runtime's apply). Its notes are in <code>live-loop-plan-2026-10-02.md</code> in the main
+checkout, which is untracked. I could not find the spike's code anywhere in the tree or in <code>git log</code>, so this plan treats
+its numbers as a lead and not as evidence.</li>
+<li>The notes list sharp edges: a graft silently loses to or diverges from the next save unless the chain's diff base accounts
+for it; a re-declared closure with no graft of its <code>Invoke</code> reads as &ldquo;nothing changed&rdquo;; an eval that adds an overload is
+dropped by <code>MethodDiff</code>; new closure classes and new types are <code>TypeAdded</code> in both routes.</li>
+<li><code>ReplFreshness.observe</code> (<code>SageFs.Core/SessionReload.fs</code>) puts the REPL <code>BehindApp</code> for every save that took the
+metadata-delta mechanism, including one a write-back caused.</li>
+</ul>
+<h2 id="design">Design</h2>
+<p>One rule keeps the graft honest: a graft is the early landing of a declaration whose write-back came back <code>Written</code>. An eval
+that is not written back never touches the app, exactly as today. The source always holds what the app runs, so the divergence
+the spike notes warn about cannot arise from a plain eval.</p>
+<p>Two things still have to be true for a later build:</p>
+<ol>
+<li>The chain remembers what it grafted. After the write-back save builds, the diff base must not treat a grafted method as
+unchanged because the build's body equals the old body (the user reverted the line before the build finished). The chain
+carries a set of grafted methods, and <code>MethodDiff</code> reports each of them as changed on the next save, so the build's body
+always replaces the graft.</li>
+<li>A graft never changes what the next ordinary save computes for any other method.</li>
+</ol>
+<pre><code class="language-fsharp">/// A method body taken from FSI, with every token it holds spelled out so the writer can renumber it.
+type GraftedBody =
+  { Method: MethodId           // the compiled twin's identity
+    Il: byte array
+    MaxStack: int
+    LocalsSignature: byte array
+    Regions: ExceptionRegion list
+    Tokens: GraftToken list }  // each token with the entity it names, as text the baseline index can look up
+
+type GraftRefusal =            // closed set, one describe function
+  | NoCompiledTwin of name: string
+  | NewTypeNeeded of typeName: string           // waits on delta-adds-fields-and-types
+  | ClosureShapeDiffers of typeName: string
+  | OverloadAdded of name: string
+  | UnreadableToken of token: int * why: string
+</code></pre>
+<p>Where code goes:</p>
+<ul>
+<li><code>SageFs.FsiHost/FsiProtocol.fs</code> and <code>SageFs.Core/HostAgent.fs</code>: a request <code>AgentExportBodies</code> that returns <code>GraftedBody</code> values
+for the declaration an eval defined. It reads <code>MethodBody.GetILAsByteArray()</code> and resolves each token through
+<code>Module.ResolveMember</code> / <code>ResolveType</code> / <code>ResolveString</code> on the dynamic module.</li>
+<li><code>SageFs.Core/Features/MetadataDelta/DeltaWriter.fs</code>: the writer's <code>map</code> (near line 582) renumbers tokens by asking
+<code>next.Describe</code>. Put a <code>TokenSource</code> interface under it with two implementations, the PE image it reads today and a grafted
+body's token list, then add <code>DeltaChain.PrepareGraft</code>. <code>MethodDiff.fs</code> gets the grafted-set rule.</li>
+<li><code>SageFs.Host/RunAppDelta.fs</code>: <code>Session.Graft</code>, built from the same stages as <code>Save</code> minus the build, with the same gate,
+<code>DeltaApply.check</code>, probes and <code>PatchConfirmation</code>.</li>
+<li><code>SageFs.Core/WorkerProtocol.fs</code> and <code>SageFs.Host/WorkerMain.fs</code>: one new worker message for &ldquo;land this declaration now&rdquo;.</li>
+<li><code>SageFs/Mcp.fs</code>: when <code>evalFSharpCodeWithOutcome</code> gets <code>Written</code>, ask the worker to graft and put the answer in the same
+<code>writeBack</code> field. The write-back line gains one of &quot;applied to the running app (graft, N ms)&quot;, &ldquo;will apply when the save
+lands&rdquo; or &quot;not applied: <GraftRefusal>&quot;.</li>
+<li>A setting in <code>SageFs.Core/SettingsCatalog.fs</code> turns the fast landing on. It ships off for the first release.</li>
+</ul>
+<p>Wire and clients. No new tool. The <code>writeBack</code> field in the <code>send_fsharp_code</code> result grows a token for how the app got the
+code (additive). The reload report's <code>mechanism</code> stays <code>metadata-delta</code>; a new <code>origin</code> field says <code>graft</code> or <code>build</code>. Per the
+repo rule, the commit that adds either field carries a <code>Plugin:</code> trailer: sagefs.nvim posts <code>file_path</code> and
+<code>block_start_line</code> already and quotes none of the result text (commit 42efc44c checked), so I expect <code>Plugin: n/a</code>, to be
+re-checked when the field lands. Whether an additive field moves <code>apiVersion</code> (now 4 in <code>EndpointContracts.fs</code>) is Will's
+call, since the comment there only names endpoints and breaking shape changes.</p>
+<p>Token cost: no new tool. The <code>send_fsharp_code</code> description grows by two sentences, about 60 tokens.</p>
+<p>Freshness. A graft puts the REPL ahead on the declaration it carried and still behind on compiled code that calls it, so
+<code>BehindApp</code> stays correct. It lists the declaration a single time, though two saves (the graft and the confirming build) touch it.</p>
+<h2 id="tests">Tests</h2>
+<p>RED first, in this order:</p>
+<ol>
+<li><code>SageFs.Tests/GraftedDeltaTests.fs</code>, &ldquo;a grafted method is sent again by the next save even when the build holds the original
+body&rdquo;. Built on <code>DeltaProgram</code> and <code>DeltaChild</code> (Cecil-written programs in a child started with
+<code>DOTNET_MODIFIABLE_ASSEMBLIES=debug</code>). Compile-red today, because <code>DeltaChain.PrepareGraft</code> does not exist. Once it
+compiles, it fails until the grafted set exists.</li>
+<li>Same file, &ldquo;a graft lands on the chain without moving the generation of any method it did not carry&rdquo;.</li>
+<li><code>SageFs.Tests/ReplFreshnessTests.fs</code>, &ldquo;a graft and the save that confirms it name the declaration once&rdquo;.</li>
+<li>Host tier, <code>EvalReachesRunningAppTests.fs</code>, &ldquo;the app serves the evaluated value before the confirming build lands&rdquo;. It
+waits on events: the <code>Patched</code> frame with origin <code>graft</code> must arrive before the <code>Patched</code> frame with origin <code>build</code>. No
+stopwatch assertion decides pass or fail. The milliseconds are printed.</li>
+</ol>
+<p>Property test: for any sequence of grafts and builds over a generated <code>DeltaProgram</code>, the process answers what the last
+writer of each method said (<code>interpret</code> is the oracle that already exists).</p>
+<p>Simulation: extend <code>SageFs.Simulation/DeltaRouteSim.fs</code>. New ops <code>Graft m</code>, <code>WriteBackLands</code>, <code>BuildLands</code>, <code>SourceReverts m</code>,
+<code>ProcessReplaced</code>. New invariants in <code>DeltaRouteInvariants.fs</code>:</p>
+<ul>
+<li>G1: after any <code>BuildLands</code>, every grafted method runs the build's body.</li>
+<li>G2: a graft never runs on a chain from before a <code>ProcessReplaced</code>.</li>
+<li>G3: <code>Patched</code> with origin <code>graft</code> appears only after a call entered the grafted body.</li>
+</ul>
+<p>Twins: <code>runForgetsGrafted</code> (diff base ignores the grafted set) must break G1 on the revert scenario; <code>runGraftAcrossReplace</code>
+must break G2. The sim already has twins in <code>Policy</code>; add these two there.</p>
+<p>Tiers: items 1 to 3 and the sim run in the default suite. Item 4 and the matrix run in <code>--integration-host</code>. Every wait in
+the host tests is an event on the worker's reload stream, never a sleep.</p>
+<h2 id="steps-1">Steps</h2>
+<ol>
+<li>Measure first (below). No code lands.</li>
+<li>Write RED tests 1 and 2 and the sim ops and twins. Files: <code>SageFs.Tests/GraftedDeltaTests.fs</code> (new),
+<code>SageFs.Simulation/DeltaRoute*.fs</code>.</li>
+<li>Grafted set in the chain plus the <code>MethodDiff</code> rule. Files: <code>DeltaWriter.fs</code>, <code>MethodDiff.fs</code>. Green for 1, 2, G1, G2.</li>
+<li><code>TokenSource</code> seam and <code>PrepareGraft</code> in the writer. Same files as step 3, so after it.</li>
+<li>Host export: <code>AgentExportBodies</code> in <code>FsiProtocol.fs</code>, <code>HostAgent.fs</code>, <code>SageFs.FsiHost/Program.fs</code>. File-disjoint from
+step 4, so it runs in parallel with it.</li>
+<li>Worker wiring: <code>RunAppDelta.Session.Graft</code>, the worker message, <code>WorkerMain.fs</code>. After 4 and 5.</li>
+<li>Daemon wiring, result line, freshness origin, setting: <code>Mcp.fs</code>, <code>SessionReload.fs</code>, <code>SettingsCatalog.fs</code>. Tests 3 and 4.</li>
+<li>Matrix cells, docs (<code>how-hot-reload-works.md</code>, <code>mcp-tools.md</code>, <code>roadmap.md</code> and <code>RoadmapItems.fs</code> are the orchestrator's),
+the setting on in CI for the host tier.</li>
+</ol>
+<p>First week: steps 1 to 4. The first commit is step 2.</p>
+<h2 id="measure-first">Measure first</h2>
+<ol>
+<li>Cross-process graft on a real worker. The spike did not run through a worker, across the FSI-host to worker boundary,
+against the Cecil-instrumented shadow baseline, on net10, or with an unsaved buffer. Experiment: a throwaway host-tier
+test that evals <code>let closureMsg () = &quot;B&quot;</code> in the fixture session, exports the body, builds a delta by hand and applies it
+in the worker. If it works on both runtimes, go on. If the instrumented baseline breaks it, the fallback is to graft only
+methods the instrumenter left untouched, which is a smaller feature.</li>
+<li>Token resolution. Does <code>Module.ResolveMember</code> on FSI's dynamic module return every token that appears in a
+<code>--optimize-</code> body (member refs on FSharp.Core generics, <code>MethodSpec</code>, field tokens)? Experiment: export every method of
+the fixture's <code>Handlers.fs</code> twin from FSI and count unresolved tokens. A non-zero count names the shape to refuse.</li>
+<li>Do FSI and the build agree on names? Under <code>--multiemit-</code> the method is <code>FSI_NNNN.Handlers.f</code>; the writer needs the
+compiled <code>MethodId</code>. Experiment: list both for the six fixture kinds. A mismatch means the export must map through the
+<code>ReloadPlanning</code> declaration names (<code>SourceDecl</code>) the write-back already holds.</li>
+<li>Why an instance member took 126 to 386 ms in the spike's apply. Experiment: time <code>MetadataUpdater.ApplyUpdate</code> on an
+instance-member delta with and without a live instance. If the runtime does the slow part, the claim &ldquo;a few hundred
+milliseconds&rdquo; holds only for static code, and the plan says so.</li>
+</ol>
+<h2 id="risks-and-dependencies">Risks and dependencies</h2>
+<ul>
+<li>The graft carries code the production compiler did not produce. FSI optimizes differently, and a patch that matched the
+build only by name could behave differently in edge cases such as tail calls. The sim cannot see that. The matrix covers the
+six kinds, and the confirming build overwrites the graft within seconds, which bounds the exposure.</li>
+<li>Cohort landings and trunk follow also reach the chain (<code>ApplySaves</code>). A graft on a trunk session would race a landing.
+Refuse a graft on a session that follows a trunk.</li>
+<li>Depends on nothing unbuilt. New closure classes and types stay refused with <code>NewTypeNeeded</code> until
+<code>delta-adds-fields-and-types</code> ships. It raises how often the REPL is behind the app, which makes
+<code>level-the-repl-without-losing-it</code> more valuable.</li>
+</ul>
+<h2 id="size">Size</h2>
+<ol type="A" start="13">
+<li>The chain rule and the sim are days. The host export and token renumbering are the unknown, and a bad result from
+measurement 1 or 2 would shrink the feature while the estimate stays where it is.</li>
+</ol>
+<h2 id="decisions-for-will">Decisions for Will</h2>
+<ul>
+<li>Graft only after a <code>Written</code> write-back. Recommend yes. It removes the divergence class the spike found.</li>
+<li>Ship the setting off by default for the first release. Recommend yes, then flip after a week of the host-tier matrix.</li>
+<li>Extend the write-back to type declarations so the build route can carry them? The undo journal cannot address a type today.
+Recommend no, until <code>delta-adds-fields-and-types</code> can carry a type at all.</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

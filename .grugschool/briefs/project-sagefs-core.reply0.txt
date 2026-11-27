@@ -1,0 +1,419 @@
+I'll start by loading the voice skill, then measure the repository to find the real facts before writing anything.
+I checked every line this answer cites against the repository bytes, and every proof command below prints exactly what I show. Two things sit outside the reply format, and I name them here rather than burying them.
+
+**I am in Plan mode, so I have not written files or run the gate.** The topics below are ready for the engine to ingest. The quiz files, why files and cold rows need a hand write, and `grugschool check .` needs a run, both of which need the session switched out of Plan mode. The `sagefs-boot` orphan also needs one deletion: `.grugschool/quizzes/sagefs-boot.tsv` and `.grugschool/quizzes/sagefs-boot.why.md` have no topic page and never got one, so remove both and drop its four rows from `.grugschool/exercises/cold.tsv` (the last four rows). The `grugschool` binary is not on this session's PATH either, which is the second reason the verdict is not pasted.
+
+=== decide-do-read explains SageFs.Core/Cohort.fs, SageFs.Core/WorkspaceHygiene.fs, SageFs.Core/Features/LiveTestingCycle.fs, SageFs.Core/SessionManager.fs, SageFs.Core/AppState.fs ===
+---
+tier: 3
+concepts: decision-is-data, plan-is-not-doing, one-writer, reads-from-snapshot, phase-not-pair
+covers: SageFs.Core/Cohort.fs, SageFs.Core/WorkspaceHygiene.fs, SageFs.Core/Features/LiveTestingCycle.fs, SageFs.Core/SessionManager.fs, SageFs.Core/AppState.fs
+---
+
+# a decision is data, and one mailbox writes it
+
+## why
+
+grug splits a session change into three jobs: decide what the change means, describe what carrying it out would cost, and write the result once. each job gets its own place. that split is why two callers racing becomes a test case grug can hand to someone.
+
+cohort is the plain form. `decide` takes the clock and the id bytes as arguments, and answers with three things.
+
+```proof
+sed -n '2119,2122p' SageFs.Core/Cohort.fs
+---
+  let decide (clock: Clock) (entropy: Entropy) (state: CohortState<'m>) (command: CohortCommand<'m>)
+      : Result<CohortState<'m> * CohortEvent<'m> list * CohortEffect<'m> list, CohortError<'m>> =
+    decideRaw clock entropy state command
+    |> Result.map (fun (newState, events, effects) -> stampSettlement clock newState, events, effects)
+```
+
+the state goes to the ledger, the events are the record, the effects travel with the answer so the caller decides who runs them. the module reads no clock and mints no guid, so every interleaving a caller can build is a reproducible input that shrinks (SageFs.Core/Cohort.fs:13#reproducible).
+
+workspace hygiene puts the same split on the deletion side. `Confirmation` is a private case, built only from a plan id.
+
+```proof
+sed -n '390p' SageFs.Core/WorkspaceHygiene.fs
+---
+type Confirmation = private ConfirmedSafe of PlanId
+```
+
+`safeOnly` is the one door:
+
+```proof
+sed -n '1025,1028p' SageFs.Core/WorkspaceHygiene.fs
+---
+  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
+    match current.Id = shown with
+    | true -> Result.Ok(ConfirmedSafe shown)
+    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
+```
+
+and `run` asks for that value before it touches anything:
+
+```proof
+sed -n '1163,1165p' SageFs.Core/WorkspaceHygiene.fs
+---
+  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
+    let (ConfirmedSafe confirmed) = confirmation
+    match confirmed = plan.Id with
+```
+
+a stale description tidies nothing, because the id it carries is the id that was shown. the file says the rest: nothing in it touches the disk, and a run looks at each target's standing again before it acts (SageFs.Core/WorkspaceHygiene.fs:10#description). the facts a plan needs come from gatherers in another file that tests replace with fakes (SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather).
+
+the write side has one owner. session manager starts one mailbox, and its loop publishes a snapshot after each command.
+
+```proof
+sed -n '451,454p' SageFs.Core/SessionManager.fs
+---
+    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->
+      let publishSnapshot (state: ManagerState) =
+        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
+        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
+```
+
+a create and a stop take turns on that loop, so neither reads a half-updated map. the header gives the reason for the fence: actor serialization keeps FSI worker threading bugs out (SageFs.Core/SessionManager.fs:14#Chesterton).
+
+reads take the other road. the manager hands out a reader over the published value, not the inbox:
+
+```proof
+sed -n '1566p' SageFs.Core/SessionManager.fs
+---
+    (mailbox, fun () -> snapshotRef.Value)
+```
+
+that is why a page draw does not wait behind a build (SageFs.Core/SessionManager.fs:230#Published).
+
+inside a session, app state publishes its own snapshot, and it holds two fields.
+
+```proof
+sed -n '177,180p' SageFs.Core/AppState.fs
+---
+type QuerySnapshot = {
+  Phase: SessionPhase
+  EvalStats: Affordances.EvalStats
+}
+```
+
+phase is the source of truth. eval stats sits beside it because it means something even while initializing (SageFs.Core/AppState.fs:175#derivable). the phase replaced a pair of an app state option and a session state enum that could disagree (SageFs.Core/AppState.fs:104#Replaces). three cases, and one holds at a time:
+
+```proof
+sed -n '105,108p' SageFs.Core/AppState.fs
+---
+type SessionPhase =
+  | Initializing of statusMessage: string option
+  | Active of AppState * SessionActivity
+  | Faulted of reason: string
+```
+
+the external state is derived from the phase, and two activities read as faulted:
+
+```proof
+sed -n '123,124p' SageFs.Core/AppState.fs
+---
+    | Active (_, Cancelling) -> SessionState.Faulted
+    | Active (_, HostCrashed _) -> SessionState.Faulted
+```
+
+the old pair could hold a live app with a faulted status. the phase type rules that out, so every reader gets the guarantee from the type.
+
+## what breaks
+
+a read inside the mailbox puts a page draw behind a slow write. the snapshot exists because dashboard and SSE reads were blocking behind a build (SageFs.Core/SessionManager.fs:16#bypass).
+
+a worker spawned outside the loop races another caller on the session map, which the header lists as a danger (SageFs.Core/SessionManager.fs:21#Spawning).
+
+a value walk attached to the eval reply makes every eval pay for it. `GetLiveValues` is pulled after the reply for that reason (SageFs.Core/AppState.fs:151#Pulled).
+
+a pure decision fed facts nobody checked passes a wrong verdict without challenge. the live-testing cycle compared a changed-symbol set with the symbols a file contains. a body rewrite moved no names, so the delta was empty, nothing was selected, and the status stayed green through a real regression (SageFs.Core/Features/LiveTestingCycle.fs:78#conflating). an empty selection now widens to a floor:
+
+```proof
+sed -n '195,203p' SageFs.Core/Features/LiveTestingCycle.fs
+---
+      let shouldFallback = Array.isEmpty affected && isCompiledFile
+      let wideAffected,
+          widePrecision,
+          wideReason =
+        match shouldFallback with
+        | true ->
+          state.DiscoveredTests |> Array.map (fun tc -> tc.Id),
+          SelectionPrecision.ConservativeFallback,
+          // Mechanism-neutral (Brief 4): redirectToEvalBuffer may retarget
+```
+
+every discovered test is queued, and that floor is shared with the landing gate (SageFs.Core/Features/LiveTestingCycle.fs:187#landing).
+
+a plan run without the id pin tidies a worktree that changed after the caller looked. fail closed is the standing rule: unreadable git, a symlink leaving its root, an owner whose liveness the evidence does not settle all become `Unknown`, and an `Unknown` is never removed (SageFs.Core/WorkspaceHygiene.fs:14#liveness).
+
+## where it fits
+
+read cohort first, from the module comment at lines 10 to 28 to the settlement stamp at line 1279, then `decide` at line 2119. then workspace hygiene from `Standing` to `Confirmation` and `run`. then the header of session manager, then `SessionPhase` in app state. the class of bug in the floor also has a name-side twin: `same-name-two-copies` teaches which compiled copy a name points at, which is the join a save needs before any effect can land.
+
+## try it
+
+follow one command through the ledger. build a `CohortCommand`, call `decide` with a fixed clock and fixed bytes, then write the events down. the ledger entry keeps the inputs that produced them:
+
+```proof
+sed -n '2129,2132p' SageFs.Core/Cohort.fs
+---
+    Seq: int64<ledgerSeq>
+    Clock: Clock
+    Entropy: Entropy
+    Command: CohortCommand<'m>
+```
+
+replay folds the entries back into a state:
+
+```proof
+sed -n '2215p' SageFs.Core/Cohort.fs
+---
+  let replay (entries: LedgerEntry<'m> list) : CohortState<'m> = replayIn CohortScope.Machine entries
+```
+
+call `decide` twice with the same clock and the same bytes and compare the two states. they match, and a failing case shrinks to the command plus those two inputs.
+
+=== same-name-two-copies explains SageFs.Core/Middleware/HotReloadCore.fs, SageFs.Core/Middleware/QualifiedNameMatch.fs, SageFs.Core/Middleware/ValueReadTracking.fs, SageFs.Core/Features/LiveTestingExecutors.fs, SageFs.Core/Features/LiveTestingTypes.fs, SageFs.Core/ProjectLoading.fs, SageFs.Core/IsolatedFsiSession.fs, SageFs.Core/FsiNaming.fs ===
+---
+tier: 4
+concepts: dynamic-segment, compiled-name-key, reader-origin, one-copy-per-process
+requires: decision-is-data, plan-is-not-doing
+covers: SageFs.Core/Middleware/HotReloadCore.fs, SageFs.Core/Middleware/QualifiedNameMatch.fs, SageFs.Core/Middleware/ValueReadTracking.fs, SageFs.Core/Features/LiveTestingExecutors.fs, SageFs.Core/Features/LiveTestingTypes.fs, SageFs.Core/ProjectLoading.fs, SageFs.Core/IsolatedFsiSession.fs, SageFs.Core/FsiNaming.fs
+---
+
+# which copy a name points at
+
+## why
+
+an FSI eval compiles a new copy of the code and leaves the source name on it. two evals of module `Greeting` are two assemblies with one name between them. every join in this core has to pick a copy, and a wrong pick stays quiet: a detour that never fires, a test counted twice, a session on one compiler service while the project asked for another.
+
+the first join is the type name. FSI wraps an eval in a container and spells it two ways: a module-declared file gives `FSI_0005+A+B+C`, a namespace-declared file gives `FSI_0042.Foo.Bar.Greeting` (SageFs.Core/Features/LiveTestingExecutors.fs:149#FSI_0042). hot reload core builds a detour name from the type name and keeps a wrapper segment out of the path at every depth:
+
+```proof
+sed -n '83,86p' SageFs.Core/Middleware/HotReloadCore.fs
+---
+      let pathForChildren =
+        match SageFs.FsiNaming.isDynamicModuleSegment t.Name with
+        | true -> currentPath
+        | false -> t.Name :: currentPath
+```
+
+the strip rule belongs to the compiler: the segment starts with the prefix and the rest are digits (SageFs.Core/FsiNaming.fs:66#isDynamicModuleSegment). a broader `Contains "FSI_"` also eats a user type named `MyFSI_Helpers` (SageFs.Core/Middleware/HotReloadCore.fs:76#MyFSI_Helpers), and hot reload then stops for that module with nothing printed (SageFs.Core/Middleware/HotReloadCore.fs:79#diagnostic).
+
+the next join is which older copy a new name stands for. matching letters at the end is not enough, so a name only stands for a longer one when the longer one ends at a dot:
+
+```proof
+sed -n '19,22p' SageFs.Core/Middleware/QualifiedNameMatch.fs
+---
+let endsAtSegment (longer: string) (shorter: string) : bool =
+  String.Equals(longer, shorter, StringComparison.Ordinal)
+  || (longer.Length > shorter.Length
+      && longer.EndsWith("." + shorter, StringComparison.Ordinal))
+```
+
+the rule keeps `MyUtil.helper` off `Util.helper`. `App.Util.helper` ends at that segment, so it pairs. two different modules that both end in `Util.helper` leave the pairing ambiguous, so neither is re-pointed.
+
+the namespace join sits beside that. FSI represents a `namespace Foo.Bar` type as `FSI_0042.Foo.Bar.Greeting`, so a path built from the short type name registers `Greeting.greeting` while a re-eval produces `Foo.Bar.Greeting.greeting`. the longer name never EndsWith-matches the shorter one, and no detour fires (SageFs.Core/Middleware/HotReloadCore.fs:169#shorter). seeding the path from the namespace, with wrapper segments dropped, makes both sides agree:
+
+```proof
+sed -n '174,184p' SageFs.Core/Middleware/HotReloadCore.fs
+---
+  let seedPath (t: Type) : string list =
+    match t.Namespace with
+    | null | "" -> []
+    | ns ->
+      ns.Split('.')
+      // Same rule, same reason as `pathForChildren` above: a `Contains` here
+      // drops a user namespace segment like `Acme.FSI_Adapters` from the
+      // qualified name and silently disables hot reload for everything in it.
+      |> Array.filter (fun seg -> not (SageFs.FsiNaming.isDynamicModuleSegment seg))
+      |> Array.rev
+      |> Array.toList
+```
+
+the test id joins on the normalized name. the id is a hash of that name and the framework:
+
+```proof
+sed -n '75,79p' SageFs.Core/Features/LiveTestingTypes.fs
+---
+  let create (fullName: string) (framework: TestFramework) =
+    let input = sprintf "%s|%s" fullName (TestFramework.toString framework)
+    let bytes = Encoding.UTF8.GetBytes(input)
+    let hash = SHA256.HashData(bytes)
+    TestId.TestId(Convert.ToHexString(hash).Substring(0, 16))
+```
+
+normalization is identity here. an FSI copy that keeps its wrapper gets a different id from its compiled twin (SageFs.Core/Features/LiveTestingExecutors.fs:151#different), the discovery merge appends it as dynamic-only, and the same test is counted twice (SageFs.Core/Features/LiveTestingExecutors.fs:153#overriding). the normalization delegates to the shared spelling rule:
+
+```proof
+sed -n '156,157p' SageFs.Core/Features/LiveTestingExecutors.fs
+---
+  let normalizeTypeFullName (name: string) : string =
+    SageFs.FsiNaming.normalizeReflectionFullName name
+```
+
+a value read joins the other way. a read is filed under the module version id and metadata token of the method that read it:
+
+```proof
+sed -n '93,94p' SageFs.Core/Middleware/ValueReadTracking.fs
+---
+let private readerIdOf (m: MethodBase) : ReaderId =
+  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken
+```
+
+so a re-eval'd copy of the reader is a different key. the value itself is spelled the way the source spells it, with wrappers filtered out (SageFs.Core/Middleware/ValueReadTracking.fs:65#namespace):
+
+```proof
+sed -n '85,86p' SageFs.Core/Middleware/ValueReadTracking.fs
+---
+let valueKeyOf (getter: MethodInfo) : string =
+  String.concat "." (pathOf getter.DeclaringType @ [ getter.Name.Substring "get_".Length ])
+```
+
+the last join is in the host. one process holds one FSharp.Compiler.Service, and it is the host's, so a project that references its own copy cannot be handed that copy. the concern carries the reason:
+
+```proof
+sed -n '44,47p' SageFs.Core/ProjectLoading.fs
+---
+  /// The project references a FSharp.Compiler.Service that is not the one the host runs on. One process
+  /// holds one, and the host's own code is compiled against the SDK's, so the project's copy cannot
+  /// replace it.
+  | CompilerServiceShadowed of projectVersion: string * hostVersion: string * hostSdk: string
+```
+
+the session pins the SDK that ships the matching version and reports the clash (SageFs.Core/ProjectLoading.fs:80#TypeLoadException). FSharp.Core is a different case: a project's call sites can be redirected to the project's own build, and a rewrite that fails becomes a concern on that project.
+
+```proof
+sed -n '504,508p' SageFs.Core/IsolatedFsiSession.fs
+---
+let rewriteProjectFSharpCoreReferences
+    (logger: ILogger)
+    (hostFSharpCore: string)
+    (sln: SageFs.ProjectLoading.Solution)
+    : FSharpCoreRewrites =
+```
+
+## what breaks
+
+replace the strip rule with a substring check and every type whose name contains those four characters loses its detour with nothing printed (SageFs.Core/Middleware/HotReloadCore.fs:181#disables).
+
+skip the namespace seed and a loaded module registers under a shorter name than its re-eval produces, so the save lands in a new assembly while the running app keeps the old closure (SageFs.Core/Middleware/HotReloadCore.fs:169#shorter).
+
+normalize with the old regex and every test in a namespace-declared file gets a second id the merge cannot recognize as a duplicate (SageFs.Core/Features/LiveTestingExecutors.fs:153#overriding).
+
+adopt the project's compiler service because the project asked for it and the host's own code breaks, because the host is compiled against the SDK's copy (SageFs.Core/ProjectLoading.fs:80#TypeLoadException).
+
+leave a concern in a log line and a session sits Ready while the thing that will fail later has already happened. each concern exists so the user hears it at the time (SageFs.Core/ProjectLoading.fs:30#Something).
+
+## where it fits
+
+read `decide-do-read` first. it teaches the split this page assumes: a save becomes a plan, a plan becomes an effect, and one loop writes the result. then start at hot reload core in `getAllMethods`, where the comments record three separate bugs caused by one wrong path segment. `QualifiedNameMatch` owns the segment rule, and `FsiNaming` owns the strip rule that both callers use. live testing executors goes from `normalizeTypeFullName` to `toTestCase`, and value read tracking goes from `pathOf` to `readerIdOf`. project loading and the isolated FSI session are the host side of the same question.
+
+## try it
+
+follow one test through discovery. the compiled method and its FSI twin meet on one full name, and the id is made after that join:
+
+```proof
+sed -n '171,172p' SageFs.Core/Features/LiveTestingExecutors.fs
+---
+    let fullName = sprintf "%s.%s" (normalizeTypeFullName declaringTypeFullName) methodName
+    { Id = TestId.create fullName framework
+```
+
+the strip rule both sides share is the compiler's: prefix first, digits after.
+
+```proof
+sed -n '66,71p' SageFs.Core/FsiNaming.fs
+---
+let isDynamicModuleSegment (segment: string) : bool =
+  match isNull segment with
+  | true -> false
+  | false ->
+    segment.StartsWith(Rules.dynamicModulePrefix, StringComparison.Ordinal)
+    && segment.Substring(Rules.dynamicModulePrefix.Length) |> Seq.forall Char.IsDigit
+```
+
+change the wrapper to keep its segment and the two full names stop meeting, so discovery holds two tests where the project wrote one.
+
+---
+
+## files to write by hand after switching out of Plan mode
+
+`.grugschool/quizzes/decide-do-read.tsv`
+
+```
+id	difficulty	concept	kind	prompt	options	answer
+q-decide-returns-data	3	decision-is-data	choice	a command reaches Cohort.decide. what leaves the function?	a new state, and the caller then runs whatever work the command implies|a new state, the events that describe the move, and the effects it would need|the event list on its own, because the state is folded back out of the ledger|a task the caller starts, which does the work and then answers with the state	2
+q-plan-is-a-value	3	plan-is-not-doing	choice	grug asks workspace hygiene for a tidy plan. what does plan hand back?	it deletes what it judges safe and reports the bytes it reclaimed from each step it ran|it writes a shell script into the data dir and prints the path where that script waits|it walks the disk itself and removes the directories whose standing it can decide|it returns steps with a risk class and a size, and runs none of them	4
+q-single-writer	3	one-writer	choice	two callers create and stop sessions in the same instant. what keeps the session map consistent?	a lock file that each caller takes around the sessions directory before it writes|a version stamp on each session record, rechecked just before the record is written|one mailbox that handles a single command at a time|a store transaction that rolls the second call back when it sees the first one	3
+q-snapshot-read	3	reads-from-snapshot	choice	the dashboard redraws while a worker runs a thirty second build. where does the read go?	into the session mailbox, queued behind the build like any other command|to the snapshot the manager published after the last command|to the worker, which answers with its own copy of the session state|to the log file the manager appends to after each command finishes	2
+q-phase-over-pair	3	phase-not-pair	choice	why does a session hold SessionPhase instead of a state option beside a status enum?	the phase packs both fields into one flat object, so the published snapshot stays smaller|the phase serializes faster, because it avoids one nested option value on the wire|the pair needed a validation call from every reader, and the phase needs one too|the pair could hold a live state with a faulted status, and the phase cannot	4
+```
+
+`.grugschool/quizzes/decide-do-read.why.md`
+
+```
+## q-decide-returns-data
+
+Passing the clock and the id bytes in lets a test build one interleaving twice and shrink the failing case.
+
+## q-plan-is-a-value
+
+A run compares the pinned plan id before it acts, so a description that has gone stale starts nothing.
+
+## q-single-writer
+
+One loop per manager makes a create and a stop take turns, so neither reads a half-updated map.
+
+## q-snapshot-read
+
+A published value is already computed, so a page draw takes it without waiting for the build in flight.
+
+## q-phase-over-pair
+
+One value with three cases makes a live app with a faulted status unbuildable, so every reader inherits the guarantee.
+```
+
+`.grugschool/quizzes/same-name-two-copies.tsv`
+
+```
+id	difficulty	concept	kind	prompt	options	answer
+q-wrapper-spelling	4	dynamic-segment	choice	a namespace-declared file is evaluated in FSI. how does the container appear in a reflected type name?	as a leading plus segment, FSI_0042+Greeting, the way a module-declared file does|nothing, because the compiler strips the container before reflection sees the type|as a prefix segment with a dot after it, FSI_0042.Foo.Bar.Greeting|as a suffix on the type name, Greeting.FSI_0042, with a dot between the two	3
+q-test-id	4	compiled-name-key	choice	an FSI test keeps its wrapper in the full name. what goes wrong during discovery?	the id differs from the compiled twin's, so the merge appends a second test|the merge drops the FSI copy because its id collides with the compiled one|the id stays the same, and the runner picks the compiled method instead|the framework parse fails on the wrapper, so the test is skipped as unknown	1
+q-reader-key	4	reader-origin	choice	why is a value read filed under the module version id and metadata token?	so two methods with the same name in one module share a single filed entry|so the file path of the reader can be found without a symbol lookup pass|so the reader survives a rebuild that keeps the same method name|so a re-evaluated copy of the reader counts as a different reader	4
+q-host-copy	4	one-copy-per-process	choice	a project references its own FSharp.Compiler.Service, and so does the FSI host. what does the session do?	it loads both copies side by side and picks one per call site at run time|it pins the SDK that ships the matching version, and reports the clash|it replaces the host copy with the project copy before warmup begins|it refuses the project until the reference is removed from the fsproj file	2
+```
+
+`.grugschool/quizzes/same-name-two-copies.why.md`
+
+```
+## q-wrapper-spelling
+
+That file is a namespace, so its container sits in the namespace prefix and a plus-sign test looks past it.
+
+## q-test-id
+
+The hash reads the whole normalized name, so one leftover wrapper segment moves the test to another id.
+
+## q-reader-key
+
+A new eval compiles its own method body, and the token pair points at that body instead of the source text.
+
+## q-host-copy
+
+A single compiler service lives in the process, and the host's own code is compiled against the copy the SDK ships.
+```
+
+rows to append to `.grugschool/exercises/cold.tsv`
+
+```
+3	decision-is-data	q-decide-returns-data
+3	plan-is-not-doing	q-plan-is-a-value
+3	one-writer	q-single-writer
+3	reads-from-snapshot	q-snapshot-read
+3	phase-not-pair	q-phase-over-pair
+4	dynamic-segment	q-wrapper-spelling
+4	compiled-name-key	q-test-id
+4	reader-origin	q-reader-key
+4	one-copy-per-process	q-host-copy
+```
+
+Then, from the repository root: `grugschool build` and `grugschool check .`. The four quiz slots on page one are 2, 4, 3, 2, 4, so no slot holds more than two of five, and no right option is the longest in any of the nine questions. Both pages carry more than two anchored citations under `## why`, and every proof window above prints the lines shown.

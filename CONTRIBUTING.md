@@ -123,7 +123,7 @@ Expecto.Tests.runTestsWithCLIArgs [] [||] SageFs.Tests.SomeModule.tests;;
 
 > **Signature note:** `runTestsWithCLIArgs` takes `(cliArguments: string list, argv: string[], test: Test)`, and the **third argument is a single `Test` value**, not an array. A `[<Tests>]` module binding like `SomeModule.tests` is already a single combined `Test`; do NOT wrap it in `[| ... |]`. Passing an array lands it in the `argv` slot and produces the confusing error `expected string but got Test`.
 
-**5. Check the verdict, not the colour.** The direct runner ends with a `TRUST` line: `Trusted` (unfiltered, everything registered ran, nothing failed), `NarrowedRun` (it passed, but a filter narrowed it), `TestsFailed`, `NothingRan`, or `CountMismatch`. The last two exit with 3, because a run that executed nothing is not a green run. A filtered run is never the acceptance check. The table and the filter traps are in [AGENTS.md](AGENTS.md#filters---filter-test-list-matches-lists---filter-test-case-matches-leaves).
+**5. Check the verdict, not the colour.** The direct runner ends with a `TRUST` line: `Trusted` (unfiltered, everything registered ran, nothing failed), `NarrowedRun` (it passed, but a filter narrowed it), `TestsFailed`, `NothingRan`, or `CountMismatch`. The last two exit with 3, because a run that executed nothing is not a green run. A filtered run is never the acceptance check. The table and the filter traps are in [AGENTS.md](AGENTS.md#filters-filter-test-list-matches-lists-filter-test-case-matches-leaves).
 
 ### Debugging with Breakpoints
 

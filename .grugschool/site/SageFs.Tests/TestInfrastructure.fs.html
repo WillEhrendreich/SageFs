@@ -1,0 +1,1422 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/TestInfrastructure.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/TestInfrastructure.fs</h1>
+<pre>
+<a id="L1"></a>   1  module SageFs.Tests.TestInfrastructure
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open SageFs.ActorCreation
+<a id="L4"></a>   4  open SageFs.AppState
+<a id="L5"></a>   5  open SageFs.McpTools
+<a id="L6"></a>   6  open SageFs.WorkflowTypes
+<a id="L7"></a>   7  open System.Collections.Concurrent
+<a id="L8"></a>   8  open System.Threading
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// Harness-root Verify configuration — the ONE place that owns the snapshot
+<a id="L11"></a>  11  /// directory, the unique-prefix setting and the line-ending scrubber. Program.fs
+<a id="L12"></a>  12  /// calls `configure` before any test runs; snapshot tests call `verify` and never
+<a id="L13"></a>  13  /// configure Verify themselves (per-file `do try ... with _ -&gt; ()` re-configuration
+<a id="L14"></a>  14  /// silently swallowed &quot;settings must be set before the first Verify&quot; failures).
+<a id="L15"></a>  15  module Snapshots =
+<a id="L16"></a>  16    /// Committed snapshots live next to the test sources, in every configuration
+<a id="L17"></a>  17    /// (Debug/Release, local/CI) — they are never copied or regenerated per build.
+<a id="L18"></a>  18    /// Located from the repository root at RUNTIME; only the `.verified.txt`
+<a id="L19"></a>  19    /// subset is copied to the output directory, so the source tree is the only
+<a id="L20"></a>  20    /// complete one.
+<a id="L21"></a>  21    let directory = RepoPaths.repoPath [| &quot;SageFs.Tests&quot;; &quot;snapshots&quot; |]
+<a id="L22"></a>  22  
+<a id="L23"></a>  23    let private configured =
+<a id="L24"></a>  24      lazy (
+<a id="L25"></a>  25        VerifyTests.VerifierSettings.DisableRequireUniquePrefix()
+<a id="L26"></a>  26        // Normalize CRLF to LF so comparisons are immune to git autocrlf /
+<a id="L27"></a>  27        // editor line-ending differences (verified files are committed with LF).
+<a id="L28"></a>  28        VerifyTests.VerifierSettings.AddScrubber(fun builder -&gt;
+<a id="L29"></a>  29          builder.Replace(&quot;\r\n&quot;, &quot;\n&quot;) |&gt; ignore)
+<a id="L30"></a>  30        if not (System.IO.Directory.Exists directory) then
+<a id="L31"></a>  31          System.IO.Directory.CreateDirectory directory |&gt; ignore
+<a id="L32"></a>  32        VerifyExpecto.Verifier.DerivePathInfo(fun _ _ typeName methodName -&gt;
+<a id="L33"></a>  33          VerifyTests.PathInfo(directory = directory, typeName = typeName, methodName = methodName)))
+<a id="L34"></a>  34  
+<a id="L35"></a>  35    /// Idempotent: safe to call from every entry point — and it has to be called from more than one.
+<a id="L36"></a>  36    let configure () : unit = configured.Force()
+<a id="L37"></a>  37  
+<a id="L38"></a>  38    /// Verify `value` as a `&lt;typeName&gt;.&lt;name&gt;.verified.&lt;extension&gt;` snapshot.
+<a id="L39"></a>  39    /// `typeName` is explicit because VerifyExpecto derives it from the CALLER&#39;s
+<a id="L40"></a>  40    /// source file — which would be this file, not the snapshot test&#39;s.
+<a id="L41"></a>  41    let verify (typeName: string) (name: string) (extension: string) (value: string) =
+<a id="L42"></a>  42      // Forced HERE as well as from Program.fs. `run_tests` loads the assembly and runs the tests
+<a id="L43"></a>  43      // without ever reaching the entry point, so a configure() that lives only there leaves Verify
+<a id="L44"></a>  44      // on its default path — directory = the SOURCE directory, no `snapshots/` — and every committed
+<a id="L45"></a>  45      // snapshot reads as `New:`, i.e. as though none existed. That is 20 false failures on
+<a id="L46"></a>  46      // DashboardSnapshotTests through the one tool agents are told to use instead of `dotnet test`,
+<a id="L47"></a>  47      // while the identical file passes on the CLI lane. Idempotent, so forcing it here costs nothing.
+<a id="L48"></a>  48      configured.Force()
+<a id="L49"></a>  49      let settings = VerifyTests.VerifySettings()
+<a id="L50"></a>  50      settings.UseTypeName typeName
+<a id="L51"></a>  51      settings.DisableDiff()
+<a id="L52"></a>  52      VerifyExpecto.Verifier.Verify(name, value, extension, settings).ToTask()
+<a id="L53"></a>  53  
+<a id="L54"></a>  54  /// The repo-built SageFs daemon executable that real-process integration
+<a id="L55"></a>  55  /// suites spawn. Resolves the platform&#39;s apphost name (SageFs.exe on Windows,
+<a id="L56"></a>  56  /// the extensionless SageFs on Linux/macOS) across Debug and Release outputs,
+<a id="L57"></a>  57  /// newest build wins. It deliberately NEVER falls back to a bare &quot;SageFs&quot; on
+<a id="L58"></a>  58  /// PATH: that silently runs whatever (possibly stale) global tool is installed
+<a id="L59"></a>  59  /// instead of the code under test — and on Linux the global tool is named
+<a id="L60"></a>  60  /// `sagefs`, so the fallback simply failed to start.
+<a id="L61"></a>  61  module SageFsBinary =
+<a id="L62"></a>  62    let private repoRoot =
+<a id="L63"></a>  63      RepoPaths.repoPathFull [||]
+<a id="L64"></a>  64  
+<a id="L65"></a>  65    let private fileName =
+<a id="L66"></a>  66      match System.OperatingSystem.IsWindows() with
+<a id="L67"></a>  67      | true -&gt; &quot;SageFs.exe&quot;
+<a id="L68"></a>  68      | false -&gt; &quot;SageFs&quot;
+<a id="L69"></a>  69  
+<a id="L70"></a>  70    /// Every location a repo build can place the daemon executable.
+<a id="L71"></a>  71    let candidates =
+<a id="L72"></a>  72      [ &quot;Debug&quot;; &quot;Release&quot; ]
+<a id="L73"></a>  73      |&gt; List.map (fun cfg -&gt;
+<a id="L74"></a>  74        System.IO.Path.Combine(repoRoot, &quot;SageFs&quot;, &quot;bin&quot;, cfg, &quot;net11.0&quot;, fileName))
+<a id="L75"></a>  75  
+<a id="L76"></a>  76    /// The newest built executable. When none is built, the first candidate is
+<a id="L77"></a>  77    /// returned so Process.Start fails naming the exact expected path.
+<a id="L78"></a>  78    let path () =
+<a id="L79"></a>  79      candidates
+<a id="L80"></a>  80      |&gt; List.filter System.IO.File.Exists
+<a id="L81"></a>  81      |&gt; List.sortByDescending System.IO.File.GetLastWriteTimeUtc
+<a id="L82"></a>  82      |&gt; List.tryHead
+<a id="L83"></a>  83      |&gt; Option.defaultValue candidates.Head
+<a id="L84"></a>  84  
+<a id="L85"></a>  85  /// Readiness for a daemon a test spawned itself. &quot;Something answered on the
+<a id="L86"></a>  86  /// port&quot; is not readiness: ports are reserved then released before the daemon
+<a id="L87"></a>  87  /// binds, so another suite&#39;s daemon can be the one answering, and a daemon
+<a id="L88"></a>  88  /// binds its MCP port and its dashboard (MCP+1) separately, so one can answer
+<a id="L89"></a>  89  /// before the other listens. Both mistakes have produced flakes here. The rule
+<a id="L90"></a>  90  /// is: the dashboard&#39;s /api/daemon-info reports the pid we spawned.
+<a id="L91"></a>  91  module DaemonIdentity =
+<a id="L92"></a>  92    /// Does a /api/daemon-info body name this pid?
+<a id="L93"></a>  93    let reportsPid (body: string) (pid: int) =
+<a id="L94"></a>  94      try
+<a id="L95"></a>  95        use doc = System.Text.Json.JsonDocument.Parse body
+<a id="L96"></a>  96        doc.RootElement.GetProperty(&quot;pid&quot;).GetInt32() = pid
+<a id="L97"></a>  97      with _ -&gt; false
+<a id="L98"></a>  98  
+<a id="L99"></a>  99  /// Serialize process-global environment-variable mutations across test lists.
+<a id="L100"></a> 100  /// Expecto runs test LISTS in parallel, so two lists mutating the same env
+<a id="L101"></a> 101  /// var (SAGEFS_DEVRELOAD kill-switch tests + HotReloadTool env-reading tests)
+<a id="L102"></a> 102  /// race: one test&#39;s SetEnvironmentVariable can be observed mid-flight by the
+<a id="L103"></a> 103  /// other, producing intermittent failures that pass in isolation.
+<a id="L104"></a> 104  /// Defined ahead of `TestPorts`, whose allocator reads an environment variable
+<a id="L105"></a> 105  /// that `TestPortsTests` sets, so it takes the same lock.
+<a id="L106"></a> 106  let envLock = obj()
+<a id="L107"></a> 107  
+<a id="L108"></a> 108  /// The one port allocator every real-daemon-spawning test harness goes
+<a id="L109"></a> 109  /// through. A daemon binds two ports — the MCP port it is given, and the
+<a id="L110"></a> 110  /// dashboard at that port + 1 — so &quot;free&quot; means both are free, proven by
+<a id="L111"></a> 111  /// binding real loopback listeners and releasing them immediately (the
+<a id="L112"></a> 112  /// resulting reserve-then-release window is why every caller that actually
+<a id="L113"></a> 113  /// spawns a daemon re-verifies the answering daemon&#39;s own pid afterwards —
+<a id="L114"></a> 114  /// see `DaemonIdentity` above).
+<a id="L115"></a> 115  ///
+<a id="L116"></a> 116  /// `ci-pipeline.fsx` runs several test tiers CONCURRENTLY, each in its own
+<a id="L117"></a> 117  /// checkout clone and its own /tmp, but every tier shares ONE network
+<a id="L118"></a> 118  /// namespace — mount namespaces do not isolate ports. Before this module
+<a id="L119"></a> 119  /// existed, every harness that needed a daemon port picked its own
+<a id="L120"></a> 120  /// &quot;preferred&quot; literal plus a small random offset (`38700 + Random().Next
+<a id="L121"></a> 121  /// 100`, `39100 + Random.Shared.Next 300`, ...), spread out only enough to
+<a id="L122"></a> 122  /// avoid the OTHER literals in the SAME process — never another tier&#39;s
+<a id="L123"></a> 123  /// process. Two tiers whose literal ranges overlapped could both
+<a id="L124"></a> 124  /// reserve-then-release the identical pair in the same instant; the daemon
+<a id="L125"></a> 125  /// that lost that race kept running and logged &quot;ready&quot; anyway (fixed
+<a id="L126"></a> 126  /// alongside this module in SageFs/DaemonMode.fs — a failed required bind is
+<a id="L127"></a> 127  /// now a fatal, non-zero-exit startup failure), and the test that spawned it
+<a id="L128"></a> 128  /// spent its whole timeout waiting on a port nobody would ever answer on.
+<a id="L129"></a> 129  ///
+<a id="L130"></a> 130  /// `SAGEFS_TEST_PORT_RANGE=&lt;lo&gt;-&lt;hi&gt;` (set by ci-pipeline.fsx, one disjoint
+<a id="L131"></a> 131  /// slice of the pool per concurrently-running tier — see build/TierPlan.fs&#39;s
+<a id="L132"></a> 132  /// `portRangeOf`) makes that cross-tier collision structurally impossible:
+<a id="L133"></a> 133  /// every harness that spawns a daemon scans ONLY inside its own tier&#39;s
+<a id="L134"></a> 134  /// slice. Outside the pipeline (a developer running one tier by hand, the
+<a id="L135"></a> 135  /// env var absent) scanning falls back to the OS&#39;s own ephemeral-port
+<a id="L136"></a> 136  /// assignment — the pre-existing behaviour.
+<a id="L137"></a> 137  module TestPorts =
+<a id="L138"></a> 138    open System
+<a id="L139"></a> 139    open System.Net
+<a id="L140"></a> 140    open System.Net.Sockets
+<a id="L141"></a> 141  
+<a id="L142"></a> 142    let private rangeEnvVar = &quot;SAGEFS_TEST_PORT_RANGE&quot;
+<a id="L143"></a> 143  
+<a id="L144"></a> 144    /// Attempts scanning a caller-assigned range before giving up — wide enough
+<a id="L145"></a> 145    /// that a handful of daemons reserving ports at the same moment inside one
+<a id="L146"></a> 146    /// tier essentially never exhausts it by chance.
+<a id="L147"></a> 147    let private maxRangeAttempts = 200
+<a id="L148"></a> 148  
+<a id="L149"></a> 149    /// Attempts asking the OS for an ephemeral port before giving up — mirrors
+<a id="L150"></a> 150    /// the pre-existing `HttpApiIntegrationTests.reserveLoopbackPort` fallback:
+<a id="L151"></a> 151    /// the port itself is always free (the OS just handed it out), so only its
+<a id="L152"></a> 152    /// +1 dashboard neighbour can be taken, which is uncommon.
+<a id="L153"></a> 153    let private maxEphemeralAttempts = 20
+<a id="L154"></a> 154  
+<a id="L155"></a> 155    let private parseRange (raw: string) =
+<a id="L156"></a> 156      match raw.Split(&#39;-&#39;) with
+<a id="L157"></a> 157      | [| lo; hi |] -&gt;
+<a id="L158"></a> 158        match Int32.TryParse lo, Int32.TryParse hi with
+<a id="L159"></a> 159        | (true, lo), (true, hi) when hi &gt; lo -&gt; Some(lo, hi)
+<a id="L160"></a> 160        | _ -&gt; None
+<a id="L161"></a> 161      | _ -&gt; None
+<a id="L162"></a> 162  
+<a id="L163"></a> 163    /// This tier&#39;s assigned slice, or None outside the pipeline.
+<a id="L164"></a> 164    let private assignedRange () =
+<a id="L165"></a> 165      match Environment.GetEnvironmentVariable rangeEnvVar with
+<a id="L166"></a> 166      | null | &quot;&quot; -&gt; None
+<a id="L167"></a> 167      | raw -&gt; parseRange raw
+<a id="L168"></a> 168  
+<a id="L169"></a> 169    /// Both the mcp port and its dashboard neighbour (port + 1) bind — held
+<a id="L170"></a> 170    /// only long enough to prove they are free right now, then released so the
+<a id="L171"></a> 171    /// daemon can bind them itself.
+<a id="L172"></a> 172    ///
+<a id="L173"></a> 173    /// BOTH stacks are checked. The dashboard binds `http://[::1]:PORT` — IPv6
+<a id="L174"></a> 174    /// loopback — while this check used to bind only `IPAddress.Loopback`
+<a id="L175"></a> 175    /// (IPv4). Different address, same port number, so a port held by another
+<a id="L176"></a> 176    /// daemon&#39;s IPv6 dashboard passed the check and was then handed to a second
+<a id="L177"></a> 177    /// daemon, which died with
+<a id="L178"></a> 178    ///
+<a id="L179"></a> 179    ///   Failed to bind to address http://[::1]:PORT: address already in use.
+<a id="L180"></a> 180    ///   Dashboard failed to start: the dashboard listener did not stay up.
+<a id="L181"></a> 181    ///
+<a id="L182"></a> 182    /// Checking both stacks is what makes a port safe to hand out, because the
+<a id="L183"></a> 183    /// OS tracks them separately.
+<a id="L184"></a> 184    /// Every port this process has handed out, for the life of the process.
+<a id="L185"></a> 185    ///
+<a id="L186"></a> 186    /// The scan above only proves a pair is free RIGHT NOW, and the caller releases it so a daemon can bind it
+<a id="L187"></a> 187    /// seconds later. Journeys in one tier start their daemons at the same moment, so a second scan in that gap
+<a id="L188"></a> 188    /// saw the pair as free and handed it out again (or a neighbour: pair p holds p and p + 1, pair p + 1 holds
+<a id="L189"></a> 189    /// p + 1 and p + 2), and the daemon that bound second died with &quot;Port 23203 is already in use&quot;. A port in
+<a id="L190"></a> 190    /// this set is never offered again, and a pair takes both of its ports. Tiers in other processes cannot
+<a id="L191"></a> 191    /// reach these ports because their ranges are disjoint (`TierPlan.portRangeOf`).
+<a id="L192"></a> 192    let private handedOut = System.Collections.Generic.HashSet&lt;int&gt;()
+<a id="L193"></a> 193  
+<a id="L194"></a> 194    let private claimPair (bound: int) : bool =
+<a id="L195"></a> 195      lock handedOut (fun () -&gt;
+<a id="L196"></a> 196        if handedOut.Contains bound || handedOut.Contains(bound + 1) then false
+<a id="L197"></a> 197        else
+<a id="L198"></a> 198          handedOut.Add bound |&gt; ignore
+<a id="L199"></a> 199          handedOut.Add(bound + 1) |&gt; ignore
+<a id="L200"></a> 200          true)
+<a id="L201"></a> 201  
+<a id="L202"></a> 202    let private tryReservePair (port: int) =
+<a id="L203"></a> 203      try
+<a id="L204"></a> 204        use mcp = new TcpListener(IPAddress.IPv6Loopback, port)
+<a id="L205"></a> 205        mcp.Start()
+<a id="L206"></a> 206        let bound = (mcp.LocalEndpoint :?&gt; IPEndPoint).Port
+<a id="L207"></a> 207        use dashboard = new TcpListener(IPAddress.IPv6Loopback, bound + 1)
+<a id="L208"></a> 208        dashboard.Start()
+<a id="L209"></a> 209        // The mcp socket must ALSO be bindable on IPv4, or a daemon that dials
+<a id="L210"></a> 210        // 127.0.0.1 will find nothing there.
+<a id="L211"></a> 211        use mcpV4 = new TcpListener(IPAddress.Loopback, bound)
+<a id="L212"></a> 212        mcpV4.Start()
+<a id="L213"></a> 213        use dashboardV4 = new TcpListener(IPAddress.Loopback, bound + 1)
+<a id="L214"></a> 214        dashboardV4.Start()
+<a id="L215"></a> 215        if claimPair bound then Some bound else None
+<a id="L216"></a> 216      with :? SocketException -&gt; None
+<a id="L217"></a> 217  
+<a id="L218"></a> 218    /// One (mcpPort, dashboardPort) pair, free right now, from whatever range is assigned at this moment.
+<a id="L219"></a> 219    let reservePairNow () : int * int =
+<a id="L220"></a> 220      let mcpPort =
+<a id="L221"></a> 221        match assignedRange () with
+<a id="L222"></a> 222        | Some(lo, hi) -&gt;
+<a id="L223"></a> 223          // `hi` is exclusive: a candidate at hi - 1 would push the dashboard
+<a id="L224"></a> 224          // neighbour (candidate + 1) to hi — one port past this tier&#39;s slice,
+<a id="L225"></a> 225          // and, at a slice boundary, into the next tier&#39;s.
+<a id="L226"></a> 226          let span = max 1 (hi - lo - 1)
+<a id="L227"></a> 227          Seq.init maxRangeAttempts (fun _ -&gt; lo + Random.Shared.Next span)
+<a id="L228"></a> 228          |&gt; Seq.choose tryReservePair
+<a id="L229"></a> 229          |&gt; Seq.tryHead
+<a id="L230"></a> 230          |&gt; Option.defaultWith (fun () -&gt;
+<a id="L231"></a> 231            failwithf &quot;TestPorts.reservePair: no free port pair in the assigned range %d-%d (%s)&quot; lo hi rangeEnvVar)
+<a id="L232"></a> 232        | None -&gt;
+<a id="L233"></a> 233          Seq.init maxEphemeralAttempts (fun _ -&gt; tryReservePair 0)
+<a id="L234"></a> 234          |&gt; Seq.tryPick id
+<a id="L235"></a> 235          |&gt; Option.defaultWith (fun () -&gt;
+<a id="L236"></a> 236            failwith &quot;TestPorts.reservePair: unable to reserve a free ephemeral loopback port pair&quot;)
+<a id="L237"></a> 237      mcpPort, mcpPort + 1
+<a id="L238"></a> 238  
+<a id="L239"></a> 239    /// One (mcpPort, dashboardPort) pair, free right now. It reads `SAGEFS_TEST_PORT_RANGE`, which `TestPortsTests`
+<a id="L240"></a> 240    /// sets to made-up ranges (one of them fully occupied on purpose) under `envLock`, so a caller in another list
+<a id="L241"></a> 241    /// takes the same lock: without it a daemon harness running beside those cases is handed their range and
+<a id="L242"></a> 242    /// fails with &quot;no free port pair in the assigned range&quot;. The lock is held for the scan only.
+<a id="L243"></a> 243    let reservePair () : int * int = lock envLock reservePairNow
+<a id="L244"></a> 244  
+<a id="L245"></a> 245    /// N free ports, for a process that binds several of its own (the Jupyter
+<a id="L246"></a> 246    /// kernel binds five ZMQ sockets: shell, iopub, stdin, control, heartbeat).
+<a id="L247"></a> 247    ///
+<a id="L248"></a> 248    /// Same allocator and same tier range as `reservePair`, and the same
+<a id="L249"></a> 249    /// bind-then-release: the ports are held only long enough to prove they
+<a id="L250"></a> 250    /// are free, then released for the process that will bind them. A test
+<a id="L251"></a> 251    /// that asked the OS for ports itself (binding port 0) would ignore the
+<a id="L252"></a> 252    /// tier&#39;s assigned range, which is how a neighbouring tier&#39;s daemon ends
+<a id="L253"></a> 253    /// up fighting for the same port.
+<a id="L254"></a> 254    ///
+<a id="L255"></a> 255    /// The reservations are held ALL AT ONCE and released together, so the N
+<a id="L256"></a> 256    /// ports are distinct: releasing each one as it was found would hand back
+<a id="L257"></a> 257    /// the same port twice, and the caller would be told to bind one socket
+<a id="L258"></a> 258    /// twice.
+<a id="L259"></a> 259    let reservePorts (count: int) : int list =
+<a id="L260"></a> 260      lock envLock (fun () -&gt;
+<a id="L261"></a> 261        if count &lt;= 0 then []
+<a id="L262"></a> 262        else
+<a id="L263"></a> 263          // Each reservation takes a PAIR (the port and its +1 neighbour),
+<a id="L264"></a> 264          // because that is what a daemon needs; the kernel&#39;s sockets are
+<a id="L265"></a> 265          // single, so only the first of each pair is handed out and the
+<a id="L266"></a> 266          // neighbours are left alone for whatever else wants them.
+<a id="L267"></a> 267          let held = ResizeArray&lt;TcpListener&gt;()
+<a id="L268"></a> 268          try
+<a id="L269"></a> 269            let chosen =
+<a id="L270"></a> 270              List.init count (fun _ -&gt;
+<a id="L271"></a> 271                let mcpPort =
+<a id="L272"></a> 272                  match assignedRange () with
+<a id="L273"></a> 273                  | Some(lo, hi) -&gt;
+<a id="L274"></a> 274                    let span = max 1 (hi - lo - 1)
+<a id="L275"></a> 275                    Seq.init maxRangeAttempts (fun _ -&gt; lo + Random.Shared.Next span)
+<a id="L276"></a> 276                    |&gt; Seq.choose tryReservePair
+<a id="L277"></a> 277                    |&gt; Seq.tryHead
+<a id="L278"></a> 278                    |&gt; Option.defaultWith (fun () -&gt;
+<a id="L279"></a> 279                      failwithf &quot;TestPorts.reservePorts: no free port in the assigned range %d-%d (%s)&quot; lo hi rangeEnvVar)
+<a id="L280"></a> 280                  | None -&gt;
+<a id="L281"></a> 281                    Seq.init maxEphemeralAttempts (fun _ -&gt; tryReservePair 0)
+<a id="L282"></a> 282                    |&gt; Seq.tryPick id
+<a id="L283"></a> 283                    |&gt; Option.defaultWith (fun () -&gt;
+<a id="L284"></a> 284                      failwith &quot;TestPorts.reservePorts: unable to reserve free ephemeral loopback ports&quot;)
+<a id="L285"></a> 285                // Keep the pair bound until every port is chosen, so the next
+<a id="L286"></a> 286                // candidate cannot be the one just released.
+<a id="L287"></a> 287                let keep = new TcpListener(IPAddress.IPv6Loopback, mcpPort)
+<a id="L288"></a> 288                keep.Start()
+<a id="L289"></a> 289                held.Add keep
+<a id="L290"></a> 290                mcpPort)
+<a id="L291"></a> 291            for listener in held do
+<a id="L292"></a> 292              (listener :&gt; IDisposable).Dispose()
+<a id="L293"></a> 293            chosen
+<a id="L294"></a> 294          with ex -&gt;
+<a id="L295"></a> 295            for listener in held do
+<a id="L296"></a> 296              (listener :&gt; IDisposable).Dispose()
+<a id="L297"></a> 297            raise ex)
+<a id="L298"></a> 298  
+<a id="L299"></a> 299  /// Releasing the SQLite files a test wrote before it deletes their directory.
+<a id="L300"></a> 300  ///
+<a id="L301"></a> 301  /// `SqliteConnection.ClearAllPools()` does that job for one test by disposing EVERY pooled connection in
+<a id="L302"></a> 302  /// the process, including the ones another test is in the middle of a query on, which then fails with
+<a id="L303"></a> 303  /// &quot;Cannot access a disposed object. Object name: &#39;SQLitePCL.sqlite3&#39;&quot;. The suite runs its cases in
+<a id="L304"></a> 304  /// parallel in one process, so whichever test finished first broke a neighbour (seen once in a gate run
+<a id="L305"></a> 305  /// on default-net10, passing 3 of 3 reruns alone). A pool is keyed by connection string, and every store
+<a id="L306"></a> 306  /// here opens `Data Source=&lt;path&gt;`, so clearing the pool of each file under the test&#39;s own directory
+<a id="L307"></a> 307  /// releases exactly that test&#39;s handles and nobody else&#39;s. `ClearPool` only looks the pool up: it never
+<a id="L308"></a> 308  /// opens the file, so it is safe on a file that is not a database.
+<a id="L309"></a> 309  module SqlitePools =
+<a id="L310"></a> 310    let releaseFilesIn (directory: string) : unit =
+<a id="L311"></a> 311      if System.IO.Directory.Exists directory then
+<a id="L312"></a> 312        for file in System.IO.Directory.EnumerateFiles(directory, &quot;*&quot;, System.IO.SearchOption.AllDirectories) do
+<a id="L313"></a> 313          use connection = new Microsoft.Data.Sqlite.SqliteConnection(sprintf &quot;Data Source=%s&quot; file)
+<a id="L314"></a> 314          Microsoft.Data.Sqlite.SqliteConnection.ClearPool connection
+<a id="L315"></a> 315  
+<a id="L316"></a> 316  /// The environment a child process starts with, when a test starts one.
+<a id="L317"></a> 317  ///
+<a id="L318"></a> 318  /// A test process runs its cases in parallel, and some of them load a project through Ionide.ProjInfo, which pins
+<a id="L319"></a> 319  /// MSBUILD_EXE_PATH, MSBuildSDKsPath, MSBuildExtensionsPath and DOTNET_ROOT on the PROCESS to the SDK it found
+<a id="L320"></a> 320  /// (`ProcessEnvironment` documents it). Every child another case starts afterwards inherits those pins, so its
+<a id="L321"></a> 321  /// `dotnet build` runs under a different SDK&#39;s MSBuild and fails with nothing printed: the app-runner harness, red
+<a id="L322"></a> 322  /// in nine gate runs, always in the shard that held a project-loading case, green alone (#185). The product drops
+<a id="L323"></a> 323  /// the pins at every place it starts a build (`ProcessEnvironment.applyTo`); a test does the same through this.
+<a id="L324"></a> 324  ///
+<a id="L325"></a> 325  /// DOTNET_ROOT is not simply dropped: an apphost launcher (the daemon&#39;s `SageFs`) finds its runtime through it
+<a id="L326"></a> 326  /// where .NET is not installed in a default location. It is set from the installation that hosts THIS process,
+<a id="L327"></a> 327  /// which does not depend on what the environment holds at the moment.
+<a id="L328"></a> 328  module SpawnEnvironment =
+<a id="L329"></a> 329    let private parentOf (path: string) : string = System.IO.Path.GetDirectoryName path
+<a id="L330"></a> 330  
+<a id="L331"></a> 331    /// `&lt;root&gt;/shared/Microsoft.NETCore.App/&lt;version&gt;/` is the runtime&#39;s directory; the root is three above it.
+<a id="L332"></a> 332    let private dotnetRoot : string =
+<a id="L333"></a> 333      System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory().TrimEnd(&#39;/&#39;, &#39;\\&#39;)
+<a id="L334"></a> 334      |&gt; parentOf
+<a id="L335"></a> 335      |&gt; parentOf
+<a id="L336"></a> 336      |&gt; parentOf
+<a id="L337"></a> 337  
+<a id="L338"></a> 338    let apply (psi: System.Diagnostics.ProcessStartInfo) : unit =
+<a id="L339"></a> 339      SageFs.ProcessEnvironment.applyTo psi [ &quot;DOTNET_ROOT&quot;, dotnetRoot ]
+<a id="L340"></a> 340  
+<a id="L341"></a> 341  /// Work that a test puts a deadline on starts on a thread of its own, not on the pool.
+<a id="L342"></a> 342  ///
+<a id="L343"></a> 343  /// `Task.Run(work).WaitAsync(deadline)` starts the clock when the item is queued, and a queued item waits until a
+<a id="L344"></a> 344  /// pool thread is free. The test process runs thousands of cases at once and some of them block, so the queue can
+<a id="L345"></a> 345  /// outlast the deadline while `work` itself takes a fraction of a second: the case then fails with a timeout that
+<a id="L346"></a> 346  /// says nothing about `work`. A thread made for the work starts at once, so the deadline times the work.
+<a id="L347"></a> 347  /// `PoolDeadlineRatchetTests` counts the `Task.Run` calls that still carry a deadline.
+<a id="L348"></a> 348  module DedicatedThread =
+<a id="L349"></a> 349    /// Runs `work` on a new background thread called `name` and answers with a task that completes with its result
+<a id="L350"></a> 350    /// or its exception. The task&#39;s continuations run on the pool, never on the dedicated thread.
+<a id="L351"></a> 351    let run (name: string) (work: unit -&gt; &#39;T) : System.Threading.Tasks.Task&lt;&#39;T&gt; =
+<a id="L352"></a> 352      let completion =
+<a id="L353"></a> 353        System.Threading.Tasks.TaskCompletionSource&lt;&#39;T&gt;(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously)
+<a id="L354"></a> 354      let body () =
+<a id="L355"></a> 355        try
+<a id="L356"></a> 356          completion.SetResult(work ())
+<a id="L357"></a> 357        with e -&gt;
+<a id="L358"></a> 358          completion.SetException e
+<a id="L359"></a> 359      System.Threading.Thread(System.Threading.ThreadStart body, IsBackground = true, Name = name).Start()
+<a id="L360"></a> 360      completion.Task
+<a id="L361"></a> 361  
+<a id="L362"></a> 362  /// A diagnostic that answers &quot;does this run starve its thread pool, and when&quot;. Off unless `SAGEFS_POOL_SAMPLE` names
+<a id="L363"></a> 363  /// a file. A sampler thread of its own (never a pool thread) queues a trivial work item every `interval`, and the
+<a id="L364"></a> 364  /// time that item waited before a pool thread started it is the queue delay a deadline on pool work would be charged.
+<a id="L365"></a> 365  /// Each sample is one line: seconds since start, queue delay in ms, pool thread count, pending work items. An item
+<a id="L366"></a> 366  /// that has waited `stallAfter` without starting writes a `STALL` line at once (so the file shows a stall that has not
+<a id="L367"></a> 367  /// ended yet), and with `SAGEFS_POOL_SAMPLE_STACKS` set to a directory it runs `dotnet-stack report` on this process
+<a id="L368"></a> 368  /// into that directory, at most `stackLimit` times, to name what holds the pool.
+<a id="L369"></a> 369  module PoolSampler =
+<a id="L370"></a> 370    type Sample = { At: float; DelayMs: float; Threads: int; Pending: int64 }
+<a id="L371"></a> 371  
+<a id="L372"></a> 372    type Summary = { Count: int; MaxDelayMs: float; MaxAt: float; P99DelayMs: float; MaxThreads: int; MaxPending: int64 }
+<a id="L373"></a> 373  
+<a id="L374"></a> 374    /// The sorted-rank 99th percentile: the smallest delay that at least 99 % of the samples are at or under.
+<a id="L375"></a> 375    let summarize (samples: Sample list) : Summary option =
+<a id="L376"></a> 376      match samples with
+<a id="L377"></a> 377      | [] -&gt; None
+<a id="L378"></a> 378      | _ -&gt;
+<a id="L379"></a> 379        let delays = samples |&gt; List.map (fun s -&gt; s.DelayMs) |&gt; List.sort |&gt; Array.ofList
+<a id="L380"></a> 380        let rank = int (System.Math.Ceiling(0.99 * float delays.Length)) - 1
+<a id="L381"></a> 381        let worst = samples |&gt; List.maxBy (fun s -&gt; s.DelayMs)
+<a id="L382"></a> 382        Some
+<a id="L383"></a> 383          { Count = samples.Length
+<a id="L384"></a> 384            MaxDelayMs = worst.DelayMs
+<a id="L385"></a> 385            MaxAt = worst.At
+<a id="L386"></a> 386            P99DelayMs = delays.[max 0 rank]
+<a id="L387"></a> 387            MaxThreads = samples |&gt; List.map (fun s -&gt; s.Threads) |&gt; List.max
+<a id="L388"></a> 388            MaxPending = samples |&gt; List.map (fun s -&gt; s.Pending) |&gt; List.max }
+<a id="L389"></a> 389  
+<a id="L390"></a> 390    /// Reads the lines `start` wrote. A `STALL` line and anything else that is not a sample is skipped.
+<a id="L391"></a> 391    let parse (lines: string seq) : Sample list =
+<a id="L392"></a> 392      [ for line in lines do
+<a id="L393"></a> 393          match line.Split(&#39; &#39;) with
+<a id="L394"></a> 394          | [| at; delay; threads; pending |] -&gt;
+<a id="L395"></a> 395            match System.Double.TryParse at, System.Double.TryParse delay, System.Int32.TryParse threads, System.Int64.TryParse pending with
+<a id="L396"></a> 396            | (true, a), (true, d), (true, t), (true, p) -&gt; yield { At = a; DelayMs = d; Threads = t; Pending = p }
+<a id="L397"></a> 397            | _ -&gt; ()
+<a id="L398"></a> 398          | _ -&gt; () ]
+<a id="L399"></a> 399  
+<a id="L400"></a> 400    let private interval = TestTimeouts.poolSampleEvery
+<a id="L401"></a> 401    let private stallAfter = TestTimeouts.poolStallAfter
+<a id="L402"></a> 402    let private stackLimit = TestMagnitudes.poolStackCaptures
+<a id="L403"></a> 403  
+<a id="L404"></a> 404    let private captureStacks (directory: string) (index: int) : unit =
+<a id="L405"></a> 405      let pid = System.Environment.ProcessId
+<a id="L406"></a> 406      let psi = System.Diagnostics.ProcessStartInfo(&quot;dotnet-stack&quot;, sprintf &quot;report -p %d&quot; pid)
+<a id="L407"></a> 407      psi.RedirectStandardOutput &lt;- true
+<a id="L408"></a> 408      psi.RedirectStandardError &lt;- true
+<a id="L409"></a> 409      SpawnEnvironment.apply psi
+<a id="L410"></a> 410      use proc = System.Diagnostics.Process.Start psi
+<a id="L411"></a> 411      let out = proc.StandardOutput.ReadToEndAsync()
+<a id="L412"></a> 412      proc.WaitForExit()
+<a id="L413"></a> 413      System.IO.File.WriteAllText(System.IO.Path.Combine(directory, sprintf &quot;stall-%d.txt&quot; index), out.Result)
+<a id="L414"></a> 414  
+<a id="L415"></a> 415    /// Starts the sampler when `SAGEFS_POOL_SAMPLE` names a file; does nothing otherwise.
+<a id="L416"></a> 416    let startIfRequested () : unit =
+<a id="L417"></a> 417      match System.Environment.GetEnvironmentVariable &quot;SAGEFS_POOL_SAMPLE&quot; with
+<a id="L418"></a> 418      | null | &quot;&quot; -&gt; ()
+<a id="L419"></a> 419      | requested -&gt;
+<a id="L420"></a> 420        // A test can start this assembly again (and the child inherits the variable), so each process writes its own file.
+<a id="L421"></a> 421        let path = sprintf &quot;%s.%d&quot; requested System.Environment.ProcessId
+<a id="L422"></a> 422        let stacks = System.Environment.GetEnvironmentVariable &quot;SAGEFS_POOL_SAMPLE_STACKS&quot;
+<a id="L423"></a> 423        let clock = System.Diagnostics.Stopwatch.StartNew()
+<a id="L424"></a> 424        let body () =
+<a id="L425"></a> 425          use writer = new System.IO.StreamWriter(path, false)
+<a id="L426"></a> 426          let mutable captured = 0
+<a id="L427"></a> 427          use pause = new ManualResetEventSlim(false)
+<a id="L428"></a> 428          while true do
+<a id="L429"></a> 429            let queuedAt = clock.Elapsed
+<a id="L430"></a> 430            let started = new ManualResetEventSlim(false)
+<a id="L431"></a> 431            let startedAt = ref queuedAt
+<a id="L432"></a> 432            ThreadPool.UnsafeQueueUserWorkItem((fun _ -&gt; startedAt.Value &lt;- clock.Elapsed; started.Set()), null, false) |&gt; ignore
+<a id="L433"></a> 433            match started.Wait stallAfter with
+<a id="L434"></a> 434            | true -&gt; ()
+<a id="L435"></a> 435            | false -&gt;
+<a id="L436"></a> 436              writer.WriteLine(sprintf &quot;STALL queued-at=%.2f threads=%d pending=%d&quot; queuedAt.TotalSeconds ThreadPool.ThreadCount ThreadPool.PendingWorkItemCount)
+<a id="L437"></a> 437              writer.Flush()
+<a id="L438"></a> 438              match stacks with
+<a id="L439"></a> 439              | null | &quot;&quot; -&gt; ()
+<a id="L440"></a> 440              | directory when captured &lt; stackLimit -&gt;
+<a id="L441"></a> 441                captured &lt;- captured + 1
+<a id="L442"></a> 442                captureStacks directory captured
+<a id="L443"></a> 443              | _ -&gt; ()
+<a id="L444"></a> 444              started.Wait Timeout.InfiniteTimeSpan |&gt; ignore
+<a id="L445"></a> 445            let delay = startedAt.Value - queuedAt
+<a id="L446"></a> 446            writer.WriteLine(sprintf &quot;%.2f %.1f %d %d&quot; queuedAt.TotalSeconds delay.TotalMilliseconds ThreadPool.ThreadCount ThreadPool.PendingWorkItemCount)
+<a id="L447"></a> 447            writer.Flush()
+<a id="L448"></a> 448            pause.Wait interval |&gt; ignore
+<a id="L449"></a> 449        System.Threading.Thread(System.Threading.ThreadStart body, IsBackground = true, Name = &quot;pool-sampler&quot;).Start()
+<a id="L450"></a> 450  
+<a id="L451"></a> 451  /// Structural registry of [Integration] suites. Every integration suite is
+<a id="L452"></a> 452  /// registered here together with the runner that owns it, so:
+<a id="L453"></a> 453  ///  - the default run excludes registered suites by the IDENTITY of their test
+<a id="L454"></a> 454  ///    bodies (not by a name convention a suite can forget), and refuses to run
+<a id="L455"></a> 455  ///    if any &quot;[Integration]&quot;-tagged test bypassed the registry;
+<a id="L456"></a> 456  ///  - --integration-host runs EVERY suite registered as Host, so a new
+<a id="L457"></a> 457  ///    self-contained suite joins CI by construction — no curated list.
+<a id="L458"></a> 458  /// Registration happens in each test file&#39;s module initialization, which is
+<a id="L459"></a> 459  /// LAZY: a file registers only when something touches it (measured: 0 suites
+<a id="L460"></a> 460  /// registered before assembly discovery, 73 after). `registered` therefore
+<a id="L461"></a> 461  /// forces discovery once before answering.
+<a id="L462"></a> 462  module Integration =
+<a id="L463"></a> 463    type Runner =
+<a id="L464"></a> 464      /// Self-contained: real processes, FSI sessions, daemons on reserved ports
+<a id="L465"></a> 465      /// with isolated SAGEFS_DATA_DIRs — runs on a bare CI runner via
+<a id="L466"></a> 466      /// --integration-host.
+<a id="L467"></a> 467      | Host
+<a id="L468"></a> 468      /// Needs infrastructure a dedicated entry point provisions (a browser, VS
+<a id="L469"></a> 469      /// Code, a daemon that runner owns); the payload names that entry point.
+<a id="L470"></a> 470      | Dedicated of entryPoint: string
+<a id="L471"></a> 471  
+<a id="L472"></a> 472    let private registry = System.Collections.Generic.List&lt;Runner * Expecto.Test&gt;()
+<a id="L473"></a> 473  
+<a id="L474"></a> 474    /// Register an existing test (list or case) as an integration suite.
+<a id="L475"></a> 475    let register (runner: Runner) (test: Expecto.Test) : Expecto.Test =
+<a id="L476"></a> 476      lock registry (fun () -&gt; registry.Add((runner, test)))
+<a id="L477"></a> 477      test
+<a id="L478"></a> 478  
+<a id="L479"></a> 479    let private tagged (name: string) = &quot;[Integration] &quot; + name
+<a id="L480"></a> 480  
+<a id="L481"></a> 481    /// A self-contained integration test list (runs under --integration-host).
+<a id="L482"></a> 482    let hostList (name: string) (tests: Expecto.Test list) =
+<a id="L483"></a> 483      Expecto.Tests.testList (tagged name) tests |&gt; register Host
+<a id="L484"></a> 484  
+<a id="L485"></a> 485    /// A self-contained integration test case inside an otherwise-unit list.
+<a id="L486"></a> 486    let hostCase (name: string) (body: unit -&gt; unit) =
+<a id="L487"></a> 487      Expecto.Tests.testCase (tagged name) body |&gt; register Host
+<a id="L488"></a> 488  
+<a id="L489"></a> 489    /// How a host suite&#39;s cases run inside their process.
+<a id="L490"></a> 490    [&lt;RequireQualifiedAccess&gt;]
+<a id="L491"></a> 491    type Concurrency =
+<a id="L492"></a> 492      /// One after another, as every host suite did: the cases share something or measure something a neighbour would move.
+<a id="L493"></a> 493      | Sequential
+<a id="L494"></a> 494      /// A few at a time (`HostSlots`): each case is a host, a run dir and a port of its own.
+<a id="L495"></a> 495      | Concurrent
+<a id="L496"></a> 496  
+<a id="L497"></a> 497    /// The cases marked to run in parallel. Inside the host entry point&#39;s `testSequenced` wrapper the nearest sequencing
+<a id="L498"></a> 498    /// wins, so these run in parallel and the rest of the wrapper still runs in sequence. The case itself is untouched, so
+<a id="L499"></a> 499    /// the registry and the default run find its body by identity as before.
+<a id="L500"></a> 500    let concurrentCases (tests: Expecto.Test list) : Expecto.Test list =
+<a id="L501"></a> 501      tests |&gt; List.map (fun test -&gt; Expecto.Test.Sequenced (Expecto.SequenceMethod.InParallel, test))
+<a id="L502"></a> 502  
+<a id="L503"></a> 503    /// The suites registered as concurrent, by their tagged name.
+<a id="L504"></a> 504    let concurrentSuites = System.Collections.Generic.HashSet&lt;string&gt;()
+<a id="L505"></a> 505  
+<a id="L506"></a> 506    /// A self-contained integration test list whose cases are independent hosts and run a few at a time. Every body that
+<a id="L507"></a> 507    /// starts a host takes a slot (`HostSlots.withSlot`), which is what bounds them.
+<a id="L508"></a> 508    let hostListConcurrent (name: string) (tests: Expecto.Test list) =
+<a id="L509"></a> 509      lock concurrentSuites (fun () -&gt; concurrentSuites.Add (tagged name) |&gt; ignore)
+<a id="L510"></a> 510      Expecto.Tests.testList (tagged name) (concurrentCases tests) |&gt; register Host
+<a id="L511"></a> 511  
+<a id="L512"></a> 512    /// The seconds a suite takes in its process, from the sum of its cases&#39; seconds: a concurrent suite&#39;s cases overlap, so
+<a id="L513"></a> 513    /// their sum is spread over the slots. This is the figure the partition balances shards on.
+<a id="L514"></a> 514    let suiteWallSeconds (concurrency: Concurrency) (seconds: float) : float =
+<a id="L515"></a> 515      match concurrency with
+<a id="L516"></a> 516      | Concurrency.Sequential -&gt; seconds
+<a id="L517"></a> 517      | Concurrency.Concurrent -&gt; seconds / float TestMagnitudes.concurrentHosts
+<a id="L518"></a> 518  
+<a id="L519"></a> 519    /// `hostCase` for a body that awaits, so the case does not block a thread to run it.
+<a id="L520"></a> 520    let hostCaseTask (name: string) (body: unit -&gt; System.Threading.Tasks.Task&lt;unit&gt;) =
+<a id="L521"></a> 521      Expecto.Tests.testCaseTask (tagged name) body |&gt; register Host
+<a id="L522"></a> 522  
+<a id="L523"></a> 523    /// An integration test case whose subject is a capability that does NOT work
+<a id="L524"></a> 524    /// yet, so it cannot gate the main pipeline — but which must stay runnable,
+<a id="L525"></a> 525    /// named, and un-weakened, so the day the capability lands it goes green on
+<a id="L526"></a> 526    /// its own. `entryPoint` is the CLI flag that runs it; Program.fs fails
+<a id="L527"></a> 527    /// closed if no dispatch branch exists for it, which is what keeps this from
+<a id="L528"></a> 528    /// degrading into the silent no-op gate this repo has been bitten by before.
+<a id="L529"></a> 529    let dedicatedCase (entryPoint: string) (name: string) (body: unit -&gt; unit) =
+<a id="L530"></a> 530      Expecto.Tests.testCase (tagged name) body |&gt; register (Dedicated entryPoint)
+<a id="L531"></a> 531  
+<a id="L532"></a> 532    /// `dedicatedCase` for a body that awaits, so a case that does real async work does not block a
+<a id="L533"></a> 533    /// thread to run it (and does not add to the blocking-call debt the architecture ratchet counts).
+<a id="L534"></a> 534    let dedicatedCaseTask (entryPoint: string) (name: string) (body: unit -&gt; System.Threading.Tasks.Task&lt;unit&gt;) =
+<a id="L535"></a> 535      Expecto.Tests.testCaseTask (tagged name) body |&gt; register (Dedicated entryPoint)
+<a id="L536"></a> 536  
+<a id="L537"></a> 537    /// Touch every [&lt;Tests&gt;] value in this assembly so every file&#39;s lazy module
+<a id="L538"></a> 538    /// initialization — and with it every registration — has run.
+<a id="L539"></a> 539    let private discovery =
+<a id="L540"></a> 540      lazy (
+<a id="L541"></a> 541        Expecto.Impl.testFromAssembly (System.Reflection.Assembly.GetExecutingAssembly())
+<a id="L542"></a> 542        |&gt; ignore)
+<a id="L543"></a> 543  
+<a id="L544"></a> 544    /// Every registry in this file fills during module initialization, so each one
+<a id="L545"></a> 545    /// forces this before it answers (the Ratchet registry below shares it).
+<a id="L546"></a> 546    let ensureDiscovered () = discovery.Force()
+<a id="L547"></a> 547  
+<a id="L548"></a> 548    /// How the suite called `suite` (its tagged name) runs its cases. A suite nobody registered as concurrent is sequential.
+<a id="L549"></a> 549    /// Registration happens in module initialization, which is lazy, so this asks only once every file has registered.
+<a id="L550"></a> 550    let concurrencyOf (suite: string) : Concurrency =
+<a id="L551"></a> 551      ensureDiscovered ()
+<a id="L552"></a> 552      match lock concurrentSuites (fun () -&gt; concurrentSuites.Contains suite) with
+<a id="L553"></a> 553      | true -&gt; Concurrency.Concurrent
+<a id="L554"></a> 554      | false -&gt; Concurrency.Sequential
+<a id="L555"></a> 555  
+<a id="L556"></a> 556    let registered () =
+<a id="L557"></a> 557      ensureDiscovered ()
+<a id="L558"></a> 558      lock registry (fun () -&gt; List.ofSeq registry)
+<a id="L559"></a> 559  
+<a id="L560"></a> 560    /// Every suite registered as Host, in registration (compile) order.
+<a id="L561"></a> 561    let hostSuites () =
+<a id="L562"></a> 562      registered ()
+<a id="L563"></a> 563      |&gt; List.choose (fun (runner, test) -&gt;
+<a id="L564"></a> 564        match runner with
+<a id="L565"></a> 565        | Host -&gt; Some test
+<a id="L566"></a> 566        | Dedicated _ -&gt; None)
+<a id="L567"></a> 567  
+<a id="L568"></a> 568    let rec private leaves (t: Expecto.Test) : Expecto.TestCode list =
+<a id="L569"></a> 569      match t with
+<a id="L570"></a> 570      | Expecto.TestCase (code, _) -&gt; [ code ]
+<a id="L571"></a> 571      | Expecto.TestList (tests, _) -&gt; tests |&gt; List.collect leaves
+<a id="L572"></a> 572      | Expecto.TestLabel (_, inner, _) -&gt; leaves inner
+<a id="L573"></a> 573      | Expecto.Sequenced (_, inner) -&gt; leaves inner
+<a id="L574"></a> 574  
+<a id="L575"></a> 575    /// The identity set of every test body inside `suites`.
+<a id="L576"></a> 576    let bodiesOf (suites: Expecto.Test list) : System.Collections.Generic.HashSet&lt;obj&gt; =
+<a id="L577"></a> 577      let bodies = System.Collections.Generic.HashSet&lt;obj&gt;(HashIdentity.Reference)
+<a id="L578"></a> 578      for suite in suites do
+<a id="L579"></a> 579        for code in leaves suite do
+<a id="L580"></a> 580          bodies.Add(box code) |&gt; ignore
+<a id="L581"></a> 581      bodies
+<a id="L582"></a> 582  
+<a id="L583"></a> 583    /// Keep only the leaves of `tree` whose body satisfies `keep`; containers the
+<a id="L584"></a> 584    /// pruning empties are dropped. Shared by `exclude` and the ratchet lane.
+<a id="L585"></a> 585    let filterLeaves (keep: Expecto.TestCode -&gt; bool) (tree: Expecto.Test) : Expecto.Test =
+<a id="L586"></a> 586      let rec prune (t: Expecto.Test) : Expecto.Test option =
+<a id="L587"></a> 587        match t with
+<a id="L588"></a> 588        | Expecto.TestCase (code, _) -&gt;
+<a id="L589"></a> 589          match keep code with
+<a id="L590"></a> 590          | true -&gt; Some t
+<a id="L591"></a> 591          | false -&gt; None
+<a id="L592"></a> 592        | Expecto.TestList (tests, focus) -&gt;
+<a id="L593"></a> 593          match tests |&gt; List.choose prune with
+<a id="L594"></a> 594          | [] when not tests.IsEmpty -&gt; None
+<a id="L595"></a> 595          | kept -&gt; Some (Expecto.TestList (kept, focus))
+<a id="L596"></a> 596        | Expecto.TestLabel (name, inner, focus) -&gt;
+<a id="L597"></a> 597          prune inner |&gt; Option.map (fun i -&gt; Expecto.TestLabel (name, i, focus))
+<a id="L598"></a> 598        | Expecto.Sequenced (how, inner) -&gt;
+<a id="L599"></a> 599          prune inner |&gt; Option.map (fun i -&gt; Expecto.Sequenced (how, i))
+<a id="L600"></a> 600      prune tree
+<a id="L601"></a> 601      |&gt; Option.defaultValue (Expecto.TestList ([], Expecto.FocusState.Normal))
+<a id="L602"></a> 602  
+<a id="L603"></a> 603    /// Remove from `tree` every test whose BODY (its TestCode object) belongs to
+<a id="L604"></a> 604    /// one of the `excluded` suites; containers the pruning empties are dropped.
+<a id="L605"></a> 605    /// Matching is by reference on the test-body objects, never on names:
+<a id="L606"></a> 606    /// Expecto&#39;s assembly discovery rebuilds the root node of each [&lt;Tests&gt;]
+<a id="L607"></a> 607    /// value but keeps every leaf&#39;s TestCode object (measured: all 169
+<a id="L608"></a> 608    /// registered leaves found by reference in the discovered tree, while no
+<a id="L609"></a> 609    /// registered root node was). Pure — `excluded` is passed in — so it is
+<a id="L610"></a> 610    /// testable in isolation.
+<a id="L611"></a> 611    let exclude (excluded: Expecto.Test list) (tree: Expecto.Test) : Expecto.Test =
+<a id="L612"></a> 612      let bodies = bodiesOf excluded
+<a id="L613"></a> 613      filterLeaves (fun code -&gt; not (bodies.Contains(box code))) tree
+<a id="L614"></a> 614  
+<a id="L615"></a> 615    /// The default-suite tree: everything except the registered integration suites.
+<a id="L616"></a> 616    let excludeRegistered (tree: Expecto.Test) =
+<a id="L617"></a> 617      exclude (registered () |&gt; List.map snd) tree
+<a id="L618"></a> 618  
+<a id="L619"></a> 619    /// Prune every leaf whose full accumulated name (every ancestor TestLabel,
+<a id="L620"></a> 620    /// joined top-down with &quot;.&quot;) satisfies `excludeName`, WITHOUT flattening the
+<a id="L621"></a> 621    /// survivors&#39; own name hierarchy — unlike `Expecto.Test.filter`, which
+<a id="L622"></a> 622    /// rebuilds each surviving leaf as a single TestLabel holding the whole
+<a id="L623"></a> 623    /// joined name as ONE string. That flattening is the root cause of the
+<a id="L624"></a> 624    /// AGENTS.md `--filter-test-list` trap FOR OUR OWN SUITE: Expecto&#39;s
+<a id="L625"></a> 625    /// `getTestList` slices a leaf&#39;s name list on the assumption it has at
+<a id="L626"></a> 626    /// least the enclosing list PLUS the case name as separate elements; once
+<a id="L627"></a> 627    /// `defaultSuite` used to run every survivor through `Test.filter` (for the
+<a id="L628"></a> 628    /// `[Benchmark]` exclusion below), every leaf&#39;s name list collapsed to
+<a id="L629"></a> 629    /// exactly one element, so `--filter-test-list` could never see a &quot;list&quot;
+<a id="L630"></a> 630    /// component to match against again — confirmed with a minimal repro
+<a id="L631"></a> 631    /// against bare Expecto (11.0.0-alpha8): a hand-built two-level tree
+<a id="L632"></a> 632    /// filters correctly with `--filter-test-list`, and filters correctly
+<a id="L633"></a> 633    /// after this recursive prune, but ALWAYS matches zero once put through
+<a id="L634"></a> 634    /// `Expecto.Test.filter`, independent of the substring. `--filter-test-case`
+<a id="L635"></a> 635    /// was unaffected only because `getTestCase` reads the LAST name element,
+<a id="L636"></a> 636    /// which after flattening still holds the full joined string.
+<a id="L637"></a> 637    let rec private pruneByName (excludeName: string -&gt; bool) (parents: string list) (t: Expecto.Test) : Expecto.Test option =
+<a id="L638"></a> 638      match t with
+<a id="L639"></a> 639      | Expecto.TestCase (_, _) -&gt;
+<a id="L640"></a> 640        let full = String.concat &quot;.&quot; (List.rev parents)
+<a id="L641"></a> 641        match excludeName full with
+<a id="L642"></a> 642        | true -&gt; None
+<a id="L643"></a> 643        | false -&gt; Some t
+<a id="L644"></a> 644      | Expecto.TestList (tests, focus) -&gt;
+<a id="L645"></a> 645        match tests |&gt; List.choose (pruneByName excludeName parents) with
+<a id="L646"></a> 646        | [] when not tests.IsEmpty -&gt; None
+<a id="L647"></a> 647        | kept -&gt; Some (Expecto.TestList (kept, focus))
+<a id="L648"></a> 648      | Expecto.TestLabel (name, inner, focus) -&gt;
+<a id="L649"></a> 649        pruneByName excludeName (name :: parents) inner
+<a id="L650"></a> 650        |&gt; Option.map (fun i -&gt; Expecto.TestLabel (name, i, focus))
+<a id="L651"></a> 651      | Expecto.Sequenced (how, inner) -&gt;
+<a id="L652"></a> 652        pruneByName excludeName parents inner
+<a id="L653"></a> 653        |&gt; Option.map (fun i -&gt; Expecto.Sequenced (how, i))
+<a id="L654"></a> 654  
+<a id="L655"></a> 655    let excludeByName (excludeName: string -&gt; bool) (tree: Expecto.Test) : Expecto.Test =
+<a id="L656"></a> 656      pruneByName excludeName [] tree
+<a id="L657"></a> 657      |&gt; Option.defaultValue (Expecto.TestList ([], Expecto.FocusState.Normal))
+<a id="L658"></a> 658  
+<a id="L659"></a> 659    /// Full names in `tree` that still carry the &quot;[Integration]&quot; tag — tests that
+<a id="L660"></a> 660    /// bypassed the registry. The default runner refuses to run while any exist.
+<a id="L661"></a> 661    let unregisteredTagged (tree: Expecto.Test) =
+<a id="L662"></a> 662      tree
+<a id="L663"></a> 663      |&gt; Expecto.Test.toTestCodeList
+<a id="L664"></a> 664      |&gt; List.map (fun flat -&gt; String.concat &quot;/&quot; flat.name)
+<a id="L665"></a> 665      |&gt; List.filter (fun name -&gt; name.Contains &quot;[Integration]&quot;)
+<a id="L666"></a> 666  
+<a id="L667"></a> 667    /// Every distinct `Dedicated` entry point currently registered (in
+<a id="L668"></a> 668    /// registration order).
+<a id="L669"></a> 669    let dedicatedEntryPoints () =
+<a id="L670"></a> 670      registered ()
+<a id="L671"></a> 671      |&gt; List.choose (fun (runner, _) -&gt; match runner with Dedicated ep -&gt; Some ep | Host -&gt; None)
+<a id="L672"></a> 672      |&gt; List.distinct
+<a id="L673"></a> 673  
+<a id="L674"></a> 674    /// A `Dedicated` payload that names a real, single-token CLI flag (e.g.
+<a id="L675"></a> 675    /// &quot;--integration-hr&quot;) rather than a documented on-demand suite whose
+<a id="L676"></a> 676    /// payload is a human-readable note (e.g. VscodeExtensionTests.fs&#39;s
+<a id="L677"></a> 677    /// &quot;--all (on demand: VS Code + a daemon already running on 37749)&quot;).
+<a id="L678"></a> 678    /// Only bare-flag entry points are expected to have a Program.fs dispatch
+<a id="L679"></a> 679    /// branch; an on-demand suite is intentionally reached only via --all,
+<a id="L680"></a> 680    /// which runs the whole discovered assembly unfiltered.
+<a id="L681"></a> 681    let isBareFlagEntryPoint (entryPoint: string) =
+<a id="L682"></a> 682      entryPoint.StartsWith &quot;--&quot; &amp;&amp; not (entryPoint.Contains &quot; &quot;)
+<a id="L683"></a> 683  
+<a id="L684"></a> 684    /// Bare-flag `Dedicated` entry points with no matching dispatch branch in
+<a id="L685"></a> 685    /// `knownEntryPoints` — the same fail-closed discipline `unregisteredTagged`
+<a id="L686"></a> 686    /// already applies in the other direction (a suite that bypassed the
+<a id="L687"></a> 687    /// registry). Without this, a suite registered as
+<a id="L688"></a> 688    /// `Integration.Dedicated &quot;--some-flag&quot;` but never given a Program.fs
+<a id="L689"></a> 689    /// dispatch branch would run NOWHERE — not in CI, not locally — while
+<a id="L690"></a> 690    /// looking wired from the test file&#39;s own header comment (the exact dark-
+<a id="L691"></a> 691    /// gate class documented in outcome-gate-sweep.md &#167;2.2/Fact 2).
+<a id="L692"></a> 692    let unwiredDedicated (knownEntryPoints: string list) =
+<a id="L693"></a> 693      dedicatedEntryPoints ()
+<a id="L694"></a> 694      |&gt; List.filter isBareFlagEntryPoint
+<a id="L695"></a> 695      |&gt; List.filter (fun ep -&gt; not (List.contains ep knownEntryPoints))
+<a id="L696"></a> 696  
+<a id="L697"></a> 697    /// The tiers of the two `run_app` hot-reload latency series. Each starts the daemon it measures and reads nothing the
+<a id="L698"></a> 698    /// `--integration-hr` runner set up, so each is a tier of its own: the 20-save restart journey is the longest case in
+<a id="L699"></a> 699    /// the gate, and behind the runner&#39;s journeys it set the wall of the whole hr tier.
+<a id="L700"></a> 700    let hrRestartEntryPoint = &quot;--integration-hr-restart&quot;
+<a id="L701"></a> 701    let hrDeltaEntryPoint = &quot;--integration-hr-delta&quot;
+<a id="L702"></a> 702  
+<a id="L703"></a> 703    /// The tier of the patched-save growth series (PERF-1): 150 patched saves on one session, read as three windows
+<a id="L704"></a> 704    /// to see whether a save gets slower as the session ages. It needs the HR runner&#39;s daemon and fixture, so it has
+<a id="L705"></a> 705    /// the runner&#39;s setup (minus the journeys and the net10 copy) and a tier of its own: 150 saves behind the
+<a id="L706"></a> 706    /// journeys would set the wall of `--integration-hr`, and the series is only a measurement if nothing else has
+<a id="L707"></a> 707    /// aged or loaded its session.
+<a id="L708"></a> 708    let hrGrowthEntryPoint = &quot;--integration-hr-growth&quot;
+<a id="L709"></a> 709  
+<a id="L710"></a> 710    /// The `Dedicated` entry points Program.fs has a dispatch branch for. ONE
+<a id="L711"></a> 711    /// list, read by Program.fs&#39;s fail-closed `unwiredDedicated` check and by the
+<a id="L712"></a> 712    /// &quot;every tier is invoked by CI&quot; structural test — so &quot;dispatched&quot; and
+<a id="L713"></a> 713    /// &quot;invoked&quot; are checked against the same set rather than two hand copies.
+<a id="L714"></a> 714    let dispatchedEntryPoints =
+<a id="L715"></a> 715      [ &quot;--integration-browser&quot;; &quot;--integration-hr&quot;; &quot;--integration-lt&quot;; &quot;--integration-disconnect&quot;
+<a id="L716"></a> 716        hrRestartEntryPoint; hrDeltaEntryPoint; hrGrowthEntryPoint ]
+<a id="L717"></a> 717  
+<a id="L718"></a> 718    /// The tree a plain default run (`--summary`, no `--all`/`--integration`)
+<a id="L719"></a> 719    /// actually executes: every [&lt;Tests&gt;] value in this assembly, minus the
+<a id="L720"></a> 720    /// registered Integration suites and the [Benchmark]-tagged wall-clock perf
+<a id="L721"></a> 721    /// tests excluded from the fast default run (roast-5 &#167;12). Program.fs&#39;s
+<a id="L722"></a> 722    /// default runner and TestCountBadge&#39;s README stamp both call this ONE
+<a id="L723"></a> 723    /// function so the &quot;how many tests actually ran&quot; count and the &quot;how many
+<a id="L724"></a> 724    /// tests does the badge claim&quot; count can never drift apart — previously the
+<a id="L725"></a> 725    /// badge counted the whole assembly (including suites the default run never
+<a id="L726"></a> 726    /// executes), which is why the badge, the auto-stamp and the real run
+<a id="L727"></a> 727    /// reported three different numbers.
+<a id="L728"></a> 728    let defaultSuite () =
+<a id="L729"></a> 729      Expecto.Impl.testFromThisAssembly ()
+<a id="L730"></a> 730      |&gt; Option.defaultValue (Expecto.Tests.testList &quot;empty&quot; [])
+<a id="L731"></a> 731      |&gt; excludeRegistered
+<a id="L732"></a> 732      |&gt; excludeByName (fun full -&gt; full.Contains &quot;[Benchmark]&quot;)
+<a id="L733"></a> 733  
+<a id="L734"></a> 734  /// Structural registry of RATCHETS: the tests that count or scan the repo&#39;s own
+<a id="L735"></a> 735  /// files to hold a number that only goes down or a rule that must hold (line and
+<a id="L736"></a> 736  /// blocking-call budgets, literal counts, a generated page that must match its
+<a id="L737"></a> 737  /// generator, the CI wiring). They are pure in-process reads, so they take
+<a id="L738"></a> 738  /// seconds, and `--ratchets` runs them ALONE, right after the build, so a red one
+<a id="L739"></a> 739  /// stops the release gate in minutes instead of twenty minutes in.
+<a id="L740"></a> 740  ///
+<a id="L741"></a> 741  /// Same mechanism as `Integration`, for the same reason: a lane picked by a name
+<a id="L742"></a> 742  /// filter drops a ratchet silently when its name is mistyped, and a filter that
+<a id="L743"></a> 743  /// matches nothing exits 0. Here every ratchet is registered by the IDENTITY of
+<a id="L744"></a> 744  /// its test body, the lane is &quot;the default tree, kept to those bodies&quot;, and
+<a id="L745"></a> 745  /// `--ratchets` runs through TrustSignal.run, so zero registered or zero ran is
+<a id="L746"></a> 746  /// NothingRan (exit 3). A ratchet stays in the default suite too (the ledger needs
+<a id="L747"></a> 747  /// registered = ran there); the lane is a second, faster way to run the same bodies.
+<a id="L748"></a> 748  module Ratchet =
+<a id="L749"></a> 749    /// Why a ratchet exists, so a reader can judge whether it earns its place.
+<a id="L750"></a> 750    type Class =
+<a id="L751"></a> 751      /// Prevents a bug class (a blocking call, a port reservation, a duplicated
+<a id="L752"></a> 752      /// decision, a stale generated page, a dark CI gate).
+<a id="L753"></a> 753      | Invariant
+<a id="L754"></a> 754      /// Counts lines or members as a stand-in for design quality.
+<a id="L755"></a> 755      | SizeProxy
+<a id="L756"></a> 756  
+<a id="L757"></a> 757    module Class =
+<a id="L758"></a> 758      let name (c: Class) =
+<a id="L759"></a> 759        match c with
+<a id="L760"></a> 760        | Invariant -&gt; &quot;Invariant&quot;
+<a id="L761"></a> 761        | SizeProxy -&gt; &quot;SizeProxy&quot;
+<a id="L762"></a> 762  
+<a id="L763"></a> 763    /// The tier flag: `dotnet SageFs.Tests.dll --ratchets`.
+<a id="L764"></a> 764    let entryPoint = &quot;--ratchets&quot;
+<a id="L765"></a> 765  
+<a id="L766"></a> 766    /// The one place that says which classes the lane runs. Delete a case here and
+<a id="L767"></a> 767    /// that class leaves the lane (it still runs in the default suite); delete a
+<a id="L768"></a> 768    /// `register` line and that ratchet leaves both.
+<a id="L769"></a> 769    let laneClasses = [ Invariant; SizeProxy ]
+<a id="L770"></a> 770  
+<a id="L771"></a> 771    let private registry = System.Collections.Generic.List&lt;Class * Expecto.Test&gt;()
+<a id="L772"></a> 772  
+<a id="L773"></a> 773    /// Register an existing test (list or case) as a ratchet of the given class.
+<a id="L774"></a> 774    let register (cls: Class) (test: Expecto.Test) : Expecto.Test =
+<a id="L775"></a> 775      lock registry (fun () -&gt; registry.Add((cls, test)))
+<a id="L776"></a> 776      test
+<a id="L777"></a> 777  
+<a id="L778"></a> 778    /// A ratchet that is one test case inside an otherwise-unit list.
+<a id="L779"></a> 779    let case (cls: Class) (name: string) (body: unit -&gt; unit) : Expecto.Test =
+<a id="L780"></a> 780      Expecto.Tests.testCase name body |&gt; register cls
+<a id="L781"></a> 781  
+<a id="L782"></a> 782    /// Every registered ratchet with its class, in registration order.
+<a id="L783"></a> 783    let registered () : (Class * Expecto.Test) list =
+<a id="L784"></a> 784      Integration.ensureDiscovered ()
+<a id="L785"></a> 785      lock registry (fun () -&gt; List.ofSeq registry)
+<a id="L786"></a> 786  
+<a id="L787"></a> 787    /// The ratchets the lane runs (their class is in `laneClasses`).
+<a id="L788"></a> 788    let laneTests () : Expecto.Test list =
+<a id="L789"></a> 789      registered ()
+<a id="L790"></a> 790      |&gt; List.filter (fun (cls, _) -&gt; List.contains cls laneClasses)
+<a id="L791"></a> 791      |&gt; List.map snd
+<a id="L792"></a> 792  
+<a id="L793"></a> 793    /// Keep, in `tree`, only the tests whose bodies are in `selected`. Matching is
+<a id="L794"></a> 794    /// by reference on the test-body objects, never on names. Pure.
+<a id="L795"></a> 795    let select (selected: Expecto.Test list) (tree: Expecto.Test) : Expecto.Test =
+<a id="L796"></a> 796      let bodies = Integration.bodiesOf selected
+<a id="L797"></a> 797      Integration.filterLeaves (fun code -&gt; bodies.Contains(box code)) tree
+<a id="L798"></a> 798  
+<a id="L799"></a> 799    /// The tree `--ratchets` runs: every [&lt;Tests&gt;] value in this assembly, kept to
+<a id="L800"></a> 800    /// the lane&#39;s ratchets.
+<a id="L801"></a> 801    let laneSuite () : Expecto.Test =
+<a id="L802"></a> 802      let tests = laneTests ()
+<a id="L803"></a> 803      Expecto.Impl.testFromThisAssembly ()
+<a id="L804"></a> 804      |&gt; Option.defaultValue (Expecto.Tests.testList &quot;empty&quot; [])
+<a id="L805"></a> 805      |&gt; select tests
+<a id="L806"></a> 806  
+<a id="L807"></a> 807    /// A budget table a ratchet enforces, kept as data so `--ratchets --tighten`
+<a id="L808"></a> 808    /// can lower it. `SourceFile` is repo-relative; the entries are the literals
+<a id="L809"></a> 809    /// `&quot;&lt;key&gt;&quot;, &lt;number&gt;` in that file; `Actual` is the live count per key (a key
+<a id="L810"></a> 810    /// it does not list counts 0).
+<a id="L811"></a> 811    type Table =
+<a id="L812"></a> 812      { Name: string
+<a id="L813"></a> 813        SourceFile: string
+<a id="L814"></a> 814        Budgets: (string * int) list
+<a id="L815"></a> 815        Actual: unit -&gt; (string * int) list }
+<a id="L816"></a> 816  
+<a id="L817"></a> 817    let private tableRegistry = System.Collections.Generic.List&lt;Table&gt;()
+<a id="L818"></a> 818  
+<a id="L819"></a> 819    /// Register a budget table (returns it, so a ratchet file keeps using it).
+<a id="L820"></a> 820    let table (t: Table) : Table =
+<a id="L821"></a> 821      lock tableRegistry (fun () -&gt; tableRegistry.Add t)
+<a id="L822"></a> 822      t
+<a id="L823"></a> 823  
+<a id="L824"></a> 824    let tables () : Table list =
+<a id="L825"></a> 825      Integration.ensureDiscovered ()
+<a id="L826"></a> 826      lock tableRegistry (fun () -&gt; List.ofSeq tableRegistry)
+<a id="L827"></a> 827  
+<a id="L828"></a> 828    /// One budget lowered to its current count.
+<a id="L829"></a> 829    type Change = { Table: string; Key: string; From: int; To: int }
+<a id="L830"></a> 830  
+<a id="L831"></a> 831    module Tighten =
+<a id="L832"></a> 832      let private literal (key: string) =
+<a id="L833"></a> 833        System.Text.RegularExpressions.Regex(&quot;\&quot;&quot; + System.Text.RegularExpressions.Regex.Escape key + &quot;\&quot;(\\s*,\\s*)([0-9]+)&quot;)
+<a id="L834"></a> 834  
+<a id="L835"></a> 835      /// The keys over their budget: a tighten never touches these.
+<a id="L836"></a> 836      let overBudget (table: Table) (actual: Map&lt;string, int&gt;) : (string * int * int) list =
+<a id="L837"></a> 837        table.Budgets
+<a id="L838"></a> 838        |&gt; List.choose (fun (key, budget) -&gt;
+<a id="L839"></a> 839          let count = actual |&gt; Map.tryFind key |&gt; Option.defaultValue 0
+<a id="L840"></a> 840          match count &gt; budget with
+<a id="L841"></a> 841          | true -&gt; Some (key, count, budget)
+<a id="L842"></a> 842          | false -&gt; None)
+<a id="L843"></a> 843  
+<a id="L844"></a> 844      /// Rewrite `text` so each budget that is above its current count equals it.
+<a id="L845"></a> 845      /// Never raises a budget. Every rewrite must match exactly one literal that
+<a id="L846"></a> 846      /// still holds the number the table loaded, otherwise the whole call is an
+<a id="L847"></a> 847      /// Error naming the key (a quiet no-op reads like success, so there is none).
+<a id="L848"></a> 848      let apply (table: Table) (actual: Map&lt;string, int&gt;) (text: string) : Result&lt;string * Change list, string&gt; =
+<a id="L849"></a> 849        table.Budgets
+<a id="L850"></a> 850        |&gt; List.fold (fun state (key, budget) -&gt;
+<a id="L851"></a> 851          match state with
+<a id="L852"></a> 852          | Result.Error _ -&gt; state
+<a id="L853"></a> 853          | Result.Ok (current, changes) -&gt;
+<a id="L854"></a> 854            let count = actual |&gt; Map.tryFind key |&gt; Option.defaultValue 0
+<a id="L855"></a> 855            match count &lt; budget with
+<a id="L856"></a> 856            | false -&gt; state
+<a id="L857"></a> 857            | true -&gt;
+<a id="L858"></a> 858              let pattern = literal key
+<a id="L859"></a> 859              match pattern.Matches current |&gt; Seq.toList with
+<a id="L860"></a> 860              | [ m ] when m.Groups[2].Value = string budget -&gt;
+<a id="L861"></a> 861                let rewritten =
+<a id="L862"></a> 862                  current.Substring(0, m.Groups[2].Index) + string count + current.Substring(m.Groups[2].Index + m.Groups[2].Length)
+<a id="L863"></a> 863                Result.Ok (rewritten, changes @ [ { Table = table.Name; Key = key; From = budget; To = count } ])
+<a id="L864"></a> 864              | [ m ] -&gt;
+<a id="L865"></a> 865                Result.Error (sprintf &quot;%s: the literal for \&quot;%s\&quot; in %s says %s but the loaded table says %d (rebuild, then tighten)&quot; table.Name key table.SourceFile m.Groups[2].Value budget)
+<a id="L866"></a> 866              | found -&gt;
+<a id="L867"></a> 867                Result.Error (sprintf &quot;%s: expected exactly one \&quot;%s\&quot;, &lt;n&gt; literal in %s, found %d&quot; table.Name key table.SourceFile found.Length))
+<a id="L868"></a> 868          (Result.Ok (text, []) : Result&lt;string * Change list, string&gt;)
+<a id="L869"></a> 869  
+<a id="L870"></a> 870      /// Tighten every table through `read` and `write` (repo-relative paths), so a
+<a id="L871"></a> 871      /// test can run it against a fake tree. Returns what changed and what was left alone.
+<a id="L872"></a> 872      let run
+<a id="L873"></a> 873        (read: string -&gt; string)
+<a id="L874"></a> 874        (write: string -&gt; string -&gt; unit)
+<a id="L875"></a> 875        (tables: Table list)
+<a id="L876"></a> 876        : Result&lt;Change list * (string * string * int * int) list, string&gt; =
+<a id="L877"></a> 877        tables
+<a id="L878"></a> 878        |&gt; List.fold (fun state (table: Table) -&gt;
+<a id="L879"></a> 879          match state with
+<a id="L880"></a> 880          | Result.Error _ -&gt; state
+<a id="L881"></a> 881          | Result.Ok (changes, over) -&gt;
+<a id="L882"></a> 882            let actual = table.Actual () |&gt; Map.ofList
+<a id="L883"></a> 883            let before = read table.SourceFile
+<a id="L884"></a> 884            match apply table actual before with
+<a id="L885"></a> 885            | Result.Error reason -&gt; Result.Error reason
+<a id="L886"></a> 886            | Result.Ok (after, made) -&gt;
+<a id="L887"></a> 887              match after = before with
+<a id="L888"></a> 888              | true -&gt; ()
+<a id="L889"></a> 889              | false -&gt; write table.SourceFile after
+<a id="L890"></a> 890              let leftOver = overBudget table actual |&gt; List.map (fun (key, count, budget) -&gt; table.Name, key, count, budget)
+<a id="L891"></a> 891              Result.Ok (changes @ made, over @ leftOver))
+<a id="L892"></a> 892          (Result.Ok ([], []) : Result&lt;Change list * (string * string * int * int) list, string&gt;)
+<a id="L893"></a> 893  
+<a id="L894"></a> 894  /// One trust signal for every test tier (default, host, each dedicated entry
+<a id="L895"></a> 895  /// point, mutation).
+<a id="L896"></a> 896  ///
+<a id="L897"></a> 897  /// An exit code alone has repeatedly hidden the thing that mattered:
+<a id="L898"></a> 898  ///  - a filter that matches nothing exits 0 having run nothing (AGENTS.md);
+<a id="L899"></a> 899  ///  - a runner can execute a different list than the one its suites registered;
+<a id="L900"></a> 900  ///  - a runner can die in setup before any test ran, which the pipeline then
+<a id="L901"></a> 901  ///    reads as &quot;that stage failed&quot; while every later stage never ran at all.
+<a id="L902"></a> 902  /// So every tier runs through `run`, which captures Expecto&#39;s own summary,
+<a id="L903"></a> 903  /// compares what RAN against what was REGISTERED, prints one `TRUST` line and
+<a id="L904"></a> 904  /// appends one JSON row to the ledger named by SAGEFS_TRUST_LEDGER. The CI
+<a id="L905"></a> 905  /// pipeline&#39;s final stage renders that ledger as one table and fails on any
+<a id="L906"></a> 906  /// row that is not Trusted — or on any tier that wrote no row.
+<a id="L907"></a> 907  module TrustSignal =
+<a id="L908"></a> 908    type Tally =
+<a id="L909"></a> 909      { Passed: int; Failed: int; Errored: int; Ignored: int }
+<a id="L910"></a> 910      member t.Ran = t.Passed + t.Failed + t.Errored + t.Ignored
+<a id="L911"></a> 911  
+<a id="L912"></a> 912    /// Whether the run was shaped to be an acceptance signal. A filter, a `--run`
+<a id="L913"></a> 913    /// selection or a stress loop narrows or repeats the tree, so its count can
+<a id="L914"></a> 914    /// never be compared against the registered set.
+<a id="L915"></a> 915    type Scope =
+<a id="L916"></a> 916      | Acceptance
+<a id="L917"></a> 917      | Narrowed
+<a id="L918"></a> 918  
+<a id="L919"></a> 919    type Verdict =
+<a id="L920"></a> 920      /// Unfiltered, everything registered ran, nothing failed.
+<a id="L921"></a> 921      | Trusted
+<a id="L922"></a> 922      /// Passed, but filtered — an inner-loop result, never an acceptance check.
+<a id="L923"></a> 923      | NarrowedRun
+<a id="L924"></a> 924      | TestsFailed of failed: int * errored: int
+<a id="L925"></a> 925      /// Zero tests executed. Expecto exits 0 for this; we do not.
+<a id="L926"></a> 926      | NothingRan
+<a id="L927"></a> 927      /// Unfiltered, yet the executed count differs from the registered count:
+<a id="L928"></a> 928      /// the runner ran some other tree than the one its suites registered
+<a id="L929"></a> 929      /// (or a focused test silently narrowed it).
+<a id="L930"></a> 930      | CountMismatch of registered: int * ran: int
+<a id="L931"></a> 931      /// Mutation tier only: the score meets its threshold, yet mutants
+<a id="L932"></a> 932      /// survived. Not a failure (Program.fs explains why the bar, not every
+<a id="L933"></a> 933      /// survivor, gates) — but reported as its own verdict so a green table
+<a id="L934"></a> 934      /// can never hide surviving mutants.
+<a id="L935"></a> 935      | SurvivorsUnderBar of survived: int
+<a id="L936"></a> 936  
+<a id="L937"></a> 937    module Verdict =
+<a id="L938"></a> 938      let name (v: Verdict) =
+<a id="L939"></a> 939        match v with
+<a id="L940"></a> 940        | Trusted -&gt; &quot;Trusted&quot;
+<a id="L941"></a> 941        | NarrowedRun -&gt; &quot;NarrowedRun&quot;
+<a id="L942"></a> 942        | TestsFailed _ -&gt; &quot;TestsFailed&quot;
+<a id="L943"></a> 943        | NothingRan -&gt; &quot;NothingRan&quot;
+<a id="L944"></a> 944        | CountMismatch _ -&gt; &quot;CountMismatch&quot;
+<a id="L945"></a> 945        | SurvivorsUnderBar _ -&gt; &quot;SurvivorsUnderBar&quot;
+<a id="L946"></a> 946  
+<a id="L947"></a> 947      let describe (v: Verdict) =
+<a id="L948"></a> 948        match v with
+<a id="L949"></a> 949        | Trusted -&gt; &quot;every registered test ran and passed&quot;
+<a id="L950"></a> 950        | NarrowedRun -&gt; &quot;passed, but filtered: not an acceptance signal&quot;
+<a id="L951"></a> 951        | TestsFailed (f, e) -&gt; sprintf &quot;%d failed, %d errored&quot; f e
+<a id="L952"></a> 952        | NothingRan -&gt; &quot;zero tests executed&quot;
+<a id="L953"></a> 953        | CountMismatch (r, n) -&gt; sprintf &quot;registered %d but %d ran&quot; r n
+<a id="L954"></a> 954        | SurvivorsUnderBar n -&gt; sprintf &quot;score meets the threshold, but %d mutant(s) survived&quot; n
+<a id="L955"></a> 955  
+<a id="L956"></a> 956      /// Exit code for the verdict. `NothingRan` and `CountMismatch` get their
+<a id="L957"></a> 957      /// own code (3) so they are never mistaken for Expecto&#39;s 1/2.
+<a id="L958"></a> 958      let exitCode (expectoExit: int) (v: Verdict) =
+<a id="L959"></a> 959        match v with
+<a id="L960"></a> 960        | Trusted | NarrowedRun | SurvivorsUnderBar _ -&gt; expectoExit
+<a id="L961"></a> 961        | TestsFailed _ -&gt; match expectoExit with 0 -&gt; 1 | code -&gt; code
+<a id="L962"></a> 962        | NothingRan | CountMismatch _ -&gt; 3
+<a id="L963"></a> 963  
+<a id="L964"></a> 964    let private narrowingFlags =
+<a id="L965"></a> 965      set [ &quot;--filter&quot;; &quot;--filter-test-list&quot;; &quot;--filter-test-case&quot;; &quot;--run&quot;; &quot;--stress&quot; ]
+<a id="L966"></a> 966  
+<a id="L967"></a> 967    let scopeOf (argv: string array) =
+<a id="L968"></a> 968      match argv |&gt; Array.exists narrowingFlags.Contains with
+<a id="L969"></a> 969      | true -&gt; Narrowed
+<a id="L970"></a> 970      | false -&gt; Acceptance
+<a id="L971"></a> 971  
+<a id="L972"></a> 972    /// Pure: the verdict for a run. A failure outranks everything; an empty run
+<a id="L973"></a> 973    /// is never green, filtered or not; only an acceptance-shaped run can be
+<a id="L974"></a> 974    /// Trusted, and only when it ran exactly what was registered.
+<a id="L975"></a> 975    let judge (scope: Scope) (registered: int) (tally: Tally) : Verdict =
+<a id="L976"></a> 976      match tally with
+<a id="L977"></a> 977      | t when t.Failed &gt; 0 || t.Errored &gt; 0 -&gt; TestsFailed (t.Failed, t.Errored)
+<a id="L978"></a> 978      | t when t.Ran = 0 -&gt; NothingRan
+<a id="L979"></a> 979      | t -&gt;
+<a id="L980"></a> 980        match scope with
+<a id="L981"></a> 981        | Narrowed -&gt; NarrowedRun
+<a id="L982"></a> 982        | Acceptance when t.Ran &lt;&gt; registered -&gt; CountMismatch (registered, t.Ran)
+<a id="L983"></a> 983        | Acceptance -&gt; Trusted
+<a id="L984"></a> 984  
+<a id="L985"></a> 985    /// One ledger row. Plain record so the JSON shape is the field list.
+<a id="L986"></a> 986    type Row =
+<a id="L987"></a> 987      { Tier: string
+<a id="L988"></a> 988        Registered: int
+<a id="L989"></a> 989        Ran: int
+<a id="L990"></a> 990        Passed: int
+<a id="L991"></a> 991        Failed: int
+<a id="L992"></a> 992        Errored: int
+<a id="L993"></a> 993        Ignored: int
+<a id="L994"></a> 994        /// The ignored cases by full name, so the report can name what was skipped. Empty when none were, and absent
+<a id="L995"></a> 995        /// from a row an older run wrote.
+<a id="L996"></a> 996        IgnoredNames: string array
+<a id="L997"></a> 997        Verdict: string
+<a id="L998"></a> 998        Detail: string
+<a id="L999"></a> 999        ExitCode: int }
+<a id="L1000"></a>1000  
+<a id="L1001"></a>1001    let LedgerEnvironmentVariable = &quot;SAGEFS_TRUST_LEDGER&quot;
+<a id="L1002"></a>1002  
+<a id="L1003"></a>1003    /// A file that gets EVERY case&#39;s seconds and full name, slowest first (tab separated), when this is set. The
+<a id="L1004"></a>1004    /// tier log prints only the slowest 15, which is not enough to choose what to speed up next.
+<a id="L1005"></a>1005    let CaseTimingsEnvironmentVariable = &quot;SAGEFS_CASE_TIMINGS_OUT&quot;
+<a id="L1006"></a>1006  
+<a id="L1007"></a>1007    /// Print the row and append it to the ledger (when one is configured).
+<a id="L1008"></a>1008    let record (row: Row) =
+<a id="L1009"></a>1009      printfn &quot;TRUST tier=%s registered=%d ran=%d passed=%d failed=%d errored=%d ignored=%d verdict=%s (%s)&quot;
+<a id="L1010"></a>1010        row.Tier row.Registered row.Ran row.Passed row.Failed row.Errored row.Ignored row.Verdict row.Detail
+<a id="L1011"></a>1011      match System.Environment.GetEnvironmentVariable LedgerEnvironmentVariable with
+<a id="L1012"></a>1012      | null | &quot;&quot; -&gt; ()
+<a id="L1013"></a>1013      | path -&gt;
+<a id="L1014"></a>1014        let line = System.Text.Json.JsonSerializer.Serialize row
+<a id="L1015"></a>1015        lock LedgerEnvironmentVariable (fun () -&gt; System.IO.File.AppendAllText(path, line + &quot;\n&quot;))
+<a id="L1016"></a>1016  
+<a id="L1017"></a>1017    /// The sentence in the ledger&#39;s Detail column. `Tally.Ran` counts an ignored case as having run, so a clean tier with
+<a id="L1018"></a>1018    /// ignored cases must not say &quot;every registered test ran and passed&quot;: it says how many were skipped.
+<a id="L1019"></a>1019    let detailOf (verdict: Verdict) (tally: Tally) : string =
+<a id="L1020"></a>1020      match verdict, tally.Ignored with
+<a id="L1021"></a>1021      | Trusted, ignored when ignored &gt; 0 -&gt;
+<a id="L1022"></a>1022        sprintf &quot;every registered test ran: %d passed, %d ignored (skipped, so not passed; named in the ignored section)&quot; tally.Passed ignored
+<a id="L1023"></a>1023      | _ -&gt; Verdict.describe verdict
+<a id="L1024"></a>1024  
+<a id="L1025"></a>1025    /// The full name of an ignored case, dot-joined the way Expecto prints a failure and `--filter` reads it.
+<a id="L1026"></a>1026    let ignoredName (hierarchy: string list) : string = String.concat &quot;.&quot; hierarchy
+<a id="L1027"></a>1027  
+<a id="L1028"></a>1028    /// Why an ignored case skipped itself, in its own words.
+<a id="L1029"></a>1029    let ignoredReason (summary: Expecto.Impl.TestSummary) : string =
+<a id="L1030"></a>1030      match summary.result with
+<a id="L1031"></a>1031      | Expecto.Impl.TestResult.Ignored reason -&gt; reason
+<a id="L1032"></a>1032      | other -&gt; sprintf &quot;%A&quot; other
+<a id="L1033"></a>1033  
+<a id="L1034"></a>1034    let rowOf (tier: string) (registered: int) (tally: Tally) (ignoredNames: string list) (verdict: Verdict) (exitCode: int) =
+<a id="L1035"></a>1035      { Tier = tier
+<a id="L1036"></a>1036        Registered = registered
+<a id="L1037"></a>1037        Ran = tally.Ran
+<a id="L1038"></a>1038        Passed = tally.Passed
+<a id="L1039"></a>1039        Failed = tally.Failed
+<a id="L1040"></a>1040        Errored = tally.Errored
+<a id="L1041"></a>1041        Ignored = tally.Ignored
+<a id="L1042"></a>1042        IgnoredNames = Array.ofList ignoredNames
+<a id="L1043"></a>1043        Verdict = Verdict.name verdict
+<a id="L1044"></a>1044        Detail = detailOf verdict tally
+<a id="L1045"></a>1045        ExitCode = exitCode }
+<a id="L1046"></a>1046  
+<a id="L1047"></a>1047    let registeredCount (tests: Expecto.Test) = tests |&gt; Expecto.Test.toTestCodeList |&gt; List.length
+<a id="L1048"></a>1048  
+<a id="L1049"></a>1049    /// Where a run&#39;s output goes.
+<a id="L1050"></a>1050    type ConsoleKind =
+<a id="L1051"></a>1051      | Interactive
+<a id="L1052"></a>1052      | Redirected
+<a id="L1053"></a>1053  
+<a id="L1054"></a>1054    let consoleKind () =
+<a id="L1055"></a>1055      match System.Console.IsOutputRedirected with
+<a id="L1056"></a>1056      | true -&gt; Redirected
+<a id="L1057"></a>1057      | false -&gt; Interactive
+<a id="L1058"></a>1058  
+<a id="L1059"></a>1059    /// Expecto&#39;s spinner runs on a timer, holds its own lock and then writes to
+<a id="L1060"></a>1060    /// the console. Other threads hold the console writer and wait on the
+<a id="L1061"></a>1061    /// spinner&#39;s lock. That&#39;s a lock-order deadlock, and it hung the gate&#39;s
+<a id="L1062"></a>1062    /// default tier for an hour with zero output (2026-09-22; a dump showed
+<a id="L1063"></a>1063    /// ProgressIndicator.clear on one side, FSI warmup and a nested
+<a id="L1064"></a>1064    /// TrustSignalTests run on the other). Nobody reads a spinner in a log file,
+<a id="L1065"></a>1065    /// so a redirected run never starts one.
+<a id="L1066"></a>1066    let spinnerArgs (console: ConsoleKind) : Expecto.Tests.CLIArguments list =
+<a id="L1067"></a>1067      match console with
+<a id="L1068"></a>1068      | Redirected -&gt; [ Expecto.Tests.CLIArguments.No_Spinner ]
+<a id="L1069"></a>1069      | Interactive -&gt; []
+<a id="L1070"></a>1070  
+<a id="L1071"></a>1071    /// The ledger name of `tier` for a process built for `targetFrameworkName`
+<a id="L1072"></a>1072    /// (what `AppContext.TargetFrameworkName` reports): the plain name on the
+<a id="L1073"></a>1073    /// primary framework, the name plus the framework&#39;s label on another. The
+<a id="L1074"></a>1074    /// pipeline computes the same name with `TierPlan.qualify` when it declares the
+<a id="L1075"></a>1075    /// tier, so a row the process writes joins the tier the pipeline invoked. A
+<a id="L1076"></a>1076    /// process that cannot name its framework writes a row under a name no tier
+<a id="L1077"></a>1077    /// has, which the trust report shows as a tier that never reported.
+<a id="L1078"></a>1078    let qualifiedTier (targetFrameworkName: string | null) (tier: string) : string =
+<a id="L1079"></a>1079      match SageFs.Build.TierPlan.Framework.ofTargetFrameworkName targetFrameworkName with
+<a id="L1080"></a>1080      | Result.Ok framework -&gt; SageFs.Build.TierPlan.qualify framework tier
+<a id="L1081"></a>1081      | Result.Error reason -&gt; sprintf &quot;%s-unknown-framework(%s)&quot; tier reason
+<a id="L1082"></a>1082  
+<a id="L1083"></a>1083    /// Run `tests` as `tier` and return the exit code the verdict demands.
+<a id="L1084"></a>1084    /// `--list-tests` executes nothing by design, so it bypasses judgement.
+<a id="L1085"></a>1085    let runObserved
+<a id="L1086"></a>1086      (report: Row -&gt; unit)
+<a id="L1087"></a>1087      (observe: Expecto.Impl.TestRunSummary -&gt; unit)
+<a id="L1088"></a>1088      (tier: string)
+<a id="L1089"></a>1089      (argv: string array)
+<a id="L1090"></a>1090      (tests: Expecto.Test)
+<a id="L1091"></a>1091      : int =
+<a id="L1092"></a>1092      let tier = qualifiedTier System.AppContext.TargetFrameworkName tier
+<a id="L1093"></a>1093      match argv |&gt; Array.contains &quot;--list-tests&quot; with
+<a id="L1094"></a>1094      | true -&gt;
+<a id="L1095"></a>1095        // The trust report&#39;s host-coverage row needs the number of cases the whole host tier registers.
+<a id="L1096"></a>1096        // It used to read it by counting the lines of this listing, and Expecto&#39;s output shape is not a
+<a id="L1097"></a>1097        // contract: it prints a per-test kind marker only when the tree carries a focus state, so the
+<a id="L1098"></a>1098        // count became 0 when the last pending test left the host suite, and the report read that as
+<a id="L1099"></a>1099        // &quot;the host suites register 0 cases&quot; and called it a coverage gap. The number is known here, so
+<a id="L1100"></a>1100        // it is printed here, and the pipeline reads that line (see build/HostListing.fs).
+<a id="L1101"></a>1101        printfn &quot;%s %d&quot; SageFs.Build.HostListing.marker (registeredCount tests)
+<a id="L1102"></a>1102        Expecto.Tests.runTestsWithCLIArgs (spinnerArgs (consoleKind ())) argv tests
+<a id="L1103"></a>1103      | false -&gt;
+<a id="L1104"></a>1104        let summary = ref None
+<a id="L1105"></a>1105        let handler =
+<a id="L1106"></a>1106          Expecto.Tests.CLIArguments.Append_Summary_Handler(
+<a id="L1107"></a>1107            Expecto.Tests.SummaryHandler(fun s -&gt;
+<a id="L1108"></a>1108              summary.Value &lt;- Some s
+<a id="L1109"></a>1109              observe s))
+<a id="L1110"></a>1110        let expectoExit = Expecto.Tests.runTestsWithCLIArgs (handler :: spinnerArgs (consoleKind ())) argv tests
+<a id="L1111"></a>1111        let tally =
+<a id="L1112"></a>1112          match summary.Value with
+<a id="L1113"></a>1113          | Some s -&gt;
+<a id="L1114"></a>1114            { Passed = s.passed.Length; Failed = s.failed.Length; Errored = s.errored.Length; Ignored = s.ignored.Length }
+<a id="L1115"></a>1115          | None -&gt; { Passed = 0; Failed = 0; Errored = 0; Ignored = 0 }
+<a id="L1116"></a>1116        let registered = registeredCount tests
+<a id="L1117"></a>1117        let verdict = judge (scopeOf argv) registered tally
+<a id="L1118"></a>1118        let exitCode = Verdict.exitCode expectoExit verdict
+<a id="L1119"></a>1119        let ignoredNames =
+<a id="L1120"></a>1120          match summary.Value with
+<a id="L1121"></a>1121          | Some s -&gt; s.ignored |&gt; List.map (fun (flat, _) -&gt; ignoredName flat.name)
+<a id="L1122"></a>1122          | None -&gt; []
+<a id="L1123"></a>1123        report (rowOf tier registered tally ignoredNames verdict exitCode)
+<a id="L1124"></a>1124        // Every skipped case, by name and with the reason it gave, in every log: a count says a test was skipped and
+<a id="L1125"></a>1125        // not which, and some of these skip themselves exactly when they would fail.
+<a id="L1126"></a>1126        match summary.Value with
+<a id="L1127"></a>1127        | Some s when not s.ignored.IsEmpty -&gt;
+<a id="L1128"></a>1128          printfn &quot;IGNORED in %s (%d):&quot; tier s.ignored.Length
+<a id="L1129"></a>1129          s.ignored |&gt; List.iter (fun (flat, summary) -&gt; printfn &quot;  %s :: %s&quot; (ignoredName flat.name) (ignoredReason summary))
+<a id="L1130"></a>1130        | _ -&gt; ()
+<a id="L1131"></a>1131        // Where this tier&#39;s time went, in every log, so the next speed-up is
+<a id="L1132"></a>1132        // chosen from data: the slowest single tests, and the heaviest top-level
+<a id="L1133"></a>1133        // lists (the unit a shard or a split would move).
+<a id="L1134"></a>1134        match summary.Value with
+<a id="L1135"></a>1135        | Some s -&gt;
+<a id="L1136"></a>1136          let timed = s.passed @ s.failed @ s.errored
+<a id="L1137"></a>1137          printfn &quot;SLOWEST tests in %s:&quot; tier
+<a id="L1138"></a>1138          timed
+<a id="L1139"></a>1139          |&gt; List.sortByDescending (fun (_, t) -&gt; t.duration)
+<a id="L1140"></a>1140          |&gt; List.truncate 15
+<a id="L1141"></a>1141          |&gt; List.iter (fun (flat, t) -&gt;
+<a id="L1142"></a>1142            printfn &quot;  %7.1fs  %s&quot; t.duration.TotalSeconds (String.concat &quot; / &quot; flat.name))
+<a id="L1143"></a>1143          printfn &quot;HEAVIEST lists in %s:&quot; tier
+<a id="L1144"></a>1144          timed
+<a id="L1145"></a>1145          |&gt; List.groupBy (fun (flat, _) -&gt; match flat.name with root :: _ -&gt; root | [] -&gt; &quot;&quot;)
+<a id="L1146"></a>1146          |&gt; List.map (fun (root, xs) -&gt; root, xs |&gt; List.sumBy (fun (_, t) -&gt; t.duration.TotalSeconds), xs.Length)
+<a id="L1147"></a>1147          |&gt; List.sortByDescending (fun (_, seconds, _) -&gt; seconds)
+<a id="L1148"></a>1148          |&gt; List.truncate 10
+<a id="L1149"></a>1149          |&gt; List.iter (fun (root, seconds, n) -&gt; printfn &quot;  %7.1fs  %4d tests  %s&quot; seconds n root)
+<a id="L1150"></a>1150          match System.Environment.GetEnvironmentVariable CaseTimingsEnvironmentVariable with
+<a id="L1151"></a>1151          | null | &quot;&quot; -&gt; ()
+<a id="L1152"></a>1152          | timingsPath -&gt;
+<a id="L1153"></a>1153            try
+<a id="L1154"></a>1154              timed
+<a id="L1155"></a>1155              |&gt; List.sortByDescending (fun (_, t) -&gt; t.duration)
+<a id="L1156"></a>1156              |&gt; List.map (fun (flat, t) -&gt; sprintf &quot;%.3f\t%s&quot; t.duration.TotalSeconds (String.concat &quot; / &quot; flat.name))
+<a id="L1157"></a>1157              |&gt; fun lines -&gt; System.IO.File.WriteAllLines(timingsPath, lines)
+<a id="L1158"></a>1158            with _ -&gt; ()
+<a id="L1159"></a>1159        | None -&gt; ()
+<a id="L1160"></a>1160        exitCode
+<a id="L1161"></a>1161  
+<a id="L1162"></a>1162    /// The argument strings of every `testTier &quot;&lt;args&gt;&quot;` / `testTierOn &lt;fw&gt; &quot;&lt;args&gt;&quot;` /
+<a id="L1163"></a>1163    /// `testTierExclusive &quot;&lt;args&gt;&quot; &lt;reason&gt;` / `testTierAfter [..] &quot;&lt;args&gt;&quot;` step in
+<a id="L1164"></a>1164    /// ci-pipeline.fsx text. ONE parser, shared by TrustSignalTests and the
+<a id="L1165"></a>1165    /// Definition-of-Done probe, so &quot;does CI invoke this runner&quot; cannot mean two
+<a id="L1166"></a>1166    /// different things in two places. Every step keeps its argv as the FIRST quoted
+<a id="L1167"></a>1167    /// string, which is what the pattern anchors on.
+<a id="L1168"></a>1168    let pipelineTierArgs (pipelineText: string) : string list =
+<a id="L1169"></a>1169      System.Text.RegularExpressions.Regex.Matches(
+<a id="L1170"></a>1170        pipelineText, &quot;testTier(?:Exclusive|On\\s+\\S+|After\\s*\\[[^\\]]*\\])?\\s*\\$?\&quot;([^\&quot;]+)\&quot;&quot;)
+<a id="L1171"></a>1171      |&gt; Seq.map (fun m -&gt; m.Groups[1].Value)
+<a id="L1172"></a>1172      |&gt; List.ofSeq
+<a id="L1173"></a>1173  
+<a id="L1174"></a>1174    /// Every `testTier &quot;&lt;args&gt;&quot;` (primary framework), `testTierExclusive &quot;&lt;args&gt;&quot; &lt;reason&gt;`
+<a id="L1175"></a>1175    /// (also the primary framework — exclusivity is not a framework) and `testTierOn
+<a id="L1176"></a>1176    /// TierPlan.&lt;Case&gt; &quot;&lt;args&gt;&quot;` step in ci-pipeline.fsx text, with the framework
+<a id="L1177"></a>1177    /// it runs on. A `testTierOn` naming a case that does not exist is skipped
+<a id="L1178"></a>1178    /// here and fails the pipeline&#39;s own compile.
+<a id="L1179"></a>1179    let pipelineFrameworkTiers (pipelineText: string) : (SageFs.Build.TierPlan.Framework * string) list =
+<a id="L1180"></a>1180      let matches =
+<a id="L1181"></a>1181        System.Text.RegularExpressions.Regex.Matches(
+<a id="L1182"></a>1182          pipelineText, &quot;testTier(?:Exclusive)?(On\\s+(?:TierPlan\\.)?(\\w+))?\\s*\\$?\&quot;([^\&quot;]+)\&quot;&quot;)
+<a id="L1183"></a>1183      [ for m in matches do
+<a id="L1184"></a>1184          match m.Groups[1].Success with
+<a id="L1185"></a>1185          | false -&gt; yield SageFs.Build.TierPlan.Framework.primary, m.Groups[3].Value
+<a id="L1186"></a>1186          | true -&gt;
+<a id="L1187"></a>1187            match SageFs.Build.TierPlan.Framework.all |&gt; List.tryFind (fun f -&gt; string f = m.Groups[2].Value) with
+<a id="L1188"></a>1188            | Some framework -&gt; yield framework, m.Groups[3].Value
+<a id="L1189"></a>1189            | None -&gt; () ]
+<a id="L1190"></a>1190  
+<a id="L1191"></a>1191    /// Tier name of an argument string: its first token, with the bare
+<a id="L1192"></a>1192    /// `--summary` default run named &quot;default&quot; (matches the ledger&#39;s Tier field).
+<a id="L1193"></a>1193    let tierOfArgs (args: string) =
+<a id="L1194"></a>1194      match args.Split(&#39; &#39;)[0] with
+<a id="L1195"></a>1195      | &quot;--summary&quot; -&gt; &quot;default&quot;
+<a id="L1196"></a>1196      | flag -&gt; flag
+<a id="L1197"></a>1197  
+<a id="L1198"></a>1198    let runReporting (report: Row -&gt; unit) (tier: string) (argv: string array) (tests: Expecto.Test) : int =
+<a id="L1199"></a>1199      runObserved report ignore tier argv tests
+<a id="L1200"></a>1200  
+<a id="L1201"></a>1201    /// `runReporting` with the real sink: print the TRUST line and append to the ledger.
+<a id="L1202"></a>1202    let run (tier: string) (argv: string array) (tests: Expecto.Test) : int = runReporting record tier argv tests
+<a id="L1203"></a>1203  
+<a id="L1204"></a>1204  let quietLogger =
+<a id="L1205"></a>1205    { new SageFs.Utils.ILogger with
+<a id="L1206"></a>1206        member _.LogDebug msg = ()
+<a id="L1207"></a>1207        member _.LogInfo msg = ()
+<a id="L1208"></a>1208        member _.LogError msg = ()
+<a id="L1209"></a>1209        member _.LogWarning msg = ()
+<a id="L1210"></a>1210    }
+<a id="L1211"></a>1211  
+<a id="L1212"></a>1212  /// A write-only stream that passes everything to `inner` and keeps a decoded copy
+<a id="L1213"></a>1213  /// in `capture`. It is how the test runner keeps a plain-text copy of its console
+<a id="L1214"></a>1214  /// output: ONE level down, on the byte stream under a single `Console.Out`,
+<a id="L1215"></a>1215  /// instead of a second `Console.Out` that forwards to the first. On Unix a console
+<a id="L1216"></a>1216  /// write takes `lock (Console.Out)`, so two writers nested one inside the other
+<a id="L1217"></a>1217  /// take their locks in opposite orders for different threads, and a release-gate
+<a id="L1218"></a>1218  /// run hung on exactly that. The decoder is stateful, so a character split across
+<a id="L1219"></a>1219  /// two writes is kept whole.
+<a id="L1220"></a>1220  type CaptureTeeStream(inner: System.IO.Stream, capture: System.Text.StringBuilder, encoding: System.Text.Encoding) =
+<a id="L1221"></a>1221    inherit System.IO.Stream()
+<a id="L1222"></a>1222    let decoder = encoding.GetDecoder()
+<a id="L1223"></a>1223    let keep (bytes: System.ReadOnlySpan&lt;byte&gt;) =
+<a id="L1224"></a>1224      let chars = Array.zeroCreate&lt;char&gt; (encoding.GetMaxCharCount bytes.Length)
+<a id="L1225"></a>1225      let count = decoder.GetChars(bytes, System.Span&lt;char&gt;(chars), false)
+<a id="L1226"></a>1226      lock capture (fun () -&gt; capture.Append(chars, 0, count) |&gt; ignore)
+<a id="L1227"></a>1227    override _.CanRead = false
+<a id="L1228"></a>1228    override _.CanSeek = false
+<a id="L1229"></a>1229    override _.CanWrite = true
+<a id="L1230"></a>1230    override _.Length = raise (System.NotSupportedException())
+<a id="L1231"></a>1231    override _.Position
+<a id="L1232"></a>1232      with get () = raise (System.NotSupportedException())
+<a id="L1233"></a>1233      and set (_: int64) = raise (System.NotSupportedException())
+<a id="L1234"></a>1234    override _.Flush() = inner.Flush()
+<a id="L1235"></a>1235    override _.Read(_: byte[], _: int, _: int) : int = raise (System.NotSupportedException())
+<a id="L1236"></a>1236    override _.Seek(_: int64, _: System.IO.SeekOrigin) : int64 = raise (System.NotSupportedException())
+<a id="L1237"></a>1237    override _.SetLength(_: int64) = raise (System.NotSupportedException())
+<a id="L1238"></a>1238    override _.Write(buffer: byte[], offset: int, count: int) =
+<a id="L1239"></a>1239      inner.Write(buffer, offset, count)
+<a id="L1240"></a>1240      keep (System.ReadOnlySpan&lt;byte&gt;(buffer, offset, count))
+<a id="L1241"></a>1241    override _.Write(buffer: System.ReadOnlySpan&lt;byte&gt;) =
+<a id="L1242"></a>1242      inner.Write buffer
+<a id="L1243"></a>1243      keep buffer
+<a id="L1244"></a>1244  
+<a id="L1245"></a>1245  let withEnvVar (name: string) (value: string option) (f: unit -&gt; &#39;T) : &#39;T =
+<a id="L1246"></a>1246    lock envLock (fun () -&gt;
+<a id="L1247"></a>1247      let original = System.Environment.GetEnvironmentVariable(name)
+<a id="L1248"></a>1248      System.Environment.SetEnvironmentVariable(name, (match value with Some v -&gt; v | None -&gt; null))
+<a id="L1249"></a>1249      try f ()
+<a id="L1250"></a>1250      finally
+<a id="L1251"></a>1251        System.Environment.SetEnvironmentVariable(name, original))
+<a id="L1252"></a>1252  
+<a id="L1253"></a>1253  /// The one dir this test process keeps its throwaway databases in. It carries this process&#39;s marker and is removed when
+<a id="L1254"></a>1254  /// the process exits; a process that is killed leaves it for the next run&#39;s sweep. (4,400 loose `.db` files had piled up
+<a id="L1255"></a>1255  /// in /tmp, one per call.)
+<a id="L1256"></a>1256  let private testDatabaseDir : Lazy&lt;string&gt; =
+<a id="L1257"></a>1257    lazy
+<a id="L1258"></a>1258      (let dir = SageFs.Tests.RunnerDirs.create SageFs.Tests.RunnerDirs.Family.TestDatabases
+<a id="L1259"></a>1259       System.AppDomain.CurrentDomain.ProcessExit.Add(fun _ -&gt; SageFs.Tests.RunnerDirs.remove dir)
+<a id="L1260"></a>1260       dir)
+<a id="L1261"></a>1261  
+<a id="L1262"></a>1262  /// Create a temporary file-based SQLite friction store for tests.
+<a id="L1263"></a>1263  /// Each call creates a new database file in this process&#39;s throwaway database dir, which goes when the process exits.
+<a id="L1264"></a>1264  let tempFrictionStore () : SageFs.Features.FrictionSqlite.FrictionStore =
+<a id="L1265"></a>1265    let dbPath =
+<a id="L1266"></a>1266      System.IO.Path.Combine(
+<a id="L1267"></a>1267        testDatabaseDir.Value,
+<a id="L1268"></a>1268        sprintf &quot;friction-%s.db&quot; (System.Guid.NewGuid().ToString(&quot;N&quot;)))
+<a id="L1269"></a>1269    let connStr = sprintf &quot;Data Source=%s&quot; dbPath
+<a id="L1270"></a>1270    let store = SageFs.Features.FrictionSqlite.Store.create connStr
+<a id="L1271"></a>1271    match store.Initialize() with
+<a id="L1272"></a>1272    | Ok () -&gt; store
+<a id="L1273"></a>1273    | Error err -&gt; failwithf &quot;Failed to initialize test friction store: %s&quot; err
+<a id="L1274"></a>1274  
+<a id="L1275"></a>1275  /// Poll a condition with 10ms intervals until it returns true or timeout expires.
+<a id="L1276"></a>1276  /// Returns the final condition value.
+<a id="L1277"></a>1277  let waitFor (timeoutMs: int) (condition: unit -&gt; bool) =
+<a id="L1278"></a>1278    let sw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L1279"></a>1279    while not (condition ()) &amp;&amp; sw.ElapsedMilliseconds &lt; int64 timeoutMs do
+<a id="L1280"></a>1280      Thread.Sleep TestTimeouts.inProcessPoll
+<a id="L1281"></a>1281    condition ()
+<a id="L1282"></a>1282  
+<a id="L1283"></a>1283  /// Async version of waitFor for task-based tests.
+<a id="L1284"></a>1284  let waitForAsync (timeoutMs: int) (condition: unit -&gt; System.Threading.Tasks.Task&lt;bool&gt;) =
+<a id="L1285"></a>1285    task {
+<a id="L1286"></a>1286      let sw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L1287"></a>1287      let mutable result = false
+<a id="L1288"></a>1288      while not result &amp;&amp; sw.ElapsedMilliseconds &lt; int64 timeoutMs do
+<a id="L1289"></a>1289        let! ok = condition ()
+<a id="L1290"></a>1290        result &lt;- ok
+<a id="L1291"></a>1291        if not result then
+<a id="L1292"></a>1292          do! System.Threading.Tasks.Task.Delay TestTimeouts.asyncConditionPoll
+<a id="L1293"></a>1293      return result
+<a id="L1294"></a>1294    }
+<a id="L1295"></a>1295  
+<a id="L1296"></a>1296  /// Await a condition with a hard ceiling, without sleep-polling.
+<a id="L1297"></a>1297  /// Yields via Task.Delay so the thread pool is never hogged; returns true only
+<a id="L1298"></a>1298  /// when the condition was satisfied before the ceiling elapsed.
+<a id="L1299"></a>1299  let awaitCondition (timeoutMs: int) (condition: unit -&gt; bool) =
+<a id="L1300"></a>1300    task {
+<a id="L1301"></a>1301      let sw = System.Diagnostics.Stopwatch.StartNew()
+<a id="L1302"></a>1302      let mutable ok = false
+<a id="L1303"></a>1303      while not ok &amp;&amp; sw.ElapsedMilliseconds &lt; int64 timeoutMs do
+<a id="L1304"></a>1304        if condition () then ok &lt;- true
+<a id="L1305"></a>1305        else do! System.Threading.Tasks.Task.Delay TestTimeouts.inProcessPoll
+<a id="L1306"></a>1306      return ok
+<a id="L1307"></a>1307    }
+<a id="L1308"></a>1308  
+<a id="L1309"></a>1309  /// Await a TaskCompletionSource with a hard ceiling. Completes the TCS with
+<a id="L1310"></a>1310  /// false when the timeout elapses, so a timed-out wait fails the test with a
+<a id="L1311"></a>1311  /// clear signal instead of hanging.
+<a id="L1312"></a>1312  let awaitTcs (timeoutMs: int) (tcs: System.Threading.Tasks.TaskCompletionSource&lt;bool&gt;) =
+<a id="L1313"></a>1313    task {
+<a id="L1314"></a>1314      let! winner =
+<a id="L1315"></a>1315        System.Threading.Tasks.Task.WhenAny(tcs.Task, System.Threading.Tasks.Task.Delay(timeoutMs))
+<a id="L1316"></a>1316      let completed = obj.ReferenceEquals(winner, tcs.Task)
+<a id="L1317"></a>1317      if not completed then tcs.TrySetResult false |&gt; ignore
+<a id="L1318"></a>1318      return completed
+<a id="L1319"></a>1319    }
+<a id="L1320"></a>1320  
+<a id="L1321"></a>1321  /// Single shared actor result for all read-only tests across the entire test suite.
+<a id="L1322"></a>1322  /// Created once on first access, reused everywhere.
+<a id="L1323"></a>1323  let globalActorResult = lazy(
+<a id="L1324"></a>1324    let args = mkCommonActorArgs quietLogger false ignore SageFs.Args.ProjectLoadConfig.empty
+<a id="L1325"></a>1325    createActor args |&gt; Async.AwaitTask |&gt; Async.RunSynchronously
+<a id="L1326"></a>1326  )
+<a id="L1327"></a>1327  
+<a id="L1328"></a>1328  /// Create a SessionProxy from a test actor result
+<a id="L1329"></a>1329  let mkProxy (result: ActorResult) : SageFs.WorkerProtocol.SessionProxy =
+<a id="L1330"></a>1330    fun msg -&gt;
+<a id="L1331"></a>1331      SageFs.Server.WorkerMain.handleMessage result.Actor result.GetSessionStatus result.GetEvalStats result.GetStatusMessage result.ProjectRoles (fun () -&gt; SageFs.Features.LiveTesting.LiveTestHookResult.noOp) (fun _ -&gt; ()) (fun () -&gt; [||], []) (fun _ _ -&gt; async { return Result.Error (SageFs.SageFsError.EvalFailed &quot;EvalLiveTestFile not available on this test proxy&quot;) }) SageFs.Server.WorkerMain.noAppRuns SageFs.Server.WorkerMain.noDebugTests msg
+<a id="L1332"></a>1332  
+<a id="L1333"></a>1333  /// Create a test SessionManagementOps that routes to the global actor
+<a id="L1334"></a>1334  let mkTestSessionOps (result: ActorResult) (sessionId: SageFs.WorkerProtocol.SessionId) : SageFs.SessionManagementOps =
+<a id="L1335"></a>1335    let proxy = mkProxy result
+<a id="L1336"></a>1336    { CreateSession = fun _ _ _ -&gt; System.Threading.Tasks.Task.FromResult(Ok &quot;test-session&quot;)
+<a id="L1337"></a>1337      ListSessions = fun () -&gt; System.Threading.Tasks.Task.FromResult(&quot;No sessions&quot;)
+<a id="L1338"></a>1338      StopSession = fun _ -&gt; System.Threading.Tasks.Task.FromResult(Ok &quot;stopped&quot;)
+<a id="L1339"></a>1339      PurgeSession = fun _ -&gt; System.Threading.Tasks.Task.FromResult(Ok &quot;purged&quot;)
+<a id="L1340"></a>1340      RestartSession = fun _ _ -&gt; System.Threading.Tasks.Task.FromResult(Ok &quot;restarted&quot;)
+<a id="L1341"></a>1341      GetProxy = fun _ -&gt; System.Threading.Tasks.Task.FromResult(Some proxy)
+<a id="L1342"></a>1342      GetSessionInfo = fun _ -&gt;
+<a id="L1343"></a>1343        System.Threading.Tasks.Task.FromResult(
+<a id="L1344"></a>1344          Some {
+<a id="L1345"></a>1345            Id = sessionId
+<a id="L1346"></a>1346            Name = None
+<a id="L1347"></a>1347            Projects = []
+<a id="L1348"></a>1348            WorkingDirectory = &quot;&quot;
+<a id="L1349"></a>1349            SolutionRoot = None
+<a id="L1350"></a>1350            Status = SageFs.WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 1; Port = None }
+<a id="L1351"></a>1351            Workflow = SessionWorkflow.Interactive
+<a id="L1352"></a>1352            CreatedAt = System.DateTime.UtcNow
+<a id="L1353"></a>1353            LastActivity = System.DateTime.UtcNow
+<a id="L1354"></a>1354            ActiveProject = None
+<a id="L1355"></a>1355            ProjectRoles = []
+<a id="L1356"></a>1356            App = SageFs.AppRun.AppRunState.NotRunning
+<a id="L1357"></a>1357            Rebuild = SageFs.LastRebuild.NeverRebuilt
+<a id="L1358"></a>1358            Reload = SageFs.SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync
+<a id="L1359"></a>1359          })
+<a id="L1360"></a>1360      GetAllSessions = fun () -&gt; System.Threading.Tasks.Task.FromResult([])
+<a id="L1361"></a>1361      UpdateSessionStatus = fun _ _ -&gt; System.Threading.Tasks.Task.FromResult(())
+<a id="L1362"></a>1362      NotifyWorkerDied = fun _ -&gt; ()
+<a id="L1363"></a>1363      ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
+<a id="L1364"></a>1364      ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
+<a id="L1365"></a>1365      AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
+<a id="L1366"></a>1366      EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
+<a id="L1367"></a>1367      AwaitReady = fun _ _ -&gt; System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed &quot;Not available&quot;))
+<a id="L1368"></a>1368      SwitchWorkflow = fun _ _ -&gt; System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed &quot;Not available&quot;))
+<a id="L1369"></a>1369      GetAdoptedCore = fun _ -&gt; System.Threading.Tasks.Task.FromResult(None)
+<a id="L1370"></a>1370      RefetchLiveTestingState = fun _ -&gt; System.Threading.Tasks.Task.FromResult(())
+<a id="L1371"></a>1371      GetWarmupProgress = fun _ -&gt; System.Threading.Tasks.Task.FromResult(None) }
+<a id="L1372"></a>1372  
+<a id="L1373"></a>1373  /// Create a McpContext backed by the global shared actor
+<a id="L1374"></a>1374  let sharedCtx () =
+<a id="L1375"></a>1375    let result = globalActorResult.Value
+<a id="L1376"></a>1376    let sessionId = SageFs.WorkerProtocol.SessionId.newId()
+<a id="L1377"></a>1377    let sessionMap = ConcurrentDictionary&lt;string, string&gt;()
+<a id="L1378"></a>1378    sessionMap.[&quot;test&quot;] &lt;- SageFs.WorkerProtocol.SessionId.value sessionId
+<a id="L1379"></a>1379    { FrictionStore = Some (tempFrictionStore())
+<a id="L1380"></a>1380      DiagnosticsChanged = result.DiagnosticsChanged
+<a id="L1381"></a>1381      StateChanged = None
+<a id="L1382"></a>1382      SessionOps = mkTestSessionOps result sessionId
+<a id="L1383"></a>1383      SessionMap = sessionMap
+<a id="L1384"></a>1384      McpPort = 0
+<a id="L1385"></a>1385      Dispatch = None
+<a id="L1386"></a>1386      GetElmModel = None
+<a id="L1387"></a>1387      GetElmRegions = None
+<a id="L1388"></a>1388      GetWarmupContext = None
+<a id="L1389"></a>1389      GetFeatureState = None; RecordEval = None
+<a id="L1390"></a>1390      ActivityTracker = SageFs.AgentActivityTracker.create()
+<a id="L1391"></a>1391      LiveBindings = None
+<a id="L1392"></a>1392      CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
+<a id="L1393"></a>1393      GetDaemonHealth = fun () -&gt; None
+<a id="L1394"></a>1394      GetProcessTelemetry = fun () -&gt; None } : McpContext
+<a id="L1395"></a>1395  
+<a id="L1396"></a>1396  /// Create a McpContext with a custom session ID backed by the global shared actor
+<a id="L1397"></a>1397  let sharedCtxWith (sessionId: SageFs.WorkerProtocol.SessionId) =
+<a id="L1398"></a>1398    let result = globalActorResult.Value
+<a id="L1399"></a>1399    let sessionMap = ConcurrentDictionary&lt;string, string&gt;()
+<a id="L1400"></a>1400    sessionMap.[&quot;test&quot;] &lt;- SageFs.WorkerProtocol.SessionId.value sessionId
+<a id="L1401"></a>1401    { FrictionStore = Some (tempFrictionStore())
+<a id="L1402"></a>1402      DiagnosticsChanged = result.DiagnosticsChanged
+<a id="L1403"></a>1403      StateChanged = None
+<a id="L1404"></a>1404      SessionOps = mkTestSessionOps result sessionId
+<a id="L1405"></a>1405      SessionMap = sessionMap
+<a id="L1406"></a>1406      McpPort = 0
+<a id="L1407"></a>1407      Dispatch = None
+<a id="L1408"></a>1408      GetElmModel = None
+<a id="L1409"></a>1409      GetElmRegions = None
+<a id="L1410"></a>1410      GetWarmupContext = None
+<a id="L1411"></a>1411      GetFeatureState = None; RecordEval = None
+<a id="L1412"></a>1412      ActivityTracker = SageFs.AgentActivityTracker.create()
+<a id="L1413"></a>1413      LiveBindings = None
+<a id="L1414"></a>1414      CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
+<a id="L1415"></a>1415      GetDaemonHealth = fun () -&gt; None
+<a id="L1416"></a>1416      GetProcessTelemetry = fun () -&gt; None } : McpContext
+<a id="L1417"></a>1417  
+</pre></body></html>
