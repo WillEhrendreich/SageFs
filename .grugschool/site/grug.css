@@ -598,3 +598,19 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 :root[data-theme="day"] .overturned-decision { background: var(--cave-2); border-color: var(--fire); }
 :root[data-theme="day"] .overturned-decision > h2 { color: var(--bone); }
 :root[data-theme="day"] .overturned-label { color: var(--fire); }
+
+/* Design alternatives: one decision per section, one card per alternative. The badge carries the standing word so
+   a proposal reads as a proposal even where colour is unavailable. The cave variables flip with the theme. */
+.design-alternative { margin: 1rem 0; padding: .9rem 1.1rem 1rem; background: var(--rock); border-left: 3px solid var(--line); border-radius: var(--stone-2); }
+.design-alternative > h4 { margin: 0 0 .5rem; color: var(--bone); }
+.design-alternative p { max-width: 72ch; }
+.design-id, .design-standing, .design-sources, .design-requirement, .design-improves, .design-sacrifices, .design-migration, .design-uncertainty, .design-question { max-width: 72ch; }
+.design-id code, .design-sources a { font-family: var(--mono); font-size: .88em; }
+[class^="standing-"] { display: inline-block; margin: 0 .25rem .25rem 0; padding: .1rem .5rem; border: 1.5px solid var(--line); border-radius: var(--stone); font: 700 .76rem/1.4 var(--sans); }
+.standing-observed, .standing-behaviorally-verified, .standing-historically-established { color: var(--moss); }
+.standing-inferred, .standing-recommended { color: var(--ember-2); }
+.standing-hypothetical, .standing-unknown { color: var(--clay); }
+:root[data-theme="day"] .design-alternative { background: var(--cave-2); border-left-color: var(--line); }
+:root[data-theme="day"] [class^="standing-"] { border-color: var(--line); }
+:root[data-theme="day"] .standing-inferred, :root[data-theme="day"] .standing-recommended { color: var(--ember); }
+:root[data-theme="day"] .standing-hypothetical, :root[data-theme="day"] .standing-unknown { color: var(--fire); }

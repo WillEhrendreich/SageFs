@@ -42,7 +42,7 @@ Inside the worker, `IsolatedFsiSession` builds the host start options and starts
 
 Running every FSI session inside the daemon couples unrelated projects. One broken eval or slow build can disturb the process that serves every client.
 
-Putting session reads inside the supervisor mailbox makes a dashboard wait behind a build. The snapshot exists so reads keep moving while writes serialize.
+Putting session reads inside the supervisor mailbox makes a dashboard wait behind a build. The snapshot exists so reads keep moving while writes serialize. {{design:session-manager-snapshot-bypass}}
 
 Treating the daemon as the FSI host removes the process boundary that lets a worker restart without replacing the daemon. It also weakens isolation between sessions.
 
