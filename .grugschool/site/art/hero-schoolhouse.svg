@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 720" role="img" aria-label="A cave schoolroom carved into rough rock on the right, with a pong cabinet, two cave teachers, timber beams, a hide banner and a fire pit; the left half is empty for a headline">
 <defs>
   <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".5"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
-  <linearGradient id="ember" x2="0" y2="1"><stop stop-color="#ffd889"/><stop offset="1" stop-color="#ee7048"/></linearGradient>
 </defs>
 <rect width="1600" height="720" fill="#1a120c"/>
 <!-- the left half stays empty: no marks, no contour lines, no dots -->
@@ -9,27 +8,36 @@
   <path d="M830 720 L826 300 Q834 196 926 122 Q1018 48 1136 38 Q1262 26 1380 90 Q1510 160 1540 300 L1584 720 Z" fill="#332317" stroke="#1a120c" stroke-width="14" stroke-linejoin="round"/>
   <path d="M876 720 L872 326 Q880 228 962 160 Q1044 92 1148 84 Q1258 76 1360 132 Q1466 190 1492 320 L1528 720 Z" fill="#20160f" stroke="#9a7048" stroke-width="7" stroke-linejoin="round"/>
   <ellipse cx="1290" cy="470" rx="280" ry="260" fill="url(#torch)"/>
-  <ellipse cx="1480" cy="630" rx="150" ry="110" fill="url(#torch)"/>
-  <!-- uneven timber beams -->
-  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M906 206 L1126 178 L1140 202 L918 232 Z" fill="#6e4c30"/>
-    <path d="M1146 178 L1398 168 L1404 196 L1156 204 Z" fill="#6e4c30"/>
-    <path d="M1398 168 L1524 226 L1512 250 L1394 196 Z" fill="#6e4c30"/>
-    <path d="M912 232 L906 316 M1150 204 L1148 300 M1400 196 L1404 292" fill="none" stroke-width="12"/>
+  <ellipse cx="1452" cy="620" rx="140" ry="100" fill="url(#torch)"/>
+  <!-- stipple grain on the rock wall, one restrained patch -->
+  <g fill="#6e4c30" opacity=".45">
+    <circle cx="972" cy="296" r="4"/><circle cx="994" cy="282" r="3"/><circle cx="1018" cy="302" r="5"/>
+    <circle cx="1044" cy="288" r="3"/><circle cx="1060" cy="310" r="4"/><circle cx="988" cy="326" r="3"/>
+    <circle cx="1016" cy="330" r="4"/><circle cx="1042" cy="326" r="3"/><circle cx="982" cy="354" r="4"/>
+    <circle cx="1008" cy="352" r="3"/><circle cx="1032" cy="358" r="5"/>
+    <circle cx="1414" cy="290" r="3"/><circle cx="1434" cy="304" r="4"/><circle cx="1400" cy="314" r="3"/>
   </g>
-  <!-- woven hide banner -->
+  <!-- roof beam seated into both cave walls -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M898 224 L1414 164 L1424 194 L906 254 Z" fill="#6e4c30"/>
+    <path d="M926 232 L930 248 M1380 180 L1384 196" fill="none" stroke-width="6" opacity=".7"/>
+  </g>
+  <!-- woven hide banner hung from the beam -->
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
-    <path d="M1018 208 L1122 208 L1114 318 Q1070 300 1024 320 Z" fill="#9cc27f"/>
-    <path d="M1032 226 L1110 226 M1030 256 L1112 256 M1032 286 L1108 286" fill="none" stroke="#4a3122" stroke-width="5"/>
+    <path d="M1029 249 L1133 237 L1125 347 Q1079 329 1035 349 Z" fill="#1a120c" stroke="none" transform="translate(6 7)"/>
+    <path d="M1020 240 L1124 228 L1116 338 Q1070 320 1026 340 Z" fill="#9cc27f"/>
+    <path d="M1034 258 L1112 250 M1032 288 L1114 280 M1034 318 L1110 310" fill="none" stroke="#4a3122" stroke-width="5"/>
   </g>
   <!-- pong cabinet carved into the rock -->
   <g transform="translate(1310 372)">
+    <path d="M-70 206 L-58 -74 Q0 -112 58 -74 L70 206 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M-78 196 L-66 -84 Q0 -122 66 -84 L78 196 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="11" stroke-linejoin="round"/>
     <path d="M-54 -62 L54 -62 L54 28 L-54 28 Z" fill="#20160f" stroke="#f2a33a" stroke-width="8" stroke-linejoin="round"/>
     <path d="M-38 -12 L-38 8 M38 6 L38 -18" stroke="#f0e6d2" stroke-width="11" stroke-linecap="round"/>
     <circle cx="0" cy="-8" r="10" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
     <path d="M-58 40 L58 40 L50 70 L-50 70 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
     <circle cx="0" cy="55" r="6" fill="#ee7048" stroke="#1a120c" stroke-width="3"/>
+    <path d="M-58 84 L58 84 M-56 104 L56 104" stroke="#4a3122" stroke-width="5" opacity=".8"/>
   </g>
   <!-- stone floor slabs -->
   <g fill="#4a3122" stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
@@ -39,37 +47,56 @@
     <path d="M1278 650 L1396 656 L1406 704 L1286 698 Z"/>
     <path d="M1408 656 L1524 650 L1536 698 L1418 704 Z"/>
   </g>
-  <!-- fire pit -->
-  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
-    <path d="M1428 638 L1532 632 L1546 686 L1416 692 Z" fill="#6e4c30"/>
-    <path d="M1446 648 L1470 670 M1500 648 L1480 672" fill="none" stroke-width="10" stroke-linecap="round"/>
-    <path d="M1474 648 Q1450 612 1476 580 Q1476 606 1494 616 Q1510 598 1502 574 Q1530 608 1502 648 Z" fill="url(#ember)"/>
+  <!-- fire pit, fully inside the cave wall -->
+  <g stroke="#1a120c" stroke-linejoin="round">
+    <path d="M1408 644 L1522 636 L1536 698 L1396 704 Z" fill="#1a120c" stroke="none" transform="translate(7 8)"/>
+    <path d="M1402 636 L1516 628 L1530 690 L1390 696 Z" fill="#4a3122" stroke-width="8"/>
+    <path d="M1418 664 L1500 646 M1430 676 L1508 654" fill="none" stroke="#6e4c30" stroke-width="10" stroke-linecap="round"/>
+    <path d="M1462 638 Q1430 602 1452 566 Q1454 592 1472 600 Q1492 574 1484 544 Q1512 590 1496 638 Z" fill="#ee7048" stroke-width="7"/>
+    <path d="M1460 634 Q1442 606 1458 580 Q1460 598 1472 602 Q1486 584 1480 566 Q1500 598 1488 632 Z" fill="#f2a33a" stroke-width="5"/>
+    <path d="M1460 630 Q1452 612 1462 596 Q1464 608 1472 610 Q1480 600 1476 590 Q1488 606 1478 628 Z" fill="#ffd889" stroke-width="4"/>
   </g>
-  <!-- teacher pointing at the cabinet -->
-  <g transform="translate(1080 512)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+  <!-- teacher pointing at the cabinet: upper arm behind the tunic, forearm out in front -->
+  <g transform="translate(1030 478) scale(1.22)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="#1a120c" stroke="none">
+      <circle cx="7" cy="9" r="42"/>
+      <path d="M-25 51 Q7 35 39 51 L53 151 L-39 151 Z"/>
+    </g>
+    <path d="M28 48 L52 68" fill="none" stroke-width="16"/>
+    <path d="M28 48 L52 68" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M52 68 L72 34" fill="none" stroke-width="16"/>
+    <path d="M52 68 L72 34" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="72" cy="34" r="9" fill="#c9a06f" stroke-width="4"/>
     <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
     <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 32 14 22" fill="none" stroke-width="5"/>
-    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
-    <path d="M30 42 L68 4 L96 -30" fill="none" stroke="#1a120c" stroke-width="36" stroke-linejoin="round" stroke-linecap="round"/>
-    <path d="M30 42 L68 4 L96 -30" fill="none" stroke="#c9a06f" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="102" cy="-36" r="12" fill="#c9a06f"/>
     <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
   </g>
-  <!-- second teacher beside the cabinet -->
-  <g transform="translate(1236 516)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+  <!-- second teacher cradling a ball: upper arms behind the tunic, forearms and hands in front -->
+  <g transform="translate(1262 480) scale(1.18)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="#1a120c" stroke="none">
+      <circle cx="6" cy="8" r="40"/>
+      <path d="M-24 48 Q6 32 36 48 L50 148 L-38 148 Z"/>
+    </g>
+    <path d="M-26 50 L-44 72 M26 50 L44 72" fill="none" stroke-width="16"/>
+    <path d="M-26 50 L-44 72 M26 50 L44 72" fill="none" stroke="#c9a06f" stroke-width="9"/>
     <circle cx="0" cy="0" r="40" fill="#c9a06f"/>
     <path d="M-38 -10 Q-32 -56 0 -56 Q32 -56 40 -10 Q22 -26 8 -18 Q0 -32 -12 -18 Q-26 -26 -38 -10 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 30 14 22" fill="none" stroke-width="5"/>
     <path d="M-30 40 Q0 24 30 40 L44 140 L-44 140 Z" fill="#ee7048"/>
-    <path d="M-26 56 L-12 88 M26 56 L12 88" fill="none" stroke="#1a120c" stroke-width="32"/>
-    <path d="M-26 56 L-12 88 M26 56 L12 88" fill="none" stroke="#c9a06f" stroke-width="20"/>
-    <circle cx="0" cy="92" r="19" fill="#f2a33a" stroke="#1a120c" stroke-width="7"/>
+    <circle cx="0" cy="92" r="17" fill="#f2a33a" stroke-width="7"/>
+    <path d="M-44 72 L-12 86 M44 72 L12 86" fill="none" stroke-width="16"/>
+    <path d="M-44 72 L-12 86 M44 72 L12 86" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="-12" cy="86" r="8" fill="#c9a06f" stroke-width="4"/>
+    <circle cx="12" cy="86" r="8" fill="#c9a06f" stroke-width="4"/>
     <path d="M-26 140 L-32 184 M26 140 L32 184" fill="none" stroke-width="14"/>
+    <path d="M-26 140 L-32 184 M26 140 L32 184" fill="none" stroke="#c9a06f" stroke-width="8"/>
   </g>
 </g>
 </svg>

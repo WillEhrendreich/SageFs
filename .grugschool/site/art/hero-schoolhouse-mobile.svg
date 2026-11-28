@@ -4,8 +4,7 @@
 </defs>
 <rect width="1600" height="720" fill="#1a120c"/>
 <!-- the left half stays empty: no marks, no contour lines, no dots -->
-<rect width="800" height="640" fill="#1a120c"/>
-<g transform="translate(-588 15) scale(.82)">
+<g transform="translate(-710 -22) scale(.92)">
   <path d="M830 720 L826 300 Q834 196 926 122 Q1018 48 1136 38 Q1262 26 1380 90 Q1510 160 1540 300 L1584 720 Z" fill="#332317" stroke="#1a120c" stroke-width="14" stroke-linejoin="round"/>
   <path d="M876 720 L872 326 Q880 228 962 160 Q1044 92 1148 84 Q1258 76 1360 132 Q1466 190 1492 320 L1528 720 Z" fill="#20160f" stroke="#9a7048" stroke-width="7" stroke-linejoin="round"/>
   <ellipse cx="1290" cy="470" rx="280" ry="260" fill="url(#torch)"/>
@@ -57,39 +56,45 @@
     <path d="M1460 634 Q1442 606 1458 580 Q1460 598 1472 602 Q1486 584 1480 566 Q1500 598 1488 632 Z" fill="#f2a33a" stroke-width="5"/>
     <path d="M1460 630 Q1452 612 1462 596 Q1464 608 1472 610 Q1480 600 1476 590 Q1488 606 1478 628 Z" fill="#ffd889" stroke-width="4"/>
   </g>
-  <!-- teacher pointing at the cabinet, arm bent at the elbow -->
-  <g transform="translate(1080 478) scale(1.22)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+  <!-- teacher pointing at the cabinet: upper arm behind the tunic, forearm out in front -->
+  <g transform="translate(1030 478) scale(1.22)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
     <g fill="#1a120c" stroke="none">
       <circle cx="7" cy="9" r="42"/>
       <path d="M-25 51 Q7 35 39 51 L53 151 L-39 151 Z"/>
     </g>
+    <path d="M28 48 L52 68" fill="none" stroke-width="16"/>
+    <path d="M28 48 L52 68" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M52 68 L72 34" fill="none" stroke-width="16"/>
+    <path d="M52 68 L72 34" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="72" cy="34" r="9" fill="#c9a06f" stroke-width="4"/>
     <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
     <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 32 14 22" fill="none" stroke-width="5"/>
-    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
-    <path d="M30 44 L44 6 L82 -26" fill="none" stroke-width="36"/>
-    <path d="M30 44 L44 6 L82 -26" fill="none" stroke="#c9a06f" stroke-width="22"/>
-    <circle cx="88" cy="-32" r="12" fill="#c9a06f"/>
     <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
     <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
   </g>
-  <!-- second teacher carrying a ball, arms bent at the elbows -->
+  <!-- second teacher cradling a ball: upper arms behind the tunic, forearms and hands in front -->
   <g transform="translate(1262 480) scale(1.18)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
     <g fill="#1a120c" stroke="none">
       <circle cx="6" cy="8" r="40"/>
       <path d="M-24 48 Q6 32 36 48 L50 148 L-38 148 Z"/>
     </g>
+    <path d="M-26 50 L-44 72 M26 50 L44 72" fill="none" stroke-width="16"/>
+    <path d="M-26 50 L-44 72 M26 50 L44 72" fill="none" stroke="#c9a06f" stroke-width="9"/>
     <circle cx="0" cy="0" r="40" fill="#c9a06f"/>
     <path d="M-38 -10 Q-32 -56 0 -56 Q32 -56 40 -10 Q22 -26 8 -18 Q0 -32 -12 -18 Q-26 -26 -38 -10 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 30 14 22" fill="none" stroke-width="5"/>
     <path d="M-30 40 Q0 24 30 40 L44 140 L-44 140 Z" fill="#ee7048"/>
-    <path d="M-26 56 L-42 76 L-16 92 M26 56 L42 76 L16 92" fill="none" stroke-width="32"/>
-    <path d="M-26 56 L-42 76 L-16 92 M26 56 L42 76 L16 92" fill="none" stroke="#c9a06f" stroke-width="20"/>
-    <circle cx="0" cy="94" r="19" fill="#f2a33a" stroke-width="7"/>
+    <circle cx="0" cy="92" r="17" fill="#f2a33a" stroke-width="7"/>
+    <path d="M-44 72 L-12 86 M44 72 L12 86" fill="none" stroke-width="16"/>
+    <path d="M-44 72 L-12 86 M44 72 L12 86" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="-12" cy="86" r="8" fill="#c9a06f" stroke-width="4"/>
+    <circle cx="12" cy="86" r="8" fill="#c9a06f" stroke-width="4"/>
     <path d="M-26 140 L-32 184 M26 140 L32 184" fill="none" stroke-width="14"/>
     <path d="M-26 140 L-32 184 M26 140 L32 184" fill="none" stroke="#c9a06f" stroke-width="8"/>
   </g>
