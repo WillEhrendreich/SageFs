@@ -17,3 +17,11 @@ The worker already keeps the session out of the daemon. The isolated host adds t
 ## q-fsihost-spawn
 
 `IsolatedFsiSession` builds the options and calls start; `FsiHostClient` answers by launching the host DLL with dotnet as a child process of the worker and handing the running host back to be attached. Nothing in the chain loads the host into the worker's own process.
+
+## q-worker-slow-build
+
+The manager publishes a query snapshot after each command. Dashboard and SSE reads take that snapshot, so one worker's slow build stays on the write path and does not hold up a read. No extra host appears for a slow build.
+
+## q-host-not-daemon
+
+Starting a worker only names the first child process. `FsiHostClient.start` launches the host DLL as a child of the worker, and the isolated host is the process that runs FSI and holds user code. The daemon that starts the worker does not evaluate submissions.

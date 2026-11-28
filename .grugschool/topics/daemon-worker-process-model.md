@@ -1,6 +1,5 @@
 ---
 tier: 1
-status: verified
 class: architectural-interpretation
 concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs

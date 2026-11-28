@@ -13,7 +13,7 @@ tools: proof, grill, quiz-why
 
 two FSharp.Core files can carry the same version and still hold different members. the project's debug build can call a TaskBuilderBase.Using overload that the host's copy lacks, and the first core loaded in the process wins (SageFs.Core/IsolatedFsiSession.fs:161#BUILD). detectFSharpCoreMismatchWith uses file length as the cheap proof that two builds differ. an unreadable file or equal lengths returns None (SageFs.Core/IsolatedFsiSession.fs:183#positive).
 
-the decisive line is SageFs.Core/IsolatedFsiSession.fs:191#hostLen.
+the mismatch signal is at SageFs.Core/IsolatedFsiSession.fs:191#hostLen.
 
 ```proof
 sed -n '190,197p' SageFs.Core/IsolatedFsiSession.fs
@@ -30,7 +30,7 @@ sed -n '190,197p' SageFs.Core/IsolatedFsiSession.fs
 
 a file-size difference proves that the builds differ. it does not prove that the project calls a missing member. missingMethodKeys subtracts the host's public and family method keys from the project's keys (SageFs.Core/IsolatedFsiSession.fs:315#posture). rewriteReferenceWith redirects only call sites whose declaring type scopes to FSharp.Core and whose normalized signature belongs to that set (SageFs.Core/IsolatedFsiSession.fs:350#Scoping, SageFs.Core/IsolatedFsiSession.fs:403#Set.contains).
 
-the decisive line is SageFs.Core/IsolatedFsiSession.fs:403#Set.contains.
+the retarget rule turns on SageFs.Core/IsolatedFsiSession.fs:403#Set.contains.
 
 ```proof
 sed -n '390,409p' SageFs.Core/IsolatedFsiSession.fs
@@ -59,7 +59,7 @@ sed -n '390,409p' SageFs.Core/IsolatedFsiSession.fs
 
 the metadata shape decides whether a call is found. Cecil renders a generic parameter by name in a MethodDefinition and by position in a MethodReference, so normalizeTypeName maps both to positional keys (SageFs.Core/IsolatedFsiSession.fs:282#POSITION). F# puts task { use ... } inside compiler-generated nested closure classes, so allTypes walks NestedTypes as well as top-level types (SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition).
 
-the decisive line is SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition.
+the nested walk begins at SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition.
 
 ```proof
 sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
@@ -82,7 +82,7 @@ sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
 
 a rewritten call can still be inlined by FCS against the caller's ambient core. when any call is retargeted, the rewrite removes FSharpOptimizationCompressedData resources and keeps the signature resources that type checking needs (SageFs.Core/IsolatedFsiSession.fs:450#List.exists). the renamed assembly then enters through a --lib search directory, which keeps it out of FCS's explicit references while the CLR resolves it at run time (SageFs.Core/IsolatedFsiSession.fs:234#avoids).
 
-the decisive line is SageFs.Core/IsolatedFsiSession.fs:450#List.exists.
+the hint strip sits at SageFs.Core/IsolatedFsiSession.fs:450#List.exists.
 
 ```proof
 sed -n '445,455p' SageFs.Core/IsolatedFsiSession.fs
@@ -126,7 +126,7 @@ read `fsharp-core-variant` first for the SDK core and the FSharp.Core variant. t
 2. find the Using signature in missingMethodKeys, then retarget that call alone.
 3. strip the optimization hints, write the shadow assembly, and add its directory to LibPaths.
 
-the decisive line is SageFs.Core/ActorCreation.fs:148#IsolatedFsiSession.prepareHost.
+the shadow handoff starts at SageFs.Core/ActorCreation.fs:148#IsolatedFsiSession.prepareHost.
 
 ```proof
 sed -n '145,152p' SageFs.Core/ActorCreation.fs
@@ -141,7 +141,7 @@ sed -n '145,152p' SageFs.Core/ActorCreation.fs
     | _ -> sln, IsolatedFsiSession.noPreparation
 ```
 
-the decisive line is SageFs.Core/IsolatedFsiSession.fs:538#ProjectFSharpCoreIdentity.RewriteResult.Rewritten.
+the write lands at SageFs.Core/IsolatedFsiSession.fs:538#ProjectFSharpCoreIdentity.RewriteResult.Rewritten.
 
 ```proof
 sed -n '538,547p' SageFs.Core/IsolatedFsiSession.fs
