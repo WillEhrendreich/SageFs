@@ -2,6 +2,9 @@
 tier: 4
 concepts: checkout-marker-boundary, deep-route-without-fallback, session-availability-states, warming-is-not-gone
 covers: SageFs.Core/Checkout.fs, SageFs/McpSessionRouting.fs
+already: You know a git worktree is a full checkout whose admin file points at the main repository.
+learns: This page reads checkout classification and session routing, so you can say which marker a worktree matches, when a deep route is refused, and why warming is not gone.
+tools: proof, grill, quiz-why
 ---
 
 # a worktree is a session boundary

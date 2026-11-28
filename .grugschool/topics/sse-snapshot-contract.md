@@ -3,6 +3,9 @@ tier: 3
 requires: daemon-worker-model
 concepts: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps
 covers: docs/architecture-decisions.md, SageFs/Dashboard.fs, SageFs.Tests/SseParityTests.fs
+already: You know the daemon serves clients over HTTP and SSE.
+learns: This page reads the snapshot contract and the parity tests, so you can say how a late joiner catches up and why a named gap stays visible until someone closes it.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # a late SSE client needs a snapshot and a named gap list

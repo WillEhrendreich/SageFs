@@ -3,6 +3,9 @@ tier: 5
 requires: present-seats
 concepts: bounded-rows, overflow-line
 covers: SageFs.Core/Features/CohortBoundedView.fs, SageFs.Tests/CohortPanelTests.fs
+already: You know the cohort panel counts present seats, not every member it has seen.
+learns: This page reads the cohort bounded view, so you can say what the row cap hides, why the header keeps the true total, and what the overflow line owes a reader.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # lists keep the true total and draw a bounded ten

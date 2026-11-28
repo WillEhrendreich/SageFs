@@ -3,6 +3,9 @@ tier: 4
 requires: shared-wire-boundary
 concepts: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval
 covers: SageFs.Core/FsiSession.fs, SageFs.Core/RemoteFsiSession.fs
+already: You know the wire contract the daemon and its host share, and that nothing above it touches a compiler-service type.
+learns: This page reads the worker-facing IFsiSession port, so you can trace an evaluation from the worker's session port to the isolated host that runs it and say who may interrupt it.
+tools: proof, grill, quiz-why, demon-watch, claim, fit-map
 breadth: component
 depth: mechanism
 competency: trace an evaluation from the worker's session port to the isolated host that runs it, and say who may interrupt it

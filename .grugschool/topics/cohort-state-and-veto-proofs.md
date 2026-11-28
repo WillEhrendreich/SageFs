@@ -2,6 +2,9 @@
 tier: 5
 concepts: presence-before-authority, typed-conductor-vacancy, claim-fence-ownership, veto-standing-and-state, bounded-proof-with-twins
 covers: SageFs.Core/Cohort.fs, SageFs.Simulation/CohortSpec.fs, SageFs.Simulation/CohortVacancySpec.fs, SageFs.Simulation/CohortVetoSpec.fs
+already: You can read F# discriminated unions and record types in the core.
+learns: This page reads Cohort's state rules and their simulations, so you can say how presence gates authority, what a conductor vacancy records, and what standing a veto needs.
+tools: proof, grill, quiz-why
 ---
 
 # cohort authority lives in state that can tell the truth

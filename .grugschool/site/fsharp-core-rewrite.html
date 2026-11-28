@@ -35,6 +35,15 @@
 </div>
 <h1 id="issue-141-needs-a-narrow-rewrite-on-the-shadow-copy">issue 141 needs a narrow rewrite on the shadow copy</h1>
 <p class="meta"><span class="tag">distinguished grug (level 6 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: same-version-mismatch, selective-member-rewrite, metadata-shape-traps, nested-closure-walk, inline-hint-removal, shadow-copy-libpath</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know FSharp.Core is the assembly every F# program loads, and the first core in the process wins.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the FSharp.Core rewrite in IsolatedFsiSession, so you can say why two same-version cores differ, what the rewrite edits, and which metadata shapes refuse it.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>

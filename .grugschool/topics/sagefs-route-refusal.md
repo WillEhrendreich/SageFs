@@ -3,6 +3,9 @@ tier: 4
 requires: connection-retarget
 concepts: name-the-session, eval-refusal
 covers: SageFs/DashboardTypes.fs, SageFs/DashboardRequests.fs
+already: You know each browser tab targets its own session through the viewing signal.
+learns: This page reads the mutating routes and the Evaluate click, so you can say why an ambiguous session is refused by name and why the code stays in the box.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # a mutating route names its session, or it refuses with the candidates

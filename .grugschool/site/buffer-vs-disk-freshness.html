@@ -35,6 +35,16 @@
 </div>
 <h1 id="buffer-text-and-disk-freshness-answer-different-questions">buffer text and disk freshness answer different questions</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state</span><span class="tag">needs: daemon-worker-model, watcher-single-owner</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know each session has its own worker and that one mailbox owns the file watcher.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the buffer and source-state paths, so you can say what an unsaved buffer evaluation uses, what the disk verdict reads, and what a failed eval leaves untouched.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-fit-map">why grug give the fit map</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>

@@ -3,6 +3,9 @@ tier: 4
 requires: daemon-worker-model
 concepts: watcher-single-owner, directory-claim-attribution, watcher-edge-bounds
 covers: SageFs.Core/LiveTestWatcherCore.fs, SageFs/DaemonMode.fs, SageFs.Core/Timeouts.fs
+already: You know each session has its own worker and the daemon receives file events from a watcher.
+learns: This page reads the watcher mailbox, so you can say why one owner holds the watcher state, how a directory claim attributes a reload, and where the watcher's bounds sit.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # one mailbox owns every live-test file watch

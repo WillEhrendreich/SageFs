@@ -35,6 +35,16 @@
 </div>
 <h1 id="one-mailbox-owns-every-live-test-file-watch">one mailbox owns every live-test file watch</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: watcher-single-owner, directory-claim-attribution, watcher-edge-bounds</span><span class="tag">needs: daemon-worker-model</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know each session has its own worker and the daemon receives file events from a watcher.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the watcher mailbox, so you can say why one owner holds the watcher state, how a directory claim attributes a reload, and where the watcher's bounds sit.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-fit-map">why grug give the fit map</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>

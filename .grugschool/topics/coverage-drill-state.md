@@ -3,6 +3,9 @@ tier: 5
 requires: readable-rectangles, panel-presence
 concepts: drill-signal, coverage-rectangles
 covers: SageFs/DashboardFragments.fs, SageFs.Core/Features/Treemap.fs
+already: You know how the dashboard draws readable test-status rectangles and how a panel decides shown, hidden or quiet.
+learns: This page reads the coverage drill, so you can say why coverage gets its own rectangle renderer and how a click drills down without a round trip.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # coverage packs a hierarchy, and one per-session signal picks the drill level

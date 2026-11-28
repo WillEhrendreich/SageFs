@@ -3,6 +3,9 @@ tier: 5
 requires: native-binder-boundary
 concepts: debug-hold-liveness, silent-host-bound
 covers: SageFs.Core/DebugTestRequest.fs, docs/LIVE_TESTING_GUIDE.md
+already: You know how a session's host is adopted into a private root before it starts.
+learns: This page reads the debug hold's lifetimes, so you can say why a confirming build uses a throwaway worker and what a silent host does to a ticket.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # a debug ticket belongs to one living host

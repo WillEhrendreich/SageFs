@@ -3,6 +3,9 @@ tier: 4
 requires: one-morph
 concepts: escape-once, user-text-type
 covers: SageFs/DashboardSinks.fs
+already: You know the dashboard's main region is server-rendered and morphed into place.
+learns: This page reads the encoding sinks, so you can say why outside text has its own type and why HTML, attribute and JavaScript contexts escape differently.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # outside text crosses one named sink for the context it reaches

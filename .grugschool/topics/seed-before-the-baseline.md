@@ -3,6 +3,9 @@ tier: 3
 requires: oracle-verdict
 concepts: seed-before-baseline, exact-seed, tagged-diff, build-noise
 covers: scripts/lemmings/LemRun/Workspace.fs, scripts/lemmings/LemRun/Env.fs
+already: You know the oracle decides a run's verdict outside the sandbox.
+learns: This page reads the workspace setup, so you can say why the seed lands before the baseline commit and what the tagged diff counts as the lemming's work.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # seed the task before the baseline

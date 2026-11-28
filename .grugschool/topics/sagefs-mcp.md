@@ -3,6 +3,9 @@ tier: 5
 requires: one-message, effect-edge
 concepts: worker-per-session, typed-refusal, call-time-tool-gate, connection-identity, fanout-ledger
 covers: SageFs/Mcp.fs, SageFs/McpAmbientCaller.fs, SageFs/McpTools.fs, SageFs/McpServer.fs, SageFs.Core/McpFanout.fs, SageFs.Core/MemberTable.fs
+already: You know daemon state changes enter as one message and effects cross one injected edge.
+learns: This page reads the MCP layer, so you can say why tool work routes into a worker, how the call-time gate composes, and what the fan-out ledger judges.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # tool calls route to workers with typed refusals

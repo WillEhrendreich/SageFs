@@ -3,6 +3,9 @@ tier: 5
 requires: one-morph, browser-state-shell, connection-retarget
 concepts: heartbeat-proof, snapshot-cache-guard
 covers: SageFs/DashboardConnection.fs, SageFs/Dashboard.fs, SageFs.Tests/SnapshotRenderGuardTests.fs
+already: You know the dashboard renders one morphed main region and a tab targets its own session.
+learns: This page reads the dashboard stream, so you can say how a late heartbeat is probed before it is believed and why an identical snapshot skips the render.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the stream proves life, and the snapshot cache keeps its guard

@@ -3,6 +3,9 @@ tier: 5
 requires: one-morph, browser-state-shell, panel-presence
 concepts: present-seats, holder-lookup
 covers: SageFs/DashboardFragments.fs, SageFs.Tests/CohortPanelTests.fs
+already: You know the dashboard renders one morphed main region and how a panel decides shown, hidden or quiet.
+learns: This page reads the cohort panel's counts, so you can say why present seats and claim-holder lookups answer two different questions with two bounds.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the panel counts present seats, and the ledger keeps history

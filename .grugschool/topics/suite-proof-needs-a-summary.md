@@ -3,6 +3,9 @@ tier: 3
 requires: oracle-verdict
 concepts: passing-summary, protected-tests, unfiltered-run
 covers: scripts/lemmings/oracles/RingBufferOracle/Program.fs, scripts/lemmings/LemScore.Tests/OracleTests.fs
+already: You know an oracle, not a model's report, owns a run's verdict.
+learns: This page reads the suite oracle, so you can reject an exit-code-only proof by reading the run's exit, summary and protection conditions.
+tools: proof, grill, quiz-why, claim, fit-map
 breadth: component
 depth: implementation
 competency: reject an exit-code-only proof by reading the run's exit, summary and protection conditions

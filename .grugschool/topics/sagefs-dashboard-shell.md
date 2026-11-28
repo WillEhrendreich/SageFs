@@ -3,6 +3,9 @@ tier: 4
 requires: one-message, effect-edge
 concepts: one-morph, browser-state-shell
 covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs
+already: You know every daemon state change enters as one message and effects stay as data until one edge runs them.
+learns: This page reads the dashboard's shell and main region, so you can say what a morph may touch and which browser-owned state sits outside it.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the server renders one main region, and the shell keeps the browser's state

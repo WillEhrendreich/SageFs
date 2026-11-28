@@ -2,6 +2,9 @@
 tier: 5
 concepts: request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission
 covers: SageFs.Core/FsiHostClient.fs, SageFs.Core/FsiHostCrash.fs
+already: You know the FSI host runs as a separate process the worker supervises.
+learns: This page reads the host client's dispatch and read loop, so you can say how a call is routed by id, how a host ends or recovers silently, and what admission bounds.
+tools: proof, grill, quiz-why
 ---
 
 # a request owns its id, its cancel, and its ending

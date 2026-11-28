@@ -2,6 +2,9 @@
 tier: 4
 concepts: sdk-pinned-host, host-last-used-marker
 covers: SageFs.Core/FsiHostBuild.fs
+already: You know each session's FSI host is built as its own small project from the project's SDK and sources.
+learns: This page reads the host build cache, so you can say what the cache key hashes, why roll-forward is disabled, and what the last-used marker records.
+tools: proof, grill, quiz-why, demon-watch
 ---
 
 # cache the host by SDK and source, then record its last use

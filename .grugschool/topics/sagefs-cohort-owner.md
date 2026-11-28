@@ -3,6 +3,9 @@ tier: 5
 requires: present-seats, one-message
 concepts: owner-subscription, scoped-events
 covers: SageFs/DaemonMode.fs
+already: You know the cohort panel counts present seats and that daemon state changes enter as one message.
+learns: This page reads the cohort owner registry's subscriptions, so you can say why the daemon's own owner is subscribed by hand and why lease renewals stay quiet.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the owner seeded before the hook gets its subscription by hand

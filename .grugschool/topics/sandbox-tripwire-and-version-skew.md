@@ -3,6 +3,9 @@ tier: 4
 requires: oracle-verdict, pure-classification
 concepts: process-sandbox, daemon-code-limit, path-tripwire, strict-containment, version-skew
 covers: scripts/lemmings/LemRun/Sandbox.fs, scripts/lemmings/LemRun/Bridge.fs, scripts/lemmings/LemScore/Provenance.fs, scripts/lemmings/LemScore.Tests/ProvenanceTests.fs, scripts/lemmings/LemScore/Summary.fs
+already: You know a run's verdict is classified from measured facts with the oracle's own output first.
+learns: This page reads the sandbox and the provenance scanner, so you can say what the bubblewrap wall covers, what a path tripwire claims, and how version skew is refused.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the sandbox walls processes while the daemon keeps owner access

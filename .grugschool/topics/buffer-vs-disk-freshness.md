@@ -3,6 +3,9 @@ tier: 4
 requires: daemon-worker-model, watcher-single-owner
 concepts: unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state
 covers: SageFs.Core/WorkerProtocol.fs, SageFs.Host/WorkerMain.fs, SageFs/SourceStateProbe.fs, SageFs.Core/Features/SourceState.fs
+already: You know each session has its own worker and that one mailbox owns the file watcher.
+learns: This page reads the buffer and source-state paths, so you can say what an unsaved buffer evaluation uses, what the disk verdict reads, and what a failed eval leaves untouched.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # buffer text and disk freshness answer different questions

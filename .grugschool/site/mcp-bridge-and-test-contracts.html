@@ -35,6 +35,16 @@
 </div>
 <h1 id="mcp-must-answer-once-and-mean-what-it-says">mcp must answer once and mean what it says</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know MCP tools reach the daemon through a stdio bridge and a daemon restart breaks an in-memory session id.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the stdio bridge and the run_tests receipt, so you can say when one heal is legal, what a receipt's verdict tokens carry, and why a green exit is not trusted alone.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-demon-watch">why grug give the demon watch</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/Features/TestRunReceipt.fs</code>:</p><ul><li>reflection in 8 places (line 700, 702, 703 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 

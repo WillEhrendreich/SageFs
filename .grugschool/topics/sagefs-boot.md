@@ -2,6 +2,9 @@
 tier: 3
 concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
 covers: SageFs/Program.fs, SageFs.Core/DaemonPort.fs, SageFs.Core/OrphanTempDirSweep.fs, SageFs/DaemonMode.fs
+already: You know which processes SageFs runs and that the dashboard, MCP agents and editor integrations are clients of one daemon.
+learns: This page follows boot from the settings snapshot through the one-port rule and closed verbs to the fail-closed temp sweep, so you can predict what a too-early read captures.
+tools: proof, grill, quiz-why, claim
 breadth: subsystem
 depth: mechanism
 competency: predict what a too-early read captures at boot, and say why the port rule and the temp sweep fail closed
