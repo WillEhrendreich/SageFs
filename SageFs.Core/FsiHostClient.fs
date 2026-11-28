@@ -403,10 +403,14 @@ type FsiHostSession
   /// Choose how much of a class the live-values walk may run, from now on. Answers with the mode the host now holds.
   member _.SetWalkMode(mode: SageFs.Features.LiveValueTree.WalkMode) : Async<HostCall<SageFs.Features.LiveValueTree.WalkMode>> =
     async {
-      match! roundTrip CancellationToken.None (fun id -> SetWalkMode(id, mode)) with
-      | Got(WalkModeSet(_, held)) -> return Answered held
-      | Got other -> return HostGone(unexpected "set walk mode" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
+      // A click calls Ensure before it evaluates the member, so an unbounded mode call here hangs the click before
+      // the member's own deadline ever starts. Bound it with the same ceiling as the evaluation.
+      match! roundTripWithin Timeouts.memberHostCeiling (fun id -> SetWalkMode(id, mode)) with
+      | SilentHost.WaitEnd.Replied(WalkModeSet(_, held)) -> return Answered held
+      | SilentHost.WaitEnd.Replied other -> return HostGone(unexpected "set walk mode" other)
+      | SilentHost.WaitEnd.NoAnswer ->
+        return HostGone(sprintf "the host did not answer the walk mode within %dms" (int Timeouts.memberHostCeiling.TotalMilliseconds))
+      | SilentHost.WaitEnd.HostGone reason -> return HostGone reason
     }
 
   /// Diagnostics for a snippet checked against the session's current state.
