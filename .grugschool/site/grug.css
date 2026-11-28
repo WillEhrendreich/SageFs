@@ -589,3 +589,12 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .adr-overturned p { max-width: 72ch; }
 :root[data-theme="day"] .adr-overturned { background: #f3e4d8; border-color: #a4583c; }
 :root[data-theme="day"] .adr-overturned > h2 { color: #8a3418; }
+
+/* An overturned decision stays in the document as history. The dashed edge and muted label keep it apart from the decisions that still hold. */
+.overturned-decision { margin: 2rem 0 1.4rem; padding: 1rem 1.3rem 1.2rem; background: var(--rock-2); border: 2px dashed var(--clay); border-radius: var(--stone-2); }
+.overturned-decision > h2 { margin-top: 0; color: var(--bone-2); }
+.overturned-decision p { max-width: 72ch; }
+.overturned-label { margin: 0 0 .8rem; font: 700 .78rem/1.4 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--clay); }
+:root[data-theme="day"] .overturned-decision { background: var(--cave-2); border-color: var(--fire); }
+:root[data-theme="day"] .overturned-decision > h2 { color: var(--bone); }
+:root[data-theme="day"] .overturned-label { color: var(--fire); }

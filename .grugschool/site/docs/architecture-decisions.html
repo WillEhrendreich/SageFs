@@ -123,12 +123,13 @@ interfaces still uses module composition internally.</p>
 <p><strong>What would change this</strong>: Runtime plugin loading (for example, third-party test framework
 adapters loaded from NuGet) might call for a minimal interface for the plugin contract. For
 now, all providers are statically composed.</p>
-<section class="adr-overturned">
 <h2 id="overturned-decisions">Overturned decisions</h2>
 <p>These records no longer describe the repository. They stay here to explain why the code changed.</p>
-<h3 id="sagetui-migration-elm-architecture-for-terminal-ui-overturned">SageTUI Migration (Elm Architecture for Terminal UI) — overturned</h3>
+<section class="overturned-decision">
+<p class="overturned-label">OVERTURNED — do not use as current architecture</p>
+<h2 id="sagetui-migration-elm-architecture-for-terminal-ui-overturned">SageTUI Migration (Elm Architecture for Terminal UI) — overturned</h2>
 <p><strong>Status: overturned.</strong> The built-in terminal client was removed. <code>sagefs tui</code> no longer carries a legacy renderer, so the migration decision below is history.</p>
-<p><strong>Why it changed:</strong> the client behind the fallback was orphaned, and the old renderer was retired with the other legacy clients. Keeping a second terminal pipeline cost more than it returned.</p>
+<p><strong>Reason:</strong> the client behind the fallback was orphaned, and the old renderer was retired with the other legacy clients. Keeping a second terminal pipeline cost more than it returned.</p>
 <p><strong>Changed in:</strong> <code>e4a7d51f</code> deleted the legacy TUI client; <code>51345ff0</code> retired the legacy clients.</p>
 <p><strong>Decision</strong>: The terminal UI was rebuilt from imperative mutable code (~457 lines of <code>CellGrid.rent</code>
 → <code>Screen.drawWith</code> → <code>AnsiEmitter.emit</code>) to SageTUI's Elm Architecture (~736 lines of
@@ -151,9 +152,11 @@ SIMD-accelerated cell diffing, and frame scheduling.</p>
 about locally: you can understand <code>update</code> without understanding <code>view</code>, and vice versa.</p>
 <p><strong>Legacy fallback</strong>: <code>sagefs tui --legacy-tui</code> preserves the old renderer. It will be removed
 once the SageTUI client reaches feature parity and is stable enough.</p>
-<h3 id="dual-renderer-tui-raylib-gui-overturned">Dual Renderer (TUI + Raylib GUI) — overturned</h3>
+<!-- overturned: ADR-5 -->
+</section>
+<h2 id="dual-renderer-tui-raylib-gui-overturned">Dual Renderer (TUI + Raylib GUI) — overturned</h2>
 <p><strong>Status: overturned.</strong> The Raylib GUI no longer ships, so there is no second renderer to share a grid abstraction with.</p>
-<p><strong>Why it changed:</strong> the GUI client was removed from the repository. The shared pipeline solved a parity problem that no longer exists.</p>
+<p><strong>Reason:</strong> the GUI client was removed from the repository. The shared pipeline solved a parity problem that no longer exists.</p>
 <p><strong>Changed in:</strong> <code>2f3e8337</code> removed the Raylib GUI.</p>
 <p><strong>Decision</strong>: TUI and Raylib GUI share the same <code>Cell[,]</code> grid abstraction and <code>Screen.draw</code>
 pipeline. Backend-specific code (ANSI emission vs Raylib draw calls) is isolated to emitters.</p>
@@ -170,7 +173,6 @@ pipeline means:</p>
 things terminals can't, like alpha blending, smooth scrolling, and sub-character
 positioning. This limitation is accepted for the sake of parity, and Raylib-only features
 (font zoom, text selection) are added as extras on top of the shared pipeline.</p>
-</section>
 
 </div>      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

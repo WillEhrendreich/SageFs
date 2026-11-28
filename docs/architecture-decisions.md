@@ -132,17 +132,17 @@ adapters loaded from NuGet) might call for a minimal interface for the plugin co
 now, all providers are statically composed.
 
 
-<section class="adr-overturned">
 
 ## Overturned decisions
 
 These records no longer describe the repository. They stay here to explain why the code changed.
 
-### SageTUI Migration (Elm Architecture for Terminal UI) — overturned
+<!-- overturned: ADR-2 -->
+## SageTUI Migration (Elm Architecture for Terminal UI) — overturned
 
 **Status: overturned.** The built-in terminal client was removed. `sagefs tui` no longer carries a legacy renderer, so the migration decision below is history.
 
-**Why it changed:** the client behind the fallback was orphaned, and the old renderer was retired with the other legacy clients. Keeping a second terminal pipeline cost more than it returned.
+**Reason:** the client behind the fallback was orphaned, and the old renderer was retired with the other legacy clients. Keeping a second terminal pipeline cost more than it returned.
 
 **Changed in:** `e4a7d51f` deleted the legacy TUI client; `51345ff0` retired the legacy clients.
 
@@ -170,11 +170,12 @@ about locally: you can understand `update` without understanding `view`, and vic
 **Legacy fallback**: `sagefs tui --legacy-tui` preserves the old renderer. It will be removed
 once the SageTUI client reaches feature parity and is stable enough.
 
-### Dual Renderer (TUI + Raylib GUI) — overturned
+<!-- overturned: ADR-5 -->
+## Dual Renderer (TUI + Raylib GUI) — overturned
 
 **Status: overturned.** The Raylib GUI no longer ships, so there is no second renderer to share a grid abstraction with.
 
-**Why it changed:** the GUI client was removed from the repository. The shared pipeline solved a parity problem that no longer exists.
+**Reason:** the GUI client was removed from the repository. The shared pipeline solved a parity problem that no longer exists.
 
 **Changed in:** `2f3e8337` removed the Raylib GUI.
 
@@ -194,4 +195,3 @@ things terminals can't, like alpha blending, smooth scrolling, and sub-character
 positioning. This limitation is accepted for the sake of parity, and Raylib-only features
 (font zoom, text selection) are added as extras on top of the shared pipeline.
 
-</section>
