@@ -3585,14 +3585,14 @@ let run
       // `toSha` is `decide`'s FastForward target = the landing's `rebasedHead`
       // (the real commit `Rebase` returned, now that `Verifying` carries base
       // and rebasedHead separately). Fast-forward the integration branch to it.
-      FastForward = fun _landingId toSha ->
+      FastForward = fun _landingId toSha expectedOld ->
         withWorktreeGate <| async {
           match SageFs.McpCohortIntegration.cohortIntegrationRef.Value with
           | None -> return Error "integration not configured — call set_integration_ref first"
           // In the integration worktree, which is a worktree of the repository the integration is for and shares its refs. The
           // daemon's own directory is the repository only when the daemon was started in it: `install-local` starts it in its
           // install folder, and the branch is then "not a git repository" there.
-          | Some binding -> return! Features.CohortGit.fastForwardBranch binding.WorktreePath binding.Branch toSha
+          | Some binding -> return! Features.CohortGit.fastForwardBranch binding.WorktreePath binding.Branch toSha expectedOld
         }
       Notify = fun who event ->
         Log.info "[cohort-landing] notify %s: %A" (MemberTable.MemberId.display who) event

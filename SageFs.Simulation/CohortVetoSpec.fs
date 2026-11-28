@@ -136,7 +136,7 @@ module CohortVetoSpec =
         yield CohortCommand.RebaseCompleted(id, Result.Error [ "cf" ], cohortScope), [||]
       | Some(CohortEffect.ComputeAffected(id, _, _)) -> yield CohortCommand.AffectedComputed(id, [ TestId "t" ], cohortScope), [||]
       | Some(CohortEffect.RunTests(id, _)) -> yield CohortCommand.TestsCompleted(id, [], cohortScope), [||]
-      | Some(CohortEffect.FastForward(id, sha)) -> yield CohortCommand.FastForwardCompleted(id, sha, cohortScope), [||]
+      | Some(CohortEffect.FastForward(id, sha, _)) -> yield CohortCommand.FastForwardCompleted(id, sha, cohortScope), [||]
       | _ -> () ]
 
   // ── State rules ───────────────────────────────────────────────────────────

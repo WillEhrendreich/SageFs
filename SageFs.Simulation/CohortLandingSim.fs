@@ -71,6 +71,9 @@ module CohortLandingSim =
     { Scenario: LandingScenario
       Final: CohortState<Member>
       Verdicts: Map<LandingId, Verdict>
+      /// Where the integration branch ended up after the drained effects. The pure performer resolves a
+      /// `FastForward` effect by moving the branch, so git's half of a landing is visible beside the ledger's.
+      BranchAt: string
       Reducer: string }
 
   /// A reducer under test: the shape of `Cohort.decide` (and the jammed twin).
@@ -120,7 +123,7 @@ module CohortLandingSim =
       // Conflict stops the pipeline at Rebase, so RunTests is never reached for it;
       // treat it as a pass to keep the performer total.
       | Verdict.Conflict -> Some(CohortCommand.TestsCompleted(id, [], scope))
-    | CohortEffect.FastForward(id, toSha) -> Some(CohortCommand.FastForwardCompleted(id, toSha, scope))
+    | CohortEffect.FastForward(id, toSha, _) -> Some(CohortCommand.FastForwardCompleted(id, toSha, scope))
     // A notification drives no state transition in the pure core.
     | CohortEffect.Notify _ -> None
 
@@ -130,18 +133,22 @@ module CohortLandingSim =
   /// is the pure analogue of `CohortOwner`'s dispatch loop — a completion that the
   /// reducer rejects (an out-of-order straggler) is simply dropped, exactly as a
   /// stale completion would be a no-op in production.
-  let private drain (decide: Decide) (verdictOf: LandingId -> Verdict) (state0: CohortState<Member>) (effects0: CohortEffect<Member> list) : CohortState<Member> =
-    let rec loop state effects =
+  let private drain (decide: Decide) (verdictOf: LandingId -> Verdict) (state0: CohortState<Member>) (effects0: CohortEffect<Member> list) : CohortState<Member> * string =
+    let rec loop state branch effects =
       match effects with
-      | [] -> state
+      | [] -> state, branch
       | eff :: rest ->
+        let branch =
+          match eff with
+          | CohortEffect.FastForward(_, toSha, _) -> toSha
+          | _ -> branch
         match completionFor verdictOf eff with
-        | None -> loop state rest
+        | None -> loop state branch rest
         | Some cmd ->
           match decide clock [||] state cmd with
-          | Result.Ok(state', _events, newEffects) -> loop state' (rest @ newEffects)
-          | Result.Error _ -> loop state rest
-    loop state0 effects0
+          | Result.Ok(state', _events, newEffects) -> loop state' branch (rest @ newEffects)
+          | Result.Error _ -> loop state branch rest
+    loop state0 state0.IntegrationHead effects0
 
   /// The landing id `decide` minted for a request — read off the authoritative
   /// `LandingQueued` event rather than reproducing the private id-minting formula.
@@ -167,8 +174,8 @@ module CohortLandingSim =
   /// Member joins always use the real `decide` (setup is not the subject); the
   /// requests and the drain use the reducer under test.
   let private runWith (name: string) (decide: Decide) (scenario: LandingScenario) : LandingTrace =
-    let realStep (state: CohortState<Member>) (cmd: CohortCommand<Member>) : CohortState<Member> =
-      match Cohort.decide clock [||] state cmd with
+    let realStep (state: CohortState<Member>) (entropy: byte[]) (cmd: CohortCommand<Member>) : CohortState<Member> =
+      match Cohort.decide clock entropy state cmd with
       | Result.Ok(state', _, _) -> state'
       | Result.Error e -> failwithf "cohort setup command %A failed unexpectedly: %A" cmd e
 
@@ -176,25 +183,37 @@ module CohortLandingSim =
     let members = scenario.Landings |> List.map (fun l -> l.Requester) |> List.distinct
     let joined =
       members
+      |> List.indexed
       |> List.fold
-        (fun state who -> realStep state (CohortCommand.Join(who, JoinableRole.Implementer, Some(who + "-session"), scope)))
+        (fun state (i, who) -> realStep state (entropyFor scenario.Seed i) (CohortCommand.Join(who, JoinableRole.Implementer, Some(who + "-session"), scope)))
         (CohortState.empty ())
 
-    // 2. request every landing through the reducer under test, recording the id
-    //    decide minted for each so verdicts key off the authoritative id.
+    // 3. request every landing through the reducer under test, recording the id
+    //    decide minted for each so verdicts key off the authoritative id. Each landing takes its own claim: a second
+    //    landing by the same member must not inherit a claim the first one released.
     let afterRequests, kickoffEffects, verdicts =
       scenario.Landings
       |> List.indexed
       |> List.fold
         (fun (state, effs, verds) (i, script) ->
+          let claimed =
+            realStep state (entropyFor scenario.Seed (200 + i))
+              (CohortCommand.AcquireClaim(script.Requester, ClaimScope.File (sprintf "landing-%d.fs" i), "landing-claim", scope))
+          // Use exactly the claim this step minted. An earlier landing by the same member can leave a held claim
+          // behind; presenting it again yields a legitimate StaleClaimFence and says nothing about this pipeline.
+          let newClaims =
+            claimed.Claims
+            |> Map.toList
+            |> List.filter (fun (cid, _) -> not (state.Claims |> Map.containsKey cid))
+            |> List.map (fun (cid, c) -> cid, c.Fence)
           let command =
             CohortCommand.RequestLanding(
               script.Requester,
-              [],
+              newClaims,
               [ sprintf "commit-%s-%d" script.Requester i ],
               sprintf "landing %s #%d" script.Requester i,
               scope)
-          match decide clock (entropyFor scenario.Seed i) state command with
+          match decide clock (entropyFor scenario.Seed i) claimed command with
           | Result.Ok(state', events, newEffects) ->
             match landingIdOf events with
             | Some id -> state', effs @ newEffects, Map.add id script.Verdict verds
@@ -202,13 +221,13 @@ module CohortLandingSim =
           | Result.Error e -> failwithf "RequestLanding for %s failed unexpectedly: %A" script.Requester e)
         (joined, [], Map.empty)
 
-    // 3. drain the pipeline to a fixpoint through the reducer under test.
+    // 4. drain the pipeline to a fixpoint through the reducer under test.
     let verdictOf id =
       match Map.tryFind id verdicts with
       | Some v -> v
       | None -> Verdict.Passes
-    let final = drain decide verdictOf afterRequests kickoffEffects
-    { Scenario = scenario; Final = final; Verdicts = verdicts; Reducer = name }
+    let final, branchAt = drain decide verdictOf afterRequests kickoffEffects
+    { Scenario = scenario; Final = final; Verdicts = verdicts; BranchAt = branchAt; Reducer = name }
 
   /// The PRE-FIX reducer: models the historical queue-jam. A `TestsCompleted` that
   /// reports failures blocks the front-of-queue landing but leaves it at the head
@@ -233,6 +252,35 @@ module CohortLandingSim =
           | _ -> Cohort.decide clk entropy state command
         | None -> Cohort.decide clk entropy state command
       | _ -> Cohort.decide clk entropy state command
+
+  /// The PRE-EARLY-CHECK reducer: releases the backing claim while tests run and then emits the fast-forward anyway,
+  /// exactly what `TestsCompleted` did before the check moved. Everything else delegates to the real `decide`, so
+  /// this twin differs in one decision only. Its trace has a moved branch beside a ledger that says Blocked.
+  let private decideNoEarlyCheck : Decide =
+    fun clk entropy state cmd ->
+      match cmd with
+      | CohortCommand.TestsCompleted(id, [], scope) when state.Queue |> List.tryHead = Some id ->
+        match Map.tryFind id state.Landings with
+        | Some req ->
+          match req.Claims |> List.tryHead with
+          | Some(cid, fence) ->
+            match Cohort.decide clk entropy state (CohortCommand.ReleaseClaim(req.Requester, cid, fence, scope)) with
+            | Result.Ok(released, _, _) ->
+              match Cohort.decide clk entropy released cmd with
+              | Result.Ok(next, events, effects) ->
+                let rebased =
+                  match req.State with
+                  | LandingState.Verifying(_, head, _, _) -> head
+                  | _ -> state.IntegrationHead
+                Result.Ok(next, events, CohortEffect.FastForward(id, rebased, state.IntegrationHead) :: effects)
+              | other -> other
+            | other -> other
+          | None -> Cohort.decide clk entropy state cmd
+        | None -> Cohort.decide clk entropy state cmd
+      | _ -> Cohort.decide clk entropy state cmd
+
+  /// Run through the pre-early-check twin — used to prove GIT-AGREES-WITH-LEDGER has teeth.
+  let runNoEarlyCheck (scenario: LandingScenario) : LandingTrace = runWith "no-early-check-prefix" decideNoEarlyCheck scenario
 
   /// Run through the REAL `Cohort.decide` — the subject under test.
   let run (scenario: LandingScenario) : LandingTrace = runWith "real-Cohort.decide" Cohort.decide scenario

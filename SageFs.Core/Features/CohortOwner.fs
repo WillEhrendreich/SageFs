@@ -100,7 +100,7 @@ module CohortOwner =
     /// maps `Ok` to `TestsCompleted` and `Error` to `VerificationInconclusive`,
     /// so a "couldn't verify" is never silently reported as "everything failed".
     RunTests: string -> TestId list -> Async<Result<TestId list, string>>
-    FastForward: string -> string -> Async<Result<string, string>>
+    FastForward: string -> string -> string -> Async<Result<string, string>>
     Notify: 'm -> CohortEvent<'m> -> unit
   }
 
@@ -121,7 +121,7 @@ module CohortOwner =
       { Rebase = fun _ _ _ -> Async.AwaitTask(TaskCompletionSource<Result<string, string list>>().Task)
         ComputeAffected = fun _ _ _ -> Async.AwaitTask(TaskCompletionSource<Result<TestId list, VerificationFault>>().Task)
         RunTests = fun _ _ -> Async.AwaitTask(TaskCompletionSource<Result<TestId list, string>>().Task)
-        FastForward = fun _ _ -> Async.AwaitTask(TaskCompletionSource<Result<string, string>>().Task)
+        FastForward = fun _ _ _ -> Async.AwaitTask(TaskCompletionSource<Result<string, string>>().Task)
         Notify = fun _ _ -> () }
 
     /// `inner`, for ONE cohort, when the thing it performs against belongs to another. The daemon holds one integration worktree
@@ -146,10 +146,10 @@ module CohortOwner =
             | Some why -> async { return Error why }
             | None -> inner.RunTests landingId tests
         FastForward =
-          fun landingId toSha ->
+          fun landingId toSha expectedOld ->
             match refusal () with
             | Some why -> async { return Error why }
-            | None -> inner.FastForward landingId toSha
+            | None -> inner.FastForward landingId toSha expectedOld
         Notify = inner.Notify }
 
   type internal OwnerState = {
@@ -304,10 +304,10 @@ module CohortOwner =
               complete (CohortCommand.VerificationInconclusive(LandingId id, reason, scope))
             }
         )
-      | CohortEffect.FastForward(LandingId id, toSha) ->
+      | CohortEffect.FastForward(LandingId id, toSha, expectedOld) ->
         Async.Start(
           async {
-            let! result = performer.FastForward id toSha
+            let! result = performer.FastForward id toSha expectedOld
             logger.LogInfo(sprintf "[cohort-owner] FastForward(%s -> %s) -> %A" id toSha result)
             match result with
             | Ok committedSha -> complete (CohortCommand.FastForwardCompleted(LandingId id, committedSha, scope))

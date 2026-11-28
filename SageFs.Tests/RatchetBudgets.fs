@@ -358,7 +358,7 @@ let fileSize : (string * int) list =
     // this accretion hub carries only the tool member.
     "SageFs/McpTools.fs", 3225
     "SageFs.Host/WorkerMain.fs", 2453
-    "SageFs.Core/Cohort.fs", 2475
+    "SageFs.Core/Cohort.fs", 2466
     "SageFs/DashboardTypes.fs", 2159
     "SageFs.Core/Middleware/HotReloadCore.fs", 1963
     "SageFs.Core/Features/ReloadPlanning.fs", 1688

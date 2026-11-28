@@ -119,11 +119,24 @@ module CohortLandingInvariants =
             Some(sprintf "landing %A (verdict %A) ended %A — the verdict did not route to its expected terminal" id v other)
           | None, _ -> None) }
 
+  /// git-agrees-with-ledger: after the effects have drained, the branch the performer moved and the head the ledger
+  /// holds must be the same sha. Before the claim/head check moved into `TestsCompleted`, a released claim still
+  /// emitted a fast-forward: the branch moved to the rebased commit while the ledger blocked the landing, and every
+  /// later landing then failed its fast-forward until `set_integration_ref`.
+  let gitAgreesWithLedger : Invariant =
+    { Id = "git-agrees-with-ledger"
+      Description = "The integration branch agrees with the ledger's integration head after every drained trace."
+      Check = fun t ->
+        match t.BranchAt = t.Final.IntegrationHead with
+        | true -> Outcome.Holds
+        | false -> Outcome.Violated(sprintf "git is at %s, the ledger's head is %s" t.BranchAt t.Final.IntegrationHead) }
+
   let all : Invariant list =
     [ passingLandingAlwaysLands
       queueHoldsOnlyInFlight
       everyLandingTerminates
-      verdictRoutesToItsBlocker ]
+      verdictRoutesToItsBlocker
+      gitAgreesWithLedger ]
 
   /// The invariants that failed for a trace, if any (id, message).
   let violations (t: LandingTrace) : (string * string) list =

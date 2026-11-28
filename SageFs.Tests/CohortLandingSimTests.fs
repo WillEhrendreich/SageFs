@@ -138,4 +138,24 @@ let tests =
           let b = run (CohortLandingGenerators.fromSeed seed)
           a.Final |> Expect.equal "replaying the same seed yields the identical final cohort state" b.Final
     ]
+
+    testList "git agrees with the ledger" [
+
+      let claimScenario =
+        { Seed = 1
+          Landings = [ { Requester = "alice"; Verdict = Verdict.Passes } ] }
+
+      testCase "a real landing moves the branch to the head the ledger holds" <| fun _ ->
+        gitAgreesWithLedger.Check (run claimScenario)
+        |> function
+           | Outcome.Holds -> ()
+           | Outcome.Violated why -> failtestf "real reducer moved git away from the ledger: %s" why
+
+      testCase "REPRODUCED — a released claim used to move git while the ledger blocked the landing" <| fun _ ->
+        let t = runNoEarlyCheck claimScenario
+        // The twin releases the backing claim during verification and emits the fast-forward anyway.
+        violations t
+        |> List.map fst
+        |> Expect.contains "the git/ledger invariant must fire on the pre-fix decision" "git-agrees-with-ledger"
+    ]
   ]

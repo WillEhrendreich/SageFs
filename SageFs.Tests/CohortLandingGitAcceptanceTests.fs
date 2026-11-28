@@ -163,7 +163,7 @@ let private gitBackedPerformer (integrationWorktree: string) (mainRepo: string) 
       }
     ComputeAffected = fun _ _ _ -> async { return Ok [] }
     RunTests = fun _ _ -> async { return Ok [] }
-    FastForward = fun _ toSha -> async { return! CohortGit.fastForwardBranch mainRepo branch toSha }
+    FastForward = fun _ toSha expectedOld -> async { return! CohortGit.fastForwardBranch mainRepo branch toSha expectedOld }
     Notify = fun _ _ -> () }
 
 /// Poll cadence for `waitUntil` below — named rather than a bare literal, so

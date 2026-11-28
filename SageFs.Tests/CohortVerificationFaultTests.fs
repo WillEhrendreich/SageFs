@@ -137,7 +137,7 @@ let private performerFailing (fault: CohortOwner.VerificationFault) : CohortOwne
   { Rebase = fun _ onto _ -> async { return Ok(onto + "-rebased") }
     ComputeAffected = fun _ _ _ -> async { return Error fault }
     RunTests = fun _ _ -> async { return Ok [] }
-    FastForward = fun _ toSha -> async { return Ok toSha }
+    FastForward = fun _ toSha _ -> async { return Ok toSha }
     Notify = fun _ _ -> () }
 
 let private blockedStateOf (fault: CohortOwner.VerificationFault) : Task<LandingState<MemberId>> =

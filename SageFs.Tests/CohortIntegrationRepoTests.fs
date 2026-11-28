@@ -312,13 +312,13 @@ let guardTests =
         { Rebase = fun _ _ _ -> counted (Ok "new-head") ()
           ComputeAffected = fun _ _ _ -> counted (Ok []) ()
           RunTests = fun _ _ -> counted (Ok []) ()
-          FastForward = fun _ _ -> counted (Ok "sha") ()
+          FastForward = fun _ _ _ -> counted (Ok "sha") ()
           Notify = fun _ _ -> () }
       let guarded = CohortOwner.LandingPerformer.guardedBy (fun () -> Some "no integration for this cohort") inner
       let! rebase = guarded.Rebase "l" "onto" [ "c" ]
       let! affected = guarded.ComputeAffected "l" "b" "h"
       let! tests = guarded.RunTests "l" []
-      let! forward = guarded.FastForward "l" "sha"
+      let! forward = guarded.FastForward "l" "sha" "from"
       rebase |> Expect.equal "rebase says why" (Error [ "no integration for this cohort" ])
       affected |> Expect.equal "affected says why" (Error (CohortOwner.VerificationFault.Environment "no integration for this cohort"))
       tests |> Expect.equal "tests say why" (Error "no integration for this cohort")
