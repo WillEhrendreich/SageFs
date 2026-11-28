@@ -1,0 +1,11 @@
+id	utc	standing	because
+daemon-entry	2026-11-28T07:16:18.3803622Z	verified	SageFs/Program.fs:446 held
+daemon-worker-split	2026-11-28T07:16:18.3803622Z	partially-verified	SageFs.Core/SessionManager.fs:11 held; SageFs.Host/Program.fs:5 held; SageFs.Core/FsiHostClient.fs:624 held
+eval-outcome-closed-union	2026-11-28T07:16:18.3803622Z	verified	SageFs.FsiHost/FsiProtocol.fs:47 held
+boot-port-one-resolver	2026-11-28T07:16:18.3803622Z	verified	SageFs.Core/DaemonPort.fs:46 held
+session-port-fcs-free	2026-11-28T07:16:18.3803622Z	verified	SageFs.Core/FsiSession.fs:5 held; SageFs.Core/FsiSession.fs:51 held; adr:docs/architecture-decisions.md held
+wire-codec-plan-cache-history	2026-11-28T07:16:18.3803622Z	partially-verified	SageFs.Tests/FsiProtocolThroughputTests.fs:5 held; SageFs.Tests/FsiProtocolThroughputTests.fs:6 held
+wire-compat-range-gate	2026-11-28T07:16:18.3803622Z	verified	SageFs.Core/EndpointContracts.fs:41 held; scripts/sync-nvim-version.fsx:149 held
+plugin-first-release-order	2026-11-28T07:16:18.3803622Z	unknown	scripts/sync-nvim-version.fsx:149 held
+oracle-owns-the-verdict	2026-11-28T07:16:18.3803622Z	partially-verified	scripts/lemmings/LemRun/Oracles.fs:2 held; scripts/lemmings/LemRun/Oracles.fs:12 held
+suite-summary-gate	2026-11-28T07:16:18.3803622Z	verified	scripts/lemmings/LemRun/Oracles.fs:79 held

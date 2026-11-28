@@ -19,3 +19,14 @@ This page is the door. The chapter list, the path through the cave and the risk 
 ## try it
 
 Open the index. Take the first page in the route and run the proof block on it. Then change line 95 of SageFs/SageFsEffectHandler.fs, the word `between` in `/// This is the seam between pure Elm and impure infrastructure.`. Run `grugschool check .` from the repository root. The gate refuses the citation because the token no longer sits on that line. Put the word back. The gate is quiet again.
+
+## claim standings
+
+The claim ledger (`claim-ledger.tsv`) holds one row per claim: its class, its assertion, and the evidence locators behind it. The engine computes each standing from those locators alone and appends each move to `claim-history.tsv`.
+
+- verified: every locator landed, and the class allows the word.
+- partially-verified: every locator landed, and the class caps the word. An architectural interpretation or a historical rationale stands here until an ADR locator resolves.
+- conflicted: a locator failed, or a verified claim contradicts this one. `grugschool check .` goes red on a conflicted claim.
+- unknown: the claim carries no evidence, or its class is a recommendation, which nothing verifies yet.
+
+The standing is the engine's word. The school writes the evidence; the gate says what the evidence earns.
