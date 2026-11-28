@@ -110,3 +110,114 @@ proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '3,8p' SageFs.Te
 proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs
 proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs
 proof-run	proof .grugschool/topics/worktree-session-roots.md	held	sed -n '263,280p' SageFs/McpSessionRouting.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '24,34p' SageFs.Core/Features/DaemonPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '36,46p' SageFs.Core/Features/DaemonPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '141,145p' SageFs.Core/Features/ManifestPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '155,165p' SageFs.Core/Features/ManifestPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '385,397p' SageFs.Core/Features/TestCachePersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '301,316p' SageFs.Core/Features/ManifestPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
+passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '341,348p' SageFs.Core/Features/ManifestPersistence.fs
+passed	proof .grugschool/topics/buffer-vs-disk-freshness.md	held	grep -n "let evalLiveTestFile" SageFs.Host/WorkerMain.fs
+passed	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! baseline = getLiveSnapshot' scripts/demos/cohort-orchestrator/Program.fs
+passed	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! failedSnapshot =' scripts/demos/cohort-orchestrator/Program.fs
+passed	proof .grugschool/topics/cohort-state-and-veto-proofs.md	held	grep -n "let vetoNeedsStanding" SageFs.Simulation/CohortVetoSpec.fs
+passed	proof .grugschool/topics/core-adoption-version-gate.md	held	grep -n "let isStaleCopy" SageFs.Core/HostCoreAdoption.fs
+passed	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1636,1650p' SageFs/DashboardFragments.fs
+passed	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1713,1732p' SageFs/DashboardFragments.fs
+passed	proof .grugschool/topics/daemon-port-ownership-ttl.md	held	grep -n "let hasOwnPortWith" SageFs.Core/DaemonPort.fs
+passed	proof .grugschool/topics/daemon-worker-process-model.md	held	grep -n "let main args" SageFs.Host/Program.fs
+passed	proof .grugschool/topics/daemon-worker-process-model.md	held	grep -n "let psi = ProcessStartInfo" SageFs.Core/FsiHostClient.fs
+passed	proof .grugschool/topics/daemon-worker-process-model.md	held	grep -n "Isolated FSI host started" SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/debug-hold-lifetime.md	held	grep -n "let continueDebug" SageFs.Core/DebugTestRequest.fs
+passed	proof .grugschool/topics/dock-view-state.md	held	sed -n '1139,1153p' SageFs/LiveBindingsDock.fs
+passed	proof .grugschool/topics/dock-view-state.md	held	sed -n '76,79p' SageFs/LiveBindingsDock.fs
+passed	proof .grugschool/topics/dock-view-state.md	held	sed -n '1185,1201p' SageFs/LiveBindingsDock.fs
+passed	proof .grugschool/topics/dock-view-state.md	held	sed -n '97,106p' SageFs/LiveBindingsDock.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '190,197p' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '390,409p' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '445,455p' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '145,152p' SageFs.Core/ActorCreation.fs
+passed	proof .grugschool/topics/fsharp-core-rewrite.md	held	sed -n '538,547p' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/fsharp-core-variant.md	held	sed -n '405,418p' SageFs.Core/FsiHostBuild.fs
+passed	proof .grugschool/topics/fsharp-core-variant.md	held	sed -n '432,443p' SageFs.Core/FsiHostBuild.fs
+passed	proof .grugschool/topics/fsharp-values-make-state-explicit.md	held	sed -n '35,51p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/fsharp-values-make-state-explicit.md	held	sed -n '623,635p' SageFs.Core/WorkspaceHygiene.fs
+passed	proof .grugschool/topics/fsharp-values-make-state-explicit.md	held	sed -n '281,284p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/host-bound-reset.md	held	grep -n "member _.SetRunTest" SageFs.Host/HostBoundState.fs
+passed	proof .grugschool/topics/host-build-cache.md	held	sed -n '118,130p' SageFs.Core/FsiHostBuild.fs
+passed	proof .grugschool/topics/host-build-cache.md	held	sed -n '308,316p' SageFs.Core/FsiHostBuild.fs
+passed	proof .grugschool/topics/host-lifecycle.md	held	sed -n '257,273p' SageFs.Core/FsiHostClient.fs
+passed	proof .grugschool/topics/host-lifecycle.md	held	sed -n '160,164p' SageFs.Core/FsiHostClient.fs
+passed	proof .grugschool/topics/host-lifecycle.md	held	sed -n '305,322p' SageFs.Core/FsiHostClient.fs
+passed	proof .grugschool/topics/host-lifecycle.md	held	sed -n '806,821p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/http-api-version-gate.md	held	grep -n "let apiVersion = 5" SageFs.Core/EndpointContracts.fs
+passed	proof .grugschool/topics/http-api-version-gate.md	held	grep -n "Update the plugin first" scripts/sync-nvim-version.fsx
+passed	proof .grugschool/topics/hygiene-decisions.md	held	sed -n '672,681p' SageFs.Core/WorkspaceHygiene.fs
+passed	proof .grugschool/topics/hygiene-decisions.md	held	sed -n '1023,1028p' SageFs.Core/WorkspaceHygiene.fs
+passed	proof .grugschool/topics/hygiene-decisions.md	held	sed -n '788,801p' SageFs.Core/WorkspaceHygiene.fs
+passed	proof .grugschool/topics/hygiene-decisions.md	held	sed -n '1115,1129p' SageFs.Core/WorkspaceHygiene.fs
+passed	proof .grugschool/topics/mcp-bridge-and-test-contracts.md	held	sed -n '86,88p' SageFs/McpStdioBridge.fs
+passed	proof .grugschool/topics/oracle-owns-the-verdict.md	held	grep -n 'let private changedOrUntracked' scripts/lemmings/LemRun/Oracles.fs
+passed	proof .grugschool/topics/pure-outcome-scoring.md	held	sed -n '322,339p' scripts/lemmings/LemScore/Classify.fs
+passed	proof .grugschool/topics/pure-outcome-scoring.md	held	sed -n '92,101p' scripts/lemmings/LemScore/Classify.fs
+passed	proof .grugschool/topics/recorder-keeps-the-edge-explicit.md	held	grep -n 'let private runRecord' SageFs.Demos/Program.fs
+passed	proof .grugschool/topics/recorder-keeps-the-edge-explicit.md	held	grep -n 'type Freshness' SageFs.Demos/Domain.fs
+passed	proof .grugschool/topics/recorder-keeps-the-edge-explicit.md	held	sed -n '35,39p' SageFs.Demos/Actors/Dashboard.fs
+passed	proof .grugschool/topics/recorder-keeps-the-edge-explicit.md	held	sed -n '75,85p' SageFs.Demos/Actors/Dashboard.fs
+passed	proof .grugschool/topics/recorder-keeps-the-edge-explicit.md	held	sed -n '697,711p' SageFs.Demos/Domain.fs
+passed	proof .grugschool/topics/repo-root-resolution.md	held	sed -n '136,152p' SageFs.Core/RepoPaths.fs
+passed	proof .grugschool/topics/repo-root-resolution.md	held	sed -n '214,228p' SageFs.Core/RepoPaths.fs
+passed	proof .grugschool/topics/repo-root-resolution.md	held	sed -n '240,244p' SageFs.Core/RepoPaths.fs
+passed	proof .grugschool/topics/run-app-delta-serialization.md	held	grep -n "let answerFaults" SageFs.Host/RunAppDelta.fs
+passed	proof .grugschool/topics/sagefs-boot.md	held	sed -n '20,38p' SageFs/Program.fs
+passed	proof .grugschool/topics/sagefs-boot.md	held	sed -n '61,67p' SageFs.Core/OrphanTempDirSweep.fs
+passed	proof .grugschool/topics/sagefs-cohort-owner.md	held	sed -n '3736,3751p' SageFs/DaemonMode.fs
+passed	proof .grugschool/topics/sagefs-cohort-owner.md	held	sed -n '3712,3724p' SageFs/DaemonMode.fs
+passed	proof .grugschool/topics/sagefs-cohort-rows.md	held	sed -n '18,26p' SageFs.Core/Features/CohortBoundedView.fs
+passed	proof .grugschool/topics/sagefs-cohort-rows.md	held	sed -n '129,145p' SageFs.Tests/CohortPanelTests.fs
+passed	proof .grugschool/topics/sagefs-cohort-seats.md	held	sed -n '3313,3330p' SageFs/DashboardFragments.fs
+passed	proof .grugschool/topics/sagefs-cohort-seats.md	held	sed -n '107,125p' SageFs.Tests/CohortPanelTests.fs
+passed	proof .grugschool/topics/sagefs-dashboard-shell.md	held	sed -n '385,401p' SageFs/Dashboard.fs
+passed	proof .grugschool/topics/sagefs-dashboard-shell.md	held	sed -n '297,315p' SageFs/DashboardFragments.fs
+passed	proof .grugschool/topics/sagefs-dashboard-stream.md	held	sed -n '102,110p' SageFs/DashboardConnection.fs
+passed	proof .grugschool/topics/sagefs-dashboard-stream.md	held	sed -n '28,41p' SageFs.Tests/SnapshotRenderGuardTests.fs
+passed	proof .grugschool/topics/sagefs-encoding-sinks.md	held	sed -n '132,139p' SageFs/DashboardSinks.fs
+passed	proof .grugschool/topics/sagefs-live-tweaks.md	held	sed -n '233,241p' SageFs/LiveBindingsTweakView.fs
+passed	proof .grugschool/topics/sagefs-live-tweaks.md	held	sed -n '1839,1855p' SageFs/DashboardTypes.fs
+passed	proof .grugschool/topics/sagefs-live-tweaks.md	held	sed -n '1557,1574p' SageFs/DashboardFragments.fs
+passed	proof .grugschool/topics/sagefs-loop.md	held	sed -n '370,380p' SageFs/SageFsApp.fs
+passed	proof .grugschool/topics/sagefs-loop.md	held	sed -n '94,111p' SageFs/SageFsApp.fs
+passed	proof .grugschool/topics/sagefs-mcp.md	held	sed -n '39,46p' SageFs/McpTools.fs
+passed	proof .grugschool/topics/sagefs-mcp.md	held	grep -n -E 'let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state ->|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout' SageFs/Mcp.fs
+passed	proof .grugschool/topics/sagefs-route-refusal.md	held	sed -n '94,105p' SageFs/DashboardTypes.fs
+passed	proof .grugschool/topics/sagefs-route-refusal.md	held	sed -n '41,51p' SageFs/DashboardRequests.fs
+passed	proof .grugschool/topics/sagefs-session-target.md	held	sed -n '1674,1684p' SageFs/Dashboard.fs
+passed	proof .grugschool/topics/sagefs-theme-vars.md	held	sed -n '156,165p' SageFs/Theme.fs
+passed	proof .grugschool/topics/sagefs-theme-vars.md	held	sed -n '121,129p' SageFs/ThemePresets.fs
+passed	proof .grugschool/topics/sagefs-workflow-payload.md	held	sed -n '334,341p' SageFs/DashboardTypes.fs
+passed	proof .grugschool/topics/sagefs-workflow-payload.md	held	sed -n '2340,2350p' SageFs/Dashboard.fs
+passed	proof .grugschool/topics/sandbox-tripwire-and-version-skew.md	held	grep -n 'type Network' scripts/lemmings/LemRun/Sandbox.fs
+passed	proof .grugschool/topics/sandbox-tripwire-and-version-skew.md	held	grep -n 'let private under' scripts/lemmings/LemScore/Provenance.fs
+passed	proof .grugschool/topics/sandbox-tripwire-and-version-skew.md	held	grep -n 'type VersionMatch' scripts/lemmings/LemScore/Provenance.fs
+passed	proof .grugschool/topics/seed-before-the-baseline.md	held	grep -n 'let copyFixture' scripts/lemmings/LemRun/Workspace.fs
+passed	proof .grugschool/topics/seed-before-the-baseline.md	held	grep -n 'let initRepository' scripts/lemmings/LemRun/Workspace.fs
+passed	proof .grugschool/topics/session-seam.md	held	sed -n '49,63p' SageFs.Core/FsiSession.fs
+passed	proof .grugschool/topics/session-seam.md	held	sed -n '138,146p' SageFs.Core/FsiSession.fs
+passed	proof .grugschool/topics/session-seam.md	held	sed -n '159,177p' SageFs.Core/FsiSession.fs
+passed	proof .grugschool/topics/session-seam.md	held	sed -n '217,224p' SageFs.Core/FsiSession.fs
+passed	proof .grugschool/topics/session-seam.md	held	sed -n '131,143p' SageFs.Core/RemoteFsiSession.fs
+passed	proof .grugschool/topics/sse-snapshot-contract.md	held	grep -n "let vscodeHandledEventsDerived" SageFs.Tests/SseParityTests.fs
+passed	proof .grugschool/topics/suite-proof-needs-a-summary.md	held	sed -n '75,82p' scripts/lemmings/LemRun/Oracles.fs
+passed	proof .grugschool/topics/suite-proof-needs-a-summary.md	held	sed -n '61,78p' scripts/lemmings/LemScore.Tests/OracleTests.fs
+passed	proof .grugschool/topics/watcher-mailbox.md	held	grep -n "let startWatcher" SageFs/DaemonMode.fs
+passed	proof .grugschool/topics/watcher-mailbox.md	held	grep -n "fi.Length >= 1_048_576L" SageFs/DaemonMode.fs
+passed	proof .grugschool/topics/wire-contract.md	held	sed -n '269,284p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/wire-contract.md	held	sed -n '419,430p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/wire-contract.md	held	sed -n '3,8p' SageFs.Tests/FsiProtocolThroughputTests.fs
+passed	proof .grugschool/topics/wire-contract.md	held	sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs
+passed	proof .grugschool/topics/wire-contract.md	held	sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/worktree-session-roots.md	held	sed -n '263,280p' SageFs/McpSessionRouting.fs
+not-checked	none	none	nothing is recorded as not checked
+uncertain	topic daemon-worker-process-model	interpretation	the topic declares class architectural-interpretation

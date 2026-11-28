@@ -53,9 +53,9 @@
     <circle cx="14" cy="6" r="5" fill="#1a120c"/>
     <path d="M-14 22 Q0 32 14 22" fill="none" stroke-width="5"/>
     <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
-    <path d="M30 42 L78 -10 L118 -52" fill="none" stroke="#1a120c" stroke-width="36" stroke-linejoin="round" stroke-linecap="round"/>
-    <path d="M30 42 L78 -10 L118 -52" fill="none" stroke="#c9a06f" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="124" cy="-58" r="12" fill="#c9a06f"/>
+    <path d="M30 42 L68 4 L96 -30" fill="none" stroke="#1a120c" stroke-width="36" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M30 42 L68 4 L96 -30" fill="none" stroke="#c9a06f" stroke-width="22" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="102" cy="-36" r="12" fill="#c9a06f"/>
     <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
   </g>
   <!-- second teacher beside the cabinet -->

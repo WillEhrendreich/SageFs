@@ -1,5 +1,7 @@
 # GrugSchool visual notes
 
+The visual system is defined in `ILLUSTRATION.md`; the definitive character reference is `source/grug-model-sheet.svg` (front, side, three-quarter views and ten expressions). Keep both in sync with the assets that ship.
+
 ## Character
 Grug is a practical cave teacher: broad, sturdy silhouette; warm stone-brown skin; dark swept hair; moss tunic; expressive eyebrows. He points at evidence, thinks before speaking, and looks skeptical when a claim has not earned trust. Keep proportions and facial construction consistent across poses.
 

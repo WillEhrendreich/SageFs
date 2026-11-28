@@ -1,2 +1,2 @@
-id	completion	prediction	expected	recorded
-safe-change-trial	ran-command	After moving `between` off SageFs/SageFsEffectHandler.fs:95, what does `grugschool check .` print?	a refusal naming the citation that no longer lands on its line	
+id	completion	expected	recorded
+safe-change-trial	ran-command	the old check fails at the named line	

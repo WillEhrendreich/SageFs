@@ -1,4 +1,5 @@
-# One row per form this school uses. The engine implements quizzes and the completion drill.
+# One row per form this school uses. The engine implements quizzes, koans and the completion drill.
 form	what
 quizzes	question bank in quizzes/
+koans	records-and-unions
 drill	safe-change-trial

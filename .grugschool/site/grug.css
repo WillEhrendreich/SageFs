@@ -166,6 +166,7 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .callout.assume { border-color: var(--plum); background: color-mix(in srgb, var(--plum) 9%, var(--rock)); } .callout.assume > .callout-label { color: var(--plum); }
 .callout.alt    { border-color: var(--sky); background: color-mix(in srgb, var(--sky) 9%, var(--rock)); } .callout.alt > .callout-label { color: var(--sky); }
 .callout.change { border-color: var(--fire); background: color-mix(in srgb, var(--fire) 9%, var(--rock)); } .callout.change > .callout-label { color: var(--fire); }
+.recommendation-note { margin: 0 0 1rem; font: 600 .95rem var(--sans); color: var(--plum); }
 .callout.why    { border-color: var(--ember-2); } .callout.why > .callout-label { color: var(--ember-2); }
 .callout.code-says { border-color: var(--bone-2); } .callout.code-says > .callout-label { color: var(--bone-2); }
 
@@ -326,10 +327,6 @@ details.qa .rec > p:first-child::before { content: "➡️ "; }
 .walk > .step > .callout-label { font: 800 1.35rem var(--serif); margin-top: 1rem; }
 .predict { margin: 1rem 0; padding: .1rem 1rem .4rem; border: 2px dashed var(--sky); border-radius: var(--stone); }
 .predict > p:first-child { font-weight: 700; color: var(--sky); }
-.predict-input { display: block; width: 100%; margin: .4rem 0; font: 500 .95rem var(--mono); color: var(--bone); background: var(--cave-2); border: 2px solid var(--line); border-radius: var(--stone); padding: .45rem .7rem; }
-.predict-input:focus { border-color: var(--sky); outline: none; }
-.predict-commit { margin-bottom: .4rem; min-height: 44px; padding: .7rem 1rem; }
-.predict-compare { color: var(--bone-2); font-size: .85rem; border-top: 1px dashed var(--line); padding-top: .4rem; }
 .walk > .foot { display: flex; justify-content: space-between; gap: 1rem; padding: .7rem 1rem; border-top: 2px solid var(--line); background: var(--rock); }
 
 .pop { margin: 1.5rem 0; }
