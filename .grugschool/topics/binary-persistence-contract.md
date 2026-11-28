@@ -2,6 +2,9 @@
 tier: 4
 concepts: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost
 covers: SageFs.Core/Features/ManifestPersistence.fs, SageFs.Core/Features/TestCachePersistence.fs, SageFs.Core/Features/DaemonPersistence.fs
+already: You know the daemon and its test cache write state that must survive a restart.
+learns: This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.
+tools: proof, grill, quiz-why
 ---
 
 # two binary files, checked writes, explicit readers

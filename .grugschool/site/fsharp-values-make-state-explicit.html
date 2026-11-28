@@ -35,6 +35,18 @@
 </div>
 <h1 id="name-the-fields-name-the-states-carry-the-failure">name the fields, name the states, carry the failure</h1>
 <p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You can read an F# record type and a discriminated union in a source file.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the FsiProtocol records and closed unions, so you can name every state and failure a protocol value can carry, including the ones that never ran.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-demon-watch">why grug give the demon watch</a>
+<a class="tool-note again" href="tools.html#tool-claim">why grug give the claim</a>
+<a class="tool-note again" href="tools.html#tool-oracle">why grug give the oracle</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.FsiHost/FsiProtocol.fs</code>:</p><ul><li>reflection in 16 places (line 274, 275, 276 and 13 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 

@@ -3,6 +3,9 @@ tier: 4
 requires: one-morph, browser-state-shell
 concepts: connection-retarget, viewing-signal
 covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs
+already: You know the dashboard renders one morphed region whose browser state lives in a shell outside the morph.
+learns: This page reads the session-target signal and the retarget, so you can say why two tabs can watch two sessions and what a retarget clears first.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # one connection names the session it is watching

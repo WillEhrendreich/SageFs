@@ -2,6 +2,9 @@
 tier: 4
 concepts: port-precedence, custom-port-lease, owner-start-fence, idle-ttl-liveness
 covers: SageFs.Core/DaemonPort.fs, SageFs.Core/DaemonOwnership.fs
+already: You know a port names one listening process, and the daemon, watchdog and stdio bridge must reach the same process.
+learns: This page reads DaemonPort and DaemonOwnership, so you can say how the port is resolved, when a lease needs an owner and TTL, and when an idle daemon may leave.
+tools: proof, grill, quiz-why
 ---
 
 # a daemon needs one address and a bounded life

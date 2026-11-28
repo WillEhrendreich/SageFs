@@ -35,6 +35,16 @@
 </div>
 <h1 id="cache-the-host-by-sdk-and-source-then-record-its-last-use">cache the host by SDK and source, then record its last use</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: sdk-pinned-host, host-last-used-marker</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know each session's FSI host is built as its own small project from the project's SDK and sources.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the host build cache, so you can say what the cache key hashes, why roll-forward is disabled, and what the last-used marker records.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-demon-watch">why grug give the demon watch</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiHostBuild.fs</code>:</p><ul><li>reflection in 1 place (line 12): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 

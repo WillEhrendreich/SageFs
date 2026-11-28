@@ -3,6 +3,9 @@ tier: 4
 requires: browser-state-shell
 concepts: theme-vars, preset-refusal
 covers: SageFs/Theme.fs, SageFs/ThemePresets.fs
+already: You know the dashboard's browser-owned state sits in a shell no morph can reset.
+learns: This page reads the theme variables and presets, so you can say how one config write repaints the page and why an unknown preset name is refused before it is saved.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # one theme becomes root variables, and an unknown name is refused

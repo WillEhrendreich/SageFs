@@ -2,6 +2,9 @@
 tier: 4
 concepts: session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero
 covers: SageFs/McpStdioBridge.fs, SageFs/McpRunTests.fs, SageFs/McpTools.fs, SageFs.Core/Features/TestRunReceipt.fs, SageFs.Tests/ToolDescriptionTests.fs, SageFs.Tests/LiveTestingDiscoveryStateTests.fs, SageFs.Tests/TestInfrastructure.fs
+already: You know MCP tools reach the daemon through a stdio bridge and a daemon restart breaks an in-memory session id.
+learns: This page reads the stdio bridge and the run_tests receipt, so you can say when one heal is legal, what a receipt's verdict tokens carry, and why a green exit is not trusted alone.
+tools: proof, grill, quiz-why, demon-watch
 ---
 
 # mcp must answer once and mean what it says

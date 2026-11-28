@@ -3,6 +3,9 @@ tier: 3
 requires: oracle-verdict
 concepts: pure-classification, recovery-standing, eval-red-step, setup-blocked
 covers: scripts/lemmings/LemScore/Classify.fs, scripts/lemmings/LemScore/Types.fs, scripts/lemmings/LemScore.Tests/ClassifyTests.fs
+already: You know the oracle owns a run's verdict and reads the stream, the diff and the filesystem.
+learns: This page reads the classifier, so you can say how measured facts become one closed outcome and which failures the vocabulary keeps visible.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # scoring stays pure so failure and recovery stay separate

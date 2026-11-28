@@ -35,6 +35,17 @@
 </div>
 <h1 id="one-wire-shape-one-plan-per-type-one-first-error">one wire shape, one plan per type, one first error</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know the FSI host runs as its own process and can read F# discriminated unions.</p>
+<p class="learns"><span class="context-label">here</span>This page reads FsiProtocol's shared types and the codec's plan, so you can explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="tools.html#tool-demon-watch">why grug give the demon watch</a>
+<a class="tool-note again" href="tools.html#tool-claim">why grug give the claim</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/FsiProtocolTests.fs</code>:</p><ul><li>reflection in 8 places (line 54, 56, 57 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 

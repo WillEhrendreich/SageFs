@@ -527,3 +527,23 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .useful-resources li p { margin: .15rem 0; color: var(--bone); font-size: .92rem; }
 .resource-kind { font: 700 .72rem var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--ember-2); margin-left: .4rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* ───────── narrative context and tool notes ─────────
+   The page contract opens a lesson on context and explains a teaching tool once. Every colour here comes from the
+   cave palette variables, so the day theme needs no second rule: the same vars flip under :root[data-theme="day"]. */
+.lesson-context { max-width: 68ch; margin: 1.6rem 0 1.1rem; padding: .85rem 1.1rem; background: var(--rock); border: 1.5px solid var(--line); border-radius: var(--stone-2); }
+.lesson-context p { margin: .3rem 0; font-size: .97rem; line-height: 1.6; }
+.lesson-context .context-label { display: inline-block; min-width: 3.6rem; margin-right: .45rem; font: 700 .66rem var(--sans); letter-spacing: .11em; text-transform: uppercase; color: var(--bone-2); }
+.lesson-context .already .context-label { color: var(--sky); }
+.lesson-context .learns .context-label { color: var(--ember-2); }
+.tool-notes { max-width: 68ch; margin: 0 0 1.3rem; display: flex; flex-direction: column; gap: .45rem; }
+.tool-note.first { font-size: .9rem; color: var(--bone-2); background: var(--cave-2); border: 1px dashed var(--line); border-radius: var(--stone-2); padding: .55rem .85rem; }
+.tool-note.first p { margin: 0 0 .3rem; }
+.tool-note.again { font-size: .84rem; align-self: start; color: var(--bone-2); text-decoration-style: dotted; }
+.tool-note.again:hover { color: var(--bone); }
+/* The central tool reference: one section per tool, generous spacing over the 70ch measure. */
+.tool-entry { max-width: 70ch; margin: 2.4rem 0; padding: 1.05rem 1.25rem 1.15rem; background: var(--rock); border: 1.5px solid var(--line); border-radius: var(--stone-2); }
+.tool-entry h2 { margin: .2rem 0 .7rem; font-size: 1.5rem; }
+.tool-entry p { margin: .45rem 0; font-size: .96rem; }
+.tool-entry b { font: 700 .7rem var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--bone-2); margin-right: .4rem; }
+.tool-entry .tool-why b { color: var(--ember-2); }

@@ -2,6 +2,9 @@
 tier: 4
 concepts: standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation
 covers: SageFs.Core/WorkspaceHygiene.fs
+already: You know workspace cleanup touches directories other processes may still be using.
+learns: This page reads WorkspaceHygiene's standing and risk rules, so you can say how a decision is made from gathered facts and why effects re-check before they run.
+tools: proof, grill, quiz-why
 ---
 
 # hygiene decides before it touches a disk

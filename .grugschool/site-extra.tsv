@@ -229,4 +229,3 @@ contrib/systemd/sagefs.service	contrib/systemd/sagefs.service
 contrib/launchd/io.github.willehrendreich.sagefs.plist	contrib/launchd/io.github.willehrendreich.sagefs.plist
 docs/images/live-testing-panel-green.png	docs/images/live-testing-panel-green.png
 docs/images/live-testing-panel-red.png	docs/images/live-testing-panel-red.png
-reference.html	reference.html

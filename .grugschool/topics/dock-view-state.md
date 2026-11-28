@@ -2,6 +2,9 @@
 tier: 4
 concepts: signal-owned-pin, id-bound-preserved-classes, mutation-driven-flash, binding-source-filter
 covers: SageFs/LiveBindingsDock.fs
+already: You know the web dashboard's client-side state lives in Datastar signals.
+learns: This page reads the live-bindings dock, so you can say which dock facts the server renders both answers for and which the browser's signal picks.
+tools: proof, grill, quiz-why
 ---
 
 # the dock keeps user state in signals and stable ids

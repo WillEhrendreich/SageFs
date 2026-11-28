@@ -2,6 +2,9 @@
 tier: 4
 concepts: project-core-host-variant, variant-copy-layout
 covers: SageFs.Core/FsiHostBuild.fs, SageFs.Tests/FsiHostBuildTests.fs
+already: You know an F# process loads one FSharp.Core and the runtime refuses a second in the default context.
+learns: This page reads the FSharp.Core variant in FsiHostBuild, so you can say how the project's copy becomes the host's own and why the variant folder is content-addressed.
+tools: proof, grill, quiz-why
 ---
 
 # give a newer project core its own host folder

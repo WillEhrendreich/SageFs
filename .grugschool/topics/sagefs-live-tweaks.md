@@ -3,6 +3,9 @@ tier: 5
 requires: one-morph, browser-state-shell
 concepts: state-said-once, signal-not-morph, stale-refusal, panel-presence, readable-rectangles
 covers: SageFs/LiveBindingsTweakView.fs, SageFs/DashboardPanelContext.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs, SageFs.Tests/DashboardTestStatusGridTests.fs
+already: You know the dashboard's browser state lives in a shell the morph cannot reset.
+learns: This page reads the live-tweaks rows and panels, so you can say what a row refuses when the file changed, and why the test grid keeps cells readable.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # panels say what they know, and live controls keep their state

@@ -3,6 +3,9 @@ tier: 5
 requires: daemon-worker-model
 concepts: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root
 covers: SageFs.Core/HostCoreAdoption.fs
+already: You know each session's worker spawns from the daemon's shared host directory.
+learns: This page reads HostCoreAdoption, so you can say which project FSharp.Core a host adopts, why a stale same-version copy is removed, and what a refusal names.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # core adoption happens before the worker exists

@@ -35,6 +35,15 @@
 </div>
 <h1 id="a-daemon-needs-one-address-and-a-bounded-life">a daemon needs one address and a bounded life</h1>
 <p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: port-precedence, custom-port-lease, owner-start-fence, idle-ttl-liveness</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know a port names one listening process, and the daemon, watchdog and stdio bridge must reach the same process.</p>
+<p class="learns"><span class="context-label">here</span>This page reads DaemonPort and DaemonOwnership, so you can say how the port is resolved, when a lease needs an owner and TTL, and when an idle daemon may leave.</p>
+</section>
+<div class="tool-notes">
+<a class="tool-note again" href="tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
+</div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>

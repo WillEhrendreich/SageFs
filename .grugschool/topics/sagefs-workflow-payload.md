@@ -3,6 +3,9 @@ tier: 4
 requires: connection-retarget
 concepts: keyboard-navigation, post-payload
 covers: SageFs/DashboardTypes.fs, SageFs/Dashboard.fs
+already: You know each tab keeps its own session target through the viewing signal.
+learns: This page reads the keyboard handler and the workflow picker's post, so you can say what a shortcut leaves alone and how the target signal reaches the payload.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the keyboard leaves typing alone, and the workflow rides the signal payload

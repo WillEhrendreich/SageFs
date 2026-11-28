@@ -2,6 +2,9 @@
 tier: 4
 concepts: runtime-repo-root, worktree-sibling-lookup
 covers: SageFs.Core/RepoPaths.fs
+already: You know a worktree's checkout looks different on disk from a normal clone.
+learns: This page reads RepoPaths, so you can say how the checkout is found at runtime, what each fallback costs, and why the walk stops after a bounded depth.
+tools: proof, grill, quiz-why
 ---
 
 # find the checkout from the run, then follow a worktree home

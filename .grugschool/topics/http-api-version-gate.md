@@ -3,6 +3,9 @@ tier: 4
 requires: daemon-worker-model
 concepts: api-version-contract, plugin-first-wire, compat-release-refusal
 covers: SageFs.Core/EndpointContracts.fs, scripts/sync-nvim-version.fsx
+already: You know the daemon serves its clients over HTTP and SSE.
+learns: This page reads the api-version contract and the compat gate, so you can decide what a wire change does to a client before you ship and say what moves first.
+tools: proof, grill, quiz-why, claim, fit-map
 breadth: component
 depth: mechanism
 competency: decide what a wire change does to a client before you ship, and say what moves first

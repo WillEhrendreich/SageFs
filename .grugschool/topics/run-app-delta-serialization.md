@@ -3,6 +3,9 @@ tier: 5
 requires: native-binder-boundary
 concepts: serialized-delta-route, fault-answers-restart, delta-route-twins
 covers: SageFs.Host/RunAppDelta.fs, SageFs.Simulation/DeltaRouteSim.fs, SageFs.Simulation/DeltaRouteInvariants.fs
+already: You know how a session's host gets its private root with the candidate Core.
+learns: This page reads the run_app delta route, so you can say why saves are serialized, what a fault owes the caller, and what the simulations pin with twins.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # a run_app save continues one serialized delta chain

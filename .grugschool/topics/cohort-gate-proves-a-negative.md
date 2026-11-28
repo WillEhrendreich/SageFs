@@ -3,6 +3,9 @@ tier: 4
 requires: oracle-verdict
 concepts: prebuilt-fixture, green-baseline, queue-then-verify, negative-assertion, held-claim
 covers: scripts/demos/cohort-orchestrator/Program.fs, SageFs.Demos/Scenarios.Cohort.fs
+already: You know a run's verdict comes from an oracle that reads the stream, the diff and the filesystem.
+learns: This page walks the cohort demo's gate, so you can say how a refused landing proves a negative with a green baseline, a queued request and a held claim.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # the cohort gate proves what never landed

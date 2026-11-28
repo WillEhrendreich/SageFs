@@ -2,6 +2,9 @@
 tier: 3
 concepts: standalone-tool, injected-effects, skipped-beats, exception-boundary, browser-evidence-contract
 covers: SageFs.Demos/Program.fs, SageFs.Demos/Domain.fs, SageFs.Demos/Actors/Dashboard.fs, SageFs.Demos/SageFs.Demos.fsproj
+already: You know the demo recorder drives a real browser and a running daemon over HTTP.
+learns: This page reads the recorder's boundaries, so you can say what its effects inject, when a beat is skipped rather than failed, and what browser evidence a claim needs.
+tools: proof, grill, quiz-why
 ---
 
 # the recorder keeps its domain pure and its edges explicit

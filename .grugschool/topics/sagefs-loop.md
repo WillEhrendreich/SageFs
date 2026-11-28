@@ -2,6 +2,9 @@
 tier: 4
 concepts: one-message, effect-edge, bounded-summary, source-bound, cycle-by-session, primary-owner
 covers: SageFs/SageFsApp.fs, SageFs/SageFsEffectHandler.fs, SageFs.Tests/SessionIsolationTests.fs, SageFs.Tests/PendingRunSummaryTests.fs
+already: You know SageFs runs one daemon with a worker per session and a separate FSI host.
+learns: This page reads SageFsApp's update and effect handler, so you can say what enters as one message, where effects cross their edge, and which bounds keep a live run small.
+tools: proof, grill, quiz-why
 ---
 
 # one message changes state, and effects cross one edge

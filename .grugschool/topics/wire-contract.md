@@ -2,6 +2,9 @@
 tier: 4
 concepts: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors
 covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Tests/FsiProtocolTests.fs
+already: You know the FSI host runs as its own process and can read F# discriminated unions.
+learns: This page reads FsiProtocol's shared types and the codec's plan, so you can explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed.
+tools: proof, grill, quiz-why, demon-watch, claim
 breadth: component
 depth: implementation
 competency: explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed
