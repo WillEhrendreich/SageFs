@@ -1,6 +1,6 @@
 # what this repo does
 
-This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. grug needs one decision and one route. The decision is one message. The route starts on the index.
+This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. It assumes you can write code. The route starts on the index.
 
 ## why
 
@@ -29,4 +29,4 @@ The claim ledger (`claim-ledger.tsv`) holds one row per claim: its class, its as
 - conflicted: a locator failed, or a verified claim contradicts this one. `grugschool check .` goes red on a conflicted claim.
 - unknown: the claim carries no evidence, or its class is a recommendation, which nothing verifies yet.
 
-The standing is the engine's word. The school writes the evidence; the gate says what the evidence earns.
+The engine derives the standing from the evidence the school writes.

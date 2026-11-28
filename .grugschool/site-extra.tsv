@@ -230,3 +230,4 @@ contrib/launchd/io.github.willehrendreich.sagefs.plist	contrib/launchd/io.github
 docs/images/live-testing-panel-green.png	docs/images/live-testing-panel-green.png
 docs/images/live-testing-panel-red.png	docs/images/live-testing-panel-red.png
 art/diagram-values-states.svg	art/diagram-values-states.svg
+art/diagram-oracle-verdict.svg	art/diagram-oracle-verdict.svg
