@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/DockPanes.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/DockPanes.fs</h1>
+<pre>
+<a id="L1"></a>   1  /// Which panes the dashboard&#39;s bottom dock shows, decided in one place.
+<a id="L2"></a>   2  ///
+<a id="L3"></a>   3  /// The bottom region used to be the Evaluate box. Will&#39;s call was that the live bindings belong there and Evaluate is a small
+<a id="L4"></a>   4  /// button that pops up when someone wants a quick check. So the dock&#39;s first pane is the live bindings. This module is the
+<a id="L5"></a>   5  /// rule for when it is shown: when the session has bindings. When it is not shown it collapses to ONE line that says why (never
+<a id="L6"></a>   6  /// a blank), and the user can pin it open anyway.
+<a id="L7"></a>   7  ///
+<a id="L8"></a>   8  /// Pure: no Falco, no HTML. The renderer (`LiveBindingsDock`) takes the decision&#39;s answer and draws it, and every case of the
+<a id="L9"></a>   9  /// answer is a case of a closed union, so a new reason cannot be added without deciding how it reads.
+<a id="L10"></a>  10  module SageFs.Server.DockPanes
+<a id="L11"></a>  11  
+<a id="L12"></a>  12  /// The panes the dock can show. The dock is where the redesign&#39;s other bottom panes go, so this is a list
+<a id="L13"></a>  13  /// rather than a single case: live bindings first, the running app&#39;s stdout/stderr second.
+<a id="L14"></a>  14  [&lt;RequireQualifiedAccess&gt;]
+<a id="L15"></a>  15  type DockPane =
+<a id="L16"></a>  16    | LiveBindings
+<a id="L17"></a>  17    | AppOutput
+<a id="L18"></a>  18  
+<a id="L19"></a>  19  module DockPane =
+<a id="L20"></a>  20    /// Every pane, in the order the dock lists them.
+<a id="L21"></a>  21    let all : DockPane list = [ DockPane.LiveBindings; DockPane.AppOutput ]
+<a id="L22"></a>  22  
+<a id="L23"></a>  23  /// Whether a session is being viewed at all.
+<a id="L24"></a>  24  type SessionInView =
+<a id="L25"></a>  25    | NoSessionInView
+<a id="L26"></a>  26    | SessionInView
+<a id="L27"></a>  27  
+<a id="L28"></a>  28  /// What the session has bound, as far as the dock cares.
+<a id="L29"></a>  29  type BindingsPresence =
+<a id="L30"></a>  30    | NoBindingsYet
+<a id="L31"></a>  31    | HasBindings of count: int
+<a id="L32"></a>  32  
+<a id="L33"></a>  33  module BindingsPresence =
+<a id="L34"></a>  34    /// A count of zero (or a count that makes no sense) is &quot;none yet&quot;, never a `HasBindings 0`.
+<a id="L35"></a>  35    let ofCount (count: int) : BindingsPresence =
+<a id="L36"></a>  36      match count &gt; 0 with
+<a id="L37"></a>  37      | true -&gt; HasBindings count
+<a id="L38"></a>  38      | false -&gt; NoBindingsYet
+<a id="L39"></a>  39  
+<a id="L40"></a>  40  /// What the running app has written, as far as the dock cares. The pane&#39;s own buffer is the authority on the
+<a id="L41"></a>  41  /// lines; this is only the dock&#39;s question of whether the pane is worth opening.
+<a id="L42"></a>  42  type AppOutputPresence =
+<a id="L43"></a>  43    | NoAppOutput
+<a id="L44"></a>  44    | HasAppOutput of count: int
+<a id="L45"></a>  45  
+<a id="L46"></a>  46  module AppOutputPresence =
+<a id="L47"></a>  47    /// Zero is &quot;nothing yet&quot; rather than a pane holding an empty list of lines.
+<a id="L48"></a>  48    let ofCount (count: int) : AppOutputPresence =
+<a id="L49"></a>  49      match count &gt; 0 with
+<a id="L50"></a>  50      | true -&gt; HasAppOutput count
+<a id="L51"></a>  51      | false -&gt; NoAppOutput
+<a id="L52"></a>  52  
+<a id="L53"></a>  53  /// Whether the user asked for the pane to stay open. A client signal on the page (`DockSignals.LivePanePinned`); the server
+<a id="L54"></a>  54  /// renders both answers and the signal picks, so GET and stream can never disagree about it.
+<a id="L55"></a>  55  type PanePin =
+<a id="L56"></a>  56    | Unpinned
+<a id="L57"></a>  57    | Pinned
+<a id="L58"></a>  58  
+<a id="L59"></a>  59  type PaneFacts =
+<a id="L60"></a>  60    { Session: SessionInView
+<a id="L61"></a>  61      Bindings: BindingsPresence
+<a id="L62"></a>  62      AppOutput: AppOutputPresence
+<a id="L63"></a>  63      Pin: PanePin }
+<a id="L64"></a>  64  
+<a id="L65"></a>  65  /// Why an open pane is open.
+<a id="L66"></a>  66  type OpenBecause =
+<a id="L67"></a>  67    | SessionHasBindings of count: int
+<a id="L68"></a>  68    | SessionProducedOutput of count: int
+<a id="L69"></a>  69    | PinnedByUser
+<a id="L70"></a>  70  
+<a id="L71"></a>  71  /// Why a collapsed pane is collapsed.
+<a id="L72"></a>  72  type CollapsedBecause =
+<a id="L73"></a>  73    | NoSessionOpen
+<a id="L74"></a>  74    | NothingBoundYet
+<a id="L75"></a>  75    | NoAppOutputYet
+<a id="L76"></a>  76  
+<a id="L77"></a>  77  /// Whether a collapsed pane can be pinned open. With no session there is nothing to open it on.
+<a id="L78"></a>  78  type PinOffer =
+<a id="L79"></a>  79    | PinOffered
+<a id="L80"></a>  80    | PinNotOffered
+<a id="L81"></a>  81  
+<a id="L82"></a>  82  type PaneState =
+<a id="L83"></a>  83    | PaneOpen of OpenBecause
+<a id="L84"></a>  84    | PaneCollapsed of CollapsedBecause
+<a id="L85"></a>  85  
+<a id="L86"></a>  86  module CollapsedBecause =
+<a id="L87"></a>  87    /// The one line a collapsed pane shows. It says what is missing and what to do about it.
+<a id="L88"></a>  88    let text (why: CollapsedBecause) : string =
+<a id="L89"></a>  89      match why with
+<a id="L90"></a>  90      | NoSessionOpen -&gt; &quot;no session is open: create or resume a session to see its bindings&quot;
+<a id="L91"></a>  91      | NothingBoundYet -&gt; &quot;no bindings yet: evaluate something (the evaluate button, or key e) and its values show here&quot;
+<a id="L92"></a>  92      | NoAppOutputYet -&gt; &quot;no app output yet: start an app (run_app) and its stdout and stderr show here&quot;
+<a id="L93"></a>  93  
+<a id="L94"></a>  94    let pin (why: CollapsedBecause) : PinOffer =
+<a id="L95"></a>  95      match why with
+<a id="L96"></a>  96      | NoSessionOpen -&gt; PinNotOffered
+<a id="L97"></a>  97      | NothingBoundYet -&gt; PinOffered
+<a id="L98"></a>  98      | NoAppOutputYet -&gt; PinOffered
+<a id="L99"></a>  99  
+<a id="L100"></a> 100  module OpenBecause =
+<a id="L101"></a> 101    /// What the open pane&#39;s header says about itself.
+<a id="L102"></a> 102    let text (because: OpenBecause) : string =
+<a id="L103"></a> 103      match because with
+<a id="L104"></a> 104      | SessionHasBindings 1 -&gt; &quot;1 binding&quot;
+<a id="L105"></a> 105      | SessionHasBindings count -&gt; sprintf &quot;%d bindings&quot; count
+<a id="L106"></a> 106      | SessionProducedOutput 1 -&gt; &quot;1 line of app output&quot;
+<a id="L107"></a> 107      | SessionProducedOutput count -&gt; sprintf &quot;%d lines of app output&quot; count
+<a id="L108"></a> 108      | PinnedByUser -&gt; &quot;pinned open&quot;
+<a id="L109"></a> 109  
+<a id="L110"></a> 110  module PaneState =
+<a id="L111"></a> 111    let decide (facts: PaneFacts) (pane: DockPane) : PaneState =
+<a id="L112"></a> 112      match pane with
+<a id="L113"></a> 113      | DockPane.LiveBindings -&gt;
+<a id="L114"></a> 114        match facts.Session, facts.Bindings, facts.Pin with
+<a id="L115"></a> 115        | NoSessionInView, _, _ -&gt; PaneCollapsed NoSessionOpen
+<a id="L116"></a> 116        | SessionInView, HasBindings count, _ -&gt; PaneOpen(SessionHasBindings count)
+<a id="L117"></a> 117        | SessionInView, NoBindingsYet, Pinned -&gt; PaneOpen PinnedByUser
+<a id="L118"></a> 118        | SessionInView, NoBindingsYet, Unpinned -&gt; PaneCollapsed NothingBoundYet
+<a id="L119"></a> 119      | DockPane.AppOutput -&gt;
+<a id="L120"></a> 120        // Same shape as the bindings rule above it, on its own fact: open when the app has actually
+<a id="L121"></a> 121        // written something, otherwise collapsed to one line that says how to make it write, and
+<a id="L122"></a> 122        // pinnable so a pane you are about to use is not something you have to feed first. The
+<a id="L123"></a> 123        // presence case is `NoAppOutput`, not `NoAppOutputYet` — that name belongs to
+<a id="L124"></a> 124        // `CollapsedBecause` and two cases with one name resolved to whichever was defined last.
+<a id="L125"></a> 125        match facts.Session, facts.AppOutput, facts.Pin with
+<a id="L126"></a> 126        | NoSessionInView, _, _ -&gt; PaneCollapsed NoSessionOpen
+<a id="L127"></a> 127        | SessionInView, HasAppOutput count, _ -&gt; PaneOpen(SessionProducedOutput count)
+<a id="L128"></a> 128        | SessionInView, NoAppOutput, Pinned -&gt; PaneOpen PinnedByUser
+<a id="L129"></a> 129        | SessionInView, NoAppOutput, Unpinned -&gt; PaneCollapsed NoAppOutputYet
+<a id="L130"></a> 130  
+<a id="L131"></a> 131    /// The decision for every pane, in the dock&#39;s order.
+<a id="L132"></a> 132    let all (facts: PaneFacts) : (DockPane * PaneState) list =
+<a id="L133"></a> 133      DockPane.all |&gt; List.map (fun pane -&gt; pane, decide facts pane)
+<a id="L134"></a> 134  
+</pre></body></html>

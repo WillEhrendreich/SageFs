@@ -41,7 +41,7 @@
 <p>Counting <code>MemberIds</code> shows a member after the last member leaves and keeps the panel alive. Counting only present seats during claim lookup loses departed holders. The header and the claim index need different bounds for different questions.</p>
 <p>A panel that hides itself whenever the count reaches zero hides a real orphaned claim too. Presence controls the heading; claims and landings decide whether detail still has something to say.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for panel presence, and <code>sagefs-dashboard-shell</code> for the region this panel renders into. <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> bounds the lists under this header. <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> wires the events that keep the count moving.</p>
+<p>Read <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for panel presence, and <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> for the region this panel renders into. <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> bounds the lists under this header. <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> wires the events that keep the count moving.</p>
 <h2 id="try-it">try it</h2>
 <p>The header counts <code>Present</code> seats and ignores <code>Departed</code> seats. The surrounding comment records the old wrong count.</p>
 <p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L3313"><code>SageFs/DashboardFragments.fs:3313#MEMBERS.</code></a></p>
@@ -79,13 +79,15 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><p>goes on to: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><p>goes on to: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
 flowchart LR
-  A0["panels say what they know, and live controls keep their state"]
+  A0["the server renders one main region, and the shell keeps the browser's state"]
+  A1["panels say what they know, and live controls keep their state"]
   H["you are here: the panel counts present seats, and the ledger keeps history"]
   B0["lists keep the true total and draw a bounded ten"]
   B1["the owner seeded before the hook gets its subscription by hand"]
   A0 --> H
+  A1 --> H
   H --> B0
   H --> B1
 </pre>
@@ -115,7 +117,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-cohort-seats"><span class="path-position">step 41 of 44</span> <span class="foot-before">before this: <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-cohort-seats"><span class="path-position">step 43 of 46</span> <span class="foot-before">before this: <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

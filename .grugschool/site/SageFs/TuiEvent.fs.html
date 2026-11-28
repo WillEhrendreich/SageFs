@@ -1,0 +1,403 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/TuiEvent.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/TuiEvent.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open System
+<a id="L4"></a>   4  
+<a id="L5"></a>   5  /// The kind of output line in the REPL output area
+<a id="L6"></a>   6  [&lt;RequireQualifiedAccess&gt;]
+<a id="L7"></a>   7  type OutputKind =
+<a id="L8"></a>   8    | Result
+<a id="L9"></a>   9    | Failure
+<a id="L10"></a>  10    | Info
+<a id="L11"></a>  11    | System
+<a id="L12"></a>  12  
+<a id="L13"></a>  13  /// A single line of REPL output
+<a id="L14"></a>  14  type OutputLine = {
+<a id="L15"></a>  15    Kind: OutputKind
+<a id="L16"></a>  16    Text: string
+<a id="L17"></a>  17    Timestamp: DateTime
+<a id="L18"></a>  18    SessionId: string
+<a id="L19"></a>  19  }
+<a id="L20"></a>  20  
+<a id="L21"></a>  21  /// Fixed-capacity circular buffer for output lines.
+<a id="L22"></a>  22  /// O(1) add, cache-friendly iteration, zero GC pressure during steady state.
+<a id="L23"></a>  23  /// Mutations and reads share one gate so every published buffer remains safe
+<a id="L24"></a>  24  /// after a reference is handed to readers outside the Elm writer.
+<a id="L25"></a>  25  [&lt;Sealed&gt;]
+<a id="L26"></a>  26  type OutputRingBuffer(capacity: int) =
+<a id="L27"></a>  27    let items = Array.zeroCreate&lt;OutputLine&gt; capacity
+<a id="L28"></a>  28    let gate = obj ()
+<a id="L29"></a>  29    let mutable writeIdx = 0
+<a id="L30"></a>  30    let mutable count = 0
+<a id="L31"></a>  31    let mutable version = 0
+<a id="L32"></a>  32    let mutable cachedRenderVersion = -1
+<a id="L33"></a>  33    let mutable cachedRenderContent = &quot;&quot;
+<a id="L34"></a>  34  
+<a id="L35"></a>  35    member _.Capacity = capacity
+<a id="L36"></a>  36    member _.Count = lock gate (fun () -&gt; count)
+<a id="L37"></a>  37    member _.Length = lock gate (fun () -&gt; count)
+<a id="L38"></a>  38    member _.IsEmpty = lock gate (fun () -&gt; count = 0)
+<a id="L39"></a>  39    /// Monotonically increasing version — increments on every mutation.
+<a id="L40"></a>  40    member _.Version = lock gate (fun () -&gt; version)
+<a id="L41"></a>  41  
+<a id="L42"></a>  42    /// Add a single line. Overwrites oldest when full.
+<a id="L43"></a>  43    member _.Add(line: OutputLine) =
+<a id="L44"></a>  44      lock gate (fun () -&gt;
+<a id="L45"></a>  45        items.[writeIdx] &lt;- line
+<a id="L46"></a>  46        writeIdx &lt;- (writeIdx + 1) % capacity
+<a id="L47"></a>  47        match count &lt; capacity with
+<a id="L48"></a>  48        | true -&gt; count &lt;- count + 1
+<a id="L49"></a>  49        | false -&gt; ()
+<a id="L50"></a>  50        version &lt;- version + 1)
+<a id="L51"></a>  51  
+<a id="L52"></a>  52    /// Add multiple lines in order. Overwrites oldest when full.
+<a id="L53"></a>  53    member rb.AddRange(lines: OutputLine seq) =
+<a id="L54"></a>  54      for line in lines do rb.Add(line)
+<a id="L55"></a>  55  
+<a id="L56"></a>  56    /// Clear all items.
+<a id="L57"></a>  57    member _.Clear() =
+<a id="L58"></a>  58      lock gate (fun () -&gt;
+<a id="L59"></a>  59        writeIdx &lt;- 0
+<a id="L60"></a>  60        count &lt;- 0
+<a id="L61"></a>  61        version &lt;- version + 1)
+<a id="L62"></a>  62  
+<a id="L63"></a>  63    /// Newest-first indexer: .[0] = most recently added (backward-compat with old list).
+<a id="L64"></a>  64    member this.Item(index: int) =
+<a id="L65"></a>  65      lock gate (fun () -&gt;
+<a id="L66"></a>  66        match index &gt;= count with
+<a id="L67"></a>  67        | true -&gt; raise (System.IndexOutOfRangeException())
+<a id="L68"></a>  68        | false -&gt;
+<a id="L69"></a>  69          let i = (writeIdx - 1 - index + capacity) % capacity
+<a id="L70"></a>  70          items.[i])
+<a id="L71"></a>  71  
+<a id="L72"></a>  72    /// Render filtered output directly into StringBuilder (oldest→newest).
+<a id="L73"></a>  73    /// Zero intermediate allocations — the hot path.
+<a id="L74"></a>  74    member this.RenderFiltered(sessionId: string, sb: System.Text.StringBuilder) =
+<a id="L75"></a>  75      lock gate (fun () -&gt;
+<a id="L76"></a>  76        let start = match count &lt; capacity with | true -&gt; 0 | false -&gt; writeIdx
+<a id="L77"></a>  77        let mutable first = true
+<a id="L78"></a>  78        for i = 0 to count - 1 do
+<a id="L79"></a>  79          let line = items.[(start + i) % capacity]
+<a id="L80"></a>  80          match String.IsNullOrEmpty line.SessionId || line.SessionId = sessionId with
+<a id="L81"></a>  81          | true -&gt;
+<a id="L82"></a>  82            match first with
+<a id="L83"></a>  83            | true -&gt; first &lt;- false
+<a id="L84"></a>  84            | false -&gt; sb.Append(&#39;\n&#39;) |&gt; ignore
+<a id="L85"></a>  85            let kindLabel =
+<a id="L86"></a>  86              match line.Kind with
+<a id="L87"></a>  87              | OutputKind.Result -&gt; &quot;result&quot;
+<a id="L88"></a>  88              | OutputKind.Failure -&gt; &quot;error&quot;
+<a id="L89"></a>  89              | OutputKind.Info -&gt; &quot;info&quot;
+<a id="L90"></a>  90              | OutputKind.System -&gt; &quot;system&quot;
+<a id="L91"></a>  91            sb.Append(&#39;[&#39;).Append(line.Timestamp.ToString(&quot;HH:mm:ss&quot;)).Append(&quot;] [&quot;)
+<a id="L92"></a>  92              .Append(kindLabel).Append(&quot;] &quot;).Append(line.Text) |&gt; ignore
+<a id="L93"></a>  93          | false -&gt; ())
+<a id="L94"></a>  94  
+<a id="L95"></a>  95    /// Render all output directly into StringBuilder (oldest→newest).
+<a id="L96"></a>  96    /// No session filtering — use when buffer is already per-session.
+<a id="L97"></a>  97    member _.RenderAll(sb: System.Text.StringBuilder) =
+<a id="L98"></a>  98      lock gate (fun () -&gt;
+<a id="L99"></a>  99        let start = match count &lt; capacity with | true -&gt; 0 | false -&gt; writeIdx
+<a id="L100"></a> 100        for i = 0 to count - 1 do
+<a id="L101"></a> 101          let line = items.[(start + i) % capacity]
+<a id="L102"></a> 102          match i &gt; 0 with
+<a id="L103"></a> 103          | true -&gt; sb.Append(&#39;\n&#39;) |&gt; ignore
+<a id="L104"></a> 104          | false -&gt; ()
+<a id="L105"></a> 105          let kindLabel =
+<a id="L106"></a> 106            match line.Kind with
+<a id="L107"></a> 107            | OutputKind.Result -&gt; &quot;result&quot;
+<a id="L108"></a> 108            | OutputKind.Failure -&gt; &quot;error&quot;
+<a id="L109"></a> 109            | OutputKind.Info -&gt; &quot;info&quot;
+<a id="L110"></a> 110            | OutputKind.System -&gt; &quot;system&quot;
+<a id="L111"></a> 111          sb.Append(&#39;[&#39;).Append(line.Timestamp.ToString(&quot;HH:mm:ss&quot;)).Append(&quot;] [&quot;)
+<a id="L112"></a> 112            .Append(kindLabel).Append(&quot;] &quot;).Append(line.Text) |&gt; ignore)
+<a id="L113"></a> 113  
+<a id="L114"></a> 114    /// Cached render — returns cached string when buffer hasn&#39;t changed since last call.
+<a id="L115"></a> 115    member this.RenderAllCached() =
+<a id="L116"></a> 116      lock gate (fun () -&gt;
+<a id="L117"></a> 117        match version = cachedRenderVersion with
+<a id="L118"></a> 118        | true -&gt; cachedRenderContent
+<a id="L119"></a> 119        | false -&gt;
+<a id="L120"></a> 120          let sb = System.Text.StringBuilder(count * 40)
+<a id="L121"></a> 121          this.RenderAll(sb)
+<a id="L122"></a> 122          let s = sb.ToString()
+<a id="L123"></a> 123          cachedRenderVersion &lt;- version
+<a id="L124"></a> 124          cachedRenderContent &lt;- s
+<a id="L125"></a> 125          s)
+<a id="L126"></a> 126  
+<a id="L127"></a> 127    /// Check if any line matches a predicate (newest-first search).
+<a id="L128"></a> 128    member _.Exists(predicate: OutputLine -&gt; bool) =
+<a id="L129"></a> 129      lock gate (fun () -&gt;
+<a id="L130"></a> 130        let mutable found = false
+<a id="L131"></a> 131        let mutable i = 0
+<a id="L132"></a> 132        while not found &amp;&amp; i &lt; count do
+<a id="L133"></a> 133          let idx = (writeIdx - 1 - i + capacity) % capacity
+<a id="L134"></a> 134          match predicate items.[idx] with
+<a id="L135"></a> 135          | true -&gt; found &lt;- true
+<a id="L136"></a> 136          | false -&gt; ()
+<a id="L137"></a> 137          i &lt;- i + 1
+<a id="L138"></a> 138        found)
+<a id="L139"></a> 139  
+<a id="L140"></a> 140    /// Filter to list (newest-first, for backward compat with old code).
+<a id="L141"></a> 141    member _.FilterToList(predicate: OutputLine -&gt; bool) =
+<a id="L142"></a> 142      lock gate (fun () -&gt;
+<a id="L143"></a> 143        [ for i = 0 to count - 1 do
+<a id="L144"></a> 144            let idx = (writeIdx - 1 - i + capacity) % capacity
+<a id="L145"></a> 145            let line = items.[idx]
+<a id="L146"></a> 146            match predicate line with
+<a id="L147"></a> 147            | true -&gt; yield line
+<a id="L148"></a> 148            | false -&gt; () ])
+<a id="L149"></a> 149  
+<a id="L150"></a> 150    /// Create from list (list is newest-first, like old model convention).
+<a id="L151"></a> 151    static member ofList (lines: OutputLine list) =
+<a id="L152"></a> 152      let rb = OutputRingBuffer(max (List.length lines) 500)
+<a id="L153"></a> 153      for line in List.rev lines do rb.Add(line)
+<a id="L154"></a> 154      rb
+<a id="L155"></a> 155  
+<a id="L156"></a> 156    static member empty with get() = OutputRingBuffer(500)
+<a id="L157"></a> 157  
+<a id="L158"></a> 158    interface System.Collections.Generic.IEnumerable&lt;OutputLine&gt; with
+<a id="L159"></a> 159      member this.GetEnumerator() =
+<a id="L160"></a> 160        (this.FilterToList (fun _ -&gt; true) :&gt; System.Collections.Generic.IEnumerable&lt;_&gt;).GetEnumerator()
+<a id="L161"></a> 161  
+<a id="L162"></a> 162    interface System.Collections.IEnumerable with
+<a id="L163"></a> 163      member this.GetEnumerator() =
+<a id="L164"></a> 164        (this :&gt; System.Collections.Generic.IEnumerable&lt;_&gt;).GetEnumerator() :&gt; _
+<a id="L165"></a> 165  
+<a id="L166"></a> 166  /// Per-session output storage. Each session gets its own ring buffer.
+<a id="L167"></a> 167  /// Global lines (empty SessionId) broadcast to all existing session buffers.
+<a id="L168"></a> 168  /// Pre-session globals are held in a staging buffer and merged into the first session.
+<a id="L169"></a> 169  [&lt;Sealed&gt;]
+<a id="L170"></a> 170  type SessionOutputStore(bufferCapacity: int) =
+<a id="L171"></a> 171    let buffers = System.Collections.Concurrent.ConcurrentDictionary&lt;string, OutputRingBuffer&gt;()
+<a id="L172"></a> 172    let gate = obj ()
+<a id="L173"></a> 173    let staging = OutputRingBuffer(bufferCapacity)
+<a id="L174"></a> 174    let mutable version = 0L
+<a id="L175"></a> 175  
+<a id="L176"></a> 176    new() = SessionOutputStore(500)
+<a id="L177"></a> 177  
+<a id="L178"></a> 178    member _.GetOrCreate(sessionId: string) =
+<a id="L179"></a> 179      lock gate (fun () -&gt;
+<a id="L180"></a> 180        match buffers.TryGetValue sessionId with
+<a id="L181"></a> 181        | true, buf -&gt; buf
+<a id="L182"></a> 182        | false, _ -&gt;
+<a id="L183"></a> 183          let buf = OutputRingBuffer(bufferCapacity)
+<a id="L184"></a> 184          match staging.Count &gt; 0 with
+<a id="L185"></a> 185          | true -&gt;
+<a id="L186"></a> 186            let globals = staging |&gt; Seq.toArray |&gt; Array.rev
+<a id="L187"></a> 187            for line in globals do buf.Add(line)
+<a id="L188"></a> 188          | false -&gt; ()
+<a id="L189"></a> 189          buffers.[sessionId] &lt;- buf
+<a id="L190"></a> 190          buf)
+<a id="L191"></a> 191  
+<a id="L192"></a> 192    /// Route a line to the correct session buffer. Global lines broadcast to all.
+<a id="L193"></a> 193    member this.Add(line: OutputLine) =
+<a id="L194"></a> 194      lock gate (fun () -&gt;
+<a id="L195"></a> 195        match System.String.IsNullOrEmpty line.SessionId with
+<a id="L196"></a> 196        | true -&gt;
+<a id="L197"></a> 197          staging.Add(line)
+<a id="L198"></a> 198          for kvp in buffers do kvp.Value.Add(line)
+<a id="L199"></a> 199        | false -&gt;
+<a id="L200"></a> 200          let buf = this.GetOrCreate(line.SessionId)
+<a id="L201"></a> 201          buf.Add(line)
+<a id="L202"></a> 202        version &lt;- version + 1L)
+<a id="L203"></a> 203  
+<a id="L204"></a> 204    /// Add multiple lines, routing each to the correct session buffer.
+<a id="L205"></a> 205    member this.AddRange(lines: OutputLine seq) =
+<a id="L206"></a> 206      for line in lines do this.Add(line)
+<a id="L207"></a> 207  
+<a id="L208"></a> 208    /// Get the buffer for a specific session. Returns empty for unknown sessions.
+<a id="L209"></a> 209    member _.GetBuffer(sessionId: string) =
+<a id="L210"></a> 210      match buffers.TryGetValue(sessionId) with
+<a id="L211"></a> 211      | true, buf -&gt; buf
+<a id="L212"></a> 212      | false, _ -&gt; OutputRingBuffer.empty
+<a id="L213"></a> 213  
+<a id="L214"></a> 214    /// Get the buffer for the active session (resolves ActiveSession DU).
+<a id="L215"></a> 215    member this.GetActiveBuffer(active: ActiveSession) =
+<a id="L216"></a> 216      match active with
+<a id="L217"></a> 217      | ActiveSession.Viewing sid -&gt; this.GetBuffer(WorkerProtocol.SessionId.value sid)
+<a id="L218"></a> 218      | ActiveSession.AwaitingSession -&gt; staging
+<a id="L219"></a> 219  
+<a id="L220"></a> 220    /// Clear a specific session&#39;s buffer.
+<a id="L221"></a> 221    member _.Clear(sessionId: string) =
+<a id="L222"></a> 222      lock gate (fun () -&gt;
+<a id="L223"></a> 223        match buffers.TryGetValue sessionId with
+<a id="L224"></a> 224        | true, buf -&gt;
+<a id="L225"></a> 225          buf.Clear()
+<a id="L226"></a> 226          version &lt;- version + 1L
+<a id="L227"></a> 227        | false, _ -&gt; ())
+<a id="L228"></a> 228  
+<a id="L229"></a> 229    /// Drop a session&#39;s ring buffer entirely (session stopped/purged) so the
+<a id="L230"></a> 230    /// store does not retain memory per dead session (roast queue item 2).
+<a id="L231"></a> 231    member _.Remove(sessionId: string) =
+<a id="L232"></a> 232      lock gate (fun () -&gt;
+<a id="L233"></a> 233        let mutable removed = Unchecked.defaultof&lt;OutputRingBuffer&gt;
+<a id="L234"></a> 234        if buffers.TryRemove(sessionId, &amp;removed) then
+<a id="L235"></a> 235          version &lt;- version + 1L)
+<a id="L236"></a> 236  
+<a id="L237"></a> 237    /// Every session id this store currently holds a buffer for — the sweep
+<a id="L238"></a> 238    /// (`DaemonMode.sweepStaleSessionState`) reads this to find ids to
+<a id="L239"></a> 239    /// `Remove` that no longer exist as a live session. A snapshot, not a
+<a id="L240"></a> 240    /// live view: the caller filters it against its own current session set.
+<a id="L241"></a> 241    member _.LiveSessionIds : string list = lock gate (fun () -&gt; buffers.Keys |&gt; List.ofSeq)
+<a id="L242"></a> 242  
+<a id="L243"></a> 243    /// Clear all session buffers and staging.
+<a id="L244"></a> 244    member _.ClearAll() =
+<a id="L245"></a> 245      lock gate (fun () -&gt;
+<a id="L246"></a> 246        for kvp in buffers do kvp.Value.Clear()
+<a id="L247"></a> 247        staging.Clear()
+<a id="L248"></a> 248        version &lt;- version + 1L)
+<a id="L249"></a> 249  
+<a id="L250"></a> 250    member _.SessionCount = lock gate (fun () -&gt; buffers.Count)
+<a id="L251"></a> 251  
+<a id="L252"></a> 252    /// Monotonic version for the entire output store. Any session mutation
+<a id="L253"></a> 253    /// increments it so browser streams pinned to non-global sessions wake up.
+<a id="L254"></a> 254    member _.Version = lock gate (fun () -&gt; version)
+<a id="L255"></a> 255  
+<a id="L256"></a> 256    /// True if the active session&#39;s buffer is empty.
+<a id="L257"></a> 257    member this.IsEmpty(active: ActiveSession) = this.GetActiveBuffer(active).IsEmpty
+<a id="L258"></a> 258  
+<a id="L259"></a> 259    /// Count of lines in the active session&#39;s buffer.
+<a id="L260"></a> 260    member this.ActiveCount(active: ActiveSession) = this.GetActiveBuffer(active).Count
+<a id="L261"></a> 261  
+<a id="L262"></a> 262    /// Monotonic version of the active session&#39;s buffer (changes on every Add/Clear).
+<a id="L263"></a> 263    member this.ActiveVersion(active: ActiveSession) = this.GetActiveBuffer(active).Version
+<a id="L264"></a> 264  
+<a id="L265"></a> 265    /// Create from list of lines (newest-first convention). Routes each to its session.
+<a id="L266"></a> 266    static member ofLines (lines: OutputLine list) =
+<a id="L267"></a> 267      let store = SessionOutputStore(500)
+<a id="L268"></a> 268      for line in List.rev lines do store.Add(line)
+<a id="L269"></a> 269      store
+<a id="L270"></a> 270  
+<a id="L271"></a> 271    static member empty with get() = SessionOutputStore(500)
+<a id="L272"></a> 272  
+<a id="L273"></a> 273  /// File change actions for the event system
+<a id="L274"></a> 274  [&lt;RequireQualifiedAccess&gt;]
+<a id="L275"></a> 275  type FileWatchAction =
+<a id="L276"></a> 276    | Changed
+<a id="L277"></a> 277    | Created
+<a id="L278"></a> 278    | Deleted
+<a id="L279"></a> 279    | Renamed
+<a id="L280"></a> 280  
+<a id="L281"></a> 281  /// Events that flow through the Elm loop, driving all UI updates for the
+<a id="L282"></a> 282  /// deprecated TUI frontend. Named `TuiEvent` (not `SageFsEvent`) because
+<a id="L283"></a> 283  /// `SageFs.Features.Events.SageFsEvent` (Core) is the canonical F# domain
+<a id="L284"></a> 284  /// event vocabulary — two distinct types sharing one name was a roast-5 &#167;1
+<a id="L285"></a> 285  /// finding (SageFs.Core/Features/Events.fs:37 vs the pre-rename name here).
+<a id="L286"></a> 286  /// Every state change in the deprecated TUI is expressed as one of these events.
+<a id="L287"></a> 287  [&lt;RequireQualifiedAccess&gt;]
+<a id="L288"></a> 288  type TuiEvent =
+<a id="L289"></a> 289    // ── Eval lifecycle ──
+<a id="L290"></a> 290    | EvalStarted of sessionId: string * code: string
+<a id="L291"></a> 291    | EvalCompleted of sessionId: string * output: string * diagnostics: Features.Diagnostics.Diagnostic list
+<a id="L292"></a> 292    | EvalFailed of sessionId: string * error: string
+<a id="L293"></a> 293    | EvalCancelled of sessionId: string
+<a id="L294"></a> 294    | OutputEmitted of OutputLine
+<a id="L295"></a> 295    // ── Session lifecycle ──
+<a id="L296"></a> 296    | SessionCreated of SessionSnapshot
+<a id="L297"></a> 297    | SessionsRefreshed of SessionSnapshot list
+<a id="L298"></a> 298    | SessionStatusChanged of sessionId: string * status: SessionDisplayStatus
+<a id="L299"></a> 299    | SessionSwitched of fromId: string option * toId: string
+<a id="L300"></a> 300    | SessionStopped of sessionId: string
+<a id="L301"></a> 301    | SessionStale of sessionId: string * inactiveDuration: TimeSpan
+<a id="L302"></a> 302    // ── File watcher ──
+<a id="L303"></a> 303    | FileChanged of path: string * action: FileWatchAction
+<a id="L304"></a> 304    | FileReloaded of path: string * duration: TimeSpan * result: Result&lt;string, string&gt;
+<a id="L305"></a> 305    // ── Editor state ──
+<a id="L306"></a> 306    | CompletionReady of items: CompletionItem list
+<a id="L307"></a> 307    | DiagnosticsUpdated of sessionId: string * diagnostics: Features.Diagnostics.Diagnostic list
+<a id="L308"></a> 308    // ── Warmup ──
+<a id="L309"></a> 309    | WarmupProgress of sessionId: WorkerProtocol.SessionId * step: int * total: int * assemblyName: string
+<a id="L310"></a> 310    | WarmupCompleted of duration: TimeSpan * failures: string list
+<a id="L311"></a> 311    | WarmupContextUpdated of SessionContext
+<a id="L312"></a> 312    // ── Live testing ──
+<a id="L313"></a> 313    | TestLocationsDetected of sessionId: string * locations: Features.LiveTesting.SourceTestLocation array * cases: Features.LiveTesting.SourceCase array
+<a id="L314"></a> 314    | TestsDiscovered of sessionId: string * tests: Features.LiveTesting.TestCase array
+<a id="L315"></a> 315    /// Merges a fresh live-merged discovery report (Brief 3&#39;s
+<a id="L316"></a> 316    /// `TestDiscoveryMerge.merge` — compiled ∪ FSI-eval&#39;d, dynamic wins by
+<a id="L317"></a> 317    /// `TestId`) into `sessionId`&#39;s cycle state EXACTLY as `TestsDiscovered`
+<a id="L318"></a> 318    /// does (source mapping, `DiscoveryGeneration` bump, zero-test
+<a id="L319"></a> 319    /// completion), but WITHOUT `TestsDiscovered`&#39;s one-time-activation
+<a id="L320"></a> 320    /// side effect of auto-running every discovered test. The
+<a id="L321"></a> 321    /// eval-then-affected loop (live-testing-asyoutype-plan.md &#167;2/Brief 4)
+<a id="L322"></a> 322    /// already knows exactly which tests to re-run (the coverage/graph-
+<a id="L323"></a> 323    /// selected set `decideAfterTypeCheck` chose before the eval) and
+<a id="L324"></a> 324    /// dispatches `RunTestsRequested` for that set separately — merging
+<a id="L325"></a> 325    /// discovery must never ALSO re-run the whole suite on every keystroke.
+<a id="L326"></a> 326    | LiveDiscoveryMerged of sessionId: string * tests: Features.LiveTesting.TestCase array
+<a id="L327"></a> 327    | TestDiscoveryFailed of sessionId: string * reason: string
+<a id="L328"></a> 328    | TestRunStarted of testIds: Features.LiveTesting.TestId array * sessionId: string option
+<a id="L329"></a> 329    /// The worker started an explicitly requested run whose generation was
+<a id="L330"></a> 330    /// allocated when it was requested (`RequestedRuns.request`). Unlike
+<a id="L331"></a> 331    /// `TestRunStarted`, this does NOT bump a new generation: the run keeps the
+<a id="L332"></a> 332    /// identity its requester is waiting on.
+<a id="L333"></a> 333    | TestRunStartedAt of testIds: Features.LiveTesting.TestId array * sessionId: string * generation: Features.LiveTesting.RunGeneration
+<a id="L334"></a> 334    | TestResultsBatch of sessionId: string option * results: Features.LiveTesting.TestRunResult array
+<a id="L335"></a> 335    | TestRunCompleted of sessionId: string option
+<a id="L336"></a> 336    /// A test the editor debugged finished with a verdict. It lands on the row without a normal run (`DebugRunRecord`).
+<a id="L337"></a> 337    | DebugRunFinished of record: Features.LiveTesting.DebugRunRecord
+<a id="L338"></a> 338    /// The session evaluated `content` (a buffer) and is about to run `testIds` against what it
+<a id="L339"></a> 339    /// evaluated. Results that arrive until the run completes ran against evaluated code, not a build.
+<a id="L340"></a> 340    | EvaluatedRunBegan of sessionId: string * content: Features.LiveTesting.AnalysisIdentity * testIds: Features.LiveTesting.TestId array
+<a id="L341"></a> 341    /// A step of the confirmation of an evaluated run against a real build (see `BuildConfirmation`).
+<a id="L342"></a> 342    | BuildConfirmation of sessionId: string * event: Features.LiveTesting.ConfirmationEvent
+<a id="L343"></a> 343    /// Pause or resume automatic test runs for a session (`None`: the one live testing is on for).
+<a id="L344"></a> 344    | LivePauseChanged of sessionId: string option * pause: Features.LiveTesting.LivePause
+<a id="L345"></a> 345    /// Set which tests automatic runs may touch for a session.
+<a id="L346"></a> 346    | LiveScopeChanged of sessionId: string option * scope: Features.LiveTesting.TestScope
+<a id="L347"></a> 347    | LiveTestingEnabled
+<a id="L348"></a> 348    | LiveTestingDisabled
+<a id="L349"></a> 349    | AffectedTestsComputed of testIds: Features.LiveTesting.TestId array * changedSymbolNames: string list
+<a id="L350"></a> 350    | CoverageUpdated of coverage: Features.LiveTesting.CoverageState
+<a id="L351"></a> 351    | CoverageBitmapCollected of sessionId: string option * testIds: Features.LiveTesting.TestId array * bitmap: Features.LiveTesting.CoverageBitmap
+<a id="L352"></a> 352    | RunPolicyChanged of category: Features.LiveTesting.TestCategory * policy: Features.LiveTesting.RunPolicy
+<a id="L353"></a> 353    | ProvidersDetected of providers: Features.LiveTesting.ProviderDescription list
+<a id="L354"></a> 354    | TestCycleTimingRecorded of timing: Features.LiveTesting.TestCycleTiming
+<a id="L355"></a> 355    /// An explicit run. `requestId`, when given, lets the requester find ITS run
+<a id="L356"></a> 356    /// (generation + status) in `LiveTestState.RunRequests` afterwards.
+<a id="L357"></a> 357    | RunTestsRequested of targetSession: string option * tests: Features.LiveTesting.TestCase array * requestId: Features.LiveTesting.RunRequestId option
+<a id="L358"></a> 358    | AssemblyLoadFailed of errors: Features.LiveTesting.AssemblyLoadError list
+<a id="L359"></a> 359    | InstrumentationMapsReady of sessionId: string * maps: Features.LiveTesting.InstrumentationMap array
+<a id="L360"></a> 360    | TestSourceLocations of locations: Features.LiveTesting.TestSourceLocation list
+<a id="L361"></a> 361  
+<a id="L362"></a> 362  /// The complete view state for any SageFs frontend.
+<a id="L363"></a> 363  /// Pure data — renderers read this to produce UI.
+<a id="L364"></a> 364  type SageFsView = {
+<a id="L365"></a> 365    Buffer: ValidatedBuffer
+<a id="L366"></a> 366    CompletionMenu: CompletionMenu option
+<a id="L367"></a> 367    ActiveSession: SessionSnapshot
+<a id="L368"></a> 368    RecentOutput: OutputLine list
+<a id="L369"></a> 369    Diagnostics: Features.Diagnostics.Diagnostic list
+<a id="L370"></a> 370    WatchStatus: WatchStatus option
+<a id="L371"></a> 371  }
+<a id="L372"></a> 372  
+<a id="L373"></a> 373  /// How many evals have finished in each session: completed, failed or
+<a id="L374"></a> 374  /// cancelled, keyed by session id. It only goes up, and clearing the output
+<a id="L375"></a> 375  /// doesn&#39;t touch it. The dashboard renders a session&#39;s count into the output
+<a id="L376"></a> 376  /// panel, and the &quot;N new evals&quot; pill is that count minus the one you saw
+<a id="L377"></a> 377  /// when you scrolled away. Private, so nothing can lower a count.
+<a id="L378"></a> 378  type EvalTally = private EvalTally of Map&lt;string, int&gt;
+<a id="L379"></a> 379  
+<a id="L380"></a> 380  module EvalTally =
+<a id="L381"></a> 381    let empty = EvalTally Map.empty
+<a id="L382"></a> 382  
+<a id="L383"></a> 383    /// One more finished eval in this session. An event with no session (a
+<a id="L384"></a> 384    /// daemon-wide failure like a failed create) isn&#39;t anybody&#39;s eval.
+<a id="L385"></a> 385    let record (sessionId: string) (EvalTally counts as tally) =
+<a id="L386"></a> 386      match String.IsNullOrEmpty sessionId with
+<a id="L387"></a> 387      | true -&gt; tally
+<a id="L388"></a> 388      | false -&gt;
+<a id="L389"></a> 389        let n = counts |&gt; Map.tryFind sessionId |&gt; Option.defaultValue 0
+<a id="L390"></a> 390        EvalTally (counts |&gt; Map.add sessionId (n + 1))
+<a id="L391"></a> 391  
+<a id="L392"></a> 392    /// How many evals have finished in this session so far.
+<a id="L393"></a> 393    let count (sessionId: string) (EvalTally counts) =
+<a id="L394"></a> 394      counts |&gt; Map.tryFind sessionId |&gt; Option.defaultValue 0
+<a id="L395"></a> 395  
+<a id="L396"></a> 396    /// Every session that has finished at least one eval, with its count.
+<a id="L397"></a> 397    let toList (EvalTally counts) = Map.toList counts
+<a id="L398"></a> 398  
+</pre></body></html>

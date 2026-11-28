@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the server renders one main region, and the shell keeps the browser's state</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-dashboard-shell">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the server renders one main region, and the shell keeps the browser's state</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a></li>
+            <li><a href="SageFs/DashboardTypes.fs.html#L1469"><code>SageFs/DashboardTypes.fs:1469#GetActiveSessionId</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L400"><code>SageFs/Dashboard.fs:400#DomIds.Main</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L398"><code>SageFs/Dashboard.fs:398#declared</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L389"><code>SageFs/Dashboard.fs:389#OutputPinned</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L395"><code>SageFs/Dashboard.fs:395#ElapsedClock.attributes</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-server-renders-one-main-region-and-the-shell-keeps-the-browsers-state">the server renders one main region, and the shell keeps the browser's state</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: one-morph, browser-state-shell</span><span class="tag">needs: one-message, effect-edge</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p><code>SageFsModel</code> and <code>SageFsUpdate</code> drive the daemon and the retained TUI (<a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a>). The web dashboard is a separate server-rendered reader: <code>DashboardQueries</code> selects per-session facts, the server renders <code>#main</code>, and the browser runs Datastar signals and expressions (<a href="SageFs/DashboardTypes.fs.html#L1469"><code>SageFs/DashboardTypes.fs:1469#GetActiveSessionId</code></a>, <a href="SageFs/Dashboard.fs.html#L400"><code>SageFs/Dashboard.fs:400#DomIds.Main</code></a>). No Elm runtime and no component tree runs in the browser, so a change to the loop's model reaches the page only when a snapshot changes.</p>
+<p>The server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it, declared once out there so no morph can reset them (<a href="SageFs/Dashboard.fs.html#L398"><code>SageFs/Dashboard.fs:398#declared</code></a>). One render per push keeps the browser's diffing job small, and the signal store, not the markup, decides what a morph may touch.</p>
+<p>Output-follow state and the elapsed clock live in the shell (<a href="SageFs/Dashboard.fs.html#L389"><code>SageFs/Dashboard.fs:389#OutputPinned</code></a>, <a href="SageFs/Dashboard.fs.html#L395"><code>SageFs/Dashboard.fs:395#ElapsedClock.attributes</code></a>). A <code>&lt;details&gt;</code> element stays inside <code>#main</code>; the morph preserves its native <code>open</code> attribute (<a href="SageFs/DashboardFragments.fs.html#L299"><code>SageFs/DashboardFragments.fs:299#NATIVE</code></a>, <a href="SageFs/DashboardFragments.fs.html#L306"><code>SageFs/DashboardFragments.fs:306#morph-safe</code></a>). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A per-element patch asks the server to track one more target. A missed target leaves part of the page on an old snapshot. One <code>#main</code> render keeps the browser's diffing job small and predictable.</p>
+<p>Browser state placed inside <code>#main</code> disappears on a morph. A pinned output panel starts following again and an elapsed clock restarts. Keep that state in the shell, declared beside the region the stream replaces.</p>
+<p>Open-state handled as a bound signal fights a real summary click: the reactive bind reverts the just-opened panel when the toggle writeback loses the race. Let the native <code>&lt;details&gt;</code> own the click and only ask the morph to preserve the <code>open</code> attribute. A panel that must start open renders <code>open</code> server-side, because its first GET has no morph to preserve.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> first for the model and effect edge that feed the snapshots. This page is the shape every dashboard lesson renders into. <a href="sagefs-session-target.html">one connection names the session it is watching</a> names the session a connection watches, <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a> refuses an unnamed mutation, <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a> moves outside text across the render, <a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a> repaints, and <a href="sagefs-workflow-payload.html">the keyboard leaves typing alone, and the workflow rides the signal payload</a> sends a pick.</p>
+<h2 id="try-it">try it</h2>
+<p>The shell declares the browser's own state outside the one node the stream morphs.</p>
+<p>the decisive line is <a href="SageFs/Dashboard.fs.html#L400"><code>SageFs/Dashboard.fs:400#DomIds.Main.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;400,411p&#39; SageFs/Dashboard.fs</code></p>
+<p>It prints:</p><pre><code>      Elem.div [ Attr.id DomIds.Main ] [ initialContent ]
+      // A notice for the first paint (`renderLanding` says why it fell back). Out here beside #main, so the stream&#39;s morph of
+      // #main does not wipe it and the person can read it and dismiss it.
+      notice
+      // Polite announcement of unseen evals. Out here in the shell rather than
+      // next to the pill, because a morph rewrites text inside #main and a
+      // live region would re-announce on every push.
+      Elem.div [ Attr.class&#39; &quot;sr-only&quot;; Attr.create &quot;role&quot; &quot;status&quot;; Attr.create &quot;aria-live&quot; &quot;polite&quot;; Attr.create &quot;aria-atomic&quot; &quot;true&quot;; Ds.text OutputFollow.announceExpr ] []
+      completionInsertScript ()
+      evaluatePopoverFocusScript ()
+      LiveBindingsDock.flashScript ()
+      keyboardHandlerScript ()</code></pre>
+<p>The cited file <code>SageFs/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Dashboard.fs">open SageFs/Dashboard.fs</a>.</p>
+</div>
+<p>Open state is owned by the native element, and the morph keeps the attribute instead of a signal.</p>
+<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L309"><code>SageFs/DashboardFragments.fs:309#defaultOpenSignals.Contains.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;309,318p&#39; SageFs/DashboardFragments.fs</code></p>
+<p>It prints:</p><pre><code>    match defaultOpenSignals.Contains signalName with
+    | true -&gt; [ Attr.create &quot;open&quot; &quot;&quot; ]
+    | false -&gt; []
+  Elem.details
+    (idAttr @ attrs @ openAttr
+     @ [ Attr.create &quot;data-preserve-attr&quot; &quot;open&quot; ])
+    children
+/// Reduce arbitrary (possibly FSI-derived) text to identifier characters, for
+/// splicing into a Datastar signal name inside an attribute expression.</code></pre>
+<p>The cited file <code>SageFs/DashboardFragments.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardFragments.fs">open SageFs/DashboardFragments.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></p><p>goes on to: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a>, <a href="sagefs-session-target.html">one connection names the session it is watching</a>, <a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a>, <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><p>2 more onward page(s) are in the full path.</p><pre class="mermaid">
+flowchart LR
+  A0["one message changes state, and effects cross one edge"]
+  H["you are here: the server renders one main region, and the shell keeps the browser's state"]
+  B0["outside text crosses one named sink for the context it reaches"]
+  B1["one connection names the session it is watching"]
+  B2["one theme becomes root variables, and an unknown name is refused"]
+  B3["panels say what they know, and live controls keep their state"]
+  A0 --> H
+  H --> B0
+  H --> B1
+  H --> B2
+  H --> B3
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-dashboard-shell" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-one-morph" data-q="sagefs-dashboard-shell/q-one-morph" data-level="4" data-kind="choice" data-answer="3" data-transfer="true">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a session status changes while a person watches the dashboard. what does the server send?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">one patch for the status span, addressed by its element id</button></li><li><button type="button" class="opt" data-i="2">a JSON delta that the client applies to the fields named in it</button></li><li><button type="button" class="opt" data-i="3">the whole main region rendered from state, diffed by Datastar</button></li><li><button type="button" class="opt" data-i="4">a new page load, so the browser replaces the document</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the whole main region rendered from state, diffed by Datastar</p><div class="why-answer"><b>why</b><p>A full render per push removes element targeting, and the diff still keeps keystrokes and scroll position intact.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-browser-state-shell" data-q="sagefs-dashboard-shell/q-browser-state-shell" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a fallback morph replaces #main while output is pinned. why does the pin survive?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">Datastar preserves every signal whose name starts with an underscore</button></li><li><button type="button" class="opt" data-i="2">the output panel cancels all morphs until the reader scrolls again</button></li><li><button type="button" class="opt" data-i="3">the shell declares the browser-owned signal outside #main</button></li><li><button type="button" class="opt" data-i="4">the server stores the pin in the session model and sends it again after every render</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the shell declares the browser-owned signal outside #main</p><div class="why-answer"><b>why</b><p>The morph targets one node inside the body. Signals declared beside that node keep their values because the server never replaces their owner.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-dashboard-shell"><span class="path-position">step 27 of 46</span> <span class="foot-before">before this: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></span> <span class="foot-next">next in the cave: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the keyboard leaves typing alone, and the workflow rides the signal payload</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="sagefs-workflow-payload">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+        <div class="page-lesson">
+          <div class="page-facts">
+          <p><b>Page:</b> the keyboard leaves typing alone, and the workflow rides the signal payload</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs/Dashboard.fs.html#L284"><code>SageFs/Dashboard.fs:284#adjustment</code></a></li>
+            <li><a href="SageFs/DashboardTypes.fs.html#L340"><code>SageFs/DashboardTypes.fs:340#WorkflowTarget</code></a></li>
+            <li><a href="SageFs/Dashboard.fs.html#L2345"><code>SageFs/Dashboard.fs:2345#Signals.WorkflowTarget</code></a></li>
+          </ul>
+          </div>
+<div class="lesson">
+<div class="art-note">
+  <img src="art/grug-guiding.png" alt="">
+</div>
+<h1 id="the-keyboard-leaves-typing-alone-and-the-workflow-rides-the-signal-payload">the keyboard leaves typing alone, and the workflow rides the signal payload</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: keyboard-navigation, post-payload</span><span class="tag">needs: connection-retarget</span></p>
+<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+
+<h2 id="why">why</h2>
+<p>The keyboard handler leaves text entry and native controls alone (<a href="SageFs/Dashboard.fs.html#L284"><code>SageFs/Dashboard.fs:284#adjustment</code></a>). A shortcut that fires while a person types into the code box would steal a keystroke the person meant for the session, so the handler checks what the focus is before it acts.</p>
+<p>The workflow picker sets <code>$workflowTarget</code> before its post, because Datastar's second <code>@post</code> argument holds request options and an arbitrary key there is silently dropped (<a href="SageFs/DashboardTypes.fs.html#L340"><code>SageFs/DashboardTypes.fs:340#WorkflowTarget</code></a>). Setting the signal puts the value into <code>@post</code>'s default payload, the current filtered signal set, and the server reads it back by name (<a href="SageFs/Dashboard.fs.html#L2345"><code>SageFs/Dashboard.fs:2345#Signals.WorkflowTarget</code></a>). The same <code>$sig = value</code> idiom the cursor-position tracker already uses carries the pick.</p>
+<h2 id="what-breaks">what breaks</h2>
+<p>A shortcut handler with no focus check turns a jump key into a letter in the code box. Text entry and native controls keep their own keys.</p>
+<p>A workflow value written as an arbitrary key in <code>@post</code> options never reaches the server. Set the signal first and let the default payload carry it.</p>
+<p>A server that guesses the target from the active pointer retargets another tab's session. The posted payload names the session and the pick together.</p>
+<h2 id="where-it-fits">where it fits</h2>
+<p>Read <a href="sagefs-session-target.html">one connection names the session it is watching</a> for the signal that names the session, and <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> for the shell the handler and signals live in. <a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a> is the other picker that carries its choice the same way.</p>
+<h2 id="try-it">try it</h2>
+<p>The server reads the posted payload by signal name, and a pick that never reached the payload arrives as an empty target.</p>
+<p>the decisive line is <a href="SageFs/DashboardTypes.fs.html#L340"><code>SageFs/DashboardTypes.fs:340#WorkflowTarget.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;340,351p&#39; SageFs/DashboardTypes.fs</code></p>
+<p>It prints:</p><pre><code>  let [&lt;Literal&gt;] WorkflowTarget = &quot;workflowTarget&quot;
+  let [&lt;Literal&gt;] CursorPos = &quot;cursorPos&quot;
+  let [&lt;Literal&gt;] TestFilter = &quot;testFilter&quot;
+  let [&lt;Literal&gt;] BindingsPanelOpen = &quot;bindingsPanelOpen&quot;
+  let [&lt;Literal&gt;] FrictionDrawerOpen = &quot;frictionDrawerOpen&quot;
+  // Accordion open/closed state — one signal per static &lt;details&gt; panel, so
+  // the panel survives the ~1s SSE-fallback morph (see signalDetails).
+  let [&lt;Literal&gt;] AlarmBannerOpen = &quot;alarmBannerOpen&quot;
+  let [&lt;Literal&gt;] FailureNarrativesOpen = &quot;failureNarrativesOpen&quot;
+  let [&lt;Literal&gt;] FilmstripOpen = &quot;filmstripOpen&quot;
+  let [&lt;Literal&gt;] DiagnosticsOpen = &quot;diagnosticsOpen&quot;
+  let [&lt;Literal&gt;] EvaluateSectionOpen = &quot;evaluateSectionOpen&quot;</code></pre>
+<p>The cited file <code>SageFs/DashboardTypes.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardTypes.fs">open SageFs/DashboardTypes.fs</a>.</p>
+</div>
+<p>The workflow-switch handler reads both the session and the pick from the posted signals.</p>
+<p>the decisive line is <a href="SageFs/Dashboard.fs.html#L2345"><code>SageFs/Dashboard.fs:2345#Signals.WorkflowTarget.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;2345,2356p&#39; SageFs/Dashboard.fs</code></p>
+<p>It prints:</p><pre><code>            match doc.RootElement.TryGetProperty(Signals.WorkflowTarget) with
+            | true, prop when prop.ValueKind = Text.Json.JsonValueKind.String -&gt; prop.GetString()
+            | _ -&gt; &quot;&quot;
+          return sidResult, target
+        with ex -&gt;
+          Log.warn &quot;[Dashboard] workflow-switch request parse failed: %s&quot; ex.Message
+          return Error &quot;Failed to parse request&quot;, &quot;&quot;
+      }
+      Response.sseStartResponse ctx |&gt; ignore
+      match sessionIdResult, WorkflowTypes.SessionWorkflow.tryOfString targetRaw with
+      | Error errMsg, _ -&gt;
+        do! ssePatchNode ctx (evalResultError (sprintf &quot;Workflow switch: %s&quot; errMsg))</code></pre>
+<p>The cited file <code>SageFs/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Dashboard.fs">open SageFs/Dashboard.fs</a>.</p>
+</div>
+        </div>
+<details class="fit">
+          <summary>reference: every connection to this page</summary>
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
+flowchart LR
+  A0["one connection names the session it is watching"]
+  H["you are here: the keyboard leaves typing alone, and the workflow rides the signal payload"]
+  A0 --> H
+</pre>
+</div>
+        </details>
+        </div>
+        <p class="rung" data-rung></p>
+<h2 id="grill">grill: say it out loud, then tap</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<section class="round" data-topic="sagefs-workflow-payload" data-total="2"><p class="grill-score"></p>
+          <div class="q" id="q-keyboard-navigation" data-q="sagefs-workflow-payload/q-keyboard-navigation" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a workflow select must send its newly picked value. which shape works?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">pass the value as an arbitrary key in the second @post argument and let Datastar serialize it</button></li><li><button type="button" class="opt" data-i="2">write the value into a browser local variable and reload the page after the post returns</button></li><li><button type="button" class="opt" data-i="3">set $workflowTarget in the change expression, then post the default signal payload</button></li><li><button type="button" class="opt" data-i="4">put the value in the URL query string and let the next stream reconnect read it</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. set $workflowTarget in the change expression, then post the default signal payload</p><div class="why-answer"><b>why</b><p>Datastar treats the second argument as fetch options and drops unknown keys. A signal enters the default payload, so the server receives the picked value.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-post-payload" data-q="sagefs-workflow-payload/q-post-payload" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>a Datastar @post needs to carry the workflow pick to the server. which value travels?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">a second post that only carries the pick</button></li><li><button type="button" class="opt" data-i="2">an extra key written into the request-options argument</button></li><li><button type="button" class="opt" data-i="3">the picked signal, because the default payload is the filtered signal set</button></li><li><button type="button" class="opt" data-i="4">the DOM value attribute, read back by the server after the post</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the picked signal, because the default payload is the filtered signal set</p><div class="why-answer"><b>why</b><p>The default payload already carries the current signals, so a value that lives in a signal needs no second channel. Request options are for the request, never for data.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="next" id="next-mount" data-page="sagefs-workflow-payload"><span class="path-position">step 32 of 46</span> <span class="foot-before">before this: <a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a></span> <span class="foot-next">next in the cave: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></span></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

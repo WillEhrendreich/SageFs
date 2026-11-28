@@ -50,7 +50,7 @@
 <p>Retaining every result ties memory to run length. A missing completion event leaves no drain. Keep counts, cap distinct reasons and bound the raw queue.</p>
 <p>Hashing the file records text the session may never have evaluated. Hash the exact buffer text that crossed the worker boundary.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <code>sagefs-dashboard-shell</code> reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
+<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.</p>
 <p>the decisive line is <a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession.</code></a></p>
@@ -86,13 +86,15 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
 flowchart LR
   H["you are here: one message changes state, and effects cross one edge"]
-  B0["tool calls route to workers with typed refusals"]
-  B1["the owner seeded before the hook gets its subscription by hand"]
+  B0["the server renders one main region, and the shell keeps the browser's state"]
+  B1["tool calls route to workers with typed refusals"]
+  B2["the owner seeded before the hook gets its subscription by hand"]
   H --> B0
   H --> B1
+  H --> B2
 </pre>
 </div>
         </details>
@@ -159,7 +161,7 @@ flowchart LR
 <li><a href="https://guide.elm-lang.org/architecture">The Elm Architecture &#183; An Introduction to Elm</a> <span class="resource-kind">docs</span><p>The guide names the Model View Update split and the Cmd and Sub boundary that a reader can carry to other Elm programs beyond SageFs&#39;s own loop.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="sagefs-loop"><span class="path-position">step 24 of 44</span> <span class="foot-before">before this: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span> <span class="foot-next">next in the cave: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-loop"><span class="path-position">step 24 of 46</span> <span class="foot-before">before this: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span> <span class="foot-next">next in the cave: <a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

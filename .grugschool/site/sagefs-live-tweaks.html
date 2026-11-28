@@ -50,7 +50,7 @@
 <p>An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.</p>
 <p>Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <code>sagefs-dashboard-shell</code> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> applies the same presence rules to cohort history, and <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> contrasts the packed coverage renderer with the uniform test grid.</p>
+<p>Read <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> applies the same presence rules to cohort history, and <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> contrasts the packed coverage renderer with the uniform test grid.</p>
 <h2 id="try-it">try it</h2>
 <p>The stale branch covers edited text, a moved expression and a missing expression. Every branch returns the same refusal shape.</p>
 <p>the decisive line is <a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text.</code></a></p>
@@ -103,11 +103,13 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a>, <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></p><p>goes on to: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a>, <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
 flowchart LR
+  A0["the server renders one main region, and the shell keeps the browser's state"]
   H["you are here: panels say what they know, and live controls keep their state"]
   B0["coverage packs a hierarchy, and one per-session signal picks the drill level"]
   B1["the panel counts present seats, and the ledger keeps history"]
+  A0 --> H
   H --> B0
   H --> B1
 </pre>
@@ -161,7 +163,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-live-tweaks"><span class="path-position">step 38 of 44</span> <span class="foot-before">before this: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span> <span class="foot-next">next in the cave: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-live-tweaks"><span class="path-position">step 40 of 46</span> <span class="foot-before">before this: <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></span> <span class="foot-next">next in the cave: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

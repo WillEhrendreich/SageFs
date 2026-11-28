@@ -1,0 +1,312 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs/SettingsPanel.fs</title></head><body>
+<p><a href="../index.html">back to the school</a></p>
+<h1>SageFs/SettingsPanel.fs</h1>
+<pre>
+<a id="L1"></a>   1  namespace SageFs.Server
+<a id="L2"></a>   2  
+<a id="L3"></a>   3  open Falco.Markup
+<a id="L4"></a>   4  open Falco.Datastar
+<a id="L5"></a>   5  open StarFederation.Datastar.FSharp
+<a id="L6"></a>   6  open SageFs
+<a id="L7"></a>   7  open SageFs.Server.DashboardTypes
+<a id="L8"></a>   8  open SageFs.Server.DashboardSinks
+<a id="L9"></a>   9  
+<a id="L10"></a>  10  /// The dashboard Settings panel (unified-settings-design.md Phase B), rendered
+<a id="L11"></a>  11  /// server-authoritatively from the resolved config catalog — the Tao of
+<a id="L12"></a>  12  /// Datastar: the server owns the DOM, one render, no client second source.
+<a id="L13"></a>  13  /// Edit controls use the `Ds.*` builders (never hand-written data-* strings)
+<a id="L14"></a>  14  /// and POST back to handlers that re-render this panel and morph it in place.
+<a id="L15"></a>  15  ///
+<a id="L16"></a>  16  /// This module is pure render + naming; the IO (resolving each descriptor
+<a id="L17"></a>  17  /// across the layer files) lives in the route handler, which hands this module
+<a id="L18"></a>  18  /// already-resolved rows.
+<a id="L19"></a>  19  module SettingsPanel =
+<a id="L20"></a>  20  
+<a id="L21"></a>  21    [&lt;Literal&gt;]
+<a id="L22"></a>  22    let PanelDomId = &quot;settings-panel&quot;
+<a id="L23"></a>  23  
+<a id="L24"></a>  24    /// A descriptor paired with its resolution across the layers. A resolve
+<a id="L25"></a>  25    /// error (a corrupt persisted value) is a first-class row state, shown
+<a id="L26"></a>  26    /// rather than hidden.
+<a id="L27"></a>  27    type SettingRow = {
+<a id="L28"></a>  28      Descriptor: SettingDescriptor
+<a id="L29"></a>  29      Resolved: Result&lt;Provenance, ConfigError&gt;
+<a id="L30"></a>  30      /// What the subsystem is using now, read from the consumer, so the row can say when it differs from what is saved.
+<a id="L31"></a>  31      InUse: InUse
+<a id="L32"></a>  32      /// Whether an environment variable or a flag wins over what was saved, and which.
+<a id="L33"></a>  33      Override: SettingsCatalog.OverrideNote
+<a id="L34"></a>  34      /// Sentences about this row that the layers cannot say: what a file beside the project set, and what was refused
+<a id="L35"></a>  35      /// when the last session started. Empty for most rows.
+<a id="L36"></a>  36      Notes: string list
+<a id="L37"></a>  37    }
+<a id="L38"></a>  38  
+<a id="L39"></a>  39    /// The row with sentences under its value.
+<a id="L40"></a>  40    let withNotes (notes: string list) (row: SettingRow) : SettingRow = { row with Notes = notes }
+<a id="L41"></a>  41  
+<a id="L42"></a>  42    /// A row for one descriptor: resolved across the files, the environment and the flags, with the in-use value read
+<a id="L43"></a>  43    /// from its consumer. The IO is the layer file reads and the consumer read; the inputs are the caller&#39;s.
+<a id="L44"></a>  44    let rowFor (inputs: ExternalInputs) (paths: ConfigPaths) (d: SettingDescriptor) : SettingRow =
+<a id="L45"></a>  45      let resolved = SettingsCatalog.resolveWith inputs paths d
+<a id="L46"></a>  46      match resolved with
+<a id="L47"></a>  47      | Ok p -&gt;
+<a id="L48"></a>  48        { Descriptor = d
+<a id="L49"></a>  49          Resolved = resolved
+<a id="L50"></a>  50          InUse = SettingsCatalog.inUse d p
+<a id="L51"></a>  51          Override = SettingsCatalog.overrideNote d p
+<a id="L52"></a>  52          Notes = SettingsCatalog.repoLayerNote paths d |&gt; Option.toList }
+<a id="L53"></a>  53      | Error _ -&gt;
+<a id="L54"></a>  54        { Descriptor = d; Resolved = resolved; InUse = InUseSameAsSaved; Override = SettingsCatalog.NotOverridden; Notes = [] }
+<a id="L55"></a>  55  
+<a id="L56"></a>  56    /// The outcome of the last edit, shown as a banner after a morph. A DU (not a
+<a id="L57"></a>  57    /// bool/string option) so success and rejection each carry their own detail.
+<a id="L58"></a>  58    type PanelNotice =
+<a id="L59"></a>  59      | Quiet
+<a id="L60"></a>  60      | Applied of name: string
+<a id="L61"></a>  61      | Rejected of name: string * why: string
+<a id="L62"></a>  62  
+<a id="L63"></a>  63    /// A setting key sanitised into a valid Datastar signal name / URL segment
+<a id="L64"></a>  64    /// (no dots or dashes). Deterministic and reversible-by-lookup: the handler
+<a id="L65"></a>  65    /// finds the descriptor whose signalName matches the route segment.
+<a id="L66"></a>  66    let signalName (key: string) : string =
+<a id="L67"></a>  67      &quot;set_&quot; + key.Replace(&#39;.&#39;, &#39;_&#39;).Replace(&#39;-&#39;, &#39;_&#39;)
+<a id="L68"></a>  68  
+<a id="L69"></a>  69    /// The two edit-target scope values a client can hold in the scope signal.
+<a id="L70"></a>  70    [&lt;Literal&gt;]
+<a id="L71"></a>  71    let ScopeGlobal = &quot;global&quot;
+<a id="L72"></a>  72    [&lt;Literal&gt;]
+<a id="L73"></a>  73    let ScopeRepo = &quot;repo&quot;
+<a id="L74"></a>  74  
+<a id="L75"></a>  75    /// Which layer an edit targets, given the client&#39;s scope choice and the
+<a id="L76"></a>  76    /// setting&#39;s own scope. A `Global`-only setting always edits the global
+<a id="L77"></a>  77    /// layer regardless of the toggle; only a `RepoOverridable` setting can be
+<a id="L78"></a>  78    /// written to the repo layer. (One place owns this mapping, used by both the
+<a id="L79"></a>  79    /// render and the handler.)
+<a id="L80"></a>  80    let layerForScope (scope: string) (d: SettingDescriptor) : ConfigLayer =
+<a id="L81"></a>  81      match d.Scope with
+<a id="L82"></a>  82      | RepoOverridable when scope = ScopeRepo -&gt; LRepo
+<a id="L83"></a>  83      | _ -&gt; LGlobal
+<a id="L84"></a>  84  
+<a id="L85"></a>  85    /// The applicability chip — a DU-driven label+class+tooltip, so a new case
+<a id="L86"></a>  86    /// would not silently fall through.
+<a id="L87"></a>  87    let private applicabilityChip (a: SettingApplicability) : XmlNode =
+<a id="L88"></a>  88      let label, cls, tip =
+<a id="L89"></a>  89        match a with
+<a id="L90"></a>  90        | Live -&gt; (Glyphs.lead Glyph.Live + &quot;live&quot;), &quot;settings-chip settings-chip-live&quot;, &quot;Takes effect immediately.&quot;
+<a id="L91"></a>  91        | RestartRequired -&gt; &quot;restart&quot;, &quot;settings-chip settings-chip-restart&quot;, &quot;Saved now; applies on the next restart.&quot;
+<a id="L92"></a>  92        | NextSession -&gt; &quot;next session&quot;, &quot;settings-chip settings-chip-next-session&quot;, &quot;Saved now; applies to the next session started in this directory. A session that is already running keeps what it started with.&quot;
+<a id="L93"></a>  93        | ReadOnly reason -&gt; &quot;read-only&quot;, &quot;settings-chip settings-chip-readonly&quot;, ReadOnlyReason.describe reason
+<a id="L94"></a>  94      Elem.span [ Attr.class&#39; cls; Attr.title tip ] [ Text.enc label ]
+<a id="L95"></a>  95  
+<a id="L96"></a>  96    /// What saving a value does, in a sentence, so a row never leaves the person guessing when it applies.
+<a id="L97"></a>  97    let private effectLine (a: SettingApplicability) : string =
+<a id="L98"></a>  98      match a with
+<a id="L99"></a>  99      | Live -&gt; &quot;Saving applies it now.&quot;
+<a id="L100"></a> 100      | RestartRequired -&gt; &quot;Saving keeps it. It applies after the daemon restarts.&quot;
+<a id="L101"></a> 101      | NextSession -&gt; &quot;Saving keeps it. It applies to the next session you start in this directory; a running session keeps what it started with.&quot;
+<a id="L102"></a> 102      | ReadOnly reason -&gt; ReadOnlyReason.describe reason
+<a id="L103"></a> 103  
+<a id="L104"></a> 104    /// A provenance badge naming the layer the effective value came from.
+<a id="L105"></a> 105    let private sourceBadge (source: ConfigLayer) : XmlNode =
+<a id="L106"></a> 106      let cls =
+<a id="L107"></a> 107        match source with
+<a id="L108"></a> 108        | LDefault -&gt; &quot;settings-badge settings-badge-default&quot;
+<a id="L109"></a> 109        | LGlobal -&gt; &quot;settings-badge settings-badge-global&quot;
+<a id="L110"></a> 110        | LRepo -&gt; &quot;settings-badge settings-badge-repo&quot;
+<a id="L111"></a> 111        | LSession -&gt; &quot;settings-badge settings-badge-session&quot;
+<a id="L112"></a> 112        | LEnvironment -&gt; &quot;settings-badge settings-badge-environment&quot;
+<a id="L113"></a> 113        | LCommandLine -&gt; &quot;settings-badge settings-badge-flag&quot;
+<a id="L114"></a> 114      Elem.span [ Attr.class&#39; cls ] [ Text.enc (ConfigLayer.label source) ]
+<a id="L115"></a> 115  
+<a id="L116"></a> 116    /// The sentence under a value when an environment variable or a flag wins over what was saved.
+<a id="L117"></a> 117    let private overrideLine (render: SettingValue -&gt; string) (note: SettingsCatalog.OverrideNote) : XmlNode =
+<a id="L118"></a> 118      match note with
+<a id="L119"></a> 119      | SettingsCatalog.NotOverridden -&gt; Elem.span [] []
+<a id="L120"></a> 120      | SettingsCatalog.OverriddenBy(layer, name, saved) -&gt;
+<a id="L121"></a> 121        let how =
+<a id="L122"></a> 122          match layer with
+<a id="L123"></a> 123          | LCommandLine -&gt; sprintf &quot;while the daemon runs with %s&quot; name
+<a id="L124"></a> 124          | LEnvironment | LDefault | LGlobal | LRepo | LSession -&gt; sprintf &quot;while %s is set&quot; name
+<a id="L125"></a> 125        Elem.div
+<a id="L126"></a> 126          [ Attr.class&#39; &quot;settings-override&quot; ]
+<a id="L127"></a> 127          [ Text.enc (sprintf &quot;Saved %s. Ignored %s.&quot; (render saved) how) ]
+<a id="L128"></a> 128  
+<a id="L129"></a> 129    /// A sentence about a row from outside the layers, such as a refusal with its next step. It carries a warning mark and the
+<a id="L130"></a> 130    /// words, so it does not rest on colour.
+<a id="L131"></a> 131    let private noteLine (note: string) : XmlNode =
+<a id="L132"></a> 132      Elem.div [ Attr.class&#39; &quot;settings-override settings-note&quot; ] [ Text.enc (Glyphs.lead Glyph.Warn + note) ]
+<a id="L133"></a> 133  
+<a id="L134"></a> 134    /// The sentence that says what the subsystem is using when that differs from what the layers resolve to.
+<a id="L135"></a> 135    let private inUseLine (d: SettingDescriptor) (p: Provenance) (inUse: InUse) : XmlNode =
+<a id="L136"></a> 136      match inUse with
+<a id="L137"></a> 137      | InUseSameAsSaved -&gt; Elem.span [] []
+<a id="L138"></a> 138      | InUseDiffers value -&gt;
+<a id="L139"></a> 139        let text =
+<a id="L140"></a> 140          match p.Source, d.Applicability with
+<a id="L141"></a> 141          | LDefault, _ -&gt; sprintf &quot;In use now: %s.&quot; (d.Render value)
+<a id="L142"></a> 142          | _, Live -&gt; sprintf &quot;In use now: %s.&quot; (d.Render value)
+<a id="L143"></a> 143          | _, (RestartRequired | ReadOnly _) -&gt; sprintf &quot;In use now: %s. The saved value applies after a restart.&quot; (d.Render value)
+<a id="L144"></a> 144          | _, NextSession -&gt; sprintf &quot;In use now: %s. The saved value applies to the next session.&quot; (d.Render value)
+<a id="L145"></a> 145        Elem.div [ Attr.class&#39; &quot;settings-inuse&quot; ] [ Text.enc text ]
+<a id="L146"></a> 146  
+<a id="L147"></a> 147    /// The per-layer base-vs-override line: when more than one layer sets a
+<a id="L148"></a> 148    /// value, show each layer&#39;s value so the override is explicit (requirement
+<a id="L149"></a> 149    /// #2). `render` turns a typed value back into its display string.
+<a id="L150"></a> 150    let private perLayerLine (render: SettingValue -&gt; string) (p: Provenance) : XmlNode =
+<a id="L151"></a> 151      match p.PerLayer with
+<a id="L152"></a> 152      | [] | [ _ ] -&gt; Elem.span [] []  // only the default — nothing to compare
+<a id="L153"></a> 153      | layers -&gt;
+<a id="L154"></a> 154        let parts =
+<a id="L155"></a> 155          layers
+<a id="L156"></a> 156          |&gt; List.map (fun (layer, v) -&gt; sprintf &quot;%s: %s&quot; (ConfigLayer.label layer) (render v))
+<a id="L157"></a> 157        Elem.span
+<a id="L158"></a> 158          [ Attr.class&#39; &quot;settings-perlayer&quot; ]
+<a id="L159"></a> 159          [ Text.enc (String.concat &quot;  →  &quot; parts) ]
+<a id="L160"></a> 160  
+<a id="L161"></a> 161    /// The edit control for a row (Phase B2). `Guarded` settings (the bind-host
+<a id="L162"></a> 162    /// RCE guard) are intentionally not casually editable from the panel; `Live`
+<a id="L163"></a> 163    /// and `RestartRequired` get a `Ds.bind` input + `Ds.post` Save, plus a Reset
+<a id="L164"></a> 164    /// when a layer above default set the value. All interactivity is via the
+<a id="L165"></a> 165    /// `Ds.*` builders — no hand-written data-* strings.
+<a id="L166"></a> 166    let private editControl (d: SettingDescriptor) (p: Provenance) : XmlNode =
+<a id="L167"></a> 167      let sigName = signalName d.Key
+<a id="L168"></a> 168      // What a file holds, highest layer last. The input starts from it, so an environment variable that wins does not
+<a id="L169"></a> 169      // overwrite the box with its own value; Reset is offered only when a file holds something to clear.
+<a id="L170"></a> 170      let savedInFiles =
+<a id="L171"></a> 171        p.PerLayer
+<a id="L172"></a> 172        |&gt; List.filter (fun (layer, _) -&gt;
+<a id="L173"></a> 173          match layer with
+<a id="L174"></a> 174          | LGlobal | LRepo -&gt; true
+<a id="L175"></a> 175          | LDefault | LSession | LEnvironment | LCommandLine -&gt; false)
+<a id="L176"></a> 176        |&gt; List.tryLast
+<a id="L177"></a> 177      let current =
+<a id="L178"></a> 178        match savedInFiles with
+<a id="L179"></a> 179        | Some(_, saved) -&gt; d.Render saved
+<a id="L180"></a> 180        | None -&gt; d.Render p.Effective
+<a id="L181"></a> 181      match d.Applicability with
+<a id="L182"></a> 182      | ReadOnly _ -&gt; Elem.span [] []
+<a id="L183"></a> 183      | Live | RestartRequired | NextSession -&gt;
+<a id="L184"></a> 184        let resetButton =
+<a id="L185"></a> 185          match savedInFiles with
+<a id="L186"></a> 186          | None -&gt; Elem.span [] []
+<a id="L187"></a> 187          | Some _ -&gt;
+<a id="L188"></a> 188            Elem.button
+<a id="L189"></a> 189              [ Attr.class&#39; &quot;settings-btn settings-btn-clear&quot;
+<a id="L190"></a> 190                Sink.onClick (Sink.post (sprintf &quot;/dashboard/settings/clear/%s&quot; sigName)) ]
+<a id="L191"></a> 191              [ Text.raw &quot;Reset&quot; ]
+<a id="L192"></a> 192        Elem.div [ Attr.class&#39; &quot;settings-edit&quot; ] [
+<a id="L193"></a> 193          Elem.input [
+<a id="L194"></a> 194            Attr.type&#39; &quot;text&quot;; Attr.class&#39; &quot;settings-input&quot;
+<a id="L195"></a> 195            Sink.signal sigName (UserText.ofString current)
+<a id="L196"></a> 196            Ds.bind sigName ]
+<a id="L197"></a> 197          Elem.button
+<a id="L198"></a> 198            [ Attr.class&#39; &quot;settings-btn&quot;
+<a id="L199"></a> 199              Ds.indicator Signals.SettingsSaving
+<a id="L200"></a> 200              Ds.attr&#39; (&quot;disabled&quot;, &quot;$settingsSaving&quot;)
+<a id="L201"></a> 201              Sink.onClick (Sink.post (sprintf &quot;/dashboard/settings/edit/%s&quot; sigName)) ]
+<a id="L202"></a> 202            [ Text.raw &quot;Save&quot; ]
+<a id="L203"></a> 203          resetButton
+<a id="L204"></a> 204        ]
+<a id="L205"></a> 205  
+<a id="L206"></a> 206    /// One setting row: label + chip, description, resolved value + provenance,
+<a id="L207"></a> 207    /// and (for a resolvable row) the edit control.
+<a id="L208"></a> 208    let private renderRow (row: SettingRow) : XmlNode =
+<a id="L209"></a> 209      let d = row.Descriptor
+<a id="L210"></a> 210      let valueAndEdit =
+<a id="L211"></a> 211        match row.Resolved with
+<a id="L212"></a> 212        | Ok p -&gt;
+<a id="L213"></a> 213          [ Elem.div [ Attr.class&#39; &quot;settings-value&quot; ] [
+<a id="L214"></a> 214              Elem.span [ Attr.class&#39; &quot;settings-effective&quot; ] [ Text.enc (d.Render p.Effective) ]
+<a id="L215"></a> 215              sourceBadge p.Source
+<a id="L216"></a> 216              perLayerLine d.Render p ]
+<a id="L217"></a> 217            overrideLine d.Render row.Override
+<a id="L218"></a> 218            inUseLine d p row.InUse
+<a id="L219"></a> 219            editControl d p ]
+<a id="L220"></a> 220        | Error e -&gt;
+<a id="L221"></a> 221          [ Elem.div [ Attr.class&#39; &quot;settings-value settings-value-error&quot; ] [
+<a id="L222"></a> 222              Text.enc (Glyphs.lead Glyph.Warn + ConfigError.describe e) ] ]
+<a id="L223"></a> 223      let head =
+<a id="L224"></a> 224        [ Elem.div [ Attr.class&#39; &quot;settings-row-head&quot; ] [
+<a id="L225"></a> 225            Elem.span [ Attr.class&#39; &quot;settings-name&quot; ] [ Text.enc d.Name ]
+<a id="L226"></a> 226            applicabilityChip d.Applicability ]
+<a id="L227"></a> 227          Elem.div [ Attr.class&#39; &quot;settings-desc&quot; ] [ Text.enc d.Description ]
+<a id="L228"></a> 228          Elem.div [ Attr.class&#39; &quot;settings-effect&quot; ] [ Text.enc (effectLine d.Applicability) ] ]
+<a id="L229"></a> 229      Elem.div
+<a id="L230"></a> 230        [ Attr.class&#39; &quot;settings-row&quot;; Sink.attr &quot;data-setting-key&quot; (UserText.ofString d.Key) ]
+<a id="L231"></a> 231        (head @ valueAndEdit @ (row.Notes |&gt; List.map noteLine))
+<a id="L232"></a> 232  
+<a id="L233"></a> 233    /// The last-edit banner. `Quiet` renders nothing.
+<a id="L234"></a> 234    let private noticeBanner (notice: PanelNotice) : XmlNode =
+<a id="L235"></a> 235      match notice with
+<a id="L236"></a> 236      | Quiet -&gt; Elem.span [] []
+<a id="L237"></a> 237      | Applied name -&gt;
+<a id="L238"></a> 238        Elem.div [ Attr.class&#39; &quot;settings-notice settings-notice-ok&quot; ] [ Text.enc (sprintf &quot;✓ %s saved&quot; name) ]
+<a id="L239"></a> 239      | Rejected(name, why) -&gt;
+<a id="L240"></a> 240        Elem.div [ Attr.class&#39; &quot;settings-notice settings-notice-err&quot; ] [ Text.enc (sprintf &quot;%s %s: %s&quot; (Glyphs.text Glyph.Warn) name why) ]
+<a id="L241"></a> 241  
+<a id="L242"></a> 242    /// The panel body: rows grouped by category, in the DU&#39;s display order.
+<a id="L243"></a> 243    /// Empty categories are omitted. Carries the `SettingsSaving` indicator signal
+<a id="L244"></a> 244    /// on the root so Save/Reset buttons get immediate in-flight feedback, and the
+<a id="L245"></a> 245    /// last-edit notice banner. Re-rendered whole and morphed by `PanelDomId`
+<a id="L246"></a> 246    /// after each edit (one authoritative render — the Tao of Datastar).
+<a id="L247"></a> 247    let private renderGroup (rows: SettingRow list) (cat: SettingCategory) : XmlNode list =
+<a id="L248"></a> 248      match rows |&gt; List.filter (fun r -&gt; r.Descriptor.Category = cat) with
+<a id="L249"></a> 249      | [] -&gt; []
+<a id="L250"></a> 250      | catRows -&gt;
+<a id="L251"></a> 251        let title = Elem.h3 [ Attr.class&#39; &quot;settings-group-title&quot; ] [ Text.enc (SettingCategory.label cat) ]
+<a id="L252"></a> 252        [ Elem.div [ Attr.class&#39; &quot;settings-group&quot; ] (title :: List.map renderRow catRows) ]
+<a id="L253"></a> 253  
+<a id="L254"></a> 254    /// The edit-target scope toggle. Writes land in the chosen layer (repo only
+<a id="L255"></a> 255    /// applies to RepoOverridable settings). Bound to the scope signal, sent with
+<a id="L256"></a> 256    /// every Save/Reset @post.
+<a id="L257"></a> 257    /// The repo target names the directory it writes. A page opened with no session, or for a session with no
+<a id="L258"></a> 258    /// directory, has no repo layer to write, so it offers only the global target and says why.
+<a id="L259"></a> 259    let private scopeSelector (repo: RepoLayerLocation) : XmlNode =
+<a id="L260"></a> 260      let repoOption, repoNote =
+<a id="L261"></a> 261        match repo with
+<a id="L262"></a> 262        | RepoRootAt root -&gt;
+<a id="L263"></a> 263          [ Elem.option [ Attr.value ScopeRepo ] [ Text.enc (sprintf &quot;This repo (%s)&quot; root) ] ], Elem.span [] []
+<a id="L264"></a> 264        | NoRepoCheckout -&gt;
+<a id="L265"></a> 265          [], Elem.span [ Attr.class&#39; &quot;settings-effect&quot; ] [ Text.raw &quot;Open Settings from a session to edit that repo&#39;s layer.&quot; ]
+<a id="L266"></a> 266      Elem.div [ Attr.class&#39; &quot;settings-scope&quot; ] [
+<a id="L267"></a> 267        Elem.span [ Attr.class&#39; &quot;settings-scope-label&quot; ] [ Text.raw &quot;Edit target:&quot; ]
+<a id="L268"></a> 268        Elem.select [ Attr.class&#39; &quot;settings-scope-select&quot;; Ds.bind Signals.SettingsScope ] (
+<a id="L269"></a> 269          Elem.option [ Attr.value ScopeGlobal ] [ Text.raw &quot;Global&quot; ] :: repoOption)
+<a id="L270"></a> 270        repoNote
+<a id="L271"></a> 271      ]
+<a id="L272"></a> 272  
+<a id="L273"></a> 273    let renderPanel (notice: PanelNotice) (repo: RepoLayerLocation) (rows: SettingRow list) : XmlNode =
+<a id="L274"></a> 274      let groups = SettingCategory.displayOrder |&gt; List.collect (renderGroup rows)
+<a id="L275"></a> 275      let repoDir =
+<a id="L276"></a> 276        match repo with
+<a id="L277"></a> 277        | RepoRootAt root -&gt; root
+<a id="L278"></a> 278        | NoRepoCheckout -&gt; &quot;&quot;
+<a id="L279"></a> 279      Elem.div
+<a id="L280"></a> 280        [ Attr.id PanelDomId; Attr.class&#39; &quot;panel settings-panel&quot;
+<a id="L281"></a> 281          Ds.signal (Signals.SettingsSaving, false)
+<a id="L282"></a> 282          Sink.signal Signals.SettingsScope (UserText.ofString ScopeGlobal)
+<a id="L283"></a> 283          Sink.signal Signals.SettingsRepoDir (UserText.ofString repoDir) ]
+<a id="L284"></a> 284        [ Elem.h2 [] [ Text.raw &quot;Settings&quot; ]
+<a id="L285"></a> 285          scopeSelector repo
+<a id="L286"></a> 286          noticeBanner notice
+<a id="L287"></a> 287          Elem.div [ Attr.class&#39; &quot;settings-groups&quot; ] groups ]
+<a id="L288"></a> 288  
+<a id="L289"></a> 289    /// The full standalone page `GET /dashboard/settings` serves. Includes the
+<a id="L290"></a> 290    /// self-hosted, pinned Datastar bundle so the Phase-B2 edit controls work,
+<a id="L291"></a> 291    /// and the shared dashboard stylesheet.
+<a id="L292"></a> 292    let renderPage (repo: RepoLayerLocation) (rows: SettingRow list) : XmlNode =
+<a id="L293"></a> 293      Elem.html [ Attr.lang &quot;en&quot; ] [
+<a id="L294"></a> 294        Elem.head [] [
+<a id="L295"></a> 295          yield! DashboardFragments.pageHeadMetas
+<a id="L296"></a> 296          Elem.title [] [ Text.raw &quot;SageFs Settings&quot; ]
+<a id="L297"></a> 297          Elem.link [ Attr.rel &quot;stylesheet&quot;; Attr.href &quot;/dashboard/dashboard.css&quot; ]
+<a id="L298"></a> 298          Elem.script [ Attr.type&#39; &quot;module&quot;; Attr.src &quot;/dashboard/datastar.js&quot; ] []
+<a id="L299"></a> 299        ]
+<a id="L300"></a> 300        Elem.body [] [
+<a id="L301"></a> 301          Elem.div [ Attr.class&#39; &quot;settings-page&quot; ] [
+<a id="L302"></a> 302            Elem.p [] [ Elem.a [ Attr.href &quot;/dashboard&quot; ] [ Text.raw &quot;← Dashboard&quot; ] ]
+<a id="L303"></a> 303            renderPanel Quiet repo rows
+<a id="L304"></a> 304          ]
+<a id="L305"></a> 305        ]
+<a id="L306"></a> 306      ]
+<a id="L307"></a> 307  
+</pre></body></html>

@@ -43,7 +43,7 @@
 <p>An accessor that answers &ldquo;the active session&rdquo; for the whole daemon makes two tabs fight over one pointer. Each connection reads its own signal and passes that id to the per-session queries.</p>
 <p>A subscription left subscribed keeps the old session's live bindings pushing into a view that no longer shows them. Dispose before the new subscribe.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <code>sagefs-dashboard-shell</code> for the region and shell this session choice renders into. <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a> refuses a mutating call that names no session at all. <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> keeps the stream and its snapshot guard once a connection has picked. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> counts the seats of the cohort that session belongs to.</p>
+<p>Read <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> for the region and shell this session choice renders into. <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a> refuses a mutating call that names no session at all. <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> keeps the stream and its snapshot guard once a connection has picked. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> counts the seats of the cohort that session belongs to.</p>
 <h2 id="try-it">try it</h2>
 <p>A session switch drops every artifact that belonged to the old view. The cache reset and subscription disposal happen before the new watch starts.</p>
 <p>the decisive line is <a href="SageFs/Dashboard.fs.html#L1675"><code>SageFs/Dashboard.fs:1675#artifact.</code></a></p>
@@ -64,13 +64,17 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a>, <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></p><p>goes on to: <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a>, <a href="sagefs-workflow-payload.html">the keyboard leaves typing alone, and the workflow rides the signal payload</a>, <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></p><pre class="mermaid">
 flowchart LR
+  A0["the server renders one main region, and the shell keeps the browser's state"]
   H["you are here: one connection names the session it is watching"]
   B0["a mutating route names its session, or it refuses with the candidates"]
-  B1["the stream proves life, and the snapshot cache keeps its guard"]
+  B1["the keyboard leaves typing alone, and the workflow rides the signal payload"]
+  B2["the stream proves life, and the snapshot cache keeps its guard"]
+  A0 --> H
   H --> B0
   H --> B1
+  H --> B2
 </pre>
 </div>
         </details>
@@ -98,7 +102,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-session-target"><span class="path-position">step 26 of 44</span> <span class="foot-before">before this: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a></span> <span class="foot-next">next in the cave: <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-session-target"><span class="path-position">step 29 of 46</span> <span class="foot-before">before this: <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a></span> <span class="foot-next">next in the cave: <a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

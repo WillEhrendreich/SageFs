@@ -45,7 +45,7 @@
 <p>A TTL cache without the snapshot guard can resend stale HTML. The byte compare alone comes after the expensive render. The snapshot guard skips that work, and the byte compare catches a second unchanged result before send.</p>
 <p>A cache keyed per session is safe across retargets; a cache shared across sessions shows one session's answer under another's header.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-session-target.html">one connection names the session it is watching</a> for the connection that owns this stream and its cache, and <code>sagefs-dashboard-shell</code> for the region the stream morphs. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> is one of the panels the stream keeps fresh. <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> rides the same morph without losing its drill level.</p>
+<p>Read <a href="sagefs-session-target.html">one connection names the session it is watching</a> for the connection that owns this stream and its cache, and <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> for the region the stream morphs. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> is one of the panels the stream keeps fresh. <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> rides the same morph without losing its drill level.</p>
 <h2 id="try-it">try it</h2>
 <p>The probe names its route and its patience. A refusal needs no repeat; a timeout needs two.</p>
 <p>the decisive line is <a href="SageFs/DashboardConnection.fs.html#L108"><code>SageFs/DashboardConnection.fs:108#busy-looking.</code></a></p>
@@ -77,11 +77,13 @@ let probeFailuresBeforeDown = 2</code></pre>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
 flowchart LR
-  A0["one connection names the session it is watching"]
+  A0["the server renders one main region, and the shell keeps the browser's state"]
+  A1["one connection names the session it is watching"]
   H["you are here: the stream proves life, and the snapshot cache keeps its guard"]
   A0 --> H
+  A1 --> H
 </pre>
 </div>
         </details>
@@ -109,7 +111,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-dashboard-stream"><span class="path-position">step 40 of 44</span> <span class="foot-before">before this: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></span></div>
+        <div class="next" id="next-mount" data-page="sagefs-dashboard-stream"><span class="path-position">step 42 of 46</span> <span class="foot-before">before this: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
