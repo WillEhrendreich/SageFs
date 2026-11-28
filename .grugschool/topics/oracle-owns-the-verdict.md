@@ -4,7 +4,7 @@ concepts: oracle-verdict, task-contract, completed-call-evidence
 covers: scripts/lemmings/LemRun/Oracles.fs, scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs
 already: You know that a clean exit code or a confident summary can hide what actually happened.
 learns: This page reads the lemming harness's oracles, so you can say why a model's report cannot stand in for an independent verdict and find the oracle that owns a task's verdict.
-tools: proof, grill, quiz-why, claim
+tools: proof, grill, quiz-why, claim, mutation
 breadth: component
 depth: mechanism
 competency: say why a model's report cannot stand in for an independent verdict, and find the oracle that owns a task's verdict

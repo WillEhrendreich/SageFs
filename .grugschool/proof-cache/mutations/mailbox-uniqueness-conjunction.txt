@@ -1,0 +1,13 @@
+# recorded by grugschool mutate: one experiment over SageFs.Core/SessionManager.fs
+id: mailbox-uniqueness-conjunction
+page: SageFs.Core/SessionManager.fs
+expect: killed
+observed: killed
+file: SageFs.Core/SessionManager.fs
+line: 226
+operator: &&
+original:         sameDir && SessionProjectTarget.same s.Targets targets)
+mutated:         sameDir || SessionProjectTarget.same s.Targets targets)
+command: grep -nF -- 'sameDir && SessionProjectTarget.same s.Targets targets' SageFs.Core/SessionManager.fs
+---
+

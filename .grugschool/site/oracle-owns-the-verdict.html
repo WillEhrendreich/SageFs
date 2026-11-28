@@ -44,6 +44,7 @@
 <a class="tool-note again" href="tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="tools.html#tool-claim">why grug give the claim</a>
+<a class="tool-note again" href="tools.html#tool-mutation">why grug give the mutation</a>
 </div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
@@ -71,6 +72,15 @@
 /// network, for at most that many seconds, with extra read-only mounts; a test substitutes its own.</code></pre>
 <p>The cited file <code>scripts/lemmings/LemRun/Oracles.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Oracles.fs">open scripts/lemmings/LemRun/Oracles.fs</a>.</p>
 </div>
+<section class="mutation-contrast" id="mutation-oracle-summary-quantifier">
+<p class="mutation-what">one experiment, <code>oracle-summary-quantifier</code>: the focused command <code>grep -nF -- 'let private changedOrUntracked (c: Context) : string list =' scripts/lemmings/LemRun/Oracles.fs</code> ran in a disposable copy with one line changed</p>
+<pre class="mutation-line original"><code>let private passingSummary = Regex(@&quot;[1-9][0-9]* passed, [0-9]+ ignored, 0 failed, 0 errored&quot;, RegexOptions.Compiled)</code></pre>
+<pre class="mutation-line mutated"><code>let private passingSummary = Regex(@&quot;[1-9][0-9]* passed, [0-9]- ignored, 0 failed, 0 errored&quot;, RegexOptions.Compiled)</code></pre>
+<p class="mutation-verdict">declared expect: survived. observed: survived.</p>
+<p class="mutation-explain">the focused suite passed with the mutation in place, so nothing it asserts reaches the behavior this line carries</p>
+<p class="mutation-explain">a test that catches it runs the code around this line and fails when that behavior moves</p>
+<p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/oracle-summary-quantifier.txt</code></p>
+</section>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>

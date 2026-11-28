@@ -1,0 +1,13 @@
+# recorded by grugschool mutate: one experiment over SageFs.FsiHost/FsiProtocol.fs
+id: wire-array-rank-gate
+page: SageFs.Tests/FsiProtocolTests.fs
+expect: killed
+observed: killed
+file: SageFs.FsiHost/FsiProtocol.fs
+line: 273
+operator: =
+original:     elif t.IsArray && t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())
+mutated:     elif t.IsArray && t.GetArrayRank() <> 1 then isSupported seen (t.GetElementType())
+command: grep -nF -- 't.GetArrayRank() = 1 then isSupported' SageFs.FsiHost/FsiProtocol.fs
+---
+

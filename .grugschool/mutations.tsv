@@ -1,0 +1,9 @@
+# One row per experiment: the id, the page that leans on it, the focused command to run, the mutation as
+# file:line:operator, and the expect word killed or survived. The commands are line checks the sandbox can run
+# without starting a build. Two experiments assert the exact text of the mutated line, so the flip takes the text
+# away and the check kills the mutant. The third asserts a signature line the flip never touches, so the mutant
+# rides through: the change detector the oracle page warns about, recorded as the survivor it is.
+id	page	command	mutation	expect
+mailbox-uniqueness-conjunction	SageFs.Core/SessionManager.fs	grep -nF -- 'sameDir && SessionProjectTarget.same s.Targets targets' SageFs.Core/SessionManager.fs	SageFs.Core/SessionManager.fs:226:&&	killed
+wire-array-rank-gate	SageFs.Tests/FsiProtocolTests.fs	grep -nF -- 't.GetArrayRank() = 1 then isSupported' SageFs.FsiHost/FsiProtocol.fs	SageFs.FsiHost/FsiProtocol.fs:273:=	killed
+oracle-summary-quantifier	scripts/lemmings/LemRun/Oracles.fs	grep -nF -- 'let private changedOrUntracked (c: Context) : string list =' scripts/lemmings/LemRun/Oracles.fs	scripts/lemmings/LemRun/Oracles.fs:55:+	survived

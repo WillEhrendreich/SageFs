@@ -39,13 +39,18 @@
 <p class="already"><span class="context-label">already</span>You have run or used SageFs and know the difference between one long-running process and a child process it spawns.</p>
 <p class="learns"><span class="context-label">here</span>This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.</p>
 </section>
+<figure class="thesis-diagram">
+  <img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session: a worker process per session, an isolated FSI host running the user's code">
+  <figcaption>Paper-cutout diagram of the SageFs daemon and workers</figcaption>
+</figure>
 <div class="tool-notes">
 <aside class="tool-note first" id="first-proof"><p>a proof is a command the engine runs from the school's repository; the page shows the lines it must print, so the claim stands on output.</p><a href="tools.html#tool-proof">why grug give the proof</a></aside>
-<aside class="tool-note first" id="first-grill"><p>the grill is the questions at the foot of the page; say the answer out loud, then tap.</p><a href="tools.html#tool-grill">why grug give the grill</a></aside>
+<aside class="tool-note first" id="first-grill"><p>the grill is the questions at the foot of the page; answer them before you open the explanations.</p><a href="tools.html#tool-grill">why grug give the grill</a></aside>
 <aside class="tool-note first" id="first-quiz-why"><p>under some answers grug writes why; open it after you answer, right or wrong.</p><a href="tools.html#tool-quiz-why">why grug give the why under an answer</a></aside>
 <aside class="tool-note first" id="first-demon-watch"><p>the demon watch is the box grug measures from the file this page explains; it only tells you where to look.</p><a href="tools.html#tool-demon-watch">why grug give the demon watch</a></aside>
 <aside class="tool-note first" id="first-claim"><p>a claim is a sentence on the landing page tied to one line of the code; the school also keeps the list of what it does not claim.</p><a href="tools.html#tool-claim">why grug give the claim</a></aside>
-<aside class="tool-note first" id="first-oracle"><p>an oracle is one literal test that decides red or green; grug plants a defect to watch it fail, so you trust it on purpose.</p><a href="tools.html#tool-oracle">why grug give the oracle</a></aside>
+<aside class="tool-note first" id="first-oracle"><p>an oracle is the check that owns a task's verdict; it reads the run's stream, diff and filesystem, not the model's final words.</p><a href="tools.html#tool-oracle">why grug give the oracle</a></aside>
+<aside class="tool-note first" id="first-mutation"><p>a mutation is one small declared change to one line, run against the focused tests to see whether they catch it.</p><a href="tools.html#tool-mutation">why grug give the mutation</a></aside>
 </div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/SessionManager.fs</code>:</p><ul><li>reflection in 3 places (line 5, 205, 206): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
@@ -112,6 +117,14 @@ flowchart LR
 <p>The cited file <code>SageFs.Core/IsolatedFsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/IsolatedFsiSession.fs">open SageFs.Core/IsolatedFsiSession.fs</a>.</p>
 </div>
 <p>The build widens that line to the hand-off: the isolated host reports its pid and FSharp.Core version, and <code>IsolatedFsiSession</code> attaches the session agent to it. Trace one session end to end: the daemon spawns the <code>SageFs.Host</code> worker, the worker launches the isolated host, and the host answers for that one session until it is replaced.</p>
+<section class="mutation-contrast" id="mutation-mailbox-uniqueness-conjunction">
+<p class="mutation-what">one experiment, <code>mailbox-uniqueness-conjunction</code>: the focused command <code>grep -nF -- 'sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets' SageFs.Core/SessionManager.fs</code> ran in a disposable copy with one line changed</p>
+<pre class="mutation-line original"><code>        sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets)</code></pre>
+<pre class="mutation-line mutated"><code>        sameDir || SessionProjectTarget.same s.Targets targets)</code></pre>
+<p class="mutation-verdict">declared expect: killed. observed: killed.</p>
+<p class="mutation-explain">the focused suite failed with the mutation in place, so its assertions hold the behavior this line carries</p>
+<p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/mailbox-uniqueness-conjunction.txt</code></p>
+</section>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>

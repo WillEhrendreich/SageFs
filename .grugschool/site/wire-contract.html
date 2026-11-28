@@ -45,6 +45,7 @@
 <a class="tool-note again" href="tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="tools.html#tool-claim">why grug give the claim</a>
+<a class="tool-note again" href="tools.html#tool-mutation">why grug give the mutation</a>
 </div>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/FsiProtocolTests.fs</code>:</p><ul><li>reflection in 8 places (line 54, 56, 57 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
@@ -122,6 +123,14 @@ let private encodeFloorMBps = 18.0</code></pre>
     Result.Error(NotJson ex.Message)</code></pre>
 <p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
 </div>
+<section class="mutation-contrast" id="mutation-wire-array-rank-gate">
+<p class="mutation-what">one experiment, <code>wire-array-rank-gate</code>: the focused command <code>grep -nF -- 't.GetArrayRank() = 1 then isSupported' SageFs.FsiHost/FsiProtocol.fs</code> ran in a disposable copy with one line changed</p>
+<pre class="mutation-line original"><code>    elif t.IsArray &amp;&amp; t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())</code></pre>
+<pre class="mutation-line mutated"><code>    elif t.IsArray &amp;&amp; t.GetArrayRank() &lt;&gt; 1 then isSupported seen (t.GetElementType())</code></pre>
+<p class="mutation-verdict">declared expect: killed. observed: killed.</p>
+<p class="mutation-explain">the focused suite failed with the mutation in place, so its assertions hold the behavior this line carries</p>
+<p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/wire-array-rank-gate.txt</code></p>
+</section>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>

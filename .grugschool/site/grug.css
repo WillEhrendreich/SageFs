@@ -547,3 +547,27 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .tool-entry p { margin: .45rem 0; font-size: .96rem; }
 .tool-entry b { font: 700 .7rem var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--bone-2); margin-right: .4rem; }
 .tool-entry .tool-why b { color: var(--ember-2); }
+
+/* ───────── the visual thesis, and the mutation a lesson shows ─────────
+   The thesis figure frames the one drawing a lesson opens with: generous space, a stone frame lit from the
+   lesson's side, and a scroll affordance so a wide drawing stays legible at phone width. The mutation contrast
+   puts the line as it was beside the line as the mutant carried it, with the declared expectation beside the
+   recorded observation, in the cave's own colours. Day rules follow the night ones. */
+.thesis-diagram { max-width: 62rem; margin: 2rem 0 1.6rem; padding: 1.2rem 1.4rem 1.1rem; background: var(--cave-2); border: 2px solid var(--line); border-left: 8px solid var(--ember); border-radius: var(--stone-2); box-shadow: var(--shadow); overflow-x: auto; }
+.thesis-diagram img { display: block; width: 100%; min-width: 46rem; max-width: 58rem; height: auto; margin-inline: auto; }
+.thesis-diagram figcaption { margin-top: .8rem; font: 600 .84rem var(--sans); color: var(--bone-2); text-align: center; }
+:root[data-theme="day"] .thesis-diagram { border-left-color: var(--ember); box-shadow: 0 1px 0 #0002, 0 8px 24px #0001; }
+:root[data-theme="day"] .thesis-diagram figcaption { color: var(--bone-2); }
+
+.mutation-contrast { max-width: 72ch; margin: 2rem 0 1.6rem; padding: 1rem 1.3rem 1.1rem; background: var(--rock); border: 2px solid var(--line); border-left: 8px solid var(--fire); border-radius: var(--stone-2); box-shadow: var(--shadow); }
+.mutation-contrast .mutation-what { margin: .2rem 0 .8rem; font-size: .92rem; color: var(--bone-2); }
+.mutation-contrast code { font: .88em var(--mono); background: var(--rock-2); padding: .08em .35em; border-radius: 5px; color: var(--ember-2); overflow-wrap: anywhere; }
+.mutation-contrast .mutation-line { margin: 0 0 .6rem; padding: .55rem .8rem; white-space: pre-wrap; overflow-x: auto; }
+.mutation-contrast .mutation-line.original { border-left: 4px solid var(--moss); }
+.mutation-contrast .mutation-line.mutated { border-left: 4px solid var(--fire); }
+.mutation-contrast .mutation-verdict { margin: .7rem 0 .2rem; font: 650 .92rem var(--sans); color: var(--ember-2); }
+.mutation-contrast .mutation-explain { margin: .4rem 0; font-size: .92rem; color: var(--sky); }
+.mutation-contrast .mutation-evidence { margin: .7rem 0 .2rem; font-size: .85rem; color: var(--bone-2); }
+:root[data-theme="day"] .mutation-contrast { border-left-color: var(--fire); }
+:root[data-theme="day"] .mutation-contrast .mutation-line.original { border-left-color: var(--moss); }
+:root[data-theme="day"] .mutation-contrast .mutation-line.mutated { border-left-color: var(--fire); }

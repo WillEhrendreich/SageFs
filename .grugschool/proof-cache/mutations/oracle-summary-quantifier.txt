@@ -1,0 +1,14 @@
+# recorded by grugschool mutate: one experiment over scripts/lemmings/LemRun/Oracles.fs
+id: oracle-summary-quantifier
+page: scripts/lemmings/LemRun/Oracles.fs
+expect: survived
+observed: survived
+file: scripts/lemmings/LemRun/Oracles.fs
+line: 55
+operator: +
+original: let private passingSummary = Regex(@"[1-9][0-9]* passed, [0-9]+ ignored, 0 failed, 0 errored", RegexOptions.Compiled)
+mutated: let private passingSummary = Regex(@"[1-9][0-9]* passed, [0-9]- ignored, 0 failed, 0 errored", RegexOptions.Compiled)
+command: grep -nF -- 'let private changedOrUntracked (c: Context) : string list =' scripts/lemmings/LemRun/Oracles.fs
+---
+61:let private changedOrUntracked (c: Context) : string list =
+

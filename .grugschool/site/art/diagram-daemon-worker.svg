@@ -1,0 +1,299 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="Paper-cutout diagram of the SageFs daemon and workers">
+<title>One daemon owns every session: a worker process per session, an isolated FSI host running the user's code</title>
+<desc>A paper-cutout architecture diagram. In the centre, a stone daemon building holds one amber mailbox machine where every command queues, a shelf holding the session registry, and a snapshot notice that reads copy instead of knocking on the mailbox. A supervisor character stands at the wall. Roads bridge dark gaps to two worker islands, one per session. Each island has its own ground slab, a timber hut with its own port door, a workbench with the session's papers, and a stone kiln: the FSI host, where the user's code actually runs, joined to the bench by one pipe with a single moss ring. A fire cone marks each process boundary. A strip of three panels along the bottom shows the lifecycle: a worker process starts, its own port serves, and a crash earns a fresh worker.</desc>
+<defs>
+  <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".5"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1600" height="900" fill="#1a120c"/>
+
+<!-- ============ title ============ -->
+<text x="800" y="66" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">One daemon owns every session.</text>
+<text x="800" y="100" font-family="Georgia, serif" font-size="20" fill="#cdbfa6" text-anchor="middle">Each session gets its own worker process; the user's code runs in an isolated FSI host.</text>
+<text x="800" y="732" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/SessionManager.fs</text>
+
+<!-- ============ the daemon building ============ -->
+<g>
+  <path d="M626 700 L626 330 Q630 216 700 172 Q800 130 900 172 Q970 216 974 330 L974 700 Z" fill="#332317" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
+  <path d="M654 700 L654 348 Q658 252 716 214 Q800 176 884 214 Q942 252 946 348 L946 700 Z" fill="#20160f" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
+  <ellipse cx="800" cy="400" rx="240" ry="190" fill="url(#torch)"/>
+  <!-- stipple on the daemon wall, one patch -->
+  <g fill="#6e4c30" opacity=".45">
+    <circle cx="700" cy="252" r="3"/><circle cx="720" cy="242" r="4"/><circle cx="742" cy="256" r="3"/>
+    <circle cx="762" cy="246" r="3"/><circle cx="708" cy="272" r="3"/><circle cx="734" cy="278" r="4"/>
+  </g>
+
+  <!-- the mailbox machine: the focal point -->
+  <g transform="translate(640 264)">
+    <rect x="7" y="8" width="190" height="132" fill="#1a120c"/>
+    <path d="M4 4 L186 0 L190 128 L0 132 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+    <g fill="#1a120c" stroke="#4a3122" stroke-width="3">
+      <rect x="18" y="44" width="42" height="34"/><rect x="72" y="44" width="42" height="34"/><rect x="126" y="44" width="42" height="34"/>
+      <rect x="18" y="90" width="42" height="34"/><rect x="72" y="90" width="42" height="34"/><rect x="126" y="90" width="42" height="34"/>
+    </g>
+    <rect x="14" y="12" width="162" height="18" fill="#f2a33a" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M22 21 L168 21" stroke="#1a120c" stroke-width="3"/>
+    <!-- letters arriving at the one slot -->
+    <g fill="#f0e6d2" stroke="#1a120c" stroke-width="4" stroke-linejoin="round">
+      <rect x="30" y="-24" width="22" height="30" transform="rotate(-10 41 -9)"/>
+      <rect x="62" y="-30" width="22" height="30" transform="rotate(-3 73 -15)"/>
+      <rect x="94" y="-22" width="22" height="30" transform="rotate(6 105 -7)"/>
+    </g>
+  </g>
+  <text x="735" y="424" font-family="Georgia, serif" font-size="19" fill="#f0e6d2" text-anchor="middle">one mailbox</text>
+  <text x="735" y="448" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">every command queues here</text>
+
+  <!-- the session registry shelf -->
+  <g transform="translate(830 196)">
+    <path d="M0 8 L172 0 L178 54 L6 64 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="20" y="56" width="60" height="42" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <text x="50" y="86" font-family="Georgia, serif" font-size="22" fill="#1a120c" text-anchor="middle">A</text>
+    <rect x="98" y="52" width="60" height="42" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <text x="128" y="82" font-family="Georgia, serif" font-size="22" fill="#1a120c" text-anchor="middle">B</text>
+  </g>
+  <text x="925" y="318" font-family="Georgia, serif" font-size="15.5" fill="#cdbfa6" text-anchor="middle">session registry</text>
+
+  <!-- the snapshot notice: reads never knock on the mailbox -->
+  <g transform="translate(648 500)">
+    <path d="M4 11 Q46 1 88 9 L92 81 Q48 91 6 83 Z" fill="#1a120c"/>
+    <path d="M0 6 Q42 -4 84 4 L88 76 Q44 86 2 78 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <circle cx="44" cy="10" r="4" fill="#1a120c"/>
+    <text x="45" y="32" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13.5" fill="#1a120c" text-anchor="middle">snapshot</text>
+    <text x="45" y="50" font-family="Georgia, serif" font-size="12" fill="#4a3122" text-anchor="middle">reads copy this,</text>
+    <text x="45" y="64" font-family="Georgia, serif" font-size="12" fill="#4a3122" text-anchor="middle">not the queue</text>
+    <circle cx="-8" cy="88" r="15" fill="#f0e6d2" stroke="#1a120c" stroke-width="6"/>
+    <circle cx="-8" cy="88" r="7" fill="none" stroke="#4a3122" stroke-width="3"/>
+    <path d="M-19 99 L-31 112" stroke="#1a120c" stroke-width="7" stroke-linecap="round"/>
+  </g>
+
+  <!-- the door -->
+  <path d="M744 690 L744 524 Q800 466 856 524 L856 690 Z" fill="#1a120c" stroke="#9a7048" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M724 690 L876 690 L872 706 L728 706 Z" fill="#4a3122" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+
+  <!-- the supervisor at the wall, pointing along the roads -->
+  <g transform="translate(920 470)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="#1a120c" stroke="none">
+      <circle cx="7" cy="9" r="42"/>
+      <path d="M-25 51 Q7 35 39 51 L53 151 L-39 151 Z"/>
+    </g>
+    <path d="M28 48 L52 68" fill="none" stroke-width="16"/>
+    <path d="M28 48 L52 68" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
+    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M52 68 L86 44" fill="none" stroke-width="16"/>
+    <path d="M52 68 L86 44" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="86" cy="44" r="9" fill="#c9a06f" stroke-width="4"/>
+    <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
+    <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
+    <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
+    <circle cx="14" cy="6" r="5" fill="#1a120c"/>
+    <ellipse cx="0" cy="23" rx="7" ry="5" fill="#1a120c"/>
+  </g>
+
+  <!-- the daemon's floor slabs -->
+  <path d="M566 668 L742 658 L746 708 L568 716 Z" fill="#4a3122" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M748 656 L972 650 L974 704 L750 710 Z" fill="#4a3122" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+</g>
+
+<!-- ============ the roads: HTTP out, SSE back ============ -->
+<!-- ============ worker island A ============ -->
+<g>
+  <path d="M70 430 Q300 336 530 436 L540 682 L60 682 Z" fill="#2a1d14"/>
+  <path d="M40 700 L200 664 L420 668 L540 676 L536 724 L200 736 L44 728 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+  <!-- hut face -->
+  <path d="M100 670 L92 432 Q96 378 300 364 Q504 378 508 432 L500 670 Z" fill="#1a120c" transform="translate(8 10)"/>
+  <path d="M96 664 L88 430 Q92 376 296 362 Q500 376 504 430 L496 664 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="11" stroke-linejoin="round"/>
+  <g fill="#4a3122" opacity=".5">
+    <circle cx="150" cy="440" r="3"/><circle cx="172" cy="430" r="4"/><circle cx="194" cy="444" r="3"/>
+    <circle cx="216" cy="434" r="3"/><circle cx="160" cy="460" r="3"/><circle cx="186" cy="466" r="4"/>
+  </g>
+  <path d="M86 402 L514 396 L516 420 L88 426 Z" fill="#4a3122" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
+  <!-- the port door -->
+  <path d="M420 656 L420 560 Q458 522 496 560 L496 656 Z" fill="#1a120c" stroke="#9a7048" stroke-width="9" stroke-linejoin="round"/>
+  <circle cx="458" cy="505" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
+  <path d="M440 424 L442 434 M476 424 L474 434" stroke="#1a120c" stroke-width="4"/>
+  <rect x="414" y="432" width="104" height="28" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <text x="466" y="451" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <!-- the FSI host kiln -->
+  <g transform="translate(84 470)">
+    <path d="M92 202 L92 10 Q101 4 110 10 L110 202 Z" fill="#a98258" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M14 198 L8 66 Q20 36 56 30 L104 34 Q134 42 136 70 L130 198 Z" fill="#1a120c" transform="translate(6 7)"/>
+    <path d="M6 198 L0 66 Q12 36 48 30 L96 34 Q126 42 128 70 L122 198 Z" fill="#a98258" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+    <path d="M40 198 L40 128 Q64 108 88 128 L88 198 Z" fill="#1a120c" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M46 196 Q34 168 48 146 Q50 160 58 164 Q70 146 66 132 Q78 160 72 196 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M50 196 Q42 176 52 158 Q56 168 60 168 Q68 156 66 148 Q74 168 68 196 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M54 196 Q50 182 56 170 Q62 178 64 174 Q68 180 64 196 Z" fill="#ffd889" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+  <rect x="100" y="560" width="88" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+  <text x="144" y="575" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#1a120c" text-anchor="middle">FSIHOST_PORT=</text>
+  <!-- the one pipe to the kiln -->
+  <rect x="212" y="596" width="38" height="20" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="208" y="590" width="12" height="32" fill="#9cc27f" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+  <!-- the workbench and its papers -->
+  <g transform="translate(330 492) scale(.93)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="#1a120c" stroke="none">
+      <circle cx="7" cy="9" r="42"/>
+      <path d="M-25 51 Q7 35 39 51 L53 151 L-39 151 Z"/>
+    </g>
+    <path d="M-28 48 L-52 68" fill="none" stroke-width="16"/>
+    <path d="M-28 48 L-52 68" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
+    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M-52 68 L-86 46" fill="none" stroke-width="16"/>
+    <path d="M-52 68 L-86 46" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="-86" cy="46" r="9" fill="#c9a06f" stroke-width="4"/>
+    <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
+    <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
+    <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
+    <circle cx="14" cy="6" r="5" fill="#1a120c"/>
+    <path d="M-14 20 Q0 32 14 20" fill="none" stroke-width="5"/>
+  </g>
+  <g>
+    <rect x="252" y="594" width="12" height="70" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <rect x="396" y="594" width="12" height="70" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M246 574 Q324 566 414 572 L416 596 Q324 590 244 596 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="270" y="552" width="42" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(-4 291 563)"/>
+    <rect x="330" y="548" width="44" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(3 352 559)"/>
+    <path d="M340 560 L348 568 L362 552" fill="none" stroke="#9cc27f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="130" y="700" font-family="Georgia, serif" font-size="15.5" fill="#f0e6d2" text-anchor="middle">FSI host</text>
+  <text x="130" y="720" font-family="Georgia, serif" font-size="13.5" fill="#cdbfa6" text-anchor="middle">the user's code runs here</text>
+  <text x="300" y="762" font-family="Georgia, serif" font-size="17.5" fill="#f0e6d2" text-anchor="middle">worker · session A</text>
+  <text x="300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Host</text>
+</g>
+
+<!-- ============ worker island B ============ -->
+<g>
+  <path d="M1090 438 Q1300 344 1530 446 L1540 692 L1080 692 Z" fill="#2a1d14"/>
+  <path d="M1044 700 L1204 668 L1424 672 L1558 680 L1554 726 L1200 738 L1048 730 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+  <!-- hut face -->
+  <path d="M1114 668 L1106 440 Q1110 388 1300 374 Q1490 388 1494 440 L1488 668 Z" fill="#1a120c" transform="translate(8 10)"/>
+  <path d="M1106 664 L1098 438 Q1102 386 1292 372 Q1482 386 1486 438 L1478 664 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="11" stroke-linejoin="round"/>
+  <g fill="#4a3122" opacity=".5">
+    <circle cx="1350" cy="446" r="3"/><circle cx="1372" cy="436" r="4"/><circle cx="1394" cy="450" r="3"/>
+    <circle cx="1360" cy="466" r="3"/><circle cx="1384" cy="472" r="4"/>
+  </g>
+  <path d="M1096 410 L1504 404 L1506 428 L1098 434 Z" fill="#4a3122" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
+  <!-- the port door -->
+  <path d="M1108 664 L1108 568 Q1146 530 1184 568 L1184 664 Z" fill="#1a120c" stroke="#9a7048" stroke-width="9" stroke-linejoin="round"/>
+  <circle cx="1146" cy="513" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
+  <path d="M1128 432 L1130 442 M1164 432 L1162 442" stroke="#1a120c" stroke-width="4"/>
+  <rect x="1102" y="440" width="104" height="28" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <text x="1154" y="459" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <!-- the workbench and its papers -->
+  <g transform="translate(1276 500) scale(.93)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
+    <g fill="#1a120c" stroke="none">
+      <circle cx="7" cy="9" r="42"/>
+      <path d="M-25 51 Q7 35 39 51 L53 151 L-39 151 Z"/>
+    </g>
+    <path d="M28 48 L52 68" fill="none" stroke-width="16"/>
+    <path d="M28 48 L52 68" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
+    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
+    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M52 68 L86 46" fill="none" stroke-width="16"/>
+    <path d="M52 68 L86 46" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <circle cx="86" cy="46" r="9" fill="#c9a06f" stroke-width="4"/>
+    <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
+    <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
+    <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
+    <circle cx="14" cy="6" r="5" fill="#1a120c"/>
+    <path d="M-14 20 Q0 32 14 20" fill="none" stroke-width="5"/>
+  </g>
+  <g>
+    <rect x="1200" y="602" width="12" height="66" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <rect x="1344" y="602" width="12" height="66" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M1190 582 Q1274 574 1360 580 L1362 604 Q1274 598 1188 604 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="1210" y="560" width="42" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(-3 1231 571)"/>
+    <rect x="1268" y="556" width="44" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(2 1290 567)"/>
+  </g>
+  <!-- the FSI host kiln -->
+  <g transform="translate(1408 472)">
+    <path d="M92 202 L92 10 Q101 4 110 10 L110 202 Z" fill="#a98258" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
+    <path d="M14 198 L8 66 Q20 36 56 30 L104 34 Q134 42 136 70 L130 198 Z" fill="#1a120c" transform="translate(6 7)"/>
+    <path d="M6 198 L0 66 Q12 36 48 30 L96 34 Q126 42 128 70 L122 198 Z" fill="#a98258" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+    <path d="M40 198 L40 128 Q64 108 88 128 L88 198 Z" fill="#1a120c" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M46 196 Q34 168 48 146 Q50 160 58 164 Q70 146 66 132 Q78 160 72 196 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M50 196 Q42 176 52 158 Q56 168 60 168 Q68 156 66 148 Q74 168 68 196 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M54 196 Q50 182 56 170 Q62 178 64 174 Q68 180 64 196 Z" fill="#ffd889" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+  <!-- the one pipe to the kiln -->
+  <rect x="1362" y="604" width="46" height="20" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="1358" y="598" width="12" height="32" fill="#9cc27f" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+  <text x="1388" y="594" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle">FsiProtocol</text>
+  <text x="1462" y="700" font-family="Georgia, serif" font-size="15.5" fill="#f0e6d2" text-anchor="middle">FSI host</text>
+  <text x="1300" y="762" font-family="Georgia, serif" font-size="17.5" fill="#f0e6d2" text-anchor="middle">worker · session B</text>
+  <text x="1300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Host</text>
+</g>
+
+<!-- ============ the roads: HTTP out, SSE back ============ -->
+<g fill="none">
+  <path d="M616 648 L500 645" stroke="#9a7048" stroke-width="50"/>
+  <path d="M616 648 L500 645" stroke="#2a1d14" stroke-width="40"/>
+  <path d="M610 649 L508 646" stroke="#f2a33a" stroke-width="5" stroke-linecap="round"/>
+  <path d="M606 632 L512 629" stroke="#cdbfa6" stroke-width="3" stroke-dasharray="9 7"/>
+  <text x="560" y="608" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">session A</text>
+
+  <path d="M984 646 L1100 645" stroke="#9a7048" stroke-width="50"/>
+  <path d="M984 646 L1100 645" stroke="#2a1d14" stroke-width="40"/>
+  <path d="M990 647 L1092 646" stroke="#f2a33a" stroke-width="5" stroke-linecap="round"/>
+  <path d="M994 632 L1088 631" stroke="#cdbfa6" stroke-width="3" stroke-dasharray="9 7"/>
+  <text x="1040" y="608" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">session B</text>
+
+  <text x="780" y="752" font-family="Georgia, serif" font-size="15" fill="#cdbfa6" text-anchor="middle">every road: HTTP asks out · SSE streams back</text>
+</g>
+
+<!-- ============ process boundaries ============ -->
+<g>
+  <path d="M553 678 Q546 688 540 700 Q553 707 566 700 Q560 688 553 678 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M1002 678 Q995 688 989 700 Q1002 707 1015 700 Q1009 688 1002 678 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <text x="1010" y="748" font-family="Georgia, serif" font-size="13.5" fill="#cdbfa6" text-anchor="middle">process boundary</text>
+</g>
+
+<!-- ============ lifecycle strip ============ -->
+<g>
+  <rect x="60" y="800" width="480" height="76" fill="#2a1d14" stroke="#8b6038" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M54 806 L66 794 M534 870 L546 882" stroke="#8b6038" stroke-width="3"/>
+  <rect x="580" y="800" width="480" height="76" fill="#2a1d14" stroke="#8b6038" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M574 806 L586 794 M1054 870 L1066 882" stroke="#8b6038" stroke-width="3"/>
+  <rect x="1100" y="800" width="440" height="76" fill="#2a1d14" stroke="#8b6038" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M1094 806 L1106 794 M1534 870 L1546 882" stroke="#8b6038" stroke-width="3"/>
+
+  <!-- beat 1: spawn -->
+  <path d="M84 856 L84 822 Q100 807 116 822 L116 856 Z" fill="#1a120c" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="116" y="838" width="70" height="16" fill="#2a1d14" stroke="#9a7048" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M122 846 L180 846" stroke="#f2a33a" stroke-width="3" stroke-linecap="round"/>
+  <rect x="200" y="826" width="40" height="36" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="220" cy="820" r="5" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
+  <rect x="256" y="808" width="122" height="24" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M268 832 L262 842 L280 832 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
+  <text x="317" y="824" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <text x="84" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2">1 · a worker process starts</text>
+
+  <!-- beat 2: ready -->
+  <circle cx="682" cy="818" r="6" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
+  <rect x="628" y="836" width="12" height="28" fill="#6e4c30" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+  <rect x="728" y="836" width="12" height="28" fill="#6e4c30" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M620 824 Q684 818 748 822 L750 838 Q684 834 618 838 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="646" y="812" width="34" height="16" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" transform="rotate(-3 663 820)"/>
+  <text x="690" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">2 · its own port serves</text>
+
+  <!-- beat 3: crash, then a fresh worker -->
+  <g transform="rotate(-8 1180 844)">
+    <rect x="1150" y="836" width="12" height="26" fill="#6e4c30" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M1130 828 Q1182 822 1232 826 L1234 842 Q1182 838 1128 842 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+  </g>
+  <path d="M1160 826 L1172 838 M1180 822 L1170 836" stroke="#ee7048" stroke-width="4" stroke-linecap="round"/>
+  <path d="M1258 834 L1270 846 M1270 834 L1258 846" stroke="#8b6038" stroke-width="4" stroke-linecap="round"/>
+  <rect x="1292" y="826" width="40" height="36" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="1312" cy="820" r="5" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
+  <text x="1320" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">3 · crash → the daemon respawns it</text>
+
+  <!-- chevrons between the beats -->
+  <path d="M552 824 L566 838 L552 852 Z" fill="#8b6038"/>
+  <path d="M564 824 L578 838 L564 852 Z" fill="#8b6038"/>
+  <path d="M1072 824 L1086 838 L1072 852 Z" fill="#8b6038"/>
+  <path d="M1084 824 L1098 838 L1084 852 Z" fill="#8b6038"/>
+</g>
+</svg>

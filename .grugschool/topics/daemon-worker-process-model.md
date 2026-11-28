@@ -6,7 +6,8 @@ concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separat
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
 already: You have run or used SageFs and know the difference between one long-running process and a child process it spawns.
 learns: This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.
-tools: proof, grill, quiz-why, demon-watch, claim, oracle
+tools: proof, grill, quiz-why, demon-watch, claim, oracle, mutation
+diagram: art/diagram-daemon-worker.svg
 breadth: subsystem
 depth: mechanism
 competency: trace one session from the daemon through the worker to the isolated host, and say which process evaluates user code
