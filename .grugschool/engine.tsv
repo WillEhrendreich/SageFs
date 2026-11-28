@@ -1,3 +1,3 @@
-minimum	b6e28b01d059844c5cbb60b9dcc067253f02e2eb
+minimum	e3fe5233f56741587249e56b6df76bea2f0b78ab
 # Written by grugschool new: the engine this content needs. A build records what actually ran.
 # A dirty build is still identified by its source SHA: the pin drops the -dirty suffix so a clean build of that source meets it.
