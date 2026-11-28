@@ -1,207 +1,214 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/ActorCreation.fs</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/ActorCreation.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Core/ActorCreation.fs</h1>
-<pre>
-<a id="L1"></a>   1  module SageFs.ActorCreation
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  
-<a id="L4"></a>   4  open SageFs.Middleware
-<a id="L5"></a>   5  open SageFs.Middleware.Tracing
-<a id="L6"></a>   6  open SageFs.ProjectLoading
-<a id="L7"></a>   7  open SageFs.AppState
-<a id="L8"></a>   8  
-<a id="L9"></a>   9  /// The functions of `Tracing.namedCommonMiddleware`, in its order: the stage list and the names the
-<a id="L10"></a>  10  /// eval trace gives them come from the same entries, so the two cannot drift apart.
-<a id="L11"></a>  11  let commonMiddleware: AppState.Middleware list =
-<a id="L12"></a>  12    Tracing.namedCommonMiddleware |&gt; List.map (fun stage -&gt; stage.Middleware)
-<a id="L13"></a>  13  
-<a id="L14"></a>  14  /// Hot reload used to seed its registry here, loading every project&#39;s assemblies into the WORKER. The session&#39;s agent owns
-<a id="L15"></a>  15  /// that now, in whichever process the user&#39;s code runs, so nothing is loaded on the worker&#39;s behalf.
-<a id="L16"></a>  16  let commonInitFunctions : (Solution -&gt; string * obj) list = []
-<a id="L17"></a>  17  
-<a id="L18"></a>  18  open System
-<a id="L19"></a>  19  open System.IO
-<a id="L20"></a>  20  
-<a id="L21"></a>  21  /// Project directories for the file watcher. Derives from BOTH the Ionide
-<a id="L22"></a>  22  /// ProjectOptions list AND the manual-parse FSharpProjectOptions fallback
-<a id="L23"></a>  23  /// (FsProjects): when Ionide&#39;s WorkspaceLoader returns 0 projects (e.g. an
-<a id="L24"></a>  24  /// MSBuild eval failure in-process), loadSolution falls back to a manual
-<a id="L25"></a>  25  /// fsproj parse that fills only FsProjects. Without this, ProjectDirectories
-<a id="L26"></a>  26  /// is empty, the file watcher is skipped, and hot reload silently never fires
-<a id="L27"></a>  27  /// on file saves — the exact P0 hot-reload gap.
-<a id="L28"></a>  28  let projectDirectories (sln: Solution) : string list =
-<a id="L29"></a>  29    let dirOf (projectFile: string) =
-<a id="L30"></a>  30      let dir = Path.GetDirectoryName(projectFile)
-<a id="L31"></a>  31      match String.IsNullOrEmpty(dir) with
-<a id="L32"></a>  32      | true -&gt; None
-<a id="L33"></a>  33      | false -&gt; Some (Path.GetFullPath(dir))
-<a id="L34"></a>  34    sln.Projects
-<a id="L35"></a>  35    |&gt; List.choose (fun p -&gt; dirOf p.ProjectFileName)
-<a id="L36"></a>  36    |&gt; List.append (sln.FsProjects |&gt; List.choose (fun p -&gt; dirOf p.ProjectFileName))
-<a id="L37"></a>  37    |&gt; List.distinct
-<a id="L38"></a>  38  
-<a id="L39"></a>  39  type ActorArgs = {
-<a id="L40"></a>  40    Middleware: AppState.Middleware list
-<a id="L41"></a>  41    InitFunctions: (Solution -&gt; string * obj) list
-<a id="L42"></a>  42    Logger: Utils.ILogger
-<a id="L43"></a>  43    OutStream: TextWriter
-<a id="L44"></a>  44    UseAsp: bool
-<a id="L45"></a>  45    LoadConfig: Args.ProjectLoadConfig
-<a id="L46"></a>  46    AutoOpenNamespaces: bool
-<a id="L47"></a>  47    OnEvent: Features.Events.SageFsEvent -&gt; unit
-<a id="L48"></a>  48    Workflow: WorkflowTypes.SessionWorkflow
-<a id="L49"></a>  49    /// Where the sessions&#39; FSI lives. Production reads it from the environment (isolated by default); the test constructor
-<a id="L50"></a>  50    /// pins the in-process reference implementation.
-<a id="L51"></a>  51    FsiKind: SessionKinds.FsiSessionKind
-<a id="L52"></a>  52    /// The worker&#39;s HTTP port, which serves the browser reload stream. A web app&#39;s pages get a script that connects
-<a id="L53"></a>  53    /// to it, so without one (outside a worker) no page is given the script.
-<a id="L54"></a>  54    ReloadPort: int option
-<a id="L55"></a>  55  }
-<a id="L56"></a>  56    with
-<a id="L57"></a>  57      /// Backward-compatible accessor.
-<a id="L58"></a>  58      member this.HotReloadEnabled = WorkflowTypes.SessionWorkflow.isHotReloadActive this.Workflow
-<a id="L59"></a>  59  
-<a id="L60"></a>  60  type ActorResult = {
-<a id="L61"></a>  61    Actor: AppActor
-<a id="L62"></a>  62    DiagnosticsChanged: IEvent&lt;Features.DiagnosticsStore.T&gt;
-<a id="L63"></a>  63    CancelEval: unit -&gt; System.Threading.Tasks.Task&lt;bool&gt;
-<a id="L64"></a>  64    GetSessionState: unit -&gt; SessionState
-<a id="L65"></a>  65    /// What the worker reports as its status. Richer than the state: a crashed host keeps its crash.
-<a id="L66"></a>  66    GetSessionStatus: unit -&gt; WorkerProtocol.SessionStatus
-<a id="L67"></a>  67    GetEvalStats: unit -&gt; Affordances.EvalStats
-<a id="L68"></a>  68    GetWarmupFailures: unit -&gt; WarmupFailure list
-<a id="L69"></a>  69    GetWarmupContext: unit -&gt; WarmupContext
-<a id="L70"></a>  70    GetStartupConfig: unit -&gt; StartupConfig option
-<a id="L71"></a>  71    GetStatusMessage: unit -&gt; string option
-<a id="L72"></a>  72    /// Scan the session&#39;s process for the project&#39;s tests (the agent runs where the user&#39;s code runs).
-<a id="L73"></a>  73    Agent: SessionAgent.SessionAgent
-<a id="L74"></a>  74    ProjectDirectories: string list
-<a id="L75"></a>  75    /// Shared hot-reload state — file watcher reads, API writes.
-<a id="L76"></a>  76    HotReloadStateRef: HotReloadState.T ref
-<a id="L77"></a>  77    /// IL coverage instrumentation maps from shadow-copy instrumentation — a live holder, because an
-<a id="L78"></a>  78    /// in-worker hard reset re-instruments a FRESH shadow copy: `EvalHardReset` writes the holder with
-<a id="L79"></a>  79    /// the fresh maps, and the worker&#39;s `GetInstrumentationMaps` answer reads the holder, so the
-<a id="L80"></a>  80    /// answer always names the copy the FSI host NOW runs rather than the array frozen at actor
-<a id="L81"></a>  81    /// creation (whose probe numbering belonged to the disposed copy).
-<a id="L82"></a>  82    InstrumentationMapsRef: Features.LiveTesting.InstrumentationMap array ref
-<a id="L83"></a>  83    /// Each project file with the assembly path the session actually loads
-<a id="L84"></a>  84    /// (the shadow copy when shadowing), for running its entry point.
-<a id="L85"></a>  85    ProjectTargets: (string * string) list
-<a id="L86"></a>  86    /// Each loaded project classified as executable, library or test.
-<a id="L87"></a>  87    ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
-<a id="L88"></a>  88    /// Each loaded project as the compiler checks it: its source files in compile order and its references. What a
-<a id="L89"></a>  89    /// save that re-signs a function is checked with, to find the callers in the project&#39;s other files
-<a id="L90"></a>  90    /// (`CallerCheck.callersAsync`). Empty for a bare session, which has no project to check.
-<a id="L91"></a>  91    CheckOptions: FSharp.Compiler.CodeAnalysis.FSharpProjectOptions list
-<a id="L92"></a>  92  }
-<a id="L93"></a>  93  
-<a id="L94"></a>  94  /// Phase 1: Create the actor and return callbacks immediately.
-<a id="L95"></a>  95  /// The FSI session init runs in the background — callers can start
-<a id="L96"></a>  96  /// serving MCP (get_fsi_status etc.) right away while warm-up proceeds.
-<a id="L97"></a>  97  let createActorImmediate a =
-<a id="L98"></a>  98    // Every phase below reports through the SAME `SessionWarmUpProgress` event
-<a id="L99"></a>  99    // `createFsiSession`&#39;s own onProgress already uses — one wire
-<a id="L100"></a> 100    // (`WARMUP_PROGRESS=`), fed by discovery, shadow-copy, instrumentation AND
-<a id="L101"></a> 101    // FSI warm-up in turn, so a newcomer watching a big repo warm up sees
-<a id="L102"></a> 102    // motion the whole way through, not just once FSI itself starts.
-<a id="L103"></a> 103    let emitWarmupProgress step total message =
-<a id="L104"></a> 104      a.OnEvent(Features.Events.SageFsEvent.SessionWarmUpProgress {| Step = step; Total = total; Message = message |})
-<a id="L105"></a> 105    let originalSln =
-<a id="L106"></a> 106      match a.LoadConfig.Targets with
-<a id="L107"></a> 107      | [ SessionProjectTarget.Bare ] -&gt;
-<a id="L108"></a> 108        a.Logger.LogInfo &quot;Bare session — skipping project loading&quot;
-<a id="L109"></a> 109        ProjectLoading.emptySolution
-<a id="L110"></a> 110      | targets -&gt;
-<a id="L111"></a> 111        a.Logger.LogInfo (sprintf &quot;Loading explicit session target: %s&quot; (SessionProjectTarget.describe targets))
-<a id="L112"></a> 112        let sln = loadSolution a.Logger a.LoadConfig emitWarmupProgress
-<a id="L113"></a> 113        a.Logger.LogInfo &quot;Project loading complete.&quot;
-<a id="L114"></a> 114        sln
-<a id="L115"></a> 115  
-<a id="L116"></a> 116    let shadowDir, sln, instrumentationMaps =
-<a id="L117"></a> 117      match List.isEmpty originalSln.Projects &amp;&amp; List.isEmpty originalSln.References with
-<a id="L118"></a> 118      | true -&gt;
-<a id="L119"></a> 119        None, originalSln, ([||] : Features.LiveTesting.InstrumentationMap array)
-<a id="L120"></a> 120      | false -&gt;
-<a id="L121"></a> 121        a.Logger.LogInfo &quot;Creating shadow copies of assemblies...&quot;
-<a id="L122"></a> 122        emitWarmupProgress 1 2 &quot;Creating shadow copies of assemblies&quot;
-<a id="L123"></a> 123        let dir = ShadowCopy.createShadowDir ()
-<a id="L124"></a> 124        let shadowSln = ShadowCopy.shadowCopySolution dir originalSln
-<a id="L125"></a> 125        a.Logger.LogInfo (sprintf &quot;  Shadow copies in %s&quot; dir)
-<a id="L126"></a> 126        a.Logger.LogInfo &quot;  Instrumenting assemblies for IL coverage...&quot;
-<a id="L127"></a> 127        emitWarmupProgress 2 2 &quot;Instrumenting assemblies for IL coverage&quot;
-<a id="L128"></a> 128        let sw = System.Diagnostics.Stopwatch.StartNew()
-<a id="L129"></a> 129        let targetPaths = shadowSln.Projects |&gt; List.map (fun po -&gt; po.TargetPath)
-<a id="L130"></a> 130        let maps = Features.LiveTesting.CoverageInstrumenter.instrumentShadowSolution targetPaths
-<a id="L131"></a> 131        sw.Stop()
-<a id="L132"></a> 132        let totalProbes = maps |&gt; Array.sumBy (fun m -&gt; m.TotalProbes)
-<a id="L133"></a> 133        a.Logger.LogInfo (sprintf &quot;  IL coverage: %d probes across %d assemblies in %.0fms&quot; totalProbes maps.Length sw.Elapsed.TotalMilliseconds)
-<a id="L134"></a> 134        Some dir, shadowSln, maps
-<a id="L135"></a> 135  
-<a id="L136"></a> 136    // #141: for an Isolated session, the host already has ITS OWN FSharp.Core loaded to run FSI/FCS itself —
-<a id="L137"></a> 137    // a project&#39;s own assembly whose FSharp.Core differs from the host&#39;s (same version, commonly, different
-<a id="L138"></a> 138    // build) silently resolves against the HOST&#39;s copy at runtime and fails on any member the host&#39;s build
-<a id="L139"></a> 139    // lacks. Fixed HERE, on the shadow copy `shadowCopySolution` just produced — the ONE file every
-<a id="L140"></a> 140    // downstream step (namespace scanning below, coverage instrumentation above, FSI&#39;s own `-r:` loading)
-<a id="L141"></a> 141    // reads from — because a later fix on the flattened `fsiArgs` string list inside
-<a id="L142"></a> 142    // `IsolatedFsiSession.start` is provably too late: something upstream always wins the race and re-derives
-<a id="L143"></a> 143    // the loaded bytes from the project&#39;s original build output before that code ever runs (see
-<a id="L144"></a> 144    // `IsolatedFsiSession.fixShadowCopiedFSharpCoreReferences`&#39;s own doc comment for the live evidence).
-<a id="L145"></a> 145    let sln, hostPrep =
-<a id="L146"></a> 146      match a.FsiKind, shadowDir with
-<a id="L147"></a> 147      | SageFs.SessionKinds.Isolated, Some _ -&gt;
-<a id="L148"></a> 148        let prep = IsolatedFsiSession.prepareHost a.Logger a.LoadConfig.WorkingDir sln
-<a id="L149"></a> 149        match prep.ShadowLibDir with
-<a id="L150"></a> 150        | Some fixedShadowDir -&gt; { sln with LibPaths = fixedShadowDir :: sln.LibPaths }, prep
-<a id="L151"></a> 151        | None -&gt; sln, prep
-<a id="L152"></a> 152      | _ -&gt; sln, IsolatedFsiSession.noPreparation
-<a id="L153"></a> 153  
-<a id="L154"></a> 154    AspireSetup.configureAspireIfNeeded a.Logger sln
-<a id="L155"></a> 155  
-<a id="L156"></a> 156    let customData = a.InitFunctions |&gt; Seq.map (fun fn -&gt; fn sln) |&gt; Map.ofSeq
-<a id="L157"></a> 157    let tracedBuild: AppState.PipelineBuildFn =
-<a id="L158"></a> 158      fun middleware evalFn -&gt;
-<a id="L159"></a> 159        Tracing.buildTracedPipeline (Tracing.nameStages Tracing.namedCommonMiddleware middleware) &quot;CoreEval&quot; evalFn
-<a id="L160"></a> 160    // Classifying reads every .fsproj, so it is done once for the reload decision and the session&#39;s ProjectRoles.
-<a id="L161"></a> 161    let classified = SageFs.ProjectLoading.classifiedProjectsOf sln
-<a id="L162"></a> 162    let webDevReload =
-<a id="L163"></a> 163      let kind =
-<a id="L164"></a> 164        classified
-<a id="L165"></a> 165        |&gt; List.collect (fun p -&gt; p.PackageRefs)
-<a id="L166"></a> 166        |&gt; WorkflowTypes.ProjectKind.classify
-<a id="L167"></a> 167      SessionAgent.webDevReloadFor a.Workflow kind a.ReloadPort
-<a id="L168"></a> 168    // The ONE holder of what GetInstrumentationMaps serves: initialised with the maps just computed
-<a id="L169"></a> 169    // for the copy actor creation instrumented, written again by EvalHardReset&#39;s fresh copy.
-<a id="L170"></a> 170    let appActor, diagnosticsChanged, cancelEval, getSessionState, getSessionStatus, getEvalStats, getWarmupFailures, getWarmupContext, getStartupConfig, getStatusMessage, sessionAgent, liveInstrumentationMaps =
-<a id="L171"></a> 171      mkAppStateActor a.FsiKind a.Logger customData a.OutStream a.UseAsp originalSln shadowDir a.AutoOpenNamespaces a.HotReloadEnabled webDevReload a.OnEvent tracedBuild sln (ref instrumentationMaps)
-<a id="L172"></a> 172    let projDirs = projectDirectories originalSln
-<a id="L173"></a> 173    let hotReloadStateRef = ref HotReloadState.empty
-<a id="L174"></a> 174    { Actor = appActor; DiagnosticsChanged = diagnosticsChanged; CancelEval = cancelEval; GetSessionState = getSessionState; GetSessionStatus = getSessionStatus; GetEvalStats = getEvalStats; GetWarmupFailures = getWarmupFailures; GetWarmupContext = getWarmupContext; GetStartupConfig = getStartupConfig; GetStatusMessage = getStatusMessage; Agent = sessionAgent; ProjectDirectories = projDirs; HotReloadStateRef = hotReloadStateRef; InstrumentationMapsRef = liveInstrumentationMaps; ProjectTargets = SageFs.ProjectLoading.projectTargetsOf sln; ProjectRoles = classified |&gt; SageFs.ProjectLoading.withConcerns hostPrep.Concerns; CheckOptions = originalSln.FsProjects }
-<a id="L175"></a> 175  
-<a id="L176"></a> 176  /// Phase 2: Add middleware — blocks until init() completes and the
-<a id="L177"></a> 177  /// eval actor is ready to process messages in its main loop.
-<a id="L178"></a> 178  let addMiddleware (result: ActorResult) (middleware: AppState.Middleware list) =
-<a id="L179"></a> 179    result.Actor.PostAndAsyncReply(fun r -&gt; AddMiddleware(middleware, r))
-<a id="L180"></a> 180  
-<a id="L181"></a> 181  /// Combined for callers that don&#39;t need MCP before warm-up.
-<a id="L182"></a> 182  let createActor a =
-<a id="L183"></a> 183    task {
-<a id="L184"></a> 184      let result = createActorImmediate a
-<a id="L185"></a> 185      do! addMiddleware result a.Middleware
-<a id="L186"></a> 186      return result
-<a id="L187"></a> 187    }
-<a id="L188"></a> 188  
-<a id="L189"></a> 189  let mkCommonActorArgs logger useAsp (onEvent: Features.Events.SageFsEvent -&gt; unit) (loadConfig: Args.ProjectLoadConfig) = {
-<a id="L190"></a> 190    Middleware = commonMiddleware
-<a id="L191"></a> 191    InitFunctions = commonInitFunctions
-<a id="L192"></a> 192    UseAsp = useAsp
-<a id="L193"></a> 193    LoadConfig = loadConfig
-<a id="L194"></a> 194    AutoOpenNamespaces = true
-<a id="L195"></a> 195    OutStream = stdout
-<a id="L196"></a> 196    Logger = logger
-<a id="L197"></a> 197    OnEvent = onEvent
-<a id="L198"></a> 198    Workflow = WorkflowTypes.SessionWorkflow.Interactive
-<a id="L199"></a> 199    FsiKind = SessionKinds.InProcess
-<a id="L200"></a> 200    ReloadPort = None
-<a id="L201"></a> 201  }
-<a id="L202"></a> 202  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ActorCreation</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">Tracing</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppState</span>
+<a id="L8"></a><span class="ln">   8</span>  
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// The functions of `Tracing.namedCommonMiddleware`, in its order: the stage list and the names the</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// eval trace gives them come from the same entries, so the two cannot drift apart.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">let</span> commonMiddleware<span class="hljs-symbol">:</span> <span class="hljs-title">AppState</span>.<span class="hljs-title">Middleware</span> list <span class="hljs-symbol">=</span>
+<a id="L12"></a><span class="ln">  12</span>    <span class="hljs-title">Tracing</span>.namedCommonMiddleware <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> stage <span class="hljs-symbol">-&gt;</span> stage.<span class="hljs-title">Middleware</span>)
+<a id="L13"></a><span class="ln">  13</span>  
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// Hot reload used to seed its registry here, loading every project&#39;s assemblies into the WORKER. The session&#39;s agent owns</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// that now, in whichever process the user&#39;s code runs, so nothing is loaded on the worker&#39;s behalf.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> commonInitFunctions <span class="hljs-symbol">:</span> (<span class="hljs-title">Solution</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">*</span> obj) list <span class="hljs-symbol">=</span> []
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// Project directories for the file watcher. Derives from BOTH the Ionide</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">/// ProjectOptions list AND the manual-parse FSharpProjectOptions fallback</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">/// (FsProjects): when Ionide&#39;s WorkspaceLoader returns 0 projects (e.g. an</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// MSBuild eval failure in-process), loadSolution falls back to a manual</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// fsproj parse that fills only FsProjects. Without this, ProjectDirectories</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// is empty, the file watcher is skipped, and hot reload silently never fires</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// on file saves — the exact P0 hot-reload gap.</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> projectDirectories (sln<span class="hljs-symbol">:</span> <span class="hljs-title">Solution</span>) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">let</span> dirOf (projectFile<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(projectFile)
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrEmpty</span>(dir) <span class="hljs-keyword">with</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span>(dir))
+<a id="L34"></a><span class="ln">  34</span>    sln.<span class="hljs-title">Projects</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> dirOf p.<span class="hljs-title">ProjectFileName</span>)
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.append (sln.<span class="hljs-title">FsProjects</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> dirOf p.<span class="hljs-title">ProjectFileName</span>))
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct
+<a id="L38"></a><span class="ln">  38</span>  
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ActorArgs</span> <span class="hljs-symbol">=</span> {
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-title">Middleware</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppState</span>.<span class="hljs-title">Middleware</span> list
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-title">InitFunctions</span><span class="hljs-symbol">:</span> (<span class="hljs-title">Solution</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">*</span> obj) list
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-title">Logger</span><span class="hljs-symbol">:</span> <span class="hljs-title">Utils</span>.<span class="hljs-title">ILogger</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-title">OutStream</span><span class="hljs-symbol">:</span> <span class="hljs-title">TextWriter</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-title">UseAsp</span><span class="hljs-symbol">:</span> bool
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-title">LoadConfig</span><span class="hljs-symbol">:</span> <span class="hljs-title">Args</span>.<span class="hljs-title">ProjectLoadConfig</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-title">AutoOpenNamespaces</span><span class="hljs-symbol">:</span> bool
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-title">OnEvent</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Events</span>.<span class="hljs-title">SageFsEvent</span> <span class="hljs-symbol">-&gt;</span> unit
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-title">Workflow</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-comment">/// Where the sessions&#39; FSI lives. Production reads it from the environment (isolated by default); the test constructor</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">/// pins the in-process reference implementation.</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-title">FsiKind</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionKinds</span>.<span class="hljs-title">FsiSessionKind</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-comment">/// The worker&#39;s HTTP port, which serves the browser reload stream. A web app&#39;s pages get a script that connects</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">/// to it, so without one (outside a worker) no page is given the script.</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-title">ReloadPort</span><span class="hljs-symbol">:</span> int option
+<a id="L55"></a><span class="ln">  55</span>  }
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-keyword">with</span>
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-comment">/// Backward-compatible accessor.</span>
+<a id="L58"></a><span class="ln">  58</span>      <span class="hljs-keyword">member</span> this.<span class="hljs-title">HotReloadEnabled</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.isHotReloadActive this.<span class="hljs-title">Workflow</span>
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ActorResult</span> <span class="hljs-symbol">=</span> {
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-title">Actor</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppActor</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-title">DiagnosticsChanged</span><span class="hljs-symbol">:</span> <span class="hljs-title">IEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-title">CancelEval</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>bool<span class="hljs-symbol">&gt;</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-title">GetSessionState</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionState</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-comment">/// What the worker reports as its status. Richer than the state: a crashed host keeps its crash.</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-title">GetSessionStatus</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionStatus</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-title">GetEvalStats</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-title">GetWarmupFailures</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WarmupFailure</span> list
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-title">GetWarmupContext</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WarmupContext</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-title">GetStartupConfig</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StartupConfig</span> option
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-title">GetStatusMessage</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> string option
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-comment">/// Scan the session&#39;s process for the project&#39;s tests (the agent runs where the user&#39;s code runs).</span>
+<a id="L73"></a><span class="ln">  73</span>    <span class="hljs-title">Agent</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionAgent</span>.<span class="hljs-title">SessionAgent</span>
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-title">ProjectDirectories</span><span class="hljs-symbol">:</span> string list
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-comment">/// Shared hot-reload state — file watcher reads, API writes.</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-title">HotReloadStateRef</span><span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadState</span>.<span class="hljs-title">T</span> ref
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-comment">/// IL coverage instrumentation maps from shadow-copy instrumentation — a live holder, because an</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-comment">/// in-worker hard reset re-instruments a FRESH shadow copy: `EvalHardReset` writes the holder with</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-comment">/// the fresh maps, and the worker&#39;s `GetInstrumentationMaps` answer reads the holder, so the</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-comment">/// answer always names the copy the FSI host NOW runs rather than the array frozen at actor</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-comment">/// creation (whose probe numbering belonged to the disposed copy).</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-title">InstrumentationMapsRef</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span> array ref
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">/// Each project file with the assembly path the session actually loads</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-comment">/// (the shadow copy when shadowing), for running its entry point.</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-title">ProjectTargets</span><span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) list
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// Each loaded project classified as executable, library or test.</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-title">ProjectRoles</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.<span class="hljs-title">ClassifiedProject</span> list
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">/// Each loaded project as the compiler checks it: its source files in compile order and its references. What a</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">/// save that re-signs a function is checked with, to find the callers in the project&#39;s other files</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">/// (`CallerCheck.callersAsync`). Empty for a bare session, which has no project to check.</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-title">CheckOptions</span><span class="hljs-symbol">:</span> <span class="hljs-title">FSharp</span>.<span class="hljs-title">Compiler</span>.<span class="hljs-title">CodeAnalysis</span>.<span class="hljs-title">FSharpProjectOptions</span> list
+<a id="L92"></a><span class="ln">  92</span>  }
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-comment">/// Phase 1: Create the actor and return callbacks immediately.</span>
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-comment">/// The FSI session init runs in the background — callers can start</span>
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-comment">/// serving MCP (get_fsi_status etc.) right away while warm-up proceeds.</span>
+<a id="L97"></a><span class="ln">  97</span>  <span class="hljs-keyword">let</span> createActorImmediate a <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-comment">// Every phase below reports through the SAME `SessionWarmUpProgress` event</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-comment">// `createFsiSession`&#39;s own onProgress already uses — one wire</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-comment">// (`WARMUP_PROGRESS=`), fed by discovery, shadow-copy, instrumentation AND</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-comment">// FSI warm-up in turn, so a newcomer watching a big repo warm up sees</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-comment">// motion the whole way through, not just once FSI itself starts.</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-keyword">let</span> emitWarmupProgress step total message <span class="hljs-symbol">=</span>
+<a id="L104"></a><span class="ln"> 104</span>      a.<span class="hljs-title">OnEvent</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">Events</span>.<span class="hljs-title">SageFsEvent</span>.<span class="hljs-title">SessionWarmUpProgress</span> {<span class="hljs-symbol">|</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> step; <span class="hljs-title">Total</span> <span class="hljs-symbol">=</span> total; <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> message <span class="hljs-symbol">|</span>})
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-keyword">let</span> originalSln <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-keyword">match</span> a.<span class="hljs-title">LoadConfig</span>.<span class="hljs-title">Targets</span> <span class="hljs-keyword">with</span>
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-symbol">|</span> [ <span class="hljs-title">SessionProjectTarget</span>.<span class="hljs-title">Bare</span> ] <span class="hljs-symbol">-&gt;</span>
+<a id="L108"></a><span class="ln"> 108</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> <span class="hljs-string">&quot;Bare session — skipping project loading&quot;</span>
+<a id="L109"></a><span class="ln"> 109</span>        <span class="hljs-title">ProjectLoading</span>.emptySolution
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-symbol">|</span> targets <span class="hljs-symbol">-&gt;</span>
+<a id="L111"></a><span class="ln"> 111</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> (sprintf <span class="hljs-string">&quot;Loading explicit session target: %s&quot;</span> (<span class="hljs-title">SessionProjectTarget</span>.describe targets))
+<a id="L112"></a><span class="ln"> 112</span>        <span class="hljs-keyword">let</span> sln <span class="hljs-symbol">=</span> loadSolution a.<span class="hljs-title">Logger</span> a.<span class="hljs-title">LoadConfig</span> emitWarmupProgress
+<a id="L113"></a><span class="ln"> 113</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> <span class="hljs-string">&quot;Project loading complete.&quot;</span>
+<a id="L114"></a><span class="ln"> 114</span>        sln
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-keyword">let</span> shadowDir, sln, instrumentationMaps <span class="hljs-symbol">=</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">List</span>.isEmpty originalSln.<span class="hljs-title">Projects</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">List</span>.isEmpty originalSln.<span class="hljs-title">References</span> <span class="hljs-keyword">with</span>
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-title">None</span>, originalSln, ([<span class="hljs-symbol">||</span>] <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span> array)
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L121"></a><span class="ln"> 121</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> <span class="hljs-string">&quot;Creating shadow copies of assemblies...&quot;</span>
+<a id="L122"></a><span class="ln"> 122</span>        emitWarmupProgress <span class="hljs-number">1</span> <span class="hljs-number">2</span> <span class="hljs-string">&quot;Creating shadow copies of assemblies&quot;</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span> <span class="hljs-title">ShadowCopy</span>.createShadowDir ()
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-keyword">let</span> shadowSln <span class="hljs-symbol">=</span> <span class="hljs-title">ShadowCopy</span>.shadowCopySolution dir originalSln
+<a id="L125"></a><span class="ln"> 125</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> (sprintf <span class="hljs-string">&quot;  Shadow copies in %s&quot;</span> dir)
+<a id="L126"></a><span class="ln"> 126</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> <span class="hljs-string">&quot;  Instrumenting assemblies for IL coverage...&quot;</span>
+<a id="L127"></a><span class="ln"> 127</span>        emitWarmupProgress <span class="hljs-number">2</span> <span class="hljs-number">2</span> <span class="hljs-string">&quot;Instrumenting assemblies for IL coverage&quot;</span>
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-keyword">let</span> sw <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L129"></a><span class="ln"> 129</span>        <span class="hljs-keyword">let</span> targetPaths <span class="hljs-symbol">=</span> shadowSln.<span class="hljs-title">Projects</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> po <span class="hljs-symbol">-&gt;</span> po.<span class="hljs-title">TargetPath</span>)
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-keyword">let</span> maps <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CoverageInstrumenter</span>.instrumentShadowSolution targetPaths
+<a id="L131"></a><span class="ln"> 131</span>        sw.<span class="hljs-title">Stop</span>()
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-keyword">let</span> totalProbes <span class="hljs-symbol">=</span> maps <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.sumBy (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">TotalProbes</span>)
+<a id="L133"></a><span class="ln"> 133</span>        a.<span class="hljs-title">Logger</span>.<span class="hljs-title">LogInfo</span> (sprintf <span class="hljs-string">&quot;  IL coverage: %d probes across %d assemblies in %.0fms&quot;</span> totalProbes maps.<span class="hljs-title">Length</span> sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-title">Some</span> dir, shadowSln, maps
+<a id="L135"></a><span class="ln"> 135</span>  
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-comment">// #141: for an Isolated session, the host already has ITS OWN FSharp.Core loaded to run FSI/FCS itself —</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-comment">// a project&#39;s own assembly whose FSharp.Core differs from the host&#39;s (same version, commonly, different</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-comment">// build) silently resolves against the HOST&#39;s copy at runtime and fails on any member the host&#39;s build</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-comment">// lacks. Fixed HERE, on the shadow copy `shadowCopySolution` just produced — the ONE file every</span>
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-comment">// downstream step (namespace scanning below, coverage instrumentation above, FSI&#39;s own `-r:` loading)</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-comment">// reads from — because a later fix on the flattened `fsiArgs` string list inside</span>
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-comment">// `IsolatedFsiSession.start` is provably too late: something upstream always wins the race and re-derives</span>
+<a id="L143"></a><span class="ln"> 143</span>    <span class="hljs-comment">// the loaded bytes from the project&#39;s original build output before that code ever runs (see</span>
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-comment">// `IsolatedFsiSession.fixShadowCopiedFSharpCoreReferences`&#39;s own doc comment for the live evidence).</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-keyword">let</span> sln, hostPrep <span class="hljs-symbol">=</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-keyword">match</span> a.<span class="hljs-title">FsiKind</span>, shadowDir <span class="hljs-keyword">with</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionKinds</span>.<span class="hljs-title">Isolated</span>, <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-keyword">let</span> prep <span class="hljs-symbol">=</span> <span class="hljs-title">IsolatedFsiSession</span>.prepareHost a.<span class="hljs-title">Logger</span> a.<span class="hljs-title">LoadConfig</span>.<span class="hljs-title">WorkingDir</span> sln
+<a id="L149"></a><span class="ln"> 149</span>        <span class="hljs-keyword">match</span> prep.<span class="hljs-title">ShadowLibDir</span> <span class="hljs-keyword">with</span>
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> fixedShadowDir <span class="hljs-symbol">-&gt;</span> { sln <span class="hljs-keyword">with</span> <span class="hljs-title">LibPaths</span> <span class="hljs-symbol">=</span> fixedShadowDir <span class="hljs-symbol">::</span> sln.<span class="hljs-title">LibPaths</span> }, prep
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> sln, prep
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> sln, <span class="hljs-title">IsolatedFsiSession</span>.noPreparation
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-title">AspireSetup</span>.configureAspireIfNeeded a.<span class="hljs-title">Logger</span> sln
+<a id="L155"></a><span class="ln"> 155</span>  
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> customData <span class="hljs-symbol">=</span> a.<span class="hljs-title">InitFunctions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> fn <span class="hljs-symbol">-&gt;</span> fn sln) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.ofSeq
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">let</span> tracedBuild<span class="hljs-symbol">:</span> <span class="hljs-title">AppState</span>.<span class="hljs-title">PipelineBuildFn</span> <span class="hljs-symbol">=</span>
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-keyword">fun</span> middleware evalFn <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-title">Tracing</span>.buildTracedPipeline (<span class="hljs-title">Tracing</span>.nameStages <span class="hljs-title">Tracing</span>.namedCommonMiddleware middleware) <span class="hljs-string">&quot;CoreEval&quot;</span> evalFn
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-comment">// Classifying reads every .fsproj, so it is done once for the reload decision and the session&#39;s ProjectRoles.</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">let</span> classified <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.classifiedProjectsOf sln
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-keyword">let</span> webDevReload <span class="hljs-symbol">=</span>
+<a id="L163"></a><span class="ln"> 163</span>      <span class="hljs-keyword">let</span> kind <span class="hljs-symbol">=</span>
+<a id="L164"></a><span class="ln"> 164</span>        classified
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">PackageRefs</span>)
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">ProjectKind</span>.classify
+<a id="L167"></a><span class="ln"> 167</span>      <span class="hljs-title">SessionAgent</span>.webDevReloadFor a.<span class="hljs-title">Workflow</span> kind a.<span class="hljs-title">ReloadPort</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-comment">// The ONE holder of what GetInstrumentationMaps serves: initialised with the maps just computed</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-comment">// for the copy actor creation instrumented, written again by EvalHardReset&#39;s fresh copy.</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-keyword">let</span> appActor, diagnosticsChanged, cancelEval, getSessionState, getSessionStatus, getEvalStats, getWarmupFailures, getWarmupContext, getStartupConfig, getStatusMessage, sessionAgent, liveInstrumentationMaps <span class="hljs-symbol">=</span>
+<a id="L171"></a><span class="ln"> 171</span>      mkAppStateActor a.<span class="hljs-title">FsiKind</span> a.<span class="hljs-title">Logger</span> customData a.<span class="hljs-title">OutStream</span> a.<span class="hljs-title">UseAsp</span> originalSln shadowDir a.<span class="hljs-title">AutoOpenNamespaces</span> a.<span class="hljs-title">HotReloadEnabled</span> webDevReload a.<span class="hljs-title">OnEvent</span> tracedBuild sln (ref instrumentationMaps)
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-keyword">let</span> projDirs <span class="hljs-symbol">=</span> projectDirectories originalSln
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-keyword">let</span> hotReloadStateRef <span class="hljs-symbol">=</span> ref <span class="hljs-title">HotReloadState</span>.empty
+<a id="L174"></a><span class="ln"> 174</span>    { <span class="hljs-title">Actor</span> <span class="hljs-symbol">=</span> appActor; <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> diagnosticsChanged; <span class="hljs-title">CancelEval</span> <span class="hljs-symbol">=</span> cancelEval; <span class="hljs-title">GetSessionState</span> <span class="hljs-symbol">=</span> getSessionState; <span class="hljs-title">GetSessionStatus</span> <span class="hljs-symbol">=</span> getSessionStatus; <span class="hljs-title">GetEvalStats</span> <span class="hljs-symbol">=</span> getEvalStats; <span class="hljs-title">GetWarmupFailures</span> <span class="hljs-symbol">=</span> getWarmupFailures; <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> getWarmupContext; <span class="hljs-title">GetStartupConfig</span> <span class="hljs-symbol">=</span> getStartupConfig; <span class="hljs-title">GetStatusMessage</span> <span class="hljs-symbol">=</span> getStatusMessage; <span class="hljs-title">Agent</span> <span class="hljs-symbol">=</span> sessionAgent; <span class="hljs-title">ProjectDirectories</span> <span class="hljs-symbol">=</span> projDirs; <span class="hljs-title">HotReloadStateRef</span> <span class="hljs-symbol">=</span> hotReloadStateRef; <span class="hljs-title">InstrumentationMapsRef</span> <span class="hljs-symbol">=</span> liveInstrumentationMaps; <span class="hljs-title">ProjectTargets</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.projectTargetsOf sln; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> classified <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.withConcerns hostPrep.<span class="hljs-title">Concerns</span>; <span class="hljs-title">CheckOptions</span> <span class="hljs-symbol">=</span> originalSln.<span class="hljs-title">FsProjects</span> }
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-comment">/// Phase 2: Add middleware — blocks until init() completes and the</span>
+<a id="L177"></a><span class="ln"> 177</span>  <span class="hljs-comment">/// eval actor is ready to process messages in its main loop.</span>
+<a id="L178"></a><span class="ln"> 178</span>  <span class="hljs-keyword">let</span> addMiddleware (result<span class="hljs-symbol">:</span> <span class="hljs-title">ActorResult</span>) (middleware<span class="hljs-symbol">:</span> <span class="hljs-title">AppState</span>.<span class="hljs-title">Middleware</span> list) <span class="hljs-symbol">=</span>
+<a id="L179"></a><span class="ln"> 179</span>    result.<span class="hljs-title">Actor</span>.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AddMiddleware</span>(middleware, r))
+<a id="L180"></a><span class="ln"> 180</span>  
+<a id="L181"></a><span class="ln"> 181</span>  <span class="hljs-comment">/// Combined for callers that don&#39;t need MCP before warm-up.</span>
+<a id="L182"></a><span class="ln"> 182</span>  <span class="hljs-keyword">let</span> createActor a <span class="hljs-symbol">=</span>
+<a id="L183"></a><span class="ln"> 183</span>    task {
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> createActorImmediate a
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> addMiddleware result a.<span class="hljs-title">Middleware</span>
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-keyword">return</span> result
+<a id="L187"></a><span class="ln"> 187</span>    }
+<a id="L188"></a><span class="ln"> 188</span>  
+<a id="L189"></a><span class="ln"> 189</span>  <span class="hljs-keyword">let</span> mkCommonActorArgs logger useAsp (onEvent<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Events</span>.<span class="hljs-title">SageFsEvent</span> <span class="hljs-symbol">-&gt;</span> unit) (loadConfig<span class="hljs-symbol">:</span> <span class="hljs-title">Args</span>.<span class="hljs-title">ProjectLoadConfig</span>) <span class="hljs-symbol">=</span> {
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-title">Middleware</span> <span class="hljs-symbol">=</span> commonMiddleware
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-title">InitFunctions</span> <span class="hljs-symbol">=</span> commonInitFunctions
+<a id="L192"></a><span class="ln"> 192</span>    <span class="hljs-title">UseAsp</span> <span class="hljs-symbol">=</span> useAsp
+<a id="L193"></a><span class="ln"> 193</span>    <span class="hljs-title">LoadConfig</span> <span class="hljs-symbol">=</span> loadConfig
+<a id="L194"></a><span class="ln"> 194</span>    <span class="hljs-title">AutoOpenNamespaces</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span>
+<a id="L195"></a><span class="ln"> 195</span>    <span class="hljs-title">OutStream</span> <span class="hljs-symbol">=</span> stdout
+<a id="L196"></a><span class="ln"> 196</span>    <span class="hljs-title">Logger</span> <span class="hljs-symbol">=</span> logger
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-title">OnEvent</span> <span class="hljs-symbol">=</span> onEvent
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-title">FsiKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionKinds</span>.<span class="hljs-title">InProcess</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-title">ReloadPort</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L201"></a><span class="ln"> 201</span>  }
+<a id="L202"></a><span class="ln"> 202</span>  
 </pre></body></html>

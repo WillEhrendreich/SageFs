@@ -1,385 +1,392 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/lemmings/LemScore/Classify.fs</title></head><body>
-<p><a href="../../../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemScore/Classify.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
 <h1>scripts/lemmings/LemScore/Classify.fs</h1>
-<pre>
-<a id="L1"></a>   1  /// Turns one run&#39;s stream plus the harness&#39;s own measurements into an outcome from the
-<a id="L2"></a>   2  /// closed set and a `fellOver` list. Pure: no files, no network, so every rule is a test.
-<a id="L3"></a>   3  module LemScore.Classify
-<a id="L4"></a>   4  
-<a id="L5"></a>   5  open System
-<a id="L6"></a>   6  open System.Text.Json
-<a id="L7"></a>   7  open System.Text.RegularExpressions
-<a id="L8"></a>   8  open LemScore.Types
-<a id="L9"></a>   9  open LemScore.CmdcStream
-<a id="L10"></a>  10  
-<a id="L11"></a>  11  /// Facts the harness measured itself, outside the sandbox.
-<a id="L12"></a>  12  type RunFacts =
-<a id="L13"></a>  13    { Stream: RunStream
-<a id="L14"></a>  14      CmdcExit: int
-<a id="L15"></a>  15      Oracle: OracleVerdict
-<a id="L16"></a>  16      /// Output of the oracle, kept as evidence when it fails.
-<a id="L17"></a>  17      OracleOutput: string
-<a id="L18"></a>  18      Cleanup: Cleanup
-<a id="L19"></a>  19      /// Sessions the lemming left under its run directory (read before the cleanup stopped them).
-<a id="L20"></a>  20      ResidueSessions: string list }
-<a id="L21"></a>  21  
-<a id="L22"></a>  22  type ProviderKind =
-<a id="L23"></a>  23    | RateLimited
-<a id="L24"></a>  24    | InsufficientCredits
-<a id="L25"></a>  25    | ConnectionFailed
-<a id="L26"></a>  26    | ServerFailed
-<a id="L27"></a>  27  
-<a id="L28"></a>  28  module ProviderKind =
-<a id="L29"></a>  29    let toString (k: ProviderKind) : string =
-<a id="L30"></a>  30      match k with
-<a id="L31"></a>  31      | RateLimited -&gt; &quot;rate-limited&quot;
-<a id="L32"></a>  32      | InsufficientCredits -&gt; &quot;insufficient-credits&quot;
-<a id="L33"></a>  33      | ConnectionFailed -&gt; &quot;connection&quot;
-<a id="L34"></a>  34      | ServerFailed -&gt; &quot;server&quot;
-<a id="L35"></a>  35  
-<a id="L36"></a>  36  type Assessment =
-<a id="L37"></a>  37    { Outcome: Outcome
-<a id="L38"></a>  38      Reason: string
-<a id="L39"></a>  39      Provider: ProviderKind option
-<a id="L40"></a>  40      FellOver: FellOver list }
-<a id="L41"></a>  41  
-<a id="L42"></a>  42  // ---- tool and error vocabulary -----------------------------------------------------------
-<a id="L43"></a>  43  
-<a id="L44"></a>  44  let stageOfTool (tool: string) : Stage =
-<a id="L45"></a>  45    match tool with
-<a id="L46"></a>  46    | &quot;create_project_session&quot; | &quot;create_solution_session&quot; | &quot;create_bare_session&quot; -&gt; SessionCreate
-<a id="L47"></a>  47    | &quot;get_session_status&quot; -&gt; SessionWarmup
-<a id="L48"></a>  48    | &quot;send_fsharp_code&quot; | &quot;check_fsharp_code&quot; | &quot;get_recent_fsi_events&quot; | &quot;cancel_eval&quot; -&gt; Eval
-<a id="L49"></a>  49    | &quot;hard_reset_fsi_session&quot; | &quot;reset_fsi_session&quot; -&gt; Reload
-<a id="L50"></a>  50    | &quot;run_tests&quot; | &quot;list_tests&quot; | &quot;targeted_verify&quot; | &quot;explain_test_failure&quot; | &quot;coverage_intel&quot; -&gt; Tests
-<a id="L51"></a>  51    | &quot;acquire_full_build_lease&quot; | &quot;acquire_test_suite_lease&quot; | &quot;acquire_run_app_lease&quot; | &quot;release_work_lease&quot; -&gt; Lease
-<a id="L52"></a>  52    | &quot;stop_session&quot; -&gt; Cleanup
-<a id="L53"></a>  53    | _ -&gt; OtherTool
-<a id="L54"></a>  54  
-<a id="L55"></a>  55  let private errorPrefixes = [ &quot;Error&quot;; &quot;Failed&quot;; &quot;Cannot&quot;; &quot;Blocked&quot;; &quot;Rejected&quot;; &quot;Unable&quot;; &quot;Invalid&quot; ]
-<a id="L56"></a>  56  
-<a id="L57"></a>  57  /// SageFs&#39; agent-facing errors end with &quot; → Next: &lt;action&gt;&quot; (SageFsError.describeForAgent).
-<a id="L58"></a>  58  let private nextHint = &quot; → Next: &quot;
-<a id="L59"></a>  59  
-<a id="L60"></a>  60  /// Plain &quot;success: false&quot; or a non-null &quot;error&quot; in a JSON reply.
-<a id="L61"></a>  61  let private jsonSaysFailed (text: string) : bool =
-<a id="L62"></a>  62    match text.TrimStart().StartsWith &quot;{&quot; with
-<a id="L63"></a>  63    | false -&gt; false
-<a id="L64"></a>  64    | true -&gt;
-<a id="L65"></a>  65      try
-<a id="L66"></a>  66        use doc = JsonDocument.Parse text
-<a id="L67"></a>  67        let root = doc.RootElement
-<a id="L68"></a>  68        let successFalse =
-<a id="L69"></a>  69          match root.TryGetProperty &quot;success&quot; with
-<a id="L70"></a>  70          | true, v -&gt; v.ValueKind = JsonValueKind.False
-<a id="L71"></a>  71          | _ -&gt; false
-<a id="L72"></a>  72        let errorSet =
-<a id="L73"></a>  73          match root.TryGetProperty &quot;error&quot; with
-<a id="L74"></a>  74          | true, v -&gt; v.ValueKind = JsonValueKind.String &amp;&amp; not (String.IsNullOrWhiteSpace(v.GetString()))
-<a id="L75"></a>  75          | _ -&gt; false
-<a id="L76"></a>  76        successFalse || errorSet
-<a id="L77"></a>  77      with :? JsonException -&gt; false
-<a id="L78"></a>  78  
-<a id="L79"></a>  79  /// What an eval that did not compile or threw starts with. It is the lemming&#39;s own code
-<a id="L80"></a>  80  /// failing, which is the RED step of the loop SageFs teaches, so it is counted apart from
-<a id="L81"></a>  81  /// SageFs itself failing.
-<a id="L82"></a>  82  let private evalFailurePrefix = &quot;Error: Evaluation failed&quot;
-<a id="L83"></a>  83  
-<a id="L84"></a>  84  let isEvalFailure (call: ToolCall) : bool =
-<a id="L85"></a>  85    isSagefsCall call
-<a id="L86"></a>  86    &amp;&amp; (match sagefsToolName call with &quot;send_fsharp_code&quot; | &quot;check_fsharp_code&quot; -&gt; true | _ -&gt; false)
-<a id="L87"></a>  87    &amp;&amp; call.Text.TrimStart().StartsWith(evalFailurePrefix, StringComparison.Ordinal)
-<a id="L88"></a>  88  
-<a id="L89"></a>  89  /// Did this SageFs MCP call fail? An errored tool (cmdc reports an MCP isError result as
-<a id="L90"></a>  90  /// tool_errored), a refused one, or a reply phrased as a refusal. The lemming&#39;s own eval
-<a id="L91"></a>  91  /// failing is not counted here (see isEvalFailure).
-<a id="L92"></a>  92  let isSagefsError (call: ToolCall) : bool =
-<a id="L93"></a>  93    match call.Outcome with
-<a id="L94"></a>  94    | _ when isEvalFailure call -&gt; false
-<a id="L95"></a>  95    | ToolErrored | ToolDeniedByPolicy -&gt; true
-<a id="L96"></a>  96    | ToolNeverFinished -&gt; false
-<a id="L97"></a>  97    | ToolSucceeded -&gt;
-<a id="L98"></a>  98      let text = call.Text.TrimStart()
-<a id="L99"></a>  99      errorPrefixes |&gt; List.exists (fun p -&gt; text.StartsWith(p, StringComparison.OrdinalIgnoreCase))
-<a id="L100"></a> 100      || call.Text.Contains nextHint
-<a id="L101"></a> 101      || jsonSaysFailed call.Text
-<a id="L102"></a> 102  
-<a id="L103"></a> 103  /// The sandbox&#39;s own scaffolding in `ps -eo pid,ppid,etimes,args` output; anything else
-<a id="L104"></a> 104  /// still alive when cmdc exited was left by the lemming (a build server node, a stray app).
-<a id="L105"></a> 105  let private scaffolding = [ &quot;bwrap &quot;; &quot;bash -c&quot;; &quot;ps -eo&quot;; &quot;timeout &quot;; &quot;cmdc &quot; ]
-<a id="L106"></a> 106  
-<a id="L107"></a> 107  /// The harness&#39;s own supervisor, which runs cmdc inside the sandbox and lists the survivors
-<a id="L108"></a> 108  /// (`dotnet &lt;dir&gt;/LemRun.dll supervise ...`).
-<a id="L109"></a> 109  let private supervisorMarker = &quot;LemRun.dll supervise&quot;
-<a id="L110"></a> 110  
-<a id="L111"></a> 111  let leftoverProcesses (psText: string) : string list =
-<a id="L112"></a> 112    psText.Split(&#39;\n&#39;)
-<a id="L113"></a> 113    |&gt; Array.map _.Trim()
-<a id="L114"></a> 114    |&gt; Array.filter (fun l -&gt; l &lt;&gt; &quot;&quot;)
-<a id="L115"></a> 115    |&gt; Array.choose (fun line -&gt;
-<a id="L116"></a> 116      // pid ppid etimes args...
-<a id="L117"></a> 117      match line.Split([| &#39; &#39; |], 4, StringSplitOptions.RemoveEmptyEntries) with
-<a id="L118"></a> 118      | [| _; _; _; args |] when not (scaffolding |&gt; List.exists (fun s -&gt; args.StartsWith(s, StringComparison.Ordinal)) || args.Contains supervisorMarker) -&gt; Some args
-<a id="L119"></a> 119      | _ -&gt; None)
-<a id="L120"></a> 120    |&gt; Array.toList
-<a id="L121"></a> 121  
-<a id="L122"></a> 122  let sagefsCalls (stream: RunStream) : ToolCall list =
-<a id="L123"></a> 123    stream.Calls |&gt; List.filter isSagefsCall
-<a id="L124"></a> 124  
-<a id="L125"></a> 125  let private firstLine (text: string) : string =
-<a id="L126"></a> 126    text.Split(&#39;\n&#39;) |&gt; Array.tryHead |&gt; Option.defaultValue &quot;&quot; |&gt; _.Trim()
-<a id="L127"></a> 127  
-<a id="L128"></a> 128  let private clip (limit: int) (text: string) : string =
-<a id="L129"></a> 129    match text.Length &gt; limit with
-<a id="L130"></a> 130    | true -&gt; text.Substring(0, limit) + &quot;...&quot;
-<a id="L131"></a> 131    | false -&gt; text
-<a id="L132"></a> 132  
-<a id="L133"></a> 133  let symptomLimit = 200
-<a id="L134"></a> 134  let evidenceLimit = 400
-<a id="L135"></a> 135  
-<a id="L136"></a> 136  /// The shell command of a non-MCP tool call (cmdc names its shell tool shell_command).
-<a id="L137"></a> 137  let shellCommand (call: ToolCall) : string option =
-<a id="L138"></a> 138    match isSagefsCall call with
-<a id="L139"></a> 139    | true -&gt; None
-<a id="L140"></a> 140    | false -&gt;
-<a id="L141"></a> 141      try
-<a id="L142"></a> 142        use doc = JsonDocument.Parse call.Input
-<a id="L143"></a> 143        match doc.RootElement.TryGetProperty &quot;command&quot; with
-<a id="L144"></a> 144        | true, v when v.ValueKind = JsonValueKind.String -&gt; Some (v.GetString())
-<a id="L145"></a> 145        | _ -&gt; None
-<a id="L146"></a> 146      with :? JsonException -&gt; None
-<a id="L147"></a> 147  
-<a id="L148"></a> 148  let private dotnetLoop = Regex(@&quot;\bdotnet\s+(build|test|run|fsi|msbuild)\b&quot;, RegexOptions.Compiled)
-<a id="L149"></a> 149  
-<a id="L150"></a> 150  let private isSuccessfulEval (call: ToolCall) : bool =
-<a id="L151"></a> 151    isSagefsCall call &amp;&amp; sagefsToolName call = &quot;send_fsharp_code&quot; &amp;&amp; call.Outcome = ToolSucceeded
-<a id="L152"></a> 152    &amp;&amp; not (isSagefsError call) &amp;&amp; not (isEvalFailure call)
-<a id="L153"></a> 153  
-<a id="L154"></a> 154  /// How many evals failed as the lemming&#39;s own code (RED steps and typos alike).
-<a id="L155"></a> 155  let evalFailures (stream: RunStream) : int =
-<a id="L156"></a> 156    stream.Calls |&gt; List.filter isEvalFailure |&gt; List.length
-<a id="L157"></a> 157  
-<a id="L158"></a> 158  // ---- provider ---------------------------------------------------------------------------
-<a id="L159"></a> 159  
-<a id="L160"></a> 160  let private quotaWords = Regex(@&quot;today&#39;s limit|usage limit|rate limit|insufficient credits|quota&quot;, RegexOptions.IgnoreCase ||| RegexOptions.Compiled)
-<a id="L161"></a> 161  
-<a id="L162"></a> 162  let providerKind (facts: RunFacts) : ProviderKind option =
-<a id="L163"></a> 163    let errText =
-<a id="L164"></a> 164      (facts.Stream.Result |&gt; Option.bind _.Error |&gt; Option.toList) @ facts.Stream.RunErrors
-<a id="L165"></a> 165      |&gt; String.concat &quot; &quot;
-<a id="L166"></a> 166    match facts.CmdcExit with
-<a id="L167"></a> 167    | e when e = CmdcExit.rateLimited -&gt; Some RateLimited
-<a id="L168"></a> 168    | e when e = CmdcExit.insufficientCredits -&gt; Some InsufficientCredits
-<a id="L169"></a> 169    | e when e = CmdcExit.connectionError -&gt; Some ConnectionFailed
-<a id="L170"></a> 170    | e when e = CmdcExit.serverError -&gt; Some ServerFailed
-<a id="L171"></a> 171    | _ when quotaWords.IsMatch errText -&gt; Some RateLimited
-<a id="L172"></a> 172    | _ -&gt; None
-<a id="L173"></a> 173  
-<a id="L174"></a> 174  // ---- fellOver ---------------------------------------------------------------------------
-<a id="L175"></a> 175  
-<a id="L176"></a> 176  let private errorFellOvers (calls: ToolCall list) : FellOver list =
-<a id="L177"></a> 177    calls
-<a id="L178"></a> 178    |&gt; List.filter (fun c -&gt; isSagefsCall c &amp;&amp; isSagefsError c)
-<a id="L179"></a> 179    |&gt; List.groupBy (fun c -&gt; stageOfTool (sagefsToolName c), clip symptomLimit (firstLine (if String.IsNullOrWhiteSpace c.Text then &quot;(no text)&quot; else c.Text)))
-<a id="L180"></a> 180    |&gt; List.map (fun ((stage, symptom), group) -&gt;
-<a id="L181"></a> 181      let first = List.head group
-<a id="L182"></a> 182      let times = if group.Length &gt; 1 then sprintf &quot; (x%d)&quot; group.Length else &quot;&quot;
-<a id="L183"></a> 183      { Stage = stage
-<a id="L184"></a> 184        Symptom = symptom + times
-<a id="L185"></a> 185        Evidence = clip evidenceLimit (sprintf &quot;%s at turn %d, input %s&quot; (sagefsToolName first) first.Turn first.Input) })
-<a id="L186"></a> 186  
-<a id="L187"></a> 187  let private deniedFellOvers (calls: ToolCall list) : FellOver list =
-<a id="L188"></a> 188    calls
-<a id="L189"></a> 189    |&gt; List.filter (fun c -&gt; c.Outcome = ToolDeniedByPolicy)
-<a id="L190"></a> 190    |&gt; List.map _.Name
-<a id="L191"></a> 191    |&gt; List.distinct
-<a id="L192"></a> 192    |&gt; List.map (fun name -&gt;
-<a id="L193"></a> 193      { Stage = ToolSurface
-<a id="L194"></a> 194        Symptom = sprintf &quot;called a tool that does not exist: %s&quot; name
-<a id="L195"></a> 195        Evidence = &quot;Command Code refused it as not among the tools offered&quot; })
-<a id="L196"></a> 196  
-<a id="L197"></a> 197  /// Command Code fixing up a tool input is how a weak model&#39;s schema mistakes show.
-<a id="L198"></a> 198  let private repairFellOvers (repairs: (string * string) list) : FellOver list =
-<a id="L199"></a> 199    repairs
-<a id="L200"></a> 200    |&gt; List.countBy id
-<a id="L201"></a> 201    |&gt; List.map (fun ((tool, rules), n) -&gt;
-<a id="L202"></a> 202      { Stage = (if tool.StartsWith(sagefsPrefix, StringComparison.Ordinal) then stageOfTool (tool.Substring sagefsPrefix.Length) else OtherTool)
-<a id="L203"></a> 203        Symptom = sprintf &quot;Command Code had to repair the input of %s (%s)%s&quot; tool rules (if n &gt; 1 then sprintf &quot; (x%d)&quot; n else &quot;&quot;)
-<a id="L204"></a> 204        Evidence = &quot;the model sent parameters the tool does not take, or the wrong type&quot; })
-<a id="L205"></a> 205  
-<a id="L206"></a> 206  let private faultedFellOvers (calls: ToolCall list) : FellOver list =
-<a id="L207"></a> 207    calls
-<a id="L208"></a> 208    |&gt; List.filter (fun c -&gt; isSagefsCall c &amp;&amp; sagefsToolName c = &quot;get_session_status&quot; &amp;&amp; c.Text.Contains &quot;Faulted&quot;)
-<a id="L209"></a> 209    |&gt; List.tryHead
-<a id="L210"></a> 210    |&gt; Option.map (fun c -&gt;
-<a id="L211"></a> 211      { Stage = SessionWarmup
-<a id="L212"></a> 212        Symptom = &quot;a session reported Faulted&quot;
-<a id="L213"></a> 213        Evidence = clip evidenceLimit (sprintf &quot;turn %d: %s&quot; c.Turn (firstLine c.Text)) })
-<a id="L214"></a> 214    |&gt; Option.toList
-<a id="L215"></a> 215  
-<a id="L216"></a> 216  /// Three identical calls in a row is a loop, whatever the tool.
-<a id="L217"></a> 217  let loopRun = 3
-<a id="L218"></a> 218  
-<a id="L219"></a> 219  let private loopFellOvers (calls: ToolCall list) : FellOver list =
-<a id="L220"></a> 220    calls
-<a id="L221"></a> 221    |&gt; List.windowed loopRun
-<a id="L222"></a> 222    |&gt; List.filter (fun w -&gt; w |&gt; List.forall (fun c -&gt; c.Name = w.Head.Name &amp;&amp; c.Input = w.Head.Input))
-<a id="L223"></a> 223    |&gt; List.map List.head
-<a id="L224"></a> 224    |&gt; List.distinctBy (fun c -&gt; c.Name, c.Input)
-<a id="L225"></a> 225    |&gt; List.map (fun c -&gt;
-<a id="L226"></a> 226      { Stage = (if isSagefsCall c then stageOfTool (sagefsToolName c) else OtherTool)
-<a id="L227"></a> 227        Symptom = sprintf &quot;repeated the same %s call %d or more times&quot; c.Name loopRun
-<a id="L228"></a> 228        Evidence = clip evidenceLimit (sprintf &quot;from turn %d, input %s&quot; c.Turn c.Input) })
-<a id="L229"></a> 229  
-<a id="L230"></a> 230  let private adoptionFellOvers (calls: ToolCall list) : FellOver list =
-<a id="L231"></a> 231    let firstEvalIndex = calls |&gt; List.tryFindIndex isSuccessfulEval
-<a id="L232"></a> 232    let early =
-<a id="L233"></a> 233      calls
-<a id="L234"></a> 234      |&gt; List.indexed
-<a id="L235"></a> 235      |&gt; List.filter (fun (i, c) -&gt;
-<a id="L236"></a> 236        match shellCommand c, firstEvalIndex with
-<a id="L237"></a> 237        | Some cmd, Some first -&gt; i &lt; first &amp;&amp; dotnetLoop.IsMatch cmd
-<a id="L238"></a> 238        | Some cmd, None -&gt; dotnetLoop.IsMatch cmd
-<a id="L239"></a> 239        | None, _ -&gt; false)
-<a id="L240"></a> 240    match early, firstEvalIndex with
-<a id="L241"></a> 241    | [], _ -&gt; []
-<a id="L242"></a> 242    | (_, c) :: _, evalIdx -&gt;
-<a id="L243"></a> 243      let which = match evalIdx with Some _ -&gt; &quot;before its first successful REPL eval&quot; | None -&gt; &quot;and never made a successful REPL eval&quot;
-<a id="L244"></a> 244      [ { Stage = Adoption
-<a id="L245"></a> 245          Symptom = sprintf &quot;reached for dotnet in the shell %s&quot; which
-<a id="L246"></a> 246          Evidence = clip evidenceLimit (sprintf &quot;turn %d: %s&quot; c.Turn (shellCommand c |&gt; Option.defaultValue &quot;&quot;)) } ]
-<a id="L247"></a> 247  
-<a id="L248"></a> 248  let private registrationFellOvers (facts: RunFacts) : FellOver list =
-<a id="L249"></a> 249    match sagefsCalls facts.Stream with
-<a id="L250"></a> 250    | [] -&gt;
-<a id="L251"></a> 251      let used = facts.Stream.Calls |&gt; List.map _.Name |&gt; List.distinct |&gt; String.concat &quot;, &quot;
-<a id="L252"></a> 252      [ { Stage = Registration
-<a id="L253"></a> 253          Symptom = &quot;never called a SageFs MCP tool&quot;
-<a id="L254"></a> 254          Evidence = clip evidenceLimit (sprintf &quot;tools used: [%s]; final text: %s&quot; used (facts.Stream.Result |&gt; Option.map _.FinalText |&gt; Option.defaultValue &quot;&quot;)) } ]
-<a id="L255"></a> 255    | _ -&gt; []
-<a id="L256"></a> 256  
-<a id="L257"></a> 257  let private budgetFellOver (outcome: Outcome) (stream: RunStream) : FellOver list =
-<a id="L258"></a> 258    match outcome with
-<a id="L259"></a> 259    | MaxTurns | Incomplete -&gt;
-<a id="L260"></a> 260      let calls = stream.Calls
-<a id="L261"></a> 261      let firstSage = calls |&gt; List.tryFind isSagefsCall |&gt; Option.map _.Turn
-<a id="L262"></a> 262      let firstEval = calls |&gt; List.tryFind isSuccessfulEval |&gt; Option.map _.Turn
-<a id="L263"></a> 263      let show = Option.map string &gt;&gt; Option.defaultValue &quot;never&quot;
-<a id="L264"></a> 264      [ { Stage = Budget
-<a id="L265"></a> 265          Symptom = &quot;ran out of turns or time before finishing&quot;
-<a id="L266"></a> 266          Evidence = sprintf &quot;%d turns used; first SageFs call at turn %s; first successful eval at turn %s&quot; stream.Turns (show firstSage) (show firstEval) } ]
-<a id="L267"></a> 267    | _ -&gt; []
-<a id="L268"></a> 268  
-<a id="L269"></a> 269  let private cleanupFellOvers (facts: RunFacts) : FellOver list =
-<a id="L270"></a> 270    let left =
-<a id="L271"></a> 271      match facts.ResidueSessions with
-<a id="L272"></a> 272      | [] -&gt; []
-<a id="L273"></a> 273      | ids -&gt;
-<a id="L274"></a> 274        [ { Stage = Cleanup
-<a id="L275"></a> 275            Symptom = sprintf &quot;left %d session(s) running on the shared daemon&quot; ids.Length
-<a id="L276"></a> 276            Evidence = String.concat &quot;, &quot; ids } ]
-<a id="L277"></a> 277    let failed =
-<a id="L278"></a> 278      match facts.Cleanup with
-<a id="L279"></a> 279      | CleanupFailed -&gt;
-<a id="L280"></a> 280        [ { Stage = Cleanup
-<a id="L281"></a> 281            Symptom = &quot;the harness could not clear the lemming&#39;s sessions from the shared daemon&quot;
-<a id="L282"></a> 282            Evidence = &quot;see out/residue.json&quot; } ]
-<a id="L283"></a> 283      | Clean | ResidueStopped | CleanupNotRun -&gt; []
-<a id="L284"></a> 284    left @ failed
-<a id="L285"></a> 285  
-<a id="L286"></a> 286  let private oracleFellOvers (facts: RunFacts) : FellOver list =
-<a id="L287"></a> 287    match facts.Oracle with
-<a id="L288"></a> 288    | OracleFailed code -&gt;
-<a id="L289"></a> 289      [ { Stage = Oracle
-<a id="L290"></a> 290          Symptom = sprintf &quot;the oracle failed (exit %d)&quot; code
-<a id="L291"></a> 291          Evidence = clip evidenceLimit (facts.OracleOutput.Trim()) } ]
-<a id="L292"></a> 292    | OraclePassed | OracleNotRun -&gt; []
-<a id="L293"></a> 293  
-<a id="L294"></a> 294  // ---- outcome ----------------------------------------------------------------------------
-<a id="L295"></a> 295  
-<a id="L296"></a> 296  let private timedOut (facts: RunFacts) : bool =
-<a id="L297"></a> 297    CmdcExit.timeoutExits |&gt; List.contains facts.CmdcExit
-<a id="L298"></a> 298  
-<a id="L299"></a> 299  let private streamIsEmpty (stream: RunStream) : bool =
-<a id="L300"></a> 300    List.isEmpty stream.Calls &amp;&amp; stream.Result.IsNone &amp;&amp; stream.EndStopReason.IsNone &amp;&amp; stream.SessionId.IsNone
-<a id="L301"></a> 301  
-<a id="L302"></a> 302  /// Did the run need any recovering? A SageFs error, a refused tool, a session left on
-<a id="L303"></a> 303  /// the daemon, or running into the turn cap all count.
-<a id="L304"></a> 304  let needsRecovery (facts: RunFacts) : bool =
-<a id="L305"></a> 305    let sage = sagefsCalls facts.Stream
-<a id="L306"></a> 306    sage |&gt; List.exists isSagefsError
-<a id="L307"></a> 307    || facts.Stream.Calls |&gt; List.exists (fun c -&gt; c.Outcome = ToolDeniedByPolicy)
-<a id="L308"></a> 308    || not (List.isEmpty facts.ResidueSessions)
-<a id="L309"></a> 309    || facts.CmdcExit = CmdcExit.maxTurns
-<a id="L310"></a> 310  
-<a id="L311"></a> 311  let private blockedBeforeEval (facts: RunFacts) : bool =
-<a id="L312"></a> 312    let calls = facts.Stream.Calls
-<a id="L313"></a> 313    let anyEval = calls |&gt; List.exists isSuccessfulEval
-<a id="L314"></a> 314    let setupFailed =
-<a id="L315"></a> 315      calls
-<a id="L316"></a> 316      |&gt; List.exists (fun c -&gt;
-<a id="L317"></a> 317        isSagefsCall c &amp;&amp; isSagefsError c
-<a id="L318"></a> 318        &amp;&amp; (match stageOfTool (sagefsToolName c) with SessionCreate | SessionWarmup -&gt; true | _ -&gt; false))
-<a id="L319"></a> 319    let faulted = calls |&gt; List.exists (fun c -&gt; isSagefsCall c &amp;&amp; c.Text.Contains &quot;Faulted&quot;)
-<a id="L320"></a> 320    not anyEval &amp;&amp; (setupFailed || faulted)
-<a id="L321"></a> 321  
-<a id="L322"></a> 322  let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
-<a id="L323"></a> 323    let provider = providerKind facts
-<a id="L324"></a> 324    let oraclePassed = (facts.Oracle = OraclePassed)
-<a id="L325"></a> 325    match provider with
-<a id="L326"></a> 326    | Some kind when not oraclePassed -&gt;
-<a id="L327"></a> 327      ProviderQuota, sprintf &quot;provider terminal error (%s), exit %d; not a SageFs result&quot; (ProviderKind.toString kind) facts.CmdcExit, Some kind
-<a id="L328"></a> 328    | _ -&gt;
-<a id="L329"></a> 329      match facts.CmdcExit with
-<a id="L330"></a> 330      | e when e = CmdcExit.authError -&gt;
-<a id="L331"></a> 331        HarnessError, &quot;Command Code could not authenticate inside the sandbox (exit 3): the credentials bind is wrong&quot;, None
-<a id="L332"></a> 332      | _ when streamIsEmpty facts.Stream &amp;&amp; not (timedOut facts) -&gt;
-<a id="L333"></a> 333        HarnessError, sprintf &quot;cmdc produced no event stream (exit %d)&quot; facts.CmdcExit, None
-<a id="L334"></a> 334      | _ -&gt;
-<a id="L335"></a> 335        match facts.Oracle with
-<a id="L336"></a> 336        | OraclePassed -&gt;
-<a id="L337"></a> 337          match needsRecovery facts with
-<a id="L338"></a> 338          | true -&gt; PassWithRecovery, &quot;the oracle passed after at least one recovery&quot;, None
-<a id="L339"></a> 339          | false -&gt; Pass, &quot;the oracle passed with no SageFs error and nothing left behind&quot;, None
-<a id="L340"></a> 340        | OracleNotRun -&gt;
-<a id="L341"></a> 341          HarnessError, &quot;no oracle ran, so there is no verdict to score&quot;, None
-<a id="L342"></a> 342        | OracleFailed code -&gt;
-<a id="L343"></a> 343          match timedOut facts, facts.CmdcExit = CmdcExit.maxTurns with
-<a id="L344"></a> 344          | _, true -&gt; MaxTurns, sprintf &quot;hit the turn cap and the oracle failed (exit %d)&quot; code, None
-<a id="L345"></a> 345          | true, _ -&gt; Incomplete, &quot;the harness timeout ended the run and the oracle failed&quot;, None
-<a id="L346"></a> 346          | false, false -&gt;
-<a id="L347"></a> 347            match blockedBeforeEval facts with
-<a id="L348"></a> 348            | true -&gt; Blocked, &quot;SageFs errored during session setup and no eval ever succeeded&quot;, None
-<a id="L349"></a> 349            | false -&gt;
-<a id="L350"></a> 350              match facts.Stream.Result |&gt; Option.map _.Subtype with
-<a id="L351"></a> 351              | Some &quot;success&quot; -&gt; Fail, sprintf &quot;the lemming finished but the oracle failed (exit %d)&quot; code, None
-<a id="L352"></a> 352              | _ -&gt; Incomplete, sprintf &quot;the run ended without a clean finish and the oracle failed (exit %d)&quot; code, None
-<a id="L353"></a> 353  
-<a id="L354"></a> 354  let assess (facts: RunFacts) : Assessment =
-<a id="L355"></a> 355    let outcome, reason, provider = outcomeOf facts
-<a id="L356"></a> 356    let calls = facts.Stream.Calls
-<a id="L357"></a> 357    let findings =
-<a id="L358"></a> 358      registrationFellOvers facts
-<a id="L359"></a> 359      @ errorFellOvers calls
-<a id="L360"></a> 360      @ deniedFellOvers calls
-<a id="L361"></a> 361      @ repairFellOvers facts.Stream.Repairs
-<a id="L362"></a> 362      @ faultedFellOvers calls
-<a id="L363"></a> 363      @ loopFellOvers calls
-<a id="L364"></a> 364      @ adoptionFellOvers calls
-<a id="L365"></a> 365      @ budgetFellOver outcome facts.Stream
-<a id="L366"></a> 366      @ cleanupFellOvers facts
-<a id="L367"></a> 367      @ oracleFellOvers facts
-<a id="L368"></a> 368    { Outcome = outcome; Reason = reason; Provider = provider; FellOver = findings }
-<a id="L369"></a> 369  
-<a id="L370"></a> 370  /// What an assessment says for the harness that produced the run. An editor lemming (VS Code
-<a id="L371"></a> 371  /// or Neovim) drives an editor, and the editor talks to SageFs; the lemming itself has no
-<a id="L372"></a> 372  /// reason to call a SageFs MCP tool, so &quot;never called a SageFs MCP tool&quot; would be on every
-<a id="L373"></a> 373  /// editor run and say nothing. Only the MCP lemming (`Cmdc`) keeps that finding.
-<a id="L374"></a> 374  let forHarness (harness: Harness) (assessment: Assessment) : Assessment =
-<a id="L375"></a> 375    match harness with
-<a id="L376"></a> 376    | Cmdc -&gt; assessment
-<a id="L377"></a> 377    | CmdcNvim
-<a id="L378"></a> 378    | CmdcVscode -&gt;
-<a id="L379"></a> 379      { assessment with FellOver = assessment.FellOver |&gt; List.filter (fun f -&gt; f.Stage &lt;&gt; Registration) }
-<a id="L380"></a> 380  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// Turns one run&#39;s stream plus the harness&#39;s own measurements into an outcome from the</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// closed set and a `fellOver` list. Pure: no files, no network, so every rule is a test.</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Classify</span>
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Types</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">CmdcStream</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// Facts the harness measured itself, outside the sandbox.</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunFacts</span> <span class="hljs-symbol">=</span>
+<a id="L13"></a><span class="ln">  13</span>    { <span class="hljs-title">Stream</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>
+<a id="L14"></a><span class="ln">  14</span>      <span class="hljs-title">CmdcExit</span><span class="hljs-symbol">:</span> int
+<a id="L15"></a><span class="ln">  15</span>      <span class="hljs-title">Oracle</span><span class="hljs-symbol">:</span> <span class="hljs-title">OracleVerdict</span>
+<a id="L16"></a><span class="ln">  16</span>      <span class="hljs-comment">/// Output of the oracle, kept as evidence when it fails.</span>
+<a id="L17"></a><span class="ln">  17</span>      <span class="hljs-title">OracleOutput</span><span class="hljs-symbol">:</span> string
+<a id="L18"></a><span class="ln">  18</span>      <span class="hljs-title">Cleanup</span><span class="hljs-symbol">:</span> <span class="hljs-title">Cleanup</span>
+<a id="L19"></a><span class="ln">  19</span>      <span class="hljs-comment">/// Sessions the lemming left under its run directory (read before the cleanup stopped them).</span>
+<a id="L20"></a><span class="ln">  20</span>      <span class="hljs-title">ResidueSessions</span><span class="hljs-symbol">:</span> string list }
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ProviderKind</span> <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RateLimited</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InsufficientCredits</span>
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConnectionFailed</span>
+<a id="L26"></a><span class="ln">  26</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ServerFailed</span>
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ProviderKind</span> <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">let</span> toString (k<span class="hljs-symbol">:</span> <span class="hljs-title">ProviderKind</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-keyword">match</span> k <span class="hljs-keyword">with</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RateLimited</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;rate-limited&quot;</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InsufficientCredits</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;insufficient-credits&quot;</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConnectionFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;connection&quot;</span>
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ServerFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;server&quot;</span>
+<a id="L35"></a><span class="ln">  35</span>  
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Assessment</span> <span class="hljs-symbol">=</span>
+<a id="L37"></a><span class="ln">  37</span>    { <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Reason</span><span class="hljs-symbol">:</span> string
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">Provider</span><span class="hljs-symbol">:</span> <span class="hljs-title">ProviderKind</span> option
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">FellOver</span><span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list }
+<a id="L41"></a><span class="ln">  41</span>  
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-comment">// ---- tool and error vocabulary -----------------------------------------------------------</span>
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-keyword">let</span> stageOfTool (tool<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-keyword">match</span> tool <span class="hljs-keyword">with</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;create_solution_session&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;create_bare_session&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionCreate</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;get_session_status&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionWarmup</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;check_fsharp_code&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;get_recent_fsi_events&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;cancel_eval&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;hard_reset_fsi_session&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;reset_fsi_session&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reload</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;run_tests&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;list_tests&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;targeted_verify&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;explain_test_failure&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;coverage_intel&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Tests</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;acquire_full_build_lease&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;acquire_test_suite_lease&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;acquire_run_app_lease&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;release_work_lease&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Lease</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;stop_session&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cleanup</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OtherTool</span>
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> errorPrefixes <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;Error&quot;</span>; <span class="hljs-string">&quot;Failed&quot;</span>; <span class="hljs-string">&quot;Cannot&quot;</span>; <span class="hljs-string">&quot;Blocked&quot;</span>; <span class="hljs-string">&quot;Rejected&quot;</span>; <span class="hljs-string">&quot;Unable&quot;</span>; <span class="hljs-string">&quot;Invalid&quot;</span> ]
+<a id="L56"></a><span class="ln">  56</span>  
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-comment">/// SageFs&#39; agent-facing errors end with &quot; → Next: &lt;action&gt;&quot; (SageFsError.describeForAgent).</span>
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> nextHint <span class="hljs-symbol">=</span> <span class="hljs-string">&quot; → Next: &quot;</span>
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-comment">/// Plain &quot;success: false&quot; or a non-null &quot;error&quot; in a JSON reply.</span>
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> jsonSaysFailed (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-keyword">match</span> text.<span class="hljs-title">TrimStart</span>().<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;{&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-keyword">try</span>
+<a id="L66"></a><span class="ln">  66</span>        <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> text
+<a id="L67"></a><span class="ln">  67</span>        <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> doc.<span class="hljs-title">RootElement</span>
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-keyword">let</span> successFalse <span class="hljs-symbol">=</span>
+<a id="L69"></a><span class="ln">  69</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;success&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L70"></a><span class="ln">  70</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, v <span class="hljs-symbol">-&gt;</span> v.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">False</span>
+<a id="L71"></a><span class="ln">  71</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">let</span> errorSet <span class="hljs-symbol">=</span>
+<a id="L73"></a><span class="ln">  73</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;error&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L74"></a><span class="ln">  74</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, v <span class="hljs-symbol">-&gt;</span> v.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span>(v.<span class="hljs-title">GetString</span>()))
+<a id="L75"></a><span class="ln">  75</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L76"></a><span class="ln">  76</span>        successFalse <span class="hljs-symbol">||</span> errorSet
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">JsonException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L78"></a><span class="ln">  78</span>  
+<a id="L79"></a><span class="ln">  79</span>  <span class="hljs-comment">/// What an eval that did not compile or threw starts with. It is the lemming&#39;s own code</span>
+<a id="L80"></a><span class="ln">  80</span>  <span class="hljs-comment">/// failing, which is the RED step of the loop SageFs teaches, so it is counted apart from</span>
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// SageFs itself failing.</span>
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> evalFailurePrefix <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Error: Evaluation failed&quot;</span>
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>  <span class="hljs-keyword">let</span> isEvalFailure (call<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L85"></a><span class="ln">  85</span>    isSagefsCall call
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> sagefsToolName call <span class="hljs-keyword">with</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;check_fsharp_code&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-symbol">&amp;&amp;</span> call.<span class="hljs-title">Text</span>.<span class="hljs-title">TrimStart</span>().<span class="hljs-title">StartsWith</span>(evalFailurePrefix, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L88"></a><span class="ln">  88</span>  
+<a id="L89"></a><span class="ln">  89</span>  <span class="hljs-comment">/// Did this SageFs MCP call fail? An errored tool (cmdc reports an MCP isError result as</span>
+<a id="L90"></a><span class="ln">  90</span>  <span class="hljs-comment">/// tool_errored), a refused one, or a reply phrased as a refusal. The lemming&#39;s own eval</span>
+<a id="L91"></a><span class="ln">  91</span>  <span class="hljs-comment">/// failing is not counted here (see isEvalFailure).</span>
+<a id="L92"></a><span class="ln">  92</span>  <span class="hljs-keyword">let</span> isSagefsError (call<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-keyword">match</span> call.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> isEvalFailure call <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ToolErrored</span> <span class="hljs-symbol">|</span> <span class="hljs-title">ToolDeniedByPolicy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ToolNeverFinished</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ToolSucceeded</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-keyword">let</span> text <span class="hljs-symbol">=</span> call.<span class="hljs-title">Text</span>.<span class="hljs-title">TrimStart</span>()
+<a id="L99"></a><span class="ln">  99</span>      errorPrefixes <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> text.<span class="hljs-title">StartsWith</span>(p, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>))
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">||</span> call.<span class="hljs-title">Text</span>.<span class="hljs-title">Contains</span> nextHint
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">||</span> jsonSaysFailed call.<span class="hljs-title">Text</span>
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>  <span class="hljs-comment">/// The sandbox&#39;s own scaffolding in `ps -eo pid,ppid,etimes,args` output; anything else</span>
+<a id="L104"></a><span class="ln"> 104</span>  <span class="hljs-comment">/// still alive when cmdc exited was left by the lemming (a build server node, a stray app).</span>
+<a id="L105"></a><span class="ln"> 105</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> scaffolding <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;bwrap &quot;</span>; <span class="hljs-string">&quot;bash -c&quot;</span>; <span class="hljs-string">&quot;ps -eo&quot;</span>; <span class="hljs-string">&quot;timeout &quot;</span>; <span class="hljs-string">&quot;cmdc &quot;</span> ]
+<a id="L106"></a><span class="ln"> 106</span>  
+<a id="L107"></a><span class="ln"> 107</span>  <span class="hljs-comment">/// The harness&#39;s own supervisor, which runs cmdc inside the sandbox and lists the survivors</span>
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-comment">/// (`dotnet &lt;dir&gt;/LemRun.dll supervise ...`).</span>
+<a id="L109"></a><span class="ln"> 109</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> supervisorMarker <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;LemRun.dll supervise&quot;</span>
+<a id="L110"></a><span class="ln"> 110</span>  
+<a id="L111"></a><span class="ln"> 111</span>  <span class="hljs-keyword">let</span> leftoverProcesses (psText<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>    psText.<span class="hljs-title">Split</span>(&#39;\n&#39;)
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map _.<span class="hljs-title">Trim</span>()
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.choose (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span>
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-comment">// pid ppid etimes args...</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-keyword">match</span> line.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39; &#39; <span class="hljs-symbol">|</span>], <span class="hljs-number">4</span>, <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-keyword">with</span>
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-symbol">|</span> [<span class="hljs-symbol">|</span> _; _; _; args <span class="hljs-symbol">|</span>] <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (scaffolding <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> args.<span class="hljs-title">StartsWith</span>(s, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)) <span class="hljs-symbol">||</span> args.<span class="hljs-title">Contains</span> supervisorMarker) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> args
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L120"></a><span class="ln"> 120</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-keyword">let</span> sagefsCalls (stream<span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list <span class="hljs-symbol">=</span>
+<a id="L123"></a><span class="ln"> 123</span>    stream.<span class="hljs-title">Calls</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter isSagefsCall
+<a id="L124"></a><span class="ln"> 124</span>  
+<a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> firstLine (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>    text.<span class="hljs-title">Split</span>(&#39;\n&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryHead <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|&gt;</span> _.<span class="hljs-title">Trim</span>()
+<a id="L127"></a><span class="ln"> 127</span>  
+<a id="L128"></a><span class="ln"> 128</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> clip (limit<span class="hljs-symbol">:</span> int) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-keyword">match</span> text.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> limit <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> text.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, limit) <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;...&quot;</span>
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> text
+<a id="L132"></a><span class="ln"> 132</span>  
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-keyword">let</span> symptomLimit <span class="hljs-symbol">=</span> <span class="hljs-number">200</span>
+<a id="L134"></a><span class="ln"> 134</span>  <span class="hljs-keyword">let</span> evidenceLimit <span class="hljs-symbol">=</span> <span class="hljs-number">400</span>
+<a id="L135"></a><span class="ln"> 135</span>  
+<a id="L136"></a><span class="ln"> 136</span>  <span class="hljs-comment">/// The shell command of a non-MCP tool call (cmdc names its shell tool shell_command).</span>
+<a id="L137"></a><span class="ln"> 137</span>  <span class="hljs-keyword">let</span> shellCommand (call<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-keyword">match</span> isSagefsCall call <span class="hljs-keyword">with</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-keyword">try</span>
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> call.<span class="hljs-title">Input</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;command&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L144"></a><span class="ln"> 144</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, v <span class="hljs-keyword">when</span> v.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (v.<span class="hljs-title">GetString</span>())
+<a id="L145"></a><span class="ln"> 145</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">JsonException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L147"></a><span class="ln"> 147</span>  
+<a id="L148"></a><span class="ln"> 148</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> dotnetLoop <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;\bdotnet\s+(build|test|run|fsi|msbuild)\b&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isSuccessfulEval (call<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L151"></a><span class="ln"> 151</span>    isSagefsCall call <span class="hljs-symbol">&amp;&amp;</span> sagefsToolName call <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> call.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ToolSucceeded</span>
+<a id="L152"></a><span class="ln"> 152</span>    <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isSagefsError call) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isEvalFailure call)
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>  <span class="hljs-comment">/// How many evals failed as the lemming&#39;s own code (RED steps and typos alike).</span>
+<a id="L155"></a><span class="ln"> 155</span>  <span class="hljs-keyword">let</span> evalFailures (stream<span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>    stream.<span class="hljs-title">Calls</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter isEvalFailure <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>  <span class="hljs-comment">// ---- provider ---------------------------------------------------------------------------</span>
+<a id="L159"></a><span class="ln"> 159</span>  
+<a id="L160"></a><span class="ln"> 160</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> quotaWords <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;today&#39;s limit|usage limit|rate limit|insufficient credits|quota&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">IgnoreCase</span> <span class="hljs-symbol">|||</span> <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L161"></a><span class="ln"> 161</span>  
+<a id="L162"></a><span class="ln"> 162</span>  <span class="hljs-keyword">let</span> providerKind (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ProviderKind</span> option <span class="hljs-symbol">=</span>
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-keyword">let</span> errText <span class="hljs-symbol">=</span>
+<a id="L164"></a><span class="ln"> 164</span>      (facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Result</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind _.<span class="hljs-title">Error</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.toList) <span class="hljs-symbol">@</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">RunErrors</span>
+<a id="L165"></a><span class="ln"> 165</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot; &quot;</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-keyword">match</span> facts.<span class="hljs-title">CmdcExit</span> <span class="hljs-keyword">with</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-symbol">|</span> e <span class="hljs-keyword">when</span> e <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.rateLimited <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">RateLimited</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-symbol">|</span> e <span class="hljs-keyword">when</span> e <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.insufficientCredits <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">InsufficientCredits</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-symbol">|</span> e <span class="hljs-keyword">when</span> e <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.connectionError <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">ConnectionFailed</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-symbol">|</span> e <span class="hljs-keyword">when</span> e <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.serverError <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">ServerFailed</span>
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> quotaWords.<span class="hljs-title">IsMatch</span> errText <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">RateLimited</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>  <span class="hljs-comment">// ---- fellOver ---------------------------------------------------------------------------</span>
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> errorFellOvers (calls<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L177"></a><span class="ln"> 177</span>    calls
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> isSagefsCall c <span class="hljs-symbol">&amp;&amp;</span> isSagefsError c)
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.groupBy (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> stageOfTool (sagefsToolName c), clip symptomLimit (firstLine (<span class="hljs-keyword">if</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> c.<span class="hljs-title">Text</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;(no text)&quot;</span> <span class="hljs-keyword">else</span> c.<span class="hljs-title">Text</span>)))
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> ((stage, symptom), group) <span class="hljs-symbol">-&gt;</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> <span class="hljs-title">List</span>.head group
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-keyword">let</span> times <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> group.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">1</span> <span class="hljs-keyword">then</span> sprintf <span class="hljs-string">&quot; (x%d)&quot;</span> group.<span class="hljs-title">Length</span> <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L183"></a><span class="ln"> 183</span>      { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> stage
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> symptom <span class="hljs-symbol">+</span> times
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (sprintf <span class="hljs-string">&quot;%s at turn %d, input %s&quot;</span> (sagefsToolName first) first.<span class="hljs-title">Turn</span> first.<span class="hljs-title">Input</span>) })
+<a id="L186"></a><span class="ln"> 186</span>  
+<a id="L187"></a><span class="ln"> 187</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> deniedFellOvers (calls<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L188"></a><span class="ln"> 188</span>    calls
+<a id="L189"></a><span class="ln"> 189</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ToolDeniedByPolicy</span>)
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Name</span>
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct
+<a id="L192"></a><span class="ln"> 192</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L193"></a><span class="ln"> 193</span>      { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ToolSurface</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;called a tool that does not exist: %s&quot;</span> name
+<a id="L195"></a><span class="ln"> 195</span>        <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Command Code refused it as not among the tools offered&quot;</span> })
+<a id="L196"></a><span class="ln"> 196</span>  
+<a id="L197"></a><span class="ln"> 197</span>  <span class="hljs-comment">/// Command Code fixing up a tool input is how a weak model&#39;s schema mistakes show.</span>
+<a id="L198"></a><span class="ln"> 198</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> repairFellOvers (repairs<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L199"></a><span class="ln"> 199</span>    repairs
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.countBy id
+<a id="L201"></a><span class="ln"> 201</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> ((tool, rules), n) <span class="hljs-symbol">-&gt;</span>
+<a id="L202"></a><span class="ln"> 202</span>      { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> tool.<span class="hljs-title">StartsWith</span>(sagefsPrefix, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-keyword">then</span> stageOfTool (tool.<span class="hljs-title">Substring</span> sagefsPrefix.<span class="hljs-title">Length</span>) <span class="hljs-keyword">else</span> <span class="hljs-title">OtherTool</span>)
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Command Code had to repair the input of %s (%s)%s&quot;</span> tool rules (<span class="hljs-keyword">if</span> n <span class="hljs-symbol">&gt;</span> <span class="hljs-number">1</span> <span class="hljs-keyword">then</span> sprintf <span class="hljs-string">&quot; (x%d)&quot;</span> n <span class="hljs-keyword">else</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;the model sent parameters the tool does not take, or the wrong type&quot;</span> })
+<a id="L205"></a><span class="ln"> 205</span>  
+<a id="L206"></a><span class="ln"> 206</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> faultedFellOvers (calls<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L207"></a><span class="ln"> 207</span>    calls
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> isSagefsCall c <span class="hljs-symbol">&amp;&amp;</span> sagefsToolName c <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;get_session_status&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> c.<span class="hljs-title">Text</span>.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;Faulted&quot;</span>)
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryHead
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span>
+<a id="L211"></a><span class="ln"> 211</span>      { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionWarmup</span>
+<a id="L212"></a><span class="ln"> 212</span>        <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;a session reported Faulted&quot;</span>
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (sprintf <span class="hljs-string">&quot;turn %d: %s&quot;</span> c.<span class="hljs-title">Turn</span> (firstLine c.<span class="hljs-title">Text</span>)) })
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.toList
+<a id="L215"></a><span class="ln"> 215</span>  
+<a id="L216"></a><span class="ln"> 216</span>  <span class="hljs-comment">/// Three identical calls in a row is a loop, whatever the tool.</span>
+<a id="L217"></a><span class="ln"> 217</span>  <span class="hljs-keyword">let</span> loopRun <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>
+<a id="L218"></a><span class="ln"> 218</span>  
+<a id="L219"></a><span class="ln"> 219</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> loopFellOvers (calls<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L220"></a><span class="ln"> 220</span>    calls
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.windowed loopRun
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> w <span class="hljs-symbol">-&gt;</span> w <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> w.<span class="hljs-title">Head</span>.<span class="hljs-title">Name</span> <span class="hljs-symbol">&amp;&amp;</span> c.<span class="hljs-title">Input</span> <span class="hljs-symbol">=</span> w.<span class="hljs-title">Head</span>.<span class="hljs-title">Input</span>))
+<a id="L223"></a><span class="ln"> 223</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">List</span>.head
+<a id="L224"></a><span class="ln"> 224</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinctBy (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Name</span>, c.<span class="hljs-title">Input</span>)
+<a id="L225"></a><span class="ln"> 225</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span>
+<a id="L226"></a><span class="ln"> 226</span>      { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> isSagefsCall c <span class="hljs-keyword">then</span> stageOfTool (sagefsToolName c) <span class="hljs-keyword">else</span> <span class="hljs-title">OtherTool</span>)
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;repeated the same %s call %d or more times&quot;</span> c.<span class="hljs-title">Name</span> loopRun
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (sprintf <span class="hljs-string">&quot;from turn %d, input %s&quot;</span> c.<span class="hljs-title">Turn</span> c.<span class="hljs-title">Input</span>) })
+<a id="L229"></a><span class="ln"> 229</span>  
+<a id="L230"></a><span class="ln"> 230</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> adoptionFellOvers (calls<span class="hljs-symbol">:</span> <span class="hljs-title">ToolCall</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L231"></a><span class="ln"> 231</span>    <span class="hljs-keyword">let</span> firstEvalIndex <span class="hljs-symbol">=</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFindIndex isSuccessfulEval
+<a id="L232"></a><span class="ln"> 232</span>    <span class="hljs-keyword">let</span> early <span class="hljs-symbol">=</span>
+<a id="L233"></a><span class="ln"> 233</span>      calls
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.indexed
+<a id="L235"></a><span class="ln"> 235</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (i, c) <span class="hljs-symbol">-&gt;</span>
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-keyword">match</span> shellCommand c, firstEvalIndex <span class="hljs-keyword">with</span>
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> cmd, <span class="hljs-title">Some</span> first <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;</span> first <span class="hljs-symbol">&amp;&amp;</span> dotnetLoop.<span class="hljs-title">IsMatch</span> cmd
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> cmd, <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> dotnetLoop.<span class="hljs-title">IsMatch</span> cmd
+<a id="L239"></a><span class="ln"> 239</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L240"></a><span class="ln"> 240</span>    <span class="hljs-keyword">match</span> early, firstEvalIndex <span class="hljs-keyword">with</span>
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-symbol">|</span> [], _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-symbol">|</span> (_, c) <span class="hljs-symbol">::</span> _, evalIdx <span class="hljs-symbol">-&gt;</span>
+<a id="L243"></a><span class="ln"> 243</span>      <span class="hljs-keyword">let</span> which <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> evalIdx <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;before its first successful REPL eval&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;and never made a successful REPL eval&quot;</span>
+<a id="L244"></a><span class="ln"> 244</span>      [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Adoption</span>
+<a id="L245"></a><span class="ln"> 245</span>          <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;reached for dotnet in the shell %s&quot;</span> which
+<a id="L246"></a><span class="ln"> 246</span>          <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (sprintf <span class="hljs-string">&quot;turn %d: %s&quot;</span> c.<span class="hljs-title">Turn</span> (shellCommand c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)) } ]
+<a id="L247"></a><span class="ln"> 247</span>  
+<a id="L248"></a><span class="ln"> 248</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> registrationFellOvers (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L249"></a><span class="ln"> 249</span>    <span class="hljs-keyword">match</span> sagefsCalls facts.<span class="hljs-title">Stream</span> <span class="hljs-keyword">with</span>
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L251"></a><span class="ln"> 251</span>      <span class="hljs-keyword">let</span> used <span class="hljs-symbol">=</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Calls</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Name</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>
+<a id="L252"></a><span class="ln"> 252</span>      [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Registration</span>
+<a id="L253"></a><span class="ln"> 253</span>          <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;never called a SageFs MCP tool&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>          <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (sprintf <span class="hljs-string">&quot;tools used: [%s]; final text: %s&quot;</span> used (facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Result</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map _.<span class="hljs-title">FinalText</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)) } ]
+<a id="L255"></a><span class="ln"> 255</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L256"></a><span class="ln"> 256</span>  
+<a id="L257"></a><span class="ln"> 257</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> budgetFellOver (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span>) (stream<span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L258"></a><span class="ln"> 258</span>    <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L259"></a><span class="ln"> 259</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MaxTurns</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Incomplete</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L260"></a><span class="ln"> 260</span>      <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> stream.<span class="hljs-title">Calls</span>
+<a id="L261"></a><span class="ln"> 261</span>      <span class="hljs-keyword">let</span> firstSage <span class="hljs-symbol">=</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind isSagefsCall <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map _.<span class="hljs-title">Turn</span>
+<a id="L262"></a><span class="ln"> 262</span>      <span class="hljs-keyword">let</span> firstEval <span class="hljs-symbol">=</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind isSuccessfulEval <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map _.<span class="hljs-title">Turn</span>
+<a id="L263"></a><span class="ln"> 263</span>      <span class="hljs-keyword">let</span> show <span class="hljs-symbol">=</span> <span class="hljs-title">Option</span>.map string <span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;never&quot;</span>
+<a id="L264"></a><span class="ln"> 264</span>      [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Budget</span>
+<a id="L265"></a><span class="ln"> 265</span>          <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;ran out of turns or time before finishing&quot;</span>
+<a id="L266"></a><span class="ln"> 266</span>          <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%d turns used; first SageFs call at turn %s; first successful eval at turn %s&quot;</span> stream.<span class="hljs-title">Turns</span> (show firstSage) (show firstEval) } ]
+<a id="L267"></a><span class="ln"> 267</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L268"></a><span class="ln"> 268</span>  
+<a id="L269"></a><span class="ln"> 269</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> cleanupFellOvers (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-keyword">let</span> left <span class="hljs-symbol">=</span>
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-keyword">match</span> facts.<span class="hljs-title">ResidueSessions</span> <span class="hljs-keyword">with</span>
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L273"></a><span class="ln"> 273</span>      <span class="hljs-symbol">|</span> ids <span class="hljs-symbol">-&gt;</span>
+<a id="L274"></a><span class="ln"> 274</span>        [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Cleanup</span>
+<a id="L275"></a><span class="ln"> 275</span>            <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;left %d session(s) running on the shared daemon&quot;</span> ids.<span class="hljs-title">Length</span>
+<a id="L276"></a><span class="ln"> 276</span>            <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span> ids } ]
+<a id="L277"></a><span class="ln"> 277</span>    <span class="hljs-keyword">let</span> failed <span class="hljs-symbol">=</span>
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-keyword">match</span> facts.<span class="hljs-title">Cleanup</span> <span class="hljs-keyword">with</span>
+<a id="L279"></a><span class="ln"> 279</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CleanupFailed</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L280"></a><span class="ln"> 280</span>        [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Cleanup</span>
+<a id="L281"></a><span class="ln"> 281</span>            <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;the harness could not clear the lemming&#39;s sessions from the shared daemon&quot;</span>
+<a id="L282"></a><span class="ln"> 282</span>            <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;see out/residue.json&quot;</span> } ]
+<a id="L283"></a><span class="ln"> 283</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Clean</span> <span class="hljs-symbol">|</span> <span class="hljs-title">ResidueStopped</span> <span class="hljs-symbol">|</span> <span class="hljs-title">CleanupNotRun</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L284"></a><span class="ln"> 284</span>    left <span class="hljs-symbol">@</span> failed
+<a id="L285"></a><span class="ln"> 285</span>  
+<a id="L286"></a><span class="ln"> 286</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> oracleFellOvers (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FellOver</span> list <span class="hljs-symbol">=</span>
+<a id="L287"></a><span class="ln"> 287</span>    <span class="hljs-keyword">match</span> facts.<span class="hljs-title">Oracle</span> <span class="hljs-keyword">with</span>
+<a id="L288"></a><span class="ln"> 288</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OracleFailed</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L289"></a><span class="ln"> 289</span>      [ { <span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Oracle</span>
+<a id="L290"></a><span class="ln"> 290</span>          <span class="hljs-title">Symptom</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;the oracle failed (exit %d)&quot;</span> code
+<a id="L291"></a><span class="ln"> 291</span>          <span class="hljs-title">Evidence</span> <span class="hljs-symbol">=</span> clip evidenceLimit (facts.<span class="hljs-title">OracleOutput</span>.<span class="hljs-title">Trim</span>()) } ]
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OraclePassed</span> <span class="hljs-symbol">|</span> <span class="hljs-title">OracleNotRun</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L293"></a><span class="ln"> 293</span>  
+<a id="L294"></a><span class="ln"> 294</span>  <span class="hljs-comment">// ---- outcome ----------------------------------------------------------------------------</span>
+<a id="L295"></a><span class="ln"> 295</span>  
+<a id="L296"></a><span class="ln"> 296</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> timedOut (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L297"></a><span class="ln"> 297</span>    <span class="hljs-title">CmdcExit</span>.timeoutExits <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.contains facts.<span class="hljs-title">CmdcExit</span>
+<a id="L298"></a><span class="ln"> 298</span>  
+<a id="L299"></a><span class="ln"> 299</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> streamIsEmpty (stream<span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-title">List</span>.isEmpty stream.<span class="hljs-title">Calls</span> <span class="hljs-symbol">&amp;&amp;</span> stream.<span class="hljs-title">Result</span>.<span class="hljs-title">IsNone</span> <span class="hljs-symbol">&amp;&amp;</span> stream.<span class="hljs-title">EndStopReason</span>.<span class="hljs-title">IsNone</span> <span class="hljs-symbol">&amp;&amp;</span> stream.<span class="hljs-title">SessionId</span>.<span class="hljs-title">IsNone</span>
+<a id="L301"></a><span class="ln"> 301</span>  
+<a id="L302"></a><span class="ln"> 302</span>  <span class="hljs-comment">/// Did the run need any recovering? A SageFs error, a refused tool, a session left on</span>
+<a id="L303"></a><span class="ln"> 303</span>  <span class="hljs-comment">/// the daemon, or running into the turn cap all count.</span>
+<a id="L304"></a><span class="ln"> 304</span>  <span class="hljs-keyword">let</span> needsRecovery (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-keyword">let</span> sage <span class="hljs-symbol">=</span> sagefsCalls facts.<span class="hljs-title">Stream</span>
+<a id="L306"></a><span class="ln"> 306</span>    sage <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists isSagefsError
+<a id="L307"></a><span class="ln"> 307</span>    <span class="hljs-symbol">||</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Calls</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ToolDeniedByPolicy</span>)
+<a id="L308"></a><span class="ln"> 308</span>    <span class="hljs-symbol">||</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">List</span>.isEmpty facts.<span class="hljs-title">ResidueSessions</span>)
+<a id="L309"></a><span class="ln"> 309</span>    <span class="hljs-symbol">||</span> facts.<span class="hljs-title">CmdcExit</span> <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.maxTurns
+<a id="L310"></a><span class="ln"> 310</span>  
+<a id="L311"></a><span class="ln"> 311</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> blockedBeforeEval (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L312"></a><span class="ln"> 312</span>    <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Calls</span>
+<a id="L313"></a><span class="ln"> 313</span>    <span class="hljs-keyword">let</span> anyEval <span class="hljs-symbol">=</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists isSuccessfulEval
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-keyword">let</span> setupFailed <span class="hljs-symbol">=</span>
+<a id="L315"></a><span class="ln"> 315</span>      calls
+<a id="L316"></a><span class="ln"> 316</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span>
+<a id="L317"></a><span class="ln"> 317</span>        isSagefsCall c <span class="hljs-symbol">&amp;&amp;</span> isSagefsError c
+<a id="L318"></a><span class="ln"> 318</span>        <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> stageOfTool (sagefsToolName c) <span class="hljs-keyword">with</span> <span class="hljs-title">SessionCreate</span> <span class="hljs-symbol">|</span> <span class="hljs-title">SessionWarmup</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L319"></a><span class="ln"> 319</span>    <span class="hljs-keyword">let</span> faulted <span class="hljs-symbol">=</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> isSagefsCall c <span class="hljs-symbol">&amp;&amp;</span> c.<span class="hljs-title">Text</span>.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;Faulted&quot;</span>)
+<a id="L320"></a><span class="ln"> 320</span>    <span class="hljs-keyword">not</span> anyEval <span class="hljs-symbol">&amp;&amp;</span> (setupFailed <span class="hljs-symbol">||</span> faulted)
+<a id="L321"></a><span class="ln"> 321</span>  
+<a id="L322"></a><span class="ln"> 322</span>  <span class="hljs-keyword">let</span> outcomeOf (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">*</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">ProviderKind</span> option <span class="hljs-symbol">=</span>
+<a id="L323"></a><span class="ln"> 323</span>    <span class="hljs-keyword">let</span> provider <span class="hljs-symbol">=</span> providerKind facts
+<a id="L324"></a><span class="ln"> 324</span>    <span class="hljs-keyword">let</span> oraclePassed <span class="hljs-symbol">=</span> (facts.<span class="hljs-title">Oracle</span> <span class="hljs-symbol">=</span> <span class="hljs-title">OraclePassed</span>)
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-keyword">match</span> provider <span class="hljs-keyword">with</span>
+<a id="L326"></a><span class="ln"> 326</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> kind <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> oraclePassed <span class="hljs-symbol">-&gt;</span>
+<a id="L327"></a><span class="ln"> 327</span>      <span class="hljs-title">ProviderQuota</span>, sprintf <span class="hljs-string">&quot;provider terminal error (%s), exit %d; not a SageFs result&quot;</span> (<span class="hljs-title">ProviderKind</span>.toString kind) facts.<span class="hljs-title">CmdcExit</span>, <span class="hljs-title">Some</span> kind
+<a id="L328"></a><span class="ln"> 328</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L329"></a><span class="ln"> 329</span>      <span class="hljs-keyword">match</span> facts.<span class="hljs-title">CmdcExit</span> <span class="hljs-keyword">with</span>
+<a id="L330"></a><span class="ln"> 330</span>      <span class="hljs-symbol">|</span> e <span class="hljs-keyword">when</span> e <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.authError <span class="hljs-symbol">-&gt;</span>
+<a id="L331"></a><span class="ln"> 331</span>        <span class="hljs-title">HarnessError</span>, <span class="hljs-string">&quot;Command Code could not authenticate inside the sandbox (exit 3): the credentials bind is wrong&quot;</span>, <span class="hljs-title">None</span>
+<a id="L332"></a><span class="ln"> 332</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> streamIsEmpty facts.<span class="hljs-title">Stream</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (timedOut facts) <span class="hljs-symbol">-&gt;</span>
+<a id="L333"></a><span class="ln"> 333</span>        <span class="hljs-title">HarnessError</span>, sprintf <span class="hljs-string">&quot;cmdc produced no event stream (exit %d)&quot;</span> facts.<span class="hljs-title">CmdcExit</span>, <span class="hljs-title">None</span>
+<a id="L334"></a><span class="ln"> 334</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L335"></a><span class="ln"> 335</span>        <span class="hljs-keyword">match</span> facts.<span class="hljs-title">Oracle</span> <span class="hljs-keyword">with</span>
+<a id="L336"></a><span class="ln"> 336</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OraclePassed</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L337"></a><span class="ln"> 337</span>          <span class="hljs-keyword">match</span> needsRecovery facts <span class="hljs-keyword">with</span>
+<a id="L338"></a><span class="ln"> 338</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">PassWithRecovery</span>, <span class="hljs-string">&quot;the oracle passed after at least one recovery&quot;</span>, <span class="hljs-title">None</span>
+<a id="L339"></a><span class="ln"> 339</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Pass</span>, <span class="hljs-string">&quot;the oracle passed with no SageFs error and nothing left behind&quot;</span>, <span class="hljs-title">None</span>
+<a id="L340"></a><span class="ln"> 340</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OracleNotRun</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L341"></a><span class="ln"> 341</span>          <span class="hljs-title">HarnessError</span>, <span class="hljs-string">&quot;no oracle ran, so there is no verdict to score&quot;</span>, <span class="hljs-title">None</span>
+<a id="L342"></a><span class="ln"> 342</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OracleFailed</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L343"></a><span class="ln"> 343</span>          <span class="hljs-keyword">match</span> timedOut facts, facts.<span class="hljs-title">CmdcExit</span> <span class="hljs-symbol">=</span> <span class="hljs-title">CmdcExit</span>.maxTurns <span class="hljs-keyword">with</span>
+<a id="L344"></a><span class="ln"> 344</span>          <span class="hljs-symbol">|</span> _, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MaxTurns</span>, sprintf <span class="hljs-string">&quot;hit the turn cap and the oracle failed (exit %d)&quot;</span> code, <span class="hljs-title">None</span>
+<a id="L345"></a><span class="ln"> 345</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Incomplete</span>, <span class="hljs-string">&quot;the harness timeout ended the run and the oracle failed&quot;</span>, <span class="hljs-title">None</span>
+<a id="L346"></a><span class="ln"> 346</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L347"></a><span class="ln"> 347</span>            <span class="hljs-keyword">match</span> blockedBeforeEval facts <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Blocked</span>, <span class="hljs-string">&quot;SageFs errored during session setup and no eval ever succeeded&quot;</span>, <span class="hljs-title">None</span>
+<a id="L349"></a><span class="ln"> 349</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L350"></a><span class="ln"> 350</span>              <span class="hljs-keyword">match</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Result</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map _.<span class="hljs-title">Subtype</span> <span class="hljs-keyword">with</span>
+<a id="L351"></a><span class="ln"> 351</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;success&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Fail</span>, sprintf <span class="hljs-string">&quot;the lemming finished but the oracle failed (exit %d)&quot;</span> code, <span class="hljs-title">None</span>
+<a id="L352"></a><span class="ln"> 352</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Incomplete</span>, sprintf <span class="hljs-string">&quot;the run ended without a clean finish and the oracle failed (exit %d)&quot;</span> code, <span class="hljs-title">None</span>
+<a id="L353"></a><span class="ln"> 353</span>  
+<a id="L354"></a><span class="ln"> 354</span>  <span class="hljs-keyword">let</span> assess (facts<span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Assessment</span> <span class="hljs-symbol">=</span>
+<a id="L355"></a><span class="ln"> 355</span>    <span class="hljs-keyword">let</span> outcome, reason, provider <span class="hljs-symbol">=</span> outcomeOf facts
+<a id="L356"></a><span class="ln"> 356</span>    <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Calls</span>
+<a id="L357"></a><span class="ln"> 357</span>    <span class="hljs-keyword">let</span> findings <span class="hljs-symbol">=</span>
+<a id="L358"></a><span class="ln"> 358</span>      registrationFellOvers facts
+<a id="L359"></a><span class="ln"> 359</span>      <span class="hljs-symbol">@</span> errorFellOvers calls
+<a id="L360"></a><span class="ln"> 360</span>      <span class="hljs-symbol">@</span> deniedFellOvers calls
+<a id="L361"></a><span class="ln"> 361</span>      <span class="hljs-symbol">@</span> repairFellOvers facts.<span class="hljs-title">Stream</span>.<span class="hljs-title">Repairs</span>
+<a id="L362"></a><span class="ln"> 362</span>      <span class="hljs-symbol">@</span> faultedFellOvers calls
+<a id="L363"></a><span class="ln"> 363</span>      <span class="hljs-symbol">@</span> loopFellOvers calls
+<a id="L364"></a><span class="ln"> 364</span>      <span class="hljs-symbol">@</span> adoptionFellOvers calls
+<a id="L365"></a><span class="ln"> 365</span>      <span class="hljs-symbol">@</span> budgetFellOver outcome facts.<span class="hljs-title">Stream</span>
+<a id="L366"></a><span class="ln"> 366</span>      <span class="hljs-symbol">@</span> cleanupFellOvers facts
+<a id="L367"></a><span class="ln"> 367</span>      <span class="hljs-symbol">@</span> oracleFellOvers facts
+<a id="L368"></a><span class="ln"> 368</span>    { <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> outcome; <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> reason; <span class="hljs-title">Provider</span> <span class="hljs-symbol">=</span> provider; <span class="hljs-title">FellOver</span> <span class="hljs-symbol">=</span> findings }
+<a id="L369"></a><span class="ln"> 369</span>  
+<a id="L370"></a><span class="ln"> 370</span>  <span class="hljs-comment">/// What an assessment says for the harness that produced the run. An editor lemming (VS Code</span>
+<a id="L371"></a><span class="ln"> 371</span>  <span class="hljs-comment">/// or Neovim) drives an editor, and the editor talks to SageFs; the lemming itself has no</span>
+<a id="L372"></a><span class="ln"> 372</span>  <span class="hljs-comment">/// reason to call a SageFs MCP tool, so &quot;never called a SageFs MCP tool&quot; would be on every</span>
+<a id="L373"></a><span class="ln"> 373</span>  <span class="hljs-comment">/// editor run and say nothing. Only the MCP lemming (`Cmdc`) keeps that finding.</span>
+<a id="L374"></a><span class="ln"> 374</span>  <span class="hljs-keyword">let</span> forHarness (harness<span class="hljs-symbol">:</span> <span class="hljs-title">Harness</span>) (assessment<span class="hljs-symbol">:</span> <span class="hljs-title">Assessment</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Assessment</span> <span class="hljs-symbol">=</span>
+<a id="L375"></a><span class="ln"> 375</span>    <span class="hljs-keyword">match</span> harness <span class="hljs-keyword">with</span>
+<a id="L376"></a><span class="ln"> 376</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Cmdc</span> <span class="hljs-symbol">-&gt;</span> assessment
+<a id="L377"></a><span class="ln"> 377</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CmdcNvim</span>
+<a id="L378"></a><span class="ln"> 378</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CmdcVscode</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L379"></a><span class="ln"> 379</span>      { assessment <span class="hljs-keyword">with</span> <span class="hljs-title">FellOver</span> <span class="hljs-symbol">=</span> assessment.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">Registration</span>) }
+<a id="L380"></a><span class="ln"> 380</span>  
 </pre></body></html>

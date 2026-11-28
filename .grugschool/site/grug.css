@@ -355,6 +355,14 @@ pre code.hljs { background: none; padding: 0; color: var(--bone); }
 :root[data-theme="day"] .hljs-number, :root[data-theme="day"] .hljs-literal, :root[data-theme="day"] .hljs-symbol, :root[data-theme="day"] .hljs-variable, :root[data-theme="day"] .hljs-bullet { color: #7a3d96; }
 :root[data-theme="day"] .hljs-meta, :root[data-theme="day"] .hljs-deletion { color: #a8362b; }
 
+/* ───────── the source viewer: a cited file, one anchor per line, lit by the tokens above ───────── */
+pre.src { margin: 0 0 1.4rem; }
+pre.src .ln { display: inline-block; min-width: 3.4rem; margin-right: 1rem; padding-right: .8rem; text-align: right; color: var(--bone-2); opacity: .55; user-select: none; -webkit-user-select: none; }
+:root[data-theme="day"] pre.src .ln { opacity: .8; }
+body.source-viewer { padding: 1.6rem 1.4rem 5rem; }
+body.source-viewer .back { margin: 0; font-size: .9rem; }
+body.source-viewer h1 { font: 700 1.1rem var(--mono); color: var(--ember-2); margin: .2rem 0 1.2rem; overflow-wrap: anywhere; }
+
 /* the line under a topic's heading: level, what it teaches, what it needs */
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: 0 0 1rem; }
 a.card { display: block; min-width: 0; overflow-wrap: anywhere; text-decoration: none; color: var(--bone); }

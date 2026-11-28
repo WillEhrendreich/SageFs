@@ -1,192 +1,199 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Features/FrictionSanitize.fs</title></head><body>
-<p><a href="../../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/Features/FrictionSanitize.fs</title>
+<link rel="stylesheet" href="../../grug.css">
+<link rel="stylesheet" href="../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../index.html">back to the school</a></p>
 <h1>SageFs.Core/Features/FrictionSanitize.fs</h1>
-<pre>
-<a id="L1"></a>   1  module SageFs.Features.FrictionSanitize
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  /// Sanitization for friction reports before they leave the user&#39;s machine.
-<a id="L4"></a>   4  ///
-<a id="L5"></a>   5  /// This is the FIRST line of defense — the Cloudflare Worker re-applies
-<a id="L6"></a>   6  /// the same patterns as defense-in-depth, so a bug here can&#39;t leak raw
-<a id="L7"></a>   7  /// paths into R2. But if this module is correct, the user never even
-<a id="L8"></a>   8  /// sees &quot;what would be sent&quot; with sensitive data in it.
-<a id="L9"></a>   9  
-<a id="L10"></a>  10  open System.Text.RegularExpressions
-<a id="L11"></a>  11  open SageFs.Features.FrictionTelemetryTypes
-<a id="L12"></a>  12  
-<a id="L13"></a>  13  /// Max length of a free-text field after sanitization. Matches the
-<a id="L14"></a>  14  /// server-side cap so the user&#39;s preview and the actual payload agree.
-<a id="L15"></a>  15  let MaxTextLen = 200
-<a id="L16"></a>  16  let MaxAltLen = 50
-<a id="L17"></a>  17  let MaxToolNameLen = 100
-<a id="L18"></a>  18  let MaxBlockerLen = 100
-<a id="L19"></a>  19  let MaxKindLen = 50
-<a id="L20"></a>  20  
-<a id="L21"></a>  21  // Paths — non-greedy, stop at whitespace or common delimiters so
-<a id="L22"></a>  22  // surrounding text survives. The client is on Windows; the worker
-<a id="L23"></a>  23  // covers both for defense.
-<a id="L24"></a>  24  let private WindowsPathRegex =
-<a id="L25"></a>  25    Regex(@&quot;[A-Za-z]:[\\\/](?:[^\\\/*??&quot;&quot;&lt;&gt;|\s]*[\\\/])*[^\\\/*??&quot;&quot;&lt;&gt;|\s]*&quot;, RegexOptions.Compiled)
-<a id="L26"></a>  26  let private UncPathRegex =
-<a id="L27"></a>  27    Regex(@&quot;\\\\[^\s\\/:*?&quot;&quot;&lt;&gt;|]+(?:\\[^\s\\/:*?&quot;&quot;&lt;&gt;|]+)+&quot;, RegexOptions.Compiled)
-<a id="L28"></a>  28  // Any absolute path (or one under `~`), whatever its first directory: an allow list of top directories let `/work/...`,
-<a id="L29"></a>  29  // `/data/...` and `/src/...` through as written. A slash after a word, a dot, a colon or another slash is not the start of
-<a id="L30"></a>  30  // a path (`and/or`, `./rel`, a URL&#39;s `//host`), and neither is a slash followed by a space (`50 / 50`).
-<a id="L31"></a>  31  let private UnixPathRegex =
-<a id="L32"></a>  32    Regex(@&quot;(?&lt;![\w.:/\\])~?\/[^\s/&#39;&quot;&quot;,&lt;&gt;]+(?:\/[^\s&#39;&quot;&quot;,&lt;&gt;]*)*&quot;, RegexOptions.Compiled)
-<a id="L33"></a>  33  let private Ipv4Regex =
-<a id="L34"></a>  34    Regex(@&quot;\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b&quot;, RegexOptions.Compiled)
-<a id="L35"></a>  35  let private EmailRegex =
-<a id="L36"></a>  36    Regex(@&quot;\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b&quot;, RegexOptions.Compiled)
-<a id="L37"></a>  37  // 8+ char hex. Shorter could be timestamps or other benign numbers.
-<a id="L38"></a>  38  let private SessionIdRegex =
-<a id="L39"></a>  39    Regex(@&quot;\b[a-f0-9]{8,40}\b&quot;, RegexOptions.Compiled ||| RegexOptions.IgnoreCase)
-<a id="L40"></a>  40  
-<a id="L41"></a>  41  let private redactPaths (s: string) : string =
-<a id="L42"></a>  42    let s1 = WindowsPathRegex.Replace(s, fun m -&gt; $&quot;{m.Value.[0]}:\&lt;path&gt;&quot;)
-<a id="L43"></a>  43    let s2 = UncPathRegex.Replace(s1, fun _ -&gt; &quot;\\\\&lt;path&gt;&quot;)
-<a id="L44"></a>  44    UnixPathRegex.Replace(s2, fun _ -&gt; &quot;/&lt;path&gt;&quot;)
-<a id="L45"></a>  45  
-<a id="L46"></a>  46  let private redactIps (s: string) : string = Ipv4Regex.Replace(s, &quot;&lt;ip&gt;&quot;)
-<a id="L47"></a>  47  let private redactEmails (s: string) : string = EmailRegex.Replace(s, &quot;&lt;email&gt;&quot;)
-<a id="L48"></a>  48  let private redactSessionIds (s: string) : string = SessionIdRegex.Replace(s, &quot;&lt;session-id&gt;&quot;)
-<a id="L49"></a>  49  
-<a id="L50"></a>  50  /// What a log line says about a piece of submitted source: its length and the first 12 hex digits of its SHA-256,
-<a id="L51"></a>  51  /// enough to tell two submissions apart and match one to a transcript, and nothing of what it says. People paste
-<a id="L52"></a>  52  /// connection strings and keys into a REPL, and the daemon log at Debug wrote every eval&#39;s source.
-<a id="L53"></a>  53  let codeSummary (code: string) : string =
-<a id="L54"></a>  54    match code with
-<a id="L55"></a>  55    | null -&gt; &quot;0 chars&quot;
-<a id="L56"></a>  56    | text -&gt;
-<a id="L57"></a>  57      let hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes text)
-<a id="L58"></a>  58      sprintf &quot;%d chars, sha256 %s&quot; text.Length (System.Convert.ToHexString(hash).Substring(0, 12).ToLowerInvariant())
-<a id="L59"></a>  59  
-<a id="L60"></a>  60  /// Apply all redactions, trim, and cap to maxLen.
-<a id="L61"></a>  61  let sanitizeText (s: string) (maxLen: int) : string =
-<a id="L62"></a>  62    if System.String.IsNullOrEmpty s then &quot;&quot;
-<a id="L63"></a>  63    else
-<a id="L64"></a>  64      let scrubbed =
-<a id="L65"></a>  65        s.Trim()
-<a id="L66"></a>  66        |&gt; redactPaths
-<a id="L67"></a>  67        |&gt; redactIps
-<a id="L68"></a>  68        |&gt; redactEmails
-<a id="L69"></a>  69        |&gt; redactSessionIds
-<a id="L70"></a>  70      if scrubbed.Length &lt;= maxLen then scrubbed
-<a id="L71"></a>  71      // Truncate to exactly maxLen including the ellipsis: [..maxLen-4] yields
-<a id="L72"></a>  72      // maxLen-3 chars (index maxLen-4 inclusive) + &quot;...&quot; = maxLen. Previously
-<a id="L73"></a>  73      // [..maxLen-2] produced maxLen+2 — an off-by-two that let oversized text
-<a id="L74"></a>  74      // past the documented cap (caught by the F# sanitizer property tests).
-<a id="L75"></a>  75      else scrubbed.[..maxLen - 4] + &quot;...&quot;
-<a id="L76"></a>  76  
-<a id="L77"></a>  77  /// Unwrap a private-case smart wrapper to its underlying string.
-<a id="L78"></a>  78  let private unwrap (tool: ToolName) : string = ToolName.value tool
-<a id="L79"></a>  79  
-<a id="L80"></a>  80  /// The shape we POST to the Worker. Lighter than the full FrictionReport
-<a id="L81"></a>  81  /// (no Session field, no internal counts, no raw reasons).
-<a id="L82"></a>  82  type OutgoingReport = {
-<a id="L83"></a>  83    SchemaVersion: int
-<a id="L84"></a>  84    SageFsVersion: string
-<a id="L85"></a>  85    SubmittedAtUtc: string
-<a id="L86"></a>  86    TotalEvents: int
-<a id="L87"></a>  87    TotalFeedbackItems: int
-<a id="L88"></a>  88    ToolsWithFriction: OutgoingTool list
-<a id="L89"></a>  89    TopBlockers: OutgoingBlocker list
-<a id="L90"></a>  90    FrequentTransitions: OutgoingTransition list
-<a id="L91"></a>  91    RecentFeedback: OutgoingFeedback list
-<a id="L92"></a>  92    RecommendedWorkItems: OutgoingWorkItem list
-<a id="L93"></a>  93  }
-<a id="L94"></a>  94  and OutgoingTool = {
-<a id="L95"></a>  95    Tool: string
-<a id="L96"></a>  96    Invocations: int
-<a id="L97"></a>  97    Blocked: int
-<a id="L98"></a>  98    Abandoned: int
-<a id="L99"></a>  99    ExplicitFeedback: int
-<a id="L100"></a> 100    SuggestedFix: string
-<a id="L101"></a> 101  }
-<a id="L102"></a> 102  and OutgoingBlocker = {
-<a id="L103"></a> 103    Blocker: string
-<a id="L104"></a> 104    Count: int
-<a id="L105"></a> 105    AffectedTools: string list
-<a id="L106"></a> 106  }
-<a id="L107"></a> 107  and OutgoingTransition = {
-<a id="L108"></a> 108    From: string
-<a id="L109"></a> 109    To: string
-<a id="L110"></a> 110    Count: int
-<a id="L111"></a> 111  }
-<a id="L112"></a> 112  and OutgoingFeedback = {
-<a id="L113"></a> 113    Tool: string
-<a id="L114"></a> 114    Kind: string
-<a id="L115"></a> 115    Count: int
-<a id="L116"></a> 116    Reason: string
-<a id="L117"></a> 117    Alternative: string option
-<a id="L118"></a> 118  }
-<a id="L119"></a> 119  and OutgoingWorkItem = {
-<a id="L120"></a> 120    Title: string
-<a id="L121"></a> 121    TargetTool: string option
-<a id="L122"></a> 122    Reason: string
-<a id="L123"></a> 123    SuggestedAction: string
-<a id="L124"></a> 124  }
-<a id="L125"></a> 125  
-<a id="L126"></a> 126  let CurrentSchemaVersion = 1
-<a id="L127"></a> 127  
-<a id="L128"></a> 128  /// Build the outgoing report from the in-memory FrictionReport.
-<a id="L129"></a> 129  /// `reasons` is a map of (tool, kind) -&gt; user-edited reason text; if a
-<a id="L130"></a> 130  /// key is present, the user-edited text is used instead of the raw
-<a id="L131"></a> 131  /// `LatestReason` from the FrictionReport. This is the edit step in
-<a id="L132"></a> 132  /// the dashboard — the user can override each reason before sending.
-<a id="L133"></a> 133  let toOutgoing
-<a id="L134"></a> 134    (sageFsVersion: string)
-<a id="L135"></a> 135    (report: SageFs.Features.FrictionTelemetry.FrictionReport)
-<a id="L136"></a> 136    (reasons: Map&lt;string * string, string&gt;)
-<a id="L137"></a> 137    : OutgoingReport =
-<a id="L138"></a> 138    let pickReason (tool: string) (kind: string) (fallback: string) =
-<a id="L139"></a> 139      match Map.tryFind (tool, kind) reasons with
-<a id="L140"></a> 140      | Some edited -&gt; sanitizeText edited MaxTextLen
-<a id="L141"></a> 141      | None -&gt; sanitizeText fallback MaxTextLen
-<a id="L142"></a> 142    let pickAlt (fallback: string option) =
-<a id="L143"></a> 143      fallback |&gt; Option.map (fun s -&gt; sanitizeText s MaxAltLen)
-<a id="L144"></a> 144    {
-<a id="L145"></a> 145      SchemaVersion = CurrentSchemaVersion
-<a id="L146"></a> 146      SageFsVersion = sanitizeText sageFsVersion 50
-<a id="L147"></a> 147      SubmittedAtUtc = System.DateTimeOffset.UtcNow.ToString(&quot;O&quot;)
-<a id="L148"></a> 148      TotalEvents = max 0 report.TotalEvents
-<a id="L149"></a> 149      TotalFeedbackItems = max 0 report.TotalFeedbackItems
-<a id="L150"></a> 150      ToolsWithFriction = report.HighestPriorityTools |&gt; List.map (fun t -&gt;
-<a id="L151"></a> 151        {
-<a id="L152"></a> 152          Tool = sanitizeText (unwrap t.Tool) MaxToolNameLen
-<a id="L153"></a> 153          Invocations = max 0 t.TotalInvocations
-<a id="L154"></a> 154          Blocked = max 0 t.BlockedCount
-<a id="L155"></a> 155          Abandoned = max 0 t.AbandonedCount
-<a id="L156"></a> 156          ExplicitFeedback = max 0 t.ExplicitFeedbackCount
-<a id="L157"></a> 157          SuggestedFix = sanitizeText t.SuggestedFixTarget MaxTextLen
-<a id="L158"></a> 158        })
-<a id="L159"></a> 159      TopBlockers = report.TopBlockers |&gt; List.map (fun b -&gt;
-<a id="L160"></a> 160        {
-<a id="L161"></a> 161          Blocker = sanitizeText (string b.Blocker) MaxBlockerLen
-<a id="L162"></a> 162          Count = max 0 b.Count
-<a id="L163"></a> 163          AffectedTools = b.MostAffectedTools |&gt; List.map (fun t -&gt; sanitizeText (unwrap t) MaxToolNameLen)
-<a id="L164"></a> 164        })
-<a id="L165"></a> 165      FrequentTransitions = report.FrequentTransitions |&gt; List.map (fun t -&gt;
-<a id="L166"></a> 166        {
-<a id="L167"></a> 167          From = sanitizeText (unwrap t.FromTool) MaxToolNameLen
-<a id="L168"></a> 168          To = sanitizeText (unwrap t.ToTool) MaxToolNameLen
-<a id="L169"></a> 169          Count = max 0 t.Frequency
-<a id="L170"></a> 170        })
-<a id="L171"></a> 171      RecentFeedback = report.RecentFeedback |&gt; List.map (fun f -&gt;
-<a id="L172"></a> 172        {
-<a id="L173"></a> 173          Tool = sanitizeText (unwrap f.Tool) MaxToolNameLen
-<a id="L174"></a> 174          Kind = sanitizeText (string f.Kind) MaxKindLen
-<a id="L175"></a> 175          Count = max 0 f.Count
-<a id="L176"></a> 176          Reason = pickReason (unwrap f.Tool) (string f.Kind) f.LatestReason
-<a id="L177"></a> 177          Alternative = pickAlt f.LatestAlternative
-<a id="L178"></a> 178        })
-<a id="L179"></a> 179      RecommendedWorkItems = report.RecommendedWorkItems |&gt; List.map (fun w -&gt;
-<a id="L180"></a> 180        {
-<a id="L181"></a> 181          Title = sanitizeText w.Title MaxTextLen
-<a id="L182"></a> 182          TargetTool = w.TargetTool |&gt; Option.map (fun t -&gt; sanitizeText (unwrap t) MaxToolNameLen)
-<a id="L183"></a> 183          Reason = sanitizeText w.Reason MaxTextLen
-<a id="L184"></a> 184          SuggestedAction = sanitizeText w.SuggestedAction MaxTextLen
-<a id="L185"></a> 185        })
-<a id="L186"></a> 186    }
-<a id="L187"></a> 187  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSanitize</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// Sanitization for friction reports before they leave the user&#39;s machine.</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">///</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// This is the FIRST line of defense — the Cloudflare Worker re-applies</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// the same patterns as defense-in-depth, so a bug here can&#39;t leak raw</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// paths into R2. But if this module is correct, the user never even</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// sees &quot;what would be sent&quot; with sensitive data in it.</span>
+<a id="L9"></a><span class="ln">   9</span>  
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// Max length of a free-text field after sanitization. Matches the</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// server-side cap so the user&#39;s preview and the actual payload agree.</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">MaxTextLen</span> <span class="hljs-symbol">=</span> <span class="hljs-number">200</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">MaxAltLen</span> <span class="hljs-symbol">=</span> <span class="hljs-number">50</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">MaxToolNameLen</span> <span class="hljs-symbol">=</span> <span class="hljs-number">100</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">MaxBlockerLen</span> <span class="hljs-symbol">=</span> <span class="hljs-number">100</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">MaxKindLen</span> <span class="hljs-symbol">=</span> <span class="hljs-number">50</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">// Paths — non-greedy, stop at whitespace or common delimiters so</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">// surrounding text survives. The client is on Windows; the worker</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">// covers both for defense.</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">WindowsPathRegex</span> <span class="hljs-symbol">=</span>
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;[A-Za-z]:[\\\/](?:[^\\\/*??&quot;</span><span class="hljs-string">&quot;&lt;&gt;|\s]*[\\\/])*[^\\\/*??&quot;</span><span class="hljs-string">&quot;&lt;&gt;|\s]*&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">UncPathRegex</span> <span class="hljs-symbol">=</span>
+<a id="L27"></a><span class="ln">  27</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;\\\\[^\s\\/:*?&quot;</span><span class="hljs-string">&quot;&lt;&gt;|]+(?:\\[^\s\\/:*?&quot;</span><span class="hljs-string">&quot;&lt;&gt;|]+)+&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">// Any absolute path (or one under `~`), whatever its first directory: an allow list of top directories let `/work/...`,</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">// `/data/...` and `/src/...` through as written. A slash after a word, a dot, a colon or another slash is not the start of</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">// a path (`and/or`, `./rel`, a URL&#39;s `//host`), and neither is a slash followed by a space (`50 / 50`).</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">UnixPathRegex</span> <span class="hljs-symbol">=</span>
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;(?&lt;![\w.:/\\])~?\/[^\s/&#39;&quot;</span><span class="hljs-string">&quot;,&lt;&gt;]+(?:\/[^\s&#39;&quot;</span><span class="hljs-string">&quot;,&lt;&gt;]*)*&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Ipv4Regex</span> <span class="hljs-symbol">=</span>
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">EmailRegex</span> <span class="hljs-symbol">=</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span>)
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">// 8+ char hex. Shorter could be timestamps or other benign numbers.</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">SessionIdRegex</span> <span class="hljs-symbol">=</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;\b[a-f0-9]{8,40}\b&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Compiled</span> <span class="hljs-symbol">|||</span> <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">IgnoreCase</span>)
+<a id="L40"></a><span class="ln">  40</span>  
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> redactPaths (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> <span class="hljs-title">WindowsPathRegex</span>.<span class="hljs-title">Replace</span>(s, <span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> <span class="hljs-symbol">$</span><span class="hljs-string">&quot;{m.Value.[0]}:\&lt;path&gt;&quot;</span>)
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> <span class="hljs-title">UncPathRegex</span>.<span class="hljs-title">Replace</span>(s1, <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;\\\\&lt;path&gt;&quot;</span>)
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-title">UnixPathRegex</span>.<span class="hljs-title">Replace</span>(s2, <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;/&lt;path&gt;&quot;</span>)
+<a id="L45"></a><span class="ln">  45</span>  
+<a id="L46"></a><span class="ln">  46</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> redactIps (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">Ipv4Regex</span>.<span class="hljs-title">Replace</span>(s, <span class="hljs-string">&quot;&lt;ip&gt;&quot;</span>)
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> redactEmails (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">EmailRegex</span>.<span class="hljs-title">Replace</span>(s, <span class="hljs-string">&quot;&lt;email&gt;&quot;</span>)
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> redactSessionIds (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">SessionIdRegex</span>.<span class="hljs-title">Replace</span>(s, <span class="hljs-string">&quot;&lt;session-id&gt;&quot;</span>)
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>  <span class="hljs-comment">/// What a log line says about a piece of submitted source: its length and the first 12 hex digits of its SHA-256,</span>
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-comment">/// enough to tell two submissions apart and match one to a transcript, and nothing of what it says. People paste</span>
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-comment">/// connection strings and keys into a REPL, and the daemon log at Debug wrote every eval&#39;s source.</span>
+<a id="L53"></a><span class="ln">  53</span>  <span class="hljs-keyword">let</span> codeSummary (code<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-keyword">match</span> code <span class="hljs-keyword">with</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;0 chars&quot;</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-symbol">|</span> text <span class="hljs-symbol">-&gt;</span>
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-keyword">let</span> hash <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Security</span>.<span class="hljs-title">Cryptography</span>.<span class="hljs-title">SHA256</span>.<span class="hljs-title">HashData</span>(<span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> text)
+<a id="L58"></a><span class="ln">  58</span>      sprintf <span class="hljs-string">&quot;%d chars, sha256 %s&quot;</span> text.<span class="hljs-title">Length</span> (<span class="hljs-title">System</span>.<span class="hljs-title">Convert</span>.<span class="hljs-title">ToHexString</span>(hash).<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">12</span>).<span class="hljs-title">ToLowerInvariant</span>())
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-comment">/// Apply all redactions, trim, and cap to maxLen.</span>
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-keyword">let</span> sanitizeText (s<span class="hljs-symbol">:</span> string) (maxLen<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrEmpty</span> s <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-keyword">else</span>
+<a id="L64"></a><span class="ln">  64</span>      <span class="hljs-keyword">let</span> scrubbed <span class="hljs-symbol">=</span>
+<a id="L65"></a><span class="ln">  65</span>        s.<span class="hljs-title">Trim</span>()
+<a id="L66"></a><span class="ln">  66</span>        <span class="hljs-symbol">|&gt;</span> redactPaths
+<a id="L67"></a><span class="ln">  67</span>        <span class="hljs-symbol">|&gt;</span> redactIps
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-symbol">|&gt;</span> redactEmails
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-symbol">|&gt;</span> redactSessionIds
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-keyword">if</span> scrubbed.<span class="hljs-title">Length</span> <span class="hljs-symbol">&lt;=</span> maxLen <span class="hljs-keyword">then</span> scrubbed
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-comment">// Truncate to exactly maxLen including the ellipsis: [..maxLen-4] yields</span>
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-comment">// maxLen-3 chars (index maxLen-4 inclusive) + &quot;...&quot; = maxLen. Previously</span>
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-comment">// [..maxLen-2] produced maxLen+2 — an off-by-two that let oversized text</span>
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-comment">// past the documented cap (caught by the F# sanitizer property tests).</span>
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-keyword">else</span> scrubbed.[..maxLen <span class="hljs-symbol">-</span> <span class="hljs-number">4</span>] <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;...&quot;</span>
+<a id="L76"></a><span class="ln">  76</span>  
+<a id="L77"></a><span class="ln">  77</span>  <span class="hljs-comment">/// Unwrap a private-case smart wrapper to its underlying string.</span>
+<a id="L78"></a><span class="ln">  78</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> unwrap (tool<span class="hljs-symbol">:</span> <span class="hljs-title">ToolName</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">ToolName</span>.value tool
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>  <span class="hljs-comment">/// The shape we POST to the Worker. Lighter than the full FrictionReport</span>
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// (no Session field, no internal counts, no raw reasons).</span>
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">OutgoingReport</span> <span class="hljs-symbol">=</span> {
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-title">SchemaVersion</span><span class="hljs-symbol">:</span> int
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-title">SageFsVersion</span><span class="hljs-symbol">:</span> string
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-title">SubmittedAtUtc</span><span class="hljs-symbol">:</span> string
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-title">TotalEvents</span><span class="hljs-symbol">:</span> int
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-title">TotalFeedbackItems</span><span class="hljs-symbol">:</span> int
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-title">ToolsWithFriction</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingTool</span> list
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-title">TopBlockers</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingBlocker</span> list
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-title">FrequentTransitions</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingTransition</span> list
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-title">RecentFeedback</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingFeedback</span> list
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-title">RecommendedWorkItems</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingWorkItem</span> list
+<a id="L93"></a><span class="ln">  93</span>  }
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-keyword">and</span> <span class="hljs-title">OutgoingTool</span> <span class="hljs-symbol">=</span> {
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-title">Tool</span><span class="hljs-symbol">:</span> string
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-title">Invocations</span><span class="hljs-symbol">:</span> int
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-title">Blocked</span><span class="hljs-symbol">:</span> int
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-title">Abandoned</span><span class="hljs-symbol">:</span> int
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-title">ExplicitFeedback</span><span class="hljs-symbol">:</span> int
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-title">SuggestedFix</span><span class="hljs-symbol">:</span> string
+<a id="L101"></a><span class="ln"> 101</span>  }
+<a id="L102"></a><span class="ln"> 102</span>  <span class="hljs-keyword">and</span> <span class="hljs-title">OutgoingBlocker</span> <span class="hljs-symbol">=</span> {
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-title">Blocker</span><span class="hljs-symbol">:</span> string
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-title">Count</span><span class="hljs-symbol">:</span> int
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-title">AffectedTools</span><span class="hljs-symbol">:</span> string list
+<a id="L106"></a><span class="ln"> 106</span>  }
+<a id="L107"></a><span class="ln"> 107</span>  <span class="hljs-keyword">and</span> <span class="hljs-title">OutgoingTransition</span> <span class="hljs-symbol">=</span> {
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-title">From</span><span class="hljs-symbol">:</span> string
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-title">To</span><span class="hljs-symbol">:</span> string
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-title">Count</span><span class="hljs-symbol">:</span> int
+<a id="L111"></a><span class="ln"> 111</span>  }
+<a id="L112"></a><span class="ln"> 112</span>  <span class="hljs-keyword">and</span> <span class="hljs-title">OutgoingFeedback</span> <span class="hljs-symbol">=</span> {
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-title">Tool</span><span class="hljs-symbol">:</span> string
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-title">Kind</span><span class="hljs-symbol">:</span> string
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-title">Count</span><span class="hljs-symbol">:</span> int
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-title">Reason</span><span class="hljs-symbol">:</span> string
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-title">Alternative</span><span class="hljs-symbol">:</span> string option
+<a id="L118"></a><span class="ln"> 118</span>  }
+<a id="L119"></a><span class="ln"> 119</span>  <span class="hljs-keyword">and</span> <span class="hljs-title">OutgoingWorkItem</span> <span class="hljs-symbol">=</span> {
+<a id="L120"></a><span class="ln"> 120</span>    <span class="hljs-title">Title</span><span class="hljs-symbol">:</span> string
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-title">TargetTool</span><span class="hljs-symbol">:</span> string option
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-title">Reason</span><span class="hljs-symbol">:</span> string
+<a id="L123"></a><span class="ln"> 123</span>    <span class="hljs-title">SuggestedAction</span><span class="hljs-symbol">:</span> string
+<a id="L124"></a><span class="ln"> 124</span>  }
+<a id="L125"></a><span class="ln"> 125</span>  
+<a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-keyword">let</span> <span class="hljs-title">CurrentSchemaVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>
+<a id="L127"></a><span class="ln"> 127</span>  
+<a id="L128"></a><span class="ln"> 128</span>  <span class="hljs-comment">/// Build the outgoing report from the in-memory FrictionReport.</span>
+<a id="L129"></a><span class="ln"> 129</span>  <span class="hljs-comment">/// `reasons` is a map of (tool, kind) -&gt; user-edited reason text; if a</span>
+<a id="L130"></a><span class="ln"> 130</span>  <span class="hljs-comment">/// key is present, the user-edited text is used instead of the raw</span>
+<a id="L131"></a><span class="ln"> 131</span>  <span class="hljs-comment">/// `LatestReason` from the FrictionReport. This is the edit step in</span>
+<a id="L132"></a><span class="ln"> 132</span>  <span class="hljs-comment">/// the dashboard — the user can override each reason before sending.</span>
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-keyword">let</span> toOutgoing
+<a id="L134"></a><span class="ln"> 134</span>    (sageFsVersion<span class="hljs-symbol">:</span> string)
+<a id="L135"></a><span class="ln"> 135</span>    (report<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetry</span>.<span class="hljs-title">FrictionReport</span>)
+<a id="L136"></a><span class="ln"> 136</span>    (reasons<span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string <span class="hljs-symbol">*</span> string, string<span class="hljs-symbol">&gt;</span>)
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">OutgoingReport</span> <span class="hljs-symbol">=</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-keyword">let</span> pickReason (tool<span class="hljs-symbol">:</span> string) (kind<span class="hljs-symbol">:</span> string) (fallback<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind (tool, kind) reasons <span class="hljs-keyword">with</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> edited <span class="hljs-symbol">-&gt;</span> sanitizeText edited <span class="hljs-title">MaxTextLen</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> sanitizeText fallback <span class="hljs-title">MaxTextLen</span>
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-keyword">let</span> pickAlt (fallback<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">=</span>
+<a id="L143"></a><span class="ln"> 143</span>      fallback <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> sanitizeText s <span class="hljs-title">MaxAltLen</span>)
+<a id="L144"></a><span class="ln"> 144</span>    {
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-title">SchemaVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-title">CurrentSchemaVersion</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> sanitizeText sageFsVersion <span class="hljs-number">50</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-title">SubmittedAtUtc</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>)
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-title">TotalEvents</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> report.<span class="hljs-title">TotalEvents</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-title">TotalFeedbackItems</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> report.<span class="hljs-title">TotalFeedbackItems</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-title">ToolsWithFriction</span> <span class="hljs-symbol">=</span> report.<span class="hljs-title">HighestPriorityTools</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        {
+<a id="L152"></a><span class="ln"> 152</span>          <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> sanitizeText (unwrap t.<span class="hljs-title">Tool</span>) <span class="hljs-title">MaxToolNameLen</span>
+<a id="L153"></a><span class="ln"> 153</span>          <span class="hljs-title">Invocations</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> t.<span class="hljs-title">TotalInvocations</span>
+<a id="L154"></a><span class="ln"> 154</span>          <span class="hljs-title">Blocked</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> t.<span class="hljs-title">BlockedCount</span>
+<a id="L155"></a><span class="ln"> 155</span>          <span class="hljs-title">Abandoned</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> t.<span class="hljs-title">AbandonedCount</span>
+<a id="L156"></a><span class="ln"> 156</span>          <span class="hljs-title">ExplicitFeedback</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> t.<span class="hljs-title">ExplicitFeedbackCount</span>
+<a id="L157"></a><span class="ln"> 157</span>          <span class="hljs-title">SuggestedFix</span> <span class="hljs-symbol">=</span> sanitizeText t.<span class="hljs-title">SuggestedFixTarget</span> <span class="hljs-title">MaxTextLen</span>
+<a id="L158"></a><span class="ln"> 158</span>        })
+<a id="L159"></a><span class="ln"> 159</span>      <span class="hljs-title">TopBlockers</span> <span class="hljs-symbol">=</span> report.<span class="hljs-title">TopBlockers</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> b <span class="hljs-symbol">-&gt;</span>
+<a id="L160"></a><span class="ln"> 160</span>        {
+<a id="L161"></a><span class="ln"> 161</span>          <span class="hljs-title">Blocker</span> <span class="hljs-symbol">=</span> sanitizeText (string b.<span class="hljs-title">Blocker</span>) <span class="hljs-title">MaxBlockerLen</span>
+<a id="L162"></a><span class="ln"> 162</span>          <span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> b.<span class="hljs-title">Count</span>
+<a id="L163"></a><span class="ln"> 163</span>          <span class="hljs-title">AffectedTools</span> <span class="hljs-symbol">=</span> b.<span class="hljs-title">MostAffectedTools</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> sanitizeText (unwrap t) <span class="hljs-title">MaxToolNameLen</span>)
+<a id="L164"></a><span class="ln"> 164</span>        })
+<a id="L165"></a><span class="ln"> 165</span>      <span class="hljs-title">FrequentTransitions</span> <span class="hljs-symbol">=</span> report.<span class="hljs-title">FrequentTransitions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span>
+<a id="L166"></a><span class="ln"> 166</span>        {
+<a id="L167"></a><span class="ln"> 167</span>          <span class="hljs-title">From</span> <span class="hljs-symbol">=</span> sanitizeText (unwrap t.<span class="hljs-title">FromTool</span>) <span class="hljs-title">MaxToolNameLen</span>
+<a id="L168"></a><span class="ln"> 168</span>          <span class="hljs-title">To</span> <span class="hljs-symbol">=</span> sanitizeText (unwrap t.<span class="hljs-title">ToTool</span>) <span class="hljs-title">MaxToolNameLen</span>
+<a id="L169"></a><span class="ln"> 169</span>          <span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> t.<span class="hljs-title">Frequency</span>
+<a id="L170"></a><span class="ln"> 170</span>        })
+<a id="L171"></a><span class="ln"> 171</span>      <span class="hljs-title">RecentFeedback</span> <span class="hljs-symbol">=</span> report.<span class="hljs-title">RecentFeedback</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span>
+<a id="L172"></a><span class="ln"> 172</span>        {
+<a id="L173"></a><span class="ln"> 173</span>          <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> sanitizeText (unwrap f.<span class="hljs-title">Tool</span>) <span class="hljs-title">MaxToolNameLen</span>
+<a id="L174"></a><span class="ln"> 174</span>          <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> sanitizeText (string f.<span class="hljs-title">Kind</span>) <span class="hljs-title">MaxKindLen</span>
+<a id="L175"></a><span class="ln"> 175</span>          <span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> max <span class="hljs-number">0</span> f.<span class="hljs-title">Count</span>
+<a id="L176"></a><span class="ln"> 176</span>          <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> pickReason (unwrap f.<span class="hljs-title">Tool</span>) (string f.<span class="hljs-title">Kind</span>) f.<span class="hljs-title">LatestReason</span>
+<a id="L177"></a><span class="ln"> 177</span>          <span class="hljs-title">Alternative</span> <span class="hljs-symbol">=</span> pickAlt f.<span class="hljs-title">LatestAlternative</span>
+<a id="L178"></a><span class="ln"> 178</span>        })
+<a id="L179"></a><span class="ln"> 179</span>      <span class="hljs-title">RecommendedWorkItems</span> <span class="hljs-symbol">=</span> report.<span class="hljs-title">RecommendedWorkItems</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> w <span class="hljs-symbol">-&gt;</span>
+<a id="L180"></a><span class="ln"> 180</span>        {
+<a id="L181"></a><span class="ln"> 181</span>          <span class="hljs-title">Title</span> <span class="hljs-symbol">=</span> sanitizeText w.<span class="hljs-title">Title</span> <span class="hljs-title">MaxTextLen</span>
+<a id="L182"></a><span class="ln"> 182</span>          <span class="hljs-title">TargetTool</span> <span class="hljs-symbol">=</span> w.<span class="hljs-title">TargetTool</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> sanitizeText (unwrap t) <span class="hljs-title">MaxToolNameLen</span>)
+<a id="L183"></a><span class="ln"> 183</span>          <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> sanitizeText w.<span class="hljs-title">Reason</span> <span class="hljs-title">MaxTextLen</span>
+<a id="L184"></a><span class="ln"> 184</span>          <span class="hljs-title">SuggestedAction</span> <span class="hljs-symbol">=</span> sanitizeText w.<span class="hljs-title">SuggestedAction</span> <span class="hljs-title">MaxTextLen</span>
+<a id="L185"></a><span class="ln"> 185</span>        })
+<a id="L186"></a><span class="ln"> 186</span>    }
+<a id="L187"></a><span class="ln"> 187</span>  
 </pre></body></html>

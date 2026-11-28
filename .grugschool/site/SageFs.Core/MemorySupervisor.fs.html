@@ -1,217 +1,224 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/MemorySupervisor.fs</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/MemorySupervisor.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Core/MemorySupervisor.fs</h1>
-<pre>
-<a id="L1"></a>   1  namespace SageFs
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  open System
-<a id="L4"></a>   4  
-<a id="L5"></a>   5  /// A pure policy for shedding load before the daemon starves the machine.
-<a id="L6"></a>   6  /// Twice in one night the daemon&#39;s own RSS grew past 50GB of a 62GB box,
-<a id="L7"></a>   7  /// pinned a core, stopped answering HTTP, and starved every other process on
-<a id="L8"></a>   8  /// the machine until someone killed it by hand — while every session read
-<a id="L9"></a>   9  /// Ready and nothing in SageFs noticed. `HealthWatch`/`HealthAnomaly` are the
-<a id="L10"></a>  10  /// half that notices. This is the half that acts.
-<a id="L11"></a>  11  ///
-<a id="L12"></a>  12  /// Everything here is a pure function of a snapshot: the daemon&#39;s own RSS,
-<a id="L13"></a>  13  /// the machine&#39;s available memory, and what each session is doing right now.
-<a id="L14"></a>  14  /// The daemon (or a Simulation harness) supplies the snapshot and carries the
-<a id="L15"></a>  15  /// returned `MemoryPressure` forward as the next call&#39;s `current` — the only
-<a id="L16"></a>  16  /// state this module owns is that one enum, threaded by the caller exactly
-<a id="L17"></a>  17  /// like `HealthAnomaly.State` is. `MemoryPressure` is shared with job 5&#39;s
-<a id="L18"></a>  18  /// expensive-work lease (`ExpensiveWorkLease.fs`) — this module and that one
-<a id="L19"></a>  19  /// react to the identical reading, never two competing ones.
-<a id="L20"></a>  20  ///
-<a id="L21"></a>  21  /// THREE LEVELS, ESCALATING, WITH HYSTERESIS:
-<a id="L22"></a>  22  ///   - `Normal` — nothing to shed. Dead sessions are still reaped even here:
-<a id="L23"></a>  23  ///     freeing a session that is already gone has no downside at any
-<a id="L24"></a>  24  ///     pressure level, so reaping is not gated on `MemoryPressure` at all.
-<a id="L25"></a>  25  ///   - `Tight` — on top of reaping, idle (never active-viewed) sessions are
-<a id="L26"></a>  26  ///     stopped, oldest-idle first, until the level clears.
-<a id="L27"></a>  27  ///   - `Critical` — on top of both, new sessions are refused with a reason a
-<a id="L28"></a>  28  ///     caller can show a user or an agent.
-<a id="L29"></a>  29  /// Each tier&#39;s enter/exit thresholds are DIFFERENT (`ShedEnterFrac` &lt;
-<a id="L30"></a>  30  /// `ShedExitFrac`, `RefuseEnterFrac` &lt; `RefuseExitFrac`) — the same
-<a id="L31"></a>  31  /// breach/clear-with-a-dead-zone hysteresis `HealthAnomaly.fs` uses for its
-<a id="L32"></a>  32  /// CUSUM verdicts, for the same reason: a single threshold that available
-<a id="L33"></a>  33  /// memory happens to hover around would flap the level (and the actions it
-<a id="L34"></a>  34  /// drives) every sample. Two thresholds per tier mean a value has to
-<a id="L35"></a>  35  /// recover PAST the entry point, not just twitch above it, before the level
-<a id="L36"></a>  36  /// steps back down.
-<a id="L37"></a>  37  ///
-<a id="L38"></a>  38  /// WHAT THIS MODULE NEVER DOES: it never proposes stopping a session the
-<a id="L39"></a>  39  /// caller marks `IsUserActive` — the session currently being viewed or
-<a id="L40"></a>  40  /// evaluated. If every session is active, `Tight`/`Critical` still refuse
-<a id="L41"></a>  41  /// new work and still reap the dead, but idle-shedding contributes nothing;
-<a id="L42"></a>  42  /// the daemon degrades honestly (refusing new sessions, saying why) rather
-<a id="L43"></a>  43  /// than silently killing the one thing the user is looking at.
-<a id="L44"></a>  44  module MemorySupervisor =
-<a id="L45"></a>  45  
-<a id="L46"></a>  46    /// Every fraction here is `available / total` machine memory — scale-free,
-<a id="L47"></a>  47    /// so the same thresholds apply whether the box has 16GB or 512GB.
-<a id="L48"></a>  48    type Thresholds = {
-<a id="L49"></a>  49      /// At or below this fraction, start shedding idle sessions.
-<a id="L50"></a>  50      ShedEnterFrac: float
-<a id="L51"></a>  51      /// At or above this fraction, stop shedding — must exceed `ShedEnterFrac`.
-<a id="L52"></a>  52      ShedExitFrac: float
-<a id="L53"></a>  53      /// At or below this fraction, refuse new sessions outright.
-<a id="L54"></a>  54      RefuseEnterFrac: float
-<a id="L55"></a>  55      /// At or above this fraction, resume admitting — must exceed `RefuseEnterFrac`.
-<a id="L56"></a>  56      RefuseExitFrac: float
-<a id="L57"></a>  57      /// A session counts as idle-shedding-eligible once it has gone this long
-<a id="L58"></a>  58      /// without activity.
-<a id="L59"></a>  59      IdleAfter: TimeSpan
-<a id="L60"></a>  60    }
-<a id="L61"></a>  61  
-<a id="L62"></a>  62    /// 20%/30%/8%/15% available, 30 minutes idle. Conservative on the refusal
-<a id="L63"></a>  63    /// side deliberately: refusing a session is the most user-visible action
-<a id="L64"></a>  64    /// this policy takes, so it only fires once memory is genuinely tight
-<a id="L65"></a>  65    /// (under 8% available, and not resumed until back above 15%) — well
-<a id="L66"></a>  66    /// before a machine with real headroom would ever see it, but early
-<a id="L67"></a>  67    /// enough that the daemon degrades on its own terms instead of the OOM
-<a id="L68"></a>  68    /// killer choosing for it.
-<a id="L69"></a>  69    let defaultThresholds : Thresholds = {
-<a id="L70"></a>  70      ShedEnterFrac = 0.20
-<a id="L71"></a>  71      ShedExitFrac = 0.30
-<a id="L72"></a>  72      RefuseEnterFrac = 0.08
-<a id="L73"></a>  73      RefuseExitFrac = 0.15
-<a id="L74"></a>  74      IdleAfter = Timeouts.memoryIdleShedAfter
-<a id="L75"></a>  75    }
-<a id="L76"></a>  76  
-<a id="L77"></a>  77    /// Delegates to the shared `MemoryPressure.nextFromAvailableFrac` — the
-<a id="L78"></a>  78    /// SAME hysteresis job 5&#39;s expensive-work lease reads, just addressed by
-<a id="L79"></a>  79    /// this module&#39;s own field names (`ShedEnterFrac`/`RefuseEnterFrac`
-<a id="L80"></a>  80    /// instead of `TightEnterFrac`/`CriticalEnterFrac`) so this module&#39;s
-<a id="L81"></a>  81    /// already-tuned, already-tested `Thresholds` record didn&#39;t need to change
-<a id="L82"></a>  82    /// shape for the shared type underneath it to change name.
-<a id="L83"></a>  83    let nextLevel (t: Thresholds) (current: MemoryPressure) (availableFrac: float) : MemoryPressure =
-<a id="L84"></a>  84      MemoryPressure.nextFromAvailableFrac
-<a id="L85"></a>  85        { TightEnterFrac = t.ShedEnterFrac
-<a id="L86"></a>  86          TightExitFrac = t.ShedExitFrac
-<a id="L87"></a>  87          CriticalEnterFrac = t.RefuseEnterFrac
-<a id="L88"></a>  88          CriticalExitFrac = t.RefuseExitFrac }
-<a id="L89"></a>  89        current
-<a id="L90"></a>  90        availableFrac
-<a id="L91"></a>  91  
-<a id="L92"></a>  92    /// What a session is doing, for shedding purposes only — NOT the full
-<a id="L93"></a>  93    /// `SessionLifecycleStatus`. `Dead` covers both `Faulted` and `Stopped`
-<a id="L94"></a>  94    /// (see `WorkerProtocol.SessionLifecycleStatus.isDead`): no live worker,
-<a id="L95"></a>  95    /// nothing coming back on its own, safe to reap regardless of pressure.
-<a id="L96"></a>  96    [&lt;RequireQualifiedAccess&gt;]
-<a id="L97"></a>  97    type SessionMemoryStatus =
-<a id="L98"></a>  98      | Active
-<a id="L99"></a>  99      | Idle of idleFor: TimeSpan
-<a id="L100"></a> 100      | Dead
-<a id="L101"></a> 101  
-<a id="L102"></a> 102    type SessionSnapshot = {
-<a id="L103"></a> 103      Id: string
-<a id="L104"></a> 104      Status: SessionMemoryStatus
-<a id="L105"></a> 105      /// True for the session currently being viewed or evaluated — never a
-<a id="L106"></a> 106      /// shedding target, at any pressure level. See the module doc comment.
-<a id="L107"></a> 107      IsUserActive: bool
-<a id="L108"></a> 108    }
-<a id="L109"></a> 109  
-<a id="L110"></a> 110    type MachineStats = {
-<a id="L111"></a> 111      DaemonRssBytes: int64
-<a id="L112"></a> 112      MachineAvailableBytes: int64
-<a id="L113"></a> 113      MachineTotalBytes: int64
-<a id="L114"></a> 114    }
-<a id="L115"></a> 115  
-<a id="L116"></a> 116    /// One action this policy can prescribe. The caller executes these; this
-<a id="L117"></a> 117    /// module only ever decides, never touches a process or a session itself.
-<a id="L118"></a> 118    [&lt;RequireQualifiedAccess&gt;]
-<a id="L119"></a> 119    type ShedAction =
-<a id="L120"></a> 120      /// Release retained state for sessions that are already gone — always
-<a id="L121"></a> 121      /// safe, at any pressure level.
-<a id="L122"></a> 122      | ReapDeadSessions of ids: string list
-<a id="L123"></a> 123      /// Stop these sessions, oldest-idle first — only ever non-active ones.
-<a id="L124"></a> 124      | StopIdleSessions of ids: string list
-<a id="L125"></a> 125      /// Refuse a new session outright, with a reason fit to show a user or an
-<a id="L126"></a> 126      /// agent (this IS the &quot;clear reason&quot; every refusal must carry).
-<a id="L127"></a> 127      | RefuseNewSessions of reason: string
-<a id="L128"></a> 128  
-<a id="L129"></a> 129    type Decision = {
-<a id="L130"></a> 130      Level: MemoryPressure
-<a id="L131"></a> 131      /// In application order: reap, then stop, then refuse. Empty when there
-<a id="L132"></a> 132      /// is nothing to do at all (no dead sessions, `Normal` level).
-<a id="L133"></a> 133      Actions: ShedAction list
-<a id="L134"></a> 134      /// Present exactly when `Actions` is non-empty — the evidence a health
-<a id="L135"></a> 135      /// payload or a log line should carry alongside any of them.
-<a id="L136"></a> 136      Reason: string option
-<a id="L137"></a> 137    }
-<a id="L138"></a> 138  
-<a id="L139"></a> 139    let private availableFracOf (m: MachineStats) : float =
-<a id="L140"></a> 140      match m.MachineTotalBytes with
-<a id="L141"></a> 141      | 0L -&gt; 1.0
-<a id="L142"></a> 142      | total -&gt; float m.MachineAvailableBytes / float total
-<a id="L143"></a> 143  
-<a id="L144"></a> 144    let private idleDurationOf =
-<a id="L145"></a> 145      function
-<a id="L146"></a> 146      | SessionMemoryStatus.Idle d -&gt; Some d
-<a id="L147"></a> 147      | SessionMemoryStatus.Active
-<a id="L148"></a> 148      | SessionMemoryStatus.Dead -&gt; None
-<a id="L149"></a> 149  
-<a id="L150"></a> 150    /// The one decision function. Pure: same `current`, `m`, `sessions` in,
-<a id="L151"></a> 151    /// same `Decision` out, every time — replayable and DST-able exactly like
-<a id="L152"></a> 152    /// `HealthAnomaly.step`.
-<a id="L153"></a> 153    /// `step` with a floor under the level: what the daemon&#39;s OWN footprint says (`MemoryPressure.ofFootprint`) and why.
-<a id="L154"></a> 154    /// The level is the worse of that and the machine&#39;s, so a daemon whose heap sits at the limit the GC may commit,
-<a id="L155"></a> 155    /// or whose heap is mostly swapped out, refuses new sessions with a reason while the machine still has room.
-<a id="L156"></a> 156    let stepWithFloor (t: Thresholds) (floor: MemoryPressure) (floorWhy: string) (current: MemoryPressure) (m: MachineStats) (sessions: SessionSnapshot list) : Decision =
-<a id="L157"></a> 157      let availableFrac = availableFracOf m
-<a id="L158"></a> 158      let machineLevel = nextLevel t current availableFrac
-<a id="L159"></a> 159      let level = MemoryPressure.worseOf machineLevel floor
-<a id="L160"></a> 160  
-<a id="L161"></a> 161      // Reaping is NOT gated on level: a dead session&#39;s retained state is
-<a id="L162"></a> 162      // never worth keeping, whether the box is starving or has 90% free.
-<a id="L163"></a> 163      let deadIds =
-<a id="L164"></a> 164        sessions
-<a id="L165"></a> 165        |&gt; List.filter (fun s -&gt; s.Status = SessionMemoryStatus.Dead)
-<a id="L166"></a> 166        |&gt; List.map (fun s -&gt; s.Id)
-<a id="L167"></a> 167      let reap =
-<a id="L168"></a> 168        match deadIds with
-<a id="L169"></a> 169        | [] -&gt; []
-<a id="L170"></a> 170        | ids -&gt; [ ShedAction.ReapDeadSessions ids ]
-<a id="L171"></a> 171  
-<a id="L172"></a> 172      // Oldest-idle-first, and never a session the caller marked active.
-<a id="L173"></a> 173      let idleOldestFirst =
-<a id="L174"></a> 174        sessions
-<a id="L175"></a> 175        |&gt; List.filter (fun s -&gt; not s.IsUserActive)
-<a id="L176"></a> 176        |&gt; List.choose (fun s -&gt;
-<a id="L177"></a> 177          idleDurationOf s.Status
-<a id="L178"></a> 178          |&gt; Option.filter (fun idleFor -&gt; idleFor &gt;= t.IdleAfter)
-<a id="L179"></a> 179          |&gt; Option.map (fun idleFor -&gt; s.Id, idleFor))
-<a id="L180"></a> 180        |&gt; List.sortByDescending snd
-<a id="L181"></a> 181        |&gt; List.map fst
-<a id="L182"></a> 182  
-<a id="L183"></a> 183      let stop =
-<a id="L184"></a> 184        match level with
-<a id="L185"></a> 185        | MemoryPressure.Tight
-<a id="L186"></a> 186        | MemoryPressure.Critical when not idleOldestFirst.IsEmpty -&gt; [ ShedAction.StopIdleSessions idleOldestFirst ]
-<a id="L187"></a> 187        | _ -&gt; []
-<a id="L188"></a> 188  
-<a id="L189"></a> 189      let refuse =
-<a id="L190"></a> 190        match level with
-<a id="L191"></a> 191        | MemoryPressure.Critical when machineLevel &lt;&gt; MemoryPressure.Critical -&gt;
-<a id="L192"></a> 192          [ ShedAction.RefuseNewSessions(sprintf &quot;%s — stop unused sessions, or restart the daemon once its work is saved, and retry&quot; floorWhy) ]
-<a id="L193"></a> 193        | MemoryPressure.Critical -&gt;
-<a id="L194"></a> 194          [ ShedAction.RefuseNewSessions(
-<a id="L195"></a> 195              sprintf
-<a id="L196"></a> 196                &quot;%.1f%% of machine memory available (at or below the %.0f%% floor) — wait for memory to free up or stop unused sessions and retry&quot;
-<a id="L197"></a> 197                (availableFrac * 100.0)
-<a id="L198"></a> 198                (t.RefuseEnterFrac * 100.0)
-<a id="L199"></a> 199            ) ]
-<a id="L200"></a> 200        | _ -&gt; []
-<a id="L201"></a> 201  
-<a id="L202"></a> 202      let actions = reap @ stop @ refuse
-<a id="L203"></a> 203      let reason =
-<a id="L204"></a> 204        match actions with
-<a id="L205"></a> 205        | [] -&gt; None
-<a id="L206"></a> 206        | _ -&gt; Some(sprintf &quot;memory pressure level=%A, %.1f%% of machine memory available&quot; level (availableFrac * 100.0))
-<a id="L207"></a> 207      { Level = level; Actions = actions; Reason = reason }
-<a id="L208"></a> 208  
-<a id="L209"></a> 209    /// The machine-only decision: no floor from the daemon&#39;s own footprint.
-<a id="L210"></a> 210    let step (t: Thresholds) (current: MemoryPressure) (m: MachineStats) (sessions: SessionSnapshot list) : Decision =
-<a id="L211"></a> 211      stepWithFloor t MemoryPressure.Normal &quot;&quot; current m sessions
-<a id="L212"></a> 212  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// A pure policy for shedding load before the daemon starves the machine.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// Twice in one night the daemon&#39;s own RSS grew past 50GB of a 62GB box,</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// pinned a core, stopped answering HTTP, and starved every other process on</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// the machine until someone killed it by hand — while every session read</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// Ready and nothing in SageFs noticed. `HealthWatch`/`HealthAnomaly` are the</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// half that notices. This is the half that acts.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">///</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// Everything here is a pure function of a snapshot: the daemon&#39;s own RSS,</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// the machine&#39;s available memory, and what each session is doing right now.</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// The daemon (or a Simulation harness) supplies the snapshot and carries the</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// returned `MemoryPressure` forward as the next call&#39;s `current` — the only</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// state this module owns is that one enum, threaded by the caller exactly</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// like `HealthAnomaly.State` is. `MemoryPressure` is shared with job 5&#39;s</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">/// expensive-work lease (`ExpensiveWorkLease.fs`) — this module and that one</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">/// react to the identical reading, never two competing ones.</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">///</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// THREE LEVELS, ESCALATING, WITH HYSTERESIS:</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">///   - `Normal` — nothing to shed. Dead sessions are still reaped even here:</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">///     freeing a session that is already gone has no downside at any</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">///     pressure level, so reaping is not gated on `MemoryPressure` at all.</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">///   - `Tight` — on top of reaping, idle (never active-viewed) sessions are</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">///     stopped, oldest-idle first, until the level clears.</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">///   - `Critical` — on top of both, new sessions are refused with a reason a</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">///     caller can show a user or an agent.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">/// Each tier&#39;s enter/exit thresholds are DIFFERENT (`ShedEnterFrac` &lt;</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// `ShedExitFrac`, `RefuseEnterFrac` &lt; `RefuseExitFrac`) — the same</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// breach/clear-with-a-dead-zone hysteresis `HealthAnomaly.fs` uses for its</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// CUSUM verdicts, for the same reason: a single threshold that available</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// memory happens to hover around would flap the level (and the actions it</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">/// drives) every sample. Two thresholds per tier mean a value has to</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// recover PAST the entry point, not just twitch above it, before the level</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">/// steps back down.</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">///</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">/// WHAT THIS MODULE NEVER DOES: it never proposes stopping a session the</span>
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">/// caller marks `IsUserActive` — the session currently being viewed or</span>
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-comment">/// evaluated. If every session is active, `Tight`/`Critical` still refuse</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-comment">/// new work and still reap the dead, but idle-shedding contributes nothing;</span>
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-comment">/// the daemon degrades honestly (refusing new sessions, saying why) rather</span>
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-comment">/// than silently killing the one thing the user is looking at.</span>
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">MemorySupervisor</span> <span class="hljs-symbol">=</span>
+<a id="L45"></a><span class="ln">  45</span>  
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-comment">/// Every fraction here is `available / total` machine memory — scale-free,</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-comment">/// so the same thresholds apply whether the box has 16GB or 512GB.</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Thresholds</span> <span class="hljs-symbol">=</span> {
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-comment">/// At or below this fraction, start shedding idle sessions.</span>
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-title">ShedEnterFrac</span><span class="hljs-symbol">:</span> float
+<a id="L51"></a><span class="ln">  51</span>      <span class="hljs-comment">/// At or above this fraction, stop shedding — must exceed `ShedEnterFrac`.</span>
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-title">ShedExitFrac</span><span class="hljs-symbol">:</span> float
+<a id="L53"></a><span class="ln">  53</span>      <span class="hljs-comment">/// At or below this fraction, refuse new sessions outright.</span>
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-title">RefuseEnterFrac</span><span class="hljs-symbol">:</span> float
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-comment">/// At or above this fraction, resume admitting — must exceed `RefuseEnterFrac`.</span>
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-title">RefuseExitFrac</span><span class="hljs-symbol">:</span> float
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-comment">/// A session counts as idle-shedding-eligible once it has gone this long</span>
+<a id="L58"></a><span class="ln">  58</span>      <span class="hljs-comment">/// without activity.</span>
+<a id="L59"></a><span class="ln">  59</span>      <span class="hljs-title">IdleAfter</span><span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L60"></a><span class="ln">  60</span>    }
+<a id="L61"></a><span class="ln">  61</span>  
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// 20%/30%/8%/15% available, 30 minutes idle. Conservative on the refusal</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-comment">/// side deliberately: refusing a session is the most user-visible action</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-comment">/// this policy takes, so it only fires once memory is genuinely tight</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-comment">/// (under 8% available, and not resumed until back above 15%) — well</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-comment">/// before a machine with real headroom would ever see it, but early</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-comment">/// enough that the daemon degrades on its own terms instead of the OOM</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-comment">/// killer choosing for it.</span>
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-keyword">let</span> defaultThresholds <span class="hljs-symbol">:</span> <span class="hljs-title">Thresholds</span> <span class="hljs-symbol">=</span> {
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-title">ShedEnterFrac</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0.20</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-title">ShedExitFrac</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0.30</span>
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-title">RefuseEnterFrac</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0.08</span>
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-title">RefuseExitFrac</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0.15</span>
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-title">IdleAfter</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Timeouts</span>.memoryIdleShedAfter
+<a id="L75"></a><span class="ln">  75</span>    }
+<a id="L76"></a><span class="ln">  76</span>  
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-comment">/// Delegates to the shared `MemoryPressure.nextFromAvailableFrac` — the</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-comment">/// SAME hysteresis job 5&#39;s expensive-work lease reads, just addressed by</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-comment">/// this module&#39;s own field names (`ShedEnterFrac`/`RefuseEnterFrac`</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-comment">/// instead of `TightEnterFrac`/`CriticalEnterFrac`) so this module&#39;s</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-comment">/// already-tuned, already-tested `Thresholds` record didn&#39;t need to change</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-comment">/// shape for the shared type underneath it to change name.</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-keyword">let</span> nextLevel (t<span class="hljs-symbol">:</span> <span class="hljs-title">Thresholds</span>) (current<span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span>) (availableFrac<span class="hljs-symbol">:</span> float) <span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span> <span class="hljs-symbol">=</span>
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-title">MemoryPressure</span>.nextFromAvailableFrac
+<a id="L85"></a><span class="ln">  85</span>        { <span class="hljs-title">TightEnterFrac</span> <span class="hljs-symbol">=</span> t.<span class="hljs-title">ShedEnterFrac</span>
+<a id="L86"></a><span class="ln">  86</span>          <span class="hljs-title">TightExitFrac</span> <span class="hljs-symbol">=</span> t.<span class="hljs-title">ShedExitFrac</span>
+<a id="L87"></a><span class="ln">  87</span>          <span class="hljs-title">CriticalEnterFrac</span> <span class="hljs-symbol">=</span> t.<span class="hljs-title">RefuseEnterFrac</span>
+<a id="L88"></a><span class="ln">  88</span>          <span class="hljs-title">CriticalExitFrac</span> <span class="hljs-symbol">=</span> t.<span class="hljs-title">RefuseExitFrac</span> }
+<a id="L89"></a><span class="ln">  89</span>        current
+<a id="L90"></a><span class="ln">  90</span>        availableFrac
+<a id="L91"></a><span class="ln">  91</span>  
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">/// What a session is doing, for shedding purposes only — NOT the full</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-comment">/// `SessionLifecycleStatus`. `Dead` covers both `Faulted` and `Stopped`</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-comment">/// (see `WorkerProtocol.SessionLifecycleStatus.isDead`): no live worker,</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-comment">/// nothing coming back on its own, safe to reap regardless of pressure.</span>
+<a id="L96"></a><span class="ln">  96</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">SessionMemoryStatus</span> <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Active</span>
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Idle</span> <span class="hljs-keyword">of</span> idleFor<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Dead</span>
+<a id="L101"></a><span class="ln"> 101</span>  
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">SessionSnapshot</span> <span class="hljs-symbol">=</span> {
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> string
+<a id="L104"></a><span class="ln"> 104</span>      <span class="hljs-title">Status</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionMemoryStatus</span>
+<a id="L105"></a><span class="ln"> 105</span>      <span class="hljs-comment">/// True for the session currently being viewed or evaluated — never a</span>
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-comment">/// shedding target, at any pressure level. See the module doc comment.</span>
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-title">IsUserActive</span><span class="hljs-symbol">:</span> bool
+<a id="L108"></a><span class="ln"> 108</span>    }
+<a id="L109"></a><span class="ln"> 109</span>  
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">MachineStats</span> <span class="hljs-symbol">=</span> {
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-title">DaemonRssBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-title">MachineAvailableBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-title">MachineTotalBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L114"></a><span class="ln"> 114</span>    }
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-comment">/// One action this policy can prescribe. The caller executes these; this</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-comment">/// module only ever decides, never touches a process or a session itself.</span>
+<a id="L118"></a><span class="ln"> 118</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ShedAction</span> <span class="hljs-symbol">=</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-comment">/// Release retained state for sessions that are already gone — always</span>
+<a id="L121"></a><span class="ln"> 121</span>      <span class="hljs-comment">/// safe, at any pressure level.</span>
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReapDeadSessions</span> <span class="hljs-keyword">of</span> ids<span class="hljs-symbol">:</span> string list
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-comment">/// Stop these sessions, oldest-idle first — only ever non-active ones.</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StopIdleSessions</span> <span class="hljs-keyword">of</span> ids<span class="hljs-symbol">:</span> string list
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-comment">/// Refuse a new session outright, with a reason fit to show a user or an</span>
+<a id="L126"></a><span class="ln"> 126</span>      <span class="hljs-comment">/// agent (this IS the &quot;clear reason&quot; every refusal must carry).</span>
+<a id="L127"></a><span class="ln"> 127</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RefuseNewSessions</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Decision</span> <span class="hljs-symbol">=</span> {
+<a id="L130"></a><span class="ln"> 130</span>      <span class="hljs-title">Level</span><span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span>
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-comment">/// In application order: reap, then stop, then refuse. Empty when there</span>
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-comment">/// is nothing to do at all (no dead sessions, `Normal` level).</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-title">Actions</span><span class="hljs-symbol">:</span> <span class="hljs-title">ShedAction</span> list
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-comment">/// Present exactly when `Actions` is non-empty — the evidence a health</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-comment">/// payload or a log line should carry alongside any of them.</span>
+<a id="L136"></a><span class="ln"> 136</span>      <span class="hljs-title">Reason</span><span class="hljs-symbol">:</span> string option
+<a id="L137"></a><span class="ln"> 137</span>    }
+<a id="L138"></a><span class="ln"> 138</span>  
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> availableFracOf (m<span class="hljs-symbol">:</span> <span class="hljs-title">MachineStats</span>) <span class="hljs-symbol">:</span> float <span class="hljs-symbol">=</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">MachineTotalBytes</span> <span class="hljs-keyword">with</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0L</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1.0</span>
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-symbol">|</span> total <span class="hljs-symbol">-&gt;</span> float m.<span class="hljs-title">MachineAvailableBytes</span> <span class="hljs-symbol">/</span> float total
+<a id="L143"></a><span class="ln"> 143</span>  
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> idleDurationOf <span class="hljs-symbol">=</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-keyword">function</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionMemoryStatus</span>.<span class="hljs-title">Idle</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> d
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionMemoryStatus</span>.<span class="hljs-title">Active</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionMemoryStatus</span>.<span class="hljs-title">Dead</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">/// The one decision function. Pure: same `current`, `m`, `sessions` in,</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-comment">/// same `Decision` out, every time — replayable and DST-able exactly like</span>
+<a id="L152"></a><span class="ln"> 152</span>    <span class="hljs-comment">/// `HealthAnomaly.step`.</span>
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-comment">/// `step` with a floor under the level: what the daemon&#39;s OWN footprint says (`MemoryPressure.ofFootprint`) and why.</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-comment">/// The level is the worse of that and the machine&#39;s, so a daemon whose heap sits at the limit the GC may commit,</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-comment">/// or whose heap is mostly swapped out, refuses new sessions with a reason while the machine still has room.</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> stepWithFloor (t<span class="hljs-symbol">:</span> <span class="hljs-title">Thresholds</span>) (floor<span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span>) (floorWhy<span class="hljs-symbol">:</span> string) (current<span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span>) (m<span class="hljs-symbol">:</span> <span class="hljs-title">MachineStats</span>) (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">SessionSnapshot</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Decision</span> <span class="hljs-symbol">=</span>
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-keyword">let</span> availableFrac <span class="hljs-symbol">=</span> availableFracOf m
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-keyword">let</span> machineLevel <span class="hljs-symbol">=</span> nextLevel t current availableFrac
+<a id="L159"></a><span class="ln"> 159</span>      <span class="hljs-keyword">let</span> level <span class="hljs-symbol">=</span> <span class="hljs-title">MemoryPressure</span>.worseOf machineLevel floor
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>      <span class="hljs-comment">// Reaping is NOT gated on level: a dead session&#39;s retained state is</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-comment">// never worth keeping, whether the box is starving or has 90% free.</span>
+<a id="L163"></a><span class="ln"> 163</span>      <span class="hljs-keyword">let</span> deadIds <span class="hljs-symbol">=</span>
+<a id="L164"></a><span class="ln"> 164</span>        sessions
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMemoryStatus</span>.<span class="hljs-title">Dead</span>)
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>)
+<a id="L167"></a><span class="ln"> 167</span>      <span class="hljs-keyword">let</span> reap <span class="hljs-symbol">=</span>
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">match</span> deadIds <span class="hljs-keyword">with</span>
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-symbol">|</span> ids <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">ShedAction</span>.<span class="hljs-title">ReapDeadSessions</span> ids ]
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>      <span class="hljs-comment">// Oldest-idle-first, and never a session the caller marked active.</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-keyword">let</span> idleOldestFirst <span class="hljs-symbol">=</span>
+<a id="L174"></a><span class="ln"> 174</span>        sessions
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> s.<span class="hljs-title">IsUserActive</span>)
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L177"></a><span class="ln"> 177</span>          idleDurationOf s.<span class="hljs-title">Status</span>
+<a id="L178"></a><span class="ln"> 178</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.filter (<span class="hljs-keyword">fun</span> idleFor <span class="hljs-symbol">-&gt;</span> idleFor <span class="hljs-symbol">&gt;=</span> t.<span class="hljs-title">IdleAfter</span>)
+<a id="L179"></a><span class="ln"> 179</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> idleFor <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>, idleFor))
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sortByDescending snd
+<a id="L181"></a><span class="ln"> 181</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst
+<a id="L182"></a><span class="ln"> 182</span>  
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-keyword">let</span> stop <span class="hljs-symbol">=</span>
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-keyword">match</span> level <span class="hljs-keyword">with</span>
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Tight</span>
+<a id="L186"></a><span class="ln"> 186</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Critical</span> <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> idleOldestFirst.<span class="hljs-title">IsEmpty</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">ShedAction</span>.<span class="hljs-title">StopIdleSessions</span> idleOldestFirst ]
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L188"></a><span class="ln"> 188</span>  
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-keyword">let</span> refuse <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>        <span class="hljs-keyword">match</span> level <span class="hljs-keyword">with</span>
+<a id="L191"></a><span class="ln"> 191</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Critical</span> <span class="hljs-keyword">when</span> machineLevel <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Critical</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L192"></a><span class="ln"> 192</span>          [ <span class="hljs-title">ShedAction</span>.<span class="hljs-title">RefuseNewSessions</span>(sprintf <span class="hljs-string">&quot;%s — stop unused sessions, or restart the daemon once its work is saved, and retry&quot;</span> floorWhy) ]
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Critical</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L194"></a><span class="ln"> 194</span>          [ <span class="hljs-title">ShedAction</span>.<span class="hljs-title">RefuseNewSessions</span>(
+<a id="L195"></a><span class="ln"> 195</span>              sprintf
+<a id="L196"></a><span class="ln"> 196</span>                <span class="hljs-string">&quot;%.1f%% of machine memory available (at or below the %.0f%% floor) — wait for memory to free up or stop unused sessions and retry&quot;</span>
+<a id="L197"></a><span class="ln"> 197</span>                (availableFrac <span class="hljs-symbol">*</span> <span class="hljs-number">100.0</span>)
+<a id="L198"></a><span class="ln"> 198</span>                (t.<span class="hljs-title">RefuseEnterFrac</span> <span class="hljs-symbol">*</span> <span class="hljs-number">100.0</span>)
+<a id="L199"></a><span class="ln"> 199</span>            ) ]
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L201"></a><span class="ln"> 201</span>  
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-keyword">let</span> actions <span class="hljs-symbol">=</span> reap <span class="hljs-symbol">@</span> stop <span class="hljs-symbol">@</span> refuse
+<a id="L203"></a><span class="ln"> 203</span>      <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span>
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-keyword">match</span> actions <span class="hljs-keyword">with</span>
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L206"></a><span class="ln"> 206</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(sprintf <span class="hljs-string">&quot;memory pressure level=%A, %.1f%% of machine memory available&quot;</span> level (availableFrac <span class="hljs-symbol">*</span> <span class="hljs-number">100.0</span>))
+<a id="L207"></a><span class="ln"> 207</span>      { <span class="hljs-title">Level</span> <span class="hljs-symbol">=</span> level; <span class="hljs-title">Actions</span> <span class="hljs-symbol">=</span> actions; <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> reason }
+<a id="L208"></a><span class="ln"> 208</span>  
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-comment">/// The machine-only decision: no floor from the daemon&#39;s own footprint.</span>
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-keyword">let</span> step (t<span class="hljs-symbol">:</span> <span class="hljs-title">Thresholds</span>) (current<span class="hljs-symbol">:</span> <span class="hljs-title">MemoryPressure</span>) (m<span class="hljs-symbol">:</span> <span class="hljs-title">MachineStats</span>) (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">SessionSnapshot</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Decision</span> <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>      stepWithFloor t <span class="hljs-title">MemoryPressure</span>.<span class="hljs-title">Normal</span> <span class="hljs-string">&quot;&quot;</span> current m sessions
+<a id="L212"></a><span class="ln"> 212</span>  
 </pre></body></html>
