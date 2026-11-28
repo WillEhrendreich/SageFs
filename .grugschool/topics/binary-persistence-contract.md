@@ -11,6 +11,10 @@ tools: proof, grill, quiz-why
 
 ## why
 
+
+<details>
+<summary>reference: the persistence contract in full</summary>
+
 ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (docs/architecture-decisions.md:9#Today). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache, SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest).
 
 the decisive line is SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.
@@ -148,9 +152,12 @@ sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
         sprintf "%s.corrupt.%d" path (System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
       try
         System.IO.File.Move(path, backupPath)
+
 ```
 
 the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (docs/architecture-decisions.md:84#opaque). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.
+
+</details>
 
 ## what breaks
 

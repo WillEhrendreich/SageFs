@@ -51,6 +51,8 @@
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/FsiProtocolTests.fs</code>:</p><ul><li>reflection in 8 places (line 54, 56, 57 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
+<details>
+<summary>reference: the wire contract in full</summary>
 <p>the host runs user code beside as little SageFs as possible. FsiProtocol.fs therefore compiles into both processes and may reference only the BCL and FSharp.Core (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L3"><code>SageFs.FsiHost/FsiProtocol.fs:3#BCL</code></a>). Request and Response are the protocol's only message definition, from EvalConfig's host-only evaluation to Ready's runtime and core pair (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L139"><code>SageFs.FsiHost/FsiProtocol.fs:139#daemon</code></a>, <a href="SageFs.FsiHost/FsiProtocol.fs.html#L192"><code>SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore</code></a>). the generic codec reads those types, so a new case or field changes both directions together.</p>
 <p>the codec refuses a type it cannot carry before the host starts. checkSupported walks Request and Response through strings, integers, booleans, dates, durations, lists, arrays, records and unions (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L281"><code>SageFs.FsiHost/FsiProtocol.fs:281#Proves</code></a>). an unsupported member becomes NotRepresentable, so the failure arrives during the proof instead of during a user's reply.</p>
 <p>the decisive line is <a href="SageFs.FsiHost/FsiProtocol.fs.html#L281"><code>SageFs.FsiHost/FsiProtocol.fs:281#Proves.</code></a></p>
@@ -96,6 +98,7 @@ let private decodeFloorMBps = 8.0
 let private encodeFloorMBps = 18.0</code></pre>
 <p>The cited file <code>SageFs.Tests/FsiProtocolThroughputTests.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Tests/FsiProtocolThroughputTests.fs">open SageFs.Tests/FsiProtocolThroughputTests.fs</a>.</p>
 </div>
+</details>
 <p>malformed input is a value. ProtocolError names NotJson, MissingField, WrongShape, UnknownCase and NotRepresentable (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L221"><code>SageFs.FsiHost/FsiProtocol.fs:221#encoded</code></a>). stop records the first error in document order, and later readers return a placeholder that the caller never uses (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L483"><code>SageFs.FsiHost/FsiProtocol.fs:483#reported</code></a>). decode returns Result and catches JSON syntax failures as NotJson (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L634"><code>SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse</code></a>).</p>
 <p>these windows prove the supported shape, the publication rule, the measured floors and the error path. the floors are test thresholds on realistic replies, and they do not promise a live socket rate.</p>
 <h2 id="what-breaks">what breaks</h2>

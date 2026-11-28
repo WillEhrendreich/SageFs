@@ -16,6 +16,10 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
 
 ## why
 
+
+<details>
+<summary>reference: the wire contract in full</summary>
+
 the host runs user code beside as little SageFs as possible. FsiProtocol.fs therefore compiles into both processes and may reference only the BCL and FSharp.Core (SageFs.FsiHost/FsiProtocol.fs:3#BCL). Request and Response are the protocol's only message definition, from EvalConfig's host-only evaluation to Ready's runtime and core pair (SageFs.FsiHost/FsiProtocol.fs:139#daemon, SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore). the generic codec reads those types, so a new case or field changes both directions together.
 
 the codec refuses a type it cannot carry before the host starts. checkSupported walks Request and Response through strings, integers, booleans, dates, durations, lists, arrays, records and unions (SageFs.FsiHost/FsiProtocol.fs:281#Proves). an unsupported member becomes NotRepresentable, so the failure arrives during the proof instead of during a user's reply.
@@ -98,6 +102,9 @@ let private largestRealisticReply = 330000
 let private decodeFloorMBps = 8.0
 let private encodeFloorMBps = 18.0
 ```
+
+</details>
+
 
 malformed input is a value. ProtocolError names NotJson, MissingField, WrongShape, UnknownCase and NotRepresentable (SageFs.FsiHost/FsiProtocol.fs:221#encoded). stop records the first error in document order, and later readers return a placeholder that the caller never uses (SageFs.FsiHost/FsiProtocol.fs:483#reported). decode returns Result and catches JSON syntax failures as NotJson (SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse).
 

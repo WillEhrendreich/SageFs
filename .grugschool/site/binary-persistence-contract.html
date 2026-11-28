@@ -47,6 +47,8 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
+<details>
+<summary>reference: the persistence contract in full</summary>
 <p>ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (<a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache</code></a>, <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;25,36p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
@@ -158,6 +160,7 @@
 <p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
 </div>
 <p>the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (<a href="docs/architecture-decisions.md.html#L84"><code>docs/architecture-decisions.md:84#opaque</code></a>). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.</p>
+</details>
 <h2 id="what-breaks">what breaks</h2>
 <p>putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>).</p>
 <p>trusting a header because its CRC passes accepts a consistent hostile rewrite that recomputes the checksum. the reader also checks declared sizes, offsets, counts and section capacity (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L169"><code>SageFs.Core/Features/ManifestPersistence.fs:169#CONSISTENT</code></a>).</p>
