@@ -5,6 +5,7 @@ covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Core/WorkspaceHygiene.fs
 already: You can read an F# record type and a discriminated union in a source file.
 learns: This page reads the FsiProtocol records and closed unions, so you can name every state and failure a protocol value can carry, including the ones that never ran.
 tools: proof, grill, quiz-why, demon-watch, claim, oracle
+diagram: art/diagram-values-states.svg
 breadth: subsystem
 depth: mechanism
 competency: read a protocol value and name every state and failure it can carry, including the ones that never ran
