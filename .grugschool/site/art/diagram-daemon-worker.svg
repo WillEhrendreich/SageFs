@@ -7,9 +7,9 @@
 <rect width="1600" height="900" fill="#1a120c"/>
 
 <!-- ============ title ============ -->
-<text x="800" y="66" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">One daemon owns every session.</text>
-<text x="800" y="100" font-family="Georgia, serif" font-size="20" fill="#cdbfa6" text-anchor="middle">Each session gets its own worker process; the user's code runs in an isolated FSI host.</text>
-<text x="800" y="732" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/SessionManager.fs</text>
+<text x="800" y="66" font-family="Georgia, serif" font-size="40" font-weight="700" fill="#f0e6d2" text-anchor="middle">One daemon owns every session.</text>
+<text x="800" y="100" font-family="Georgia, serif" font-size="19" fill="#cdbfa6" text-anchor="middle">Each session gets its own worker process; the user's code runs in an isolated FSI host.</text>
+<text x="800" y="732" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".7">SageFs.Core/SessionManager.fs</text>
 
 <!-- ============ the daemon building ============ -->
 <g>
@@ -39,8 +39,8 @@
       <rect x="94" y="-22" width="22" height="30" transform="rotate(6 105 -7)"/>
     </g>
   </g>
-  <text x="735" y="424" font-family="Georgia, serif" font-size="19" fill="#f0e6d2" text-anchor="middle">one mailbox</text>
-  <text x="735" y="448" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">every command queues here</text>
+  <text x="735" y="430" font-family="Georgia, serif" font-size="34" font-weight="700" fill="#f0e6d2" text-anchor="middle">one mailbox</text>
+  <text x="735" y="455" font-family="Georgia, serif" font-size="15" fill="#cdbfa6" text-anchor="middle" opacity=".85">every command queues here</text>
 
   <!-- the session registry shelf -->
   <g transform="translate(830 196)">
@@ -50,7 +50,7 @@
     <rect x="98" y="52" width="60" height="42" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
     <text x="128" y="82" font-family="Georgia, serif" font-size="22" fill="#1a120c" text-anchor="middle">B</text>
   </g>
-  <text x="925" y="318" font-family="Georgia, serif" font-size="15.5" fill="#cdbfa6" text-anchor="middle">session registry</text>
+  <text x="925" y="318" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".8">session registry</text>
 
   <!-- the snapshot notice: reads never knock on the mailbox -->
   <g transform="translate(648 500)">
@@ -58,8 +58,8 @@
     <path d="M0 6 Q42 -4 84 4 L88 76 Q44 86 2 78 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
     <circle cx="44" cy="10" r="4" fill="#1a120c"/>
     <text x="45" y="32" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13.5" fill="#1a120c" text-anchor="middle">snapshot</text>
-    <text x="45" y="50" font-family="Georgia, serif" font-size="12" fill="#4a3122" text-anchor="middle">reads copy this,</text>
-    <text x="45" y="64" font-family="Georgia, serif" font-size="12" fill="#4a3122" text-anchor="middle">not the queue</text>
+    <text x="45" y="50" font-family="Georgia, serif" font-size="11.5" fill="#4a3122" text-anchor="middle">reads copy this,</text>
+    <text x="45" y="64" font-family="Georgia, serif" font-size="11.5" fill="#4a3122" text-anchor="middle">not the queue</text>
     <circle cx="-8" cy="88" r="15" fill="#f0e6d2" stroke="#1a120c" stroke-width="6"/>
     <circle cx="-8" cy="88" r="7" fill="none" stroke="#4a3122" stroke-width="3"/>
     <path d="M-19 99 L-31 112" stroke="#1a120c" stroke-width="7" stroke-linecap="round"/>
@@ -113,7 +113,7 @@
   <circle cx="458" cy="505" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
   <path d="M440 424 L442 434 M476 424 L474 434" stroke="#1a120c" stroke-width="4"/>
   <rect x="414" y="432" width="104" height="28" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-  <text x="466" y="451" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <text x="466" y="451" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
   <!-- the FSI host kiln -->
   <g transform="translate(84 470)">
     <path d="M92 202 L92 10 Q101 4 110 10 L110 202 Z" fill="#a98258" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
@@ -125,7 +125,7 @@
     <path d="M54 196 Q50 182 56 170 Q62 178 64 174 Q68 180 64 196 Z" fill="#ffd889" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
   </g>
   <rect x="100" y="560" width="88" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
-  <text x="144" y="575" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#1a120c" text-anchor="middle">FSIHOST_PORT=</text>
+  <text x="144" y="575" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="10.5" fill="#1a120c" text-anchor="middle">FSIHOST_PORT=</text>
   <!-- the one pipe to the kiln -->
   <rect x="212" y="596" width="38" height="20" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
   <rect x="208" y="590" width="12" height="32" fill="#9cc27f" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
@@ -157,10 +157,10 @@
     <rect x="330" y="548" width="44" height="22" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(3 352 559)"/>
     <path d="M340 560 L348 568 L362 552" fill="none" stroke="#9cc27f" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <text x="130" y="700" font-family="Georgia, serif" font-size="15.5" fill="#f0e6d2" text-anchor="middle">FSI host</text>
-  <text x="130" y="720" font-family="Georgia, serif" font-size="13.5" fill="#cdbfa6" text-anchor="middle">the user's code runs here</text>
-  <text x="300" y="762" font-family="Georgia, serif" font-size="17.5" fill="#f0e6d2" text-anchor="middle">worker · session A</text>
-  <text x="300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Host</text>
+  <text x="130" y="700" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">FSI host</text>
+  <text x="130" y="720" font-family="Georgia, serif" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".75">the user's code runs here</text>
+  <text x="300" y="758" font-family="Georgia, serif" font-size="32" font-weight="700" fill="#f0e6d2" text-anchor="middle">worker · session A</text>
+  <text x="300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#cdbfa6" text-anchor="middle" opacity=".75">SageFs.Host</text>
 </g>
 
 <!-- ============ worker island B ============ -->
@@ -180,7 +180,7 @@
   <circle cx="1146" cy="513" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
   <path d="M1128 432 L1130 442 M1164 432 L1162 442" stroke="#1a120c" stroke-width="4"/>
   <rect x="1102" y="440" width="104" height="28" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-  <text x="1154" y="459" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <text x="1154" y="459" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
   <!-- the workbench and its papers -->
   <g transform="translate(1276 500) scale(.93)" stroke="#1a120c" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
     <g fill="#1a120c" stroke="none">
@@ -221,10 +221,10 @@
   <!-- the one pipe to the kiln -->
   <rect x="1362" y="604" width="46" height="20" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
   <rect x="1358" y="598" width="12" height="32" fill="#9cc27f" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
-  <text x="1388" y="594" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle">FsiProtocol</text>
-  <text x="1462" y="700" font-family="Georgia, serif" font-size="15.5" fill="#f0e6d2" text-anchor="middle">FSI host</text>
-  <text x="1300" y="762" font-family="Georgia, serif" font-size="17.5" fill="#f0e6d2" text-anchor="middle">worker · session B</text>
-  <text x="1300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Host</text>
+  <text x="1388" y="594" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#cdbfa6" text-anchor="middle" opacity=".8">FsiProtocol</text>
+  <text x="1462" y="700" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">FSI host</text>
+  <text x="1300" y="758" font-family="Georgia, serif" font-size="32" font-weight="700" fill="#f0e6d2" text-anchor="middle">worker · session B</text>
+  <text x="1300" y="780" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#cdbfa6" text-anchor="middle" opacity=".75">SageFs.Host</text>
 </g>
 
 <!-- ============ the roads: HTTP out, SSE back ============ -->
@@ -233,22 +233,22 @@
   <path d="M616 648 L500 645" stroke="#2a1d14" stroke-width="40"/>
   <path d="M610 649 L508 646" stroke="#f2a33a" stroke-width="5" stroke-linecap="round"/>
   <path d="M606 632 L512 629" stroke="#cdbfa6" stroke-width="3" stroke-dasharray="9 7"/>
-  <text x="560" y="608" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">session A</text>
+  <text x="560" y="608" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">session A</text>
 
   <path d="M984 646 L1100 645" stroke="#9a7048" stroke-width="50"/>
   <path d="M984 646 L1100 645" stroke="#2a1d14" stroke-width="40"/>
   <path d="M990 647 L1092 646" stroke="#f2a33a" stroke-width="5" stroke-linecap="round"/>
   <path d="M994 632 L1088 631" stroke="#cdbfa6" stroke-width="3" stroke-dasharray="9 7"/>
-  <text x="1040" y="608" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">session B</text>
+  <text x="1040" y="608" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">session B</text>
 
-  <text x="780" y="752" font-family="Georgia, serif" font-size="15" fill="#cdbfa6" text-anchor="middle">every road: HTTP asks out · SSE streams back</text>
+  <text x="780" y="752" font-family="Georgia, serif" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".75">every road: HTTP asks out · SSE streams back</text>
 </g>
 
 <!-- ============ process boundaries ============ -->
 <g>
   <path d="M553 678 Q546 688 540 700 Q553 707 566 700 Q560 688 553 678 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
   <path d="M1002 678 Q995 688 989 700 Q1002 707 1015 700 Q1009 688 1002 678 Z" fill="#ee7048" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-  <text x="1010" y="748" font-family="Georgia, serif" font-size="13.5" fill="#cdbfa6" text-anchor="middle">process boundary</text>
+  <text x="1010" y="748" font-family="Georgia, serif" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".75">process boundary</text>
 </g>
 
 <!-- ============ lifecycle strip ============ -->
@@ -268,8 +268,8 @@
   <circle cx="220" cy="820" r="5" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
   <rect x="256" y="808" width="122" height="24" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
   <path d="M268 832 L262 842 L280 832 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" stroke-linejoin="round"/>
-  <text x="317" y="824" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12.5" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
-  <text x="84" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2">1 · a worker process starts</text>
+  <text x="317" y="824" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11.5" fill="#1a120c" text-anchor="middle">WORKER_PORT=</text>
+  <text x="84" y="869" font-family="Georgia, serif" font-size="14" fill="#cdbfa6">1 · a worker process starts</text>
 
   <!-- beat 2: ready -->
   <circle cx="682" cy="818" r="6" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
@@ -277,7 +277,7 @@
   <rect x="728" y="836" width="12" height="28" fill="#6e4c30" stroke="#1a120c" stroke-width="4" stroke-linejoin="round"/>
   <path d="M620 824 Q684 818 748 822 L750 838 Q684 834 618 838 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
   <rect x="646" y="812" width="34" height="16" fill="#f0e6d2" stroke="#1a120c" stroke-width="3" transform="rotate(-3 663 820)"/>
-  <text x="690" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">2 · its own port serves</text>
+  <text x="690" y="869" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle">2 · its own port serves</text>
 
   <!-- beat 3: crash, then a fresh worker -->
   <g transform="rotate(-8 1180 844)">
@@ -288,7 +288,7 @@
   <path d="M1258 834 L1270 846 M1270 834 L1258 846" stroke="#8b6038" stroke-width="4" stroke-linecap="round"/>
   <rect x="1292" y="826" width="40" height="36" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
   <circle cx="1312" cy="820" r="5" fill="#f2a33a" stroke="#1a120c" stroke-width="3"/>
-  <text x="1320" y="869" font-family="Georgia, serif" font-size="15" fill="#f0e6d2" text-anchor="middle">3 · crash → the daemon respawns it</text>
+  <text x="1320" y="869" font-family="Georgia, serif" font-size="14" fill="#cdbfa6" text-anchor="middle">3 · crash → the daemon respawns it</text>
 
   <!-- chevrons between the beats -->
   <path d="M552 824 L566 838 L552 852 Z" fill="#8b6038"/>

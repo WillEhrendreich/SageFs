@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="measured-evidence-owns-the-verdict">measured evidence owns the verdict</h1>
+<p class="meta"><span class="tag">mid grug (level 2 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: oracle-verdict, task-contract, completed-call-evidence</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know that a clean exit code or a confident summary can hide what actually happened.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the lemming harness's oracles, so you can say why a model's report cannot stand in for an independent verdict and find the oracle that owns a task's verdict.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> measured evidence owns the verdict</p>
           <p><b>Job:</b> explanation</p>
@@ -29,25 +36,21 @@
             <li><a href="scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs.html#L38"><code>scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="measured-evidence-owns-the-verdict">measured evidence owns the verdict</h1>
-<p class="meta"><span class="tag">mid grug (level 2 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: oracle-verdict, task-contract, completed-call-evidence</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know that a clean exit code or a confident summary can hide what actually happened.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the lemming harness's oracles, so you can say why a model's report cannot stand in for an independent verdict and find the oracle that owns a task's verdict.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 6 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-claim">why grug give the claim</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-oracle">why grug give the oracle</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-mutation">why grug give the mutation</a>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
+<figure class="thesis-diagram">
+<img src="art/diagram-oracle-verdict.svg" alt="A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named">
+<figcaption>The report stops at the wall. Three kinds of evidence go in; one verdict comes out.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L2"><code>scripts/lemmings/LemRun/Oracles.fs:2#verdict</code></a>). A task without an oracle has no verdict and is scored as a harness error (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L12"><code>scripts/lemmings/LemRun/Oracles.fs:12#HarnessError</code></a>).</p>
 <p>Each task names its own proof. <code>parseSeed</code> refuses changes under <code>DemoEnv.Tests/</code> before it runs the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a>). <code>sagefsSmallFix</code> requires exactly one changed file and builds the candidate's file beside the repository tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L116"><code>scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot</code></a>). <code>sagefsReplEval</code> checks four runtime values and refuses source edits. The smoke task needs a completed <code>get_daemon_status</code> event in the stream (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L184"><code>scripts/lemmings/LemRun/Oracles.fs:184#tool_completed</code></a>).</p>
@@ -73,12 +76,12 @@
 <p>The cited file <code>scripts/lemmings/LemRun/Oracles.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemRun/Oracles.fs">open scripts/lemmings/LemRun/Oracles.fs</a>.</p>
 </div>
 <section class="mutation-contrast" id="mutation-oracle-summary-quantifier">
-<p class="mutation-what">one experiment, <code>oracle-summary-quantifier</code>: the focused command <code>grep -nF -- 'let private changedOrUntracked (c: Context) : string list =' scripts/lemmings/LemRun/Oracles.fs</code> ran in a disposable copy with one line changed</p>
+<p class="mutation-what">one experiment, <code>oracle-summary-quantifier</code>: the line check <code>grep -nF -- 'let private changedOrUntracked (c: Context) : string list =' scripts/lemmings/LemRun/Oracles.fs</code> ran in a disposable copy with one line changed</p>
 <pre class="mutation-line original"><code>let private passingSummary = Regex(@&quot;[1-9][0-9]* passed, [0-9]+ ignored, 0 failed, 0 errored&quot;, RegexOptions.Compiled)</code></pre>
 <pre class="mutation-line mutated"><code>let private passingSummary = Regex(@&quot;[1-9][0-9]* passed, [0-9]- ignored, 0 failed, 0 errored&quot;, RegexOptions.Compiled)</code></pre>
 <p class="mutation-verdict">declared expect: survived. observed: survived.</p>
-<p class="mutation-explain">the focused suite passed with the mutation in place, so nothing it asserts reaches the behavior this line carries</p>
-<p class="mutation-explain">a test that catches it runs the code around this line and fails when that behavior moves</p>
+<p class="mutation-explain">the line check passed: the text it asserts did not change, so the check never observed the edit</p>
+<p class="mutation-explain">a line check that catches it asserts text the edit changes, so it fails on the mutant</p>
 <p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/oracle-summary-quantifier.txt</code></p>
 </section>
         </div>
@@ -130,7 +133,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="oracle-owns-the-verdict"><span class="path-position">step 3 of 46</span> <span class="foot-before">before this: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a></span> <span class="foot-next">next in the cave: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span></div>
+        <div class="next" id="next-mount" data-page="oracle-owns-the-verdict"><span class="path-position">step 3 of 46</span> <span class="foot-before">before this: <a href="http-api-version-gate.html">a package version is not a wire contract</a></span> <span class="foot-next">next in the cave: <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

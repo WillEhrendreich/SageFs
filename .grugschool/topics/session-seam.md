@@ -42,7 +42,7 @@ type IFsiSession =
   abstract EvaluateMember: binding: string * path: string list -> string
 ```
 
-ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:174#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.
+ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:126#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.
 
 HostLifetime says whether FSI shares the worker or lives in a separate process (SageFs.Core/FsiSession.fs:37#dies). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (SageFs.Core/FsiSession.fs:143#interruptWorkerThread). RemoteFsiSession exposes the host's Ended task through SeparateHost (SageFs.Core/RemoteFsiSession.fs:92#host.Ended).
 

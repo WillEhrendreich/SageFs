@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="the-worker-asks-a-session-port-not-a-compiler-service">the worker asks a session port, not a compiler service</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval</span><span class="tag">needs: shared-wire-boundary</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know the wire contract the daemon and its host share, and that nothing above it touches a compiler-service type.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the worker-facing IFsiSession port, so you can trace an evaluation from the worker's session port to the isolated host that runs it and say who may interrupt it.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> the worker asks a session port, not a compiler service</p>
           <p><b>Job:</b> explanation</p>
@@ -24,29 +31,20 @@
             <li><a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a></li>
             <li><a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a></li>
             <li><a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a></li>
-            <li><a href="docs/architecture-decisions.md.html#L174"><code>docs/architecture-decisions.md:174#boundaries</code></a></li>
+            <li><a href="docs/architecture-decisions.md.html#L126"><code>docs/architecture-decisions.md:126#boundaries</code></a></li>
             <li><a href="SageFs.Core/FsiSession.fs.html#L37"><code>SageFs.Core/FsiSession.fs:37#dies</code></a></li>
             <li><a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="the-worker-asks-a-session-port-not-a-compiler-service">the worker asks a session port, not a compiler service</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval</span><span class="tag">needs: shared-wire-boundary</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the wire contract the daemon and its host share, and that nothing above it touches a compiler-service type.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the worker-facing IFsiSession port, so you can trace an evaluation from the worker's session port to the isolated host that runs it and say who may interrupt it.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 6 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-claim">why grug give the claim</a>
 <aside class="tool-note first" id="first-fit-map"><p>the fit map is the small drawing of the pages before and after this one; it lives behind the reference fold.</p><a href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a></aside>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiSession.fs</code>:</p><ul><li>reflection in 3 places (line 12, 55, 57): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
@@ -68,7 +66,7 @@
   /// getter, so an in-process session answers MemberUnavailable.</code></pre>
 <p>The cited file <code>SageFs.Core/FsiSession.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiSession.fs">open SageFs.Core/FsiSession.fs</a>.</p>
 </div>
-<p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (<a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a>, <a href="docs/architecture-decisions.md.html#L174"><code>docs/architecture-decisions.md:174#boundaries</code></a>). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
+<p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (<a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a>, <a href="docs/architecture-decisions.md.html#L126"><code>docs/architecture-decisions.md:126#boundaries</code></a>). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
 <p>HostLifetime says whether FSI shares the worker or lives in a separate process (<a href="SageFs.Core/FsiSession.fs.html#L37"><code>SageFs.Core/FsiSession.fs:37#dies</code></a>). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (<a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></a>). RemoteFsiSession exposes the host's Ended task through SeparateHost (<a href="SageFs.Core/RemoteFsiSession.fs.html#L92"><code>SageFs.Core/RemoteFsiSession.fs:92#host.Ended</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;143,148p&#39; SageFs.Core/FsiSession.fs</code></p>
@@ -142,6 +140,14 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/tools/fsharp-interactive">F# Interactive (dotnet) Reference - .NET | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The reference lists the FSI directives and command line switches a reader needs to drive sessions outside the repository&#39;s scripts.</p></li>
+<li><a href="https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive">What is F# Interactive? - Training | Microsoft Learn</a> <span class="resource-kind">course</span><p>The module gives a short guided first session to a reader who has never typed into dotnet fsi.</p></li>
+</ul>
+</section>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
@@ -180,15 +186,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-<section class="useful-resources">
-<h2>Useful Resources</h2>
-<p>Outside material, checked when this school was built.</p>
-<ul>
-<li><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/tools/fsharp-interactive">F# Interactive (dotnet) Reference - .NET | Microsoft Learn</a> <span class="resource-kind">docs</span><p>The reference lists the FSI directives and command line switches a reader needs to drive sessions outside the repository&#39;s scripts.</p></li>
-<li><a href="https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive">What is F# Interactive? - Training | Microsoft Learn</a> <span class="resource-kind">course</span><p>The module gives a short guided first session to a reader who has never typed into dotnet fsi.</p></li>
-</ul>
-</section>
-        <div class="next" id="next-mount" data-page="session-seam"><span class="path-position">step 23 of 46</span> <span class="foot-before">before this: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span> <span class="foot-next">next in the cave: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></span></div>
+        <div class="next" id="next-mount" data-page="session-seam"><span class="path-position">step 23 of 46</span> <span class="foot-before">before this: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span> <span class="foot-next">next in the cave: <a href="http-api-version-gate.html">a package version is not a wire contract</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

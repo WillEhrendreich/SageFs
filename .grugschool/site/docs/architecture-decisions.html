@@ -18,7 +18,7 @@
 <div class="doc-page"><h1 id="architecture-decision-records">Architecture Decision Records</h1>
 <p>These are the key decisions that shape SageFs's architecture, written to explain the reasoning behind them for future contributors, not just the decisions themselves.</p>
 <blockquote>
-<p><strong>Historical status:</strong> ADR-2 and ADR-5, along with the frontend lists in other early ADRs, describe the former built-in SageTUI, legacy TUI, and <code>SageFs.Gui</code> Raylib product frontends. Those frontends are now deprecated, and for current product direction these decisions are superseded by the web dashboard, editor integrations, and MCP. The original records are unchanged and kept as architectural history. Raylib application and game demos are not deprecated.</p>
+<p><strong>Historical status:</strong> ADR-2 and ADR-5 describe frontends that no longer ship. They have been moved to the overturned section at the bottom of this page with the reason and the commits that changed them. Current product direction is the web dashboard, editor integrations and MCP. Raylib application and game demos are not deprecated.</p>
 </blockquote>
 <blockquote>
 <p><strong>Checked against the tree on 2026-10-01.</strong> The records below stay as I wrote them, and these are the places the code has moved on.</p>
@@ -49,29 +49,6 @@ event but Neovim doesn't.</p>
 <p><strong>What would change this</strong>: Supporting offline-capable clients or multi-node daemon deployment
 would require event persistence instead of just in-memory broadcast. Binary manifest
 persistence (<code>.sagefm</code> files) partially covers this for session state.</p>
-<hr />
-<h2 id="adr-2-sagetui-migration-elm-architecture-for-terminal-ui">ADR-2: SageTUI Migration (Elm Architecture for Terminal UI)</h2>
-<p><strong>Decision</strong>: The terminal UI was rebuilt from imperative mutable code (~457 lines of <code>CellGrid.rent</code>
-→ <code>Screen.drawWith</code> → <code>AnsiEmitter.emit</code>) to SageTUI's Elm Architecture (~736 lines of
-<code>init/update/view/subscribe</code>).</p>
-<p><strong>Why</strong>: The imperative TUI had three problems:</p>
-<ol>
-<li><strong>State synchronization</strong>: SSE events arrived asynchronously and mutated shared state,
-which could cause race conditions between render and update.</li>
-<li><strong>Testability</strong>: The imperative renderer coupled state, rendering, and I/O, so testing
-required mocking terminal output.</li>
-<li><strong>Feature velocity</strong>: Adding a new pane or keybinding required understanding the entire
-mutable state graph.</li>
-</ol>
-<p>The Elm Architecture (TEA) addresses all three: <code>update</code> is a pure function, so it's testable;
-<code>view</code> is a pure function, so it's snapshot-testable; and <code>subscribe</code> declares which external
-events to listen to. SageTUI handles terminal setup (alt screen, raw mode, mouse protocol),
-SIMD-accelerated cell diffing, and frame scheduling.</p>
-<p><strong>Tradeoff</strong>: 736 lines is more than 457 lines, and the functional approach has more ceremony
-(discriminated unions for messages, explicit model threading). Each part is still reasoned
-about locally: you can understand <code>update</code> without understanding <code>view</code>, and vice versa.</p>
-<p><strong>Legacy fallback</strong>: <code>sagefs tui --legacy-tui</code> preserves the old renderer. It will be removed
-once the SageTUI client reaches feature parity and is stable enough.</p>
 <hr />
 <h2 id="adr-3-binary-manifest-persistence.sagefm">ADR-3: Binary Manifest Persistence (.sagefm)</h2>
 <p><strong>Decision</strong>: Session state and test results are persisted in a custom binary format (<code>.sagefm</code>)
@@ -111,23 +88,6 @@ for context.</p>
 potentially updating all 6 clients. This is deliberate: it forces us to think through the
 user-facing error experience for every failure mode.</p>
 <hr />
-<h2 id="adr-5-dual-renderer-tui-raylib-gui">ADR-5: Dual Renderer (TUI + Raylib GUI)</h2>
-<p><strong>Decision</strong>: TUI and Raylib GUI share the same <code>Cell[,]</code> grid abstraction and <code>Screen.draw</code>
-pipeline. Backend-specific code (ANSI emission vs Raylib draw calls) is isolated to emitters.</p>
-<p><strong>Why</strong>: SageFs targets developers who might prefer either a terminal workflow or a
-GPU-rendered window. Maintaining two completely separate rendering pipelines would mean
-implementing every visual feature twice, with a risk of divergent behavior. The shared
-pipeline means:</p>
-<ul>
-<li>Feature parity is enforced by construction (same <code>RenderRegion</code> list, same <code>PaneRenderer</code>)</li>
-<li>Theme colors are abstract IDs: TUI maps them to 256-color ANSI, Raylib maps them to RGB</li>
-<li>Snapshot tests validate at the <code>CellGrid</code> level, so they work for both backends</li>
-</ul>
-<p><strong>Tradeoff</strong>: The abstraction limits both renderers to their common ground. Raylib can do
-things terminals can't, like alpha blending, smooth scrolling, and sub-character
-positioning. This limitation is accepted for the sake of parity, and Raylib-only features
-(font zoom, text selection) are added as extras on top of the shared pipeline.</p>
-<hr />
 <h2 id="adr-6-mcp-as-the-ai-interface">ADR-6: MCP as the AI Interface</h2>
 <p><strong>Decision</strong>: SageFs exposes its tools via <a href="https://modelcontextprotocol.io/">Model Context Protocol</a>. The count is in <a href="mcp-tools.md">mcp-tools.md</a>.
 A state machine decides which tools are valid to <em>call</em> in the current session state.</p>
@@ -163,6 +123,54 @@ interfaces still uses module composition internally.</p>
 <p><strong>What would change this</strong>: Runtime plugin loading (for example, third-party test framework
 adapters loaded from NuGet) might call for a minimal interface for the plugin contract. For
 now, all providers are statically composed.</p>
+<section class="adr-overturned">
+<h2 id="overturned-decisions">Overturned decisions</h2>
+<p>These records no longer describe the repository. They stay here to explain why the code changed.</p>
+<h3 id="sagetui-migration-elm-architecture-for-terminal-ui-overturned">SageTUI Migration (Elm Architecture for Terminal UI) — overturned</h3>
+<p><strong>Status: overturned.</strong> The built-in terminal client was removed. <code>sagefs tui</code> no longer carries a legacy renderer, so the migration decision below is history.</p>
+<p><strong>Why it changed:</strong> the client behind the fallback was orphaned, and the old renderer was retired with the other legacy clients. Keeping a second terminal pipeline cost more than it returned.</p>
+<p><strong>Changed in:</strong> <code>e4a7d51f</code> deleted the legacy TUI client; <code>51345ff0</code> retired the legacy clients.</p>
+<p><strong>Decision</strong>: The terminal UI was rebuilt from imperative mutable code (~457 lines of <code>CellGrid.rent</code>
+→ <code>Screen.drawWith</code> → <code>AnsiEmitter.emit</code>) to SageTUI's Elm Architecture (~736 lines of
+<code>init/update/view/subscribe</code>).</p>
+<p><strong>Why</strong>: The imperative TUI had three problems:</p>
+<ol>
+<li><strong>State synchronization</strong>: SSE events arrived asynchronously and mutated shared state,
+which could cause race conditions between render and update.</li>
+<li><strong>Testability</strong>: The imperative renderer coupled state, rendering, and I/O, so testing
+required mocking terminal output.</li>
+<li><strong>Feature velocity</strong>: Adding a new pane or keybinding required understanding the entire
+mutable state graph.</li>
+</ol>
+<p>The Elm Architecture (TEA) addresses all three: <code>update</code> is a pure function, so it's testable;
+<code>view</code> is a pure function, so it's snapshot-testable; and <code>subscribe</code> declares which external
+events to listen to. SageTUI handles terminal setup (alt screen, raw mode, mouse protocol),
+SIMD-accelerated cell diffing, and frame scheduling.</p>
+<p><strong>Tradeoff</strong>: 736 lines is more than 457 lines, and the functional approach has more ceremony
+(discriminated unions for messages, explicit model threading). Each part is still reasoned
+about locally: you can understand <code>update</code> without understanding <code>view</code>, and vice versa.</p>
+<p><strong>Legacy fallback</strong>: <code>sagefs tui --legacy-tui</code> preserves the old renderer. It will be removed
+once the SageTUI client reaches feature parity and is stable enough.</p>
+<h3 id="dual-renderer-tui-raylib-gui-overturned">Dual Renderer (TUI + Raylib GUI) — overturned</h3>
+<p><strong>Status: overturned.</strong> The Raylib GUI no longer ships, so there is no second renderer to share a grid abstraction with.</p>
+<p><strong>Why it changed:</strong> the GUI client was removed from the repository. The shared pipeline solved a parity problem that no longer exists.</p>
+<p><strong>Changed in:</strong> <code>2f3e8337</code> removed the Raylib GUI.</p>
+<p><strong>Decision</strong>: TUI and Raylib GUI share the same <code>Cell[,]</code> grid abstraction and <code>Screen.draw</code>
+pipeline. Backend-specific code (ANSI emission vs Raylib draw calls) is isolated to emitters.</p>
+<p><strong>Why</strong>: SageFs targets developers who might prefer either a terminal workflow or a
+GPU-rendered window. Maintaining two completely separate rendering pipelines would mean
+implementing every visual feature twice, with a risk of divergent behavior. The shared
+pipeline means:</p>
+<ul>
+<li>Feature parity is enforced by construction (same <code>RenderRegion</code> list, same <code>PaneRenderer</code>)</li>
+<li>Theme colors are abstract IDs: TUI maps them to 256-color ANSI, Raylib maps them to RGB</li>
+<li>Snapshot tests validate at the <code>CellGrid</code> level, so they work for both backends</li>
+</ul>
+<p><strong>Tradeoff</strong>: The abstraction limits both renderers to their common ground. Raylib can do
+things terminals can't, like alpha blending, smooth scrolling, and sub-character
+positioning. This limitation is accepted for the sake of parity, and Raylib-only features
+(font zoom, text selection) are added as extras on top of the shared pipeline.</p>
+</section>
 
 </div>      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

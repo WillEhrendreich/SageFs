@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="a-late-sse-client-needs-a-snapshot-and-a-named-gap-list">a late SSE client needs a snapshot and a named gap list</h1>
+<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps</span><span class="tag">needs: daemon-worker-model</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know the daemon serves clients over HTTP and SSE.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the snapshot contract and the parity tests, so you can say how a late joiner catches up and why a named gap stays visible until someone closes it.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> a late SSE client needs a snapshot and a named gap list</p>
           <p><b>Job:</b> explanation</p>
@@ -29,23 +36,14 @@
             <li><a href="SageFs.Tests/SseParityTests.fs.html#L106"><code>SageFs.Tests/SseParityTests.fs:106#ACTUALLY</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="a-late-sse-client-needs-a-snapshot-and-a-named-gap-list">a late SSE client needs a snapshot and a named gap list</h1>
-<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps</span><span class="tag">needs: daemon-worker-model</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the daemon serves clients over HTTP and SSE.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the snapshot contract and the parity tests, so you can say how a late joiner catches up and why a named gap stays visible until someone closes it.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 5 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/SseParityTests.fs</code>:</p><ul><li>reflection in 3 places (line 68, 90, 104): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
@@ -123,7 +121,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sse-snapshot-contract"><span class="path-position">step 6 of 46</span> <span class="foot-before">before this: <a href="recorder-keeps-the-edge-explicit.html">the recorder keeps its domain pure and its edges explicit</a></span> <span class="foot-next">next in the cave: <a href="seed-before-the-baseline.html">seed the task before the baseline</a></span></div>
+        <div class="next" id="next-mount" data-page="sse-snapshot-contract"><span class="path-position">step 6 of 46</span> </div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

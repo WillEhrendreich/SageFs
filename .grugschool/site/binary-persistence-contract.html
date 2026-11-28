@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="two-binary-files-checked-writes-explicit-readers">two binary files, checked writes, explicit readers</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know the daemon and its test cache write state that must survive a restart.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> two binary files, checked writes, explicit readers</p>
           <p><b>Job:</b> explanation</p>
@@ -29,42 +36,19 @@
             <li><a href="SageFs.Core/Features/TestCachePersistence.fs.html#L388"><code>SageFs.Core/Features/TestCachePersistence.fs:388#expected</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="two-binary-files-checked-writes-explicit-readers">two binary files, checked writes, explicit readers</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the daemon and its test cache write state that must survive a restart.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 3 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <details>
 <summary>reference: the persistence contract in full</summary>
 <p>ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (<a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache</code></a>, <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest</code></a>).</p>
-<p>the decisive line is <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;25,36p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
-<p>It prints:</p><pre><code>  let saveTestCache (sageFsDir: string) (projects: string list) (state: LiveTestState) : Result&lt;string, string&gt; =
-    let hash = projectHash projects
-    let stcData = TestCacheMapping.fromLiveTestState state
-    TestCacheFile.save sageFsDir hash stcData
-  /// Load LiveTestState from .sagetc binary cache.
-  let loadTestCache (sageFsDir: string) (projects: string list) : Result&lt;LiveTestState, string&gt; =
-    let hash = projectHash projects
-    TestCacheFile.load sageFsDir hash
-    |&gt; Result.map TestCacheMapping.toLiveTestState
-  /// Save daemon session manifest to .sagefm binary.</code></pre>
-<p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
-</div>
-<p>the decisive line is <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest.</code></a></p>
+<p>start with <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;37,48p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
 <p>It prints:</p><pre><code>  let saveManifest (sageFsDir: string) (state: DaemonManifest.DaemonManifestState) : Result&lt;string, string&gt; =
     let data = ManifestMapping.fromManifestState state
@@ -78,8 +62,22 @@
   /// W35(R14): Rename a corrupt manifest file to unblock future saves.</code></pre>
 <p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
 </div>
+<p>the other route begins at <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
+<p>It prints:</p><pre><code>  /// Save daemon session manifest to .sagefm binary.
+  let saveManifest (sageFsDir: string) (state: DaemonManifest.DaemonManifestState) : Result&lt;string, string&gt; =
+    let data = ManifestMapping.fromManifestState state
+    ManifestFile.save sageFsDir data
+  /// Load daemon session manifest from .sagefm binary.
+  /// W26(R12): Returns ManifestLoadError DU instead of stringly-typed error string.
+  /// Strips ManifestSource — backup fallback is logged inside ManifestFile.load.
+  let loadManifest (sageFsDir: string) : Result&lt;DaemonManifest.DaemonManifestState, ManifestTypes.ManifestLoadError&gt; =
+    ManifestFile.load sageFsDir
+    |&gt; Result.map (fun (data, _source) -&gt; ManifestMapping.toManifestState data)</code></pre>
+<p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
+</div>
 <p>the reader checks the format version before it trusts the payload. a newer format or a higher minimum reader version is refused (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L142"><code>SageFs.Core/Features/ManifestPersistence.fs:142#0us</code></a>). the whole-file CRC covers header and payload with the stored CRC bytes zeroed, so one flipped payload byte fails the read (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L155"><code>SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE</code></a>).</p>
-<p>the decisive line is <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L142"><code>SageFs.Core/Features/ManifestPersistence.fs:142#0us.</code></a></p>
+<p>grug reads the version check at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L142"><code>SageFs.Core/Features/ManifestPersistence.fs:142#0us.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;142,153p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>      | 0us -&gt; err (sprintf &quot;Unsupported format version %d&quot; formatVersion)
       | v when v &gt; ManifestWriter.currentFormatVersion -&gt;
@@ -94,7 +92,7 @@
       let storedCrc = br.ReadUInt32()</code></pre>
 <p>The cited file <code>SageFs.Core/Features/ManifestPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/ManifestPersistence.fs">open SageFs.Core/Features/ManifestPersistence.fs</a>.</p>
 </div>
-<p>the decisive line is <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L155"><code>SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE.</code></a></p>
+<p>the checksum's reach shows at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L155"><code>SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;155,166p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>      // W15(R10): The stored CRC covers the ENTIRE file (header + payload) with bytes [36..39]
       // zeroed, so payload corruption also trips it. The error message below says
@@ -110,7 +108,7 @@
       | true -&gt;</code></pre>
 <p>The cited file <code>SageFs.Core/Features/ManifestPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/ManifestPersistence.fs">open SageFs.Core/Features/ManifestPersistence.fs</a>.</p>
 </div>
-<p>the decisive line is <a href="SageFs.Core/Features/TestCachePersistence.fs.html#L388"><code>SageFs.Core/Features/TestCachePersistence.fs:388#expected.</code></a></p>
+<p>the test cache reader starts at <a href="SageFs.Core/Features/TestCachePersistence.fs.html#L388"><code>SageFs.Core/Features/TestCachePersistence.fs:388#expected.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;388,399p&#39; SageFs.Core/Features/TestCachePersistence.fs</code></p>
 <p>It prints:</p><pre><code>      err &quot;Invalid magic: expected STC1&quot;
     else
@@ -127,7 +125,7 @@
 <p>The cited file <code>SageFs.Core/Features/TestCachePersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/TestCachePersistence.fs">open SageFs.Core/Features/TestCachePersistence.fs</a>.</p>
 </div>
 <p>a manifest save stages bytes in a unique temp file, keeps one best-effort .bak, then renames the temp over the primary (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L303"><code>SageFs.Core/Features/ManifestPersistence.fs:303#Guid.NewGuid</code></a>, <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></a>). the reader falls back to that backup when the primary is missing or corrupt.</p>
-<p>the decisive line is <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move.</code></a></p>
+<p>the final rename sits at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;316,327p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>        File.Move(tmpPath, path, overwrite = true)
         Ok path
@@ -143,9 +141,15 @@
 <p>The cited file <code>SageFs.Core/Features/ManifestPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/ManifestPersistence.fs">open SageFs.Core/Features/ManifestPersistence.fs</a>.</p>
 </div>
 <p>corruption quarantine is narrower than a retry. renameCorruptManifest moves only a permanent CorruptData primary to daemon.sagefm.corrupt.<ms>, so the next load is NotFound and a new save can proceed (<a href="SageFs.Core/Features/DaemonPersistence.fs.html#L54"><code>SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest</code></a>). an IoError can be transient, so the same rename must not swallow it.</p>
-<p>the decisive line is <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L54"><code>SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;54,65p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
-<p>It prints:</p><pre><code>  let renameCorruptManifest (sageFsDir: string) : bool =
+<p>quarantine starts at <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L54"><code>SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest.</code></a></p>
+<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
+<p>It prints:</p><pre><code>  /// W35(R14): Rename a corrupt manifest file to unblock future saves.
+  /// CorruptData is permanent — the file will never become readable again.
+  /// Renaming to daemon.sagefm.corrupt.&lt;ms&gt; lets loadManifest return NotFound,
+  /// so subsequent mergeManifestWithExisting calls can proceed normally.
+  /// Returns true if renamed successfully, false if file does not exist or rename fails.
+  /// NOTE: Only call on CorruptData — do NOT call on IoError (transient lock; file may recover).
+  let renameCorruptManifest (sageFsDir: string) : bool =
     let path = System.IO.Path.Combine(sageFsDir, &quot;daemon.sagefm&quot;)
     match System.IO.File.Exists(path) with
     | false -&gt; false
@@ -153,13 +157,10 @@
       let backupPath =
         sprintf &quot;%s.corrupt.%d&quot; path (System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
       try
-        System.IO.File.Move(path, backupPath)
-        true
-      with ex -&gt;
-        SageFs.Utils.Log.warn &quot;[DaemonPersistence] Failed to rename corrupt manifest: %s&quot; ex.Message</code></pre>
+        System.IO.File.Move(path, backupPath)</code></pre>
 <p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
 </div>
-<p>the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (<a href="docs/architecture-decisions.md.html#L84"><code>docs/architecture-decisions.md:84#opaque</code></a>). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.</p>
+<p>the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (<a href="docs/architecture-decisions.md.html#L56"><code>docs/architecture-decisions.md:56#opaque</code></a>). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.</p>
 </details>
 <h2 id="what-breaks">what breaks</h2>
 <p>putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>).</p>
@@ -176,7 +177,7 @@
 <li>corrupt the primary, keep a valid .bak, and follow ManifestFile.load to the backup.</li>
 <li>quarantine a CorruptData primary and predict NotFound before the next save.</li>
 </ol>
-<p>the decisive line is <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L347"><code>SageFs.Core/Features/ManifestPersistence.fs:347#recovered.</code></a></p>
+<p>the backup handoff lands at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L347"><code>SageFs.Core/Features/ManifestPersistence.fs:347#recovered.</code></a></p>
 <div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;347,358p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>        Utils.Log.warn &quot;[ManifestPersistence] Primary manifest corrupt or missing, recovered from backup&quot;
         Ok (data, ManifestSource.Backup)
@@ -251,7 +252,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="binary-persistence-contract"><span class="path-position">step 13 of 46</span> <span class="foot-before">before this: <a href="http-api-version-gate.html">a package version is not a wire contract</a></span> <span class="foot-next">next in the cave: <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a></span></div>
+        <div class="next" id="next-mount" data-page="binary-persistence-contract"><span class="path-position">step 13 of 46</span> </div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

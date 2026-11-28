@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="the-daemon-owns-sessions-and-workers-do-the-work">the daemon owns sessions and workers do the work</h1>
+<p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">class: architectural-interpretation</span><span class="tag">teaches: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You have run or used SageFs and know the difference between one long-running process and a child process it spawns.</p>
+<p class="learns"><span class="context-label">here</span>This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> the daemon owns sessions and workers do the work</p>
           <p><b>Job:</b> explanation</p>
@@ -29,29 +36,25 @@
             <li><a href="SageFs.Core/SessionManager.fs.html#L309"><code>SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="the-daemon-owns-sessions-and-workers-do-the-work">the daemon owns sessions and workers do the work</h1>
-<p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">status: verified</span><span class="tag">class: architectural-interpretation</span><span class="tag">teaches: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You have run or used SageFs and know the difference between one long-running process and a child process it spawns.</p>
-<p class="learns"><span class="context-label">here</span>This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.</p>
-</section>
 <figure class="thesis-diagram">
-  <img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session: a worker process per session, an isolated FSI host running the user's code">
+  <div class="thesis-frame">
+    <div class="thesis-scroll">
+      <img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session: a worker process per session, an isolated FSI host running the user's code">
+    </div>
+    <p class="thesis-hint">scroll to see the rest</p>
+  </div>
   <figcaption>Paper-cutout diagram of the SageFs daemon and workers</figcaption>
 </figure>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 7 tool notes</summary>
 <aside class="tool-note first" id="first-proof"><p>a proof is a command the engine runs from the school's repository; the page shows the lines it must print, so the claim stands on output.</p><a href="why-grug-tools.html#tool-proof">why grug give the proof</a></aside>
 <aside class="tool-note first" id="first-grill"><p>the grill is the questions at the foot of the page; answer them before you open the explanations.</p><a href="why-grug-tools.html#tool-grill">why grug give the grill</a></aside>
 <aside class="tool-note first" id="first-quiz-why"><p>under some answers grug writes why; open it after you answer, right or wrong.</p><a href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a></aside>
 <aside class="tool-note first" id="first-demon-watch"><p>the demon watch is the box grug measures from the file this page explains; it only tells you where to look.</p><a href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a></aside>
 <aside class="tool-note first" id="first-claim"><p>a claim is a sentence on the landing page tied to one line of the code; the school also keeps the list of what it does not claim.</p><a href="why-grug-tools.html#tool-claim">why grug give the claim</a></aside>
 <aside class="tool-note first" id="first-oracle"><p>an oracle is the check that owns a task's verdict; it reads the run's stream, diff and filesystem, not the model's final words.</p><a href="why-grug-tools.html#tool-oracle">why grug give the oracle</a></aside>
-<aside class="tool-note first" id="first-mutation"><p>a mutation is one small declared change to one line, run against the focused tests to see whether they catch it.</p><a href="why-grug-tools.html#tool-mutation">why grug give the mutation</a></aside>
-</div>
+<aside class="tool-note first" id="first-mutation"><p>a mutation is one small declared change to one line, run against the school's line check to see whether the asserted text moves.</p><a href="why-grug-tools.html#tool-mutation">why grug give the mutation</a></aside>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/SessionManager.fs</code>:</p><ul><li>reflection in 3 places (line 5, 205, 206): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
@@ -118,11 +121,11 @@ flowchart LR
 </div>
 <p>The build widens that line to the hand-off: the isolated host reports its pid and FSharp.Core version, and <code>IsolatedFsiSession</code> attaches the session agent to it. Trace one session end to end: the daemon spawns the <code>SageFs.Host</code> worker, the worker launches the isolated host, and the host answers for that one session until it is replaced.</p>
 <section class="mutation-contrast" id="mutation-mailbox-uniqueness-conjunction">
-<p class="mutation-what">one experiment, <code>mailbox-uniqueness-conjunction</code>: the focused command <code>grep -nF -- 'sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets' SageFs.Core/SessionManager.fs</code> ran in a disposable copy with one line changed</p>
+<p class="mutation-what">one experiment, <code>mailbox-uniqueness-conjunction</code>: the line check <code>grep -nF -- 'sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets' SageFs.Core/SessionManager.fs</code> ran in a disposable copy with one line changed</p>
 <pre class="mutation-line original"><code>        sameDir &amp;&amp; SessionProjectTarget.same s.Targets targets)</code></pre>
 <pre class="mutation-line mutated"><code>        sameDir || SessionProjectTarget.same s.Targets targets)</code></pre>
 <p class="mutation-verdict">declared expect: killed. observed: killed.</p>
-<p class="mutation-explain">the focused suite failed with the mutation in place, so its assertions hold the behavior this line carries</p>
+<p class="mutation-explain">the line check failed: the exact text the command asserts was changed by the edit</p>
 <p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/mailbox-uniqueness-conjunction.txt</code></p>
 </section>
         </div>
@@ -147,7 +150,7 @@ flowchart LR
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
-<section class="round" data-topic="daemon-worker-process-model" data-total="5"><p class="grill-score"></p>
+<section class="round" data-topic="daemon-worker-process-model" data-total="7"><p class="grill-score"></p>
           <div class="q" id="q-daemon-owner" data-q="daemon-worker-process-model/q-daemon-owner" data-level="1" data-kind="choice" data-answer="4" data-transfer="false">
             <div class="qt"><span class="tag lv skim lv1">level 1 of 6</span><b>Q1 · </b>What does the daemon own in the SageFs process model?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Every project's FSI definitions and mutable values.</button></li><li><button type="button" class="opt" data-i="2">The debugger attached to each test host.</button></li><li><button type="button" class="opt" data-i="3">The source files that each session compiles.</button></li><li><button type="button" class="opt" data-i="4">The session registry and the client endpoints.</button></li></ol>
@@ -186,6 +189,22 @@ flowchart LR
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. `FsiHostClient` launches the host DLL as a child process of the worker, then `IsolatedFsiSession` attaches the session agent to it.</p><div class="why-answer"><b>why</b><p><code>IsolatedFsiSession</code> builds the options and calls start; <code>FsiHostClient</code> answers by launching the host DLL with dotnet as a child process of the worker and handing the running host back to be attached. Nothing in the chain loads the host into the worker's own process.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-worker-slow-build" data-q="daemon-worker-process-model/q-worker-slow-build" data-level="2" data-kind="choice" data-answer="3" data-transfer="false">
+            <div class="qt"><span class="tag lv skim lv2">level 2 of 6</span><b>Q6 · </b>A session worker starts a slow build. What does a dashboard SSE read do while the build runs?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">It waits behind the build because every read enters the supervisor mailbox.</button></li><li><button type="button" class="opt" data-i="2">It fails until the worker publishes a new HTTP proxy for the session.</button></li><li><button type="button" class="opt" data-i="3">It reads the published query snapshot while the build stays in the worker.</button></li><li><button type="button" class="opt" data-i="4">It starts a second isolated FSI host for this session and reads from that.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It reads the published query snapshot while the build stays in the worker.</p><div class="why-answer"><b>why</b><p>The manager publishes a query snapshot after each command. Dashboard and SSE reads take that snapshot, so one worker's slow build stays on the write path and does not hold up a read. No extra host appears for a slow build.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-host-not-daemon" data-q="daemon-worker-process-model/q-host-not-daemon" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q7 · </b>Someone claims the daemon is the FSI host because it starts the worker. Which fact refutes that claim?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">The supervisor mailbox publishes a snapshot, so the daemon and the host share one process.</button></li><li><button type="button" class="opt" data-i="2">Editor and MCP clients connect to the daemon, so every eval runs in the daemon too.</button></li><li><button type="button" class="opt" data-i="3">The daemon's supervisor waits for the worker port, so the host must live inside the daemon process.</button></li><li><button type="button" class="opt" data-i="4">The worker launches the host DLL as its child; user code runs in that isolated host.</button></li></ol>
+            <div class="fb" hidden></div>
+            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. The worker launches the host DLL as its child; user code runs in that isolated host.</p><div class="why-answer"><b>why</b><p>Starting a worker only names the first child process. <code>FsiHostClient.start</code> launches the host DLL as a child of the worker, and the isolated host is the process that runs FSI and holds user code. The daemon that starts the worker does not evaluate submissions.</p>
 </div></div></details>
           </div>
         </section>

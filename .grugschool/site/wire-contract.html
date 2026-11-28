@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="one-wire-shape-one-plan-per-type-one-first-error">one wire shape, one plan per type, one first error</h1>
+<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You know the FSI host runs as its own process and can read F# discriminated unions.</p>
+<p class="learns"><span class="context-label">here</span>This page reads FsiProtocol's shared types and the codec's plan, so you can explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> one wire shape, one plan per type, one first error</p>
           <p><b>Job:</b> explanation</p>
@@ -29,24 +36,15 @@
             <li><a href="SageFs.FsiHost/FsiProtocol.fs.html#L345"><code>SageFs.FsiHost/FsiProtocol.fs:345#ConcurrentDictionary</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="one-wire-shape-one-plan-per-type-one-first-error">one wire shape, one plan per type, one first error</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the FSI host runs as its own process and can read F# discriminated unions.</p>
-<p class="learns"><span class="context-label">here</span>This page reads FsiProtocol's shared types and the codec's plan, so you can explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 6 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-claim">why grug give the claim</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-mutation">why grug give the mutation</a>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Tests/FsiProtocolTests.fs</code>:</p><ul><li>reflection in 8 places (line 54, 56, 57 and 5 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
@@ -127,11 +125,11 @@ let private encodeFloorMBps = 18.0</code></pre>
 <p>The cited file <code>SageFs.FsiHost/FsiProtocol.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.FsiHost/FsiProtocol.fs">open SageFs.FsiHost/FsiProtocol.fs</a>.</p>
 </div>
 <section class="mutation-contrast" id="mutation-wire-array-rank-gate">
-<p class="mutation-what">one experiment, <code>wire-array-rank-gate</code>: the focused command <code>grep -nF -- 't.GetArrayRank() = 1 then isSupported' SageFs.FsiHost/FsiProtocol.fs</code> ran in a disposable copy with one line changed</p>
+<p class="mutation-what">one experiment, <code>wire-array-rank-gate</code>: the line check <code>grep -nF -- 't.GetArrayRank() = 1 then isSupported' SageFs.FsiHost/FsiProtocol.fs</code> ran in a disposable copy with one line changed</p>
 <pre class="mutation-line original"><code>    elif t.IsArray &amp;&amp; t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())</code></pre>
 <pre class="mutation-line mutated"><code>    elif t.IsArray &amp;&amp; t.GetArrayRank() &lt;&gt; 1 then isSupported seen (t.GetElementType())</code></pre>
 <p class="mutation-verdict">declared expect: killed. observed: killed.</p>
-<p class="mutation-explain">the focused suite failed with the mutation in place, so its assertions hold the behavior this line carries</p>
+<p class="mutation-explain">the line check failed: the exact text the command asserts was changed by the edit</p>
 <p class="mutation-evidence">evidence: <code>.grugschool/proof-cache/mutations/wire-array-rank-gate.txt</code></p>
 </section>
         </div>
@@ -147,6 +145,13 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
+<section class="useful-resources">
+<h2>Useful Resources</h2>
+<p>Outside material, checked when this school was built.</p>
+<ul>
+<li><a href="https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/">Parse, don’t validate</a> <span class="resource-kind">article</span><p>The essay gives the type-driven rule and its tradeoffs in the author&#39;s own words, so a reader can apply it to input shapes the school never mentions.</p></li>
+</ul>
+</section>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
@@ -185,14 +190,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-<section class="useful-resources">
-<h2>Useful Resources</h2>
-<p>Outside material, checked when this school was built.</p>
-<ul>
-<li><a href="https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/">Parse, don’t validate</a> <span class="resource-kind">article</span><p>The essay gives the type-driven rule and its tradeoffs in the author&#39;s own words, so a reader can apply it to input shapes the school never mentions.</p></li>
-</ul>
-</section>
-        <div class="next" id="next-mount" data-page="wire-contract"><span class="path-position">step 22 of 46</span> <span class="foot-before">before this: <a href="fsharp-core-variant.html">give a newer project core its own host folder</a></span> <span class="foot-next">next in the cave: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span></div>
+        <div class="next" id="next-mount" data-page="wire-contract"><span class="path-position">step 22 of 46</span> <span class="foot-before">before this: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span> <span class="foot-next">next in the cave: <a href="session-seam.html">the worker asks a session port, not a compiler service</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

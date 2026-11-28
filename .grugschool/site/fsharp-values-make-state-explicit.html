@@ -16,6 +16,13 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="name-the-fields-name-the-states-carry-the-failure">name the fields, name the states, carry the failure</h1>
+<p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure</span></p>
+<section class="lesson-context">
+<p class="already"><span class="context-label">already</span>You can read an F# record type and a discriminated union in a source file.</p>
+<p class="learns"><span class="context-label">here</span>This page reads the FsiProtocol records and closed unions, so you can name every state and failure a protocol value can carry, including the ones that never ran.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> name the fields, name the states, carry the failure</p>
           <p><b>Job:</b> explanation</p>
@@ -29,24 +36,15 @@
             <li><a href="SageFs.Core/WorkspaceHygiene.fs.html#L631"><code>SageFs.Core/WorkspaceHygiene.fs:631#MergeEvidence.MergeNotDecidable</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="name-the-fields-name-the-states-carry-the-failure">name the fields, name the states, carry the failure</h1>
-<p class="meta"><span class="tag">junior grug (level 1 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure</span></p>
-<section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You can read an F# record type and a discriminated union in a source file.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the FsiProtocol records and closed unions, so you can name every state and failure a protocol value can carry, including the ones that never ran.</p>
-</section>
-<div class="tool-notes">
+<details class="tool-notes">
+          <summary>why grug give these 6 tool notes</summary>
 <a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-claim">why grug give the claim</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-oracle">why grug give the oracle</a>
-</div>
+        </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.FsiHost/FsiProtocol.fs</code>:</p><ul><li>reflection in 16 places (line 274, 275, 276 and 13 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
@@ -158,7 +156,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="fsharp-values-make-state-explicit"><span class="path-position">step 2 of 46</span> <span class="foot-before">before this: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></span> <span class="foot-next">next in the cave: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></span></div>
+        <div class="next" id="next-mount" data-page="fsharp-values-make-state-explicit"><span class="path-position">step 2 of 46</span> <span class="foot-before">before this: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></span> <span class="foot-next">next in the cave: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
