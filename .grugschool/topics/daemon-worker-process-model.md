@@ -1,5 +1,6 @@
 ---
 tier: 1
+status: verified
 concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
 ---
