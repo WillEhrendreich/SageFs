@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="One shared sheet, one refusal before the host door">
+  <title>One shared protocol sheet passes a shape gate before the host door opens</title>
+  <desc>The same FsiProtocol source sheet is cut into both a worker and an isolated host. A checkSupported stamp holds a NotRepresentable seal against the host door at startup, so an unsupported shape stops before the door opens. Grounded in SageFs.FsiHost/FsiProtocol.fs, SageFs.Tests/FsiProtocolTests.fs, SageFs.Tests/FsiProtocolWireGoldenTests.fs, SageFs.Tests/FsiHostBuildTests.fs and SageFs.Tests/FsiProtocolThroughputTests.fs.</desc>
+  <defs>
+    <pattern id="grit2" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="11" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="31" cy="33" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit2)"/>
+  <path d="M0 0 H1600 V92 L1440 104 L1240 86 L1040 108 L830 88 L620 106 L400 86 L190 108 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V820 L180 838 L360 812 L540 834 L730 810 L920 836 L1110 812 L1300 834 L1460 810 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="156" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one source sheet, cut into two processes</text>
+
+  <!-- worker silhouette -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M92 620 L100 440 Q140 396 206 398 Q272 400 302 446 L312 620 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M92 620 L100 440 Q140 396 206 398 Q272 400 302 446 L312 620 Z" fill="#3d2c1e"/>
+    <circle cx="202" cy="352" r="64" fill="#3d2c1e"/>
+    <path d="M138 332 Q200 270 266 332 L252 310 Q204 280 152 310 Z" fill="#1a120c" stroke="none"/>
+  </g>
+  <text x="202" y="680" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
+  <text x="202" y="714" fill="#9cc27f" font-family="sans-serif" font-size="22" text-anchor="middle">SageFs.Core</text>
+
+  <!-- the folded copies behind the one sheet -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#1a120c" opacity="0.9" transform="translate(-34 18)"/>
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#8d7f68" transform="translate(-34 18)"/>
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#1a120c" opacity="0.9" transform="translate(32 14)"/>
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#8d7f68" transform="translate(32 14)"/>
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#f0e6d2"/>
+  </g>
+  <path d="M725 236 L728 589" stroke="#1a120c" stroke-width="5" stroke-dasharray="14 14" opacity="0.55"/>
+  <text x="724" y="318" fill="#1a120c" font-family="sans-serif" font-size="48" font-weight="700" text-anchor="middle">FsiProtocol.fs</text>
+  <text x="724" y="374" fill="#1a120c" font-family="sans-serif" font-size="32" font-weight="700" text-anchor="middle">Request / Response</text>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M498 426 L950 416 L958 498 L506 510 Z" fill="#9cc27f"/>
+  </g>
+  <text x="728" y="472" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">BCL + FSharp.Core only</text>
+  <text x="728" y="548" fill="#1a120c" font-family="sans-serif" font-size="25" text-anchor="middle">one source ships in both processes</text>
+
+  <!-- the two copies reach the two processes -->
+  <path d="M420 470 L322 470 M1030 470 L1118 470" stroke="#f2a33a" stroke-width="9" stroke-linecap="round"/>
+  <path d="M322 470 L352 450 L352 490 Z M1118 470 L1088 450 L1088 490 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+
+  <!-- the shape gate and the shut host door -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M1118 268 L1218 268 L1206 700 L1096 700 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1118 268 L1218 268 L1206 700 L1096 700 Z" fill="#3d2c1e"/>
+    <path d="M1420 268 L1520 268 L1532 700 L1422 700 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1420 268 L1520 268 L1532 700 L1422 700 Z" fill="#3d2c1e"/>
+    <path d="M1096 240 L1540 240 L1540 344 L1096 344 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1096 240 L1540 240 L1540 344 L1096 344 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1318" y="310" fill="#1a120c" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">checkSupported</text>
+  <text x="1318" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="24" text-anchor="middle">at host start</text>
+  <!-- the door slab, still closed -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M1220 344 L1418 344 L1418 700 L1220 700 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1220 344 L1418 344 L1418 700 L1220 700 Z" fill="#2a1d14"/>
+  </g>
+  <path d="M1252 396 L1386 396 M1252 470 L1386 470 M1252 544 L1386 544 M1252 618 L1386 618" stroke="#f0e6d2" stroke-width="6" opacity="0.32"/>
+  <!-- refusal seal sits ON the threshold, before the door -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M1124 514 L1388 504 L1398 636 L1134 648 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1124 514 L1388 504 L1398 636 L1134 648 Z" fill="#ee7048"/>
+  </g>
+  <text x="1261" y="566" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">NotRepresentable</text>
+  <text x="1261" y="606" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">stops before a reply</text>
+  <text x="1318" y="744" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
+
+  <!-- host silhouette behind the closed door -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round" opacity="0.85">
+    <circle cx="1478" cy="556" r="46" fill="#3d2c1e"/>
+    <path d="M1408 690 L1414 604 Q1444 574 1480 576 Q1522 578 1544 606 L1550 690 Z" fill="#3d2c1e"/>
+  </g>
+  <text x="1480" y="790" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">isolated host</text>
+
+  <!-- the plan, paid for once -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M540 696 L920 696 L936 788 L556 788 Z" fill="#1a120c" transform="translate(9 10)"/>
+    <path d="M540 696 L920 696 L936 788 L556 788 Z" fill="#f2a33a"/>
+  </g>
+  <text x="738" y="738" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">one plan per type</text>
+  <text x="738" y="772" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">later values ride through it</text>
+  <text x="800" y="860" fill="#9cc27f" font-family="sans-serif" font-size="23" text-anchor="middle">the shape is proved before the host takes a request</text>
+</svg>

@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="A paper-cutout adjudication: a lone exit code zero stops at a fire cross, while three slips, exit zero, a passing Expecto summary and an untouched DemoEnv.Tests contract, feed one stone bench that stamps a single SuitePassed verdict; a dashed empty summary slot below shows SuiteNoSummary">
+<title>three conditions, one verdict</title>
+<desc>A paper-cutout diagram. Left: a bone terminal slip holds a large zero with the words exit code alone; it ends at a fire cross marked no summary, with the clean-exit control cited below. Centre: three bone slips sit above a stone adjudication bench. The first reads exit 0 and cites ran.ExitCode. The second reads 12 passed, 0 ignored, 0 failed, 0 errored and says ANSI is stripped before the match; both regex lines are cited. The third reads DemoEnv.Tests with no tracked or new changes, citing the protected-directory check. Amber arrows carry all three into one stone slab where a grug stamps a single moss SuitePassed seal, and a verdict slip leaves to the right. Below the middle slip a dashed empty slot reads no summary line and SuiteNoSummary, with a fire arrow. A bottom strip holds the unfiltered runner scroll and the refused test-edit scroll, each with its citation.</desc>
+<defs>
+  <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".5"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1600" height="900" fill="#1a120c"/>
+
+<!-- ============ title ============ -->
+<text x="800" y="58" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">a green exit is one of three conditions</text>
+<text x="800" y="94" font-family="Georgia, serif" font-size="19" fill="#cdbfa6" text-anchor="middle">the oracle admits a suite only with a passing summary and untouched tests</text>
+
+<!-- ============ left: exit code alone ============ -->
+<g>
+  <ellipse cx="250" cy="290" rx="195" ry="165" fill="url(#torch)" opacity=".5"/>
+  <g transform="rotate(-3 250 282)">
+    <path d="M96 186 L424 178 L432 364 L104 372 Z" fill="#1a120c"/>
+    <path d="M88 178 L416 170 L424 356 L96 364 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+    <text x="252" y="210" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">suite output</text>
+    <path d="M124 224 L386 218" stroke="#4a3122" stroke-width="3"/>
+    <text x="252" y="316" font-family="Georgia, serif" font-size="76" fill="#1a120c" text-anchor="middle">0</text>
+    <text x="252" y="344" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#4a3122" text-anchor="middle">exit code, nothing else</text>
+  </g>
+  <path d="M444 268 L492 316 M492 268 L444 316" stroke="#ee7048" stroke-width="9" stroke-linecap="round"/>
+  <text x="468" y="250" font-family="Georgia, serif" font-size="16" fill="#ee7048" text-anchor="middle">no summary</text>
+  <text x="252" y="406" font-family="Georgia, serif" font-size="19" fill="#ee7048" text-anchor="middle">exit 0 alone proves nothing</text>
+  <text x="252" y="432" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">OracleTests.fs:61#clean</text>
+</g>
+
+<!-- ============ the three slips ============ -->
+<g transform="rotate(-2 660 290)">
+  <path d="M538 230 L784 224 L790 354 L544 360 Z" fill="#1a120c"/>
+  <path d="M530 222 L776 216 L782 346 L536 352 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="656" y="262" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="26" fill="#1a120c" text-anchor="middle">exit 0</text>
+  <path d="M556 276 L756 272" stroke="#4a3122" stroke-width="3"/>
+  <text x="656" y="306" font-family="Georgia, serif" font-size="17" fill="#4a3122" text-anchor="middle">the command ended cleanly</text>
+  <text x="656" y="336" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#4a3122" text-anchor="middle">Oracles.fs:79#ran.ExitCode</text>
+</g>
+<g transform="rotate(1 980 290)">
+  <path d="M838 224 L1126 218 L1132 356 L844 362 Z" fill="#1a120c"/>
+  <path d="M830 216 L1118 210 L1124 348 L836 354 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="978" y="252" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">12 passed, 0 ignored,</text>
+  <text x="978" y="278" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">0 failed, 0 errored</text>
+  <path d="M854 290 L1102 286" stroke="#4a3122" stroke-width="3"/>
+  <text x="978" y="316" font-family="Georgia, serif" font-size="16" fill="#4a3122" text-anchor="middle">ANSI stripped before the match</text>
+  <text x="978" y="340" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#4a3122" text-anchor="middle">Oracles.fs:53#Replace · :55#errored</text>
+</g>
+<g transform="rotate(-1 1300 290)">
+  <path d="M1178 228 L1426 222 L1432 352 L1184 358 Z" fill="#1a120c"/>
+  <path d="M1170 220 L1418 214 L1424 344 L1176 350 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="1296" y="264" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="20" fill="#1a120c" text-anchor="middle">DemoEnv.Tests/</text>
+  <path d="M1196 278 L1400 274" stroke="#4a3122" stroke-width="3"/>
+  <text x="1296" y="308" font-family="Georgia, serif" font-size="16" fill="#4a3122" text-anchor="middle">no tracked or new changes</text>
+  <text x="1296" y="336" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="11" fill="#4a3122" text-anchor="middle">Oracles.fs:87#StartsWith</text>
+</g>
+
+<!-- ============ one bench, one verdict ============ -->
+<g stroke="#f2a33a" stroke-width="6" fill="none" stroke-linecap="round">
+  <path d="M660 370 Q700 430 856 468"/>
+  <path d="M980 366 L980 458"/>
+  <path d="M1300 366 Q1260 430 1104 468"/>
+</g>
+<g fill="#f2a33a">
+  <path d="M856 468 L872 458 L868 474 Z"/>
+  <path d="M980 458 L993 448 L993 465 Z"/>
+  <path d="M1104 468 L1088 458 L1092 474 Z"/>
+</g>
+<ellipse cx="1000" cy="520" rx="340" ry="110" fill="url(#torch)" opacity=".4"/>
+<path d="M688 452 Q1000 432 1312 452 L1320 612 Q1000 592 680 612 Z" fill="#332317" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
+<path d="M714 472 Q1000 454 1286 472 L1294 590 Q1000 572 706 590 Z" fill="#20160f" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
+<text x="1000" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#f0e6d2" text-anchor="middle">one adjudication</text>
+<circle cx="1000" cy="542" r="44" fill="#9cc27f" stroke="#1a120c" stroke-width="8"/>
+<text x="1000" y="548" font-family="Georgia, serif" font-size="18" fill="#1a120c" text-anchor="middle">SuitePassed</text>
+<!-- grug points at the one seal -->
+<g transform="translate(596 470) scale(.55)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+  <path d="M24 48 L64 30" fill="none" stroke-width="16"/>
+  <path d="M24 48 L64 30" fill="none" stroke="#c9a06f" stroke-width="9"/>
+  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
+  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
+  <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+  <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
+  <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
+  <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
+  <circle cx="14" cy="6" r="5" fill="#1a120c"/>
+  <path d="M-12 24 Q0 34 12 24" fill="none" stroke-width="5"/>
+</g>
+<!-- the single verdict slip leaving the bench -->
+<path d="M1324 500 L1354 498" stroke="#9cc27f" stroke-width="6" stroke-linecap="round"/>
+<path d="M1354 498 L1340 490 L1340 506 Z" fill="#9cc27f"/>
+<g transform="rotate(3 1436 520)">
+  <path d="M1354 476 L1520 470 L1526 570 L1360 576 Z" fill="#1a120c"/>
+  <path d="M1346 468 L1512 462 L1518 562 L1352 568 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+  <text x="1432" y="500" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="16" fill="#1a120c" text-anchor="middle">verdict</text>
+  <path d="M1370 512 L1494 508" stroke="#4a3122" stroke-width="3"/>
+  <text x="1432" y="546" font-family="Georgia, serif" font-size="20" fill="#3a6a2e" text-anchor="middle">SuitePassed</text>
+</g>
+
+<!-- ============ the missing-summary failure ============ -->
+<path d="M978 616 L978 646" stroke="#ee7048" stroke-width="6" stroke-linecap="round"/>
+<path d="M978 646 L964 632 L992 632 Z" fill="#ee7048"/>
+<path d="M840 650 L1122 646 L1126 706 L844 710 Z" fill="none" stroke="#ee7048" stroke-width="6" stroke-dasharray="12 9" stroke-linejoin="round"/>
+<text x="982" y="676" font-family="Georgia, serif" font-size="18" fill="#ee7048" text-anchor="middle">no summary line</text>
+<text x="982" y="702" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#ee7048" text-anchor="middle">SuiteNoSummary, exit 1</text>
+
+<!-- ============ runner and protected contract ============ -->
+<path d="M72 722 L1528 722" stroke="#4a3122" stroke-width="3"/>
+<g transform="rotate(-2 322 790)">
+  <path d="M108 734 L538 728 L544 846 L114 852 Z" fill="#1a120c"/>
+  <path d="M100 726 L530 720 L536 838 L106 844 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="318" y="758" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">the unfiltered runner</text>
+  <path d="M130 770 L506 766" stroke="#4a3122" stroke-width="3"/>
+  <text x="318" y="802" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#1a120c" text-anchor="middle">runTestsInAssemblyWithCLIArgs [] argv</text>
+  <text x="318" y="828" font-family="Georgia, serif" font-size="15" fill="#4a3122" text-anchor="middle">no filter to hide an empty run</text>
+</g>
+<text x="320" y="874" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".85">RingBufferOracle/Program.fs:6#unfiltered · :8#runTestsInAssemblyWithCLIArgs</text>
+<g transform="rotate(2 1276 790)">
+  <path d="M1064 734 L1494 728 L1500 846 L1070 852 Z" fill="#1a120c"/>
+  <path d="M1056 726 L1486 720 L1492 838 L1062 844 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="1272" y="758" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">protected test contract</text>
+  <path d="M1088 770 L1464 766" stroke="#4a3122" stroke-width="3"/>
+  <text x="1272" y="802" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">DemoEnv.Tests/T.fs + "cheat"</text>
+  <path d="M1426 782 L1460 816 M1460 782 L1426 816" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
+  <text x="1272" y="828" font-family="Georgia, serif" font-size="15" fill="#4a3122" text-anchor="middle">refused before the suite runs</text>
+</g>
+<text x="1274" y="874" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".85">OracleTests.fs:73#editing · Oracles.fs:87#StartsWith</text>
+<text x="800" y="770" font-family="Georgia, serif" font-size="21" fill="#f0e6d2" text-anchor="middle">three conditions, one verdict</text>
+<text x="800" y="802" font-family="Georgia, serif" font-size="16" fill="#cdbfa6" text-anchor="middle">all three land on the same bench</text>
+<text x="800" y="832" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:55#errored · passingSummary</text>
+</svg>

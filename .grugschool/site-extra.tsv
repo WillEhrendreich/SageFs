@@ -231,3 +231,8 @@ docs/images/live-testing-panel-green.png	docs/images/live-testing-panel-green.pn
 docs/images/live-testing-panel-red.png	docs/images/live-testing-panel-red.png
 art/diagram-values-states.svg	art/diagram-values-states.svg
 art/diagram-oracle-verdict.svg	art/diagram-oracle-verdict.svg
+art/sagefs-boot.svg	art/sagefs-boot.svg
+art/wire-contract.svg	art/wire-contract.svg
+art/session-seam.svg	art/session-seam.svg
+art/http-api-version-gate.svg	art/http-api-version-gate.svg
+art/suite-proof-needs-a-summary.svg	art/suite-proof-needs-a-summary.svg

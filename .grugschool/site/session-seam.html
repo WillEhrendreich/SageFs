@@ -48,6 +48,10 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/FsiSession.fs</code>:</p><ul><li>reflection in 3 places (line 12, 55, 57): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
+<figure class="thesis-diagram">
+  <img src="art/session-seam.svg" alt="A worker's IFsiSession port sends one evaluation and its cancel token through a rock seam to an isolated host while a thread interrupt stops at the seam.">
+  <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit.</code></a></p>

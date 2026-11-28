@@ -15,6 +15,11 @@ claims: suite-summary-gate
 
 # a green suite needs a real summary
 
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
+</figure>
+
 ## why
 
 A clean process exit says that the command ended. It does not say that Expecto ran a test. `runSuite` strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (`scripts/lemmings/LemRun/Oracles.fs:53#Replace`, `scripts/lemmings/LemRun/Oracles.fs:55#errored`). Exit zero without that line becomes `SuiteNoSummary`.

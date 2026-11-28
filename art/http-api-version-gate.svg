@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="A paper-cutout sequence: the Neovim plugin widens its api_range and pushes first, the release gate refuses SageFs while the range still ends at 4, then the same gate passes apiVersion 5 once the range reaches 5; a bottom strip separates the NuGet marker from the wire contract">
+<title>the plugin's range moves before the release</title>
+<desc>A paper-cutout diagram in three stations joined by a rope with numbered knots. Station one: a torn sagefs.nvim slip shows lua/sagefs/compat.lua with pegs marked min 4 and max 5, the old max 4 crossed out, and a POST /exec plus writeBack tab; its caption says the plugin changes its calls and its range. Station two: a stone gate named release gate dash dash compat holds a rail whose right peg still reads max 4; an amber apiVersion 5 bead stops at a fire barrier, a red stamp reads UPDATE THE PLUGIN FIRST and the caption names exit 1. Station three: the same gate with the right peg at max 5, the bead inside the span, a green stamp reading UNDERSTANDS apiVersion 5 and the caption naming exit 0. A bottom strip holds two paper ledgers: a crossed-out NuGet version equality and an apiVersion against api_range contract with a moss check. Each station cites its source line.</desc>
+<defs>
+  <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".5"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1600" height="900" fill="#1a120c"/>
+
+<!-- ============ title ============ -->
+<text x="800" y="58" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">the wire change crosses before the release</text>
+<text x="800" y="94" font-family="Georgia, serif" font-size="19" fill="#cdbfa6" text-anchor="middle">the plugin moves its range first; the gate refuses the host until it does</text>
+
+<!-- ============ the ordering rope ============ -->
+<path d="M290 140 Q800 128 1320 140" fill="none" stroke="#9a7048" stroke-width="7" stroke-linecap="round"/>
+<path d="M650 135 L676 131 L668 146 Z" fill="#f2a33a"/>
+<path d="M1170 135 L1196 131 L1188 146 Z" fill="#f2a33a"/>
+<g stroke="#1a120c" stroke-width="7">
+  <circle cx="290" cy="140" r="27" fill="#9cc27f"/>
+  <circle cx="800" cy="140" r="27" fill="#ee7048"/>
+  <circle cx="1320" cy="140" r="27" fill="#f2a33a"/>
+</g>
+<g font-family="Georgia, serif" font-size="26" fill="#1a120c" text-anchor="middle">
+  <text x="290" y="149">1</text>
+  <text x="800" y="149">2</text>
+  <text x="1320" y="149">3</text>
+</g>
+
+<!-- ============ station 1: the plugin goes first ============ -->
+<g>
+  <ellipse cx="290" cy="360" rx="220" ry="170" fill="url(#torch)" opacity=".55"/>
+  <g transform="rotate(-3 290 360)">
+    <path d="M102 232 L490 224 L498 500 L110 508 Z" fill="#1a120c"/>
+    <path d="M94 224 L482 216 L490 492 L102 500 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+    <text x="292" y="258" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="21" fill="#1a120c" text-anchor="middle">sagefs.nvim</text>
+    <path d="M130 272 L452 266" stroke="#4a3122" stroke-width="3"/>
+    <text x="292" y="300" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#4a3122" text-anchor="middle">lua/sagefs/compat.lua</text>
+    <!-- the range rail, one old peg and one moved peg -->
+    <path d="M156 370 L428 364" stroke="#4a3122" stroke-width="8" stroke-linecap="round"/>
+    <path d="M156 342 L156 394" stroke="#1a120c" stroke-width="9" stroke-linecap="round"/>
+    <text x="174" y="418" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#1a120c" text-anchor="middle">min 4</text>
+    <path d="M340 340 L340 392" stroke="#ee7048" stroke-width="6" stroke-dasharray="9 7"/>
+    <text x="340" y="418" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#ee7048" text-anchor="middle">old max 4</text>
+    <path d="M428 336 L428 390" stroke="#9cc27f" stroke-width="10" stroke-linecap="round"/>
+    <text x="424" y="418" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#1a120c" text-anchor="middle">max 5</text>
+    <path d="M356 344 Q390 326 420 344" fill="none" stroke="#9cc27f" stroke-width="5" stroke-linecap="round"/>
+    <path d="M420 344 L404 338 L408 352 Z" fill="#9cc27f"/>
+    <!-- the wire change itself -->
+    <path d="M128 444 L330 438 L336 480 L134 486 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+    <text x="232" y="472" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">POST /exec + writeBack</text>
+  </g>
+  <text x="292" y="544" font-family="Georgia, serif" font-size="18" fill="#f0e6d2" text-anchor="middle">the plugin changes its calls and its range, then pushes</text>
+  <text x="292" y="570" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">AGENTS.md:396#api_range</text>
+</g>
+<path d="M508 360 Q542 356 574 350" fill="none" stroke="#9cc27f" stroke-width="6" stroke-linecap="round"/>
+<path d="M574 350 L558 342 L560 357 Z" fill="#9cc27f"/>
+
+<!-- ============ station 2: the gate refuses the host ============ -->
+<g>
+  <ellipse cx="810" cy="360" rx="250" ry="170" fill="url(#torch)" opacity=".45"/>
+  <rect x="620" y="252" width="62" height="300" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="950" y="252" width="62" height="300" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M600 252 Q810 178 1032 252 L1032 284 Q810 214 600 284 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <text x="816" y="244" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#f0e6d2" text-anchor="middle">release gate: --compat</text>
+  <!-- the still-narrow span -->
+  <path d="M700 368 L928 364" stroke="#4a3122" stroke-width="8" stroke-linecap="round"/>
+  <path d="M720 342 L720 392" stroke="#1a120c" stroke-width="8" stroke-linecap="round"/>
+  <text x="720" y="416" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle">min 4</text>
+  <path d="M878 340 L878 392" stroke="#ee7048" stroke-width="9" stroke-linecap="round"/>
+  <text x="878" y="416" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#ee7048" text-anchor="middle">max 4</text>
+  <circle cx="938" cy="364" r="34" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
+  <text x="938" y="372" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#1a120c" text-anchor="middle">v5</text>
+  <text x="938" y="318" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#f0e6d2" text-anchor="middle">apiVersion</text>
+  <path d="M996 300 L996 432" stroke="#ee7048" stroke-width="16" stroke-linecap="round"/>
+  <path d="M974 314 L1018 358 M1018 314 L974 358" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
+  <g transform="rotate(-4 810 486)">
+    <rect x="626" y="452" width="368" height="70" fill="none" stroke="#ee7048" stroke-width="8"/>
+    <text x="810" y="498" font-family="Georgia, serif" font-size="24" fill="#ee7048" text-anchor="middle">UPDATE THE PLUGIN FIRST</text>
+  </g>
+  <text x="810" y="552" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#ee7048" text-anchor="middle">exit 1: change, widen, test, push, then ship SageFs</text>
+  <text x="810" y="578" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">scripts/sync-nvim-version.fsx:149#Update</text>
+</g>
+<path d="M1030 360 Q1060 356 1088 350" fill="none" stroke="#f2a33a" stroke-width="6" stroke-linecap="round"/>
+<path d="M1088 350 L1072 342 L1074 357 Z" fill="#f2a33a"/>
+
+<!-- ============ station 3: the host ships after the plugin ============ -->
+<g>
+  <ellipse cx="1300" cy="360" rx="220" ry="170" fill="url(#torch)" opacity=".45"/>
+  <rect x="1080" y="252" width="60" height="300" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <rect x="1380" y="252" width="60" height="300" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M1060 252 Q1310 178 1460 252 L1460 284 Q1310 214 1060 284 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
+  <text x="1260" y="244" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#f0e6d2" text-anchor="middle">release gate: --compat</text>
+  <path d="M1150 368 L1358 364" stroke="#4a3122" stroke-width="8" stroke-linecap="round"/>
+  <path d="M1170 342 L1170 392" stroke="#1a120c" stroke-width="8" stroke-linecap="round"/>
+  <text x="1170" y="416" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle">min 4</text>
+  <path d="M1350 340 L1350 392" stroke="#9cc27f" stroke-width="10" stroke-linecap="round"/>
+  <text x="1350" y="416" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#9cc27f" text-anchor="middle">max 5</text>
+  <circle cx="1264" cy="364" r="34" fill="#9cc27f" stroke="#1a120c" stroke-width="8"/>
+  <text x="1264" y="372" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#1a120c" text-anchor="middle">v5</text>
+  <text x="1264" y="318" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#9cc27f" text-anchor="middle">inside range</text>
+  <!-- the host slab leaving through the open gate -->
+  <g transform="rotate(3 1468 372)">
+    <rect x="1464" y="318" width="106" height="108" fill="#1a120c"/>
+    <rect x="1458" y="312" width="106" height="108" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+    <text x="1511" y="350" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#f0e6d2" text-anchor="middle">SageFs</text>
+    <path d="M1480 374 L1542 374 M1480 390 L1530 390" stroke="#cdbfa6" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(3 1250 486)">
+    <rect x="1074" y="452" width="352" height="70" fill="none" stroke="#9cc27f" stroke-width="8"/>
+    <text x="1250" y="498" font-family="Georgia, serif" font-size="23" fill="#9cc27f" text-anchor="middle">UNDERSTANDS apiVersion 5</text>
+  </g>
+  <text x="1250" y="552" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#9cc27f" text-anchor="middle">exit 0: the release goes through</text>
+  <text x="1250" y="578" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">scripts/sync-nvim-version.fsx:145#understands</text>
+</g>
+
+<!-- ============ two ledgers ============ -->
+<path d="M72 636 L1528 636" stroke="#4a3122" stroke-width="3"/>
+<g transform="rotate(-2 320 728)">
+  <path d="M120 670 L524 662 L530 792 L126 800 Z" fill="#1a120c"/>
+  <path d="M112 662 L516 654 L522 784 L118 792 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="316" y="696" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#1a120c" text-anchor="middle">NuGet version</text>
+  <path d="M140 708 L494 702" stroke="#4a3122" stroke-width="3"/>
+  <text x="310" y="752" font-family="Georgia, serif" font-size="30" fill="#1a120c" text-anchor="middle">4  =  4</text>
+  <path d="M456 730 L496 768 M496 730 L456 768" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
+  <text x="316" y="780" font-family="Georgia, serif" font-size="15" fill="#4a3122" text-anchor="middle">a marker that moves with each release</text>
+</g>
+<g transform="rotate(2 1280 728)">
+  <path d="M1080 670 L1484 662 L1490 792 L1086 800 Z" fill="#1a120c"/>
+  <path d="M1072 662 L1476 654 L1482 784 L1078 792 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="9" stroke-linejoin="round"/>
+  <text x="1276" y="696" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#1a120c" text-anchor="middle">wire contract</text>
+  <path d="M1100 708 L1454 702" stroke="#4a3122" stroke-width="3"/>
+  <text x="1276" y="750" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#1a120c" text-anchor="middle">apiVersion 5 in 4..5</text>
+  <path d="M1420 738 L1436 756 L1466 726" fill="none" stroke="#4a7a3a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1276" y="780" font-family="Georgia, serif" font-size="15" fill="#4a3122" text-anchor="middle">what the gate actually reads</text>
+</g>
+<text x="800" y="716" font-family="Georgia, serif" font-size="22" fill="#f0e6d2" text-anchor="middle">two separate ledgers</text>
+<text x="800" y="750" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">only one of them gates the release</text>
+<text x="800" y="846" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">POST /exec gained writeBack; apiVersion moved 4 to 5</text>
+<text x="800" y="874" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/EndpointContracts.fs:41#apiVersion · SageFs.Core/EndpointContracts.fs:38#writeBack</text>
+</svg>

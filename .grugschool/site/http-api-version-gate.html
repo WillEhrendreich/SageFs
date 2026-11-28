@@ -45,6 +45,10 @@
         </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
+<figure class="thesis-diagram">
+  <img src="art/http-api-version-gate.svg" alt="A version bead passes a plugin-first gate on a paper range rail after the plugin is updated, then reaches the host gate.">
+  <figcaption>The plugin understands the new wire version before the host accepts it.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>The release version and the wire compatibility live on two different ledgers, and grug keeps them apart. The package version is a marker: it moves with each release, and matching versions prove nothing about the routes. What decides compatibility is the daemon's <code>apiVersion</code> against the <code>api_range</code> the client plugin declares, and a wire change lands in the plugin first (<a href="AGENTS.md.html#L326"><code>AGENTS.md:326#api_range</code></a>).</p>
 <p>The number itself is one constant in the endpoint contracts, and it moves when a route is added, removed or reshaped (<a href="SageFs.Core/EndpointContracts.fs.html#L41"><code>SageFs.Core/EndpointContracts.fs:41#apiVersion</code></a>). Each bump carries its reason in the comment above it: version 5 exists because <code>POST /exec</code> gained a <code>writeBack</code> field, so an editor can say whether a submission changed the file without parsing the result text (<a href="SageFs.Core/EndpointContracts.fs.html#L38"><code>SageFs.Core/EndpointContracts.fs:38#writeBack</code></a>). A client that speaks version 4 does not know that field, and the gate catches exactly that gap.</p>

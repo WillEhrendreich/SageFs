@@ -16,6 +16,11 @@ claims: session-port-fcs-free
 
 # the worker asks a session port, not a compiler service
 
+<figure class="thesis-diagram">
+  <img src="art/session-seam.svg" alt="A worker's IFsiSession port sends one evaluation and its cancel token through a rock seam to an isolated host while a thread interrupt stops at the seam.">
+  <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
+</figure>
+
 ## why
 
 the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (SageFs.Core/FsiSession.fs:51#inherit). nothing above the seam touches a compiler-service type (SageFs.Core/FsiSession.fs:5#Nothing).

@@ -46,6 +46,10 @@
         </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>A clean process exit says that the command ended. It does not say that Expecto ran a test. <code>runSuite</code> strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></a>, <a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></a>). Exit zero without that line becomes <code>SuiteNoSummary</code>.</p>
 <p>The tests also need protection. <code>parseSeed</code> rejects any tracked or untracked change under <code>DemoEnv.Tests/</code> before it starts the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a>). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (<a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></a>, <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a>).</p>

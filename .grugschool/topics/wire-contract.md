@@ -14,6 +14,11 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
 
 # one wire shape, one plan per type, one first error
 
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="One FsiProtocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>The shared codec proves its shape before the host door opens.</figcaption>
+</figure>
+
 ## why
 
 

@@ -14,6 +14,11 @@ claims: boot-port-one-resolver
 
 # boot fixes settings and ownership before work starts
 
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule seat two pins in a stone gate while the clock for work stays dark on the far side.">
+  <figcaption>Settings and port ownership are seated before the clock starts.</figcaption>
+</figure>
+
 ## why
 
 This is the lifecycle half of the journey. Before any worker exists, boot fixes the settings, the port and the ownership rules that make the process model in `daemon-worker-process-model` trustworthy.

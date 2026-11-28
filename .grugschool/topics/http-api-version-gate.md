@@ -15,6 +15,11 @@ claims: wire-compat-range-gate, plugin-first-release-order
 
 # a package version is not a wire contract
 
+<figure class="thesis-diagram">
+  <img src="art/http-api-version-gate.svg" alt="A version bead passes a plugin-first gate on a paper range rail after the plugin is updated, then reaches the host gate.">
+  <figcaption>The plugin understands the new wire version before the host accepts it.</figcaption>
+</figure>
+
 ## why
 
 The release version and the wire compatibility live on two different ledgers, and grug keeps them apart. The package version is a marker: it moves with each release, and matching versions prove nothing about the routes. What decides compatibility is the daemon's `apiVersion` against the `api_range` the client plugin declares, and a wire change lands in the plugin first (AGENTS.md:326#api_range).

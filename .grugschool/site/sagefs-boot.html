@@ -45,6 +45,10 @@
         </details>
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule seat two pins in a stone gate while the clock for work stays dark on the far side.">
+  <figcaption>Settings and port ownership are seated before the clock starts.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>This is the lifecycle half of the journey. Before any worker exists, boot fixes the settings, the port and the ownership rules that make the process model in <code>daemon-worker-process-model</code> trustworthy.</p>
 <p>SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level <code>do</code> in <code>Program.fs</code> runs before <code>main</code>, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read <code>Timeouts</code> before the tier exists (<a href="SageFs/Program.fs.html#L36"><code>SageFs/Program.fs:36#SettingsSnapshot.add</code></a>).</p>
