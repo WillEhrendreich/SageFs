@@ -50,6 +50,10 @@
 <div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.FsiHost/FsiProtocol.fs</code>:</p><ul><li>reflection in 16 places (line 274, 275, 276 and 13 more): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
+<figure class="thesis-diagram">
+<img src="art/diagram-values-states.svg" alt="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it">
+<figcaption>A record names its fields. A closed union names its doors. Result carries both halves.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>a record gives related facts one name and one field per fact. FsiDiagnostic holds severity, error number, message and source range together (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L37"><code>SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber</code></a>). a field rename then reaches every construction and read instead of hiding in a string key.</p>
 <p>a closed discriminated union names every state a value can hold. EvalOutcome has success, failure, interruption and the separate state for work cancelled before it ran (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L47"><code>SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded</code></a>). EvalNeverRan is not an interrupted eval, because no code ran.</p>
