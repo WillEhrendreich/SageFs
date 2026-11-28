@@ -2,6 +2,11 @@
 tier: 2
 concepts: oracle-verdict, task-contract, completed-call-evidence
 covers: scripts/lemmings/LemRun/Oracles.fs, scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs
+breadth: component
+depth: mechanism
+competency: say why a model's report cannot stand in for an independent verdict, and find the oracle that owns a task's verdict
+tests: scripts/lemmings/LemScore.Tests/OracleTests.fs
+claims: oracle-owns-the-verdict
 ---
 
 # measured evidence owns the verdict

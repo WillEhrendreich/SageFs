@@ -3,6 +3,12 @@ tier: 4
 requires: shared-wire-boundary
 concepts: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval
 covers: SageFs.Core/FsiSession.fs, SageFs.Core/RemoteFsiSession.fs
+breadth: component
+depth: mechanism
+competency: trace an evaluation from the worker's session port to the isolated host that runs it, and say who may interrupt it
+adr: docs/architecture-decisions.md
+tests: SageFs.Tests/FsiSessionContractTests.fs
+claims: session-port-fcs-free
 ---
 
 # the worker asks a session port, not a compiler service

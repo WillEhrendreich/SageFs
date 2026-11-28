@@ -2,6 +2,11 @@
 tier: 4
 concepts: shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors
 covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Tests/FsiProtocolTests.fs
+breadth: component
+depth: implementation
+competency: explain the codec's first error, why it fires before the host starts, and what holds the wire shape fixed
+tests: SageFs.Tests/FsiProtocolTests.fs, SageFs.Tests/FsiProtocolWireGoldenTests.fs
+claims: wire-codec-plan-cache-history, wire-compat-range-gate
 ---
 
 # one wire shape, one plan per type, one first error

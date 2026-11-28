@@ -3,6 +3,11 @@ tier: 4
 requires: daemon-worker-model
 concepts: api-version-contract, plugin-first-wire, compat-release-refusal
 covers: SageFs.Core/EndpointContracts.fs, scripts/sync-nvim-version.fsx
+breadth: component
+depth: mechanism
+competency: decide what a wire change does to a client before you ship, and say what moves first
+tests: SageFs.Tests/EndpointContractTests.fs, SageFs.Tests/ReleaseRulesTests.fs
+claims: wire-compat-range-gate, plugin-first-release-order
 ---
 
 # a package version is not a wire contract

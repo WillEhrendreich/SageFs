@@ -4,6 +4,11 @@ status: verified
 class: architectural-interpretation
 concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
+breadth: subsystem
+depth: mechanism
+competency: trace one session from the daemon through the worker to the isolated host, and say which process evaluates user code
+tests: SageFs.Tests/SessionManagerMailboxSupervisionTests.fs, SageFs.Tests/SessionManagerCqrsTests.fs, SageFs.Tests/IsolatedFsiSessionTests.fs
+claims: daemon-entry, daemon-worker-split
 ---
 
 # the daemon owns sessions and workers do the work

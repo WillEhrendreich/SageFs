@@ -3,6 +3,11 @@ tier: 3
 requires: oracle-verdict
 concepts: passing-summary, protected-tests, unfiltered-run
 covers: scripts/lemmings/oracles/RingBufferOracle/Program.fs, scripts/lemmings/LemScore.Tests/OracleTests.fs
+breadth: component
+depth: implementation
+competency: reject an exit-code-only proof by reading the run's exit, summary and protection conditions
+tests: scripts/lemmings/LemScore.Tests/OracleTests.fs
+claims: suite-summary-gate
 ---
 
 # a green suite needs a real summary

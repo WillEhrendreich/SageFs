@@ -2,6 +2,11 @@
 tier: 3
 concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
 covers: SageFs/Program.fs, SageFs.Core/DaemonPort.fs, SageFs.Core/OrphanTempDirSweep.fs, SageFs/DaemonMode.fs
+breadth: subsystem
+depth: mechanism
+competency: predict what a too-early read captures at boot, and say why the port rule and the temp sweep fail closed
+tests: SageFs.Tests/SettingsSnapshotTests.fs, SageFs.Tests/CustomPortOwnershipTests.fs, SageFs.Tests/OrphanTempDirSweepTests.fs
+claims: boot-port-one-resolver
 ---
 
 # boot fixes settings and ownership before work starts

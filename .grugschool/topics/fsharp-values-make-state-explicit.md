@@ -2,6 +2,11 @@
 tier: 1
 concepts: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure
 covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Core/WorkspaceHygiene.fs
+breadth: subsystem
+depth: mechanism
+competency: read a protocol value and name every state and failure it can carry, including the ones that never ran
+tests: SageFs.Tests/FsiProtocolTests.fs, SageFs.Tests/WorkspaceHygieneTests.fs
+claims: eval-outcome-closed-union
 ---
 
 # name the fields, name the states, carry the failure
