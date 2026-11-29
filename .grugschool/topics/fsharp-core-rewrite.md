@@ -118,7 +118,7 @@ a late patch on flattened fsiArgs loses to earlier readers of the project's orig
 
 ## where it fits
 
-read `fsharp-core-variant` first for the SDK core and the FSharp.Core variant. then read the issue-141 comment above ProjectFSharpCoreIdentity before the code. `session-seam` explains why the rewrite must happen before the remote session starts. `host-lifecycle` covers process failure after startup.
+read `fsharp-core-variant` first for the SDK core and the FSharp.Core variant. then read the issue-141 comment above ProjectFSharpCoreIdentity before the code. `session-seam` explains why the rewrite must happen before the remote session starts. `host-lifecycle` covers process failure after startup. `core-rewrite-premise` questions whether this rewrite should exist and names the evidence that would settle it.
 
 ## try it
 

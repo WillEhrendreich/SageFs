@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-lease-first	5	bounded-admission	exact	What does a caller ask for before spending memory on a build outside the daemon?		a lease
+q-pressure-ceiling	5	call-time-tool-gate	exact	What does MemoryPressure set for the lease pool?		the admission ceiling

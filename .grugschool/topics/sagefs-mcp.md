@@ -36,7 +36,7 @@ A blocking send to every subscriber lets one stalled reader stop the rest. A fix
 
 ## where it fits
 
-Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-session-target` shows the dashboard's own per-connection naming of the same sessions.
+Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-session-target` shows the dashboard's own per-connection naming of the same sessions. `confirmation-boundary-owner` names the two decisions a tool call crosses before its body runs. `work-admission-alternatives` weighs the lease a tool call may ask for before expensive work.
 
 ## try it
 

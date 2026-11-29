@@ -2,6 +2,21 @@
 
 This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. It assumes you can write code. The route starts on the index.
 
+## the ladder
+
+Six levels measure depth of reasoning, independence and responsibility. They do not count facts you memorised. Each rung names work a reader can do without help.
+
+- junior grug explains what happens in one path through the code.
+- mid grug safely modifies one part and checks the result.
+- senior grug predicts effects across parts before a change lands.
+- staff grug owns one subsystem boundary and says who may cross it.
+- principal grug weighs alternatives across subsystems and names what each one costs.
+- distinguished grug asks whether an architectural choice should exist at all.
+
+A team needs the right level at each responsibility. Most seats do not need distinguished understanding. An organisation that staffs every seat with distinguished reasoning pays for a level its work may never use.
+
+The curriculum walks the six rungs in order. Each stage names its grug level. The first pages trace processes and values. The later pages give one reader a boundary to own, then alternatives to weigh, then a premise to question.
+
 ## why
 
 SageFs routes Elm model changes through one message type. That message unifies the Elm loop (SageFs/SageFsApp.fs:155#unified). The model stays pure, and the effect handler is the seam where pure Elm meets files, workers and the network (SageFs/SageFsEffectHandler.fs:95#between). grug follows that one message. Every other part of the code hangs off it.
