@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # the dock keeps user state in signals and stable ids
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the open pane. A binding keeps its own id, and a magnifier shows a changed preview value flashing under a mutation observer.">
+  <figcaption>The server draws both pin answers; the browser signal picks one.</figcaption>
+</figure>
+
 ## why
 
 the server knows the session facts. the browser owns the filter, pins and folded state. the dock renders what PaneState.decide says, then lets Datastar signals choose the client-owned parts (SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide). a pin has two possible server answers, so the server renders both and the signal picks one (SageFs/LiveBindingsDock.fs:5#renders). the first GET paint and the later SSE stream then agree.
