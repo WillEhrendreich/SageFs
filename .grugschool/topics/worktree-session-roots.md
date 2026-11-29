@@ -17,6 +17,11 @@ A request may name a subdirectory of a session root. Deep matching allows that p
 
 The routing result also keeps absence separate from condition. `classifySessionAvailability` returns `Gone` only when the registry has no record (SageFs/McpSessionRouting.fs:263#classifySessionAvailability). A starting or restarting worker is `WarmingUp`, and its guidance says not to create another session (SageFs/McpSessionRouting.fs:288#compete). Grug gets the registry state and the matching next step.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press that sorts into three doors, and a Guard arch admits a path strictly inside a managed root while refusing one that escapes.">
+  <figcaption>A boundary guard admits a path inside its root and refuses the one that escapes.</figcaption>
+</figure>
+
 ## what breaks
 
 A directory-only marker check walks past the worktree's `.git` file and finds the main checkout above it. The call then runs code from the wrong root.

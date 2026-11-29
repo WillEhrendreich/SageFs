@@ -36,6 +36,11 @@ An exit-code check goes green when a filter matches nothing. A summary check wit
 
 Read `scripts/lemmings/LemRun/Oracles.fs` for `runSuite` and the protected-directory check. Then read `scripts/lemmings/oracles/RingBufferOracle/Program.fs` for the unfiltered assembly runner. `scripts/lemmings/LemScore.Tests/OracleTests.fs` carries the failing controls. `oracle-owns-the-verdict` explains why suite output belongs to the oracle. `seed-before-the-baseline` explains how the diff starts clean.
 
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="Three slips carry an exit code, a passing summary and an untouched DemoEnv.Tests directory into one bench where a grug stamps a single SuitePassed seal.">
+  <figcaption>A green seal needs the exit code, the summary and an untouched test file.</figcaption>
+</figure>
+
 ## try it
 
 The first proof opens the suite decision. Both the exit code and the summary participate in the match.

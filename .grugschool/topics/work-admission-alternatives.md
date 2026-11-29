@@ -28,6 +28,11 @@ grep -n 'WHY A LEASE BEATS A PRESSURE SIGNAL' SageFs.Core/ExpensiveWorkLease.fs
 
 Pressure still has a job. It sets the pool's admission ceiling, with more work at Normal, one at a time at Tight and none fresh at Critical (SageFs.Core/ExpensiveWorkLease.fs:24#admission). The lease owns the ask before the spend. `MemoryPressure` feeds the ceiling, and the caller carries the request.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses a connection identity, a route to a worker, a call-time gate probing live state and a Ready check, while refusals fall into typed bins.">
+  <figcaption>A call must pass the gate before it reaches a worker.</figcaption>
+</figure>
+
 ## what breaks
 
 A pressure signal alone misses the agent that builds outside the daemon. It also gives a busy agent no way to see the wait behind its own ask. The lease queues by arrival and uses a monotonic sequence number so replay is exact (SageFs.Core/ExpensiveWorkLease.fs:40#FAIRNESS).

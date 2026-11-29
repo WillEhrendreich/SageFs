@@ -18,6 +18,11 @@ The repository then records that state as `lem-baseline` (`scripts/lemmings/LemR
 
 Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (`scripts/lemmings/LemRun/Workspace.fs:101#beats`).
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.">
+  <figcaption>The oracle reads a diff slip, so setup edits and build output stay out of it.</figcaption>
+</figure>
+
 ## what breaks
 
 Seeding after the baseline puts the setup change in the lemming's diff. The exact-file oracle then refuses a correct fix. A broad replacement can silently alter several comparisons or miss the intended one. Build output in the diff creates stray changes and can hide the one source edit that matters. Unpinned git config lets the fixture influence how the harness reads its own repository.

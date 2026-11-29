@@ -20,6 +20,11 @@ The path scanner is a tripwire over five daemon-facing tools. It reads paths fro
 
 Containment uses the exact directory or a slash after it. The test with a home directory that only shares a string prefix pins that boundary (`scripts/lemmings/LemScore.Tests/ProvenanceTests.fs:82#containment`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press, a plan ticket holds one confirmation clip, and a Guard arch admits a path inside a managed root while refusing one that escapes.">
+  <figcaption>Containment admits the exact root or a child and refuses a prefix lookalike.</figcaption>
+</figure>
+
 Bridge and daemon versions also belong in preflight. `compareBuilds` treats matching commit prefixes as the same build, compares plain versions when neither side has a hash and returns `UnknownBuild` when only one side has a hash (`scripts/lemmings/LemScore/Provenance.fs:53#true`). The bridge prints `VERSION SKEW` before it copies a build, and `LEM_REQUIRE_SAME_VERSION` turns that warning into a refusal (`scripts/lemmings/LemRun/Bridge.fs:64#SKEW`, `scripts/lemmings/LemRun/Bridge.fs:67#refusing`).
 
 ## what breaks
