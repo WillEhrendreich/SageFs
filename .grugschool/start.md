@@ -4,7 +4,7 @@ This school teaches one codebase. SageFs hosts F# interactive sessions with a pr
 
 ## the ladder
 
-Six levels measure depth of reasoning, independence and responsibility. They do not count facts you memorised. Each rung names work a reader can do without help.
+The six rungs name depth of reasoning, independence and responsibility. Each topic page carries the level it teaches.
 
 - junior grug explains what happens in one path through the code.
 - mid grug safely modifies one part and checks the result.
@@ -12,6 +12,8 @@ Six levels measure depth of reasoning, independence and responsibility. They do 
 - staff grug owns one subsystem boundary and says who may cross it.
 - principal grug weighs alternatives across subsystems and names what each one costs.
 - distinguished grug asks whether an architectural choice should exist at all.
+
+The level badge comes from quiz answers at a difficulty from 1 to 6. At the top rungs one of those answers must be a declared transfer question, asking for a change, an effect or a judgment. The badge records what a reader answered. It does not by itself prove independence or responsibility.
 
 A team needs the right level at each responsibility. Most seats do not need distinguished understanding. An organisation that staffs every seat with distinguished reasoning pays for a level its work may never use.
 
