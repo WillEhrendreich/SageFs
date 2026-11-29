@@ -1,0 +1,2 @@
+name	lede
+SageFs	SageFs hosts F# interactive sessions with a project already loaded; one daemon serves editors, the dashboard and agents, and each session owns a worker and an isolated FSI host.
