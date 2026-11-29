@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="give-a-newer-project-core-its-own-host-folder">give a newer project core its own host folder</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: project-core-host-variant, variant-copy-layout</span></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: project-core-host-variant, variant-copy-layout</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know an F# process loads one FSharp.Core and the runtime refuses a second in the default context.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the FSharp.Core variant in FsiHostBuild, so you can say how the project's copy becomes the host's own and why the variant folder is content-addressed.</p>
+<p class="already"><strong class="context-label">already</strong>You know an F# process loads one FSharp.Core and the runtime refuses a second in the default context.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the FSharp.Core variant in FsiHostBuild, so you can say how the project's copy becomes the host's own and why the variant folder is content-addressed.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> give a newer project core its own host folder</p>
@@ -42,13 +42,13 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>a project can pin a newer FSharp.Core. an extra dependency manifest cannot replace the host's app-local copy, and the runtime refuses a second FSharp.Core in the default context. the variant makes the project's copy the host's own FSharp.Core (<a href="SageFs.Core/FsiHostBuild.fs.html#L408"><code>SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant</code></a>). the host DLL and its manifests stay real copies because the runtime finds the app folder from the host's real path (<a href="SageFs.Core/FsiHostBuild.fs.html#L378"><code>SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json</code></a>).</p>
 <p>the variant folder is content-addressed by the host folder and the SHA-256 of the project's FSharp.Core. a cross-process lock builds it once, and only the files that must be real are copied while the rest are symbolic links (<a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;406,410p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;406,410p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>/// cross-process lock, and cheap: only the files that must be real are copied; the rest are symbolic
 /// links to the original host (copies on a platform that refuses links).
 let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;string, HostBuildError&gt; =
@@ -57,6 +57,10 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;s
 <p>The cited file <code>SageFs.Core/FsiHostBuild.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiHostBuild.fs">open SageFs.Core/FsiHostBuild.fs</a>.</p>
 </div>
 <p>these windows prove why the variant exists and how its folder is named. they do not swap the SDK host's own core in place.</p>
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="The same FsiProtocol source sheet is cut into both a worker and an isolated host, and a checkSupported stamp holds a NotRepresentable seal against the host door at startup.">
+  <figcaption>The protocol source is shared by the original host and every variant. The app-local core is the part that changes.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>a symlinked FsiHost.dll in a variant makes the runtime find the original host folder. the project core then sits in the variant while the app folder still points at the SDK core. FSharp.Core.xml belongs to the SDK build and is skipped, while satellite folders remain available (<a href="SageFs.Core/FsiHostBuild.fs.html#L437"><code>SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml</code></a>, <a href="SageFs.Core/FsiHostBuild.fs.html#L438"><code>SageFs.Core/FsiHostBuild.fs:438#List.contains</code></a>, <a href="SageFs.Tests/FsiHostBuildTests.fs.html#L182"><code>SageFs.Tests/FsiHostBuildTests.fs:182#folders</code></a>).</p>
 <p>a variant folder keyed only by the host path reuses the first project core for every later project. hashing the core bytes gives different builds different folders and lets identical bytes reuse the same variant (<a href="SageFs.Core/FsiHostBuild.fs.html#L406"><code>SageFs.Core/FsiHostBuild.fs:406#symbolic</code></a>).</p>
@@ -70,7 +74,7 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;s
 <li>check FsiHost.dll in the same window. it uses a real copy, so the runtime keeps the variant as its app folder.</li>
 </ol>
 <p>the decisive line is <a href="SageFs.Core/FsiHostBuild.fs.html#L438"><code>SageFs.Core/FsiHostBuild.fs:438#List.contains.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;438,446p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;438,446p&#39; SageFs.Core/FsiHostBuild.fs</code></p>
 <p>It prints:</p><pre><code>            | _ when List.contains name variantCopies -&gt; File.Copy(file, destination)
             | _ -&gt; linkOrCopyFile file destination
           for directory in Directory.GetDirectories hostBin do
@@ -84,7 +88,7 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result&lt;s
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
 flowchart LR
   A0["a worktree is a session boundary"]
   H["you are here: give a newer project core its own host folder"]
@@ -96,10 +100,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="fsharp-core-variant" data-total="5"><p class="grill-score"></p>
           <div class="q" id="q-core-variant-copy" data-q="fsharp-core-variant/q-core-variant-copy" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>a project pins a newer FSharp.Core. why does the variant copy FsiHost.dll as a real file?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>a project pins a newer FSharp.Core. why does the variant copy FsiHost.dll as a real file?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the compiler service refuses to load through a symbolic link on every platform and operating system</button></li><li><button type="button" class="opt" data-i="2">the variant needs a second entry assembly for FCS to type-check user code under both identities</button></li><li><button type="button" class="opt" data-i="3">the runtime finds the app folder from the host real path, so the project core must sit beside it</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -107,7 +111,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-variant-copy-layout" data-q="fsharp-core-variant/q-variant-copy-layout" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>two projects pin different FSharp.Core builds under one SDK host. what should the variant cache do?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>two projects pin different FSharp.Core builds under one SDK host. what should the variant cache do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">give each core hash its own folder and share the files that can stay linked</button></li><li><button type="button" class="opt" data-i="2">reuse one variant because the SDK host path already identifies the runtime</button></li><li><button type="button" class="opt" data-i="3">copy the entire host closure into every project directory without a cache key</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -115,7 +119,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-variant-hash-identity" data-q="fsharp-core-variant/q-variant-hash-identity" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>two FSharp.Core files have different bytes but the same version. what separates their variants?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>two FSharp.Core files have different bytes but the same version. what separates their variants?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the SDK host path without any additional input</button></li><li><button type="button" class="opt" data-i="2">the project file name that referenced each package</button></li><li><button type="button" class="opt" data-i="3">the SHA-256 of the core bytes in the variant folder name</button></li><li><button type="button" class="opt" data-i="4">the order in which the sessions started</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -123,7 +127,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-variant-xml-docs" data-q="fsharp-core-variant/q-variant-xml-docs" data-level="4" data-kind="choice" data-answer="3" data-transfer="true">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>what happens to the SDK host's FSharp.Core.xml in a variant?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>what happens to the SDK host's FSharp.Core.xml in a variant?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it is renamed to match the project's FSharp.Core version</button></li><li><button type="button" class="opt" data-i="2">it is linked so the runtime can choose the newest documentation</button></li><li><button type="button" class="opt" data-i="3">it is skipped because the docs belong to the SDK build</button></li><li><button type="button" class="opt" data-i="4">it is copied beside the project core because both files share a name</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -131,7 +135,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-variant-real-copies" data-q="fsharp-core-variant/q-variant-real-copies" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>which files must stay real copies for the runtime's app-folder decision?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q5 · </b>which files must stay real copies for the runtime's app-folder decision?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">FsiHost.dll and the host manifests named in variantCopies</button></li><li><button type="button" class="opt" data-i="2">every satellite resource directory under the original host</button></li><li><button type="button" class="opt" data-i="3">only FSharp.Core.xml because it describes the runtime identity</button></li><li><button type="button" class="opt" data-i="4">every file in the host closure, including compiler service assemblies</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -140,7 +144,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="fsharp-core-variant"><span class="path-position">step 21 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="fsharp-core-variant"><span class="path-position">step 21 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

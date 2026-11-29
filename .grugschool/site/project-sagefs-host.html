@@ -25,7 +25,7 @@
           </ul>
           </div>
         <h1>SageFs.Host</h1>
-        <p class="meta"><span class="tag">F#</span><span class="tag">10 source files</span><span class="tag">3696 lines of code</span></p>
+        <p class="meta"><strong class="tag">F#</strong><strong class="tag">10 source files</strong><strong class="tag">3696 lines of code</strong></p>
         <p class="lede">grug measure this project from its own files. nobody write this page, so it cannot go stale. why the code is shaped so is for the topics.</p>
         <h2 id="what">what this repository says it is</h2>
         <blockquote><q>Runs a session project's compiled entry point inside the worker and owns the resulting app: one app per worker, started, observed and stopped here.</q> <small><code>SageFs.Host/AppRunner.fs:1</code></small></blockquote>
@@ -44,7 +44,7 @@
         <h2 id="tests">what test it</h2>
         <p>these test projects reference it:</p><ul><li><code>SageFs.Tests</code>, 1162 test files, 216250 lines</li></ul>
         <h2 id="watch">where to look for trouble</h2>
-        <div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><ul><li><code>SageFs.Host/DevReloadMiddleware.fs</code>: reflection in 1 place (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/DevReloadInjector.fs</code>: module-level mutable in 3 places (line 13, 26, 129): module-level mutable state is shared by everything that reaches the module; reflection in 5 places (line 4, 58, 63 and 2 more): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/AppRunner.fs</code>: reflection in 1 place (line 9): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/RunAppDelta.fs</code>: reflection in 1 place (line 16): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+        <div class="callout demon"><strong class="callout-label">demon watch: complexity spirit demon may lurk here</strong><ul><li><code>SageFs.Host/DevReloadMiddleware.fs</code>: reflection in 1 place (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/DevReloadInjector.fs</code>: module-level mutable in 3 places (line 13, 26, 129): module-level mutable state is shared by everything that reaches the module; reflection in 5 places (line 4, 58, 63 and 2 more): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/AppRunner.fs</code>: reflection in 1 place (line 9): reflection reads types while the program runs, so the compiler does not check what it does</li><li><code>SageFs.Host/RunAppDelta.fs</code>: reflection in 1 place (line 16): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
         </div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

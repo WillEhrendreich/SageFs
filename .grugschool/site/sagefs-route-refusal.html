@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="a-mutating-route-names-its-session-or-it-refuses-with-the-candidates">a mutating route names its session, or it refuses with the candidates</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: name-the-session, eval-refusal</span><span class="tag">needs: connection-retarget</span></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: name-the-session, eval-refusal</strong><strong class="tag">needs: connection-retarget</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know each browser tab targets its own session through the viewing signal.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the mutating routes and the Evaluate click, so you can say why an ambiguous session is refused by name and why the code stays in the box.</p>
+<p class="already"><strong class="context-label">already</strong>You know each browser tab targets its own session through the viewing signal.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the mutating routes and the Evaluate click, so you can say why an ambiguous session is refused by name and why the code stays in the box.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> a mutating route names its session, or it refuses with the candidates</p>
@@ -39,7 +39,7 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>A mutating route takes an explicit session id. One live session and no id still works. Several sessions and no id returns <code>AmbiguousSessions</code> with the candidates, because the ambient pointer can move between a second client's clicks (<a href="SageFs/DashboardTypes.fs.html#L101"><code>SageFs/DashboardTypes.fs:101#unambiguous</code></a>). No sessions at all is its own refusal, and an unknown id says so by name.</p>
@@ -48,12 +48,16 @@
 <p>A mutating route that reads the active pointer can change another tab's session. The refusal names the candidates so the caller can send an id.</p>
 <p>One shared refusal for &ldquo;no session&rdquo; leaves the caller guessing between an empty registry, an ambiguous choice and a typo. The three answers are distinct values, and the caller acts on each differently.</p>
 <p>An Evaluate that drops the typed code on a refusal makes the person retype it. Every refusal path leaves the code where the person wrote it.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A caller's tool call crosses four stamps for identity, route, authority and state, while a chute below sorts refusals into typed bins.">
+  <figcaption>A refusal keeps its reason as a typed value, the way a call gate sorts refusals by kind.</figcaption>
+</figure>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <a href="sagefs-session-target.html">one connection names the session it is watching</a> for the per-connection signal that names a session when the caller does. <a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a> renders the refusal text safely once it crosses to the page. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> applies the same typed-refusal habit to tool calls.</p>
 <h2 id="try-it">try it</h2>
 <p>The route resolves an id, a single session, an empty registry and an ambiguous crowd. The crowd case is the refusal that keeps the ambient pointer out of the decision.</p>
 <p>the decisive line is <a href="SageFs/DashboardTypes.fs.html#L101"><code>SageFs/DashboardTypes.fs:101#unambiguous.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;101,112p&#39; SageFs/DashboardTypes.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;101,112p&#39; SageFs/DashboardTypes.fs</code></p>
 <p>It prints:</p><pre><code>      // Single client, single session: unambiguous, so this must keep working.
       | [ single ] -&gt; Ok(SageFs.WorkerProtocol.SessionId.value single.Id)
       // Several sessions: refuse rather than read the ambient pointer.
@@ -69,7 +73,7 @@
 </div>
 <p>The Evaluate decision returns one of four refusals before any code runs, and the refusal message names the retarget the reader should do.</p>
 <p>the decisive line is <a href="SageFs/DashboardRequests.fs.html#L45"><code>SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;45,56p&#39; SageFs/DashboardRequests.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;45,56p&#39; SageFs/DashboardRequests.fs</code></p>
 <p>It prints:</p><pre><code>    match String.IsNullOrWhiteSpace signals.Code with
     | true -&gt; Result.Error EvalRefusal.BlankCode
     | false -&gt;
@@ -87,7 +91,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></p><pre class="mermaid">
 flowchart LR
   A0["one connection names the session it is watching"]
   H["you are here: a mutating route names its session, or it refuses with the candidates"]
@@ -99,10 +103,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="sagefs-route-refusal" data-total="2"><p class="grill-score"></p>
           <div class="q" id="q-name-the-session" data-q="sagefs-route-refusal/q-name-the-session" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>two sessions are live and a mutating request names none. what does the route do?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>two sessions are live and a mutating request names none. what does the route do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it acts on the session the daemon marked active most recently</button></li><li><button type="button" class="opt" data-i="2">it refuses and lists the sessions the caller could name</button></li><li><button type="button" class="opt" data-i="3">it applies the change to both sessions and reports each result</button></li><li><button type="button" class="opt" data-i="4">it creates a new session and applies the change there</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -110,7 +114,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-eval-refusal" data-q="sagefs-route-refusal/q-eval-refusal" data-level="4" data-kind="choice" data-answer="2" data-transfer="true">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>the code box holds code, the page names no session, and Evaluate is pressed. what happens?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>the code box holds code, the page names no session, and Evaluate is pressed. what happens?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the code runs against every live session in turn</button></li><li><button type="button" class="opt" data-i="2">the code is refused with NoSessionInView and stays in the box</button></li><li><button type="button" class="opt" data-i="3">the code runs against the last session the daemon served</button></li><li><button type="button" class="opt" data-i="4">the code is cleared and the reader retypes it</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -119,7 +123,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-route-refusal"><span class="path-position">step 30 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-route-refusal"><span class="path-position">step 30 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

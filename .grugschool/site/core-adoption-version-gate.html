@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="core-adoption-happens-before-the-worker-exists">core adoption happens before the worker exists</h1>
-<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root</span><span class="tag">needs: daemon-worker-model</span></p>
+<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root</strong><strong class="tag">needs: daemon-worker-model</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know each session's worker spawns from the daemon's shared host directory.</p>
-<p class="learns"><span class="context-label">here</span>This page reads HostCoreAdoption, so you can say which project FSharp.Core a host adopts, why a stale same-version copy is removed, and what a refusal names.</p>
+<p class="already"><strong class="context-label">already</strong>You know each session's worker spawns from the daemon's shared host directory.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads HostCoreAdoption, so you can say which project FSharp.Core a host adopts, why a stale same-version copy is removed, and what a refusal names.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> core adoption happens before the worker exists</p>
@@ -44,25 +44,33 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
-<div class="callout demon"><span class="callout-label">demon watch: complexity spirit demon may lurk here</span><p>grug measure <code>SageFs.Core/HostCoreAdoption.fs</code>:</p><ul><li>reflection in 1 place (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout demon"><strong class="callout-label">demon watch: complexity spirit demon may lurk here</strong><p>grug measure <code>SageFs.Core/HostCoreAdoption.fs</code>:</p><ul><li>reflection in 1 place (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
 <p>Grug moves adoption before process spawn because the native host binder wins before managed load hooks can. <code>SageFs.Host</code> carries <code>SageFs.Core</code> as a trusted platform assembly, so preloading the project's copy inside the spawned process still resolves the host's own copy (<a href="SageFs.Core/HostCoreAdoption.fs.html#L32"><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></a>). The fix gives the new process a private host directory whose Core file is already the candidate.</p>
 <p>The decision reads three facts. Version checks the API contract, SHA-256 checks the bytes, and write time orders two different builds (<a href="SageFs.Core/HostCoreAdoption.fs.html#L118"><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></a>, <a href="SageFs.Core/HostCoreAdoption.fs.html#L145"><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></a>). Equal bytes are adopted whatever the clock says. Different newer bytes are adopted as the rebuild the person just made. Different older bytes are refused because the worker would die on a method the daemon calls. A different version is refused with remediation.</p>
 <p>The dangerous case has the same version. <code>isStaleCopy</code> names equal version, different bytes and an older write time (<a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></a>). The daemon removes that copy before session creation so the project rebuild writes back the daemon's Core (<a href="SageFs.Core/HostCoreAdoption.fs.html#L257"><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></a>). The refusal remains for a copy the rebuild cannot replace.</p>
 <p><code>materialize</code> copies the shared host and substitutes the candidate Core in a fresh per-session root (<a href="SageFs.Core/HostCoreAdoption.fs.html#L271"><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></a>). Grug leaves the shared directory alone because other workers spawn from it and keep files open.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Two FSharp.Core sheets both say version 13.1 while one is thicker; a method-key ledger sits beside a renamed core on a shadow path.">
+  <figcaption>Both cores say 13.1 while one is thicker, so the version string cannot decide.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>A version-only gate waves an older same-version Core into the worker. The failure then appears as a <code>MissingMethodException</code> inside the product, with the useful trace in a worker log.</p>
 <p>A bytes-only gate refuses a newer same-version rebuild whose bytes differ from the daemon's. A clock-only gate refuses a plain project reference that copied the daemon's own Core when its timestamp differs.</p>
 <p>Deleting every older copy removes useful build output beside a good newest candidate. The stale-copy selection acts on the newest candidate first.</p>
 <p>Mutating the shared host directory races another spawn and can change the files under a running worker. The private root keeps adoption local to one session.</p>
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three clients feed one daemon; the daemon fans out to a row of workers, and one isolated FSI host sits beyond a jagged process boundary.">
+  <figcaption>Workers spawn from one daemon, so adoption stays local to a session root.</figcaption>
+</figure>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read SageFs.Core/HostCoreAdoption.fs from the binder comment through <code>decide</code>, <code>isStaleCopy</code> and <code>materialize</code>. Grug reads <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a> first for the process boundary. <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a>, <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> and <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> explain what stays valid inside the worker after that spawn succeeds.</p>
 <h2 id="try-it">try it</h2>
 <p>Give the host and candidate the same version. First use equal bytes with an older candidate timestamp. The candidate is adopted. Then change the bytes and keep the older timestamp. The candidate is stale. Make the different bytes newer, and the candidate is adopted.</p>
 <p>The decisive line is <a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;189,200p&#39; SageFs.Core/HostCoreAdoption.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;189,200p&#39; SageFs.Core/HostCoreAdoption.fs</code></p>
 <p>It prints:</p><pre><code>  /// Whether a project&#39;s copy of the Core is a STALE one: the same version as the daemon&#39;s, different bytes, written before the
   /// daemon&#39;s build. It is the case `decide` refuses as an &quot;OLDER build&quot; (a property test holds the two together), named here so the
   /// daemon can act on it before it comes to a refusal. An unreadable build is not stale: the refusal for that says why, and a
@@ -80,7 +88,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><p>goes on to: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a>, <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a>, <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><p>goes on to: <a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a>, <a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a>, <a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a></p><pre class="mermaid">
 flowchart LR
   A0["the daemon owns sessions and workers do the work"]
   H["you are here: core adoption happens before the worker exists"]
@@ -98,10 +106,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="core-adoption-version-gate" data-total="4"><p class="grill-score"></p>
           <div class="q" id="q-native-binder" data-q="core-adoption-version-gate/q-native-binder" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>Why does adoption copy Core into a private host root before spawn?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>Why does adoption copy Core into a private host root before spawn?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The native binder chooses the host Core before managed load hooks run.</button></li><li><button type="button" class="opt" data-i="2">The managed load hook runs before hostfxr chooses dependencies.</button></li><li><button type="button" class="opt" data-i="3">The project reference only copies Core during worker startup.</button></li><li><button type="button" class="opt" data-i="4">The FSI session owns the shared host directory after launch.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -109,7 +117,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-three-facts" data-q="core-adoption-version-gate/q-three-facts" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>What combination lets a same-version candidate with different newer bytes be adopted?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>What combination lets a same-version candidate with different newer bytes be adopted?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A matching version makes the byte hash unnecessary.</button></li><li><button type="button" class="opt" data-i="2">Equal version and a newer write time identify the rebuilt code.</button></li><li><button type="button" class="opt" data-i="3">Different bytes always mean the candidate must be refused.</button></li><li><button type="button" class="opt" data-i="4">An older timestamp proves the candidate came from the package.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -117,7 +125,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-stale-repair" data-q="core-adoption-version-gate/q-stale-repair" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>Why does the daemon delete a same-version older Core copy before session creation?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>Why does the daemon delete a same-version older Core copy before session creation?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A rebuild must replace the copy that would die on a missing method.</button></li><li><button type="button" class="opt" data-i="2">It makes every older reference assembly unavailable to the project.</button></li><li><button type="button" class="opt" data-i="3">It frees disk space before the private host root is copied.</button></li><li><button type="button" class="opt" data-i="4">It prevents MSBuild from reading the daemon's package lock file.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -125,7 +133,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-private-root" data-q="core-adoption-version-gate/q-private-root" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>Why does materialize leave the shared host directory unchanged?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>Why does materialize leave the shared host directory unchanged?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A private root prevents the candidate version from being read.</button></li><li><button type="button" class="opt" data-i="2">The candidate Core is loaded into the daemon before the copy.</button></li><li><button type="button" class="opt" data-i="3">Concurrent workers share that directory and its loaded files.</button></li><li><button type="button" class="opt" data-i="4">The shared directory has no Core assembly to replace.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -134,7 +142,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="core-adoption-version-gate"><span class="path-position">step 35 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="core-adoption-version-gate"><span class="path-position">step 35 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

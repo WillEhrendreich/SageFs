@@ -30,8 +30,8 @@
     <text x="380" y="360" transform="rotate(-1 380 355)">StartLine</text>
   </g>
   <!-- the fifth and sixth facts in a folded-over corner -->
-  <path d="M398 404 L470 396 L476 458 L404 466 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-  <text x="436" y="438" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">EndLine</text>
+  <path d="M358 404 L430 396 L436 458 L364 466 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <text x="396" y="438" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">EndLine</text>
   <text x="290" y="510" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">one record, one field per fact</text>
   <text x="290" y="534" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.FsiHost/FsiProtocol.fs</text>
 </g>
@@ -104,13 +104,19 @@
     <rect x="964" y="700" width="14" height="84" fill="#6e4c30" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
     <path d="M552 678 Q770 668 986 676 L988 702 Q770 694 550 702 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
   </g>
-  <!-- grug at the bench handing answers -->
+  <!-- grug at the bench: neck, shoulders, bent arms with hands, legs in shoes -->
   <g transform="translate(700 606) scale(.62)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M-28 48 L-58 66" fill="none" stroke-width="16"/>
-    <path d="M-28 48 L-58 66" fill="none" stroke="#c9a06f" stroke-width="9"/>
-    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
-    <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
-    <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+    <path d="M-15 30 L-15 64 L15 64 L15 30 Z" fill="#c9a06f"/>
+    <path d="M-38 60 Q0 52 38 60 L44 80 L-44 80 Z" fill="#c9a06f"/>
+    <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke-width="15"/>
+    <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-48 182 L-18 182 Q-13 188 -20 196 L-50 196 Q-55 188 -48 182 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M18 182 L48 182 Q55 188 50 196 L20 196 Q13 188 18 182 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 64 L-58 86 L-82 38 M34 64 L62 20 L84 8" fill="none" stroke-width="26"/>
+    <path d="M-34 64 L-58 86 L-82 38 M34 64 L62 20 L84 8" fill="none" stroke="#c9a06f" stroke-width="14"/>
+    <circle cx="-82" cy="38" r="11" fill="#c9a06f" stroke-width="7"/>
+    <circle cx="84" cy="8" r="11" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 64 Q0 56 34 64 L46 142 L-46 142 Z" fill="#9cc27f"/>
     <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
     <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
     <circle cx="-14" cy="6" r="5" fill="#1a120c"/>

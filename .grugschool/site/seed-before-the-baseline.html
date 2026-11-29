@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="seed-the-task-before-the-baseline">seed the task before the baseline</h1>
-<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: seed-before-baseline, exact-seed, tagged-diff, build-noise</span><span class="tag">needs: oracle-verdict</span></p>
+<p class="meta"><strong class="tag">senior grug (level 3 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: seed-before-baseline, exact-seed, tagged-diff, build-noise</strong><strong class="tag">needs: oracle-verdict</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the oracle decides a run's verdict outside the sandbox.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the workspace setup, so you can say why the seed lands before the baseline commit and what the tagged diff counts as the lemming's work.</p>
+<p class="already"><strong class="context-label">already</strong>You know the oracle decides a run's verdict outside the sandbox.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the workspace setup, so you can say why the seed lands before the baseline commit and what the tagged diff counts as the lemming's work.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> seed the task before the baseline</p>
@@ -43,12 +43,16 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>A task needs a known starting state and a diff that belongs to the lemming. <code>setupFor</code> runs before the baseline commit, so the seeded bug becomes part of the starting state (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L80"><code>scripts/lemmings/LemRun/Workspace.fs:80#BEFORE</code></a>). The small-fix task changes one comparison in <code>RingBuffer.tryGet</code> on the disposable copy. <code>replaceExact</code> refuses a missing or ambiguous match (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L90"><code>scripts/lemmings/LemRun/Workspace.fs:90#replaceExact</code></a>).</p>
 <p>The repository then records that state as <code>lem-baseline</code> (<a href="scripts/lemmings/LemRun/Env.fs.html#L84"><code>scripts/lemmings/LemRun/Env.fs:84#baselineTag</code></a>). <code>cmdBaseline</code> excludes <code>bin/</code>, <code>obj/</code> and <code>.SageFs/</code> so build output does not become the lemming's work (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></a>). <code>changedFiles</code> combines the tracked diff from the tag with untracked files that git does not ignore (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L145"><code>scripts/lemmings/LemRun/Workspace.fs:145#changedFiles</code></a>).</p>
 <p>Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (<a href="scripts/lemmings/LemRun/Workspace.fs.html#L101"><code>scripts/lemmings/LemRun/Workspace.fs:101#beats</code></a>).</p>
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.">
+  <figcaption>The oracle reads a diff slip, so setup edits and build output stay out of it.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>Seeding after the baseline puts the setup change in the lemming's diff. The exact-file oracle then refuses a correct fix. A broad replacement can silently alter several comparisons or miss the intended one. Build output in the diff creates stray changes and can hide the one source edit that matters. Unpinned git config lets the fixture influence how the harness reads its own repository.</p>
 <h2 id="where-it-fits">where it fits</h2>
@@ -56,7 +60,7 @@
 <h2 id="try-it">try it</h2>
 <p>The first proof opens task setup. The one-character seed happens before the repository baseline exists.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L82"><code>scripts/lemmings/LemRun/Workspace.fs:82#setupFor</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;82,93p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;82,93p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
 <p>It prints:</p><pre><code>let setupFor (task: string) : (string -&gt; unit) option =
   match task with
   | &quot;sagefs-small-fix&quot; -&gt;
@@ -73,7 +77,7 @@
 </div>
 <p>The second proof opens the baseline record. Its excludes and tag define what the later diff means.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemRun/Workspace.fs.html#L140"><code>scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;140,144p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;140,144p&#39; scripts/lemmings/LemRun/Workspace.fs</code></p>
 <p>It prints:</p><pre><code>let cmdBaseline : Baseline =
   { UserName = &quot;lemming&quot;; Message = &quot;lemming baseline&quot;; Excludes = [ &quot;bin/&quot;; &quot;obj/&quot;; &quot;.SageFs/&quot; ]; GitignoreIfAbsent = []; Tag = true }
 /// What changed relative to where the lemming started: tracked changes and untracked files that
@@ -83,7 +87,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
 flowchart LR
   A0["measured evidence owns the verdict"]
   H["you are here: seed the task before the baseline"]
@@ -95,10 +99,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="seed-before-the-baseline" data-total="4"><p class="grill-score"></p>
           <div class="q" id="q-seed-order" data-q="seed-before-the-baseline/q-seed-order" data-level="3" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>why does setupFor run before initRepository commits the baseline?</div>
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q1 · </b>why does setupFor run before initRepository commits the baseline?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">so git can discard the seed after the run</button></li><li><button type="button" class="opt" data-i="2">so the oracle can score the setup change twice</button></li><li><button type="button" class="opt" data-i="3">so the diff contains the lemming's work rather than harness setup</button></li><li><button type="button" class="opt" data-i="4">so the seeded bug appears in the lemming's diff and the oracle scores harness setup as product work</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -106,7 +110,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-exact-seed" data-q="seed-before-the-baseline/q-exact-seed" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>the intended RingBuffer comparison appears twice. what should replaceExact do?</div>
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q2 · </b>the intended RingBuffer comparison appears twice. what should replaceExact do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">replace both matches so the fixture stays consistent</button></li><li><button type="button" class="opt" data-i="2">refuse the ambiguous seed instead of guessing</button></li><li><button type="button" class="opt" data-i="3">replace the first match and continue</button></li><li><button type="button" class="opt" data-i="4">skip setup and let the oracle seed later</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -114,7 +118,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-tagged-diff" data-q="seed-before-the-baseline/q-tagged-diff" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>why does changedFiles read both the baseline diff and untracked files?</div>
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q3 · </b>why does changedFiles read both the baseline diff and untracked files?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the baseline tag ignores every tracked source edit and reports only files created after the run</button></li><li><button type="button" class="opt" data-i="2">untracked files prove that the test suite ran</button></li><li><button type="button" class="opt" data-i="3">git diff already includes all ignored build output</button></li><li><button type="button" class="opt" data-i="4">a lemming can add a source file without changing a tracked one</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -122,7 +126,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-build-noise" data-q="seed-before-the-baseline/q-build-noise" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>why does cmdBaseline exclude bin, obj and .SageFs?</div>
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q4 · </b>why does cmdBaseline exclude bin, obj and .SageFs?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">to keep generated output out of the change verdict</button></li><li><button type="button" class="opt" data-i="2">to hide source edits made during session warmup</button></li><li><button type="button" class="opt" data-i="3">to keep the lemming from building its project</button></li><li><button type="button" class="opt" data-i="4">to make every file in the repository untracked</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -131,7 +135,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="seed-before-the-baseline"><span class="path-position">step 7 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="seed-before-the-baseline"><span class="path-position">step 7 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="a-worktree-is-a-session-boundary">a worktree is a session boundary</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: checkout-marker-boundary, deep-route-without-fallback, session-availability-states, warming-is-not-gone</span></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: checkout-marker-boundary, deep-route-without-fallback, session-availability-states, warming-is-not-gone</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know a git worktree is a full checkout whose admin file points at the main repository.</p>
-<p class="learns"><span class="context-label">here</span>This page reads checkout classification and session routing, so you can say which marker a worktree matches, when a deep route is refused, and why warming is not gone.</p>
+<p class="already"><strong class="context-label">already</strong>You know a git worktree is a full checkout whose admin file points at the main repository.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads checkout classification and session routing, so you can say which marker a worktree matches, when a deep route is refused, and why warming is not gone.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> a worktree is a session boundary</p>
@@ -42,12 +42,16 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>Grug classifies a checkout from the filesystem because routing must work without a <code>git</code> subprocess. <code>hasCheckoutMarker</code> accepts a <code>.git</code> directory and a <code>.git</code> file (<a href="SageFs.Core/Checkout.fs.html#L13"><code>SageFs.Core/Checkout.fs:13#disk</code></a>). <code>classify</code> stops at the first marker of either shape and reads a worktree's branch from that worktree's own admin HEAD (<a href="SageFs.Core/Checkout.fs.html#L38"><code>SageFs.Core/Checkout.fs:38#FIRST</code></a>). The file is the boundary that the old directory-only walk crossed.</p>
 <p>A request may name a subdirectory of a session root. Deep matching allows that path ancestry, but <code>crossesCheckoutBoundaryWith</code> refuses the match when a nested checkout marker sits between the root and the target (<a href="SageFs/McpSessionRouting.fs.html#L59"><code>SageFs/McpSessionRouting.fs:59#between</code></a>). A worktree under the main checkout keeps its own session.</p>
 <p>The routing result also keeps absence separate from condition. <code>classifySessionAvailability</code> returns <code>Gone</code> only when the registry has no record (<a href="SageFs/McpSessionRouting.fs.html#L263"><code>SageFs/McpSessionRouting.fs:263#classifySessionAvailability</code></a>). A starting or restarting worker is <code>WarmingUp</code>, and its guidance says not to create another session (<a href="SageFs/McpSessionRouting.fs.html#L288"><code>SageFs/McpSessionRouting.fs:288#compete</code></a>). Grug gets the registry state and the matching next step.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press that sorts into three doors, and a Guard arch admits a path strictly inside a managed root while refusing one that escapes.">
+  <figcaption>A boundary guard admits a path inside its root and refuses the one that escapes.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>A directory-only marker check walks past the worktree's <code>.git</code> file and finds the main checkout above it. The call then runs code from the wrong root.</p>
 <p>A plain path-prefix match treats <code>.claude/worktrees/agent-x</code> as part of the main session. Two agents edit different branches through one worker.</p>
@@ -57,7 +61,7 @@
 <h2 id="try-it">try it</h2>
 <p>Start with a main checkout that contains a worktree directory. Classify a source path inside the worktree, then ask deep routing to match it against a session rooted at the main checkout. The boundary helper rejects the fallback. With no worktree session in the registry, the caller gets a missing-session answer. With a worktree session still starting, the caller gets <code>WarmingUp</code>.</p>
 <p>The decisive line is <a href="SageFs/McpSessionRouting.fs.html#L280"><code>SageFs/McpSessionRouting.fs:280#create_solution_session.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;280,291p&#39; SageFs/McpSessionRouting.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;280,291p&#39; SageFs/McpSessionRouting.fs</code></p>
 <p>It prints:</p><pre><code>      Gone &quot;Session is no longer running. Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session to start a new one.&quot;
   /// Pure guidance: the agent-facing message for a resolution.
   /// INVARIANT: &quot;create_session&quot; and &quot;no longer running&quot; appear only in the
@@ -75,7 +79,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p><p>goes on to: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a>, <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a>, <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a>, <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></p><p>5 more onward page(s) are in the full path.</p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></p><p>goes on to: <a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a>, <a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a>, <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a>, <a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a></p><p>5 more onward page(s) are in the full path.</p><pre class="mermaid">
 flowchart LR
   A0["boot fixes settings and ownership before work starts"]
   H["you are here: a worktree is a session boundary"]
@@ -102,10 +106,10 @@ flowchart LR
 </section>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="worktree-session-roots" data-total="4"><p class="grill-score"></p>
           <div class="q" id="q-checkout-marker" data-q="worktree-session-roots/q-checkout-marker" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>Why does checkout classification stop at a .git file as well as a directory?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>Why does checkout classification stop at a .git file as well as a directory?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A worktree file marks its own root and branch.</button></li><li><button type="button" class="opt" data-i="2">A file marker makes the worktree read-only for routing.</button></li><li><button type="button" class="opt" data-i="3">It lets the main checkout adopt every nested branch.</button></li><li><button type="button" class="opt" data-i="4">It avoids reading HEAD from the worktree admin directory.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -113,7 +117,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-deep-route" data-q="worktree-session-roots/q-deep-route" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What should a request from a nested worktree do when only the main checkout has a session?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>What should a request from a nested worktree do when only the main checkout has a session?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">It should use the main session because the path is nested.</button></li><li><button type="button" class="opt" data-i="2">It should create a worker inside the main session.</button></li><li><button type="button" class="opt" data-i="3">It should refuse the route and name the missing worktree session.</button></li><li><button type="button" class="opt" data-i="4">It should match the nearest ancestor regardless of markers.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -121,7 +125,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-session-absence" data-q="worktree-session-roots/q-session-absence" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>What does Gone establish in the session routing result?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>What does Gone establish in the session routing result?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The worker is restarting after a failed request.</button></li><li><button type="button" class="opt" data-i="2">The caller supplied a malformed session id.</button></li><li><button type="button" class="opt" data-i="3">The registry holds no session with that id.</button></li><li><button type="button" class="opt" data-i="4">The worker exists but has not finished warming.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -129,7 +133,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-warming-session" data-q="worktree-session-roots/q-warming-session" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>Why does a warming session tell the caller not to create another?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>Why does a warming session tell the caller not to create another?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The daemon cannot classify a session until it is ready.</button></li><li><button type="button" class="opt" data-i="2">The create tools only work after a daemon restart.</button></li><li><button type="button" class="opt" data-i="3">A second worker would change the checkout classification.</button></li><li><button type="button" class="opt" data-i="4">A second worker competes for the same project resources.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -138,7 +142,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="worktree-session-roots"><span class="path-position">step 10 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="worktree-session-roots"><span class="path-position">step 10 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

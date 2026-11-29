@@ -23,6 +23,21 @@
 
   // ── navigation: the sidebar is written once for the school, not copied into every page. The mount is replaced
   // before any listener is attached, so the buttons in the injected tree get their handlers below. ──
+  // The aside is the page's scroll box. Replacing it would drop the reader's place in a long school, so the offset
+  // lives in the tab's session under one stable key. A page with no saved offset starts where the browser puts it.
+  const sideScrollKey = 'grug.sidebar.scroll';
+  const sideScroll = {
+    read: () => {
+      try {
+        const value = Number(sessionStorage.getItem(sideScrollKey));
+        return Number.isFinite(value) && value > 0 ? value : 0;
+      } catch { return 0; }
+    },
+    write: value => {
+      if (!Number.isFinite(value) || value <= 0) return;
+      try { sessionStorage.setItem(sideScrollKey, String(value)); } catch { /* private window: it just will not remember */ }
+    },
+  };
   const markCurrentNav = page => $$('nav a[data-page]').forEach(a => {
     if (a.dataset.page !== page) return;
     a.setAttribute('aria-current', 'page');
@@ -31,7 +46,15 @@
   });
   const sideMount = document.getElementById('side-mount');
   if (sideMount && window.GRUG_NAV) {
+    const savedScroll = sideScroll.read();
+    sideScroll.write(sideMount.scrollTop);
     sideMount.outerHTML = window.GRUG_NAV;
+    const side = document.querySelector('aside.side');
+    if (side) {
+      if (savedScroll > 0) side.scrollTop = savedScroll;
+      side.addEventListener('scroll', () => sideScroll.write(side.scrollTop), { passive: true });
+      window.addEventListener('pagehide', () => sideScroll.write(side.scrollTop));
+    }
     markCurrentNav(document.body.dataset.page || '');
   }
 

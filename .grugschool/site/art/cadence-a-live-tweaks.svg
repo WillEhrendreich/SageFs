@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A live row keeps its drag value in a client signal, refuses a stale address after comparing saved text, and three panel states draw a panel, a reason or a quiet node">
+  <title>Live rows hold their own state; panels say what they know; test cells stay readable</title>
+  <desc>A live binding row gets its label, tone and sentence from one exhaustive match on PersistenceState. The knob's in-flight value lives in a client signal named from a hex of the row key. A write compares the text the row saw with the text now in the file and refuses a changed file as StaleAddress. Panel presence has three cutouts: Shown draws the node, Hidden keeps a reason and next step, Quiet keeps an empty node with a stable id. The test grid uses uniform cells with label thresholds in place of area-scaled specks. Grounded in SageFs/LiveBindingsTweakView.fs lines 2, 80 and 241, SageFs/DashboardPanelContext.fs line 148, SageFs/DashboardTypes.fs line 1847, SageFs/DashboardFragments.fs line 1566, and SageFs.Tests/DashboardTestStatusGridTests.fs line 2.</desc>
+  <defs>
+    <pattern id="grit" width="46" height="46" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="13" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="33" cy="35" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit)"/>
+  <path d="M0 0 H1600 V88 L1420 104 L1210 84 L1000 106 L790 86 L580 108 L370 88 L160 106 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V824 L190 840 L380 814 L570 836 L760 810 L950 838 L1140 814 L1330 836 L1520 812 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">say what you know, and refuse what changed</text>
+
+  <!-- live row -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M56 234 L760 224 L772 504 L68 514 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M56 234 L760 224 L772 504 L68 514 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="410" y="284" fill="#1a120c" font-family="sans-serif" font-size="28" font-weight="700" text-anchor="middle">one live row</text>
+  <text x="410" y="324" fill="#1a120c" font-family="sans-serif" font-size="22" text-anchor="middle">one exhaustive state to label, tone and sentence</text>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M100 364 L330 358 L336 426 L106 432 Z" fill="#9cc27f"/>
+    <path d="M352 358 L582 352 L588 420 L358 426 Z" fill="#f2a33a"/>
+  </g>
+  <text x="218" y="404" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">state has a word</text>
+  <text x="470" y="398" fill="#1a120c" font-family="sans-serif" font-size="18" font-weight="700" text-anchor="middle">no safe control: say why</text>
+  <!-- knob and its signal -->
+  <path d="M140 478 L340 472" stroke="#1a120c" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="270" cy="475" r="20" fill="#ee7048" stroke="#1a120c" stroke-width="7"/>
+  <path d="M350 460 L470 460" stroke="#f2a33a" stroke-width="8" stroke-linecap="round"/>
+  <text x="400" y="482" fill="#9cc27f" font-family="sans-serif" font-size="20" font-weight="700" text-anchor="start">drag value lives in a client signal</text>
+
+  <!-- stale address gate -->
+  <path d="M776 350 L834 350" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M834 350 L802 328 L802 372 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M846 226 L1538 216 L1550 514 L858 524 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M846 226 L1538 216 L1550 514 L858 524 Z" fill="#3d2c1e"/>
+  </g>
+  <text x="1196" y="280" fill="#f2a33a" font-family="sans-serif" font-size="28" font-weight="700" text-anchor="middle">the write checks its address</text>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M884 320 L1512 312 L1518 378 L890 386 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1198" y="358" fill="#1a120c" font-family="sans-serif" font-size="23" font-weight="700" text-anchor="middle">saved text compared with text now in the file</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M884 410 L1164 404 L1170 478 L890 484 Z" fill="#9cc27f"/>
+    <path d="M1192 404 L1512 398 L1518 472 L1198 478 Z" fill="#ee7048"/>
+  </g>
+  <text x="1026" y="450" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">same text, write</text>
+  <text x="1354" y="444" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">StaleAddress</text>
+  <text x="1196" y="502" fill="#f0e6d2" font-family="sans-serif" font-size="21" text-anchor="middle">moved, edited or gone: nothing was written</text>
+
+  <!-- three panel cutouts -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M56 552 L462 544 L472 764 L66 772 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M56 552 L462 544 L472 764 L66 772 Z" fill="#9cc27f"/>
+    <path d="M484 552 L890 544 L900 764 L494 772 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M484 552 L890 544 L900 764 L494 772 Z" fill="#f2a33a"/>
+    <path d="M912 552 L1318 544 L1328 764 L922 772 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M912 552 L1318 544 L1328 764 L922 772 Z" fill="#8d7f68"/>
+  </g>
+  <text x="260" y="606" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">Shown</text>
+  <text x="260" y="650" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">draw the panel</text>
+  <text x="692" y="606" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">Hidden</text>
+  <text x="692" y="650" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">reason and next step</text>
+  <text x="1120" y="606" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">Quiet</text>
+  <text x="1120" y="650" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">empty node, stable id</text>
+
+  <!-- uniform test grid -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M1350 552 L1548 546 L1556 764 L1358 772 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M1350 552 L1548 546 L1556 764 L1358 772 Z" fill="#f0e6d2"/>
+  </g>
+  <g fill="#ee7048" stroke="#1a120c" stroke-width="3">
+    <rect x="1372" y="580" width="34" height="34"/><rect x="1412" y="580" width="34" height="34"/><rect x="1452" y="580" width="34" height="34"/><rect x="1492" y="580" width="34" height="34"/>
+    <rect x="1372" y="620" width="34" height="34"/><rect x="1412" y="620" width="34" height="34"/><rect x="1452" y="620" width="34" height="34"/><rect x="1492" y="620" width="34" height="34"/>
+    <rect x="1372" y="660" width="34" height="34"/><rect x="1412" y="660" width="34" height="34"/><rect x="1452" y="660" width="34" height="34"/><rect x="1492" y="660" width="34" height="34"/>
+    <rect x="1372" y="700" width="34" height="34"/><rect x="1412" y="700" width="34" height="34"/><rect x="1452" y="700" width="34" height="34"/><rect x="1492" y="700" width="34" height="34"/>
+  </g>
+  <text x="1454" y="752" fill="#1a120c" font-family="sans-serif" font-size="18" text-anchor="middle">uniform cells, readable</text>
+  <text x="800" y="800" fill="#9cc27f" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">the decision stays pure; the markup draws exactly one answer</text>
+</svg>

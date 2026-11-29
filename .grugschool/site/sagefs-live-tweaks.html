@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="panels-say-what-they-know-and-live-controls-keep-their-state">panels say what they know, and live controls keep their state</h1>
-<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: state-said-once, signal-not-morph, stale-refusal, panel-presence, readable-rectangles</span><span class="tag">needs: one-morph, browser-state-shell</span></p>
+<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: state-said-once, signal-not-morph, stale-refusal, panel-presence, readable-rectangles</strong><strong class="tag">needs: one-morph, browser-state-shell</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the dashboard's browser state lives in a shell the morph cannot reset.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the live-tweaks rows and panels, so you can say what a row refuses when the file changed, and why the test grid keeps cells readable.</p>
+<p class="already"><strong class="context-label">already</strong>You know the dashboard's browser state lives in a shell the morph cannot reset.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the live-tweaks rows and panels, so you can say what a row refuses when the file changed, and why the test grid keeps cells readable.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> panels say what they know, and live controls keep their state</p>
@@ -43,12 +43,16 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>A live binding row shows what it knows and offers the control that fits that state. One exhaustive function gives every <code>PersistenceState</code> a label, a tone and a sentence. A new state stops the build until its words exist (<a href="SageFs/LiveBindingsTweakView.fs.html#L2"><code>SageFs/LiveBindingsTweakView.fs:2#ONE</code></a>). A row with no safe control says why instead of drawing a dead button.</p>
 <p>The value a person drags lives in a client signal. Each row derives its own signal names from a hex encoding of the row key, so two rows cannot collide (<a href="SageFs/LiveBindingsTweakView.fs.html#L80"><code>SageFs/LiveBindingsTweakView.fs:80#twSteps</code></a>). The daemon still owns the file, and the morph after a write shows the file's current truth.</p>
 <p>A write checks the address it was drawn from. The row carries the text it showed, and a changed file becomes <code>StaleAddress</code>. The sentence names both versions and says that nothing was written (<a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text</code></a>).</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live row keeps its drag value in a client signal and refuses a stale address after comparing saved text; a three-way panel decision draws a panel, a reason or a quiet node.">
+  <figcaption>Each row says what it knows, and each panel draws one answer.</figcaption>
+</figure>
 <p>Panel presence has three answers. <code>Shown</code> draws the panel. <code>Hidden</code> keeps a reason and a next step in its place. <code>Quiet</code> keeps an empty node with a stable id when something else may look it up (<a href="SageFs/DashboardPanelContext.fs.html#L148"><code>SageFs/DashboardPanelContext.fs:148#Nothing</code></a>). The renderer applies that pure decision to seven panels in one snapshot (<a href="SageFs/DashboardTypes.fs.html#L1847"><code>SageFs/DashboardTypes.fs:1847#apply</code></a>). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.</p>
 <p>Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (<a href="SageFs.Tests/DashboardTestStatusGridTests.fs.html#L2"><code>SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified</code></a>). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (<a href="SageFs/DashboardFragments.fs.html#L1566"><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout</code></a>). Status also has a word in the filter and accessible label, so colour carries no lone verdict.</p>
 <h2 id="what-breaks">what breaks</h2>
@@ -57,12 +61,16 @@
 <p>A remembered line number can point at different text after an edit. Writing there changes a line the person never saw. Compare the saved text first and refuse the stale address.</p>
 <p>An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.</p>
 <p>Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row keeps its drag value in a client signal and refuses a stale address; three panel cutouts show a drawn panel, a reason or a quiet node, beside a uniform test grid.">
+  <figcaption>A hidden panel keeps its reason, a quiet panel keeps its id, and the grid keeps its cells readable.</figcaption>
+</figure>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> applies the same presence rules to cohort history, and <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> contrasts the packed coverage renderer with the uniform test grid.</p>
 <h2 id="try-it">try it</h2>
 <p>The stale branch covers edited text, a moved expression and a missing expression. Every branch returns the same refusal shape.</p>
 <p>the decisive line is <a href="SageFs/LiveBindingsTweakView.fs.html#L241"><code>SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;241,252p&#39; SageFs/LiveBindingsTweakView.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;241,252p&#39; SageFs/LiveBindingsTweakView.fs</code></p>
 <p>It prints:</p><pre><code>      Detail = sprintf &quot;The file changed after this row was drawn. The row showed %s, and %s. Nothing was written.&quot; stale.Seen.Text nowText }
   | PersistenceState.Refused(refusal, _) -&gt;
     { Label = tagLabel StateTag.Refused
@@ -77,9 +85,13 @@
     { Label = tagLabel StateTag.Writing</code></pre>
 <p>The cited file <code>SageFs/LiveBindingsTweakView.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/LiveBindingsTweakView.fs">open SageFs/LiveBindingsTweakView.fs</a>.</p>
 </div>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A server stamps both pin answers for a live binding; a signal points at the one the browser keeps, and a binding carries its own id so a mutation observer can flash a changed preview.">
+  <figcaption>A binding carries its own id, and the morph matches that id across a snapshot.</figcaption>
+</figure>
 <p>The renderer asks the pure context for each decision. It does not invent a second visibility rule in markup.</p>
 <p>the decisive line is <a href="SageFs/DashboardTypes.fs.html#L1847"><code>SageFs/DashboardTypes.fs:1847#apply.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1847,1857p&#39; SageFs/DashboardTypes.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;1847,1857p&#39; SageFs/DashboardTypes.fs</code></p>
 <p>It prints:</p><pre><code>  let apply (facts: PanelFacts) (snap: DashboardSnapshot) : DashboardSnapshot =
     { snap with
         HotReloadPanel = keep facts ContextPanel.HotReload snap.HotReloadPanel
@@ -91,9 +103,13 @@
         AlarmPanel = keep facts ContextPanel.Alarms snap.AlarmPanel }</code></pre>
 <p>The cited file <code>SageFs/DashboardTypes.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardTypes.fs">open SageFs/DashboardTypes.fs</a>.</p>
 </div>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row shows a stale-address refusal, and a uniform test grid uses label thresholds where an area-scaled treemap once collapsed cells to specks.">
+  <figcaption>Uniform cells with label thresholds keep each test readable and the failure first.</figcaption>
+</figure>
 <p>The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.</p>
 <p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L1566"><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1566,1577p&#39; SageFs/DashboardFragments.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;1566,1577p&#39; SageFs/DashboardFragments.fs</code></p>
 <p>It prints:</p><pre><code>  match Features.LiveTesting.TestStatusGrid.layout testStatusGridWidthPx entries with
   | None -&gt; Elem.div [] []
   | Some grid -&gt;
@@ -111,7 +127,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></p><p>goes on to: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a>, <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></p><p>goes on to: <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a>, <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></p><pre class="mermaid">
 flowchart LR
   A0["the server renders one main region, and the shell keeps the browser's state"]
   H["you are here: panels say what they know, and live controls keep their state"]
@@ -127,10 +143,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="sagefs-live-tweaks" data-total="5"><p class="grill-score"></p>
           <div class="q" id="q-state-said-once" data-q="sagefs-live-tweaks/q-state-said-once" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>grug adds a new PersistenceState case. what forces a decision about its wording?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>grug adds a new PersistenceState case. what forces a decision about its wording?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the exhaustive match in describe, which the compiler checks</button></li><li><button type="button" class="opt" data-i="2">a test that reads the case names from the union by reflection</button></li><li><button type="button" class="opt" data-i="3">the page falls back to the case name when no text exists</button></li><li><button type="button" class="opt" data-i="4">a runtime table that maps each case to a string</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -138,7 +154,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-signal-not-morph" data-q="sagefs-live-tweaks/q-signal-not-morph" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>a person drags a number knob while the page morphs. why does the drag survive?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>a person drags a number knob while the page morphs. why does the drag survive?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the server stops sending morphs while a pointer is down</button></li><li><button type="button" class="opt" data-i="2">the knob is redrawn from the file after every pointer move</button></li><li><button type="button" class="opt" data-i="3">the browser blocks the morph until the pointer is released</button></li><li><button type="button" class="opt" data-i="4">the drag value lives in a client signal that the morph leaves alone</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -146,7 +162,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-stale-refusal" data-q="sagefs-live-tweaks/q-stale-refusal" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>a row was drawn, then the file changed underneath it. what does a save do?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>a row was drawn, then the file changed underneath it. what does a save do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it writes the value at the remembered line anyway</button></li><li><button type="button" class="opt" data-i="2">it searches the file for the old text and writes at the new place</button></li><li><button type="button" class="opt" data-i="3">it refuses and says the file changed after the row was drawn</button></li><li><button type="button" class="opt" data-i="4">it reloads the file into the session and writes the value</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -154,7 +170,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-panel-presence" data-q="sagefs-live-tweaks/q-panel-presence" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>a cohort has no present members but one orphaned claim. what should the panel do?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>a cohort has no present members but one orphaned claim. what should the panel do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">hide the whole panel, because no present member means there is no current work</button></li><li><button type="button" class="opt" data-i="2">show the member list with a zero count and omit every claim row</button></li><li><button type="button" class="opt" data-i="3">move the orphaned claim to the daemon log until a member returns</button></li><li><button type="button" class="opt" data-i="4">keep the detail visible, because the orphaned claim is still real history</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -162,7 +178,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-readable-rectangles" data-q="sagefs-live-tweaks/q-readable-rectangles" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q5 · </b>14,360 tests reach the status panel. what keeps the display useful?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>14,360 tests reach the status panel. what keeps the display useful?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">duration-scaled rectangles that fill the available area and show labels only on the largest cells</button></li><li><button type="button" class="opt" data-i="2">one aggregate row per status with a hover tooltip that lists every hidden test name</button></li><li><button type="button" class="opt" data-i="3">a canvas that drops zero-duration tests and draws only the timed minority</button></li><li><button type="button" class="opt" data-i="4">uniform cells with size floors, scroll bounds and words for status</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -171,7 +187,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-live-tweaks"><span class="path-position">step 40 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-live-tweaks"><span class="path-position">step 40 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="two-binary-files-checked-writes-explicit-readers">two binary files, checked writes, explicit readers</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost</span></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the daemon and its test cache write state that must survive a restart.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.</p>
+<p class="already"><strong class="context-label">already</strong>You know the daemon and its test cache write state that must survive a restart.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> two binary files, checked writes, explicit readers</p>
@@ -42,14 +42,14 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <details>
 <summary>reference: the persistence contract in full</summary>
 <p>ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (<a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache</code></a>, <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest</code></a>).</p>
 <p>start with <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L25"><code>SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;37,48p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;37,48p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
 <p>It prints:</p><pre><code>  let saveManifest (sageFsDir: string) (state: DaemonManifest.DaemonManifestState) : Result&lt;string, string&gt; =
     let data = ManifestMapping.fromManifestState state
     ManifestFile.save sageFsDir data
@@ -63,7 +63,7 @@
 <p>The cited file <code>SageFs.Core/Features/DaemonPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/DaemonPersistence.fs">open SageFs.Core/Features/DaemonPersistence.fs</a>.</p>
 </div>
 <p>the other route begins at <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L37"><code>SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
 <p>It prints:</p><pre><code>  /// Save daemon session manifest to .sagefm binary.
   let saveManifest (sageFsDir: string) (state: DaemonManifest.DaemonManifestState) : Result&lt;string, string&gt; =
     let data = ManifestMapping.fromManifestState state
@@ -78,7 +78,7 @@
 </div>
 <p>the reader checks the format version before it trusts the payload. a newer format or a higher minimum reader version is refused (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L142"><code>SageFs.Core/Features/ManifestPersistence.fs:142#0us</code></a>). the whole-file CRC covers header and payload with the stored CRC bytes zeroed, so one flipped payload byte fails the read (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L155"><code>SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE</code></a>).</p>
 <p>grug reads the version check at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L142"><code>SageFs.Core/Features/ManifestPersistence.fs:142#0us.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;142,153p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;142,153p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>      | 0us -&gt; err (sprintf &quot;Unsupported format version %d&quot; formatVersion)
       | v when v &gt; ManifestWriter.currentFormatVersion -&gt;
         err (sprintf &quot;Unsupported format version %d (expected %d)&quot; v ManifestWriter.currentFormatVersion)
@@ -93,7 +93,7 @@
 <p>The cited file <code>SageFs.Core/Features/ManifestPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/ManifestPersistence.fs">open SageFs.Core/Features/ManifestPersistence.fs</a>.</p>
 </div>
 <p>the checksum's reach shows at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L155"><code>SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;155,166p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;155,166p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>      // W15(R10): The stored CRC covers the ENTIRE file (header + payload) with bytes [36..39]
       // zeroed, so payload corruption also trips it. The error message below says
       // &quot;File integrity CRC&quot; for that reason and never calls it a header CRC.
@@ -108,8 +108,12 @@
       | true -&gt;</code></pre>
 <p>The cited file <code>SageFs.Core/Features/ManifestPersistence.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/Features/ManifestPersistence.fs">open SageFs.Core/Features/ManifestPersistence.fs</a>.</p>
 </div>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="Two binary file cards feed a staged save with a temp file, one backup and a final rename; a reader checks version and CRC, then falls back to the backup or quarantines a corrupt primary.">
+  <figcaption>The reader checks the format before it trusts the bytes.</figcaption>
+</figure>
 <p>the test cache reader starts at <a href="SageFs.Core/Features/TestCachePersistence.fs.html#L388"><code>SageFs.Core/Features/TestCachePersistence.fs:388#expected.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;388,399p&#39; SageFs.Core/Features/TestCachePersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;388,399p&#39; SageFs.Core/Features/TestCachePersistence.fs</code></p>
 <p>It prints:</p><pre><code>      err &quot;Invalid magic: expected STC1&quot;
     else
       let storedCrc = BitConverter.ToUInt32(data, 36)
@@ -126,7 +130,7 @@
 </div>
 <p>a manifest save stages bytes in a unique temp file, keeps one best-effort .bak, then renames the temp over the primary (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L303"><code>SageFs.Core/Features/ManifestPersistence.fs:303#Guid.NewGuid</code></a>, <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move</code></a>). the reader falls back to that backup when the primary is missing or corrupt.</p>
 <p>the final rename sits at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L316"><code>SageFs.Core/Features/ManifestPersistence.fs:316#File.Move.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;316,327p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;316,327p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>        File.Move(tmpPath, path, overwrite = true)
         Ok path
       with ex -&gt;
@@ -142,7 +146,7 @@
 </div>
 <p>corruption quarantine is narrower than a retry. renameCorruptManifest moves only a permanent CorruptData primary to daemon.sagefm.corrupt.<ms>, so the next load is NotFound and a new save can proceed (<a href="SageFs.Core/Features/DaemonPersistence.fs.html#L54"><code>SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest</code></a>). an IoError can be transient, so the same rename must not swallow it.</p>
 <p>quarantine starts at <a href="SageFs.Core/Features/DaemonPersistence.fs.html#L54"><code>SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></p>
 <p>It prints:</p><pre><code>  /// W35(R14): Rename a corrupt manifest file to unblock future saves.
   /// CorruptData is permanent — the file will never become readable again.
   /// Renaming to daemon.sagefm.corrupt.&lt;ms&gt; lets loadManifest return NotFound,
@@ -162,6 +166,10 @@
 </div>
 <p>the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (<a href="docs/architecture-decisions.md.html#L56"><code>docs/architecture-decisions.md:56#opaque</code></a>). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.</p>
 </details>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="Two binary files feed a staged save with a unique temp file and one backup; the reader checks the version, then the whole-file CRC, and quarantines a permanently corrupt primary.">
+  <figcaption>The two files keep separate write paths, and the reader checks format before bytes.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (<a href="docs/architecture-decisions.md.html#L9"><code>docs/architecture-decisions.md:9#Today</code></a>).</p>
 <p>trusting a header because its CRC passes accepts a consistent hostile rewrite that recomputes the checksum. the reader also checks declared sizes, offsets, counts and section capacity (<a href="SageFs.Core/Features/ManifestPersistence.fs.html#L169"><code>SageFs.Core/Features/ManifestPersistence.fs:169#CONSISTENT</code></a>).</p>
@@ -178,7 +186,7 @@
 <li>quarantine a CorruptData primary and predict NotFound before the next save.</li>
 </ol>
 <p>the backup handoff lands at <a href="SageFs.Core/Features/ManifestPersistence.fs.html#L347"><code>SageFs.Core/Features/ManifestPersistence.fs:347#recovered.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;347,358p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;347,358p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></p>
 <p>It prints:</p><pre><code>        Utils.Log.warn &quot;[ManifestPersistence] Primary manifest corrupt or missing, recovered from backup&quot;
         Ok (data, ManifestSource.Backup)
       | Some (Error backupErr) -&gt;
@@ -196,7 +204,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
 flowchart LR
   A0["a worktree is a session boundary"]
   H["you are here: two binary files, checked writes, explicit readers"]
@@ -208,10 +216,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="binary-persistence-contract" data-total="5"><p class="grill-score"></p>
           <div class="q" id="q-persistence-file-split" data-q="binary-persistence-contract/q-persistence-file-split" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>where do daemon sessions and test cache state live now?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>where do daemon sessions and test cache state live now?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">each project writes its own JSON file beside the test assembly</button></li><li><button type="button" class="opt" data-i="2">both live in daemon.sagefm because ADR-3 originally named one file</button></li><li><button type="button" class="opt" data-i="3">daemon sessions live in .sagefm, while test state lives in .sagetc</button></li><li><button type="button" class="opt" data-i="4">daemon sessions live in .sagetc, while test state lives in .sagefm</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -219,7 +227,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-crc-proof-boundary" data-q="binary-persistence-contract/q-crc-proof-boundary" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>what does a matching whole-file CRC establish?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>what does a matching whole-file CRC establish?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the file is new because its checksum differs from the backup</button></li><li><button type="button" class="opt" data-i="2">the bytes match the stored checksum, while a consistent rewrite can still change meaning</button></li><li><button type="button" class="opt" data-i="3">the writer was trusted because CRC includes an author signature</button></li><li><button type="button" class="opt" data-i="4">the records describe reality because the payload parsed without error</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -227,7 +235,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-atomic-write-one-backup" data-q="binary-persistence-contract/q-atomic-write-one-backup" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>why does the manifest save use a unique temp file and a rename?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>why does the manifest save use a unique temp file and a rename?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">so two concurrent writers can use one temp name and overwrite each other safely</button></li><li><button type="button" class="opt" data-i="2">so one completed file reaches the primary path without sharing staging bytes</button></li><li><button type="button" class="opt" data-i="3">so every save can append new records directly to the primary file</button></li><li><button type="button" class="opt" data-i="4">so the backup can replace the primary before the new bytes are written</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -235,7 +243,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-corruption-quarantine" data-q="binary-persistence-contract/q-corruption-quarantine" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q4 · </b>a manifest read returns IoError from a transient lock. what should quarantine do?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>a manifest read returns IoError from a transient lock. what should quarantine do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">leave it in place because only CorruptData proves the file cannot recover</button></li><li><button type="button" class="opt" data-i="2">delete the valid backup so the next load starts from an empty registry</button></li><li><button type="button" class="opt" data-i="3">rename it because every failed read proves permanent corruption</button></li><li><button type="button" class="opt" data-i="4">leave it forever because IoError and CorruptData have the same recovery path</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -243,7 +251,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-opaque-format-cost" data-q="binary-persistence-contract/q-opaque-format-cost" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q5 · </b>another tool needs to read SageFs test state. what does the binary contract require?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q5 · </b>another tool needs to read SageFs test state. what does the binary contract require?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the tool must write .sagefm directly so it can share the daemon registry</button></li><li><button type="button" class="opt" data-i="2">the tool can cat the file because length-prefixed strings are visible text</button></li><li><button type="button" class="opt" data-i="3">the tool needs a reader or a deliberate export for the versioned format</button></li><li><button type="button" class="opt" data-i="4">the tool can ignore the version because CRC validates every schema</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -252,7 +260,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="binary-persistence-contract"><span class="path-position">step 13 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="binary-persistence-contract"><span class="path-position">step 13 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

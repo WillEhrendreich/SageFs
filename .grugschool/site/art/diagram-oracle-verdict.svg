@@ -57,21 +57,29 @@
 </g>
 <!-- the oracle reads all three -->
 <g stroke="#f2a33a" stroke-width="5" fill="none" stroke-linecap="round">
-  <path d="M578 336 Q630 366 736 380"/>
-  <path d="M782 330 L790 374"/>
-  <path d="M990 336 Q938 366 844 380"/>
+  <path d="M578 336 Q630 366 746 380"/>
+  <path d="M782 330 Q772 348 752 373"/>
+  <path d="M990 336 Q938 366 836 380"/>
 </g>
 <g fill="#f2a33a">
-  <path d="M736 380 L752 372 L750 387 Z"/>
-  <path d="M790 374 L803 365 L803 382 Z"/>
-  <path d="M844 380 L832 371 L830 386 Z"/>
+  <path d="M746 380 L762 372 L760 387 Z"/>
+  <path d="M752 373 L766 365 L764 380 Z"/>
+  <path d="M836 380 L820 372 L822 387 Z"/>
 </g>
 
-<!-- grug at the bench -->
+<!-- grug at the bench: neck, shoulders, elbows and hands that receive the evidence arrows -->
 <g transform="translate(790 392) scale(.55)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
-  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
-  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
-  <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+  <path d="M-15 30 L-15 64 L15 64 L15 30 Z" fill="#c9a06f"/>
+  <path d="M-38 60 Q0 52 38 60 L44 80 L-44 80 Z" fill="#c9a06f"/>
+  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke-width="15"/>
+  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke="#c9a06f" stroke-width="9"/>
+  <path d="M-48 182 L-18 182 Q-13 188 -20 196 L-50 196 Q-55 188 -48 182 Z" fill="#c9a06f" stroke-width="7"/>
+  <path d="M18 182 L48 182 Q55 188 50 196 L20 196 Q13 188 18 182 Z" fill="#c9a06f" stroke-width="7"/>
+  <path d="M-34 64 L-58 18 L-84 -22 M34 64 L58 18 L84 -22" fill="none" stroke-width="26"/>
+  <path d="M-34 64 L-58 18 L-84 -22 M34 64 L58 18 L84 -22" fill="none" stroke="#c9a06f" stroke-width="14"/>
+  <circle cx="-84" cy="-22" r="12" fill="#c9a06f" stroke-width="7"/>
+  <circle cx="84" cy="-22" r="12" fill="#c9a06f" stroke-width="7"/>
+  <path d="M-34 64 Q0 56 34 64 L46 142 L-46 142 Z" fill="#9cc27f"/>
   <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
   <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
   <circle cx="-14" cy="6" r="5" fill="#1a120c"/>

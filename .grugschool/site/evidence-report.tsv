@@ -13,7 +13,13 @@ proof-run	proof .grugschool/topics/buffer-vs-disk-freshness.md	held	grep -n "let
 proof-run	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! baseline = getLiveSnapshot' scripts/demos/cohort-orchestrator/Program.fs
 proof-run	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! failedSnapshot =' scripts/demos/cohort-orchestrator/Program.fs
 proof-run	proof .grugschool/topics/cohort-state-and-veto-proofs.md	held	grep -n "let vetoNeedsStanding" SageFs.Simulation/CohortVetoSpec.fs
+proof-run	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'asks is `manage_local_data`' SageFs.Core/ConfirmationPolicy.fs
+proof-run	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'The one refusal' SageFs.Core/SessionAccess.fs
+proof-run	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'let decide (tool: ToolName)' SageFs.Core/ConfirmationPolicy.fs
 proof-run	proof .grugschool/topics/core-adoption-version-gate.md	held	grep -n "let isStaleCopy" SageFs.Core/HostCoreAdoption.fs
+proof-run	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'SHA-256 would be stronger' SageFs.Core/IsolatedFsiSession.fs
+proof-run	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'sidesteps this specific failure today' SageFs.Core/IsolatedFsiSession.fs
+proof-run	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'let rewriteReferenceWith' SageFs.Core/IsolatedFsiSession.fs
 proof-run	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1636,1650p' SageFs/DashboardFragments.fs
 proof-run	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1713,1732p' SageFs/DashboardFragments.fs
 proof-run	proof .grugschool/topics/daemon-port-ownership-ttl.md	held	grep -n "let hasOwnPortWith" SageFs.Core/DaemonPort.fs
@@ -109,6 +115,9 @@ proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '419,430p' SageF
 proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '3,8p' SageFs.Tests/FsiProtocolThroughputTests.fs
 proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs
 proof-run	proof .grugschool/topics/wire-contract.md	held	sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs
+proof-run	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n 'WHY A LEASE BEATS A PRESSURE SIGNAL' SageFs.Core/ExpensiveWorkLease.fs
+proof-run	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n 'caps how many leases' SageFs.Core/ExpensiveWorkLease.fs
+proof-run	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n '| Granted of LeaseId' SageFs.Core/ExpensiveWorkLease.fs
 proof-run	proof .grugschool/topics/worktree-session-roots.md	held	sed -n '263,280p' SageFs/McpSessionRouting.fs
 passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '24,34p' SageFs.Core/Features/DaemonPersistence.fs
 passed	proof .grugschool/topics/binary-persistence-contract.md	held	sed -n '36,46p' SageFs.Core/Features/DaemonPersistence.fs
@@ -122,7 +131,13 @@ passed	proof .grugschool/topics/buffer-vs-disk-freshness.md	held	grep -n "let ev
 passed	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! baseline = getLiveSnapshot' scripts/demos/cohort-orchestrator/Program.fs
 passed	proof .grugschool/topics/cohort-gate-proves-a-negative.md	held	grep -n 'let! failedSnapshot =' scripts/demos/cohort-orchestrator/Program.fs
 passed	proof .grugschool/topics/cohort-state-and-veto-proofs.md	held	grep -n "let vetoNeedsStanding" SageFs.Simulation/CohortVetoSpec.fs
+passed	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'asks is `manage_local_data`' SageFs.Core/ConfirmationPolicy.fs
+passed	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'The one refusal' SageFs.Core/SessionAccess.fs
+passed	proof .grugschool/topics/confirmation-boundary-owner.md	held	grep -n 'let decide (tool: ToolName)' SageFs.Core/ConfirmationPolicy.fs
 passed	proof .grugschool/topics/core-adoption-version-gate.md	held	grep -n "let isStaleCopy" SageFs.Core/HostCoreAdoption.fs
+passed	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'SHA-256 would be stronger' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'sidesteps this specific failure today' SageFs.Core/IsolatedFsiSession.fs
+passed	proof .grugschool/topics/core-rewrite-premise.md	held	grep -n 'let rewriteReferenceWith' SageFs.Core/IsolatedFsiSession.fs
 passed	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1636,1650p' SageFs/DashboardFragments.fs
 passed	proof .grugschool/topics/coverage-drill-state.md	held	sed -n '1713,1732p' SageFs/DashboardFragments.fs
 passed	proof .grugschool/topics/daemon-port-ownership-ttl.md	held	grep -n "let hasOwnPortWith" SageFs.Core/DaemonPort.fs
@@ -218,6 +233,12 @@ passed	proof .grugschool/topics/wire-contract.md	held	sed -n '419,430p' SageFs.F
 passed	proof .grugschool/topics/wire-contract.md	held	sed -n '3,8p' SageFs.Tests/FsiProtocolThroughputTests.fs
 passed	proof .grugschool/topics/wire-contract.md	held	sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs
 passed	proof .grugschool/topics/wire-contract.md	held	sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs
+passed	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n 'WHY A LEASE BEATS A PRESSURE SIGNAL' SageFs.Core/ExpensiveWorkLease.fs
+passed	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n 'caps how many leases' SageFs.Core/ExpensiveWorkLease.fs
+passed	proof .grugschool/topics/work-admission-alternatives.md	held	grep -n '| Granted of LeaseId' SageFs.Core/ExpensiveWorkLease.fs
 passed	proof .grugschool/topics/worktree-session-roots.md	held	sed -n '263,280p' SageFs/McpSessionRouting.fs
 not-checked	none	none	nothing is recorded as not checked
+uncertain	topic confirmation-boundary-owner	interpretation	the topic declares class architectural-interpretation
+uncertain	topic core-rewrite-premise	interpretation	the topic declares class architectural-interpretation
 uncertain	topic daemon-worker-process-model	interpretation	the topic declares class architectural-interpretation
+uncertain	topic work-admission-alternatives	interpretation	the topic declares class architectural-interpretation

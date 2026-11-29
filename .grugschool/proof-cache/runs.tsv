@@ -11,7 +11,13 @@ proof	.grugschool/topics/buffer-vs-disk-freshness.md	grep -n "let evalLiveTestFi
 proof	.grugschool/topics/cohort-gate-proves-a-negative.md	grep -n 'let! baseline = getLiveSnapshot' scripts/demos/cohort-orchestrator/Program.fs	held
 proof	.grugschool/topics/cohort-gate-proves-a-negative.md	grep -n 'let! failedSnapshot =' scripts/demos/cohort-orchestrator/Program.fs	held
 proof	.grugschool/topics/cohort-state-and-veto-proofs.md	grep -n "let vetoNeedsStanding" SageFs.Simulation/CohortVetoSpec.fs	held
+proof	.grugschool/topics/confirmation-boundary-owner.md	grep -n 'asks is `manage_local_data`' SageFs.Core/ConfirmationPolicy.fs	held
+proof	.grugschool/topics/confirmation-boundary-owner.md	grep -n 'The one refusal' SageFs.Core/SessionAccess.fs	held
+proof	.grugschool/topics/confirmation-boundary-owner.md	grep -n 'let decide (tool: ToolName)' SageFs.Core/ConfirmationPolicy.fs	held
 proof	.grugschool/topics/core-adoption-version-gate.md	grep -n "let isStaleCopy" SageFs.Core/HostCoreAdoption.fs	held
+proof	.grugschool/topics/core-rewrite-premise.md	grep -n 'SHA-256 would be stronger' SageFs.Core/IsolatedFsiSession.fs	held
+proof	.grugschool/topics/core-rewrite-premise.md	grep -n 'sidesteps this specific failure today' SageFs.Core/IsolatedFsiSession.fs	held
+proof	.grugschool/topics/core-rewrite-premise.md	grep -n 'let rewriteReferenceWith' SageFs.Core/IsolatedFsiSession.fs	held
 proof	.grugschool/topics/coverage-drill-state.md	sed -n '1636,1650p' SageFs/DashboardFragments.fs	held
 proof	.grugschool/topics/coverage-drill-state.md	sed -n '1713,1732p' SageFs/DashboardFragments.fs	held
 proof	.grugschool/topics/daemon-port-ownership-ttl.md	grep -n "let hasOwnPortWith" SageFs.Core/DaemonPort.fs	held
@@ -107,4 +113,7 @@ proof	.grugschool/topics/wire-contract.md	sed -n '419,430p' SageFs.FsiHost/FsiPr
 proof	.grugschool/topics/wire-contract.md	sed -n '3,8p' SageFs.Tests/FsiProtocolThroughputTests.fs	held
 proof	.grugschool/topics/wire-contract.md	sed -n '30,42p' SageFs.Tests/FsiProtocolThroughputTests.fs	held
 proof	.grugschool/topics/wire-contract.md	sed -n '632,641p' SageFs.FsiHost/FsiProtocol.fs	held
+proof	.grugschool/topics/work-admission-alternatives.md	grep -n 'WHY A LEASE BEATS A PRESSURE SIGNAL' SageFs.Core/ExpensiveWorkLease.fs	held
+proof	.grugschool/topics/work-admission-alternatives.md	grep -n 'caps how many leases' SageFs.Core/ExpensiveWorkLease.fs	held
+proof	.grugschool/topics/work-admission-alternatives.md	grep -n '| Granted of LeaseId' SageFs.Core/ExpensiveWorkLease.fs	held
 proof	.grugschool/topics/worktree-session-roots.md	sed -n '263,280p' SageFs/McpSessionRouting.fs	held

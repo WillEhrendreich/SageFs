@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="one-mailbox-owns-every-live-test-file-watch">one mailbox owns every live-test file watch</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: watcher-single-owner, directory-claim-attribution, watcher-edge-bounds</span><span class="tag">needs: daemon-worker-model</span></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: watcher-single-owner, directory-claim-attribution, watcher-edge-bounds</strong><strong class="tag">needs: daemon-worker-model</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know each session has its own worker and the daemon receives file events from a watcher.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the watcher mailbox, so you can say why one owner holds the watcher state, how a directory claim attributes a reload, and where the watcher's bounds sit.</p>
+<p class="already"><strong class="context-label">already</strong>You know each session has its own worker and the daemon receives file events from a watcher.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the watcher mailbox, so you can say why one owner holds the watcher state, how a directory claim attributes a reload, and where the watcher's bounds sit.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> one mailbox owns every live-test file watch</p>
@@ -43,7 +43,7 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads. <code>LiveTestWatcherCore.apply</code> makes the state decision without IO (<a href="SageFs.Core/LiveTestWatcherCore.fs.html#L89"><code>SageFs.Core/LiveTestWatcherCore.fs:89#happens</code></a>). The daemon's <code>MailboxProcessor</code> owns the watcher handles, pending paths and debounce timer, while callbacks only post messages (<a href="SageFs/DaemonMode.fs.html#L1410"><code>SageFs/DaemonMode.fs:1410#Impure</code></a>). FIFO ordering puts a queued save behind the message that removed its directory claim.</p>
@@ -53,12 +53,16 @@
 <p>A callback that mutates watcher state races the debounce drain. A save from a removed session can reach a new claimant or keep a dead watch alive.</p>
 <p>Attributing a path to one guessed session breaks isolation when two sessions share a directory. Attributing a fallback save to a fabricated session gives an unrelated worker credit for the edit.</p>
 <p>Watching writes alone misses rename saves. Ignoring overflow turns lost events into a silent stale result. Reading an oversized source without a guard makes one editor action allocate a large daemon buffer.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press and an Effect parcel reaches a plate holding worker, session and watcher calls, with the worker's answer looping back as a message.">
+  <figcaption>Watcher calls reach one owner through the message loop.</figcaption>
+</figure>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read SageFs.Core/LiveTestWatcherCore.fs first, then the actor shell in SageFs/DaemonMode.fs. Grug reads <a href="worktree-session-roots.html">a worktree is a session boundary</a> for the checkout rule that prunes foreign file events. <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> explains what the worker does with text after the watcher accepts a path.</p>
 <h2 id="try-it">try it</h2>
 <p>Save a small source file with <code>sed -i</code>. The operating system reports a rename, so the watcher needs its <code>FileName</code> subscription. Fill the watcher buffer and the overflow callback warns that some saves may be lost. Save a 2 MiB source file and the drain drops it as <code>FileTooLarge</code> before <code>ReadAllText</code>.</p>
 <p>The decisive line is <a href="SageFs/DaemonMode.fs.html#L1449"><code>SageFs/DaemonMode.fs:1449#safely.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1449,1460p&#39; SageFs/DaemonMode.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;1449,1460p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>          // FileName too: editors that save safely (vim, JetBrains, sed -i)
           // write a temp file and rename it over the source, which is a
           // rename, not a write.
@@ -75,7 +79,7 @@
 </div>
 <p>The build widens the watcher setup to the rename comment, overflow callback and buffer configuration.</p>
 <p>The decisive line is <a href="SageFs/DaemonMode.fs.html#L1498"><code>SageFs/DaemonMode.fs:1498#LiveTestBuildInput.WatchedFile.Source.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;1498,1509p&#39; SageFs/DaemonMode.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;1498,1509p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>        | true, LiveTestBuildInput.WatchedFile.Source -&gt;
           try
             let fi = System.IO.FileInfo(path)
@@ -94,7 +98,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><p>goes on to: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></p><p>goes on to: <a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a></p><pre class="mermaid">
 flowchart LR
   A0["the daemon owns sessions and workers do the work"]
   H["you are here: one mailbox owns every live-test file watch"]
@@ -108,10 +112,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="watcher-mailbox" data-total="3"><p class="grill-score"></p>
           <div class="q" id="q-watcher-owner" data-q="watcher-mailbox/q-watcher-owner" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>What race disappears when watcher callbacks only post to one mailbox?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>What race disappears when watcher callbacks only post to one mailbox?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A source file can change while its content is read.</button></li><li><button type="button" class="opt" data-i="2">A save can outrun the message that removed its directory claim.</button></li><li><button type="button" class="opt" data-i="3">Two sessions can claim the same directory at once and share one reload result.</button></li><li><button type="button" class="opt" data-i="4">A timer can fire before the watcher handle is stored.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -119,7 +123,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-watcher-claims" data-q="watcher-mailbox/q-watcher-claims" data-level="4" data-kind="choice" data-answer="4" data-transfer="true">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What happens when two sessions claim one watched directory?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>What happens when two sessions claim one watched directory?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The fallback directory receives the reload without a session id.</button></li><li><button type="button" class="opt" data-i="2">The first claimant keeps the watcher and the second is ignored.</button></li><li><button type="button" class="opt" data-i="3">The watcher closes after one reload and waits for a new claim.</button></li><li><button type="button" class="opt" data-i="4">One watcher serves both and attributes the save to each claimant.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -127,7 +131,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-watcher-boundary" data-q="watcher-mailbox/q-watcher-boundary" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>A sed -i save arrives as a rename, and the source is 2 MiB. What must the watcher do?</div>
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>A sed -i save arrives as a rename, and the source is 2 MiB. What must the watcher do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Treat the rename as a delete, ignore overflow, and run the whole suite.</button></li><li><button type="button" class="opt" data-i="2">Disable the watcher for the file and ask the editor to save again.</button></li><li><button type="button" class="opt" data-i="3">Watch writes only, retry after overflow, and read the source in chunks.</button></li><li><button type="button" class="opt" data-i="4">Observe FileName, warn on overflow, and drop the oversized source.</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -136,7 +140,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="watcher-mailbox"><span class="path-position">step 16 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="watcher-mailbox"><span class="path-position">step 16 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

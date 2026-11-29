@@ -18,10 +18,10 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="a-request-owns-its-id-its-cancel-and-its-ending">a request owns its id, its cancel, and its ending</h1>
-<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission</span></p>
+<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission</strong></p>
 <section class="lesson-context">
-<p class="already"><span class="context-label">already</span>You know the FSI host runs as a separate process the worker supervises.</p>
-<p class="learns"><span class="context-label">here</span>This page reads the host client's dispatch and read loop, so you can say how a call is routed by id, how a host ends or recovers silently, and what admission bounds.</p>
+<p class="already"><strong class="context-label">already</strong>You know the FSI host runs as a separate process the worker supervises.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the host client's dispatch and read loop, so you can say how a call is routed by id, how a host ends or recovers silently, and what admission bounds.</p>
 </section>
           <div class="page-facts">
           <p><b>Page:</b> a request owns its id, its cancel, and its ending</p>
@@ -42,12 +42,12 @@
 <a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
 <a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
         </details>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>one host serves many calls at once. dispatch gives each call a fresh id, puts its waiter in pending, and sends a request built with that id (<a href="SageFs.Core/FsiHostClient.fs.html#L150"><code>SageFs.Core/FsiHostClient.fs:150#ConcurrentDictionary</code></a>, <a href="SageFs.Core/FsiHostClient.fs.html#L262"><code>SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment</code></a>). the read loop removes the matching waiter. it lists every Response case with no wildcard, so a new case fails compilation until somebody routes it (<a href="SageFs.Core/FsiHostClient.fs.html#L216"><code>SageFs.Core/FsiHostClient.fs:216#compile</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiHostClient.fs.html#L262"><code>SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;262,273p&#39; SageFs.Core/FsiHostClient.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;262,273p&#39; SageFs.Core/FsiHostClient.fs</code></p>
 <p>It prints:</p><pre><code>      let id = Interlocked.Increment(&amp;nextId)
       let waiting = TaskCompletionSource&lt;Reply&gt;(TaskCreationOptions.RunContinuationsAsynchronously)
       pending[id] &lt;- waiting
@@ -64,7 +64,7 @@
 </div>
 <p>a dead host must settle every call. markEnded accepts the first HostEnd and completes every pending waiter with that same value (<a href="SageFs.Core/FsiHostClient.fs.html#L162"><code>SageFs.Core/FsiHostClient.fs:162#lost.TrySetResult</code></a>). settleEnd separates a requested disposal from a crash, waits briefly for the exit code, and chooses the runtime's stack overflow report when one exists (<a href="SageFs.Core/FsiHostClient.fs.html#L170"><code>SageFs.Core/FsiHostClient.fs:170#Volatile.Read</code></a>). crash output stays bounded, and an overflow keeps the first report lines instead of the repeated tail (<a href="SageFs.Core/FsiHostCrash.fs.html#L34"><code>SageFs.Core/FsiHostCrash.fs:34#Characters</code></a>, <a href="SageFs.Core/FsiHostCrash.fs.html#L50"><code>SageFs.Core/FsiHostCrash.fs:50#function</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiHostClient.fs.html#L162"><code>SageFs.Core/FsiHostClient.fs:162#lost.TrySetResult.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;162,173p&#39; SageFs.Core/FsiHostClient.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;162,173p&#39; SageFs.Core/FsiHostClient.fs</code></p>
 <p>It prints:</p><pre><code>    if lost.TrySetResult hostEnd then
       for entry in pending.ToArray() do
         entry.Value.TrySetResult(Gone hostEnd) |&gt; ignore
@@ -78,6 +78,10 @@
       let exit =</code></pre>
 <p>The cited file <code>SageFs.Core/FsiHostClient.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiHostClient.fs">open SageFs.Core/FsiHostClient.fs</a>.</p>
 </div>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids onto a pending board, a read loop routes replies by id, and the first host end sweeps every waiter while a silence ceiling leaves a ticket in place.">
+  <figcaption>One id owns the waiter, the cancel and the ending.</figcaption>
+</figure>
 <p>a silent host can still be alive. roundTripWithin races a reply against a ceiling and reports silence when the ceiling wins (<a href="SageFs.Core/FsiHostClient.fs.html#L316"><code>SageFs.Core/FsiHostClient.fs:316#SilentHost.WaitEvent.CeilingSpent</code></a>). the request stays in pending, so a debugger that lets go can still produce the real answer. every line the host sends clears the silent pulse (<a href="SageFs.Core/FsiHostClient.fs.html#L210"><code>SageFs.Core/FsiHostClient.fs:210#SilentHost.PulseEvent.HostSpoke</code></a>). the silent-host test reuses the same ticket after the host thaws (<a href="SageFs.Tests/FsiHostSilentTests.fs.html#L134"><code>SageFs.Tests/FsiHostSilentTests.fs:134#thaws</code></a>).</p>
 <p>cancel belongs to one request. the client sends Interrupt with that request's id, and an eval gets a grace before an unresponsive host is killed (<a href="SageFs.Core/FsiHostClient.fs.html#L284"><code>SageFs.Core/FsiHostClient.fs:284#cancellationToken.Register</code></a>, <a href="SageFs.Core/FsiHostClient.fs.html#L192"><code>SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired</code></a>). the host distinguishes the running eval, a queued eval and an id that already answered (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L806"><code>SageFs.FsiHost/FsiProtocol.fs:806#planInterrupt</code></a>). graceExpired kills only while the request still waits (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L818"><code>SageFs.FsiHost/FsiProtocol.fs:818#graceExpired</code></a>).</p>
 <p>admission is a separate bound. the host allows 256 waiting requests, admit refuses at capacity, and refusalResponse answers the caller with its id (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L680"><code>SageFs.FsiHost/FsiProtocol.fs:680#EvalQueueCapacity</code></a>, <a href="SageFs.FsiHost/FsiProtocol.fs.html#L697"><code>SageFs.FsiHost/FsiProtocol.fs:697#admitted</code></a>, <a href="SageFs.FsiHost/FsiProtocol.fs.html#L717"><code>SageFs.FsiHost/FsiProtocol.fs:717#refusalResponse</code></a>). a full queue produces a named answer instead of unbounded growth.</p>
@@ -86,10 +90,18 @@
 <p>matching replies by arrival order crosses two callers as soon as their answers arrive out of order. a wildcard response route compiles, drops the new answer and leaves its caller in pending. the exhaustive match makes that omission a compiler error (<a href="SageFs.Core/FsiHostClient.fs.html#L215"><code>SageFs.Core/FsiHostClient.fs:215#wildcard</code></a>).</p>
 <p>treating a spent ceiling as a process death destroys a debugger session that can still answer. the pending ticket and the HostSpoke pulse update exist so silence can recover (<a href="SageFs.Core/FsiHostClient.fs.html#L316"><code>SageFs.Core/FsiHostClient.fs:316#SilentHost.WaitEvent.CeilingSpent</code></a>).</p>
 <p>interrupting the worker thread that waits on a remote host abandons the eval. the host keeps running, and the next eval queues behind work nobody owns (<a href="SageFs.Core/FsiSession.fs.html#L140"><code>SageFs.Core/FsiSession.fs:140#abandons</code></a>). the eval token sends the host an Interrupt instead.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check, while the pending board still holds that id for its waiter.">
+  <figcaption>The cancel travels with the request's id through the grace check. The side that removes that id first settles the outcome.</figcaption>
+</figure>
 <p>removing a pending call after its grace races a real reply. graceRanOut uses pending.TryRemove as the decision: the side that removes the id first settles the outcome (<a href="SageFs.Core/FsiHostClient.fs.html#L192"><code>SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired</code></a>).</p>
 <p>a queue that blocks the reader stops output and cancellation from reaching the host. a queue that grows without bound consumes memory while the session thread is stuck. admission refuses and answers at the boundary (<a href="SageFs.FsiHost/FsiProtocol.fs.html#L696"><code>SageFs.FsiHost/FsiProtocol.fs:696#producer</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>read <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. <a href="session-seam.html">the worker asks a session port, not a compiler service</a> explains why a remote wait needs a host-aware cancel. <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> covers a different host failure, where the process lives but a project call resolves against the wrong core.</p>
+<p>read <a href="wire-contract.html">one wire shape, one plan per type, one first error</a> first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. <a href="session-seam.html">the worker asks a session port, not a compiler service</a> explains why a remote wait needs a host-aware cancel. <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> covers a different host failure, where the process lives but a project call resolves against the wrong core. <code>work-admission-alternatives</code> weighs the lease that governs expensive work against the pressure signal this host reads.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case, and a silence ceiling reports HostSilent while the ticket stays on the pending board.">
+  <figcaption>A reply matches the id that owns its waiter. A spent silence ceiling leaves that id pending, and the host can still answer.</figcaption>
+</figure>
 <h2 id="try-it">try it</h2>
 <ol>
 <li>hold a host under a debugger past the ceiling and predict HostSilent with a live pending request.</li>
@@ -97,7 +109,7 @@
 <li>cancel an eval that is still queued and follow planInterrupt to DropQueued. the host answers EvalNeverRan and skips the work.</li>
 </ol>
 <p>the decisive line is <a href="SageFs.Core/FsiHostClient.fs.html#L316"><code>SageFs.Core/FsiHostClient.fs:316#SilentHost.WaitEvent.CeilingSpent.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;316,327p&#39; SageFs.Core/FsiHostClient.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;316,327p&#39; SageFs.Core/FsiHostClient.fs</code></p>
 <p>It prints:</p><pre><code>          | false -&gt; SilentHost.WaitEvent.CeilingSpent
           | true -&gt;
             match waiting.Task.Result with
@@ -112,7 +124,7 @@
 <p>The cited file <code>SageFs.Core/FsiHostClient.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/FsiHostClient.fs">open SageFs.Core/FsiHostClient.fs</a>.</p>
 </div>
 <p>the decisive line is <a href="SageFs.FsiHost/FsiProtocol.fs.html#L806"><code>SageFs.FsiHost/FsiProtocol.fs:806#planInterrupt.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;806,817p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;806,817p&#39; SageFs.FsiHost/FsiProtocol.fs</code></p>
 <p>It prints:</p><pre><code>  let planInterrupt (running: int64 voption) (queued: int64 list) (target: int64) : Plan =
     match running, List.contains target queued with
     | ValueSome current, _ when current = target -&gt; Plan.InterruptRunning
@@ -128,7 +140,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p><pre class="mermaid">
 flowchart LR
   A0["cohort authority lives in state that can tell the truth"]
   H["you are here: a request owns its id, its cancel, and its ending"]
@@ -140,10 +152,10 @@ flowchart LR
         <p class="rung" data-rung></p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
 <section class="round" data-topic="host-lifecycle" data-total="5"><p class="grill-score"></p>
           <div class="q" id="q-id-routing-new-case" data-q="host-lifecycle/q-id-routing-new-case" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>grug adds a Response case and routes it with a wildcard. what failure can ship?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>grug adds a Response case and routes it with a wildcard. what failure can ship?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the decoder invents a default response for the unknown case</button></li><li><button type="button" class="opt" data-i="2">the new answer is dropped and its caller waits in pending</button></li><li><button type="button" class="opt" data-i="3">the compiler rejects every existing response case</button></li><li><button type="button" class="opt" data-i="4">the host reuses the request id for the next call</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -151,7 +163,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-first-host-ending" data-q="host-lifecycle/q-first-host-ending" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>the socket closes while several calls wait. what settles them?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>the socket closes while several calls wait. what settles them?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">each caller cancels its own token, retries the request, and waits for a fresh host</button></li><li><button type="button" class="opt" data-i="2">only the oldest pending call receives the host ending</button></li><li><button type="button" class="opt" data-i="3">the read loop waits for every process exit before completing any call</button></li><li><button type="button" class="opt" data-i="4">the first markEnded result completes all pending calls with that same ending</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -159,7 +171,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-silent-host-ticket" data-q="host-lifecycle/q-silent-host-ticket" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q3 · </b>a debugger holds the host past a bounded wait. what should the client do?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>a debugger holds the host past a bounded wait. what should the client do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">mark the host dead and discard the request ticket</button></li><li><button type="button" class="opt" data-i="2">report silence at the ceiling and keep the request pending for a later answer</button></li><li><button type="button" class="opt" data-i="3">kill the host so the caller receives a crash immediately</button></li><li><button type="button" class="opt" data-i="4">close the socket, start a fresh host, and replay every pending request under a new id</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -167,7 +179,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-cancel-target-scope" data-q="host-lifecycle/q-cancel-target-scope" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q4 · </b>an eval is still queued when its caller cancels. what is the correct host action?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>an eval is still queued when its caller cancels. what is the correct host action?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">interrupt the running eval because the queue has no separate state</button></li><li><button type="button" class="opt" data-i="2">run the cancelled eval once so its side effects are not lost</button></li><li><button type="button" class="opt" data-i="3">answer it as EvalNeverRan and skip it when its turn arrives</button></li><li><button type="button" class="opt" data-i="4">leave it queued and let the next caller inherit its cancellation token</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -175,7 +187,7 @@ flowchart LR
 </div></div></details>
           </div>
           <div class="q" id="q-admission-refusal" data-q="host-lifecycle/q-admission-refusal" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q5 · </b>the request queue reaches capacity. what should admission do?</div>
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>the request queue reaches capacity. what should admission do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">refuse the new request with its id and the queue facts</button></li><li><button type="button" class="opt" data-i="2">drop the oldest request without telling its caller</button></li><li><button type="button" class="opt" data-i="3">grow the queue without a bound because every caller keeps a cancellation token</button></li><li><button type="button" class="opt" data-i="4">block the reader thread until one pending request finishes</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -184,7 +196,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="host-lifecycle"><span class="path-position">step 34 of 46</span> </div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="host-lifecycle"><span class="path-position">step 34 of 46</span> <span class="foot-before">before this: <a href="http-api-version-gate.html">a package version is not a wire contract</a></span> <span class="foot-next">next in the cave: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></span></nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

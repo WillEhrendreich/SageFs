@@ -15,14 +15,37 @@
   <text x="800" y="156" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one source sheet, cut into two processes</text>
 
   <!-- worker silhouette -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
-    <path d="M92 620 L100 440 Q140 396 206 398 Q272 400 302 446 L312 620 Z" fill="#1a120c" transform="translate(10 12)"/>
-    <path d="M92 620 L100 440 Q140 396 206 398 Q272 400 302 446 L312 620 Z" fill="#3d2c1e"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="132" y="618" width="32" height="64" rx="11"/>
+      <rect x="232" y="618" width="32" height="64" rx="11"/>
+      <ellipse cx="146" cy="688" rx="27" ry="11"/>
+      <ellipse cx="246" cy="688" rx="27" ry="11"/>
+    </g>
+    <rect x="132" y="618" width="32" height="64" rx="11" fill="#3d2c1e"/>
+    <rect x="232" y="618" width="32" height="64" rx="11" fill="#3d2c1e"/>
+    <ellipse cx="146" cy="688" rx="27" ry="11" fill="#cdbfa6"/>
+    <ellipse cx="246" cy="688" rx="27" ry="11" fill="#cdbfa6"/>
+    <path d="M80 476 Q90 428 136 426 L272 426 Q318 428 324 476 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M80 476 Q90 428 136 426 L272 426 Q318 428 324 476 Z" fill="#3d2c1e"/>
+    <path d="M92 620 L100 470 Q140 430 206 430 Q272 430 302 474 L312 620 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M92 620 L100 470 Q140 430 206 430 Q272 430 302 474 L312 620 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M104 474 L68 528 L76 580" stroke="#1a120c" stroke-width="30" transform="translate(9 11)"/>
+      <path d="M300 474 L338 528 L330 580" stroke="#1a120c" stroke-width="30" transform="translate(9 11)"/>
+      <path d="M104 474 L68 528 L76 580" stroke="#3d2c1e" stroke-width="20"/>
+      <path d="M300 474 L338 528 L330 580" stroke="#3d2c1e" stroke-width="20"/>
+    </g>
+    <circle cx="76" cy="580" r="15" fill="#cdbfa6"/>
+    <circle cx="330" cy="580" r="15" fill="#cdbfa6"/>
+    <rect x="180" y="388" width="44" height="54" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="180" y="388" width="44" height="54" rx="12" fill="#3d2c1e"/>
+    <circle cx="202" cy="352" r="64" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="202" cy="352" r="64" fill="#3d2c1e"/>
     <path d="M138 332 Q200 270 266 332 L252 310 Q204 280 152 310 Z" fill="#1a120c" stroke="none"/>
   </g>
-  <text x="202" y="680" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
-  <text x="202" y="714" fill="#9cc27f" font-family="sans-serif" font-size="22" text-anchor="middle">SageFs.Core</text>
+  <text x="202" y="734" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
+  <text x="202" y="766" fill="#9cc27f" font-family="sans-serif" font-size="22" text-anchor="middle">SageFs.Core</text>
 
   <!-- the folded copies behind the one sheet -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
@@ -33,7 +56,7 @@
     <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#1a120c" transform="translate(11 12)"/>
     <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#f0e6d2"/>
   </g>
-  <path d="M725 236 L728 589" stroke="#1a120c" stroke-width="5" stroke-dasharray="14 14" opacity="0.55"/>
+  <path d="M970 236 L972 589" stroke="#1a120c" stroke-width="5" stroke-dasharray="14 14" opacity="0.55"/>
   <text x="724" y="318" fill="#1a120c" font-family="sans-serif" font-size="48" font-weight="700" text-anchor="middle">FsiProtocol.fs</text>
   <text x="724" y="374" fill="#1a120c" font-family="sans-serif" font-size="32" font-weight="700" text-anchor="middle">Request / Response</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
@@ -70,12 +93,36 @@
   </g>
   <text x="1261" y="566" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">NotRepresentable</text>
   <text x="1261" y="606" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">stops before a reply</text>
-  <text x="1318" y="744" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
+  <text x="1150" y="760" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
 
   <!-- host silhouette behind the closed door -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round" opacity="0.85">
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" opacity="0.85">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="1444" y="688" width="22" height="46" rx="8"/>
+      <rect x="1492" y="688" width="22" height="46" rx="8"/>
+      <ellipse cx="1455" cy="738" rx="23" ry="10"/>
+      <ellipse cx="1503" cy="738" rx="23" ry="10"/>
+    </g>
+    <rect x="1444" y="688" width="22" height="46" rx="8" fill="#3d2c1e"/>
+    <rect x="1492" y="688" width="22" height="46" rx="8" fill="#3d2c1e"/>
+    <ellipse cx="1455" cy="738" rx="23" ry="10" fill="#cdbfa6"/>
+    <ellipse cx="1503" cy="738" rx="23" ry="10" fill="#cdbfa6"/>
+    <path d="M1400 652 Q1408 612 1444 610 L1514 610 Q1552 612 1560 652 Z" fill="#1a120c" stroke="none" transform="translate(8 10)"/>
+    <path d="M1400 652 Q1408 612 1444 610 L1514 610 Q1552 612 1560 652 Z" fill="#3d2c1e"/>
+    <path d="M1408 690 L1414 646 Q1444 616 1480 616 Q1522 616 1544 648 L1550 690 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M1408 690 L1414 646 Q1444 616 1480 616 Q1522 616 1544 648 L1550 690 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M1418 650 L1392 680 L1400 712" stroke="#1a120c" stroke-width="26" transform="translate(8 10)"/>
+      <path d="M1542 650 L1570 680 L1562 712" stroke="#1a120c" stroke-width="26" transform="translate(8 10)"/>
+      <path d="M1418 650 L1392 680 L1400 712" stroke="#3d2c1e" stroke-width="17"/>
+      <path d="M1542 650 L1570 680 L1562 712" stroke="#3d2c1e" stroke-width="17"/>
+    </g>
+    <circle cx="1400" cy="712" r="12" fill="#cdbfa6"/>
+    <circle cx="1562" cy="712" r="12" fill="#cdbfa6"/>
+    <rect x="1456" y="584" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1456" y="584" width="44" height="52" rx="12" fill="#3d2c1e"/>
+    <circle cx="1478" cy="556" r="46" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1478" cy="556" r="46" fill="#3d2c1e"/>
-    <path d="M1408 690 L1414 604 Q1444 574 1480 576 Q1522 578 1544 606 L1550 690 Z" fill="#3d2c1e"/>
   </g>
   <text x="1480" y="790" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">isolated host</text>
 

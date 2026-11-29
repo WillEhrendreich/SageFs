@@ -70,7 +70,7 @@ a:hover { color: var(--fire); }
 .frame { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr) 15rem; min-height: 100vh; }
 /* A page with no headings has no table of contents. Do not hold an empty 15rem rail open beside its copy. */
 .frame:where(.no-toc) { grid-template-columns: 17.5rem minmax(0, 1fr); }
-.side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
+.side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; scrollbar-gutter: stable; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
 .toc  { position: sticky; top: 4.6rem; align-self: start; max-height: calc(100vh - 5.5rem); overflow: auto; padding: 0 1.2rem 2rem 0.4rem; font-size: 0.86rem; }
 main  { padding: 1.5rem 2.2rem 6rem; max-width: 56rem; width: 100%; margin-inline: auto; }
 main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wrap: anywhere; }
@@ -79,12 +79,11 @@ main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wr
 
 .brand { display: flex; gap: .7rem; align-items: center; text-decoration: none; color: var(--bone); margin-bottom: 1rem; }
 .brand svg { width: 3rem; height: 3rem; flex: none; }
-.brand b { font: 800 1.25rem/1.1 var(--serif); letter-spacing: -.01em; display: block; }
+.brand strong, .brand b { font: 800 1.25rem/1.1 var(--serif); letter-spacing: -.01em; display: block; }
 .brand small { color: var(--bone-2); font-size: .78rem; }
 .side nav ol { list-style: none; margin: 0; padding: 0; counter-reset: ch; }
 .side nav li { margin: .1rem 0; }
-.side nav a { display: grid; grid-template-columns: 1.8rem minmax(0, 1fr); gap: .4rem; padding: .38rem .5rem; border-radius: var(--stone); text-decoration: none; color: var(--bone-2); font-size: .9rem; line-height: 1.3; }
-.side nav a > span { min-width: 0; overflow-wrap: anywhere; }
+.side nav a { display: grid; grid-template-columns: 1.8rem minmax(0, 1fr); gap: .4rem; padding: .38rem .5rem; border-radius: var(--stone); text-decoration: none; color: var(--bone-2); font-size: .9rem; line-height: 1.3; min-width: 0; overflow-wrap: anywhere; }
 .side nav a:hover { background: var(--rock); color: var(--bone); }
 .side nav a[aria-current="page"] { background: var(--rock-2); color: var(--ember-2); font-weight: 650; }
 .side nav a .n { font: 700 .8rem var(--mono); color: var(--ember); padding-top: .1rem; }
@@ -527,6 +526,10 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .useful-resources ul { margin: .4rem 0; padding-left: 1.2rem; }
 .useful-resources li { margin: .5rem 0; }
 .useful-resources li p { margin: .15rem 0; color: var(--bone); font-size: .92rem; }
+.resource-group dl { margin: .15rem 0; }
+.resource-group dt { display: inline-block; font: 700 .72rem var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--ember-2); }
+.resource-group dd { display: inline; margin: 0; }
+.resource-group dd.resource-url { color: var(--bone-2); font-size: .85rem; overflow-wrap: anywhere; }
 .resource-kind { font: 700 .72rem var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--ember-2); margin-left: .4rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
@@ -614,3 +617,10 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 :root[data-theme="day"] [class^="standing-"] { border-color: var(--line); }
 :root[data-theme="day"] .standing-inferred, :root[data-theme="day"] .standing-recommended { color: var(--ember); }
 :root[data-theme="day"] .standing-hypothetical, :root[data-theme="day"] .standing-unknown { color: var(--fire); }
+
+/* A declared hero sits in the same cave frame as the shared drawing, with its own words below the picture. The edge runs all the way round, and the colours are the cave's existing variables. */
+figure.art-hero.art-hero-declared { margin: 1.2rem 0 1.6rem; padding: 1rem; background: var(--cave-2); border: 2px solid var(--line); border-radius: var(--stone-2); }
+figure.art-hero.art-hero-declared img { display: block; width: 100%; max-height: 34rem; object-fit: contain; background: var(--cave); border: 2px solid var(--line); border-radius: var(--stone); }
+figure.art-hero.art-hero-declared .hero-copy { position: static; max-width: none; margin: 1rem 0 .4rem; color: var(--bone); }
+figure.art-hero.art-hero-declared .hero-copy h1 { color: var(--bone); }
+figure.art-hero.art-hero-declared figcaption { margin-top: .6rem; text-align: right; font: .78rem var(--serif); color: var(--bone-2); }
