@@ -38,7 +38,7 @@ The freshness row is the one to reason from. The window is capped at `Timeouts.a
 
 <figure class="thesis-diagram">
   <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon machine in the centre; dashed lines carry HTTP and SSE snapshots from the daemon to the clients, and a jagged boundary holds an isolated FSI host.">
-  <figcaption>Three clients meet one daemon. A copied port order sends the bridge to one process while the watchdog watches another.</figcaption>
+  <figcaption>Three client slips feed one daemon machine, with three worker terminals below it and an isolated host beyond a jagged boundary.</figcaption>
 </figure>
 
 ## what breaks
