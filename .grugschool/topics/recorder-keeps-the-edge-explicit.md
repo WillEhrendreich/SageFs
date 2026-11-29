@@ -24,6 +24,11 @@ The browser boundary uses live evidence. The dashboard actor waits for `LoadStat
 
 The record command fails only on a step whose outcome is `Failed`. A beat with no expectation stays `Skipped`, remains visible in the step log and does not fail the record (`SageFs.Demos/Program.fs:92#Skipped`, `SageFs.Demos/Program.fs:95#forall`). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (`SageFs.Demos/Program.fs:118#serializeStepLog`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder holds a pure planner and one DemoRuntime plugboard with slots for spawning, Playwright, input, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for Load, measures a live bounding box and separates selector presence from text evidence. A step log fails only on Failed while Skipped stays visible.">
+  <figcaption>The planner takes data and returns data. Every side effect sits behind one injected record.</figcaption>
+</figure>
+
 ## what breaks
 
 Adding a SageFs.Core reference couples the recorder to the host closure that this design avoids. Calling a process or reading a file inside a planner makes a pure check depend on the machine. `NetworkIdle` times out while the dashboard's SSE stream remains open. Guessed coordinates can miss the live element. `PageShows` can pass before an eval result appears because it proves presence rather than text. Counting `Skipped` as a pass claims evidence that the beat never gathered. Counting it as a failure punishes a missing expectation. Letting an exception escape the cell agent loses the step log that explains where the record stopped.
@@ -31,6 +36,11 @@ Adding a SageFs.Core reference couples the recorder to the host closure that thi
 ## where it fits
 
 Read `SageFs.Demos/SageFs.Demos.fsproj` for the dependency boundary, `SageFs.Demos/Domain.fs` for the injected effects and expectation vocabulary, then `SageFs.Demos/Actors/Dashboard.fs` for the live browser wait and geometry. Read `SageFs.Demos/Program.fs` for result and exception handling. `cohort-gate-proves-a-negative` shows a demo that uses real daemon responses as evidence. `sandbox-tripwire-and-version-skew` covers the separate lemming sandbox and its stated limits.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder holds a pure planner and one DemoRuntime plugboard with slots for spawning, Playwright, input, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for Load, measures a live bounding box and separates selector presence from text evidence. A step log fails only on Failed while Skipped stays visible.">
+  <figcaption>A live bounding box and a text-content claim give the recorder real evidence. `NetworkIdle` never settles while the SSE stream stays open.</figcaption>
+</figure>
 
 ## try it
 
@@ -67,6 +77,11 @@ sed -n '35,39p' SageFs.Demos/Actors/Dashboard.fs
 /// the network is never idle and `NetworkIdle` would time out on every single
 /// scenario that uses this actor (the Phase-0 spike's Stage-4 finding).
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder holds a pure planner and one DemoRuntime plugboard with slots for spawning, Playwright, input, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for Load, measures a live bounding box and separates selector presence from text evidence. A step log fails only on Failed while Skipped stays visible.">
+  <figcaption>Playwright measures the live element before the recorder makes a rectangle. Presence and text content answer two different claims.</figcaption>
+</figure>
 
 The fourth proof opens the coordinate resolver. Playwright measures the element before the recorder turns it into a screen rectangle.
 

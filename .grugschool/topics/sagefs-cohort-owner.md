@@ -20,6 +20,11 @@ The registry holds one owner per scope, and the tests pin that two repositories 
 
 Lease renewals stay quiet because they change no visible fact. Other events carry their scope so one tab redraws the cohort that changed.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press while browser signals travel on a dotted side path; the press emits state and an Effect parcel that reaches worker, session and watcher calls, and the worker's answer loops back as a message.">
+  <figcaption>One change event carries its scope into the message path, so the tab that owns the cohort is the tab that redraws.</figcaption>
+</figure>
+
 ## what breaks
 
 A hook registered after the seeded owner misses that owner forever. The daemon's own cohort renders once and then freezes while later scopes keep working. Subscribe the seed and register the hook.
@@ -31,6 +36,11 @@ A subscription that redraws on lease renewal floods every tab with renders that 
 ## where it fits
 
 Read `sagefs-cohort-seats` for the panel this subscription keeps moving, and `sagefs-loop` for the message path the change event joins. `sagefs-dashboard-stream` is the stream that carries the redraw to the tab.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A paper-cutout dashboard page: a shell shelf holds banners, a connection monitor and signals outside the region a stream replaces; inside a dashed window one server snapshot is morphed into place by an SSE push, and a native details element keeps its open attribute through the morph.">
+  <figcaption>The cohort panel moves through a streamed morph. A seeded owner with no `CohortChanged` keeps the frame it first rendered.</figcaption>
+</figure>
 
 ## try it
 

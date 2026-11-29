@@ -41,6 +41,11 @@ a worktree carries a .git file instead of a .git directory. that file points int
 
 these windows prove the runtime signals and the worktree route. they do not invent a root when the marker or pointer cannot be read.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
+  <figcaption>a guard can judge a path only after the checkout is resolved. a stale root sends a fixture to a tree that looks plausible and is wrong.</figcaption>
+</figure>
+
 ## what breaks
 
 a hardcoded build path sends a moved fixture to the wrong checkout. AppContext.BaseDirectory names the current host, so under dotnet fsi it can name the compiler install instead of the calling assembly (SageFs.Core/RepoPaths.fs:118#HOST). a caller that treats a missing root as success then reads from a plausible wrong tree.
@@ -52,6 +57,11 @@ guessing another main checkout makes an unreadable pointer worse. mainCheckoutRo
 ## where it fits
 
 read this page before fixture code or workspace cleanup. `host-build-cache` uses the resolved working directory to choose the project's SDK. `hygiene-decisions` consumes paths that can name either a main checkout or a worktree. `wire-contract` starts after the host location is settled.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
+  <figcaption>a worktree's `.git` file names its main checkout. the sibling lookup starts there and finds the repository beside it.</figcaption>
+</figure>
 
 ## try it
 

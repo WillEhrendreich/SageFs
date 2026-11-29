@@ -28,6 +28,11 @@ A cap that also bounds the claim index changes claim resolution. `rowCap` bounds
 
 Read `sagefs-cohort-seats` for the header this bound sits under. `sagefs-cohort-owner` keeps the events coming that fill these lists. `sagefs-live-tweaks` holds the same habit for test rectangles: bound the drawing, never the data.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row gets its label, tone and sentence from one exhaustive match; panel presence has three cutouts, with Shown drawing the node, Hidden keeping a reason and Quiet keeping an empty node with a stable id; the test grid uses uniform cells with label thresholds.">
+  <figcaption>Bound the drawing and keep the data. The header still says 43 while the page draws ten and names the overflow.</figcaption>
+</figure>
+
 ## try it
 
 The shared row cap is a named value. Declaration order gives held claims priority over orphaned and released claims.
