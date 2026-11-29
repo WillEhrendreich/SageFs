@@ -18,9 +18,19 @@ The gate earns its baseline before either landing. It waits for discovery, check
 
 The breaking edit changes addition to subtraction. The demo waits for a real discovered failure before it requests the landing (`scripts/demos/cohort-orchestrator/Program.fs:530#tested`). The request still returns `queued`, because queueing accepts work and verification decides whether it may land (`scripts/demos/cohort-orchestrator/Program.fs:535#queueing`). The proof polls for the breaking commit on the integration branch and asserts that it never arrives (`scripts/demos/cohort-orchestrator/Program.fs:542#polled`). It then checks the exact good commit, the Held claim and the `FailingTests` reason (`scripts/demos/cohort-orchestrator/Program.fs:545#where`).
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A model report stops at a wall; an oracle reads the stream, the diff and the filesystem, then returns one verdict slip with a seal.">
+  <figcaption>The verdict reads the stream, the diff and the filesystem, so the held claim names its reason.</figcaption>
+</figure>
+
 ## what breaks
 
 A scripted blocked branch proves that the script can print a refusal. A single MCP connection collapses two agent names into one member and removes the real conflict. Checking only the queued response mistakes acceptance for verification. The negative assertion needs the poll window, the unchanged good commit and the blocked claim reason together. One check alone leaves a hole in the demonstration.
+
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A terminal with only an exit code ends at a fire cross; three slips join at a bench where a grug stamps one SuitePassed seal.">
+  <figcaption>The gate reads a real failing test and an unchanged good commit before it trusts the refusal.</figcaption>
+</figure>
 
 ## where it fits
 

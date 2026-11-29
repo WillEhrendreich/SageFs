@@ -21,6 +21,11 @@ A veto needs standing and a live landing. The core admits a seated conductor, im
 
 The simulations bound the claim. `CohortVacancySpec` deduplicates on the projection its rules read and explores planted defects (SageFs.Simulation/CohortVacancySpec.fs:253#above, SageFs.Simulation/CohortVacancySpec.fs:360#FIX). `CohortVetoSpec` checks state rules and accepted or refused steps, then runs a twin for each removed rule (SageFs.Simulation/CohortVetoSpec.fs:24#STATE, SageFs.Simulation/CohortVetoSpec.fs:25#including, SageFs.Simulation/CohortVetoSpec.fs:582#twins). `CohortSpec` states the commands its own proof leaves out (SageFs.Simulation/CohortSpec.fs:43#COVERAGE).
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-values-states.svg" alt="A record holds named fields; a timber wall has four state doors and one torn empty slot, and a Result parcel carries a value or a typed error.">
+  <figcaption>A closed set gives a departed seat no fifth door to slip through.</figcaption>
+</figure>
+
 ## what breaks
 
 An option-valued seat can say both departed and conductor. The transport stays alive, so the stale authority keeps deciding work after the member stopped renewing.
@@ -32,6 +37,11 @@ A clear or release without a fence check acts on a claim that changed under the 
 A veto accepted after a landing settles becomes a silent no-op. A veto left in the queue blocks every landing behind it. Resolving another blocker as if it were a veto loses the real diagnosis.
 
 An empty violation list proves little when the alphabet never reaches the defect. A twin that breaks no named rule shows the checker has no teeth. A bounded proof also cannot claim the whole unbounded cohort core.
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A model report stops at a wall; the oracle reads stream, diff and filesystem slips and returns one sealed verdict.">
+  <figcaption>The verdict needs evidence the rules can read; a twin that breaks no rule proves nothing.</figcaption>
+</figure>
 
 ## where it fits
 

@@ -34,11 +34,21 @@ grep -n 'sidesteps this specific failure today' SageFs.Core/IsolatedFsiSession.f
 
 The rewrite edits one narrow set of calls. `rewriteReferenceWith` retargets only calls whose declaring type scopes to FSharp.Core and whose signature names a member the host lacks.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Two cores share a version string but differ in thickness; a method-key ledger marks one call inside a nested closure for retargeting.">
+  <figcaption>The mismatch lives in a narrow set of members even when both cores say the same version.</figcaption>
+</figure>
+
 ## what breaks
 
 Dropping the rewrite brings back the missing method for a debug-built `use` inside `task { }`. The repo's own account says the overload existed in one build and was absent in the host's copy (docs/how-isolation-works.md:107#adaptation). That failure is the reason the rewrite exists.
 
 Keeping the rewrite carries a chain: a length check, a narrow signature key, a hint strip, a renamed core on a shadow path, and an `--lib` entry. `fsharp-core-rewrite` names each step. A stronger hash is another answer, priced on every warmup (SageFs.Core/IsolatedFsiSession.fs:166#warmup). Loading one pinned core in both processes is a third answer. The tree carries no experiment that does this, so this page leaves it open.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="A length check leads to a method-key ledger, a stripped hint, a renamed core and a shadow shelf reached by --lib.">
+  <figcaption>Keeping the rewrite costs a length check, one method key, a hint strip and a renamed core.</figcaption>
+</figure>
 
 ## where it fits
 
