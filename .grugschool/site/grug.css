@@ -283,6 +283,7 @@ details.fold > summary { cursor: pointer; padding: .7rem 0; font: 750 1rem var(-
 .tag { display: inline-block; font: 700 .75rem var(--sans); letter-spacing: .08em; text-transform: uppercase; padding: .1rem .5rem; border-radius: 999px; border: 1.5px solid var(--line); color: var(--bone-2); vertical-align: middle; }
 .tag.must { border-color: var(--fire); color: var(--fire); } .tag.nice { border-color: var(--sky); color: var(--sky); } .tag.skim { border-color: var(--moss); color: var(--moss); }
 .tag-legend { color: var(--bone-2); font-size: .9rem; } .tag-legend .tag { font-size: .75rem; }
+.grug-definition { color: var(--bone-2); font-size: .9rem; margin: .4rem 0 1rem; }
 .meter { display: flex; gap: .3rem; align-items: center; font-size: .82rem; color: var(--bone-2); }
 .next { display: flex; justify-content: space-between; gap: 1rem; margin-top: 4rem; padding-top: 1.4rem; border-top: 2px dashed var(--line); }
 .next a { flex: 1; padding: .9rem 1.1rem; background: var(--rock); border: 2px solid var(--line); border-radius: var(--stone); text-decoration: none; color: var(--bone); }
