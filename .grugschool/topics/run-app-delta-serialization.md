@@ -18,6 +18,11 @@ Every save owes an answer. `answerFaults` turns an escaping exception into a res
 
 `DeltaRouteSim` folds the real decisions through reordered operations, and `DeltaRouteInvariants` names what a trace must preserve (SageFs.Simulation/DeltaRouteSim.fs:31#Twins, SageFs.Simulation/DeltaRouteInvariants.fs:33#anything). The twins put back the bad rules so a vacuous invariant has somewhere to fail.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="A paper-cutout diagram: one file holds a header, a payload and a CRC with its own bytes zeroed; a save writes a unique temp file, keeps one backup and renames the temp over the primary; a reader checks the format version and then the whole-file CRC, and a permanently corrupt file goes to quarantine.">
+  <figcaption>A careful save is an ordered sequence with one writer at a time. Two saves in flight would prepare from the same generation.</figcaption>
+</figure>
+
 ## what breaks
 
 Concurrent saves can prepare against one generation and apply against another. The process then runs a mix of builds.

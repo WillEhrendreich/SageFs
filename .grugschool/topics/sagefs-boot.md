@@ -31,6 +31,11 @@ The command line is a closed set. `Verb.all` reads every union case through refl
 
 Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:143#daemon.pid`).
 
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate in the top-level do; the work clock stays dark while the gate is closed, and help and version leave by a side path.">
+  <figcaption>Settings and the port rule are seated before work begins. A read that escapes this gate captures a tier that was never established.</figcaption>
+</figure>
+
 ## what breaks
 
 A module-level value that reads `Timeouts` freezes the default tier for the whole process. The settings snapshot arrives later and cannot repair that first read. A slow machine then runs with fast-machine waits.
@@ -44,6 +49,11 @@ A sweep that guesses at ownership can delete a live daemon's data. The safe fail
 ## where it fits
 
 Read `.grugschool/start.md` first, then `SageFs/Program.fs` for the top-level `do`, `DaemonPort` and `Verb`. Read `SageFs.Core/OrphanTempDirSweep.fs` for the ownership proof. This page sits before `sagefs-loop`, which explains the model and effect edge that boot brings to life. `sagefs-mcp` later shows how tool calls reach the workers that boot starts.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
+  <figcaption>A sweep removes a directory only after a recorded owner is gone. An owner whose liveness stays unknown leaves the directory alone.</figcaption>
+</figure>
 
 ## try it
 

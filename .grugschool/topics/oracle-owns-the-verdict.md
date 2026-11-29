@@ -27,6 +27,11 @@ Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/
 
 The sample keeps the first lesson small. `DemoEnv.parseSeed` takes an already-read string and returns an integer option (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
 
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A paper-cutout diagram: a terminal slip holding only an exit code ends at a crossed mark; three evidence slips, an exit code, a suite summary and a protected-directory check, feed one bench that stamps a single pass seal; a missing summary falls into a dashed empty slot.">
+  <figcaption>A clean exit is one slip among several. The verdict needs the stream, the diff and the protected tests.</figcaption>
+</figure>
+
 ## what breaks
 
 Scoring the final answer lets a lemming talk its way past a failed diff or a missing tool call. A queued call also proves little because the smoke oracle waits for `tool_completed`. Changing the tests can make a weak fix look green, so `parseSeed` checks the protected directory first. Adding a task without adding its oracle mapping leaves the run without a verdict.
