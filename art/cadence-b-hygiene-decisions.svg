@@ -62,8 +62,8 @@
     <text x="1010" y="396">one confirm</text>
     <text x="1178" y="372">NeedsReview</text>
     <text x="1178" y="396">rescue cmd</text>
-    <text x="1346" y="372">Untouchable</text>
-    <text x="1346" y="396">left alone</text>
+    <text x="1346" y="372" fill="#f0e6d2">Untouchable</text>
+    <text x="1346" y="396" fill="#f0e6d2">left alone</text>
   </g>
   <path d="M1428 306 L1536 306 L1536 486 L1428 486 Z" fill="#1a120c" stroke="#ee7048" stroke-width="7" stroke-dasharray="12 10"/>
   <text x="1482" y="384" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">unknown</text>
