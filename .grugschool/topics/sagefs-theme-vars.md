@@ -28,6 +28,11 @@ A per-element repaint turns one theme change into one write per element. The pro
 
 Read `sagefs-dashboard-shell` for the shell the style element sits in, and `sagefs-encoding-sinks` for why theme values are code the school wrote rather than text a session named. `sagefs-workflow-payload` shows how the theme pick travels to the server.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A dashboard shell holds signalled canisters and banners outside one dashed main window that an SSE push morphs into place.">
+  <figcaption>The style element sits in the shell that a morph leaves alone.</figcaption>
+</figure>
+
 ## try it
 
 The theme becomes one property per colour, in one string the style element can swap wholesale.

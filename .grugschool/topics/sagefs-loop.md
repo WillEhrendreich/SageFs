@@ -26,6 +26,11 @@ Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped 
 
 A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press that emits state and an effect parcel; below, a cycle rack is keyed to the session that owns discovery rather than the active pointer.">
+  <figcaption>Cycle ownership follows the session that carries discovery while the active pointer may move.</figcaption>
+</figure>
+
 ## what breaks
 
 A view that writes model fields splits event ordering across two places. Two messages can land in a different order on another run, and replay stops producing the same state.
@@ -41,6 +46,11 @@ Hashing the file records text the session may never have evaluated. Hash the exa
 ## where it fits
 
 Read `sagefs-boot` first for the process and settings that exist before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, followed by `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. `sagefs-mcp` dispatches tool work into the same message path.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="Below the update seam a bounded sack keeps counts and a capped reason list beside a 400-result queue, and a source-bound tag hashes the exact buffer bytes.">
+  <figcaption>Counts, capped reasons and a source tag keep a live run small and exact.</figcaption>
+</figure>
 
 ## try it
 

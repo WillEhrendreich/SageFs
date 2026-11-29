@@ -16,6 +16,11 @@ Computed text crosses named encoding sinks. `UserText` marks outside text, and t
 
 The page origin runs F#, so an unescaped value is not a layout bug: a quote that ends a quoted attribute value, or a string that ends a JavaScript literal, becomes code execution in the user's session. The sink order matters as much as the sinks themselves. A value encoded for HTML but dropped into a script context is still live code.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A dashboard shell holds signal canisters, banners and a clock outside one dashed main window that an SSE push morphs into place.">
+  <figcaption>Outside text lands in the shell's signals and in the region the stream morphs, so each context needs its own sink.</figcaption>
+</figure>
+
 ## what breaks
 
 A raw computed attribute can end a quoted value. A raw computed signal can end a JavaScript string. Both mistakes become code execution in the user's session, so the sinks refuse raw strings by type.

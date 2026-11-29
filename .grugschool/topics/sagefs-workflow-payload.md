@@ -28,6 +28,11 @@ A server that guesses the target from the active pointer retargets another tab's
 
 Read `sagefs-session-target` for the signal that names the session, and `sagefs-dashboard-shell` for the shell the handler and signals live in. `sagefs-theme-vars` is the other picker that carries its choice the same way.
 
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry HTTP and SSE snapshots between daemon and clients.">
+  <figcaption>A client's posted pick crosses HTTP into the daemon, which reads the signal by name.</figcaption>
+</figure>
+
 ## try it
 
 The server reads the posted payload by signal name, and a pick that never reached the payload arrives as an empty target.

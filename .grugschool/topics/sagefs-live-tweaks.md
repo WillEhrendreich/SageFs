@@ -39,6 +39,11 @@ An omitted panel leaves the reader guessing whether the feature is absent, broke
 
 Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row keeps its drag value in a client signal and refuses a stale address; three panel cutouts show a drawn panel, a reason or a quiet node, beside a uniform test grid.">
+  <figcaption>A hidden panel keeps its reason, a quiet panel keeps its id, and the grid keeps its cells readable.</figcaption>
+</figure>
+
 ## where it fits
 
 Read `sagefs-dashboard-shell` first for the shell, `#main` morph and per-tab signals. This page covers the controls and panels inside that shell. Read `SageFs/LiveBindingsTweakView.fs` for row state and stale writes, then `SageFs/DashboardPanelContext.fs` for presence and `SageFs/DashboardFragments.fs` for the rectangle renderers. `sagefs-cohort-seats` applies the same presence rules to cohort history, and `coverage-drill-state` contrasts the packed coverage renderer with the uniform test grid.
@@ -62,6 +67,11 @@ sed -n '233,241p' SageFs/LiveBindingsTweakView.fs
       Tone = Tone.Bad
       Detail = sprintf "The file changed after this row was drawn. The row showed %s, and %s. Nothing was written." stale.Seen.Text nowText }
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A server stamps both pin answers for a live binding; a signal points at the one the browser keeps, and a binding carries its own id so a mutation observer can flash a changed preview.">
+  <figcaption>A binding carries its own id, and the morph matches that id across a snapshot.</figcaption>
+</figure>
 
 The renderer asks the pure context for each decision. It does not invent a second visibility rule in markup.
 
@@ -88,6 +98,11 @@ sed -n '1839,1855p' SageFs/DashboardTypes.fs
         FailureNarrativesPanel = keep facts ContextPanel.FailureNarratives snap.FailureNarrativesPanel
         AlarmPanel = keep facts ContextPanel.Alarms snap.AlarmPanel }
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row shows a stale-address refusal, and a uniform test grid uses label thresholds where an area-scaled treemap once collapsed cells to specks.">
+  <figcaption>Uniform cells with label thresholds keep each test readable and the failure first.</figcaption>
+</figure>
 
 The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.
 

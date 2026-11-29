@@ -27,6 +27,11 @@ Caller identity comes from the bound connection. A member token names the member
 
 Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (`SageFs.Core/McpFanout.fs:159#262_144L`, `SageFs.Core/McpFanout.fs:238#slow`). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (`SageFs/McpServer.fs:48#FanoutLedger`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, a route through a session manager to a worker with no embedded FSI, a call-time probe and a state check, with typed refusals beneath.">
+  <figcaption>Tool work crosses one route into a worker, and refusals keep their type beside the error.</figcaption>
+</figure>
+
 ## what breaks
 
 A local FSI session inside the MCP layer gives the daemon two sources of truth. The dashboard and the tool answer can disagree, and a worker crash becomes hard to tell from a tool bug.
@@ -42,6 +47,11 @@ A blocking send to every subscriber lets one stalled reader stop the rest. A fix
 ## where it fits
 
 Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-session-target` shows the dashboard's own per-connection naming of the same sessions. `confirmation-boundary-owner` names the two decisions a tool call crosses before its body runs. `work-admission-alternatives` weighs the lease a tool call may ask for before expensive work.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A fan-out ledger drops a connection past its buffered-byte ceiling while leaving a slow healthy write alone.">
+  <figcaption>The fan-out ledger drops a stalled connection and leaves a slow healthy write alone.</figcaption>
+</figure>
 
 ## try it
 
