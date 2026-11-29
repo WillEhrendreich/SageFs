@@ -36,11 +36,21 @@ grep -n 'The one refusal' SageFs.Core/SessionAccess.fs
 15://   `SessionAccess` (this file)       The one refusal.
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for connection identity, route, call-time gate and state, while refusals sort into typed bins below the path.">
+  <figcaption>One call crosses several gates that read different facts.</figcaption>
+</figure>
+
 ## what breaks
 
 Putting the prompt on every tool that looks destructive would ask a person for the stop, reset and switch calls that happen all day. The source names those as normal steps of MCP use (SageFs.Core/ConfirmationPolicy.fs:5#never). Asking a person to approve a call on another member's session would let an agent answer its way past a member boundary. The refusal uses the caller's identity instead of a question.
 
 A prompt that says only "allow this?" gives the person nothing to check. The map stores the loss beside the tool, so the question can name the local stores it would clear.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press with three doors; a plan ticket holds a confirmation clip bound to its id, and a guard arch refuses a symlink that escapes the managed root.">
+  <figcaption>The plan carries one named confirmation clip, and the guard refuses a path outside its root.</figcaption>
+</figure>
 
 ## where it fits
 

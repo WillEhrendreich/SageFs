@@ -18,6 +18,11 @@ Editor text and disk state answer separate questions. `EvalLiveTestFile` carries
 
 A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:376#FAIL, SageFs.Host/WorkerMain.fs:427#slots). A broken intermediate keystroke cannot erase a useful test result.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press; a side path carries browser signals, and a bounded summary sack keeps counts while a source-bound tag hashes the exact buffer bytes.">
+  <figcaption>One path binds the exact buffer bytes; the disk probe reads write times.</figcaption>
+</figure>
+
 ## what breaks
 
 Reading the disk inside `EvalLiveTestFile` throws away unsaved text. The worker then tests the saved file instead of the buffer the editor sent.
@@ -25,6 +30,11 @@ Reading the disk inside `EvalLiveTestFile` throws away unsaved text. The worker 
 Treating buffer success as disk freshness calls a stale build green. The test result and the source verdict can disagree because they measure different inputs.
 
 Committing discovery after a failed eval replaces a good test view with half a compile. The next run can call a disposed dynamic slot or lose a test that still works.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row maps one state to Shown, Hidden or Quiet, and its write compares the saved text with the file now on disk before refusing a stale address.">
+  <figcaption>A write that compares saved text with the file refuses a stale address.</figcaption>
+</figure>
 
 ## where it fits
 

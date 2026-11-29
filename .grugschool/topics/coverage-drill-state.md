@@ -18,6 +18,11 @@ The drill is one mechanism. Every drill level is rendered into the DOM, gated by
 
 The signal is scoped by session id, so several open session cards never fight over one drill position (`SageFs/DashboardFragments.fs:1714#scopes`, `SageFs/DashboardFragments.fs:1721#coverageDrill_`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live row has one exhaustive state, and the test grid beside it uses uniform cells with label thresholds in place of area-scaled specks.">
+  <figcaption>The uniform grid is the other renderer; coverage packs rectangles by weight.</figcaption>
+</figure>
+
 ## what breaks
 
 One shared drill signal makes two open cards steal each other's level. The signal name carries the session id, so each card drills alone.
@@ -25,6 +30,11 @@ One shared drill signal makes two open cards steal each other's level. The signa
 Uniform cells on the hierarchy throw away the area the treemap spends on weight. Packed rectangles on 14,360 tests collapse to specks that label nothing. The renderer follows the data shape.
 
 A drill position stored in the server's snapshot resets on every morph and needs a round trip per click. The signal keeps the position client-side, and the morph leaves it alone.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A server snapshot morphs into one dashed main window while browser-owned pins, a clock and an open details element stay outside the replaced region.">
+  <figcaption>Browser-owned state sits outside the morphed region, so a morph leaves the drill alone.</figcaption>
+</figure>
 
 ## where it fits
 
@@ -55,6 +65,11 @@ let rec private renderCoverageLevels
   (drillSignal: string)
   (width: float)
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A server stamps both pin answers, a browser signal picks one, and a binding carries its own id so the morph matches by id.">
+  <figcaption>An id-scoped binding survives a morph by id, so two cards keep separate levels.</figcaption>
+</figure>
 
 The panel scopes the drill signal by session id and renders the levels at one size.
 

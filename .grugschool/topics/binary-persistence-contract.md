@@ -164,6 +164,11 @@ the format is opaque. a person cannot read it with cat, and another tool needs a
 
 </details>
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="Two binary files feed a staged save with a unique temp file and one backup; the reader checks the version, then the whole-file CRC, and quarantines a permanently corrupt primary.">
+  <figcaption>The two files keep separate write paths, and the reader checks format before bytes.</figcaption>
+</figure>
+
 ## what breaks
 
 putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (docs/architecture-decisions.md:9#Today).
