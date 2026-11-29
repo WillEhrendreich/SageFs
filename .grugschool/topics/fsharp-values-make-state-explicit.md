@@ -49,6 +49,11 @@ type EvalOutcome =
   | EvalNeverRan
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-values-states.svg" alt="At a match bench a grug receives merge-evidence slips named UnmergedCommits, MergeNotDecidable and MergedInto and hands back answers named CleanButUnmerged, Unknown and Merged; a torn wildcard slip lies beside the bench.">
+  <figcaption>The bench gives every merge-evidence slip an answer. A new case needs one before the code compiles.</figcaption>
+</figure>
+
 an exhaustive match makes a new state visible to the compiler. byGit handles real dirty files first, then unmerged commits, undecidable merge evidence, generated-only changes and a clean merge (SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits). a new MergeEvidence case needs a new answer here before the code compiles.
 
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits.
@@ -72,6 +77,11 @@ let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing 
 ```
 
 Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:281#Proves). the caller can match the error without catching an exception.
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-values-states.svg" alt="A timber wall holds four doors named EvalSucceeded, EvalFailed, EvalInterrupted and EvalNeverRan, with a dashed empty slot where no fifth state fits.">
+  <figcaption>The four doors name every outcome, including the eval cancelled while it waited in the queue. A loose string lets failure pass as success.</figcaption>
+</figure>
 
 ## what breaks
 

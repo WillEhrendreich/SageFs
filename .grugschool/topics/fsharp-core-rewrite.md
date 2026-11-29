@@ -28,6 +28,11 @@ sed -n '190,197p' SageFs.Core/IsolatedFsiSession.fs
   | _ -> None
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="The project core and the host core both say version 13.1, but one sheet is thicker, and a method-key ledger holds the keys the host lacks.">
+  <figcaption>The two same-version cores differ in length. A method-key ledger names the member the host lacks.</figcaption>
+</figure>
+
 a file-size difference proves that the builds differ. it does not prove that the project calls a missing member. missingMethodKeys subtracts the host's public and family method keys from the project's keys (SageFs.Core/IsolatedFsiSession.fs:315#posture). rewriteReferenceWith redirects only call sites whose declaring type scopes to FSharp.Core and whose normalized signature belongs to that set (SageFs.Core/IsolatedFsiSession.fs:350#Scoping, SageFs.Core/IsolatedFsiSession.fs:403#Set.contains).
 
 the retarget rule turns on SageFs.Core/IsolatedFsiSession.fs:403#Set.contains.
@@ -56,6 +61,11 @@ sed -n '390,409p' SageFs.Core/IsolatedFsiSession.fs
             p.ParameterType <- retarget p.ParameterType
           true
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Inside a nested closure class the Using call is cut out and retargeted to a renamed core.">
+  <figcaption>The Using call lives in a nested closure, so the walk has to recurse into nested types.</figcaption>
+</figure>
 
 the metadata shape decides whether a call is found. Cecil renders a generic parameter by name in a MethodDefinition and by position in a MethodReference, so normalizeTypeName maps both to positional keys (SageFs.Core/IsolatedFsiSession.fs:282#POSITION). F# puts task { use ... } inside compiler-generated nested closure classes, so allTypes walks NestedTypes as well as top-level types (SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition).
 
@@ -109,6 +119,11 @@ the rewrite runs on the shadow solution. ActorCreation copies the assemblies and
 
 these windows prove the mismatch signal, the narrow retarget rule and the shadow-copy handoff. they do not swap the host's own FSharp.Core or claim that every third-party call shape is covered.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="A nested closure's Using call is retargeted to a renamed core while Expecto's call is left untouched; optimization hint strips fall away.">
+  <figcaption>The retarget touches the Using call alone. Expecto's shared FSharpFunc call stays where it is.</figcaption>
+</figure>
+
 ## what breaks
 
 comparing version strings misses issue 141 because both copies can report the same version. equal file lengths also return None, so that answer means no mismatch was proven (SageFs.Core/IsolatedFsiSession.fs:182#testable).
@@ -120,6 +135,11 @@ walking only modul.Types misses the nested resumable-code class that holds the U
 keeping the optimization hints lets FCS inline a rewritten function into the caller and compile that body against the host core. exposing the renamed core through -r corrupts FCS unification, so the search path uses --lib (SageFs.Core/IsolatedFsiSession.fs:231#Exposing, SageFs.Core/IsolatedFsiSession.fs:234#avoids).
 
 a late patch on flattened fsiArgs loses to earlier readers of the project's original build output. the rewrite belongs on the shadow target paths that session startup consumes (SageFs.Core/IsolatedFsiSession.fs:480#REAL, SageFs.Core/ActorCreation.fs:139#Fixed).
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three worker terminals sit in a row beneath the daemon, each plugged in by an HTTP line, and a jagged process boundary holds an isolated FSI host with a lit ember core.">
+  <figcaption>The rewritten core lands on the shadow copy before the isolated host behind this boundary starts.</figcaption>
+</figure>
 
 ## where it fits
 

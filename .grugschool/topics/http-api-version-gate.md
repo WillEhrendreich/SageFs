@@ -28,6 +28,11 @@ The number itself is one constant in the endpoint contracts, and it moves when a
 
 The gate is a script, not a hope. `scripts/sync-nvim-version.fsx -- --compat` reads the daemon's `apiVersion` and the plugin's declared `min` and `max`, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (scripts/sync-nvim-version.fsx:145#understands), and the release is refused when it does not (scripts/sync-nvim-version.fsx:149#Update).
 
+<figure class="thesis-diagram">
+  <img src="art/http-api-version-gate.svg" alt="A stone release gate holds a rail marked min 4 and max 5; an amber apiVersion 5 bead stops at a fire barrier stamped UPDATE THE PLUGIN FIRST.">
+  <figcaption>The gate stops a bead outside the declared range. A matching package version would let that bead through.</figcaption>
+</figure>
+
 ## what breaks
 
 Shipping on package version equality breaks the Neovim user first. The NuGet version can match while the daemon added a breaking route, and a plugin built for the old shape answers requests the new daemon refuses, or reads fields that are no longer there.
@@ -39,6 +44,11 @@ Updating the daemon first breaks the plugin in the gap between releases. The ord
 ## where it fits
 
 Read `daemon-worker-process-model` first: the HTTP endpoints this version names are the daemon edge that lesson draws. `mcp-bridge-and-test-contracts` comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult `apiVersion` to do it.
+
+<figure class="thesis-diagram">
+  <img src="art/http-api-version-gate.svg" alt="A torn sagefs.nvim slip shows compat.lua with pegs marked min 4 and max 5, a POST /exec plus writeBack tab, and a caption about what the client calls.">
+  <figcaption>The plugin sheet shows min and max. The refusal names the order from plugin call to range to release.</figcaption>
+</figure>
 
 ## try it
 

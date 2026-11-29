@@ -38,6 +38,11 @@ let ensureFSharpCoreVariant (hostDll: string) (fsharpCore: string) : Result<stri
 
 these windows prove why the variant exists and how its folder is named. they do not swap the SDK host's own core in place.
 
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="The same FsiProtocol source sheet is cut into both a worker and an isolated host, and a checkSupported stamp holds a NotRepresentable seal against the host door at startup.">
+  <figcaption>The protocol source is shared by the original host and every variant. The app-local core is the part that changes.</figcaption>
+</figure>
+
 ## what breaks
 
 a symlinked FsiHost.dll in a variant makes the runtime find the original host folder. the project core then sits in the variant while the app folder still points at the SDK core. FSharp.Core.xml belongs to the SDK build and is skipped, while satellite folders remain available (SageFs.Core/FsiHostBuild.fs:437#FSharp.Core.xml, SageFs.Core/FsiHostBuild.fs:438#List.contains, SageFs.Tests/FsiHostBuildTests.fs:182#folders).
