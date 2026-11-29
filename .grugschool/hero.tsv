@@ -1,0 +1,2 @@
+path	alt	caption
+art/hero-sagefs.svg	One SageFs daemon machine in the centre, three per-session worker terminals in a row beneath it, an isolated FSI host behind a jagged process boundary, and amber HTTP and SSE lines joining them.	SageFs: one daemon, a worker per session, FSI behind a boundary.
