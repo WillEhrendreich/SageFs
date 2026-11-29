@@ -128,12 +128,12 @@ a hand-written wire string can drift from the union it names. the golden tests s
 
 publishing a PlanSlot before its recursive child is filled lets a reader see Text where a node belongs. the cache publishes only after slotWithin finishes the whole building dictionary (SageFs.FsiHost/FsiProtocol.fs:429#entry.Key, SageFs.FsiHost/FsiProtocol.fs:429#entry.Value).
 
-replacing the plan cache with a simpler codec needs evidence on realistic replies. a toy message or one warm run can hide the per-value reflection cost that produced the 262 to 331 ms decode (SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the replacement must clear the same size band and floors while keeping the golden wire contract.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets arrive at one plan for Response, reflection tools sit on a shelf after the first build, and malformed replies go to MissingField and NotJson trays.">
-  <figcaption>One plan serves later replies and bad shapes land in typed trays.</figcaption>
+  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder box holds a pure planner and one plugboard named DemoRuntime; a browser card waits for Load, reads a live bounding box and separates PageShows from PageTextContains.">
+  <figcaption>The recorder keeps its planner pure and gathers browser evidence through one plugboard. A codec swap needs measured replies before it replaces the plan.</figcaption>
 </figure>
+
+replacing the plan cache with a simpler codec needs evidence on realistic replies. a toy message or one warm run can hide the per-value reflection cost that produced the 262 to 331 ms decode (SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the replacement must clear the same size band and floors while keeping the golden wire contract.
 
 ## where it fits
 

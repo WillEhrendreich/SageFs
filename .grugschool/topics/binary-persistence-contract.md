@@ -162,12 +162,12 @@ sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
 
 the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (docs/architecture-decisions.md:56#opaque). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.
 
-</details>
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-binary-files.svg" alt="Two binary files feed a staged save with a unique temp file and one backup; the reader checks the version, then the whole-file CRC, and quarantines a permanently corrupt primary.">
-  <figcaption>The two files keep separate write paths, and the reader checks format before bytes.</figcaption>
+  <img src="art/http-api-version-gate.svg" alt="A version bead on a paper rail stops at a release gate until the plugin range includes it; the gate then admits the bead.">
+  <figcaption>The release gate admits a bead only inside the declared range. The reader checks a file version before it trusts the payload.</figcaption>
 </figure>
+
+</details>
 
 ## what breaks
 
@@ -179,7 +179,7 @@ a shared temp name lets two saves clobber each other's staging bytes. the unique
 
 renaming an IoError quarantines a file that may recover from a transient lock. the note restricts quarantine to CorruptData (SageFs.Core/Features/DaemonPersistence.fs:53#NOTE).
 
-treating CRC as a signature claims authenticity it does not provide. it catches byte changes relative to the stored checksum, while version and bounds checks reject shapes the reader cannot safely parse (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
+CRC catches byte changes relative to the stored checksum, while version and bounds checks reject shapes the reader cannot safely parse (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
 
 ## where it fits
 

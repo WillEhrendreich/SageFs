@@ -53,8 +53,8 @@ module Confirmation =
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A plan ticket holds a plan id and one confirmation clip bound to that id, and an afterLook gate stamps identity and fresh standing before operations reach the disk.">
-  <figcaption>The plan ticket carries the shown id. The afterLook gate rechecks standing before an effect runs.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps an id onto a waiter; a cancel follows that id through a grace check while the pending board keeps the ticket.">
+  <figcaption>The desk stamps one id on the waiter and the cancel carries that id. The plan binds its confirmation clip to the id the reader saw.</figcaption>
 </figure>
 
 the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged, SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (SageFs.Core/WorkspaceHygiene.fs:777#following, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
@@ -80,12 +80,12 @@ sed -n '788,801p' SageFs.Core/WorkspaceHygiene.fs
           | false -> Result.Error(Refusal.SymlinkEscapes(normalized, real))
 ```
 
-these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A pure standingOf press sorts edge facts into three doors: Reclaimable, NeedsReview and Untouchable.">
-  <figcaption>The three doors keep unmerged work in review and untouchable work out of the plan. Age alone cannot sort them.</figcaption>
+  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets reach one plan for Response; malformed replies land in MissingField and NotJson trays.">
+  <figcaption>Three reply shapes reach one plan and bad shapes land in typed trays. Edge facts reach one standing press and sort into three doors.</figcaption>
 </figure>
+
+these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.
 
 ## what breaks
 
@@ -97,12 +97,12 @@ a confirmation for an old plan can name a path that now holds another branch. af
 
 a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
 
-a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A Guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it, after the recheck gate has looked again.">
-  <figcaption>The Guard arch admits a path resolved strictly inside a managed root. A shared prefix fails that check.</figcaption>
+  <img src="art/wire-contract.svg" alt="A NotRepresentable seal stops at the host door at the shape gate, and the protocol sheet names the checkSupported stamp.">
+  <figcaption>The shape gate stops an unsupported shape at the door. The Guard arch stops a path that resolves outside the managed root.</figcaption>
 </figure>
+
+a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).
 
 ## where it fits
 

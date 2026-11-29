@@ -26,12 +26,12 @@ The release version and the wire compatibility live on two different ledgers, an
 
 The number itself is one constant in the endpoint contracts, and it moves when a route is added, removed or reshaped (SageFs.Core/EndpointContracts.fs:41#apiVersion). Each bump carries its reason in the comment above it: version 5 exists because `POST /exec` gained a `writeBack` field, so an editor can say whether a submission changed the file without parsing the result text (SageFs.Core/EndpointContracts.fs:38#writeBack). A client that speaks version 4 does not know that field, and the gate catches exactly that gap.
 
-The gate is a script, not a hope. `scripts/sync-nvim-version.fsx -- --compat` reads the daemon's `apiVersion` and the plugin's declared `min` and `max`, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (scripts/sync-nvim-version.fsx:145#understands), and the release is refused when it does not (scripts/sync-nvim-version.fsx:149#Update).
-
 <figure class="thesis-diagram">
-  <img src="art/http-api-version-gate.svg" alt="A stone release gate holds a rail marked min 4 and max 5; an amber apiVersion 5 bead stops at a fire barrier stamped UPDATE THE PLUGIN FIRST.">
-  <figcaption>The gate stops a bead outside the declared range. A matching package version would let that bead through.</figcaption>
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate; the work clock stays dark while that gate is closed.">
+  <figcaption>Boot seats settings and one port rule before work begins. The release gate seats the plugin range before the host version passes.</figcaption>
 </figure>
+
+The gate is a script, not a hope. `scripts/sync-nvim-version.fsx -- --compat` reads the daemon's `apiVersion` and the plugin's declared `min` and `max`, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (scripts/sync-nvim-version.fsx:145#understands), and the release is refused when it does not (scripts/sync-nvim-version.fsx:149#Update).
 
 ## what breaks
 
@@ -43,12 +43,12 @@ Updating the daemon first breaks the plugin in the gap between releases. The ord
 
 ## where it fits
 
-Read `daemon-worker-process-model` first: the HTTP endpoints this version names are the daemon edge that lesson draws. `mcp-bridge-and-test-contracts` comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult `apiVersion` to do it.
-
 <figure class="thesis-diagram">
-  <img src="art/http-api-version-gate.svg" alt="A torn sagefs.nvim slip shows compat.lua with pegs marked min 4 and max 5, a POST /exec plus writeBack tab, and a caption about what the client calls.">
-  <figcaption>The plugin sheet shows min and max. The refusal names the order from plugin call to range to release.</figcaption>
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>The shape gate holds the host door shut for an unsupported shape. The plugin range holds the release shut until its calls match.</figcaption>
 </figure>
+
+Read `daemon-worker-process-model` first: the HTTP endpoints this version names are the daemon edge that lesson draws. `mcp-bridge-and-test-contracts` comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult `apiVersion` to do it.
 
 ## try it
 

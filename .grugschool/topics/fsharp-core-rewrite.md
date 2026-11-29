@@ -63,8 +63,8 @@ sed -n '390,409p' SageFs.Core/IsolatedFsiSession.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="Inside a nested closure class the Using call is cut out and retargeted to a renamed core.">
-  <figcaption>The Using call lives in a nested closure, so the walk has to recurse into nested types.</figcaption>
+  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets feed one plan for Response; reflection tools rest on a shelf after the first build, and a workbench names PlanSlot and planCache.">
+  <figcaption>Reflection walks the type once and leaves the tools on the shelf. The Cecil walk reaches the nested closure to find the one missing call.</figcaption>
 </figure>
 
 the metadata shape decides whether a call is found. Cecil renders a generic parameter by name in a MethodDefinition and by position in a MethodReference, so normalizeTypeName maps both to positional keys (SageFs.Core/IsolatedFsiSession.fs:282#POSITION). F# puts task { use ... } inside compiler-generated nested closure classes, so allTypes walks NestedTypes as well as top-level types (SageFs.Core/IsolatedFsiSession.fs:420#Mono.Cecil.TypeDefinition).
@@ -91,8 +91,8 @@ sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="Two same-version FSharp.Core sheets differ in length; a method-key ledger singles out Using inside a nested closure, and the renamed core lands on a shadow shelf reached by --lib.">
-  <figcaption>One missing call is retargeted; the host core stays put.</figcaption>
+  <img src="art/cadence-a-session-cancel.svg" alt="On the remote lane a worker interrupt stops at the seam while the eval token reaches the host; a value snapshot waits for the reply.">
+  <figcaption>The remote lane puts work behind a seam and sends the token through it. The renamed core reaches the isolated host through a --lib path before that work starts.</figcaption>
 </figure>
 
 a rewritten call can still be inlined by FCS against the caller's ambient core. when any call is retargeted, the rewrite removes FSharpOptimizationCompressedData resources and keeps the signature resources that type checking needs (SageFs.Core/IsolatedFsiSession.fs:450#List.exists). the renamed assembly then enters through a --lib search directory, which keeps it out of FCS's explicit references while the CLR resolves it at run time (SageFs.Core/IsolatedFsiSession.fs:234#avoids).
@@ -117,12 +117,12 @@ sed -n '445,455p' SageFs.Core/IsolatedFsiSession.fs
 
 the rewrite runs on the shadow solution. ActorCreation copies the assemblies and instruments those shadow target paths, then calls prepareHost on that solution and folds its shadow directory into LibPaths (SageFs.Core/ActorCreation.fs:124#ShadowCopy.shadowCopySolution, SageFs.Core/ActorCreation.fs:148#IsolatedFsiSession.prepareHost, SageFs.Core/ActorCreation.fs:150#fixedShadowDir). rewriteProjectFSharpCoreReferences writes the changed bytes to the shadow target and places the renamed core beside them (SageFs.Core/IsolatedFsiSession.fs:538#ProjectFSharpCoreIdentity.RewriteResult.Rewritten).
 
-these windows prove the mismatch signal, the narrow retarget rule and the shadow-copy handoff. they do not swap the host's own FSharp.Core or claim that every third-party call shape is covered.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="A nested closure's Using call is retargeted to a renamed core while Expecto's call is left untouched; optimization hint strips fall away.">
-  <figcaption>The retarget touches the Using call alone. Expecto's shared FSharpFunc call stays where it is.</figcaption>
+  <img src="art/http-api-version-gate.svg" alt="An amber bead stops at a release gate whose rail still ends at max 4; after the range moves to max 5 the bead passes.">
+  <figcaption>The gate admits one version inside a declared range. The rewrite retargets the one missing member and leaves the shared call where it is.</figcaption>
 </figure>
+
+these windows prove the mismatch signal, the narrow retarget rule and the shadow-copy handoff. they do not swap the host's own FSharp.Core or claim that every third-party call shape is covered.
 
 ## what breaks
 

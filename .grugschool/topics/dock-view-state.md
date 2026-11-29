@@ -41,8 +41,8 @@ sed -n '1139,1153p' SageFs/LiveBindingsDock.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A binding carries an id made from lb and hex digits; a magnifier shows a changed preview value flashing under a mutation observer.">
-  <figcaption>Each binding carries its own id, so a preserved class follows that id through the morph.</figcaption>
+  <img src="art/cadence-b-shell-morph.svg" alt="A native details element keeps its open attribute while the dashed main window morphs; a crossed-out slip shows the bound signal that does not own that state.">
+  <figcaption>The native element keeps its open attribute through the morph. A binding keeps its preserved class through the same id match.</figcaption>
 </figure>
 
 a preserved class belongs to the element that owns it. DockIds.binding gives each top-level binding an id derived from its name, and signalClasses tells the morph to preserve class (SageFs/LiveBindingsDock.fs:78#lb_, SageFs/LiveBindingsDock.fs:323#pins). position matching can carry a preserved class from whatever occupied the slot before, so the id is part of the state contract (SageFs/LiveBindingsDock.fs:77#position).
@@ -85,18 +85,18 @@ opening AppOutputView here makes renderCollapsedBar resolve to the other pane's 
 
 ## where it fits
 
-read `session-seam` first for the snapshot that feeds this dock. then read LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin, renderDockWithRemedy and flashScript. `hygiene-decisions` shows the same boundary in the backend: facts produce a decision, and the caller owns the effects.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A mutation observer flashes a changed preview value with a short underline beside the signal that holds the pinned pane.">
-  <figcaption>The observer catches the replaced preview value the browser received. A timer polls on its own schedule.</figcaption>
+  <img src="art/cadence-b-loop-seam.svg" alt="One message enters a pure update press and leaves as state and an effect parcel; Datastar signals for viewing, pin and drill sit on a dotted path outside the message.">
+  <figcaption>Datastar signals sit outside the message and belong to the browser. The observer reads the preview the server sent before it was replaced.</figcaption>
 </figure>
+
+read `session-seam` for the snapshot this dock consumes. then read LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin and flashScript.
 
 ## try it
 
 1. set a filter and pin one binding, then push a new snapshot.
 2. find the binding id and the preserved class on that row.
-3. replace one preview value and follow the mutation record into preview.animate. a new row does not replay an old change.
+3. replace one preview value and follow the mutation record into preview.animate.
 
 the decisive line is SageFs/LiveBindingsDock.fs:1190#MutationObserver.
 

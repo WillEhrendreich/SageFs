@@ -50,8 +50,8 @@ type EvalOutcome =
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="At a match bench a grug receives merge-evidence slips named UnmergedCommits, MergeNotDecidable and MergedInto and hands back answers named CleanButUnmerged, Unknown and Merged; a torn wildcard slip lies beside the bench.">
-  <figcaption>The bench gives every merge-evidence slip an answer. A new case needs one before the code compiles.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case with no wildcard; a silence ceiling leaves one ticket on the pending board.">
+  <figcaption>The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.</figcaption>
 </figure>
 
 an exhaustive match makes a new state visible to the compiler. byGit handles real dirty files first, then unmerged commits, undecidable merge evidence, generated-only changes and a clean merge (SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits). a new MergeEvidence case needs a new answer here before the code compiles.
@@ -76,12 +76,12 @@ let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing 
       | None -> Standing.Merged how
 ```
 
-Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:281#Proves). the caller can match the error without catching an exception.
-
 <figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="A timber wall holds four doors named EvalSucceeded, EvalFailed, EvalInterrupted and EvalNeverRan, with a dashed empty slot where no fifth state fits.">
-  <figcaption>The four doors name every outcome, including the eval cancelled while it waited in the queue. A loose string lets failure pass as success.</figcaption>
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.</figcaption>
 </figure>
+
+Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:281#Proves). the caller can match the error without catching an exception.
 
 ## what breaks
 
@@ -93,7 +93,7 @@ throwing for an unsupported protocol type makes malformed input escape the decod
 
 ## where it fits
 
-`daemon-worker-process-model` drew the process boundary; this page shows what crosses it. A session's messages are values, its states are closed unions, and its failures travel as `Result` rather than as an exception nobody can see across a process. Read this before the oracle lesson and before any protocol or cleanup page. `wire-contract` uses these values on the process boundary. `hygiene-decisions` uses the same closed states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
+`daemon-worker-process-model` drew the process boundary; this page shows what crosses it. session messages are values, states are closed unions, and failures travel as `Result`. `wire-contract` uses these values on the boundary. `hygiene-decisions` uses the same states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
 
 ## try it
 

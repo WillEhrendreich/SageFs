@@ -73,8 +73,8 @@ treating a spent ceiling as a process death destroys a debugger session that can
 interrupting the worker thread that waits on a remote host abandons the eval. the host keeps running, and the next eval queues behind work nobody owns (SageFs.Core/FsiSession.fs:140#abandons). the eval token sends the host an Interrupt instead.
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check, while the pending board still holds that id for its waiter.">
-  <figcaption>The cancel travels with the request's id through the grace check. The side that removes that id first settles the outcome.</figcaption>
+  <img src="art/session-seam.svg" alt="One rope carries an eval and its cancel token across a rock seam to an isolated host while a thread interrupt stops at the seam.">
+  <figcaption>The interrupt stops at the seam; the token reaches the host. The id that owns the waiter decides which side answers first.</figcaption>
 </figure>
 
 removing a pending call after its grace races a real reply. graceRanOut uses pending.TryRemove as the decision: the side that removes the id first settles the outcome (SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired).
@@ -83,12 +83,12 @@ a queue that blocks the reader stops output and cancellation from reaching the h
 
 ## where it fits
 
-read `wire-contract` first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. `session-seam` explains why a remote wait needs a host-aware cancel. `fsharp-core-rewrite` covers a different host failure, where the process lives but a project call resolves against the wrong core. `work-admission-alternatives` weighs the lease that governs expensive work against the pressure signal this host reads.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case, and a silence ceiling reports HostSilent while the ticket stays on the pending board.">
-  <figcaption>A reply matches the id that owns its waiter. A spent silence ceiling leaves that id pending, and the host can still answer.</figcaption>
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses four stamps for identity, route, authority and state; typed refusals fall into bins beneath the path and a fan-out ledger drops a connection past its byte ceiling.">
+  <figcaption>An admission gate refuses a full queue and the read loop routes each reply by id. A silent ceiling keeps the ticket on the board while the host can still answer.</figcaption>
 </figure>
+
+read `wire-contract` first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. `session-seam` explains why a remote wait needs a host-aware cancel. `fsharp-core-rewrite` covers a different host failure, where the process lives but a project call resolves against the wrong core. `work-admission-alternatives` weighs the lease that governs expensive work.
 
 ## try it
 

@@ -24,12 +24,12 @@ Live-testing state belongs to a session. A write to a named background session c
 
 Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).
 
-A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press that emits state and an effect parcel; below, a cycle rack is keyed to the session that owns discovery rather than the active pointer.">
-  <figcaption>Cycle ownership follows the session that carries discovery while the active pointer may move.</figcaption>
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, route, authority and state on its way to one worker; typed refusals fall into bins below.">
+  <figcaption>The route leads through SessionManager to one worker per session. The cycle rack keys state to the session that owns discovery.</figcaption>
 </figure>
+
+A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
 
 ## what breaks
 
@@ -45,16 +45,16 @@ Hashing the file records text the session may never have evaluated. Hash the exa
 
 ## where it fits
 
-Read `sagefs-boot` first for the process and settings that exist before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, followed by `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. `sagefs-mcp` dispatches tool work into the same message path.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="Below the update seam a bounded sack keeps counts and a capped reason list beside a 400-result queue, and a source-bound tag hashes the exact buffer bytes.">
-  <figcaption>Counts, capped reasons and a source tag keep a live run small and exact.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="An admission gate caps waiting calls at 256; a silence ceiling reports HostSilent while its ticket stays on the pending board.">
+  <figcaption>The admission gate caps waiting calls and the ceiling leaves a ticket pending. The live sack caps counts and reasons so one run stays small.</figcaption>
 </figure>
+
+Read `sagefs-boot` first for the settings in place before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, and `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the model through per-session queries. `sagefs-mcp` joins the same message path.
 
 ## try it
 
-The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.
+The first proof resolves a cycle by the session that owns discovery.
 
 the decisive line is SageFs/SageFsApp.fs:374#cycleOwnedBySession.
 
