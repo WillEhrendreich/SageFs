@@ -20,6 +20,11 @@ Parity comes from the real client source. `SseParityTests` derives the VS Code h
 
 A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds signals outside a dashed main window where a server-rendered snapshot is morphed into place by an SSE push.">
+  <figcaption>A state snapshot arrives over SSE and the shell morphs it into place.</figcaption>
+</figure>
+
 ## what breaks
 
 A late client without an initial snapshot misses every event that happened before it connected. Its first render shows a partial world.

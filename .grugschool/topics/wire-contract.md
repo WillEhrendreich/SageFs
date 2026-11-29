@@ -130,6 +130,11 @@ publishing a PlanSlot before its recursive child is filled lets a reader see Tex
 
 replacing the plan cache with a simpler codec needs evidence on realistic replies. a toy message or one warm run can hide the per-value reflection cost that produced the 262 to 331 ms decode (SageFs.Tests/FsiProtocolThroughputTests.fs:6#262). the replacement must clear the same size band and floors while keeping the golden wire contract.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets arrive at one plan for Response, reflection tools sit on a shelf after the first build, and malformed replies go to MissingField and NotJson trays.">
+  <figcaption>One plan serves later replies and bad shapes land in typed trays.</figcaption>
+</figure>
+
 ## where it fits
 
 read `host-build-cache` first for the SDK and source closure. then read FsiProtocol.fs in this order: Request, Response, ProtocolError, checkSupported, Plan, slotFor and decode. `host-lifecycle` adds request ids, pending calls and process endings. `session-seam` maps these wire values into the worker-facing session port.

@@ -26,6 +26,11 @@ Attributing a path to one guessed session breaks isolation when two sessions sha
 
 Watching writes alone misses rename saves. Ignoring overflow turns lost events into a silent stale result. Reading an oversized source without a guard makes one editor action allocate a large daemon buffer.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press and an Effect parcel reaches a plate holding worker, session and watcher calls, with the worker's answer looping back as a message.">
+  <figcaption>Watcher calls reach one owner through the message loop.</figcaption>
+</figure>
+
 ## where it fits
 
 Read SageFs.Core/LiveTestWatcherCore.fs first, then the actor shell in SageFs/DaemonMode.fs. Grug reads `worktree-session-roots` for the checkout rule that prunes foreign file events. `buffer-vs-disk-freshness` explains what the worker does with text after the watcher accepts a path.
