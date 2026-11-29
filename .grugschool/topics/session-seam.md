@@ -67,6 +67,11 @@ let interruptWorkerThread (session: IFsiSession) (thread: System.Threading.Threa
   | SeparateHost _ -> ()
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-session-cancel.svg" alt="A worker interrupt reaches an in-process eval but stops at the seam for a remote host; the eval token reaches the host, and a value snapshot is pulled after the reply.">
+  <figcaption>The seam decides who may interrupt; the snapshot waits for the reply.</figcaption>
+</figure>
+
 the live-value walk is a separate read. captureLiveValueSnapshotJson increments a generation and reflects bound values when the caller asks (SageFs.Core/FsiSession.fs:157#AFTER). the walk used to sit between eval completion and the caller's result, so it moved after the reply (SageFs.Core/FsiSession.fs:157#Pulled). the remote implementation sends ReadLiveValues with that generation and serializes the returned snapshot (SageFs.Core/RemoteFsiSession.fs:131#_.LiveValuesJson).
 
 the decisive line is SageFs.Core/FsiSession.fs:157#AFTER.

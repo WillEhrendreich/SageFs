@@ -18,6 +18,11 @@ The value a person drags lives in a client signal. Each row derives its own sign
 
 A write checks the address it was drawn from. The row carries the text it showed, and a changed file becomes `StaleAddress`. The sentence names both versions and says that nothing was written (`SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live row keeps its drag value in a client signal and refuses a stale address after comparing saved text; a three-way panel decision draws a panel, a reason or a quiet node.">
+  <figcaption>Each row says what it knows, and each panel draws one answer.</figcaption>
+</figure>
+
 Panel presence has three answers. `Shown` draws the panel. `Hidden` keeps a reason and a next step in its place. `Quiet` keeps an empty node with a stable id when something else may look it up (`SageFs/DashboardPanelContext.fs:148#Nothing`). The renderer applies that pure decision to seven panels in one snapshot (`SageFs/DashboardTypes.fs:1847#apply`). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.
 
 Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (`SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified`). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (`SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout`). Status also has a word in the filter and accessible label, so colour carries no lone verdict.

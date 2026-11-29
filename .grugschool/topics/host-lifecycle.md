@@ -51,6 +51,11 @@ sed -n '160,164p' SageFs.Core/FsiHostClient.fs
         entry.Value.TrySetResult(Gone hostEnd) |> ignore
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids onto a pending board, a read loop routes replies by id, and the first host end sweeps every waiter while a silence ceiling leaves a ticket in place.">
+  <figcaption>One id owns the waiter, the cancel and the ending.</figcaption>
+</figure>
+
 a silent host can still be alive. roundTripWithin races a reply against a ceiling and reports silence when the ceiling wins (SageFs.Core/FsiHostClient.fs:316#SilentHost.WaitEvent.CeilingSpent). the request stays in pending, so a debugger that lets go can still produce the real answer. every line the host sends clears the silent pulse (SageFs.Core/FsiHostClient.fs:210#SilentHost.PulseEvent.HostSpoke). the silent-host test reuses the same ticket after the host thaws (SageFs.Tests/FsiHostSilentTests.fs:134#thaws).
 
 cancel belongs to one request. the client sends Interrupt with that request's id, and an eval gets a grace before an unresponsive host is killed (SageFs.Core/FsiHostClient.fs:284#cancellationToken.Register, SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired). the host distinguishes the running eval, a queued eval and an id that already answered (SageFs.FsiHost/FsiProtocol.fs:806#planInterrupt). graceExpired kills only while the request still waits (SageFs.FsiHost/FsiProtocol.fs:818#graceExpired).
