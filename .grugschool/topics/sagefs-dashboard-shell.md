@@ -23,6 +23,11 @@ The server builds one main region and Datastar morphs that region into place. Th
 
 Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:299#NATIVE`, `SageFs/DashboardFragments.fs:306#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds banners, a connection monitor, signal canisters and a clock outside one dashed main window that an SSE push morphs into place.">
+  <figcaption>The shell holds the browser's signals, banners and clock outside the one region a morph replaces.</figcaption>
+</figure>
+
 ## what breaks
 
 A per-element patch asks the server to track one more target. A missed target leaves part of the page on an old snapshot. One `#main` render keeps the browser's diffing job small and predictable.
@@ -34,6 +39,11 @@ Open-state handled as a bound signal fights a real summary click: the reactive b
 ## where it fits
 
 Read `sagefs-loop` first for the model and effect edge that feed the snapshots. This page is the shape every dashboard lesson renders into. `sagefs-session-target` names the session a connection watches, `sagefs-route-refusal` refuses an unnamed mutation, `sagefs-encoding-sinks` moves outside text across the render, `sagefs-theme-vars` repaints, and `sagefs-workflow-payload` sends a pick.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
+  <figcaption>The dashboard is one of the clients that read the daemon through HTTP and snapshots.</figcaption>
+</figure>
 
 ## try it
 
@@ -62,6 +72,11 @@ sed -n '385,401p' SageFs/Dashboard.fs
       Elem.div [ Attr.id DomIds.Main ] [ initialContent ]
       // A notice for the first paint (`renderLanding` says why it fell back). Out here beside #main, so the stream's morph of
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out beside it.">
+  <figcaption>The native details panel keeps its open attribute while the main window morphs.</figcaption>
+</figure>
 
 Open state is owned by the native element, and the morph keeps the attribute instead of a signal.
 

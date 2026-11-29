@@ -16,6 +16,11 @@ Session choice belongs to one browser connection. The `viewingSessionId` signal 
 
 A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (`SageFs/Dashboard.fs:1675#artifact`). Every cached artifact belongs to the session it was fetched for, so the reset happens first and the new watch starts after. The connection keeps its own render memory across the switch, so the first render for the new session is a real render, not a skipped byte compare (`SageFs/Dashboard.fs:821#monotonic`).
 
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
+  <figcaption>Each client reaches the daemon through its own line, carrying the session it watches.</figcaption>
+</figure>
+
 ## what breaks
 
 A retarget that reuses the old cache shows session A's data while the header names B. The cache reset and subscription disposal happen before the new watch starts, not after.
