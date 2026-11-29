@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-same-version-fact	6	same-version-mismatch	exact	What fact about two FSharp.Core builds makes a version-string check useless for issue 141?		they share a version string and differ in members
+q-narrow-retarget	6	selective-member-rewrite	exact	Which calls does rewriteReferenceWith retarget?		only calls to FSharp.Core members the host lacks

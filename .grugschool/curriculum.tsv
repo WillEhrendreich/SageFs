@@ -1,11 +1,15 @@
 # .grugschool/curriculum.tsv
 # order<TAB>topic slug<TAB>stage name<TAB>one-line purpose
 # Orders start at 1 and have no gap. Slugs name topics the school declares.
-1	daemon-worker-process-model	Meet the system	See where the daemon, worker and FSI host sit, and why no one process owns everything.
-2	fsharp-values-make-state-explicit	Recognise the model	See the records, unions and Result values that carry facts and failures across those processes.
-3	sagefs-boot	Understand the lifecycle	Learn how settings, ports and ownership are fixed before any session starts.
-4	wire-contract	Learn the wire boundary	See the protocol types that cross the process boundary and why they are checked before the host starts.
-5	session-seam	Follow one operation	Trace an evaluation from the worker's session port to the isolated host that runs it.
-6	http-api-version-gate	Predict the boundary	Decide what a wire change does to a client before you ship the daemon.
-7	oracle-owns-the-verdict	Judge the evidence	See why a model's report cannot stand in for an independent verdict.
-8	suite-proof-needs-a-summary	Check the change	Read a protected suite's summary and evidence before claiming a change is safe.
+# Stage names carry the grug level the lesson teaches, from junior to distinguished.
+1	daemon-worker-process-model	junior grug: meet the system	See where the daemon, worker and FSI host sit, and why no one process owns everything.
+2	fsharp-values-make-state-explicit	junior grug: recognise the model	See the records, unions and Result values that carry facts and failures across those processes.
+3	oracle-owns-the-verdict	mid grug: judge the evidence	See why a model's report cannot stand in for an independent verdict.
+4	sagefs-boot	senior grug: understand the lifecycle	Learn how settings, ports and ownership are fixed before any session starts.
+5	suite-proof-needs-a-summary	senior grug: check the change	Read a protected suite's summary and evidence before claiming a change is safe.
+6	wire-contract	staff grug: learn the wire boundary	See the protocol types that cross the process boundary and why they are checked before the host starts.
+7	session-seam	staff grug: follow one operation	Trace an evaluation from the worker's session port to the isolated host that runs it.
+8	http-api-version-gate	staff grug: predict the boundary	Decide what a wire change does to a client before you ship the daemon.
+9	host-lifecycle	principal grug: weigh host alternatives	Compare host starts, cancellations and restarts before choosing a lifecycle rule.
+10	sagefs-mcp	principal grug: weigh tool gates	Compare the call-time gate, session routing and tool fanout across subsystems.
+11	fsharp-core-rewrite	distinguished grug: challenge the premise	Ask whether the FSharp.Core rewrite should exist and name the evidence that would settle it.

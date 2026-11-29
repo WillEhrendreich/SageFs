@@ -1,0 +1,3 @@
+id	difficulty	concept	kind	prompt	options	answer
+q-confirm-tool	4	pure-plan-confirm	exact	Which map decides whether an MCP tool call asks a person?		confirmationLosses
+q-session-boundary	4	name-the-session	exact	What makes a bound caller able to act on a session it did not make, with no prompt?		the caller is the cohort conductor or the operator
