@@ -27,15 +27,19 @@
   // lives in the tab's session under one stable key. A page with no saved offset starts where the browser puts it.
   const sideScrollKey = 'grug.sidebar.scroll';
   const sideScroll = {
+    // No key means a fresh reader. A saved zero is a real choice: the reader came back to the top, and the next
+    // page must start at the top too instead of restoring an older, lower offset.
     read: () => {
       try {
-        const value = Number(sessionStorage.getItem(sideScrollKey));
-        return Number.isFinite(value) && value > 0 ? value : 0;
-      } catch { return 0; }
+        const raw = sessionStorage.getItem(sideScrollKey);
+        if (raw === null) return null;
+        const value = Number(raw);
+        return Number.isFinite(value) ? Math.max(0, value) : null;
+      } catch { return null; }
     },
     write: value => {
-      if (!Number.isFinite(value) || value <= 0) return;
-      try { sessionStorage.setItem(sideScrollKey, String(value)); } catch { /* private window: it just will not remember */ }
+      if (!Number.isFinite(value)) return;
+      try { sessionStorage.setItem(sideScrollKey, String(Math.max(0, value))); } catch { /* private window: it just will not remember */ }
     },
   };
   const markCurrentNav = page => $$('nav a[data-page]').forEach(a => {
@@ -47,11 +51,13 @@
   const sideMount = document.getElementById('side-mount');
   if (sideMount && window.GRUG_NAV) {
     const savedScroll = sideScroll.read();
-    sideScroll.write(sideMount.scrollTop);
+    // The mount is a placeholder with no offset. Only an actual scrolled mount carries one worth keeping; writing
+    // its default zero here would erase the offset the reader left on the previous page.
+    if (sideMount.scrollTop > 0) sideScroll.write(sideMount.scrollTop);
     sideMount.outerHTML = window.GRUG_NAV;
     const side = document.querySelector('aside.side');
     if (side) {
-      if (savedScroll > 0) side.scrollTop = savedScroll;
+      if (savedScroll !== null) side.scrollTop = savedScroll;
       side.addEventListener('scroll', () => sideScroll.write(side.scrollTop), { passive: true });
       window.addEventListener('pagehide', () => sideScroll.write(side.scrollTop));
     }
@@ -198,6 +204,16 @@
     const side = $('.side'), menu = $('#menu');
     const open = side?.classList.toggle('open') ?? false;
     menu?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  // Escape is the native way out of a disclosure. Close the phone topics and give the key back to the button that
+  // opened it, so a keyboard reader can reopen it without hunting for the control again.
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const side = $('.side'), menu = $('#menu');
+    if (!side || !side.classList.contains('open')) return;
+    side.classList.remove('open');
+    menu?.setAttribute('aria-expanded', 'false');
+    menu?.focus();
   });
 
   // ── headings get anchors, and the page gets its "on this page" list ──
@@ -547,8 +563,17 @@
   document.addEventListener('submit', e => {
     const f = e.target.closest('.q .exact'); if (!f) return;
     e.preventDefault();
-    const q = f.closest('.q'), given = $('input', f).value;
-    if (!given.trim()) return;
+    const q = f.closest('.q'), input = $('input', f), given = input.value;
+    if (!given.trim()) {
+      // An empty submit is a dead control if it returns silently. Say what the reader owes, in the same announced
+      // feedback the answered question uses, and leave the caret where the answer must be typed.
+      const message = 'type an answer first';
+      const fb = $('.fb', q);
+      if (fb) { fb.hidden = false; fb.textContent = message; fb.setAttribute('aria-live', 'polite'); }
+      const live = $('.sr-only', q); if (live) live.textContent = message;
+      input.focus();
+      return;
+    }
     settle(q, same(given, q.dataset.answer), shownFor(q));
   });
   paintScore();

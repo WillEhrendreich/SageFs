@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>start here: welcome to the cave</title>
+    <title>SageFs: welcome to the cave</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="grug.css">
     <link rel="stylesheet" href="art/art.css">
@@ -15,29 +15,29 @@
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
-<figure class="art-hero">
-  <picture><source media="(max-width: 50rem)" srcset="art/hero-schoolhouse-mobile.svg"><img src="art/hero-schoolhouse.svg" alt="A cave schoolroom with a pong cabinet, one grug pointing at it and another carrying a ball"></picture>
+<figure class="art-hero art-hero-declared">
+  <img src="art/hero-sagefs.svg" alt="One SageFs daemon machine in the centre, three per-session worker terminals in a row beneath it, an isolated FSI host behind a jagged process boundary, and amber HTTP and SSE lines joining them.">
   <div class="hero-copy">
-        <h1>start here, new grug</h1>
-        <p class="lede">welcome to the cave, new grug. This cave teaches one codebase to regular grug. It assumes you can write code. When you finish, you can say what the code does, tell another grug about it, and change it without waking the complexity spirit demon.</p>
+        <h1>SageFs: start here, new grug</h1>
+        <p class="lede">SageFs hosts F# interactive sessions with a project already loaded; one daemon serves editors, the dashboard and agents, and each session owns a worker and an isolated FSI host.</p>
   </div>
-  <figcaption>one codebase. claims held to cited lines.</figcaption>
+  <figcaption>SageFs: one daemon, a worker per session, FSI behind a boundary.</figcaption>
 </figure>
         <div class="front-start">
-          <p>Start here.</p>
+          <h2>Start here.</h2>
           <p><a class="front-primary" href="daemon-worker-process-model.html">junior grug: meet the system</a> is the first page of the route.</p>
-          <p class="front-secondary">Read the route: <a href="daemon-worker-process-model.html">junior grug: meet the system</a> <small class="front-purpose">See where the daemon, worker and FSI host sit, and why no one process owns everything.</small> · <a href="fsharp-values-make-state-explicit.html">junior grug: recognise the model</a> <small class="front-purpose">See the records, unions and Result values that carry facts and failures across those processes.</small> · <a href="oracle-owns-the-verdict.html">mid grug: judge the evidence</a> <small class="front-purpose">See why a model's report cannot stand in for an independent verdict.</small> · <a href="sagefs-boot.html">senior grug: understand the lifecycle</a> <small class="front-purpose">Learn how settings, ports and ownership are fixed before any session starts.</small> · <a href="suite-proof-needs-a-summary.html">senior grug: check the change</a> <small class="front-purpose">Read a protected suite's summary and evidence before claiming a change is safe.</small>.</p>
+          <h2 class="front-secondary">Read the route: <a href="daemon-worker-process-model.html">junior grug: meet the system</a> <small class="front-purpose">See where the daemon, worker and FSI host sit, and why no one process owns everything.</small> · <a href="fsharp-values-make-state-explicit.html">junior grug: recognise the model</a> <small class="front-purpose">See the records, unions and Result values that carry facts and failures across those processes.</small> · <a href="oracle-owns-the-verdict.html">mid grug: judge the evidence</a> <small class="front-purpose">See why a model's report cannot stand in for an independent verdict.</small> · <a href="sagefs-boot.html">senior grug: understand the lifecycle</a> <small class="front-purpose">Learn how settings, ports and ownership are fixed before any session starts.</small> · <a href="suite-proof-needs-a-summary.html">senior grug: check the change</a> <small class="front-purpose">Read a protected suite's summary and evidence before claiming a change is safe.</small></h2>
         </div>
         <p class="front-reference">Look it up later: <a href="reference.html">the full reference</a> holds the path, the measured inventory, the chapters and the level rubric.</p>
         <p class="front-tools">every teaching tool on these pages has a reason. <a href="why-grug-tools.html">why grug give tools</a> answers that question for each one.</p>
         <div class="front-door">
-        <p>what this codebase is and what machine it takes, in the school's own words: <q>This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. It assumes you can write code. The route starts on the index. Six levels measure depth of reasoning, independence and responsibility. They do not count facts you memorised. Each rung names work a reader can do without help.</q></p>
+        <h2>what this codebase is and what machine it takes, in the school's own words: <q>This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. It assumes you can write code. The route starts on the index. Six levels measure depth of reasoning, independence and responsibility. They do not count facts you memorised. Each rung names work a reader can do without help.</q></h2>
+        <blockquote class="front-fence front-fence-reviewer"><q>A named reviewer checks architectural claims.</q></blockquote>
         <details class="front-detail">
           <summary>reference and counts</summary>
         <p class="front-links">then see <a href="floorplan.html">the map</a> and <a href="pop-quiz.html">the pop quiz</a> and <a href="offline-track.html">the offline track</a> and <a href="current-state.html">the current state</a> and <a href="evidence.html">what the school checked</a> and <a href="why-grug-tools.html">why grug give the tools</a>.</p>
         <p class="front-count">the measured project table holds 17 production projects in 3 languages. A language the table does not tally still ships as source.</p>
         <p class="front-strip">the risk catalog records 8 answers in code, 12 partial, 0 missing, 1 not applicable.</p>
-        <p>The risk catalog records 8 answers in code, 12 partial, 0 missing, 1 not applicable. Naming code is not the same as a gate seen going red.</p>
         <p class="front-words">MIGHT: evidence exists and nothing is established; it has a count and mode. WOULD: it held for each of a named set under claim-grade replays.</p>
         <p class="front-vocab">words grug use: <a href="docs/architecture-decisions.html">MIGHT</a> · <a href="docs/LIVE_TESTING_GUIDE.html">WOULD</a> · <a href="docs/LIVE_TESTING_GUIDE.html">REFUSED</a> · <strong>set aside</strong> · <a href="docs/plans/live-testing-numbers-on-bigger-projects.html">dirty</a></p>
         </details>

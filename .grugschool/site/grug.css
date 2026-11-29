@@ -179,11 +179,15 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 
 /* the front door: a short box above the welcome, built only from data the school already holds */
 .front-door { margin: 1rem 0 1.6rem; padding: 1rem 1.2rem; background: var(--cave-2); border: 2px solid var(--ember); border-radius: var(--stone-2); }
-.front-door h2 { color: var(--ember-2); margin-top: 0; }
+.front-door h2 { color: var(--ember-2); margin: .2rem 0 .5rem; font: 700 .95rem/1.5 var(--sans); }
 .front-door q { color: var(--bone); }
 .front-door p.front-nomachine { color: var(--bone-2); font: .88rem/1.5 var(--sans); margin: .2rem 0 .5rem; }
 .front-door p.front-nomachine a { color: var(--ember-2); }
 .front-door p.front-start { color: var(--ember-2); font: 700 .9rem/1.4 var(--sans); margin: .2rem 0 .3rem; }
+/* The start line and the route are headings so a reader can jump to them; they keep the old cave voice size. */
+.front-start h2 { color: var(--ember-2); font: 700 .9rem/1.4 var(--sans); margin: .2rem 0 .3rem; }
+.front-start h2.front-secondary { color: var(--bone); font-weight: 600; }
+.front-fence { color: var(--bone-2); font: .85rem/1.5 var(--serif); }
 .front-door ol.front-five { margin: .4rem 0 .2rem; padding-left: 1.6rem; }
 .front-door ol.front-five li { margin: .25rem 0; }
 .front-door ol.front-five .front-purpose { color: var(--bone-2); font: .88rem/1.45 var(--sans); }
@@ -437,6 +441,7 @@ svg.land-diagram path.dg-link { fill: none; stroke: var(--bone-2); stroke-width:
 svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .rung { color: var(--ember-2); font: 700 .95rem var(--sans); padding: .5rem .8rem; background: var(--rock); border: 2px solid var(--ember); border-radius: var(--stone); }
 .rung[data-level="0"] { color: var(--bone-2); border-color: var(--line); }
+.rung-note { color: var(--bone-2); font: .85rem var(--sans); margin: .3rem .8rem 1rem; }
 .levels { counter-reset: step; list-style: none; padding: 0; margin: 1.2rem 0; }
 .levels > li { counter-increment: step; position: relative; padding: .5rem .8rem .5rem 3.2rem; margin: .7rem 0; background: var(--rock); border: 2px solid var(--line); border-radius: var(--stone); }
 .levels > li::before { content: counter(step); position: absolute; left: .7rem; top: .45rem; width: 1.9rem; height: 1.9rem; display: grid; place-items: center; border-radius: 50% 40% 55% 45%; background: var(--ember); color: var(--on-ember); font: 800 1rem var(--serif); }

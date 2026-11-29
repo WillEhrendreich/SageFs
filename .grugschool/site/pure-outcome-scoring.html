@@ -87,8 +87,8 @@
 </div>
 <p>The guard at <code>| Some kind when not oraclePassed</code> holds the provider error back while the oracle stands. With <code>OraclePassed</code> the run falls through the <code>| _ -&gt;</code> arm and scores <code>Pass</code> or <code>PassWithRecovery</code>. With <code>OracleFailed</code> it also falls through, and the oracle's own branch scores the run. The provider error becomes <code>ProviderQuota</code> only while the oracle has not passed.</p>
 <figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
-  <figcaption>An eval failure belongs to the red step. The closed vocabulary keeps `Blocked`, `ProviderQuota` and `PassWithRecovery` apart.</figcaption>
+  <img src="art/suite-proof-needs-a-summary.svg" alt="One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.">
+  <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
 </figure>
 <p>The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemScore/Classify.fs.html#L95"><code>scripts/lemmings/LemScore/Classify.fs:95#ToolErrored</code></a>.</p>
@@ -120,6 +120,7 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>

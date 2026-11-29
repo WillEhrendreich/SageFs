@@ -121,6 +121,7 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
 <section class="useful-resources">
 <h2>Useful Resources</h2>
 <p>Outside material, checked when this school was built.</p>
@@ -140,8 +141,8 @@ flowchart LR
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. in the session's worker process, reached through the session manager</p><div class="why-answer"><b>why</b><p>Session state belongs to a process the daemon supervises, so the MCP layer only routes and never hosts FSI.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-typed-refusal" data-q="sagefs-mcp/q-typed-refusal" data-level="5" data-kind="choice" data-answer="4" data-transfer="true">
-            <div class="qt"><strong class="tag lv must lv5">level 5 of 6</strong><b>Q2 · </b>a tool fails with a new SageFsError case and nobody maps it to a blocker. what happens?</div>
+          <div class="q" id="q-typed-refusal" data-q="sagefs-mcp/q-typed-refusal" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>a tool fails with a new SageFsError case and nobody maps it to a blocker. what happens?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the runtime scans the error text for a keyword and guesses a blocker</button></li><li><button type="button" class="opt" data-i="2">the event is recorded with the last blocker kind that was used</button></li><li><button type="button" class="opt" data-i="3">the failure is dropped because no blocker kind can describe it</button></li><li><button type="button" class="opt" data-i="4">the compiler refuses the module until the new case has an arm</button></li></ol>
             <div class="fb" hidden></div>
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>

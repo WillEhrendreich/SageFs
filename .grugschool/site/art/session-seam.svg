@@ -79,14 +79,15 @@
   <path d="M796 178 L826 232 L790 286 L830 344 L792 404 L832 462 L794 522 L834 580 L796 642 L826 700 L800 768" fill="none" stroke="#1a120c" stroke-width="34" stroke-linejoin="round"/>
   <path d="M796 178 L826 232 L790 286 L830 344 L792 404 L832 462 L794 522 L834 580 L796 642 L826 700 L800 768" fill="none" stroke="#f0e6d2" stroke-width="5" stroke-dasharray="14 18" opacity="0.4"/>
   <!-- one notch, one rope -->
-  <path d="M700 448 L1064 448" stroke="#1a120c" stroke-width="24" stroke-linecap="round"/>
-  <path d="M700 448 L1064 448" stroke="#f2a33a" stroke-width="12" stroke-linecap="round"/>
+  <path d="M700 448 L1150 448" stroke="#1a120c" stroke-width="24" stroke-linecap="round"/>
+  <path d="M700 448 L1150 448" stroke="#f2a33a" stroke-width="12" stroke-linecap="round"/>
+  <path d="M1150 448 L1102 426 L1102 470 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
   <circle cx="812" cy="448" r="18" fill="#2a1d14" stroke="#1a120c" stroke-width="8"/>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M836 446 L992 446 L1004 492 L844 492 Z" fill="#f0e6d2"/>
   </g>
   <text x="922" y="478" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">cancel token</text>
-  <text x="1064" y="418" fill="#f2a33a" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">one connection</text>
+  <text x="1010" y="410" fill="#f2a33a" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">one connection</text>
 
   <!-- isolated host, with its FSI ember and its Ended task -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
