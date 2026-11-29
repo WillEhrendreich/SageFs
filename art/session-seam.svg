@@ -28,8 +28,6 @@
     <ellipse cx="242" cy="736" rx="28" ry="12" fill="#cdbfa6"/>
     <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#3d2c1e"/>
-    <rect x="186" y="414" width="32" height="28" rx="10" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
-    <rect x="186" y="414" width="32" height="28" rx="10" fill="#3d2c1e"/>
     <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
     <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#3d2c1e"/>
     <g fill="none" stroke-linecap="round">
@@ -40,6 +38,8 @@
     </g>
     <circle cx="76" cy="584" r="16" fill="#cdbfa6"/>
     <circle cx="326" cy="584" r="16" fill="#cdbfa6"/>
+    <rect x="178" y="396" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="178" y="396" width="44" height="52" rx="12" fill="#3d2c1e"/>
     <circle cx="200" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="200" cy="360" r="62" fill="#3d2c1e"/>
     <path d="M138 340 Q200 278 264 340 L250 318 Q202 288 152 318 Z" fill="#1a120c" stroke="none"/>
@@ -102,8 +102,6 @@
     <ellipse cx="1290" cy="748" rx="28" ry="12" fill="#cdbfa6"/>
     <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#3d2c1e"/>
-    <rect x="1234" y="414" width="32" height="28" rx="10" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
-    <rect x="1234" y="414" width="32" height="28" rx="10" fill="#3d2c1e"/>
     <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
     <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#3d2c1e"/>
     <g fill="none" stroke-linecap="round">
@@ -114,11 +112,13 @@
     </g>
     <circle cx="1124" cy="584" r="16" fill="#cdbfa6"/>
     <circle cx="1374" cy="584" r="16" fill="#cdbfa6"/>
+    <rect x="1226" y="396" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1226" y="396" width="44" height="52" rx="12" fill="#3d2c1e"/>
     <circle cx="1248" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1248" cy="360" r="62" fill="#3d2c1e"/>
     <path d="M1186 340 Q1248 278 1312 340 L1298 318 Q1250 288 1200 318 Z" fill="#1a120c" stroke="none"/>
   </g>
-  <path d="M1220 456 Q1252 404 1284 456 Q1252 490 1220 456 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
+  <path d="M1400 343 Q1432 291 1464 343 Q1432 377 1400 343 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
   <text x="1248" y="788" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">isolated host</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M1070 210 L1460 210 L1472 272 L1082 272 Z" fill="#1a120c" transform="translate(9 10)"/>

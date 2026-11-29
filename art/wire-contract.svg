@@ -28,8 +28,6 @@
     <ellipse cx="246" cy="688" rx="27" ry="11" fill="#cdbfa6"/>
     <path d="M80 476 Q90 428 136 426 L272 426 Q318 428 324 476 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <path d="M80 476 Q90 428 136 426 L272 426 Q318 428 324 476 Z" fill="#3d2c1e"/>
-    <rect x="188" y="408" width="30" height="28" rx="10" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
-    <rect x="188" y="408" width="30" height="28" rx="10" fill="#3d2c1e"/>
     <path d="M92 620 L100 470 Q140 430 206 430 Q272 430 302 474 L312 620 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
     <path d="M92 620 L100 470 Q140 430 206 430 Q272 430 302 474 L312 620 Z" fill="#3d2c1e"/>
     <g fill="none" stroke-linecap="round">
@@ -40,6 +38,8 @@
     </g>
     <circle cx="76" cy="580" r="15" fill="#cdbfa6"/>
     <circle cx="330" cy="580" r="15" fill="#cdbfa6"/>
+    <rect x="180" y="388" width="44" height="54" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="180" y="388" width="44" height="54" rx="12" fill="#3d2c1e"/>
     <circle cx="202" cy="352" r="64" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="202" cy="352" r="64" fill="#3d2c1e"/>
     <path d="M138 332 Q200 270 266 332 L252 310 Q204 280 152 310 Z" fill="#1a120c" stroke="none"/>
@@ -93,7 +93,7 @@
   </g>
   <text x="1261" y="566" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">NotRepresentable</text>
   <text x="1261" y="606" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">stops before a reply</text>
-  <text x="1318" y="744" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
+  <text x="1150" y="760" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
 
   <!-- host silhouette behind the closed door -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" opacity="0.85">
@@ -109,8 +109,6 @@
     <ellipse cx="1503" cy="738" rx="23" ry="10" fill="#cdbfa6"/>
     <path d="M1400 652 Q1408 612 1444 610 L1514 610 Q1552 612 1560 652 Z" fill="#1a120c" stroke="none" transform="translate(8 10)"/>
     <path d="M1400 652 Q1408 612 1444 610 L1514 610 Q1552 612 1560 652 Z" fill="#3d2c1e"/>
-    <rect x="1466" y="596" width="24" height="24" rx="8" fill="#1a120c" stroke="none" transform="translate(8 10)"/>
-    <rect x="1466" y="596" width="24" height="24" rx="8" fill="#3d2c1e"/>
     <path d="M1408 690 L1414 646 Q1444 616 1480 616 Q1522 616 1544 648 L1550 690 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <path d="M1408 690 L1414 646 Q1444 616 1480 616 Q1522 616 1544 648 L1550 690 Z" fill="#3d2c1e"/>
     <g fill="none" stroke-linecap="round">
@@ -121,6 +119,8 @@
     </g>
     <circle cx="1400" cy="712" r="12" fill="#cdbfa6"/>
     <circle cx="1562" cy="712" r="12" fill="#cdbfa6"/>
+    <rect x="1456" y="584" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1456" y="584" width="44" height="52" rx="12" fill="#3d2c1e"/>
     <circle cx="1478" cy="556" r="46" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1478" cy="556" r="46" fill="#3d2c1e"/>
   </g>
