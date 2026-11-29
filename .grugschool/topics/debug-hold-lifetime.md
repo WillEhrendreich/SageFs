@@ -27,6 +27,11 @@ These are the numbers that govern the hold, and they are the ones a stuck test n
 
 Two different clocks live in this table. The hold row is how long the test stays parked for a debugger to arrive; the park and grace rows are how long one `continue` waits before it gives a verdict. A frozen host answers a `continue` after the 20-second park plus the fast-tier grace, about 25 seconds, and the same ticket answers again once the host thaws. The 2-minute hold is the clock that drops the test, and a stuck client runs it out; the 504 is the clock that keeps the person informed, and it costs the ticket nothing.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-session-cancel.svg" alt="On the in-process lane a thread interrupt reaches the FSI thread and frees it; on the remote lane the same interrupt stops at the seam while the eval keeps running in the host.">
+  <figcaption>A cancel reaches the host only through the remote seam. The debug ticket depends on that host keeping the process.</figcaption>
+</figure>
+
 ## what breaks
 
 Swapping the worker during a debug hold destroys the process the debugger attached to. The ticket then answers `no_such_hold`.

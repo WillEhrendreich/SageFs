@@ -37,6 +37,11 @@ a cached host also needs evidence of recent use. markUsed writes .last-used when
 
 these windows prove the cache identity and the recency marker. they do not measure a live host build or claim that every installed SDK passed.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-wire-plan.svg" alt="Reflection tools sit on a shelf after the first build, with PlanSlot, planCache and planBuildLock named on the workbench.">
+  <figcaption>The first build leaves a keyed cache behind a lock. A host cache that drops source bytes from its key reuses the wrong build.</figcaption>
+</figure>
+
 ## what breaks
 
 a host source added in one place and missed in another fails inside a materialized cache folder. the ratchet compares the fsproj compile and resource list with hostSourceNames (SageFs.Tests/FsiHostBuildTests.fs:85#System.Xml.Linq.XDocument.Load). a second ratchet checks that the embedded protocol bytes equal the source file the tests compiled (SageFs.Tests/FsiHostBuildTests.fs:95#protocol).
@@ -44,6 +49,11 @@ a host source added in one place and missed in another fails inside a materializ
 a cache key that ignores source bytes reuses a stale host after a protocol or compiler fix. a key that ignores the SDK can reuse a host built against a different FSharp.Compiler.Service API (SageFs.Core/FsiHostBuild.fs:118#either).
 
 without .last-used, hygiene loses the session-level recency signal and judges the directory time instead (SageFs.Core/FsiHostBuild.fs:308#Record). the marker must be written on reuse as well as after a build.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="A jagged process boundary on the right holds an isolated FSI host with a lit ember core, while the daemon and its workers sit to the left.">
+  <figcaption>The isolated FSI host sits behind that boundary. Its cache is keyed by the project's SDK and source bytes.</figcaption>
+</figure>
 
 ## where it fits
 

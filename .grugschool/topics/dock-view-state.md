@@ -40,6 +40,11 @@ sed -n '1139,1153p' SageFs/LiveBindingsDock.fs
         | PaneCollapsed _ -> [ renderCollapsedBar why ShownAlways ]
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A binding carries an id made from lb and hex digits; a magnifier shows a changed preview value flashing under a mutation observer.">
+  <figcaption>Each binding carries its own id, so a preserved class follows that id through the morph.</figcaption>
+</figure>
+
 a preserved class belongs to the element that owns it. DockIds.binding gives each top-level binding an id derived from its name, and signalClasses tells the morph to preserve class (SageFs/LiveBindingsDock.fs:78#lb_, SageFs/LiveBindingsDock.fs:323#pins). position matching can carry a preserved class from whatever occupied the slot before, so the id is part of the state contract (SageFs/LiveBindingsDock.fs:77#position).
 
 the decisive line is SageFs/LiveBindingsDock.fs:78#lb_.
@@ -61,6 +66,11 @@ the watch window counts user bindings. names beginning _SageFs belong to the too
 
 these windows prove the render branches, the identity rule and the change signal. they do not claim a full browser accessibility audit.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row takes its label, tone and sentence from one exhaustive match; panel presence has Shown, Hidden and Quiet cutouts, and Quiet keeps an empty node with a stable id.">
+  <figcaption>The hidden and quiet cutouts keep a stable node. A rendered guess or a positional class breaks that contract.</figcaption>
+</figure>
+
 ## what breaks
 
 rendering one pin answer on the server makes the first paint guess the browser's state. a later SSE push can then undo the user's pin. both answers exist so the signal has the same two facts in either render path (SageFs/LiveBindingsDock.fs:6#GET).
@@ -76,6 +86,11 @@ opening AppOutputView here makes renderCollapsedBar resolve to the other pane's 
 ## where it fits
 
 read `session-seam` first for the snapshot that feeds this dock. then read LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin, renderDockWithRemedy and flashScript. `hygiene-decisions` shows the same boundary in the backend: facts produce a decision, and the caller owns the effects.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A mutation observer flashes a changed preview value with a short underline beside the signal that holds the pinned pane.">
+  <figcaption>The observer catches the replaced preview value the browser received. A timer polls on its own schedule.</figcaption>
+</figure>
 
 ## try it
 

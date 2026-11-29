@@ -52,6 +52,11 @@ module Confirmation =
     | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A plan ticket holds a plan id and one confirmation clip bound to that id, and an afterLook gate stamps identity and fresh standing before operations reach the disk.">
+  <figcaption>The plan ticket carries the shown id. The afterLook gate rechecks standing before an effect runs.</figcaption>
+</figure>
+
 the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged, SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (SageFs.Core/WorkspaceHygiene.fs:777#following, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
 
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes.
@@ -77,6 +82,11 @@ sed -n '788,801p' SageFs.Core/WorkspaceHygiene.fs
 
 these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A pure standingOf press sorts edge facts into three doors: Reclaimable, NeedsReview and Untouchable.">
+  <figcaption>The three doors keep unmerged work in review and untouchable work out of the plan. Age alone cannot sort them.</figcaption>
+</figure>
+
 ## what breaks
 
 age alone cannot judge a worktree. holdsWork protects unmerged commits and real dirty files, and withinGrace adds time only to a merged worktree (SageFs.Core/WorkspaceHygiene.fs:548#holdsWork, SageFs.Core/WorkspaceHygiene.fs:643#Standing.isMerged). a fresh unmerged branch still needs review.
@@ -88,6 +98,11 @@ a confirmation for an old plan can name a path that now holds another branch. af
 a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
 
 a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A Guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it, after the recheck gate has looked again.">
+  <figcaption>The Guard arch admits a path resolved strictly inside a managed root. A shared prefix fails that check.</figcaption>
+</figure>
 
 ## where it fits
 

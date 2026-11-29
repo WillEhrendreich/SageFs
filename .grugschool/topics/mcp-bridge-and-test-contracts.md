@@ -21,6 +21,11 @@ Some absences are contracts too. The description tests refuse a redirect to `get
 
 A green process exit can still hide an empty test run. `TrustSignal` reads Expecto's summary, prints registered and ran counts, and gives `NothingRan` a failing exit (SageFs.Tests/TestInfrastructure.fs:972#outranks, SageFs.Tests/TestInfrastructure.fs:1007#Print).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses four stamps: a bound connection identity, a route through SessionManager to a worker, a call-time gate that probes live state, and a state check that waits for Ready; refusals fall into typed bins below.">
+  <figcaption>A call crosses a bound identity and a live-state gate, and refusals leave in typed bins. A phantom tool has no bin to leave in.</figcaption>
+</figure>
+
 ## what breaks
 
 Healing every 404 retries a real request error under a new session. The client sees a delayed answer to a question the daemon already refused.
