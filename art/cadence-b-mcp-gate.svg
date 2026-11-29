@@ -56,15 +56,38 @@
   <text x="800" y="486" fill="#cdbfa6" font-family="sans-serif" font-size="17" text-anchor="middle">enforceToolCallGate intersects identity, route, authority and state</text>
 
   <!-- worker silhouette -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
-    <path d="M1272 566 L1280 384 Q1318 336 1384 338 Q1450 340 1480 386 L1488 566 Z" fill="#1a120c" transform="translate(10 12)"/>
-    <path d="M1272 566 L1280 384 Q1318 336 1384 338 Q1450 340 1480 386 L1488 566 Z" fill="#3d2c1e"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="1320" y="504" width="30" height="72" rx="11"/>
+      <rect x="1410" y="504" width="30" height="72" rx="11"/>
+      <ellipse cx="1333" cy="582" rx="26" ry="11"/>
+      <ellipse cx="1425" cy="582" rx="26" ry="11"/>
+    </g>
+    <rect x="1320" y="504" width="30" height="72" rx="11" fill="#3d2c1e"/>
+    <rect x="1410" y="504" width="30" height="72" rx="11" fill="#3d2c1e"/>
+    <ellipse cx="1333" cy="582" rx="26" ry="11" fill="#cdbfa6"/>
+    <ellipse cx="1425" cy="582" rx="26" ry="11" fill="#cdbfa6"/>
+    <path d="M1256 424 Q1264 380 1310 376 L1450 376 Q1496 380 1504 424 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M1256 424 Q1264 380 1310 376 L1450 376 Q1496 380 1504 424 Z" fill="#3d2c1e"/>
+    <rect x="1362" y="344" width="36" height="38" rx="11" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1362" y="344" width="36" height="38" rx="11" fill="#3d2c1e"/>
+    <path d="M1272 506 L1280 410 Q1318 374 1384 376 Q1450 378 1480 414 L1488 506 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M1272 506 L1280 410 Q1318 374 1384 376 Q1450 378 1480 414 L1488 506 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M1284 414 L1244 452 L1252 496" stroke="#1a120c" stroke-width="30" transform="translate(9 11)"/>
+      <path d="M1476 414 L1516 452 L1508 496" stroke="#1a120c" stroke-width="30" transform="translate(9 11)"/>
+      <path d="M1284 414 L1244 452 L1252 496" stroke="#3d2c1e" stroke-width="20"/>
+      <path d="M1476 414 L1516 452 L1508 496" stroke="#3d2c1e" stroke-width="20"/>
+    </g>
+    <circle cx="1252" cy="496" r="15" fill="#cdbfa6"/>
+    <circle cx="1508" cy="496" r="15" fill="#cdbfa6"/>
+    <circle cx="1380" cy="292" r="58" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1380" cy="292" r="58" fill="#3d2c1e"/>
     <path d="M1322 274 Q1380 214 1438 274 L1424 252 Q1380 222 1336 252 Z" fill="#1a120c" stroke="none"/>
   </g>
   <path d="M1352 420 Q1380 372 1408 420 Q1380 454 1352 420 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
-  <text x="1380" y="612" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">one worker per session</text>
-  <text x="1380" y="644" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">no embedded FSI in the MCP layer</text>
+  <text x="1380" y="624" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">one worker per session</text>
+  <text x="1380" y="654" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">no embedded FSI in the MCP layer</text>
 
   <!-- typed refusal chute -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
@@ -88,7 +111,7 @@
     <path d="M756 746 L856 740 L862 782 L762 788 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="6"/>
     <path d="M772 760 L842 756 M772 774 L842 770" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
   </g>
-  <text x="820" y="796" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">never re-parse display text</text>
+  <text x="650" y="806" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">never re-parse display text</text>
 
   <!-- fan-out ledger -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">

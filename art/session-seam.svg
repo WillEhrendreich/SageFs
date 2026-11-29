@@ -15,13 +15,36 @@
   <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">the seam: one port, one connection</text>
 
   <!-- worker silhouette -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
-    <path d="M92 650 L100 452 Q138 406 204 408 Q270 410 300 456 L310 650 Z" fill="#1a120c" transform="translate(10 12)"/>
-    <path d="M92 650 L100 452 Q138 406 204 408 Q270 410 300 456 L310 650 Z" fill="#3d2c1e"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="130" y="648" width="34" height="82" rx="12"/>
+      <rect x="226" y="648" width="34" height="82" rx="12"/>
+      <ellipse cx="146" cy="736" rx="28" ry="12"/>
+      <ellipse cx="242" cy="736" rx="28" ry="12"/>
+    </g>
+    <rect x="130" y="648" width="34" height="82" rx="12" fill="#3d2c1e"/>
+    <rect x="226" y="648" width="34" height="82" rx="12" fill="#3d2c1e"/>
+    <ellipse cx="146" cy="736" rx="28" ry="12" fill="#cdbfa6"/>
+    <ellipse cx="242" cy="736" rx="28" ry="12" fill="#cdbfa6"/>
+    <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#3d2c1e"/>
+    <rect x="186" y="414" width="32" height="28" rx="10" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="186" y="414" width="32" height="28" rx="10" fill="#3d2c1e"/>
+    <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M104 474 L68 530 L76 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M298 474 L336 530 L326 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M104 474 L68 530 L76 584" stroke="#3d2c1e" stroke-width="21"/>
+      <path d="M298 474 L336 530 L326 584" stroke="#3d2c1e" stroke-width="21"/>
+    </g>
+    <circle cx="76" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="326" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="200" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="200" cy="360" r="62" fill="#3d2c1e"/>
     <path d="M138 340 Q200 278 264 340 L250 318 Q202 288 152 318 Z" fill="#1a120c" stroke="none"/>
   </g>
-  <text x="202" y="700" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
+  <text x="202" y="778" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
 
   <!-- the port plate, bolted to the worker side of the seam -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
@@ -66,14 +89,37 @@
   <text x="1064" y="418" fill="#f2a33a" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">one connection</text>
 
   <!-- isolated host, with its FSI ember and its Ended task -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
-    <path d="M1140 670 L1148 456 Q1186 410 1252 412 Q1318 414 1348 460 L1356 670 Z" fill="#1a120c" transform="translate(10 12)"/>
-    <path d="M1140 670 L1148 456 Q1186 410 1252 412 Q1318 414 1348 460 L1356 670 Z" fill="#3d2c1e"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="1178" y="668" width="34" height="74" rx="12"/>
+      <rect x="1274" y="668" width="34" height="74" rx="12"/>
+      <ellipse cx="1194" cy="748" rx="28" ry="12"/>
+      <ellipse cx="1290" cy="748" rx="28" ry="12"/>
+    </g>
+    <rect x="1178" y="668" width="34" height="74" rx="12" fill="#3d2c1e"/>
+    <rect x="1274" y="668" width="34" height="74" rx="12" fill="#3d2c1e"/>
+    <ellipse cx="1194" cy="748" rx="28" ry="12" fill="#cdbfa6"/>
+    <ellipse cx="1290" cy="748" rx="28" ry="12" fill="#cdbfa6"/>
+    <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#3d2c1e"/>
+    <rect x="1234" y="414" width="32" height="28" rx="10" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1234" y="414" width="32" height="28" rx="10" fill="#3d2c1e"/>
+    <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M1152 474 L1116 530 L1124 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M1344 474 L1382 530 L1374 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M1152 474 L1116 530 L1124 584" stroke="#3d2c1e" stroke-width="21"/>
+      <path d="M1344 474 L1382 530 L1374 584" stroke="#3d2c1e" stroke-width="21"/>
+    </g>
+    <circle cx="1124" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="1374" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="1248" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1248" cy="360" r="62" fill="#3d2c1e"/>
     <path d="M1186 340 Q1248 278 1312 340 L1298 318 Q1250 288 1200 318 Z" fill="#1a120c" stroke="none"/>
   </g>
   <path d="M1220 456 Q1252 404 1284 456 Q1252 490 1220 456 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
-  <text x="1248" y="722" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">isolated host</text>
+  <text x="1248" y="788" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">isolated host</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M1070 210 L1460 210 L1472 272 L1082 272 Z" fill="#1a120c" transform="translate(9 10)"/>
     <path d="M1070 210 L1460 210 L1472 272 L1082 272 Z" fill="#9cc27f"/>
