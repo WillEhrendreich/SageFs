@@ -111,6 +111,11 @@ let private encodeFloorMBps = 18.0
 </details>
 
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-wire-plan.svg" alt="Three large replies pass through one plan for Response; reflection tools sit aside after the first build, and malformed input lands in a MissingField or NotJson tray.">
+  <figcaption>Reflection is paid once; the first error travels back typed.</figcaption>
+</figure>
+
 malformed input is a value. ProtocolError names NotJson, MissingField, WrongShape, UnknownCase and NotRepresentable (SageFs.FsiHost/FsiProtocol.fs:221#encoded). stop records the first error in document order, and later readers return a placeholder that the caller never uses (SageFs.FsiHost/FsiProtocol.fs:483#reported). decode returns Result and catches JSON syntax failures as NotJson (SageFs.FsiHost/FsiProtocol.fs:634#JsonDocument.Parse).
 
 these windows prove the supported shape, the publication rule, the measured floors and the error path. the floors are test thresholds on realistic replies, and they do not promise a live socket rate.

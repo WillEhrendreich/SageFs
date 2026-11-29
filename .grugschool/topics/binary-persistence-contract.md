@@ -85,6 +85,11 @@ sed -n '155,165p' SageFs.Core/Features/ManifestPersistence.fs
         err (sprintf "File integrity CRC mismatch (whole-file check): stored=%08x computed=%08x" storedCrc computedCrc)
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="Two binary file cards feed a staged save with a temp file, one backup and a final rename; a reader checks version and CRC, then falls back to the backup or quarantines a corrupt primary.">
+  <figcaption>The reader checks the format before it trusts the bytes.</figcaption>
+</figure>
+
 the test cache reader starts at SageFs.Core/Features/TestCachePersistence.fs:388#expected.
 
 ```proof

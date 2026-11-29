@@ -80,6 +80,11 @@ sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
         }
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Two same-version FSharp.Core sheets differ in length; a method-key ledger singles out Using inside a nested closure, and the renamed core lands on a shadow shelf reached by --lib.">
+  <figcaption>One missing call is retargeted; the host core stays put.</figcaption>
+</figure>
+
 a rewritten call can still be inlined by FCS against the caller's ambient core. when any call is retargeted, the rewrite removes FSharpOptimizationCompressedData resources and keeps the signature resources that type checking needs (SageFs.Core/IsolatedFsiSession.fs:450#List.exists). the renamed assembly then enters through a --lib search directory, which keeps it out of FCS's explicit references while the CLR resolves it at run time (SageFs.Core/IsolatedFsiSession.fs:234#avoids).
 
 the hint strip sits at SageFs.Core/IsolatedFsiSession.fs:450#List.exists.

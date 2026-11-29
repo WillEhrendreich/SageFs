@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="Three large replies pass through one cached plan, and a malformed reply lands in a typed first-error tray">
+  <title>One plan per type, built once, and a typed first error kept in document order</title>
+  <desc>The three reply sheets arrive at one plate labelled plan for Response. Reflection tools sit on a shelf after the first build, with PlanSlot, planCache and planBuildLock named on the workbench. A malformed reply and a broken JSON string go to separate trays named MissingField and NotJson, while later readers get a placeholder they never use. Grounded in SageFs.FsiHost/FsiProtocol.fs lines 221, 312, 345, 373, 420, 429, 483 and 634, and SageFs.Tests/FsiProtocolThroughputTests.fs lines 5 and 38.</desc>
+  <defs>
+    <pattern id="grit" width="46" height="46" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="13" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="33" cy="35" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit)"/>
+  <path d="M0 0 H1600 V88 L1420 104 L1210 84 L1000 106 L790 86 L580 108 L370 88 L160 106 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V824 L190 840 L380 814 L570 836 L760 810 L950 838 L1140 814 L1330 836 L1520 812 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one plan per type, built once; one first error, kept</text>
+
+  <!-- incoming reply sheets -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M62 300 L266 288 L282 386 L78 398 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M62 300 L266 288 L282 386 L78 398 Z" fill="#f0e6d2"/>
+    <path d="M62 410 L266 398 L282 496 L78 508 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M62 410 L266 398 L282 496 L78 508 Z" fill="#f0e6d2"/>
+    <path d="M62 520 L266 508 L282 606 L78 618 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M62 520 L266 508 L282 606 L78 618 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="170" y="350" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">reply 1</text>
+  <text x="170" y="460" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">reply 2</text>
+  <text x="170" y="570" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">reply 3</text>
+  <text x="170" y="664" fill="#9cc27f" font-family="sans-serif" font-size="22" text-anchor="middle">about 276 KB each</text>
+  <path d="M286 450 L382 450" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M382 450 L350 428 L350 472 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+
+  <!-- the one plate -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M398 264 L968 252 L986 638 L416 650 Z" fill="#1a120c" transform="translate(12 13)"/>
+    <path d="M398 264 L968 252 L986 638 L416 650 Z" fill="#3d2c1e"/>
+    <path d="M440 306 L926 296 L938 596 L452 606 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="690" y="364" fill="#1a120c" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">plan for Response</text>
+  <text x="690" y="414" fill="#1a120c" font-family="sans-serif" font-size="26" text-anchor="middle">reflection walked the type once</text>
+  <!-- three plan slots cut into the plate -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M488 462 L628 458 L634 542 L494 546 Z" fill="#9cc27f"/>
+    <path d="M650 458 L790 454 L796 538 L656 542 Z" fill="#9cc27f"/>
+    <path d="M812 454 L912 450 L918 534 L818 538 Z" fill="#9cc27f"/>
+  </g>
+  <text x="561" y="512" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">PlanSlot</text>
+  <text x="723" y="508" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">planCache</text>
+  <text x="865" y="504" fill="#1a120c" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">lock</text>
+  <text x="690" y="580" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">published after children are filled</text>
+  <!-- reflection tools on a shelf -->
+  <path d="M430 682 L920 682" stroke="#f0e6d2" stroke-width="8" opacity="0.5"/>
+  <circle cx="520" cy="628" r="26" fill="none" stroke="#f2a33a" stroke-width="8"/>
+  <path d="M540 648 L566 674" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <text x="700" y="716" fill="#9cc27f" font-family="sans-serif" font-size="24" text-anchor="middle">later values ride through the published plan</text>
+
+  <!-- malformed input lane -->
+  <path d="M990 450 L1068 450" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M1068 450 L1036 428 L1036 472 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M1080 300 L1536 288 L1548 392 L1092 404 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1080 300 L1536 288 L1548 392 L1092 404 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1314" y="354" fill="#1a120c" font-family="sans-serif" font-size="25" font-weight="700" text-anchor="middle">decode reads the first error</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M1092 438 L1300 432 L1310 526 L1102 532 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M1092 438 L1300 432 L1310 526 L1102 532 Z" fill="#ee7048"/>
+    <path d="M1320 432 L1530 426 L1540 520 L1330 526 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M1320 432 L1530 426 L1540 520 L1330 526 Z" fill="#ee7048"/>
+  </g>
+  <text x="1200" y="478" fill="#1a120c" font-family="sans-serif" font-size="23" font-weight="700" text-anchor="middle">MissingField</text>
+  <text x="1200" y="508" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">document order</text>
+  <text x="1430" y="478" fill="#1a120c" font-family="sans-serif" font-size="23" font-weight="700" text-anchor="middle">NotJson</text>
+  <text x="1430" y="508" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">broken syntax</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M1092 566 L1536 558 L1546 650 L1102 658 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M1092 566 L1536 558 L1546 650 L1102 658 Z" fill="#8d7f68"/>
+  </g>
+  <text x="1318" y="614" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">later readers get a placeholder</text>
+  <text x="800" y="782" fill="#9cc27f" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">the cost is paid once; the reason travels back typed</text>
+</svg>
