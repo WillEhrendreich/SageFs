@@ -15,13 +15,36 @@
   <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one seam, two answers to a cancel</text>
 
   <!-- worker on the left -->
-  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
-    <path d="M64 306 L72 234 Q110 196 170 198 Q230 200 258 242 L266 306 Z" fill="#1a120c" transform="translate(9 11)"/>
-    <path d="M64 306 L72 234 Q110 196 170 198 Q230 200 258 242 L266 306 Z" fill="#3d2c1e"/>
-    <circle cx="166" cy="160" r="48" fill="#3d2c1e"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(8 10)">
+      <rect x="84" y="304" width="28" height="40" rx="10"/>
+      <rect x="164" y="304" width="28" height="40" rx="10"/>
+      <ellipse cx="96" cy="348" rx="24" ry="11"/>
+      <ellipse cx="178" cy="348" rx="24" ry="11"/>
+    </g>
+    <rect x="84" y="304" width="28" height="40" rx="10" fill="#3d2c1e"/>
+    <rect x="164" y="304" width="28" height="40" rx="10" fill="#3d2c1e"/>
+    <ellipse cx="96" cy="348" rx="24" ry="11" fill="#cdbfa6"/>
+    <ellipse cx="178" cy="348" rx="24" ry="11" fill="#cdbfa6"/>
+    <path d="M54 258 Q62 218 106 214 L194 214 Q238 218 246 258 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M54 258 Q62 218 106 214 L194 214 Q238 218 246 258 Z" fill="#3d2c1e"/>
+    <rect x="136" y="186" width="28" height="36" rx="10" fill="#1a120c" stroke="none" transform="translate(8 10)"/>
+    <rect x="136" y="186" width="28" height="36" rx="10" fill="#3d2c1e"/>
+    <path d="M50 306 L58 244 Q96 216 150 218 Q204 220 232 248 L240 306 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M50 306 L58 244 Q96 216 150 218 Q204 220 232 248 L240 306 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M62 248 L32 286 L36 326" stroke="#1a120c" stroke-width="30" transform="translate(8 10)"/>
+      <path d="M232 248 L264 286 L260 326" stroke="#1a120c" stroke-width="30" transform="translate(8 10)"/>
+      <path d="M62 248 L32 286 L36 326" stroke="#3d2c1e" stroke-width="20"/>
+      <path d="M232 248 L264 286 L260 326" stroke="#3d2c1e" stroke-width="20"/>
+    </g>
+    <circle cx="36" cy="326" r="14" fill="#cdbfa6"/>
+    <circle cx="260" cy="326" r="14" fill="#cdbfa6"/>
+    <circle cx="150" cy="146" r="46" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <circle cx="150" cy="146" r="46" fill="#3d2c1e"/>
   </g>
-  <text x="166" y="352" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">worker</text>
-  <text x="166" y="386" fill="#9cc27f" font-family="sans-serif" font-size="21" text-anchor="middle">IFsiSession port</text>
+  <text x="150" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">worker</text>
+  <text x="150" y="420" fill="#9cc27f" font-family="sans-serif" font-size="21" text-anchor="middle">IFsiSession port</text>
   <path d="M280 290 L400 290" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M400 290 L368 268 L368 312 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
 
