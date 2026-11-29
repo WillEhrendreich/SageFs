@@ -43,7 +43,7 @@ these windows prove the runtime signals and the worktree route. they do not inve
 
 <figure class="thesis-diagram">
   <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
-  <figcaption>a guard can judge a path only after the checkout is resolved. a stale root sends a fixture to a tree that looks plausible and is wrong.</figcaption>
+  <figcaption>a plan ticket holds one confirmation clip, and a guard arch admits a path inside a managed root.</figcaption>
 </figure>
 
 ## what breaks
@@ -59,8 +59,8 @@ guessing another main checkout makes an unreadable pointer worse. mainCheckoutRo
 read this page before fixture code or workspace cleanup. `host-build-cache` uses the resolved working directory to choose the project's SDK. `hygiene-decisions` consumes paths that can name either a main checkout or a worktree. `wire-contract` starts after the host location is settled.
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
-  <figcaption>a worktree's `.git` file names its main checkout. the sibling lookup starts there and finds the repository beside it.</figcaption>
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate while the work clock stays dark and help and version leave by a side path.">
+  <figcaption>Saved settings and one port rule plug into a stone gate while the work clock stays dark.</figcaption>
 </figure>
 
 ## try it

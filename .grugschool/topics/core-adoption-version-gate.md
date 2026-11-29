@@ -37,7 +37,7 @@ Mutating the shared host directory races another spawn and can change the files 
 
 <figure class="thesis-diagram">
   <img src="art/hero-sagefs.svg" alt="Three clients feed one daemon; the daemon fans out to a row of workers, and one isolated FSI host sits beyond a jagged process boundary.">
-  <figcaption>Workers spawn from one daemon, so adoption stays local to a session root.</figcaption>
+  <figcaption>Three worker terminals plug into one daemon, and an isolated FSI host sits beyond a jagged process boundary.</figcaption>
 </figure>
 
 ## where it fits

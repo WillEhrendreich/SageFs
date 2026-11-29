@@ -68,8 +68,8 @@ let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
 The guard at `| Some kind when not oraclePassed` holds the provider error back while the oracle stands. With `OraclePassed` the run falls through the `| _ ->` arm and scores `Pass` or `PassWithRecovery`. With `OracleFailed` it also falls through, and the oracle's own branch scores the run. The provider error becomes `ProviderQuota` only while the oracle has not passed.
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
-  <figcaption>An eval failure belongs to the red step. The closed vocabulary keeps `Blocked`, `ProviderQuota` and `PassWithRecovery` apart.</figcaption>
+  <img src="art/suite-proof-needs-a-summary.svg" alt="One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.">
+  <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
 </figure>
 
 The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.

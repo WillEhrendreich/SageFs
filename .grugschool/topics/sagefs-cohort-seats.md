@@ -61,8 +61,8 @@ sed -n '3313,3330p' SageFs/DashboardFragments.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row gets its label, tone and sentence from one exhaustive match; panel presence has three cutouts, with Shown drawing the node, Hidden keeping a reason and Quiet keeping an empty node with a stable id; the test grid uses uniform cells with label thresholds.">
-  <figcaption>Quiet keeps an empty node with a stable id. An orphaned claim keeps its row and names no holder.</figcaption>
+  <img src="art/cadence-b-loop-seam.svg" alt="Below the update seam a cycle rack keys state to the session that owns discovery, and a bounded sack keeps counts and a capped reason list.">
+  <figcaption>A cycle rack keys state to the session that owns it, and a bounded sack keeps counts and reasons.</figcaption>
 </figure>
 
 A claim whose holder departed still renders, as an orphan that names no holder.
