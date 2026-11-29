@@ -25,12 +25,12 @@ ADR-6 separates the full tool catalog from the call-time state gate. A caller wi
 
 Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (`SageFs/McpAmbientCaller.fs:28#BOUND`, `SageFs.Core/MemberTable.fs:160#ConnectionIdentity`). `SessionMap` uses that resolved key, so two connections can claim the same label without sharing a session.
 
-Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (`SageFs.Core/McpFanout.fs:159#262_144L`, `SageFs.Core/McpFanout.fs:238#slow`). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (`SageFs/McpServer.fs:48#FanoutLedger`).
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, a route through a session manager to a worker with no embedded FSI, a call-time probe and a state check, with typed refusals beneath.">
-  <figcaption>Tool work crosses one route into a worker, and refusals keep their type beside the error.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids, an admission gate refuses a full queue, and a read loop matches each reply to its waiter.">
+  <figcaption>An admission gate refuses when it is full and the read loop routes each reply by id. A tool call reaches one worker through four gates.</figcaption>
 </figure>
+
+Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (`SageFs.Core/McpFanout.fs:159#262_144L`, `SageFs.Core/McpFanout.fs:238#slow`). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (`SageFs/McpServer.fs:48#FanoutLedger`).
 
 ## what breaks
 
@@ -46,12 +46,12 @@ A blocking send to every subscriber lets one stalled reader stop the rest. A fix
 
 ## where it fits
 
-Read `sagefs-loop` first for the message and effect path that a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own notification delivery. `sagefs-session-target` shows the dashboard's own per-connection naming of the same sessions. `confirmation-boundary-owner` names the two decisions a tool call crosses before its body runs. `work-admission-alternatives` weighs the lease a tool call may ask for before expensive work.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A fan-out ledger drops a connection past its buffered-byte ceiling while leaving a slow healthy write alone.">
-  <figcaption>The fan-out ledger drops a stalled connection and leaves a slow healthy write alone.</figcaption>
+  <img src="art/cadence-a-wire-plan.svg" alt="Three large replies pass through one plan for Response; reflection tools sit aside after the first build, and malformed input lands in MissingField or NotJson trays.">
+  <figcaption>One plan carries later replies and bad shapes land in typed trays. The fan-out ledger keeps each connection's buffered writes bounded.</figcaption>
 </figure>
+
+Read `sagefs-loop` first for the message path a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own delivery. `confirmation-boundary-owner` names the two decisions before a tool body runs.
 
 ## try it
 

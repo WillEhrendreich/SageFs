@@ -29,12 +29,12 @@ The daemon port has one home for the same reason. The command line wins over the
 
 The command line is a closed set. `Verb.all` reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (`SageFs/Program.fs:203#union`, `SageFs/Program.fs:205#FSharpType.GetUnionCases`). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.
 
-Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:143#daemon.pid`).
-
 <figure class="thesis-diagram">
-  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate in the top-level do; the work clock stays dark while the gate is closed, and help and version leave by a side path.">
-  <figcaption>Settings and the port rule are seated before work begins. A read that escapes this gate captures a tier that was never established.</figcaption>
+  <img src="art/diagram-daemon-worker.svg" alt="A daemon building holds one mailbox and a session registry shelf; per-session island huts hold benches and kilns behind process cones, with HTTP and SSE roads between them.">
+  <figcaption>The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.</figcaption>
 </figure>
+
+Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:143#daemon.pid`).
 
 ## what breaks
 

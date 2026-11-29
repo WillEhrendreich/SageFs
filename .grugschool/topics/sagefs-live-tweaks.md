@@ -37,12 +37,12 @@ A remembered line number can point at different text after an edit. Writing ther
 
 An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.
 
-Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row keeps its drag value in a client signal and refuses a stale address; three panel cutouts show a drawn panel, a reason or a quiet node, beside a uniform test grid.">
-  <figcaption>A hidden panel keeps its reason, a quiet panel keeps its id, and the grid keeps its cells readable.</figcaption>
+  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out.">
+  <figcaption>The native element keeps its open attribute while the main window morphs. A hidden panel keeps its reason and a quiet panel keeps its id.</figcaption>
 </figure>
+
+Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.
 
 ## where it fits
 
@@ -100,8 +100,8 @@ sed -n '1839,1855p' SageFs/DashboardTypes.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row shows a stale-address refusal, and a uniform test grid uses label thresholds where an area-scaled treemap once collapsed cells to specks.">
-  <figcaption>Uniform cells with label thresholds keep each test readable and the failure first.</figcaption>
+  <img src="art/suite-proof-needs-a-summary.svg" alt="Three slips carry an exit code, a passing summary with zero failed and errored tests, and an untouched DemoEnv.Tests directory into one bench that stamps a SuitePassed seal.">
+  <figcaption>The suite slip carries a passing summary with readable counts. The uniform grid keeps counts and reasons readable instead of shrinking cells.</figcaption>
 </figure>
 
 The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.

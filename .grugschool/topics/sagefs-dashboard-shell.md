@@ -21,12 +21,12 @@ tools: proof, grill, quiz-why, fit-map
 
 The server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it, declared once out there so no morph can reset them (`SageFs/Dashboard.fs:398#declared`). One render per push keeps the browser's diffing job small, and the signal store, not the markup, decides what a morph may touch.
 
-Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:299#NATIVE`, `SageFs/DashboardFragments.fs:306#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
-
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds banners, a connection monitor, signal canisters and a clock outside one dashed main window that an SSE push morphs into place.">
-  <figcaption>The shell holds the browser's signals, banners and clock outside the one region a morph replaces.</figcaption>
+  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the pane the browser keeps.">
+  <figcaption>The server stamps both pin answers and one browser signal picks the open pane. The shell keeps its signals outside the region a morph replaces.</figcaption>
 </figure>
+
+Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:299#NATIVE`, `SageFs/DashboardFragments.fs:306#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
 
 ## what breaks
 
@@ -74,8 +74,8 @@ sed -n '385,401p' SageFs/Dashboard.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out beside it.">
-  <figcaption>The native details panel keeps its open attribute while the main window morphs.</figcaption>
+  <img src="art/diagram-daemon-worker.svg" alt="Three clients connect by HTTP to one daemon; per-session workers sit beneath it and an isolated FSI host sits behind a process boundary, with dashed roads carrying snapshots back.">
+  <figcaption>The dashed roads carry HTTP and SSE snapshots from the daemon to each client. The dashboard is one of those clients.</figcaption>
 </figure>
 
 Open state is owned by the native element, and the morph keeps the attribute instead of a signal.

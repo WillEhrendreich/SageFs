@@ -50,8 +50,8 @@ type IFsiSession =
 ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:126#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.
 
 <figure class="thesis-diagram">
-  <img src="art/session-seam.svg" alt="A worker bolts an FCS-free IFsiSession port to a rock seam, and one rope carries an eval and its cancel token to an isolated host while a thread interrupt stops at the seam.">
-  <figcaption>The worker's port stays narrow at the process boundary.</figcaption>
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>The protocol sheet crosses into both processes with one gate at the host door. The worker-facing session port stays narrow across that same boundary.</figcaption>
 </figure>
 
 HostLifetime says whether FSI shares the worker or lives in a separate process (SageFs.Core/FsiSession.fs:37#dies). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (SageFs.Core/FsiSession.fs:143#interruptWorkerThread). RemoteFsiSession exposes the host's Ended task through SeparateHost (SageFs.Core/RemoteFsiSession.fs:92#host.Ended).
@@ -116,8 +116,8 @@ leaking FsiEvaluationSession through the worker contract ties every caller to on
 attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith).
 
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-session-cancel.svg" alt="On the remote lane a thread interrupt stops at the seam while the eval token reaches the host, and a separate snapshot call walks bound values after the reply.">
-  <figcaption>A remote interrupt stops at the seam and the token reaches the host.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check while the pending board still holds that id for its waiter.">
+  <figcaption>The cancel travels with the id through the grace check. The host owns the remote eval and sends the answer back through that id.</figcaption>
 </figure>
 
 cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (SageFs.Core/FsiSession.fs:144#session.HostLifetime).
