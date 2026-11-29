@@ -15,6 +15,11 @@ SageFs runs editors, file watchers, test cycles and workers in one daemon. Every
 
 Effects stay as data until the impure edge interprets them. `EffectDeps` carries the worker, session and watcher calls that `update` must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (`SageFs/SageFsEffectHandler.fs:95#seam`). That seam lets a test replace a worker with a plain function.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press that emits new state and an Effect parcel. The parcel reaches an EffectDeps plate with worker, session and watcher slots, and the answer loops back as a message. Below, a cycle rack keys state to the session that owns discovery, a sack bounds counts and reasons, and a tag hashes the exact buffer bytes.">
+  <figcaption>One message in, effects out at one edge, and state kept per session inside bounds.</figcaption>
+</figure>
+
 Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (`SageFs/SageFsApp.fs:345#WRITE-path`). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (`SageFs/SageFsApp.fs:374#cycleOwnedBySession`). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (`SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty`).
 
 Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).

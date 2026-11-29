@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # the server renders one main region, and the shell keeps the browser's state
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A dashboard shell holds banners, a connection monitor, signal canisters for output following and the clock, and the dock's own signals outside one dashed main region. An SSE arrow morphs that single region, and a native details panel beside it keeps its open attribute while a bound signal slip is crossed out.">
+  <figcaption>One main region morphs; the shell keeps what the browser owns.</figcaption>
+</figure>
+
 ## why
 
 `SageFsModel` and `SageFsUpdate` drive the daemon and the retained TUI (`SageFs/SageFsApp.fs:155#unified`). The web dashboard is a separate server-rendered reader: `DashboardQueries` selects per-session facts, the server renders `#main`, and the browser runs Datastar signals and expressions (`SageFs/DashboardTypes.fs:1469#GetActiveSessionId`, `SageFs/Dashboard.fs:400#DomIds.Main`). No Elm runtime and no component tree runs in the browser, so a change to the loop's model reaches the page only when a snapshot changes.

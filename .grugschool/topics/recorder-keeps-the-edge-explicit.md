@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # the recorder keeps its domain pure and its edges explicit
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder holds a pure planner and one DemoRuntime plugboard with slots for spawning, Playwright, input, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for Load, measures a live bounding box and separates selector presence from text evidence. A step log fails only on Failed while Skipped stays visible.">
+  <figcaption>The planner stays pure; every side effect sits on one injected edge.</figcaption>
+</figure>
+
 ## why
 
 The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (`SageFs.Demos/Program.fs:5#Standalone`). The project file carries `FSharp.Core` and `Microsoft.Playwright` and has no SageFs project reference (`SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core`, `SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright`).

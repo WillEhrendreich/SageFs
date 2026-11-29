@@ -18,6 +18,11 @@ Failures keep their type. `blockerKindOf` maps each `SageFsError` case to a fric
 
 ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in `tools/list`, even while a session is warming. `requireToolFor` probes the target worker and checks availability against live state (`SageFs/Mcp.fs:642#requireToolFor`). A warming or timed-out probe parks on `AwaitReady`; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. `enforceToolCallGate` composes identity, route, authority and state checks by intersection (`SageFs/Mcp.fs:841#enforceToolCallGate`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A caller's tool slip crosses four stamps for identity, route, authority and state on its way to a worker. A chute below sorts typed refusals into bins, and a fan-out ledger drops a connection past its byte ceiling while leaving a slow healthy write alone.">
+  <figcaption>The catalog lists tools; four call-time gates admit the call into one worker.</figcaption>
+</figure>
+
 Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (`SageFs/McpAmbientCaller.fs:28#BOUND`, `SageFs.Core/MemberTable.fs:160#ConnectionIdentity`). `SessionMap` uses that resolved key, so two connections can claim the same label without sharing a session.
 
 Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (`SageFs.Core/McpFanout.fs:159#262_144L`, `SageFs.Core/McpFanout.fs:238#slow`). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (`SageFs/McpServer.fs:48#FanoutLedger`).

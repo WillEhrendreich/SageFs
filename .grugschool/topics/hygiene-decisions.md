@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # hygiene decides before it touches a disk
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="Edge facts feed a pure standing press that sorts into three doors: Reclaimable, NeedsReview and Untouchable. A plan ticket holds a plan id, an afterLook gate rechecks identity and standing, and a Guard arch admits only a path inside a managed root before operations run.">
+  <figcaption>Facts become a named standing, then a plan, then a recheck before any effect.</figcaption>
+</figure>
+
 ## why
 
 deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (SageFs.Core/WorkspaceHygiene.fs:4#pure, SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (SageFs.Core/WorkspaceHygiene.fs:8#WHY). Risk turns that standing into an execution rule (SageFs.Core/WorkspaceHygiene.fs:262#tell).

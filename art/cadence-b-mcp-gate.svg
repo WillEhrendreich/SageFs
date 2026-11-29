@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A tool call crosses four call-time gates into one worker, with typed refusals and a fan-out ledger below">
+  <title>One call, four gates, one worker, typed refusals</title>
+  <desc>A paper-cutout diagram. A caller's tool call crosses four stamps: a bound connection identity, a route through SessionManager to a worker with no embedded FSI, the call-time gate that probes live state, and the state check that waits for Ready or keeps only Faulted tools. Under the path a chute sorts refusals into typed bins, with a crossed-out slip for classifying rendered text. To the right a fan-out ledger drops a connection past 262,144 buffered bytes while leaving a slow write alone. Grounded in SageFs/Mcp.fs, SageFs/McpTools.fs, SageFs/McpAmbientCaller.fs, SageFs.Core/MemberTable.fs, SageFs.Core/McpFanout.fs and SageFs/McpServer.fs.</desc>
+  <defs>
+    <pattern id="cbmGrit" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="9" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="29" cy="31" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#cbmGrit)"/>
+  <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="150" fill="#f2a33a" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">the catalog lists tools; the call-time gate admits the call</text>
+
+  <!-- caller slip -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M84 246 L368 240 L384 548 L100 554 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M84 246 L368 240 L384 548 L100 554 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="234" y="292" fill="#1a120c" font-family="sans-serif" font-size="25" font-weight="700" text-anchor="middle">caller</text>
+  <text x="234" y="324" fill="#6e4c30" font-family="sans-serif" font-size="17" text-anchor="middle">a bound connection, not a name</text>
+  <g fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round">
+    <rect x="116" y="352" width="236" height="44" transform="rotate(-1 234 374)"/>
+    <rect x="118" y="408" width="236" height="44" transform="rotate(1 236 430)"/>
+    <rect x="120" y="464" width="236" height="44" transform="rotate(-1 238 486)"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="16" text-anchor="middle">
+    <text x="234" y="381" transform="rotate(-1 234 374)">member token</text>
+    <text x="236" y="437" transform="rotate(1 236 430)">stdio client key</text>
+    <text x="238" y="493" transform="rotate(-1 238 486)">transport session id</text>
+  </g>
+  <text x="234" y="536" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">declared name is the fallback</text>
+
+  <!-- the rope and four stamps -->
+  <path d="M384 400 L1250 400" stroke="#1a120c" stroke-width="22" stroke-linecap="round"/>
+  <path d="M384 400 L1250 400" stroke="#f2a33a" stroke-width="11" stroke-linecap="round"/>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M436 296 L566 296 L570 372 L440 372 Z" fill="#9cc27f" transform="rotate(-3 503 334)"/>
+    <path d="M672 296 L802 296 L806 372 L676 372 Z" fill="#f0e6d2" transform="rotate(2 739 334)"/>
+    <path d="M908 296 L1038 296 L1042 372 L912 372 Z" fill="#f2a33a" transform="rotate(-2 975 334)"/>
+    <path d="M1130 296 L1250 296 L1254 372 L1134 372 Z" fill="#ee7048" transform="rotate(3 1192 334)"/>
+  </g>
+  <g fill="#1a120c" font-family="sans-serif" font-size="19" font-weight="700" text-anchor="middle">
+    <text x="503" y="326" transform="rotate(-3 503 334)">identity</text>
+    <text x="503" y="352" transform="rotate(-3 503 334)" font-size="14" font-weight="400">bound key</text>
+    <text x="739" y="326" transform="rotate(2 739 334)">route</text>
+    <text x="739" y="352" transform="rotate(2 739 334)" font-size="14" font-weight="400">SessionManager</text>
+    <text x="975" y="326" transform="rotate(-2 975 334)">authority</text>
+    <text x="975" y="352" transform="rotate(-2 975 334)" font-size="14" font-weight="400">requireToolFor</text>
+    <text x="1192" y="326" transform="rotate(3 1192 334)">state</text>
+    <text x="1192" y="352" transform="rotate(3 1192 334)" font-size="13" font-weight="400">Ready / Faulted</text>
+  </g>
+  <text x="800" y="452" fill="#f0e6d2" font-family="sans-serif" font-size="20" text-anchor="middle">warming or timed-out probe parks on AwaitReady; a crashed host keeps Faulted tools</text>
+  <text x="800" y="486" fill="#cdbfa6" font-family="sans-serif" font-size="17" text-anchor="middle">enforceToolCallGate intersects identity, route, authority and state</text>
+
+  <!-- worker silhouette -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M1272 566 L1280 384 Q1318 336 1384 338 Q1450 340 1480 386 L1488 566 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M1272 566 L1280 384 Q1318 336 1384 338 Q1450 340 1480 386 L1488 566 Z" fill="#3d2c1e"/>
+    <circle cx="1380" cy="292" r="58" fill="#3d2c1e"/>
+    <path d="M1322 274 Q1380 214 1438 274 L1424 252 Q1380 222 1336 252 Z" fill="#1a120c" stroke="none"/>
+  </g>
+  <path d="M1352 420 Q1380 372 1408 420 Q1380 454 1352 420 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
+  <text x="1380" y="612" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">one worker per session</text>
+  <text x="1380" y="644" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">no embedded FSI in the MCP layer</text>
+
+  <!-- typed refusal chute -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M96 676 L760 670 L776 812 L112 818 Z" fill="#1a120c" transform="translate(9 10)"/>
+    <path d="M96 676 L760 670 L776 812 L112 818 Z" fill="#6e4c30"/>
+  </g>
+  <text x="436" y="708" fill="#f0e6d2" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">refusals keep their type</text>
+  <g fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round">
+    <rect x="132" y="734" width="146" height="44" transform="rotate(-2 205 756)"/>
+    <rect x="298" y="732" width="158" height="44" transform="rotate(1 377 754)"/>
+    <rect x="476" y="734" width="146" height="44" transform="rotate(-1 549 756)"/>
+    <rect x="642" y="732" width="100" height="44" transform="rotate(2 692 754)"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" text-anchor="middle">
+    <text x="205" y="762" transform="rotate(-2 205 756)">SessionMissing</text>
+    <text x="377" y="760" transform="rotate(1 377 754)">SessionAmbiguous</text>
+    <text x="549" y="762" transform="rotate(-1 549 756)">OperationFailed</text>
+    <text x="692" y="760" transform="rotate(2 692 754)">Affordance</text>
+  </g>
+  <g transform="rotate(-9 800 760)">
+    <path d="M756 746 L856 740 L862 782 L762 788 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="6"/>
+    <path d="M772 760 L842 756 M772 774 L842 770" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <text x="820" y="796" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">never re-parse display text</text>
+
+  <!-- fan-out ledger -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M860 676 L1520 670 L1536 812 L876 818 Z" fill="#1a120c" transform="translate(9 10)"/>
+    <path d="M860 676 L1520 670 L1536 812 L876 818 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1198" y="708" fill="#1a120c" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">fan-out ledger: unfinished bytes</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <rect x="900" y="722" width="520" height="22" fill="#9cc27f"/>
+    <rect x="1444" y="722" width="52" height="22" fill="#ee7048"/>
+  </g>
+  <text x="1198" y="766" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" text-anchor="middle">262,144 bytes: release that connection</text>
+  <path d="M1080 784 L1316 784" fill="none" stroke="#9cc27f" stroke-width="6" stroke-linecap="round"/>
+  <text x="1198" y="806" fill="#6e4c30" font-family="sans-serif" font-size="15" text-anchor="middle">a slow healthy write stays alive</text>
+
+  <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="20" text-anchor="middle">identity binds, catalog lists, the gate decides, and the ledger drops stalled readers</text>
+</svg>
