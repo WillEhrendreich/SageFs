@@ -71,13 +71,19 @@
 <text x="1000" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#f0e6d2" text-anchor="middle">one adjudication</text>
 <circle cx="1000" cy="542" r="44" fill="#9cc27f" stroke="#1a120c" stroke-width="8"/>
 <text x="1000" y="548" font-family="Georgia, serif" font-size="18" fill="#1a120c" text-anchor="middle">SuitePassed</text>
-<!-- grug points at the one seal -->
+<!-- grug points at the one seal: neck, shoulders, bent arms with hands, legs in shoes -->
 <g transform="translate(596 470) scale(.55)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
-  <path d="M24 48 L64 30" fill="none" stroke-width="16"/>
-  <path d="M24 48 L64 30" fill="none" stroke="#c9a06f" stroke-width="9"/>
-  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke-width="14"/>
-  <path d="M-28 142 L-34 186 M28 142 L34 186" fill="none" stroke="#c9a06f" stroke-width="8"/>
-  <path d="M-32 42 Q0 26 32 42 L46 142 L-46 142 Z" fill="#9cc27f"/>
+  <path d="M-15 30 L-15 64 L15 64 L15 30 Z" fill="#c9a06f"/>
+  <path d="M-38 60 Q0 52 38 60 L44 80 L-44 80 Z" fill="#c9a06f"/>
+  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke-width="15"/>
+  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke="#c9a06f" stroke-width="9"/>
+  <path d="M-48 182 L-18 182 Q-13 188 -20 196 L-50 196 Q-55 188 -48 182 Z" fill="#c9a06f" stroke-width="7"/>
+  <path d="M18 182 L48 182 Q55 188 50 196 L20 196 Q13 188 18 182 Z" fill="#c9a06f" stroke-width="7"/>
+  <path d="M-34 64 L-56 90 L-62 118 M34 64 L56 88 L78 30" fill="none" stroke-width="26"/>
+  <path d="M-34 64 L-56 90 L-62 118 M34 64 L56 88 L78 30" fill="none" stroke="#c9a06f" stroke-width="14"/>
+  <circle cx="-62" cy="118" r="11" fill="#c9a06f" stroke-width="7"/>
+  <circle cx="78" cy="30" r="11" fill="#c9a06f" stroke-width="7"/>
+  <path d="M-34 64 Q0 56 34 64 L46 142 L-46 142 Z" fill="#9cc27f"/>
   <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
   <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
   <circle cx="-14" cy="6" r="5" fill="#1a120c"/>

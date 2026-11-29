@@ -22,11 +22,19 @@
   <text x="356" y="278" fill="#f0e6d2" font-family="sans-serif" font-size="25" font-weight="700" text-anchor="middle">standalone recorder</text>
   <text x="356" y="308" fill="#cdbfa6" font-family="sans-serif" font-size="16" text-anchor="middle">FSharp.Core + Playwright, no SageFs reference</text>
 
-  <!-- grug at a clean desk -->
-  <g transform="translate(220 380) scale(.72)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M-30 40 L-62 58 M30 40 L62 58" fill="none" stroke-width="14"/>
-    <path d="M-30 40 L-62 58 M30 40 L62 58" fill="none" stroke="#c9a06f" stroke-width="8"/>
-    <path d="M-34 34 Q0 18 34 34 L48 134 L-48 134 Z" fill="#9cc27f"/>
+  <!-- grug at a clean desk: neck, shoulders behind the tunic, bent arms with hands, legs in shoes -->
+  <g transform="translate(220 370) scale(.68)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-15 30 L-15 58 L15 58 L15 30 Z" fill="#c9a06f"/>
+    <path d="M-38 54 Q0 46 38 54 L44 74 L-44 74 Z" fill="#c9a06f"/>
+    <path d="M-26 116 L-30 152 M26 116 L30 152" fill="none" stroke-width="15"/>
+    <path d="M-26 116 L-30 152 M26 116 L30 152" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-46 152 L-18 152 Q-13 158 -20 164 L-48 164 Q-53 158 -46 152 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M18 152 L46 152 Q53 158 48 164 L20 164 Q13 158 18 152 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 56 L-52 84 L-68 98 M34 56 L52 84 L68 98" fill="none" stroke-width="26"/>
+    <path d="M-34 56 L-52 84 L-68 98 M34 56 L52 84 L68 98" fill="none" stroke="#c9a06f" stroke-width="14"/>
+    <circle cx="-68" cy="98" r="11" fill="#c9a06f" stroke-width="7"/>
+    <circle cx="68" cy="98" r="11" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 52 Q0 44 34 52 L44 116 L-44 116 Z" fill="#9cc27f"/>
     <circle cx="0" cy="-8" r="42" fill="#c9a06f"/>
     <path d="M-40 -20 Q-34 -66 0 -66 Q34 -66 42 -20 Q24 -36 10 -28 Q0 -42 -12 -28 Q-28 -36 -40 -20 Z" fill="#4a3122"/>
     <circle cx="-14" cy="-2" r="5" fill="#1a120c"/>
