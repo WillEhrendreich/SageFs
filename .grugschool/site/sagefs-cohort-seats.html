@@ -18,7 +18,7 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="the-panel-counts-present-seats-and-the-ledger-keeps-history">the panel counts present seats, and the ledger keeps history</h1>
-<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: present-seats, holder-lookup</strong><strong class="tag">needs: one-morph, browser-state-shell, panel-presence</strong></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: present-seats, holder-lookup</strong><strong class="tag">needs: one-morph, browser-state-shell, panel-presence</strong></p>
 <section class="lesson-context">
 <p class="already"><strong class="context-label">already</strong>You know the dashboard renders one morphed main region and how a panel decides shown, hidden or quiet.</p>
 <p class="learns"><strong class="context-label">here</strong>This page reads the cohort panel's counts, so you can say why present seats and claim-holder lookups answer two different questions with two bounds.</p>
@@ -26,7 +26,7 @@
           <div class="page-facts">
           <p><b>Page:</b> the panel counts present seats, and the ledger keeps history</p>
           <p><b>Job:</b> explanation</p>
-          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
             <li><a href="SageFs/DashboardFragments.fs.html#L3309"><code>SageFs/DashboardFragments.fs:3309#MEMBERS</code></a></li>
             <li><a href="SageFs/DashboardFragments.fs.html#L3473"><code>SageFs/DashboardFragments.fs:3473#frame.ClaimHolderIndex</code></a></li>
@@ -116,15 +116,15 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-cohort-seats" data-total="2"><p class="grill-score"></p>
-          <div class="q" id="q-present-seats" data-q="sagefs-cohort-seats/q-present-seats" data-level="5" data-kind="choice" data-answer-hash="340ca71c" data-why="MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
+          <div class="q" id="q-present-seats" data-q="sagefs-cohort-seats/q-present-seats" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">zero present members</button></li><li><button type="button" class="opt" data-i="2">one member, because MemberIds keeps the departed id</button></li><li><button type="button" class="opt" data-i="3">one member for each claim still held in the ledger</button></li><li><button type="button" class="opt" data-i="4">the total number of members ever seen, including the conductor</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. zero present members</p><div class="why-answer"><b>why</b><p>MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-holder-lookup" data-q="sagefs-cohort-seats/q-holder-lookup" data-level="5" data-kind="choice" data-answer-hash="360caa42" data-why="The claim outlives the member, so the lookup keeps the history bound. The present count belongs to the header, and the history belongs to the claim index." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>an old claim names a member who has since departed. which bound resolves the holder?</div>
+          <div class="q" id="q-holder-lookup" data-q="sagefs-cohort-seats/q-holder-lookup" data-level="4" data-kind="choice" data-answer-hash="360caa42" data-why="The claim outlives the member, so the lookup keeps the history bound. The present count belongs to the header, and the history belongs to the claim index." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>an old claim names a member who has since departed. which bound resolves the holder?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">no bound: the claim is dropped when the member departs</button></li><li><button type="button" class="opt" data-i="2">the present-seat count, because the panel draws the claim</button></li><li><button type="button" class="opt" data-i="3">the full MemberIds history, because the claim outlives the seat</button></li><li><button type="button" class="opt" data-i="4">the claim id, hashed into the member table</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the full MemberIds history, because the claim outlives the seat</p><div class="why-answer"><b>why</b><p>The claim outlives the member, so the lookup keeps the history bound. The present count belongs to the header, and the history belongs to the claim index.</p>
@@ -132,7 +132,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-cohort-seats"><span class="path-position">step 43 of 46</span> </nav>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-cohort-seats"><span class="path-position">step 36 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

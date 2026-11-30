@@ -144,8 +144,8 @@ flowchart LR
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. the wait is fixed before the machine tier is in the snapshot</p><div class="why-answer"><b>why</b><p>Scaled waits are fixed at first read, so the snapshot must exist before any module touches them.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-one-port" data-q="sagefs-boot/q-one-port" data-level="3" data-kind="choice" data-answer-hash="360caa42" data-why="Three surfaces must agree on one number, so one resolver owns the order and the others call it." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q2 · </b>a machine sets SAGEFS_MCP_PORT and a person runs plain sagefs. what should happen?</div>
+          <div class="q" id="q-one-port" data-q="sagefs-boot/q-one-port" data-level="5" data-kind="choice" data-answer-hash="360caa42" data-why="Three surfaces must agree on one number, so one resolver owns the order and the others call it." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>a machine sets SAGEFS_MCP_PORT and a person runs plain sagefs. what should happen?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">a second daemon starts beside the running one on another port</button></li><li><button type="button" class="opt" data-i="2">the command fails because the flag and the variable disagree</button></li><li><button type="button" class="opt" data-i="3">it reaches the shared daemon on the configured port</button></li><li><button type="button" class="opt" data-i="4">it picks a random free port and prints the number</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. it reaches the shared daemon on the configured port</p><div class="why-answer"><b>why</b><p>Three surfaces must agree on one number, so one resolver owns the order and the others call it.</p>

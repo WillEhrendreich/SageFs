@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: one-morph, browser-state-shell
 concepts: state-said-once, signal-not-morph, stale-refusal, panel-presence, readable-rectangles
 covers: SageFs/LiveBindingsTweakView.fs, SageFs/DashboardPanelContext.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs, SageFs.Tests/DashboardTestStatusGridTests.fs

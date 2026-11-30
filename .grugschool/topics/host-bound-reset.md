@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: native-binder-boundary
 concepts: host-bound-forgetting, volatile-host-slots
 covers: SageFs.Host/HostBoundState.fs

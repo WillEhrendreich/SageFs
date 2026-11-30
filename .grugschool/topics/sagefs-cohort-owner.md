@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: present-seats, one-message
 concepts: owner-subscription, scoped-events
 covers: SageFs/DaemonMode.fs

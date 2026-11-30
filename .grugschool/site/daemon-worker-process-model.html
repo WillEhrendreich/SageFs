@@ -134,13 +134,13 @@ flowchart LR
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a>, <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a>, <a href="http-api-version-gate.html">a package version is not a wire contract</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></p><p>2 more onward page(s) are in the full path.</p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>goes on to: <a href="fsharp-values-make-state-explicit.html">name the fields, name the states, carry the failure</a>, <a href="sse-snapshot-contract.html">a late SSE client needs a snapshot and a named gap list</a>, <a href="http-api-version-gate.html">a package version is not a wire contract</a>, <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></p><p>2 more onward page(s) are in the full path.</p><pre class="mermaid">
 flowchart LR
   H["you are here: the daemon owns sessions and workers do the work"]
   B0["name the fields, name the states, carry the failure"]
   B1["a late SSE client needs a snapshot and a named gap list"]
   B2["a package version is not a wire contract"]
-  B3["one mailbox owns every live-test file watch"]
+  B3["core adoption happens before the worker exists"]
   H --> B0
   H --> B1
   H --> B2

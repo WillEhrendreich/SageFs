@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: readable-rectangles, panel-presence
 concepts: drill-signal, coverage-rectangles
 covers: SageFs/DashboardFragments.fs, SageFs.Core/Features/Treemap.fs

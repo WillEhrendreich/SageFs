@@ -10,6 +10,6 @@
 6	wire-contract	staff grug: learn the wire boundary	See the protocol types that cross the process boundary and why they are checked before the host starts.
 7	session-seam	staff grug: follow one operation	Trace an evaluation from the worker's session port to the isolated host that runs it.			the boundary was named in stage 6; this one follows one operation across it
 8	http-api-version-gate	staff grug: predict the boundary	Decide what a wire change does to a client before you ship the daemon.			the boundary was crossed in stage 7; this one predicts a wire change before it ships
-9	host-lifecycle	principal grug: weigh host alternatives	Compare host starts, cancellations and restarts before choosing a lifecycle rule.
+9	host-lifecycle	principal grug: weigh host alternatives	Compare host starts, cancellations and restarts before choosing a lifecycle rule.			host alternatives were weighed in stage 9; this one weighs lifecycle rules at tier 4
 10	sagefs-mcp	principal grug: weigh tool gates	Compare the call-time gate, session routing and tool fanout across subsystems.			host alternatives were weighed in stage 9; this one weighs tool gates across subsystems
 11	fsharp-core-rewrite	distinguished grug: challenge the premise	Ask whether the FSharp.Core rewrite should exist and name the evidence that would settle it.

@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: one-morph, browser-state-shell, connection-retarget
 concepts: heartbeat-proof, snapshot-cache-guard
 covers: SageFs/DashboardConnection.fs, SageFs/Dashboard.fs, SageFs.Tests/SnapshotRenderGuardTests.fs

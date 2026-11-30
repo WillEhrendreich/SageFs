@@ -504,7 +504,7 @@
 <a id="L493"></a><span class="ln"> 493</span>      <span class="hljs-comment">///</span>
 <a id="L494"></a><span class="ln"> 494</span>      <span class="hljs-comment">/// WHY THE STATE CARRIES IT RATHER THAN THE CALLER LOOKING IT UP. Before</span>
 <a id="L495"></a><span class="ln"> 495</span>      <span class="hljs-comment">/// this field the daemon held exactly ONE cohort for its whole lifetime, so</span>
-<a id="L496"></a><span class="ln"> 496</span>      <span class="hljs-comment">/// an agent in `~/Work/nehemiah` and one in `.`</span>
+<a id="L496"></a><span class="ln"> 496</span>      <span class="hljs-comment">/// an agent in `~/Work/nehemiah` and one in `~/Work/SageFs`</span>
 <a id="L497"></a><span class="ln"> 497</span>      <span class="hljs-comment">/// were the SAME cohort, sharing one conductor seat — and the first joiner</span>
 <a id="L498"></a><span class="ln"> 498</span>      <span class="hljs-comment">/// ever was the conductor of both. Putting the scope IN the state is what</span>
 <a id="L499"></a><span class="ln"> 499</span>      <span class="hljs-comment">/// makes a cross-scope command detectable at all: the reducer is the only</span>

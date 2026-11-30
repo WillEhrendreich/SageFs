@@ -129,8 +129,8 @@ flowchart LR
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. A save can outrun the message that removed its directory claim.</p><div class="why-answer"><b>why</b><p>FIFO delivery makes teardown happen before any older queued save is drained, so the current claim set decides attribution.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-watcher-claims" data-q="watcher-mailbox/q-watcher-claims" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="One operating-system watch can serve several logical owners, but each reload still needs every claimant's session id." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>What happens when two sessions claim one watched directory?</div>
+          <div class="q" id="q-watcher-claims" data-q="watcher-mailbox/q-watcher-claims" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="One operating-system watch can serve several logical owners, but each reload still needs every claimant's session id." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>What happens when two sessions claim one watched directory?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The fallback directory receives the reload without a session id.</button></li><li><button type="button" class="opt" data-i="2">The first claimant keeps the watcher and the second is ignored.</button></li><li><button type="button" class="opt" data-i="3">The watcher closes after one reload and waits for a new claim.</button></li><li><button type="button" class="opt" data-i="4">One watcher serves both and attributes the save to each claimant.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. One watcher serves both and attributes the save to each claimant.</p><div class="why-answer"><b>why</b><p>One operating-system watch can serve several logical owners, but each reload still needs every claimant's session id.</p>
@@ -145,7 +145,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="watcher-mailbox"><span class="path-position">step 16 of 46</span> </nav>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="watcher-mailbox"><span class="path-position">step 20 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

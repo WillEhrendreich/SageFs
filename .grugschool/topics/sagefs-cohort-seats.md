@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: one-morph, browser-state-shell, panel-presence
 concepts: present-seats, holder-lookup
 covers: SageFs/DashboardFragments.fs, SageFs.Tests/CohortPanelTests.fs

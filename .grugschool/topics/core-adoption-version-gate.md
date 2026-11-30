@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: daemon-worker-model
 concepts: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root
 covers: SageFs.Core/HostCoreAdoption.fs

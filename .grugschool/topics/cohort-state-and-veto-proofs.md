@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 concepts: presence-before-authority, typed-conductor-vacancy, claim-fence-ownership, veto-standing-and-state, bounded-proof-with-twins
 covers: SageFs.Core/Cohort.fs, SageFs.Simulation/CohortSpec.fs, SageFs.Simulation/CohortVacancySpec.fs, SageFs.Simulation/CohortVetoSpec.fs
 already: You can read F# discriminated unions and record types in the core.

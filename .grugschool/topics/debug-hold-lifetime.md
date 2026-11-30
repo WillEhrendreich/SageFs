@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: native-binder-boundary
 concepts: debug-hold-liveness, silent-host-bound
 covers: SageFs.Core/DebugTestRequest.fs, docs/LIVE_TESTING_GUIDE.md

@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: native-binder-boundary
 concepts: serialized-delta-route, fault-answers-restart, delta-route-twins
 covers: SageFs.Host/RunAppDelta.fs, SageFs.Simulation/DeltaRouteSim.fs, SageFs.Simulation/DeltaRouteInvariants.fs

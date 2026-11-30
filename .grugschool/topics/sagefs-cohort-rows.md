@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 requires: present-seats
 concepts: bounded-rows, overflow-line
 covers: SageFs.Core/Features/CohortBoundedView.fs, SageFs.Tests/CohortPanelTests.fs

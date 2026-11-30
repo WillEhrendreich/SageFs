@@ -40,8 +40,8 @@
           <p class="meta">from <a href="worktree-session-roots.html#grill">a worktree is a session boundary</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>Why does Authority.present check membership presence before the conductor binding?</div>
+          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>Why does Authority.present check membership presence before the conductor binding?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A present member always outranks the seated conductor.</button></li><li><button type="button" class="opt" data-i="2">The conductor binding only applies to members with claims.</button></li><li><button type="button" class="opt" data-i="3">Membership presence decides which branch the cohort uses.</button></li><li><button type="button" class="opt" data-i="4">A departed conductor must lose authority even if a stale binding remains.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. A departed conductor must lose authority even if a stale binding remains.</p><div class="why-answer"><b>why</b><p>The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership.</p>
@@ -60,8 +60,8 @@
           <p class="meta">from <a href="daemon-port-ownership-ttl.html#grill">a daemon needs one address and a bounded life</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
+          <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q5 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The session worker cannot build while a ticket is open.</button></li><li><button type="button" class="opt" data-i="2">Swapping the session worker would destroy the host and ticket.</button></li><li><button type="button" class="opt" data-i="3">The held test needs a second host to finish its assertion.</button></li><li><button type="button" class="opt" data-i="4">The debugger attaches to every worker in the cohort.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. Swapping the session worker would destroy the host and ticket.</p><div class="why-answer"><b>why</b><p>The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket.</p>
@@ -80,8 +80,8 @@
           <p class="meta">from <a href="http-api-version-gate.html#grill">a package version is not a wire contract</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q7 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
+          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q7 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">all 43 rows, because a bounded view may hide work that needs attention</button></li><li><button type="button" class="opt" data-i="2">the true total, ten actionable rows and an overflow count by class</button></li><li><button type="button" class="opt" data-i="3">ten rows with no total, because the cap is the only number the panel can prove</button></li><li><button type="button" class="opt" data-i="4">the ten newest claims and a note that older claims may still exist</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the true total, ten actionable rows and an overflow count by class</p><div class="why-answer"><b>why</b><p>A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order.</p>

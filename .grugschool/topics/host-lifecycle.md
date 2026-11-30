@@ -1,5 +1,5 @@
 ---
-tier: 5
+tier: 4
 concepts: request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission
 covers: SageFs.Core/FsiHostClient.fs, SageFs.Core/FsiHostCrash.fs
 already: You know the FSI host runs as a separate process the worker supervises.

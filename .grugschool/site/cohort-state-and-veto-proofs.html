@@ -18,7 +18,7 @@
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="cohort-authority-lives-in-state-that-can-tell-the-truth">cohort authority lives in state that can tell the truth</h1>
-<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: presence-before-authority, typed-conductor-vacancy, claim-fence-ownership, veto-standing-and-state, bounded-proof-with-twins</strong></p>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: presence-before-authority, typed-conductor-vacancy, claim-fence-ownership, veto-standing-and-state, bounded-proof-with-twins</strong></p>
 <section class="lesson-context">
 <p class="already"><strong class="context-label">already</strong>You can read F# discriminated unions and record types in the core.</p>
 <p class="learns"><strong class="context-label">here</strong>This page reads Cohort's state rules and their simulations, so you can say how presence gates authority, what a conductor vacancy records, and what standing a veto needs.</p>
@@ -26,7 +26,7 @@
           <div class="page-facts">
           <p><b>Page:</b> cohort authority lives in state that can tell the truth</p>
           <p><b>Job:</b> explanation</p>
-          <p><b>Level:</b> principal grug (level 5 of 6)</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
           <p><b>Source lines:</b></p><ul>
             <li><a href="SageFs.Core/Cohort.fs.html#L570"><code>SageFs.Core/Cohort.fs:570#PRESENCE</code></a></li>
             <li><a href="SageFs.Core/Cohort.fs.html#L305"><code>SageFs.Core/Cohort.fs:305#conflated</code></a></li>
@@ -87,15 +87,11 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><p>goes on to: <a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a>, <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>path order: <a href="worktree-session-roots.html">a worktree is a session boundary</a></p><pre class="mermaid">
 flowchart LR
   A0["a worktree is a session boundary"]
   H["you are here: cohort authority lives in state that can tell the truth"]
-  B0["a request owns its id, its cancel, and its ending"]
-  B1["issue 141 needs a narrow rewrite on the shadow copy"]
   A0 --> H
-  H --> B0
-  H --> B1
 </pre>
 </div>
         </details>
@@ -114,36 +110,36 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="cohort-state-and-veto-proofs" data-total="5"><p class="grill-score"></p>
-          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>Why does Authority.present check membership presence before the conductor binding?</div>
+          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>Why does Authority.present check membership presence before the conductor binding?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A present member always outranks the seated conductor.</button></li><li><button type="button" class="opt" data-i="2">The conductor binding only applies to members with claims.</button></li><li><button type="button" class="opt" data-i="3">Membership presence decides which branch the cohort uses.</button></li><li><button type="button" class="opt" data-i="4">A departed conductor must lose authority even if a stale binding remains.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. A departed conductor must lose authority even if a stale binding remains.</p><div class="why-answer"><b>why</b><p>The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-conductor-vacancy" data-q="cohort-state-and-veto-proofs/q-conductor-vacancy" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="An empty seat needs the history of why it emptied so a person can choose the right recovery action." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>What does Vacant record that NeverBound cannot?</div>
+          <div class="q" id="q-conductor-vacancy" data-q="cohort-state-and-veto-proofs/q-conductor-vacancy" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="An empty seat needs the history of why it emptied so a person can choose the right recovery action." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>What does Vacant record that NeverBound cannot?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The observer who may fill the seat without a person.</button></li><li><button type="button" class="opt" data-i="2">The former holder, time and reason the seat emptied.</button></li><li><button type="button" class="opt" data-i="3">The claims that caused the conductor to stop renewing.</button></li><li><button type="button" class="opt" data-i="4">The next member who should receive automatic promotion.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. The former holder, time and reason the seat emptied.</p><div class="why-answer"><b>why</b><p>An empty seat needs the history of why it emptied so a person can choose the right recovery action.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-claim-fence" data-q="cohort-state-and-veto-proofs/q-claim-fence" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="The fence is a compare-and-swap version, so checking it first rejects a writer that observed an older claim." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>Why does release compare the presented fence before holder identity?</div>
+          <div class="q" id="q-claim-fence" data-q="cohort-state-and-veto-proofs/q-claim-fence" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="The fence is a compare-and-swap version, so checking it first rejects a writer that observed an older claim." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>Why does release compare the presented fence before holder identity?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The holder identity is stored only in the landing request, never in claim state.</button></li><li><button type="button" class="opt" data-i="2">A stale writer must fail before it can act on a newer claim.</button></li><li><button type="button" class="opt" data-i="3">The fence decides which session owns the watched directory.</button></li><li><button type="button" class="opt" data-i="4">Claim ids are reused after every successful release.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. A stale writer must fail before it can act on a newer claim.</p><div class="why-answer"><b>why</b><p>The fence is a compare-and-swap version, so checking it first rejects a writer that observed an older claim.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-veto-rules" data-q="cohort-state-and-veto-proofs/q-veto-rules" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="Standing decides who may pass judgment, while landing state decides whether that judgment can still affect the queue." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>Who can veto a live landing, and who can resolve it?</div>
+          <div class="q" id="q-veto-rules" data-q="cohort-state-and-veto-proofs/q-veto-rules" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="Standing decides who may pass judgment, while landing state decides whether that judgment can still affect the queue." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>Who can veto a live landing, and who can resolve it?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Any seated observer can veto, and the requester can resolve it.</button></li><li><button type="button" class="opt" data-i="2">Any stranger can veto, and the conductor can resolve it.</button></li><li><button type="button" class="opt" data-i="3">Only the requester can veto, and any verifier can resolve it.</button></li><li><button type="button" class="opt" data-i="4">A seated implementer or verifier can veto; only the conductor can resolve.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. A seated implementer or verifier can veto; only the conductor can resolve.</p><div class="why-answer"><b>why</b><p>Standing decides who may pass judgment, while landing state decides whether that judgment can still affect the queue.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-bounded-twins" data-q="cohort-state-and-veto-proofs/q-bounded-twins" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="A checker passes vacuously when no explored state can break its rule, so each twin must make one named rule fail." data-transfer="false">
-            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>What makes an empty violation list from CohortVetoSpec meaningful?</div>
+          <div class="q" id="q-bounded-twins" data-q="cohort-state-and-veto-proofs/q-bounded-twins" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="A checker passes vacuously when no explored state can break its rule, so each twin must make one named rule fail." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q5 · </b>What makes an empty violation list from CohortVetoSpec meaningful?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The proof ignores refused steps because they leave state unchanged.</button></li><li><button type="button" class="opt" data-i="2">Every command in the unbounded core was enumerated once.</button></li><li><button type="button" class="opt" data-i="3">The explorer sampled enough seeds to hide rare interleavings and skipped every refused step.</button></li><li><button type="button" class="opt" data-i="4">The bounded frontier closes and each planted twin trips its named rule.</button></li></ol>
             <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. The bounded frontier closes and each planted twin trips its named rule.</p><div class="why-answer"><b>why</b><p>A checker passes vacuously when no explored state can break its rule, so each twin must make one named rule fail.</p>
@@ -151,7 +147,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="cohort-state-and-veto-proofs"><span class="path-position">step 33 of 46</span> </nav>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="cohort-state-and-veto-proofs"><span class="path-position">step 11 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
