@@ -463,6 +463,14 @@ table.versions th[scope="row"] { font-weight: 600; white-space: nowrap; }
 table.versions td { font-family: var(--mono); font-size: .88rem; word-break: break-word; }
 table.versions td a { color: var(--ember-2); text-decoration: underline dotted; }
 
+/* the coverage table: a component, its kind, its standing, the reason and the topics that cover it */
+table.coverage caption { text-align: left; padding: .5rem .75rem; color: var(--bone-2); font-size: .86rem; }
+table.coverage th[scope="row"] { font-weight: 600; }
+table.coverage td { font-family: var(--mono); font-size: .88rem; word-break: break-word; vertical-align: top; }
+table.coverage td a { color: var(--ember-2); text-decoration: underline dotted; }
+table.coverage tr[data-standing="known-gap"] td:nth-child(3) { color: var(--ember-2); }
+table.coverage tr[data-standing="not-applicable"] td:nth-child(3) { color: var(--bone-2); }
+
 /* ───────── diagrams: the engine's own lay-of-the-land picture, and authored mermaid ───────── */
 svg.land-diagram { min-width: 40rem; height: auto; max-width: 42rem; display: block; margin: 0 auto; }
 svg.land-diagram .dg-box { fill: var(--rock); stroke: var(--line); stroke-width: 2; }
