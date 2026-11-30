@@ -241,7 +241,7 @@ let fileSize : (string * int) list =
     // The rule is ReplLeveling.fs and EvalActorDecision.fs. A deliberate, reviewed feature, not silent accretion.
     // Ratchet back DOWN when this file is split; never bump to paper over drift.
     // 2017 -> 2024: the actor records how long its last rebuild-free hard reset took (lastResetCost), which a level is judged by.
-    "SageFs.Core/AppState.fs", 1974
+    "SageFs.Core/AppState.fs", 1973
     // 1850 -> 1860: a one-time bump for the #82 app-output routing (the
     // WorkerAppOutput command + the kept-alive stdout reader) — a deliberate,
     // reviewed feature, not silent accretion. Ratchet back DOWN when
@@ -338,7 +338,7 @@ let fileSize : (string * int) list =
     // (until then a file not listed here was unbounded, which made "a file not in a budget table has a budget of zero"
     // false for this table). A budget above a file's real count fails, so `--ratchets --tighten` lowers these as the
     // files shrink; a file that grows fails. Never raise one.
-    "SageFs/DaemonMode.fs", 5518
+    "SageFs/DaemonMode.fs", 5515
     // 5056 -> 5120: the plan response (plan=true on /exec) and the extraction of
     // the eval body so /exec can dispatch to either without a second read. The
     // planning half of the core edit tool; applying a chunk still goes through
@@ -358,7 +358,7 @@ let fileSize : (string * int) list =
     // this accretion hub carries only the tool member.
     "SageFs/McpTools.fs", 3225
     "SageFs.Host/WorkerMain.fs", 2453
-    "SageFs.Core/Cohort.fs", 2475
+    "SageFs.Core/Cohort.fs", 2466
     "SageFs/DashboardTypes.fs", 2159
     "SageFs.Core/Middleware/HotReloadCore.fs", 1963
     "SageFs.Core/Features/ReloadPlanning.fs", 1688

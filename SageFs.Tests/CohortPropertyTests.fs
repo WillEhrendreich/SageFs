@@ -240,6 +240,45 @@ let clearHistory =
   @ [ IAcquire(3, 0)   // the holder takes a claim and is not heard from again
       IClear(1, 0) ]   // after the silence window the conductor clears it
 
+/// C2: the claim backing a landing is cleared between its tests passing and its fast-forward. Today `TestsCompleted`
+/// emits the fast-forward regardless, so git moves before the ledger notices the clear.
+let clearBeforeFastForwardHistory =
+  seating
+  @ [ IAcquire(2, 0)          // an implementer takes the claim it will land on
+      IRequestLanding(2, 0)
+      IRebaseOk(0)
+      IAffected(0, 1)
+      IClear(1, 0)            // the conductor clears that claim while the landing verifies
+      ITestsPass(0) ]
+
+/// The control: identical up to the clear, so the difference in effects is the clear and nothing else.
+let clearBeforeFastForwardHistoryPristine =
+  seating
+  @ [ IAcquire(2, 0)
+      IRequestLanding(2, 0)
+      IRebaseOk(0)
+      IAffected(0, 1)
+      ITestsPass(0) ]
+
+/// The head half of the same early check: the conductor moves the integration head while the landing verifies.
+let headMovedBeforeTestsHistory =
+  seating
+  @ [ IAcquire(2, 0)
+      IRequestLanding(2, 0)
+      IRebaseOk(0)
+      IAffected(0, 1)
+      ISetHead(1, 1)
+      ITestsPass(0) ]
+
+/// The control: identical up to the head move.
+let headMovedBeforeTestsHistoryPristine =
+  seating
+  @ [ IAcquire(2, 0)
+      IRequestLanding(2, 0)
+      IRebaseOk(0)
+      IAffected(0, 1)
+      ITestsPass(0) ]
+
 /// The ordinary intents, leaning hard on the landing pipeline: claims by the two implementers, landings requested by
 /// them, and the front landing pushed along. Seated first, as the delegating histories are. This is the history the
 /// properties that need a landing to HAPPEN (5, 6, 7, 13) run over; the plain `genIntent` histories reach a landing in
@@ -292,6 +331,8 @@ type Step = {
   After: CohortState<Agent>
   Command: CohortCommand<Agent>
   Events: CohortEvent<Agent> list
+  /// What `decide` asked the shell to do. Kept so a test can pin WHEN an effect is emitted, not only the state it caused.
+  Effects: CohortEffect<Agent> list
   StepClock: DateTime
   StepEntropy: byte[]
 }
@@ -340,14 +381,14 @@ let private applyCommand (h: Harness) (cmd: CohortCommand<Agent>) : Harness =
   let h1 = { h with NextEntropy = h.NextEntropy + 1 }
   match decide h1.Clock entropy h1.State cmd with
   | Error refusal -> { h1 with Attempts = h1.Attempts @ [ { Tried = cmd; Verdict = Result.Error refusal } ] }
-  | Ok(newState, events, _effects) ->
+  | Ok(newState, events, effects) ->
     let newClaims = newState.Claims |> Map.toList |> List.map fst |> List.filter (fun c -> not (List.contains c h1.ClaimHistory))
     let newLandings = newState.Landings |> Map.toList |> List.map fst |> List.filter (fun l -> not (List.contains l h1.LandingHistory))
     { h1 with
         State = newState
         ClaimHistory = h1.ClaimHistory @ newClaims
         LandingHistory = h1.LandingHistory @ newLandings
-        Steps = h1.Steps @ [ { Before = h1.State; After = newState; Command = cmd; Events = events; StepClock = h1.Clock; StepEntropy = entropy } ]
+        Steps = h1.Steps @ [ { Before = h1.State; After = newState; Command = cmd; Events = events; Effects = effects; StepClock = h1.Clock; StepEntropy = entropy } ]
         Attempts = h1.Attempts @ [ { Tried = cmd; Verdict = Ok() } ] }
 
 let private testIdsOf (n: int) (prefix: string) = [ for i in 1 .. (abs n % 5) -> TestId(sprintf "%s%d" prefix i) ]
@@ -1148,7 +1189,7 @@ let cohortPropertyTests =
         let history (events: CohortEvent<Agent> list) =
           let step : Step =
             { Before = CohortState.empty (); After = CohortState.empty (); Command = CohortCommand.Tick machine
-              Events = events; StepClock = epoch; StepEntropy = [||] }
+              Events = events; Effects = []; StepClock = epoch; StepEntropy = [||] }
           { initHarness () with Steps = [ step ] }
         let queued = [ CohortEvent.LandingQueued(first, agentOf 1); CohortEvent.LandingQueued(second, agentOf 1) ]
         history (queued @ [ CohortEvent.LandingLanded(first, "a"); CohortEvent.LandingLanded(second, "b") ])
@@ -1819,4 +1860,50 @@ let ownClaimAskedAgainTests =
         && state.Members.[a].LastRenewal = later
         && holder = a
       | _ -> false
+  ]
+
+[<Tests>]
+let clearBeforeFastForwardTests =
+  testList "the landing checks move before git" [
+
+    let fastForwardEmitted (step: Step) =
+      step.Effects
+      |> List.exists (function CohortEffect.FastForward _ -> true | _ -> false)
+
+    let testsCompletedStep (history: Intent list) =
+      run history
+      |> fun h ->
+        h.Steps
+        |> List.tryFind (fun s ->
+          match s.Command with
+          | CohortCommand.TestsCompleted _ -> true
+          | _ -> false)
+
+    testCase "WHY — a claim cleared while a landing verifies stops it before a fast-forward is emitted" <| fun _ ->
+      match testsCompletedStep clearBeforeFastForwardHistory with
+      | None -> failtest "the fixed history never reached TestsCompleted, so this case proves nothing"
+      | Some step ->
+        fastForwardEmitted step
+        |> Expect.isFalse "the cleared claim blocks the landing before git is told to move"
+
+    testCase "WHY — the same landing without the clear still fast-forwards, so the first case has teeth" <| fun _ ->
+      match testsCompletedStep clearBeforeFastForwardHistoryPristine with
+      | None -> failtest "the control history never reached TestsCompleted"
+      | Some step ->
+        fastForwardEmitted step
+        |> Expect.isTrue "a landing with its claim held is still fast-forwarded"
+
+    testCase "WHY — a head moved while a landing verifies stops it before a fast-forward is emitted" <| fun _ ->
+      match testsCompletedStep headMovedBeforeTestsHistory with
+      | None -> failtest "the head-move history never reached TestsCompleted, so this case proves nothing"
+      | Some step ->
+        fastForwardEmitted step
+        |> Expect.isFalse "the moved head blocks the landing before git is told to move"
+
+    testCase "WHY — the same landing without the head move still fast-forwards, so the head case has teeth" <| fun _ ->
+      match testsCompletedStep headMovedBeforeTestsHistoryPristine with
+      | None -> failtest "the control history never reached TestsCompleted"
+      | Some step ->
+        fastForwardEmitted step
+        |> Expect.isTrue "a landing against the unchanged head is still fast-forwarded"
   ]

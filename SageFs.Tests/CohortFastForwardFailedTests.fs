@@ -275,7 +275,7 @@ let cohortFastForwardFailedOwnerTests =
         Rebase = fun _ onto _ -> async { return Ok(onto + "-rebased") }
         ComputeAffected = fun _ _ _ -> async { return Ok [ TestId "t1" ] }
         RunTests = fun _ _ -> async { return Ok [] }
-        FastForward = fun _ toSha ->
+        FastForward = fun _ toSha _expectedOld ->
           async {
             fastForwardCalls <- fastForwardCalls + 1
             match fastForwardCalls with

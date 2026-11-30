@@ -341,7 +341,7 @@ module CohortSpec =
         yield CohortCommand.TestsCompleted(id, [], cohortScope), [||]
         yield CohortCommand.TestsCompleted(id, [ TestId "t" ], cohortScope), [||]
         yield CohortCommand.VerificationInconclusive(id, "x", cohortScope), [||]
-      | Some(CohortEffect.FastForward(id, sha)) ->
+      | Some(CohortEffect.FastForward(id, sha, _)) ->
         yield CohortCommand.FastForwardCompleted(id, sha, cohortScope), [||]
         // One retry cycle only — see the block comment above.
         match Map.tryFind id s.Landings with

@@ -263,13 +263,34 @@ let tests =
           do! writeAndCommit repo "b.txt" "2" "advance"
           let! headSha = git repo [ "rev-parse"; "integration" ]
           let! _ = git repo [ "checkout"; "main" ]
-          let! result = CohortGit.fastForwardBranch repo "main" headSha
+          let! mainShaBefore = git repo [ "rev-parse"; "main" ]
+          let! result = CohortGit.fastForwardBranch repo "main" headSha mainShaBefore
           match result with
           | Ok sha ->
             sha |> Expect.equal "should return the target sha" headSha
             let! mainSha = git repo [ "rev-parse"; "main" ]
             mainSha |> Expect.equal "main should now point at the target sha" headSha
           | Error e -> failtestf "expected Ok, got Error %s" e
+        finally Directory.Delete(repo, true)
+      }
+
+      testAsync "fastForwardBranch refuses a branch that moved after the decision, without overwriting it" {
+        let repo = Directory.CreateTempSubdirectory("cohortgit-ff-cas-").FullName
+        try
+          do! initRepo repo
+          do! writeAndCommit repo "a.txt" "1" "base"
+          let! verifiedSha = git repo [ "rev-parse"; "main" ]
+          do! writeAndCommit repo "b.txt" "2" "advance"
+          let! targetSha = git repo [ "rev-parse"; "main" ]
+          // A stale landing or the conductor moves the branch between the cohort's decision and the push.
+          do! writeAndCommit repo "c.txt" "3" "moved"
+          let! movedSha = git repo [ "rev-parse"; "main" ]
+          let! result = CohortGit.fastForwardBranch repo "main" targetSha verifiedSha
+          match result with
+          | Error _ ->
+            let! mainShaAfter = git repo [ "rev-parse"; "main" ]
+            mainShaAfter |> Expect.equal "the branch stays where the concurrent writer left it" movedSha
+          | Ok sha -> failtestf "a moved branch was overwritten, got Ok %s" sha
         finally Directory.Delete(repo, true)
       }
 
@@ -284,7 +305,7 @@ let tests =
           let! _ = git repo [ "checkout"; "-b"; "other"; baseSha ]
           do! writeAndCommit repo "c.txt" "3" "other diverges"
           let! otherSha = git repo [ "rev-parse"; "other" ]
-          let! result = CohortGit.fastForwardBranch repo "main" otherSha
+          let! result = CohortGit.fastForwardBranch repo "main" otherSha mainShaBefore
           match result with
           | Error _ ->
             let! mainShaAfter = git repo [ "rev-parse"; "main" ]

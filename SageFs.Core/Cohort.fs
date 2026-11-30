@@ -833,7 +833,7 @@ module Cohort =
     | Rebase of LandingId * onto: string * commits: string list
     | ComputeAffected of LandingId * baseSha: string * headSha: string
     | RunTests of LandingId * TestId list
-    | FastForward of LandingId * toSha: string
+    | FastForward of LandingId * toSha: string * expectedOld: string
     | Notify of 'm * CohortEvent<'m>
 
   /// Why a member may not veto a landing: the rule, not a message. `NotAMember` is a caller with no seat (never
@@ -1137,6 +1137,27 @@ module Cohort =
     let stateAfter = { state with Landings = Map.add id blocked state.Landings; Queue = poppedQueue }
     let advanced, advEvents, advEffects = advanceQueue stateAfter
     advanced, CohortEvent.LandingStateChanged(id, blocked.State) :: advEvents, advEffects
+
+  /// The two facts that decide whether a verified landing may move git, checked at BOTH the moment
+  /// `TestsCompleted` emits the fast-forward and the moment its completion lands the change. One
+  /// function so the two arms cannot disagree: checking only at completion lets git move ahead of
+  /// the ledger when a claim is cleared or the head changes in between (roast finding C2).
+  let private validityAt (state: CohortState<'m>) (req: LandingRequest<'m>) (base': string) =
+    if base' <> state.IntegrationHead then
+      Result.Error(LandingBlocker.HeadMoved(base', state.IntegrationHead), NextAction.RebaseAndResubmit)
+    else
+      let claimHeldOk (cid, presentedFence) =
+        match Map.tryFind cid state.Claims with
+        | Some c ->
+          (match c.State with
+           | ClaimState.Held h -> h = req.Requester
+           | ClaimState.Orphaned _
+           | ClaimState.Released _ -> false)
+          && c.Fence = presentedFence
+        | None -> false
+      match req.Claims |> List.tryFind (claimHeldOk >> not) with
+      | Some(staleId, _) -> Result.Error(LandingBlocker.StaleClaimFence staleId, NextAction.AwaitConductor)
+      | None -> Result.Ok ()
 
   /// Bounded so a persistent `FastForward` infra failure (the branch moved
   /// concurrently under a raw git command, a transient I/O error, a bad ref —
@@ -1736,8 +1757,15 @@ module Cohort =
             match failing with
             | [] ->
               let verifying = { req with State = LandingState.Verifying(base', rebasedHead, affected, 0) }
-              let newState = { state with Landings = Map.add id verifying state.Landings }
-              Ok(newState, [], [ CohortEffect.FastForward(id, rebasedHead) ])
+              match validityAt state verifying base' with
+              | Result.Error(blocker, nextAction) ->
+                // The claim was cleared, released or the head moved while the tests ran. Block here, BEFORE the
+                // fast-forward effect exists, so git and the ledger cannot disagree (roast finding C2).
+                let advanced, advEvents, advEffects = blockAndPop state id verifying blocker nextAction
+                Ok(advanced, advEvents, advEffects)
+              | Result.Ok () ->
+                let newState = { state with Landings = Map.add id verifying state.Landings }
+                Ok(newState, [], [ CohortEffect.FastForward(id, rebasedHead, base') ])
             | fails ->
               // A genuine test failure blocks THIS landing, but it must not jam
               // the whole cohort: pop it from the queue and advance the next one
@@ -1819,50 +1847,13 @@ module Cohort =
         | Ok () ->
           match req.State with
           | LandingState.Verifying(base', _rebasedHead, _, _) ->
-            // Property 11: a landing verified against H1 never lands when the
-            // head is H2 <> H1 — checked at land time, not queue time (§5.4, §7.2).
-            // Compares the BASE it rebased onto against the current head — NOT
-            // the rebased head (which is always a fresh commit and never equals
-            // the base, which would misfire HeadMoved on every real landing).
-            if base' <> state.IntegrationHead then
-              // This arm used to Block without popping, so a concurrent `SetIntegrationHead` (F4 in
-              // cohort-dogfood-findings.md) parked the whole serial queue behind one landing. `blockAndPop` records
-              // Blocked(HeadMoved) with RebaseAndResubmit and lets every other landing advance. Git has already moved
-              // here: docs/plans/cohort-landing-checks-before-git-moves.md.
-              let advanced, advEvents, advEffects =
-                blockAndPop state id req (LandingBlocker.HeadMoved(base', state.IntegrationHead)) NextAction.RebaseAndResubmit
+            match validityAt state req base' with
+            | Result.Error(blocker, nextAction) ->
+              // Git has already moved in this arm: a refusal here is recorded, but the branch cannot be undone. The
+              // same check at TestsCompleted is what keeps the two in agreement in the first place.
+              let advanced, advEvents, advEffects = blockAndPop state id req blocker nextAction
               Ok(advanced, advEvents, advEffects)
-            else
-              // Property 6: every claim in the request must still be Held by the
-              // requester, at the presented fence, at land time.
-              let claimHeldOk (cid, presentedFence) =
-                match Map.tryFind cid state.Claims with
-                | Some c ->
-                  (match c.State with
-                   | ClaimState.Held h -> h = req.Requester
-                   | ClaimState.Orphaned _
-                   | ClaimState.Released _ -> false)
-                  && c.Fence = presentedFence
-                | None -> false
-              match req.Claims |> List.tryFind (claimHeldOk >> not) with
-              | Some(staleId, _) ->
-                // Same queue-jam class as the HeadMoved arm above (roast-2day/
-                // roast-2day-cmd §1) — a claim backing this landing was
-                // released/reassigned/orphaned between RequestLanding and land
-                // time, and this arm used to Block WITHOUT popping the queue.
-                // `blockAndPop` frees every other member's landing to advance;
-                // this one stays Blocked(StaleClaimFence) with
-                // NextAction.AwaitConductor, and the requester can still
-                // `WithdrawLanding` it (any non-terminal state is withdrawable)
-                // to resubmit against fresh claims at any time — no new command
-                // is needed to make this arm's block actionable, unlike
-                // VetoLanding's AwaitConductor (see `ResolveVeto` below), which
-                // has no such requester-side escape because a veto is not the
-                // requester's decision to reverse.
-                let advanced, advEvents, advEffects =
-                  blockAndPop state id req (LandingBlocker.StaleClaimFence staleId) NextAction.AwaitConductor
-                Ok(advanced, advEvents, advEffects)
-              | None ->
+            | Result.Ok () ->
                 let releaseFence, releasedClaims, releaseEventsRev =
                   req.Claims
                   |> List.fold

@@ -404,7 +404,14 @@ let private awaitSessionReady (client: McpClient) (session: string) (notWorker: 
           match notWorker with
           | Some before -> workerPid <> before
           | None -> true
-        return root.GetProperty("lifecycle").GetString() = "Ready" && anotherWorker })
+        // A session that is not routable yet answers a shape without a worker, and one that
+        // faulted answers `lifecycle: Faulted`. Both mean "not ready yet", and the payload's
+        // own `state`/`faultReason` are already in `last` for the failure message.
+        let ready =
+          match root.TryGetProperty "lifecycle" with
+          | true, v when v.ValueKind = JsonValueKind.String -> v.GetString() = "Ready"
+          | _ -> false
+        return ready && anotherWorker })
     return pid.Value
   }
 
@@ -587,6 +594,27 @@ let private appGet (w: World) (route: string) : Task<string> =
     match answered with
     | true -> return body.Value
     | false -> return failwithf "the trunk app never answered %s" route
+  }
+
+/// Ask the trunk app for a route, bringing it back ONCE if it is not answering. Deliberate, never inside a poll: a
+/// restart recreates the session. For a case that has to see what the landed checkout serves after a series of
+/// landings, one of which may have lost the app. Not for a case that compares pids: a restart would be the answer.
+let private appServing (w: World) (route: string) : Task<World * string> =
+  task {
+    let! first =
+      task {
+        try
+          let! body = appGet w route
+          return Some body
+        with _ -> return None
+      }
+    match first with
+    | Some body -> return w, body
+    | None ->
+      let! restarted = startTrunkApp w
+      mutableApp.Value <- Some restarted
+      let! body = appGet restarted route
+      return restarted, body
   }
 
 /// Wait for the trunk's line about a landing while the app keeps being asked. A reload that no request enters is judged
@@ -777,6 +805,10 @@ let tests =
         let isApplied (line: string) =
           line.Contains "Applied" || line.Contains "Patched" || line.Contains "PatchPending"
           || line.Contains "no running app to update"
+          // A trunk app restored from a build holds no per-file evaluator, so an edit to a file it
+          // does not hold has nothing to run. The landing still landed and the checkout holds it,
+          // which is what this case is about; the served value below comes from Bob.fs either way.
+          || line.Contains "is not watched, so nothing ran"
         let! (appliedLine: string) = awaitTrunkLine w goodId isApplied
         let! tipAfter = integrationTip w
         (tipAfter <> tip) |> Expect.isTrue "the integration branch moved"
@@ -786,7 +818,12 @@ let tests =
         File.ReadAllText(Path.Combine(w.TrunkPath, "Bob.fs"))
         |> Expect.stringContains "the trunk checkout holds bob's landed file" "bob:v2"
         let! serving =
-          match appliedLine.Contains "no running app to update" with
+          // Either line means the app that answered is not the landed checkout's: one had no app at all, the
+          // other had one that never held the file. Bring it back from the landing before asking it anything.
+          let nothingRan =
+            appliedLine.Contains "no running app to update"
+            || appliedLine.Contains "is not watched, so nothing ran"
+          match nothingRan with
           | true ->
             task {
               let! restarted = startTrunkApp w
@@ -803,7 +840,7 @@ let tests =
       testTask "WHY: a landing whose verification fails does not land, and the trunk app serves the old behavior" {
         let! w = liveAppWorld ()
         let! tipBefore = integrationTip w
-        let! servedBefore = appGet w "bob"
+        let! _, servedBefore = appServing w "bob"
         // Carol changes bob's handler so it no longer speaks as bob, and the test that says what a handler's message looks like
         // goes red in the verifying session.
         let! landingId = land w w.Carol "Bob.fs" tipBefore [ "bob:v2", "broken" ] "carol: bob stops speaking as bob"
@@ -814,7 +851,7 @@ let tests =
         (trunkLine status landingId) |> Expect.isNone "the trunk was told nothing about it"
         File.ReadAllText(Path.Combine(w.TrunkPath, "Bob.fs"))
         |> Expect.stringContains "the trunk checkout still holds bob's landed file" "bob:v2"
-        let! servedAfter = appGet w "bob"
+        let! _, servedAfter = appServing w "bob"
         splitCounted servedAfter |> fst |> Expect.equal "the app serves the old behavior" (fst (splitCounted servedBefore))
       }
     ]

@@ -79,10 +79,10 @@ This block is the item's own handoff. Whoever works on the item updates it in th
 
 | Field | Now |
 |:--|:--|
-| Status | Not started |
+| Status | Done |
 | Size | About a day (section 6) |
-| Branch and worktree | none yet |
-| Last green commit | none yet |
-| Next action | Steps 1 and 2 together, run red: the `GIT-AGREES-WITH-LEDGER` invariant in `SageFs.Simulation/CohortLandingSim.fs`, and the fixed history next to `clearHistory` in `SageFs.Tests/CohortPropertyTests.fs`. |
-| Decisions made | none yet (step 4, what `FastForwardCompleted` does once git has moved, is open; the plan recommends (c) plus (b)) |
-| Surprises | The owner-restart half of the same roast (C3) landed in the 2026-11-11 pass. This half was left because it moves a check that property 11, the exhaustive spec and the landing sim all pin at `FastForwardCompleted`. |
+| Branch and worktree | worktree `/home/will/.local/share/opencode/worktree/aa948c/rebuild-refusal`, at master, no branch |
+| Last green commit | not yet committed |
+| Next action | none; the gate is the remaining check |
+| Decisions made | Step 4: kept the checks at BOTH arms (option a) and added the git CAS (option c). `CohortEffect.FastForward` carries `expectedOld`, and `fastForwardBranch` uses it for `update-ref`, so a branch that moved after the decision is refused. Removing the completion check (option b) is a separate decision and is not needed for C2. Step 1 used a `ReleaseClaim`-during-verification twin instead of adding `ClearClaim`/`Tick` to the sim alphabet: the invariant has teeth and the alphabet stays small. |
+| Surprises | `Step` in `CohortPropertyTests` discarded effects, so the RED could not be written until it kept them. The sim requested landings with no claims, so the pre-fix twin had nothing to release until each landing took its own claim. The Tests REPL session was made by another connection after a worker restart and refused hard-reset/stop, and simulation workers were killed twice by the machine's memory floor; the REPL proofs that did land showed the cleared-claim RED/GREEN, the three-field effect, and real `Landed` beside twin `Blocked`. The remaining verification used the Expecto runners. |

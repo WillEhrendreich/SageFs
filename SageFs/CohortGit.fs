@@ -505,24 +505,23 @@ let rebaseCommitsOnto (repoDir: DirPath) (onto: string) (commits: string list) :
 /// compare-and-swap that fails closed if the branch moved concurrently or
 /// the fast-forward isn't possible, rather than silently overwriting or
 /// falling back to a merge.
-let fastForwardBranch (repoDir: string) (branch: string) (toSha: string) : Async<Result<string, string>> =
+let fastForwardBranch (repoDir: string) (branch: string) (toSha: string) (expectedOld: string) : Async<Result<string, string>> =
   async {
-    let! currentResult = revParse repoDir (sprintf "refs/heads/%s" branch)
-    match currentResult with
-    | Error reason -> return Error(sprintf "could not resolve branch '%s': %s" branch reason)
-    | Ok currentSha ->
-      let! ancestorExit, _, ancestorErr =
-        runGitExitCode repoDir shortTimeout [ "merge-base"; "--is-ancestor"; currentSha; toSha ]
-      match ancestorExit with
-      | 0 ->
-        let! updateResult =
-          runGit repoDir shortTimeout [ "update-ref"; sprintf "refs/heads/%s" branch; toSha; currentSha ]
-        match updateResult with
-        | Ok _ -> return Ok toSha
-        | Error reason -> return Error(sprintf "fast-forward of '%s' to %s failed: %s" branch toSha reason)
-      | 1 ->
-        return
-          Error(sprintf "'%s' at %s is not an ancestor of %s — not a fast-forward" branch currentSha toSha)
+    let! ancestorExit, _, ancestorErr =
+      runGitExitCode repoDir shortTimeout [ "merge-base"; "--is-ancestor"; expectedOld; toSha ]
+    match ancestorExit with
+    | 0 ->
+      // The compare-and-swap uses the head the COHORT verified against, not a sha read one subprocess earlier.
+      // A conductor or a stale landing that moved the branch in between makes this refuse instead of moving a
+      // branch the ledger no longer describes.
+      let! updateResult =
+        runGit repoDir shortTimeout [ "update-ref"; sprintf "refs/heads/%s" branch; toSha; expectedOld ]
+      match updateResult with
+      | Ok _ -> return Ok toSha
+      | Error reason -> return Error(sprintf "fast-forward of '%s' to %s failed: %s" branch toSha reason)
+    | 1 ->
+      return
+        Error(sprintf "'%s' at %s is not an ancestor of %s — not a fast-forward" branch expectedOld toSha)
       | code ->
         return Error(sprintf "git merge-base --is-ancestor exited %d: %s" code ancestorErr)
   }

@@ -71,7 +71,7 @@ let private frozenAtRebasePerformer : CohortOwner.LandingPerformer<MemberId> = {
   Rebase = fun _ _ _ -> neverCompletes ()
   ComputeAffected = fun _ _ _ -> neverCompletes ()
   RunTests = fun _ _ -> neverCompletes ()
-  FastForward = fun _ _ -> neverCompletes ()
+  FastForward = fun _ _ _ -> neverCompletes ()
   Notify = fun _ _ -> ()
 }
 
@@ -91,7 +91,7 @@ let private happyPathPerformer
   { Rebase = fun _ onto _ -> async { return Ok(onto + "-rebased") }
     ComputeAffected = fun _ _ _ -> async { return Ok affectedTests }
     RunTests = fun _ _ -> async { return Ok failingTests }
-    FastForward = fun _ toSha -> async { return Ok(fastForwardShaOf toSha) }
+    FastForward = fun _ toSha _ -> async { return Ok(fastForwardShaOf toSha) }
     Notify = fun _ _ -> () }
 
 /// Polls (via `Flush` + a short async sleep — never `Thread.Sleep`, never an
