@@ -53,7 +53,7 @@ let private mkTest (index: int) : TestCase =
     Origin =
       (match index % 5 with
        | 0 -> TestOrigin.ReflectionOnly
-       | _ -> TestOrigin.SourceMapped(sprintf "SageFs.Tests/Module%d.fs" (index / 50), 10 + index))
+       | _ -> TestOrigin.SourceMapped(sprintf "~/Work/SageFs/SageFs.Tests/Module%d.fs" (index / 50), 10 + index))
     Labels =
       (match index % 3 with
        | 0 -> []

@@ -1,2 +1,5 @@
 id	completion	expected	recorded
 safe-change-trial	ran-command	Prediction: after moving `between` off SageFs/SageFsEffectHandler.fs:95, what does `grugschool check .` print? Answer: a refusal naming the citation that no longer lands on its line.	
+host-id-routing-drill	ran-command	ran grep -n 'let id = Interlocked.Increment' SageFs.Core/FsiHostClient.fs; it prints line 262 with the id stamped by Interlocked.Increment, the decisive line this page cites.	ran-command
+mcp-tool-gate-drill	ran-command	ran grep -n 'let private requireToolFor' SageFs/Mcp.fs; it prints line 641, the call-time tool gate this page cites.	ran-command
+core-rewrite-shape-drill	ran-command	ran grep -n 'let rec allTypes' SageFs.Core/IsolatedFsiSession.fs; it prints line 416, the nested-type walk this page cites.	ran-command

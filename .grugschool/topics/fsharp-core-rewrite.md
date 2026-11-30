@@ -5,6 +5,7 @@ covers: SageFs.Core/IsolatedFsiSession.fs, SageFs.Core/ActorCreation.fs
 already: You know FSharp.Core is the assembly every F# program loads, and the first core in the process wins.
 learns: This page reads the FSharp.Core rewrite in IsolatedFsiSession, so you can say why two same-version cores differ, what the rewrite edits, and which metadata shapes refuse it.
 tools: proof, grill, quiz-why
+task: core-rewrite-shape-drill
 ---
 
 # issue 141 needs a narrow rewrite on the shadow copy
